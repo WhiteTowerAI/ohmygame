@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { envValue, execProgram, killProgram, type Message, onPath, programIn, readRecords, recordLine, runnable } from "../core/process.ts";
+import { envValue, execProgram, killProcessTree, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { relativePath, shownPath } from "../core/relative.ts";
 
@@ -38,8 +38,11 @@ export interface DriverSink {
    * from what a person reads: "always" can only be offered with one, and covers what has the same key.
    */
   confirm(request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep }): Promise<ChatAnswer>;
-  /** The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the turn stops first. */
-  questions(questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined>;
+  /**
+   * The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the
+   * turn stops first. `async`: non-blocking question emitted while the turn keeps running (skips auto-answer timer).
+   */
+  questions(questions: ChatQuestion[], options?: { async?: boolean }): Promise<ChatQuestionAnswers | undefined>;
   /**
    * Optional: the agent's request to its model failed and it will try again by itself, as `message` says (the
    * attempt, and the provider's words). One `item` a turn, said again for each try, until the turn goes on or ends.
@@ -212,6 +215,10 @@ export interface AgentDriver {
   installed?(): boolean;
   /** Where its program is (`OMG_<AGENT>`, else found on the PATH): one a person can point elsewhere in Settings. */
   program?(): string;
+  /** Plugin name contributing this agent, when declared by an ACP agent plugin. */
+  plugin?: string;
+  /** Optional custom plugin icon (`data:` URL) from the contributing plugin manifest. */
+  icon?(): Promise<string | undefined>;
   /** How a person gets it: the official install command, the page that explains it, and how to sign in after. */
   install?: AgentInstall;
   /** The installed version as the program says it (`--version`); undefined when it can't tell. */
@@ -548,16 +555,27 @@ export class AgentProcess {
   /** Closes its input and waits for it to end; `kill` ends it at once too, else only when it hasn't ended in a while. */
   async close(kill = true): Promise<void> {
     this.#closing = true;
+    if (kill) {
+      this.child.stdin!.end();
+      await Promise.all([killProcessTree(this.child, { graceMs: STOP_GRACE_MS }), this.exited]);
+      return;
+    }
+    const earlier = this.child.pid ? await snapshotDescendantGroups(this.child) : undefined;
     this.child.stdin!.end();
     let forced: Promise<void> | undefined;
     const timer = setTimeout(() => {
-      forced = killProgram(this.child, "SIGKILL");
+      forced = killProcessTree(this.child, { ...(earlier ? { earlier } : {}), force: true });
     }, STOP_GRACE_MS);
-    const killing = kill ? killProgram(this.child) : undefined;
+    timer.unref();
     await this.exited;
     clearTimeout(timer);
-    // On Windows the process-tree stop can outlive the agent's wrapper.
-    await Promise.all([killing, forced]);
+    if (forced) {
+      // On Windows or with detached descendants, the process-tree stop can outlive the agent's wrapper.
+      await forced;
+    } else if (this.child.pid) {
+      // Even after a graceful leader exit, clean up any lingering descendants in its tree or captured groups.
+      await killProcessTree(this.child, { ...(earlier ? { earlier } : {}), graceMs: STOP_GRACE_MS });
+    }
   }
 
   #failPending(reason: string): void {

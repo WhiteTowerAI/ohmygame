@@ -2,12 +2,13 @@
 // a damaged download, someone else's `omg`, and uninstalling.
 import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
+import { assertNoSourceMaps, noSourceMaps } from "../scripts/package.ts";
 import { macBundleVersion, type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
@@ -462,5 +463,29 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
     expect(macBundleVersion("0.0.0-beta.10")).toEqual({ shortVersion: "0.0.0", bundleVersion: "0.0.10000" });
     expect(macBundleVersion("0.1.0")).toEqual({ shortVersion: "0.1.0", bundleVersion: "0.1.0" });
     expect(macBundleVersion("1.2.3")).toEqual({ shortVersion: "1.2.3", bundleVersion: "1.2.3" });
+  });
+});
+
+describe("scripts/package.ts, sourcemap exclusion", () => {
+  test("noSourceMaps filters .map files during cpSync and assertNoSourceMaps rejects any stray .map files", () => {
+    const src = path.join(temp, "src");
+    const dest = path.join(temp, "dest");
+    mkdirSync(path.join(src, "web/assets"), { recursive: true });
+    mkdirSync(path.join(src, "node_modules/pkg/theme"), { recursive: true });
+    writeFileSync(path.join(src, "web/index.html"), "<!doctype html>\n");
+    writeFileSync(path.join(src, "web/assets/index.js"), "console.log(1);\n");
+    writeFileSync(path.join(src, "web/assets/index.js.map"), "{}");
+    writeFileSync(path.join(src, "node_modules/pkg/theme/theme.js"), "export {};\n");
+    writeFileSync(path.join(src, "node_modules/pkg/theme/theme.d.ts.map"), "{}");
+
+    expect(() => assertNoSourceMaps(src)).toThrow(/node_modules\/pkg\/theme\/theme\.d\.ts\.map\n  web\/assets\/index\.js\.map/);
+
+    cpSync(src, dest, { recursive: true, filter: noSourceMaps });
+    expect(() => assertNoSourceMaps(dest)).not.toThrow();
+    expect(existsSync(path.join(dest, "web/index.html"))).toBe(true);
+    expect(existsSync(path.join(dest, "web/assets/index.js"))).toBe(true);
+    expect(existsSync(path.join(dest, "node_modules/pkg/theme/theme.js"))).toBe(true);
+    expect(existsSync(path.join(dest, "web/assets/index.js.map"))).toBe(false);
+    expect(existsSync(path.join(dest, "node_modules/pkg/theme/theme.d.ts.map"))).toBe(false);
   });
 });

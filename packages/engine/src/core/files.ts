@@ -1,4 +1,5 @@
 // Serving a project's files over HTTP: the preview server and GET /v1/files.
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -40,6 +41,33 @@ const TYPES: Record<string, string> = {
 
 export const fileContentType = (file: string) => TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
 
+/** Runs `work` across `items` with at most `limit` in flight, preserving input order. */
+export async function mapConcurrent<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  if (!items.length) return [];
+  const cap = Math.max(1, Math.floor(limit));
+  const results = Array.from<R>({ length: items.length });
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await work(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(cap, items.length) }, worker));
+  return results;
+}
+
+/** Streams `file` and returns its lowercase hex SHA-256 digest. */
+export function hashFile(file: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha256");
+    createReadStream(file)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("end", () => resolve(hash.digest("hex")))
+      .on("error", reject);
+  });
+}
+
 /** Whether `file` is a non-scriptable audio, image, or video type safe to serve inline from a checkpoint. */
 export function isSafeMedia(file: string): boolean {
   const type = TYPES[path.extname(file).toLowerCase()];
@@ -61,6 +89,11 @@ export async function streamFile(
     "cache-control": "no-store",
     ...headers,
   };
+  if (request?.method === "HEAD") {
+    response.writeHead(200, { ...baseHeaders, "content-length": size });
+    response.end();
+    return;
+  }
   const range = typeof request?.headers.range === "string" ? /^bytes=(\d*)-(\d*)$/.exec(request.headers.range.trim()) : null;
   if (range && size > 0 && (range[1] || range[2])) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
@@ -82,25 +115,42 @@ export async function streamFile(
   await pipeline(createReadStream(file), response);
 }
 
+/** RFC 9110 weak comparison for `If-None-Match` against `etag`. */
+function etagMatches(header: string | string[] | undefined, etag: string): boolean {
+  if (!header) return false;
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  const strong = etag.startsWith("W/") ? etag.slice(2) : etag;
+  return raw.split(",").some((part) => {
+    const token = part.trim();
+    return token === "*" || token === etag || token === strong || (token.startsWith("W/") && token.slice(2) === strong);
+  });
+}
+
 /**
  * Serves the file at `url` (a path, maybe with a query) from inside `root`, never outside it, even through symlinks.
  * `chatPictures`: also the pictures people sent in chats (for the engine's own pages, not previews). `inject`: HTML
  * put at the start of each page's head (the preview's own script). `manifest`: serves each manifest.json as it returns
- * (the preview's game service), or as it is when it returns undefined. `headers`: more headers for every file served.
+ * (the preview's game service), or as it is when it returns undefined. `cacheable`: send `ETag` and honor
+ * `If-None-Match` (`304`) / matching `?v=` (`immutable`); leave off for live game previews. `headers`: more headers for
+ * every file served.
  */
 export async function serveFile(
   root: string,
   url: string,
   response: ServerResponse,
-  options: { chatPictures?: boolean; inject?: string; manifest?: (text: string) => Promise<string | undefined>; headers?: Record<string, string>; request?: IncomingMessage } = {},
+  options: { chatPictures?: boolean; cacheable?: boolean; inject?: string; manifest?: (text: string) => Promise<string | undefined>; headers?: Record<string, string>; request?: IncomingMessage } = {},
 ): Promise<void> {
+  const headOnly = options.request?.method === "HEAD";
   const fail = (status: number, message: string) => {
-    response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-    response.end(message);
+    const body = Buffer.from(message);
+    response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "content-length": body.length, "cache-control": "no-store" });
+    response.end(headOnly ? undefined : body);
   };
+  let parsed: URL;
   let pathname: string;
   try {
-    pathname = decodeURIComponent(new URL(url, "http://preview").pathname);
+    parsed = new URL(url, "http://preview");
+    pathname = decodeURIComponent(parsed.pathname);
   } catch {
     return fail(400, "Bad path");
   }
@@ -129,7 +179,7 @@ export async function serveFile(
     const at = head ? head.index + head[0].length : (/<!doctype[^>]*>/i.exec(page)?.[0].length ?? 0);
     const body = Buffer.from(page.slice(0, at) + options.inject + page.slice(at));
     response.writeHead(200, { "content-type": TYPES[".html"]!, "content-length": body.length, "cache-control": "no-store" });
-    response.end(body);
+    response.end(headOnly ? undefined : body);
     return;
   }
   if (options.manifest && path.basename(file) === "manifest.json") {
@@ -138,9 +188,23 @@ export async function serveFile(
     if (changed !== undefined) {
       const body = Buffer.from(changed);
       response.writeHead(200, { "content-type": TYPES[".json"]!, "content-length": body.length, "cache-control": "no-store" });
-      response.end(body);
+      response.end(headOnly ? undefined : body);
       return;
     }
+  }
+  if (options.cacheable) {
+    const mtime = Math.trunc(info.mtimeMs);
+    const version = `${mtime}-${info.size}`;
+    const etag = `W/"${info.size}-${mtime}"`;
+    const cacheControl = parsed.searchParams.get("v") === version ? "private, max-age=31536000, immutable" : "private, no-cache";
+    const cachingHeaders = { ...options.headers, etag, "cache-control": cacheControl };
+    if (etagMatches(options.request?.headers["if-none-match"], etag)) {
+      response.writeHead(304, cachingHeaders);
+      response.end();
+      return;
+    }
+    await streamFile(file, info.size, fileContentType(file), response, options.request, cachingHeaders);
+    return;
   }
   await streamFile(file, info.size, fileContentType(file), response, options.request, options.headers);
 }

@@ -7,7 +7,7 @@ import { ago, engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Alert, Badge, Button, CodeBlock, Collapsible, Skeleton, Switch, Tooltip } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
-import { failure, Group, Row, useConfig } from "./settings.tsx";
+import { failure, Group, Row, useConfig } from "./settings-shared.tsx";
 
 interface CliStatus {
   command: string;

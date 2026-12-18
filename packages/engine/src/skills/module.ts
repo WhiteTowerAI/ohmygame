@@ -10,6 +10,7 @@ import { UPLOADS } from "../core/server.ts";
 import { changeSettings, findProject } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { EngineError } from "../core/errors.ts";
+import { pictureType } from "../image/picture.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { choose, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, remove, setGlobalEnabled, stageMarketSkill, stageSource } from "./install.ts";
 import { activeProjectPlugins, listSkills, readSkill as readSkillFile, type Skill } from "./library.ts";
@@ -54,21 +55,12 @@ const readdirSafe = (folder: string) => {
 export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
 
 /** A picture's MIME subtype from its magic bytes (PNG, JPEG, WebP, or GIF). */
-const imageMime = (bytes: Buffer): string | undefined =>
-  bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-    ? "image/png"
-    : bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
-      ? "image/jpeg"
-      : bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP"
-        ? "image/webp"
-        : bytes.subarray(0, 6).toString("latin1") === "GIF87a" || bytes.subarray(0, 6).toString("latin1") === "GIF89a"
-          ? "image/gif"
-          : undefined;
-
-/** A cover's kind, from its first bytes. */
-const pictureType = (bytes: Buffer) => {
-  const mime = imageMime(bytes);
-  return mime === "image/png" ? "png" : mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : undefined;
+const imageMime = (bytes: Buffer): string | undefined => {
+  const type = pictureType(bytes);
+  if (type) return type === "jpg" ? "image/jpeg" : `image/${type}`;
+  return bytes.subarray(0, 6).toString("latin1") === "GIF87a" || bytes.subarray(0, 6).toString("latin1") === "GIF89a"
+    ? "image/gif"
+    : undefined;
 };
 
 const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with OhMyGame", plugin: "comes with a plugin", global: "every project", project: "this project" };

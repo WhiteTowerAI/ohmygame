@@ -1,7 +1,7 @@
 // Home, as OhMyGame's (home.tsx): where games start and continue. A kind or plugin template card opens the new
 // project dialog on it (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those);
 // then the example games (`omg examples`), each playable in place (`omg example play`) or remixed into a new project.
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
@@ -10,15 +10,16 @@ import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.t
 import { pathName } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { cachedProjectCount, PageFrame, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
-import { Alert, Button, IconButton, Skeleton, Tooltip, useModal } from "../ui/index.ts";
+import { Alert, Button, IconButton, Loading, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
-import { PluginPanel } from "./plugin-panel.tsx";
 import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
-import { failure } from "./settings.tsx";
+import { failure } from "./settings-shared.tsx";
+
+const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
 
 /** Reads `--project-shelf-columns` on mount and resize via a callback ref so shelves observe even after conditional mount. */
 function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
@@ -131,7 +132,7 @@ export function Home() {
                 {showContinueSkeleton
                   ? Array.from({ length: continueSkeletonCount }, (_, index) => <ProjectCardSkeleton key={index} />)
                   : live.slice(0, continueColumns).map((project) => (
-                      <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} />
+                      <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} priority />
                     ))}
               </div>
             </section>
@@ -146,7 +147,9 @@ export function Home() {
                 <h2>{page.title}</h2>
               </header>
               <div className="home-plugin-card">
-                <PluginPanel client={engine} plugin={page.plugin} page={page.id} />
+                <Suspense fallback={<Loading />}>
+                  <LazyPluginPanel client={engine} plugin={page.plugin} page={page.id} />
+                </Suspense>
               </div>
             </section>
           ))}

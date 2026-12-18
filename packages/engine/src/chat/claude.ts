@@ -2,7 +2,7 @@
 // stdout. Its permission requests come to us as `can_use_tool` control requests and become questions in the
 // chat. It runs in the project in the chat's permission mode (`auto` by default) with `omg` allowed, while
 // publishing still asks in the engine. The person's own Claude Code settings, sign-in and Skills apply.
-import { envValue, killProgram, spawnProgram, type Message, readRecords } from "../core/process.ts";
+import { envValue, killProcessTree, spawnProgram, type Message, readRecords } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
@@ -223,9 +223,9 @@ function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills">): string[] {
  */
 const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage", "init", "code-review", "simplify", "verify", "goal"]);
 
-/** Claude Code's models, from its answer to `initialize`: no model request is made. */
+/** Claude Code's models, from its answer to `initialize` (falling back to `list_models` when empty): no model request is made. */
 async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
-  const init = await initialize(program, first, start);
+  const init = await initialize(program, first, start, "models");
   const listed: Message[] = init.models ?? [];
   const disabledReason = typeof init.fast_mode_disabled_reason === "string" ? init.fast_mode_disabled_reason : undefined;
   // Headless Claude Code reports `sdk_opt_in_required` until the client opts in via flag settings; other reasons (e.g. org policy) mean fast mode is unavailable.
@@ -248,7 +248,7 @@ async function listModels(program: string, first: string[], start: Omit<StartOpt
 
 /** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
 async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
-  const listed: Message[] = (await initialize(program, first, start)).commands ?? [];
+  const listed: Message[] = (await initialize(program, first, start, "commands")).commands ?? [];
   return listed
     .filter((command) => typeof command.name === "string" && command.name && (!command.builtin || CLAUDE_BUILT_INS.has(command.name)))
     .map((command) => {
@@ -258,23 +258,30 @@ async function listCommands(program: string, first: string[], start: Omit<StartO
 }
 
 /**
- * Claude Code's answer to `initialize` on a short-lived process: no model request is made. With `usage`, also its
- * answer to `get_usage` (the account's plan windows), or none when it couldn't say.
+ * Claude Code's answer to `initialize` on a short-lived process: no model request is made. When `need === "models"`
+ * and `initialize` returns an empty model list, falls back to `list_models` (#1087). With `need === "usage"`, also
+ * requests `get_usage` (the account's plan windows).
  */
-function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, usage = false): Promise<Message> {
+function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, need: "models" | "commands" | "usage"): Promise<Message> {
   return new Promise((resolve, reject) => {
-    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env, ...claudeClientEnvironment() }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], {
+      cwd: start.cwd,
+      env: { ...process.env, ...start.env, ...claudeClientEnvironment() },
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
     let stderr = "";
     let done = false;
     const finish = (error?: Error, answer?: Message) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      void killProgram(child).finally(() => (error ? reject(error) : resolve(answer!)));
+      child.stdin?.end();
+      void killProcessTree(child, { graceMs: 1_500 }).finally(() => (error ? reject(error) : resolve(answer!)));
     };
     let listed: Message | undefined;
     const timer = setTimeout(
-      () => finish(new Error(listed ? "Claude Code didn't read usage limits in time." : "Claude Code didn't list its models in time.")),
+      () => finish(new Error(listed && need === "usage" ? "Claude Code didn't read usage limits in time." : "Claude Code didn't list its models in time.")),
       MODELS_TIMEOUT_MS,
     );
     child.once("error", (cause) => finish(new Error(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"))));
@@ -283,13 +290,23 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
     child.once("exit", (code) => finish(new Error(`Claude Code quit (${code}) before listing its models${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)}` : "."}`)));
     readRecords(child.stdout!, (message) => {
       if (message.type !== "control_response") return;
-      if (message.response?.request_id === "usage" && listed) {
+      const requestId = message.response?.request_id;
+      if (requestId === "usage" && listed) {
         if (message.response.subtype !== "success") {
           return finish(new Error(String(message.response.error ?? "Claude Code couldn't read usage limits.")));
         }
         return finish(undefined, { ...listed, usage: message.response.response ?? {} });
       }
-      if (message.response?.request_id !== "models") return;
+      if (requestId === "list_models" && listed) {
+        if (message.response.subtype !== "success") {
+          const reason = String(message.response.error ?? "");
+          if (/unknown|unsupported|unrecognized|not found/i.test(reason)) return finish(undefined, listed);
+          return finish(new Error(reason || "Claude Code couldn't list its models."));
+        }
+        const answer: Message = message.response.response ?? {};
+        return finish(undefined, { ...listed, models: Array.isArray(answer.models) ? answer.models : listed.models });
+      }
+      if (requestId !== "models") return;
       if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
       const answer: Message = message.response.response ?? {};
       listed = {
@@ -298,8 +315,15 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
         ...(typeof answer.fast_mode_state === "string" ? { fast_mode_state: answer.fast_mode_state } : {}),
         ...(typeof answer.fast_mode_disabled_reason === "string" ? { fast_mode_disabled_reason: answer.fast_mode_disabled_reason } : {}),
       };
-      if (!usage) return finish(undefined, listed);
-      child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
+      if (need === "models" && !listed.models.length) {
+        child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "list_models", request: { subtype: "list_models" } })}\n`);
+        return;
+      }
+      if (need === "usage") {
+        child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
+        return;
+      }
+      return finish(undefined, listed);
     });
     child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`);
   });
@@ -431,7 +455,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     },
     async limits(start) {
       const [program, ...first] = options.command ?? [claudePath()];
-      return claudeUsageLimits((await initialize(program!, first, start, true)).usage?.rate_limits);
+      return claudeUsageLimits((await initialize(program!, first, start, "usage")).usage?.rate_limits);
     },
     answer(answer) {
       const [program, ...first] = options.command ?? [claudePath()];
@@ -466,7 +490,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         ...mcpConfig(mcp.servers),
       ];
       const env = { ...process.env, ...start.env, ...mcp.env, ...claudeClientEnvironment(start.identifyAsOhMyGame), OMG_WAIT: String(COMMAND_WAIT_S) };
-      const child = spawnProgram(program!, args, { cwd: start.cwd, env: withGateway(env, start.model), stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program!, args, { cwd: start.cwd, env: withGateway(env, start.model), stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
       return new ClaudeSession(child, program!, start, sink);
     },
   };

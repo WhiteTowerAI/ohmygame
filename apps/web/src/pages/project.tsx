@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
-import { engine, fileUrl, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
+import { engine, fileUrl, fileVersion, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, useGenerating } from "../engine.ts";
 import { previewErrorFile } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
@@ -50,7 +50,6 @@ import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
-import { waitsForAnswer } from "./chat-thread.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -244,9 +243,12 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         .catch(fail),
     [client, fail],
   );
-  // Request sequence guards so an older response finishing late never overwrites fresher assets/files.
+  // Request sequence guards so an older response finishing late never overwrites fresher assets/files/git state.
   const assetsSeq = useRef(0);
   const filesSeq = useRef(0);
+  const gitSeq = useRef(0);
+  const assetsShownRef = useRef(false);
+  const filesShownRef = useRef(false);
   const loadAssets = useCallback(() => {
     const seq = ++assetsSeq.current;
     void client
@@ -267,19 +269,23 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         setFolders(data.folders ?? []);
       })
       .catch(fail);
+  }, [client, fail]);
+  const loadGit = useCallback(() => {
+    const seq = ++gitSeq.current;
     void client.run("file_changes", {}).then(
       (result) => {
-        if (seq === filesSeq.current) setGit(result.data as GitState);
+        if (seq === gitSeq.current) setGit(result.data as GitState);
       },
       (cause: unknown) => {
-        if (seq === filesSeq.current) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
+        if (seq === gitSeq.current) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
       },
     );
-  }, [client, fail]);
+  }, [client]);
   const loadContents = useCallback(() => {
-    loadAssets();
     loadFiles();
-  }, [loadAssets, loadFiles]);
+    if (assetsShownRef.current) loadAssets();
+    if (filesShownRef.current) loadGit();
+  }, [loadFiles, loadAssets, loadGit]);
   const jobs = useGenerating(paid, project.root, loadContents);
   const [designReference, setDesignReference] = useState<DesignReference>();
   const designRename = useRef<(from: string, to: string) => void>(() => {});
@@ -346,8 +352,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       void loadPreview();
       void loadPlaytest();
     }
-    loadContents();
-  }, [pluginProject, loadPreview, loadPlaytest, loadContents]);
+    loadFiles();
+  }, [pluginProject, loadPreview, loadPlaytest, loadFiles]);
 
   // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
   const front: PanelId = kind === "plugin" || project.plugin ? "plugin" : kind === "assets" ? "canvas" : "game";
@@ -524,7 +530,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         const files = changed.files ?? [];
         const touchedGame = !files.length || files.some((file) => !file.startsWith(".ohmygame/"));
         if (touchedGame) loadContents();
-        else loadAssets();
+        else if (assetsShownRef.current) loadAssets();
         return;
       }
       const data = event.data as { project?: string; status?: string };
@@ -554,7 +560,19 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setCodeFile(path);
     show("files");
   }, [show]);
-  const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false });
+  const fileVersions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const asset of assets ?? []) {
+      const version = fileVersion(asset);
+      if (version) map.set(asset.path, version);
+    }
+    for (const file of files ?? []) {
+      const version = fileVersion(file);
+      if (version) map.set(file.path, version);
+    }
+    return map;
+  }, [files, assets]);
+  const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false, fileVersions });
   const toggleRail = () => {
     if (narrow) setNarrowRailOpen((open) => !open);
     else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
@@ -565,27 +583,28 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>();
   const phoneBeside = useRef<PanelId>(phoneActive);
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
-  const canvasShown = narrow ? phoneBeside.current === "canvas" : visiblePanels(layout, maximized).includes("canvas");
-  const assetsShown = narrow ? phoneActive === "assets" : visiblePanels(layout, maximized).includes("assets");
-  const assetsShownRef = useRef(assetsShown);
+  const shownPanels = narrow ? undefined : visiblePanels(layout, maximized);
+  const canvasShown = narrow ? phoneBeside.current === "canvas" : shownPanels!.includes("canvas");
+  const assetsShown = narrow ? phoneActive === "assets" : shownPanels!.includes("assets");
+  const filesShown = narrow ? phoneActive === "files" : shownPanels!.includes("files");
   assetsShownRef.current = assetsShown;
-  // Opening or switching back to Assets re-reads immediately so files added before the watcher/stream settled appear at once.
-  const assetsMounted = useRef(false);
+  filesShownRef.current = filesShown;
+  // Opening or switching back to Assets or Code re-reads immediately so files and Git changes are fresh on entry.
   useEffect(() => {
-    if (!assetsMounted.current) {
-      assetsMounted.current = true;
-      return;
-    }
     if (assetsShown) loadAssets();
   }, [assetsShown, loadAssets]);
+  useEffect(() => {
+    if (filesShown) loadGit();
+  }, [filesShown, loadGit]);
   useEffect(() => {
     const onFocus = () => {
       void refreshProjects();
       if (assetsShownRef.current) loadAssets();
+      if (filesShownRef.current) loadGit();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [loadAssets]);
+  }, [loadAssets, loadGit]);
 
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
@@ -755,7 +774,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   // Fix it: prefill the error into the chat composer so the person can review or add context before sending.
   const askToFix = (what: "start" | "crash", error: string) =>
     prefillChat(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`);
-  const chatAttention = chat.items.some(waitsForAnswer);
+  const chatAttention = chat.attention;
   const chatRunning = chat.status === "working" || chat.status === "waiting";
   const chatInputNode = (
     <ChatInput
@@ -776,7 +795,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         onPrompt={prefillChat}
       />
     ),
-    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} />,
+    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} fileVersions={fileVersions} />,
     game: () => (
       <GamePanel
         title={projectDisplayName(project)}
@@ -1191,6 +1210,7 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
             })()
           : null}
         <Dock
+          project={project.root}
           layout={layout}
           panels={registry}
           onChange={changeLayout}
@@ -1299,10 +1319,11 @@ export type OpenFile = (path: string, details?: ReactNode, gallery?: readonly Me
 export function useOpenFile(
   root: string,
   onMade?: () => void,
-  options?: { onOpenCode?: (path: string) => void; editable?: boolean },
+  options?: { onOpenCode?: (path: string) => void; editable?: boolean; fileVersions?: ReadonlyMap<string, string> },
 ): [OpenFile, ReactNode] {
   const onOpenCode = options?.onOpenCode;
   const editable = options?.editable ?? true;
+  const fileVersions = options?.fileVersions;
   const [shown, setShown] = useState<{ items: MediaItem[]; index: number }>();
   const toast = useToast();
   const openFile = useCallback<OpenFile>(
@@ -1345,8 +1366,13 @@ export function useOpenFile(
     toast({ title: paths.length === 1 ? t("assets.saved", { path: paths[0]! }) : t("assets.made", { count: paths.length }) });
   };
   const kind = MEDIA[extensionOf(path)];
+  const version = fileVersions?.get(path);
   const dialog = viewable(path) ? (
-    <ModelDialog url={fileUrl(root, path)} name={name} details={details} nav={nav} onClose={close} />
+    editable ? (
+      <ModelWithToolsDialog root={root} path={path} version={version} name={name} details={details} nav={nav} onClose={close} onSaved={made} />
+    ) : (
+      <ModelDialog url={fileUrl(root, path, version)} name={name} editable={false} details={details} nav={nav} onClose={close} />
+    )
   ) : kind === "video" ? (
     <VideoDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={(saved) => made([saved])} />
   ) : kind === "image" ? (
@@ -1356,7 +1382,7 @@ export function useOpenFile(
       <ImageDialog root={root} path={path} editable={false} details={details} nav={nav} onClose={close} onSaved={made} />
     )
   ) : (
-    <AudioDialog root={root} path={path} details={details} nav={nav} onClose={close} />
+    <AudioDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} />
   );
   return [openFile, dialog];
 }
@@ -1365,6 +1391,12 @@ export function useOpenFile(
 function PictureDialog(props: { root: string; path: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
+}
+
+/** A project 3D model in the viewer, with the tools there are for 3D models. */
+function ModelWithToolsDialog({ version, ...props }: { root: string; path: string; version?: string; name: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
+  const tools = useMediaTools(props.root);
+  return <ModelDialog {...props} url={fileUrl(props.root, props.path, version)} tools={tools.filter((tool) => tool.media.includes("3d"))} />;
 }
 
 /** Formats seconds as `m:ss` (or `h:mm:ss`) for audio viewer metadata. */
@@ -1377,15 +1409,15 @@ function formatAudioDuration(seconds: number): string {
 }
 
 /** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
-function AudioDialog({ root, path, details, nav, onClose }: { root: string; path: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
-  const url = fileUrl(root, path);
+function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
+  const url = fileUrl(root, path, version);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const ext = extensionOf(path).toUpperCase();
   const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
   const duration = loaded?.url === url ? loaded.seconds : undefined;
   const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatAudioDuration(duration) : undefined].filter(Boolean).join(" · ");
   return (
-    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog">
+    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog" backdropClassName="ui-backdrop-viewer">
       <div className="image-viewer">
         <div className="audio-viewer-stage">
           <span className="audio-viewer-mark" aria-hidden="true">

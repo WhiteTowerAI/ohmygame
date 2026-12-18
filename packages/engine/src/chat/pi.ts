@@ -385,7 +385,7 @@ export function piDriver(options: PiOptions = {}): AgentDriver {
       const resume = from ? sessionFile(sessions, from, start.cwd) : undefined;
       const mcp = piMcp(env.PI_CODING_AGENT_DIR!, start.mcp ?? []);
       const args = [...first, "--mode", "rpc", "--session-dir", sessions, ...(resume ? ["--session", resume] : []), "-e", extensionFile(env.PI_CODING_AGENT_DIR!, "confirm"), "-e", extensionFile(env.PI_CODING_AGENT_DIR!, "attribution"), ...skillArgs(start), "--append-system-prompt", withInstructions(INSTRUCTIONS, start)];
-      const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program!, args, { cwd: start.cwd, env: { ...process.env, ...env, ...mcp, OMG_WAIT: String(COMMAND_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
       return new PiSession(child, program!, start, sink, Boolean(from && !resume), Boolean(resume));
     },
   };
@@ -514,6 +514,7 @@ async function asking<T>(
     cwd: start.cwd,
     env: { ...process.env, ...piEnv(start.env), ...extra.env },
     stdio: ["pipe", "pipe", "pipe"],
+    detached: process.platform !== "win32",
   });
   const session = new PiSession(child, program!, start, QUIET);
   const onAbort = () => void session.close();

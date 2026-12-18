@@ -12,7 +12,7 @@ import { TAR } from "../packages/engine/src/core/process.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { ENDPOINT_FILE, type Catalog, type Endpoint, type PluginEventData } from "../packages/protocol/src/index.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, programFile, writeProgram } from "./fakes.ts";
+import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, PIXEL, programFile, writeProgram } from "./fakes.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, `crates/omg/target/debug/omg${process.platform === "win32" ? ".exe" : ""}`);
@@ -615,7 +615,7 @@ describe("with the engine", () => {
     };
     // Travels: the game, its canvas and generated media; the chats when asked for. Stays: dependencies, history, keys, running state.
     for (const file of [".ohmygame/canvas/index.json", ".ohmygame/chats/c1.jsonl", ".ohmygame/media/generated/hero.png", ".ohmygame/assets.json", ".env.example"]) put(file);
-    for (const file of ["node_modules/lib/index.js", ".git/HEAD", ".tmp/cache.txt", ".env", ".env.local", ".ohmygame/jobs/j1.json", ".ohmygame/playtest/1/shot.png", ".ohmygame/share.json", "assets/.DS_Store"]) put(file);
+    for (const file of ["node_modules/lib/index.js", ".git/HEAD", ".tmp/cache.txt", ".env", ".env.local", ".ohmygame/jobs/j1.json", ".ohmygame/playtest/1/shot.png", ".ohmygame/share.json", ".ohmygame/.ohmygame-install-pending", "assets/.DS_Store"]) put(file);
     const exported = run({ home, cwd: game }, ["export", "--json"]);
     expect(exported.code).toBe(0);
     expect(JSON.parse(exported.stdout).result).toMatchObject({ text: expect.stringContaining("The chats aren't in it (--chats adds them)."), data: { file: path.join(home, "packed.zip"), files: 8 } });
@@ -699,10 +699,21 @@ describe("with the engine", () => {
     const gameOnly = await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ root, game: "1" })}`, { headers: { authorization: `Bearer ${endpoint.token}` } });
     expect((await unzip(Buffer.from(await gameOnly.arrayBuffer()), path.join(home, "page-game"), { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual(shared.map((file) => `packed/${file}`));
     const exports = () => readdirSync(os.tmpdir()).filter((name) => name.startsWith("omg-export-")).length;
-    for (let tries = 0; exports() > before && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    const archiveCache = path.join(home, "cache", "archives");
+    const cachedArchives = () => (existsSync(archiveCache) ? readdirSync(archiveCache).length : 0);
+    for (let tries = 0; (exports() > before || cachedArchives() > 0) && tries < 50; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
     expect(exports()).toBe(before);
+    expect(cachedArchives()).toBe(0);
     expect((await fetch(`${endpoint.url}/v1/project-export?root=${encodeURIComponent(theirs)}`, { headers: { authorization: `Bearer ${endpoint.token}` } })).status).toBe(404);
     expect((await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ root })}`)).status).toBe(401);
+    const ticketed = run({ home, cwd: home }, ["export", "--roots", root, "--ticket", "--json"]);
+    expect(ticketed.code, ticketed.stderr).toBe(0);
+    const ticketData = JSON.parse(ticketed.stdout).result.data as { ticket: string; name: string; exported: string[]; failed: string[] };
+    expect(ticketData).toMatchObject({ name: "packed.zip", exported: [root], failed: [] });
+    const fromTicket = await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ ticket: ticketData.ticket })}`, { headers: { authorization: `Bearer ${endpoint.token}` } });
+    expect([fromTicket.status, fromTicket.headers.get("content-disposition")]).toEqual([200, `attachment; filename="packed.zip"; filename*=UTF-8''packed.zip`]);
+    expect((await unzip(Buffer.from(await fromTicket.arrayBuffer()), path.join(home, "page-ticket"), { maxFiles: 100, maxBytes: 10_000_000 })).sort()).toEqual(await zipped("packed.zip"));
+    expect((await fetch(`${endpoint.url}/v1/project-export?${new URLSearchParams({ ticket: ticketData.ticket })}`, { headers: { authorization: `Bearer ${endpoint.token}` } })).status).toBe(404);
   });
 
   test("a plugin's template starts a project: omg plugin add, omg templates, omg new --template", () => {
@@ -887,10 +898,10 @@ describe("with the engine", () => {
     expect(omg("plugin", "remove", "opencode", "--yes").code).not.toBe(0);
     // The name wins over a folder of that name where the command runs.
     mkdirSync(path.join(home, "openrouter"));
-    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.2, which comes with OhMyGame: ") });
-    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.2") });
+    expect(omg("plugin", "add", "openrouter")).toMatchObject({ code: 7, stdout: expect.stringContaining("Install openrouter 0.1.3, which comes with OhMyGame: ") });
+    expect(omg("plugin", "add", "openrouter", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed openrouter 0.1.3") });
     // Up to date: it says so without asking for --yes.
-    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.2 is the newest that comes with this OhMyGame." });
+    expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.3 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
     // Installed, what it makes comes from the entries it loaded.
     expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", categories: ["gateway"], provides: ["image", "video"] })]);
@@ -1022,7 +1033,10 @@ describe("with the engine", () => {
     mkdirSync(crate);
     const here = (...args: string[]) => run({ home, cwd: crate }, args);
     expect(here("init").code).toBe(0);
-    for (const [name, version] of [["meshy", "0.1.2"], ["tripo", "0.1.1"], ["hyper3d", "0.1.1"]]) expect(omg("plugin", "add", name!, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} ${version}`) });
+    for (const [name, version] of [["meshy", "0.2.0"], ["tripo", "0.2.0"], ["hyper3d", "0.2.0"]]) expect(omg("plugin", "add", name!, "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining(`Installed ${name} ${version}`) });
+    expect(JSON.parse(omg("schema", "meshy", "animate").stdout)).toMatchObject({ tool: { media: ["3d"], title: { en: "Animate (Meshy)" } } });
+    expect(JSON.parse(omg("schema", "tripo", "remesh").stdout)).toMatchObject({ tool: { media: ["3d"], title: { en: "Remesh (Tripo)" } } });
+    expect(JSON.parse(omg("schema", "hyper3d", "balance").stdout)).toMatchObject({ name: "hyper3d_balance", risk: "read" });
     const models = omg("models", "3d");
     expect(models.stdout).toContain("meshy/latest");
     expect(models.stdout).toContain("meshy/meshy-t2.5");
@@ -1703,7 +1717,13 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "edit", "1", "recall this", "--conflicts", "overwrite"])).toMatchObject({ code: 0, stdout: "↺ Went back to before [1] and sent the message changed; what came after is folded above\nFake agent: I remember: recall this" });
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout.split("\n").slice(1, 4)).toEqual([expect.stringContaining("↺ Went back to before [1]"), expect.stringMatching(/^You \[\d+\]: recall this$/), "Fake agent: I remember: recall this"]);
-    expect(run({ home, cwd: game }, ["chat", "branch"])).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Started chat [a-z0-9]+: use a tool \(branch\)$/) });
+    const branchOut = run({ home, cwd: game }, ["chat", "branch"]);
+    expect(branchOut).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Started chat [a-z0-9]+: use a tool \(branch\)$/) });
+    const branchId = /Started chat ([a-z0-9]+):/.exec(branchOut.stdout)![1]!;
+    expect(run({ home, cwd: game }, ["chat", "edit", "1", "plan it", "--chat", branchId, "--plan", "--model", "fake-large", "--effort", "high"])).toMatchObject({
+      code: 0,
+      stdout: expect.stringContaining("Fake agent's plan:"),
+    });
     // A message for later is listed with the chat, and taken out by its id.
     const later = run({ home, cwd: game }, ["chat", "later", "2h", "check the build"]);
     expect(later).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Later \[l[0-9a-f]+\] at .+: check the build \(omg chat unschedule (l[0-9a-f]+) takes it out\)$/) });
@@ -2343,7 +2363,7 @@ describe("with the engine", () => {
       // The settings page downloads the same zip.
       const endpoint = JSON.parse(readFileSync(path.join(doctorHome, "run/endpoint.json"), "utf8")) as { url: string; token: string };
       const download = await fetch(`${endpoint.url}/v1/doctor-bundle`, { headers: { authorization: `Bearer ${endpoint.token}` } });
-      expect([download.status, download.headers.get("content-type"), download.headers.get("content-disposition")]).toEqual([200, "application/zip", expect.stringMatching(/^attachment; filename="ohmygame-diagnostics-\d{4}-\d\d-\d\d\.zip"$/)]);
+      expect([download.status, download.headers.get("content-type"), download.headers.get("content-disposition")]).toEqual([200, "application/zip", expect.stringMatching(/^attachment; filename="ohmygame-diagnostics-\d{4}-\d\d-\d\d\.zip"; filename\*=UTF-8''ohmygame-diagnostics-\d{4}-\d\d-\d\d\.zip$/)]);
       const downloaded = path.join(doctorHome, "downloaded");
       expect((await unzip(Buffer.from(await download.arrayBuffer()), downloaded, { maxFiles: 10, maxBytes: 10_000_000 })).sort()).toEqual(["doctor.txt", "engine.log", "settings.txt"]);
       expect(readFileSync(path.join(downloaded, "engine.log"), "utf8")).not.toContain(token);
@@ -2620,9 +2640,19 @@ describe("generating", () => {
       { op: "connect", from: "ship", to: "wreck" },
     ];
     expect(withCodex("canvas", "edit", "--input", JSON.stringify({ edits })).code).toBe(0);
-    expect(withCodex("canvas", "gen", "ship", "--yes").stdout).toMatch(/^ship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
-    // Several at once: wreck waits for ship's new picture.
-    expect(withCodex("canvas", "gen", "wreck", "ship", "--yes").stdout).toMatch(/^wreck: \.ohmygame\/media\/codex\/codex-.+\.png\nship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
+    const jobCount = () => readdirSync(path.join(game, ".ohmygame/jobs")).filter((name) => name.endsWith(".json")).length;
+    const beforeCanvasGen = jobCount();
+    const firstShip = withCodex("canvas", "gen", "ship", "--yes").stdout;
+    expect(firstShip).toMatch(/^ship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
+    expect(jobCount()).toBe(beforeCanvasGen + 1);
+    // Several at once: ship reuses its matching output while wreck runs against it; --force runs fresh.
+    const batchOut = withCodex("canvas", "gen", "wreck", "ship", "--yes").stdout;
+    expect(batchOut).toMatch(/^wreck: \.ohmygame\/media\/codex\/codex-.+\.png\nship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
+    expect(batchOut.split("\n")[1]).toBe(firstShip);
+    expect(jobCount()).toBe(beforeCanvasGen + 2);
+    const forcedShip = withCodex("canvas", "gen", "ship", "--force", "--yes").stdout;
+    expect(forcedShip).toMatch(/^ship: \.ohmygame\/media\/codex\/codex-.+\.png$/);
+    expect(jobCount()).toBe(beforeCanvasGen + 3);
     const read = withCodex("canvas", "read").stdout;
     expect(read).toContain("ship");
     expect(read).toContain("brief");
@@ -2668,6 +2698,58 @@ describe("generating", () => {
     const rejected = withCodex("gen", "video", "sync beat", "--model", "clips/frames", "--videos", "clip-ref.mp4", "--yes");
     expect(rejected.code).not.toBe(0);
     expect(rejected.stderr).toContain("clips/frames takes no videos.");
+  });
+
+  test("custom providers: keyless local discovery and openai-images reference edits work through omg", async () => {
+    const seen: { path: string; multipart: boolean; hasMask: boolean; auth?: string }[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk as Buffer);
+      const raw = Buffer.concat(chunks);
+      if (req.url === "/v1/models") {
+        seen.push({ path: req.url, multipart: false, hasMask: false, auth: req.headers.authorization });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ object: "list", data: [{ id: "llama3.2:latest" }] }));
+        return;
+      }
+      const multipart = (req.headers["content-type"] ?? "").startsWith("multipart/form-data");
+      const text = raw.toString("latin1");
+      seen.push({ path: req.url ?? "", multipart, hasMask: multipart && text.includes('name="mask"'), auth: req.headers.authorization });
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ data: [{ b64_json: PIXEL }] }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+    const editGame = path.join(genHome, "custom-edit-game");
+    mkdirSync(editGame);
+    try {
+      expect(run({ home: genHome, cwd: editGame }, ["init"]).code).toBe(0);
+      writeFileSync(path.join(editGame, "ref.png"), Buffer.from(PIXEL, "base64"));
+      writeFileSync(path.join(editGame, "mask.png"), Buffer.from(PIXEL, "base64"));
+
+      // Keyless local provider (Ollama) discovers models with no Authorization header.
+      const addedLocal = await runAsync({ home: genHome }, ["provider", "add", "Ollama", url]);
+      expect(addedLocal).toMatchObject({ code: 0, stdout: expect.stringContaining("Added Ollama (ollama): 1 model, llama3.2:latest") });
+      expect(seen.at(-1)).toEqual({ path: "/v1/models", multipart: false, hasMask: false, auth: undefined });
+
+      // Custom openai-images provider routes text-only to /images/generations and --images + mask to multipart /images/edits.
+      const addedImg = await runAsync({ home: genHome }, ["provider", "add", "Edit Lab", url, "img-1", "--api", "openai-images", "--key", "lab-key"]);
+      expect(addedImg).toMatchObject({ code: 0, stdout: expect.stringContaining("Added Edit Lab (edit-lab)") });
+
+      const gen = await runAsync({ home: genHome, cwd: editGame }, ["gen", "image", "a star", "--model", "edit-lab/img-1", "--aspect-ratio", "16:9", "--yes"]);
+      expect(gen).toMatchObject({ code: 0, stdout: expect.stringContaining("Drew it with Edit Lab img-1:") });
+      expect(seen.at(-1)).toEqual({ path: "/v1/images/generations", multipart: false, hasMask: false, auth: "Bearer lab-key" });
+
+      const edit = await runAsync({ home: genHome, cwd: editGame }, ["gen", "image", "paint blue", "--model", "edit-lab/img-1", "--images", "ref.png", "--options", '{"mask":"mask.png"}', "--yes"]);
+      expect(edit).toMatchObject({ code: 0, stdout: expect.stringContaining("Drew it with Edit Lab img-1:") });
+      expect(seen.at(-1)).toEqual({ path: "/v1/images/edits", multipart: true, hasMask: true, auth: "Bearer lab-key" });
+
+      expect(withCodex("provider", "remove", "ollama").code).toBe(0);
+      expect(withCodex("provider", "remove", "edit-lab").code).toBe(0);
+    } finally {
+      server.close();
+      rmSync(editGame, { recursive: true, force: true });
+    }
   });
 });
 

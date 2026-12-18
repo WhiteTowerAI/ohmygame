@@ -248,12 +248,26 @@ export class ProjectRegistry {
   }
 }
 
+const PLAYTEST_SHOT = /^(\d+)(?:-p(\d+))?\.(jpe?g|png)$/i;
+
+/** Filters and sorts playtest screenshot filenames (single-player and multiplayer, JPEG and legacy PNG) in capture order. */
+export function sortPlaytestShots(files: readonly string[]): string[] {
+  const parsed: { file: string; index: number; player: number }[] = [];
+  for (const file of files) {
+    const match = PLAYTEST_SHOT.exec(file);
+    if (!match) continue;
+    parsed.push({ file, index: Number(match[1]), player: match[2] ? Number(match[2]) : 0 });
+  }
+  parsed.sort((a, b) => a.index - b.index || a.player - b.player || a.file.localeCompare(b.file));
+  return parsed.map((entry) => entry.file);
+}
+
 export async function latestShot(root: string): Promise<string | undefined> {
   const runs = path.join(root, ".ohmygame", "playtest");
   const names = (await readdir(runs).catch(() => [] as string[])).sort().reverse();
   for (const name of names) {
-    const shots = (await readdir(path.join(runs, name)).catch(() => [] as string[])).filter((file) => /^\d+\.png$/.test(file));
-    if (shots.length) return path.join(runs, name, shots.sort((a, b) => Number.parseInt(b) - Number.parseInt(a))[0]!);
+    const shots = sortPlaytestShots(await readdir(path.join(runs, name)).catch(() => [] as string[]));
+    if (shots.length) return path.join(runs, name, shots.at(-1)!);
   }
   return undefined;
 }

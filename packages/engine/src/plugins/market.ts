@@ -161,6 +161,8 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
   const index = raw as { schemaVersion?: number; versions?: IndexedVersion[]; repositories?: Record<string, { stars?: number }>; featured?: unknown };
   if (!index || index.schemaVersion !== 3 || !Array.isArray(index.versions)) throw new Error("the plugin index isn't one OhMyGame reads");
   const newest = new Map<string, MarketPlugin>();
+  // A repository's stars belong to a plugin only when no other signed plugin shares that repository.
+  const repoPlugins = new Map<string, Set<string>>();
   for (const version of index.versions) {
     const { plugin, release } = version ?? {};
     if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id) || typeof version.version !== "string" || !version.version) continue;
@@ -169,7 +171,12 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
     if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== publisherOwner(owner)) continue;
     if (release.id !== plugin.id || release.version !== version.version || !words(plugin.description, 500) || (plugin.displayName !== undefined && !words(plugin.displayName, 60))) continue;
     if (!(release.size > 0 && release.size <= MAX_ARCHIVE_BYTES) || !/^[0-9a-f]{64}$/.test(release.sha256) || !https(release.url)) continue;
-    if (!signed(release) || tooNew(plugin, appRelease)) continue;
+    if (!signed(release)) continue;
+    const repoKey = version.repository.toLowerCase();
+    let owners = repoPlugins.get(repoKey);
+    if (!owners) repoPlugins.set(repoKey, (owners = new Set()));
+    owners.add(plugin.id.toLowerCase());
+    if (tooNew(plugin, appRelease)) continue;
     const kept = newest.get(plugin.id);
     if (kept && !newer(version.version, kept.version)) continue;
     const { about: rawAbout, homepage: rawHomepage, try: rawTry, pages: rawPages, templates: rawTemplates, skills: rawSkills, agents: rawAgents, ...base } = plugin;
@@ -215,11 +222,18 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
       repository: version.repository,
       release,
       ...(https(version.github) ? { github: version.github } : {}),
-      ...(typeof index.repositories?.[version.repository]?.stars === "number" ? { stars: index.repositories[version.repository]!.stars } : {}),
     });
   }
   const featured = Array.isArray(index.featured) ? index.featured.filter((id): id is string => typeof id === "string" && newest.has(id)) : [];
-  return { plugins: [...newest.values()].sort((a, b) => (b.stars ?? 0) - (a.stars ?? 0) || a.id.localeCompare(b.id)), featured };
+  const plugins = [...newest.values()]
+    .map((plugin) => {
+      const stars = index.repositories?.[plugin.repository]?.stars;
+      return typeof stars === "number" && Number.isFinite(stars) && stars >= 0 && repoPlugins.get(plugin.repository.toLowerCase())?.size === 1
+        ? { ...plugin, stars }
+        : plugin;
+    })
+    .sort((a, b) => (b.stars ?? 0) - (a.stars ?? 0) || a.id.localeCompare(b.id));
+  return { plugins, featured };
 }
 
 interface Kept {

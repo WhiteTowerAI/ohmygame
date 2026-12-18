@@ -31,6 +31,7 @@ const NAMES = new Set([
   "ohmygame:model-recents",
   "ohmygame:chat-permission",
   "ohmygame:new-game-kind",
+  "ohmygame:canvas-views",
   "omg.onboarding",
   "omg.letterSeen",
 ]);

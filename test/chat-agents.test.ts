@@ -607,11 +607,89 @@ describe.each(AGENTS)("$title", (agent) => {
     }
   });
 
-  test("a request it tries again by itself shows as one note, changed for each try", async () => {
+  test("a request it tries again by itself streams as one transient note on SSE, clears on recovery, and stays out of .jsonl", async () => {
+    const retryEvents: ChatItem[] = [];
+    const controller = new AbortController();
+    const reading = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "note" && item.about === "retrying") retryEvents.push(item);
+        }
+      }
+    })();
     const turn = await send("busy");
-    const notes = turn.items.filter((item) => item.kind === "note");
-    expect(notes).toEqual([expect.objectContaining({ about: "retrying", text: agent.retryDetail })]);
+    await vi.waitFor(() => expect(retryEvents.some((item) => item.kind === "note" && item.text === "")).toBe(true));
+    controller.abort();
+    await reading.catch(() => {});
+    expect(new Set(retryEvents.map((item) => item.id)).size).toBe(1);
+    expect(retryEvents.map((item) => (item.kind === "note" ? item.text : ""))).toContain(agent.retryDetail);
+    expect(retryEvents.at(-1)).toMatchObject({ about: "retrying", text: "" });
+    expect(turn.items.filter((item) => item.kind === "note")).toEqual([]);
     expect(texts(turn.items).at(-1)).toBe("agent:You said: busy");
+    const jsonl = readFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), "utf8");
+    expect(jsonl).not.toContain('"retrying"');
+  });
+
+  test.runIf(agent.name === "codex")("Codex parity: preserves fileChange diff & partial failure (#1364), imports inline imageGeneration (#318), and steers/falls back async questions (#1076)", async () => {
+    // 1. fileChange preserves change.diff on success and surfaces partial failure on failed batch.
+    const edited = await send("edit");
+    const editTool = edited.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(editTool).toMatchObject({ status: "done", title: "Edited notes.txt" });
+    expect(editTool?.detail).toContain("Added notes.txt");
+    expect(editTool?.detail).toContain("+notes");
+
+    const partial = await send("edit partial");
+    const partialTool = partial.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(partialTool).toMatchObject({ status: "failed", title: "Edited ok.txt, bad.txt" });
+    expect(partialTool?.detail).toContain("partially failed");
+    expect(partialTool?.detail).toContain("bad.txt (failed: permission denied)");
+
+    // 2. Built-in imageGeneration in a Codex chat turn saves the PNG under .ohmygame/media/codex/ and attaches it to the step.
+    const drawn = await send("draw inline");
+    const imgTool = drawn.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool");
+    expect(imgTool).toMatchObject({ status: "done", title: "Generated an image", step: { action: "other", name: "codex_image" } });
+    expect(imgTool?.files).toHaveLength(1);
+    expect(imgTool?.files?.[0]).toMatch(/^\.ohmygame\/media\/codex\/codex-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
+    expect(existsSync(path.join(project, imgTool!.files![0]!))).toBe(true);
+
+    // 3a. Async requestUserInput (`delivery === "async"`): answering steers the active turn via turn/steer (no auto-answer timer).
+    const seenQuestions: ChatItem[] = [];
+    const controller = new AbortController();
+    const watching = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "questions") seenQuestions.push(item);
+        }
+      }
+    })();
+    const pendingSteer = client.run("chat_send", { text: "async ask" });
+    await vi.waitFor(() => expect(seenQuestions.length).toBeGreaterThan(0));
+    const asyncCard = seenQuestions[0] as Extract<ChatItem, { kind: "questions" }>;
+    expect(asyncCard.answerAt).toBeUndefined();
+    await client.run("chat_answer", { question: asyncCard.id, answers: { genre: ["Puzzle"] } });
+    const steeredTurn = (await pendingSteer).data as Turn;
+    expect(texts(steeredTurn.items).at(-1)).toContain('Async steered: [{"question":"Which genre?","answer":"Puzzle"}]');
+    // Answered async question does not duplicate the raw fallback message text.
+    expect(steeredTurn.items.filter((item) => item.kind === "agent" && item.text.includes("Which genre should we make?"))).toEqual([]);
+
+    // 3b. Async question unanswered when the turn ends leaves the message Codex sent readable in the chat.
+    const unanswered = await send("async ask quick");
+    expect(unanswered.items.some((item) => item.kind === "agent" && item.text.includes("Which genre should we make?"))).toBe(true);
+
+    controller.abort();
+    await watching.catch(() => {});
+  });
+
+  test.runIf(agent.name === "claude")("Claude Code falls back to list_models when initialize returns empty models (#1087)", async () => {
+    process.env.FAKE_CLAUDE_LIST_MODELS = "1";
+    try {
+      const { models } = (await client.run("chat_models", { agent: "claude", refresh: true })).data as { models: ChatModel[] };
+      expect(models.map((each) => each.id)).toEqual(["default", "sonnet"]);
+    } finally {
+      delete process.env.FAKE_CLAUDE_LIST_MODELS;
+    }
   });
 
   test("an effort level is kept for later messages; another model starts at its own, and default goes back to it", async () => {
@@ -902,7 +980,7 @@ test("closing a stuck agent waits for the forced process-tree stop after the wra
   const agent = new AgentProcess(child, { title: "Agent", notRun: (error) => error.message, record: () => {}, exited: () => {} });
   let finish!: () => void;
   const stopping = new Promise<void>((resolve) => (finish = resolve));
-  const kill = vi.spyOn(processes, "killProgram").mockImplementation(() => {
+  const kill = vi.spyOn(processes, "killProcessTree").mockImplementation(() => {
     child.emit("exit", null, "SIGKILL");
     return stopping;
   });
@@ -912,7 +990,7 @@ test("closing a stuck agent waits for the forced process-tree stop after the wra
     let closed = false;
     const closing = agent.close(false).then(() => (closed = true));
     await vi.runOnlyPendingTimersAsync();
-    expect(kill).toHaveBeenCalledWith(child, "SIGKILL");
+    expect(kill).toHaveBeenCalledWith(child, { force: true });
     expect(closed).toBe(false);
     finish();
     await closing;
@@ -990,9 +1068,24 @@ describe("Pi", () => {
     await client.run("chat_send", { text: "as before", effort: "default" });
     expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-2", "medium"]]);
 
+    const piRetryEvents: ChatItem[] = [];
+    const retryWatch = new AbortController();
+    const watchingRetries = (async () => {
+      for await (const event of client.events({ signal: retryWatch.signal })) {
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "note" && item.about === "retrying") piRetryEvents.push(item);
+        }
+      }
+    })();
     const retried = await send("retry once");
-    expect(retried.items.filter((item) => item.kind === "note")).toEqual([expect.objectContaining({ about: "retrying", text: expect.stringContaining("Retrying 1/2") })]);
+    await vi.waitFor(() => expect(piRetryEvents.some((item) => item.kind === "note" && item.text === "")).toBe(true));
+    retryWatch.abort();
+    await watchingRetries.catch(() => {});
+    expect(piRetryEvents.some((item) => item.kind === "note" && item.text.includes("Retrying 1/2"))).toBe(true);
+    expect(retried.items.filter((item) => item.kind === "note")).toEqual([]);
     expect(texts(retried.items).at(-1)).toBe("agent:You said: retry once");
+    expect(readFileSync(path.join(project, ".ohmygame/chats", `${retried.chat.id}.jsonl`), "utf8")).not.toContain('"retrying"');
 
     const file = path.join(temp, "shot.png");
     writeFileSync(file, Buffer.from(PNG_1PX, "base64"));
@@ -1228,7 +1321,18 @@ describe("Pi", () => {
     expect(model.requests.at(-1)?.key).toBe("Bearer fakeco-key");
     // Pi's models file names the key's variable; the tests' own provider in it stays.
     const file = readFileSync(path.join(temp, "home/pi/models.json"), "utf8");
-    expect(JSON.parse(file).providers).toMatchObject({ fake: { baseUrl: model.url }, "fake-co": { baseUrl: model.url, api: "openai-completions", apiKey: "$OMG_PROVIDER_KEY_FAKE_CO", models: [{ id: "listed-1" }, { id: "listed-2" }] } });
+    expect(JSON.parse(file).providers).toMatchObject({
+      fake: { baseUrl: model.url },
+      "fake-co": {
+        baseUrl: model.url,
+        api: "openai-completions",
+        apiKey: "$OMG_PROVIDER_KEY_FAKE_CO",
+        models: [
+          { id: "listed-1", compat: { supportsDeveloperRole: false } },
+          { id: "listed-2", compat: { supportsDeveloperRole: false } },
+        ],
+      },
+    });
     expect(file).not.toContain("fakeco-key");
 
     // Per-model capability overrides sync into Pi's models.json and surface in chat_models (efforts + display title).
@@ -1245,7 +1349,7 @@ describe("Pi", () => {
     });
     const piAfterConfig = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["fake-co"].models;
     expect(piAfterConfig).toEqual([
-      { id: "listed-1" },
+      { id: "listed-1", compat: { supportsDeveloperRole: false } },
       {
         id: "listed-2",
         name: "Listed Pro",
@@ -1254,7 +1358,7 @@ describe("Pi", () => {
         input: ["text", "image"],
         contextWindow: 200_000,
         maxTokens: 32_768,
-        compat: { thinkingFormat: "deepseek" },
+        compat: { supportsDeveloperRole: false, thinkingFormat: "deepseek" },
       },
     ]);
     const listedAfter = ((await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] }).models;
@@ -1273,11 +1377,12 @@ describe("Pi", () => {
       input: ["text", "image"],
       contextWindow: 200_000,
       maxTokens: 32_768,
+      compat: { supportsDeveloperRole: false },
     });
     await client.run("provider_model", { provider: "fake-co", model: "claude-opus-4-6", reset: true });
     await client.run("provider_update", { provider: "fake-co", name: "Fake Co Renamed" });
     const piAfterReset = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["fake-co"].models;
-    expect(piAfterReset.find((each: { id: string }) => each.id === "claude-opus-4-6")).toEqual({ id: "claude-opus-4-6" });
+    expect(piAfterReset.find((each: { id: string }) => each.id === "claude-opus-4-6")).toEqual({ id: "claude-opus-4-6", compat: { supportsDeveloperRole: false } });
 
     // Rich `/models` metadata (including explicit false / text-only overrides on known names) is discovered automatically.
     const metaServer = http.createServer((_req, res) => {
@@ -1315,13 +1420,15 @@ describe("Pi", () => {
       });
       await client.run("provider_add", { name: "Meta Relay", url: metaUrl });
       expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["meta-relay"].models).toEqual([
-        { id: "relay-reasoner", reasoning: true, input: ["text", "image"], contextWindow: 262_144, maxTokens: 32_768 },
-        { id: "gpt-5-text-only", reasoning: false, input: ["text"], contextWindow: 400_000, maxTokens: 65_536 },
+        { id: "relay-reasoner", reasoning: true, input: ["text", "image"], contextWindow: 262_144, maxTokens: 32_768, compat: { supportsDeveloperRole: false } },
+        { id: "gpt-5-text-only", reasoning: false, input: ["text"], contextWindow: 400_000, maxTokens: 65_536, compat: { supportsDeveloperRole: false } },
       ]);
-      // Google wire API maps `max` to "xhigh" because Google's SDK enum stops at XHIGH.
+      // Google wire API maps `max` to "xhigh" because Google's SDK enum stops at XHIGH, and omits openai-completions compat.
       await client.run("provider_update", { provider: "meta-relay", api: "google-generative-ai" });
       await client.run("provider_model", { provider: "meta-relay", model: "relay-reasoner", thinkingLevels: ["low", "high", "max"] });
-      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["meta-relay"].models[0].thinkingLevelMap).toEqual({
+      const googleModel = JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["meta-relay"].models[0];
+      expect(googleModel.compat).toBeUndefined();
+      expect(googleModel.thinkingLevelMap).toEqual({
         off: null,
         minimal: null,
         medium: null,
@@ -1404,6 +1511,7 @@ describe("Pi", () => {
           input: ["text", "image"],
           contextWindow: 1_050_000,
           maxTokens: 128_000,
+          compat: { supportsDeveloperRole: false },
         },
       ]);
       // Overriding a model to `anthropic-messages` on an OpenAI `/v1` relay strips `/v1` for Pi's Anthropic SDK; an explicit `baseUrl` wins.
@@ -1812,22 +1920,54 @@ describe("ACP agent", () => {
     expect(requests("session/new").length).toBe(4);
   });
 
+  test("filters thought_level per model via availableModels variants and clears incompatible persisted effort on model switch (#1249)", async () => {
+    process.env.FAKE_ACP_MODEL_LEVELS = "1";
+    try {
+      const { models } = (await client.run("chat_models", { agent: "fake", refresh: true })).data as { models: ChatModel[] };
+      expect(models).toEqual([
+        { id: "fake-fast", title: "Fake Fast", description: "Quick" },
+        { id: "fake-smart", title: "Fake Smart", default: true, efforts: ["low", "high"], defaultEffort: "low" },
+      ]);
+      const started = (await client.run("chat_start", { agent: "fake", model: "fake-smart" })).data as ChatSummary;
+      const high = (await client.run("chat_send", { chat: started.id, text: "what effort", effort: "high" })).data as Turn;
+      expect(texts(high.items).at(-1)).toBe("agent:Effort: high");
+      // Switching to fake-fast (which has no thought_level option) clears effort and never sends an invalid thought_level config option.
+      const switched = (await client.run("chat_send", { chat: started.id, text: "which model", model: "fake-fast" })).data as Turn;
+      expect(texts(switched.items).at(-1)).toBe("agent:Model: fake-fast");
+      expect(switched.chat.effort).toBeUndefined();
+      // Even if an older chat persisted an incompatible effort for fake-fast, the ACP session skips sending it instead of failing.
+      await engine.close();
+      appendFileSync(path.join(project, ".ohmygame/chats", `${started.id}.jsonl`), `${JSON.stringify({ meta: { effort: "high" } })}\n`);
+      await start();
+      const resumed = (await client.run("chat_send", { chat: started.id, text: "which model" })).data as Turn;
+      expect(texts(resumed.items).at(-1)).toBe("agent:Model: fake-fast");
+    } finally {
+      delete process.env.FAKE_ACP_MODEL_LEVELS;
+    }
+  });
+
   test("plugins add agents: the bundled ones always, an installed one's too; a bad list adds none", async () => {
     await engine.close();
     const home = path.join(temp, "home");
-    const plugin = (name: string, agents: unknown) => {
-      mkdirSync(path.join(home, "plugins", name), { recursive: true });
-      writeFileSync(path.join(home, "plugins", name, "omg-plugin.json"), JSON.stringify({ name, version: "1.0.0", description: "Agents", agents }));
+    const plugin = (name: string, agents: unknown, icon?: string) => {
+      mkdirSync(path.join(home, "plugins", name, "assets"), { recursive: true });
+      if (icon) writeFileSync(path.join(home, "plugins", name, icon), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>');
+      writeFileSync(path.join(home, "plugins", name, "omg-plugin.json"), JSON.stringify({ name, version: "1.0.0", description: "Agents", ...(icon ? { icon } : {}), agents }));
     };
-    plugin("mine", [{ id: "mine", title: "Mine", driver: "acp", command: "node", args: ["mine.js"] }]);
+    plugin("mine", [{ id: "mine", title: "Mine", driver: "acp", command: "node", args: ["mine.js"] }], "assets/icon.svg");
     plugin("bad", [{ id: "Bad Id", title: "Bad", driver: "acp", command: "bad" }]);
     writeFileSync(path.join(home, "plugins.json"), JSON.stringify({ plugins: { mine: {}, bad: {} } }));
     engine = await startEngine({ home, modules: [projectModule(), chatModule({ drivers: { fake: acpDriver(SPEC, { program: process.execPath }) }, more: pluginAgents })] });
     client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
-    const agents = ((await client.run("agents", {})).data as { agents: { name: string; title: string; installed: boolean }[] }).agents;
+    const agents = ((await client.run("agents", {})).data as { agents: { name: string; title: string; installed: boolean; plugin?: string; icon?: string }[] }).agents;
     // The suggested ones first, in their order; then the rest as their plugins come.
     expect(agents.map((agent) => agent.name)).toEqual(["fake", "antigravity", "opencode", "mine"]);
-    expect(agents.find((agent) => agent.name === "mine")).toMatchObject({ title: "Mine", installed: true });
+    expect(agents.find((agent) => agent.name === "mine")).toMatchObject({
+      title: "Mine",
+      installed: true,
+      plugin: "mine",
+      icon: expect.stringMatching(/^data:image\/svg\+xml;base64,/),
+    });
   });
 });
 

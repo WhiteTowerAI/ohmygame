@@ -1,29 +1,52 @@
 // The routes: /login (from `omg open`), /pair (from `omg device pair`), / (home), /projects, /p/<project>, /community[/<game> | /creators/<maker>],
 // /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (/settings/providers/<id> a provider's page, /settings/agents/<name> an agent's; a plugin's section is
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { CommandMenuHost } from "./command-menu.tsx";
-import { NewGameHost } from "./pages/new-game.tsx";
-import { engine, isLocal, onNewEvents, onResync, onUnauthorized, projectClient } from "./engine.ts";
-import { SignInHost } from "./pages/account.tsx";
-import { EngineConnectionBanner } from "./pages/parts.tsx";
-import { Login } from "./pages/login.tsx";
-import { Home } from "./pages/home.tsx";
-import { Pair } from "./pages/pair.tsx";
-import { Project } from "./pages/project.tsx";
-import { PluginPage } from "./pages/plugin-page.tsx";
-import { PluginPanel } from "./pages/plugin-panel.tsx";
-import { Plugins } from "./pages/plugins.tsx";
-import { Skills } from "./pages/skills.tsx";
-import { Projects } from "./pages/projects.tsx";
-import { isPluginSection, isSettingsSection, rememberOutsideSettings, Settings } from "./pages/settings.tsx";
-import { Community, CommunityCreator, CommunityGame } from "./pages/community.tsx";
-import { watchRuns } from "./run-alerts.ts";
-import { SignedOut } from "./pages/signed-out.tsx";
-import { Onboarding } from "./pages/onboarding.tsx";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
+import { CommandMenuHost } from "./command-menu.tsx";
+import { engine, isLocal, onNewEvents, onResync, onUnauthorized, projectClient } from "./engine.ts";
+import { ErrorBoundary } from "./error-boundary.tsx";
+import { SignInHost } from "./pages/account.tsx";
+import { Home } from "./pages/home.tsx";
+import { Login } from "./pages/login.tsx";
+import { NewGameHost } from "./pages/new-game.tsx";
+import { EngineConnectionBanner } from "./pages/parts.tsx";
+import { Projects } from "./pages/projects.tsx";
+import { isPluginSection, isSettingsSection, rememberOutsideSettings } from "./pages/settings-shared.tsx";
+import { SignedOut } from "./pages/signed-out.tsx";
+import { watchRuns } from "./run-alerts.ts";
+import { PageFrame } from "./shell.tsx";
 import { capturePageview, watchTelemetry } from "./telemetry.ts";
+import { Loading } from "./ui/index.ts";
 import { LETTER, LETTER_KEY, UpdateLetter } from "./update-letter.tsx";
+
+const Pair = lazy(() => import("./pages/pair.tsx").then((mod) => ({ default: mod.Pair })));
+const Project = lazy(() => import("./pages/project.tsx").then((mod) => ({ default: mod.Project })));
+const PluginPage = lazy(() => import("./pages/plugin-page.tsx").then((mod) => ({ default: mod.PluginPage })));
+const PluginPanel = lazy(() => import("./pages/plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
+const Plugins = lazy(() => import("./pages/plugins.tsx").then((mod) => ({ default: mod.Plugins })));
+const Skills = lazy(() => import("./pages/skills.tsx").then((mod) => ({ default: mod.Skills })));
+const Settings = lazy(() => import("./pages/settings.tsx").then((mod) => ({ default: mod.Settings })));
+const loadCommunity = () => import("./pages/community.tsx");
+const Community = lazy(() => loadCommunity().then((mod) => ({ default: mod.Community })));
+const CommunityCreator = lazy(() => loadCommunity().then((mod) => ({ default: mod.CommunityCreator })));
+const CommunityGame = lazy(() => loadCommunity().then((mod) => ({ default: mod.CommunityGame })));
+const Onboarding = lazy(() => import("./pages/onboarding.tsx").then((mod) => ({ default: mod.Onboarding })));
+
+function RouteFallback({ active }: { active?: "community" | "skills" | "plugins" | `plugin:${string}` }) {
+  if (active) {
+    return (
+      <PageFrame active={active} bare>
+        <Loading />
+      </PageFrame>
+    );
+  }
+  return (
+    <div className="route-fallback">
+      <Loading />
+    </div>
+  );
+}
 
 function usePath(): string {
   return useSyncExternalStore(
@@ -177,8 +200,32 @@ export function App() {
   };
 
   // ?then=/p/<project> goes on to a page of this site once signed in (the desktop shell's OMG_DESKTOP_DEV_URL).
-  if (path === "/login") return <Login onDone={() => navigate(afterLogin())} />;
-  if (path === "/pair") return <Pair onDone={() => navigate("/")} />;
+  if (path === "/login") {
+    return (
+      <ErrorBoundary resetKey={path} className="error-boundary-page">
+        <Login
+          onDone={() => {
+            setSignedIn(true);
+            navigate(afterLogin());
+          }}
+        />
+      </ErrorBoundary>
+    );
+  }
+  if (path === "/pair") {
+    return (
+      <ErrorBoundary resetKey={path} className="error-boundary-page">
+        <Suspense fallback={<RouteFallback />}>
+          <Pair
+            onDone={() => {
+              setSignedIn(true);
+              navigate("/");
+            }}
+          />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
   // Pages load their data while the check runs: waiting for it first costs a round trip, which a phone feels.
   if (signedIn === false) return <SignedOut />;
   const project = /^\/p\/([^/]+)\/?$/.exec(path);
@@ -192,7 +239,11 @@ export function App() {
     const root = new URLSearchParams(location.search).get("root");
     return (
       <main className="plugin-shot-page">
-        <PluginPanel client={root ? projectClient(root) : engine} {...(root ? { root } : {})} plugin={decodeURIComponent(shot[1]!)} page={decodeURIComponent(shot[2]!)} trackPresence={false} />
+        <ErrorBoundary resetKey={path}>
+          <Suspense fallback={<Loading />}>
+            <PluginPanel client={root ? projectClient(root) : engine} {...(root ? { root } : {})} plugin={decodeURIComponent(shot[1]!)} page={decodeURIComponent(shot[2]!)} trackPresence={false} />
+          </Suspense>
+        </ErrorBoundary>
       </main>
     );
   }
@@ -206,42 +257,63 @@ export function App() {
     return (
       <>
         <EngineConnectionBanner />
-        <Onboarding
-          replaying={replayingWelcome}
-          onFinish={() => {
-            if (replayingWelcome) navigate("/settings/about");
-            else finishOnboarding();
-          }}
-          onClose={replayingWelcome ? () => navigate("/settings/about") : undefined}
-        />
+        <ErrorBoundary resetKey={path} className="error-boundary-page">
+          <Suspense fallback={<RouteFallback />}>
+            <Onboarding
+              replaying={replayingWelcome}
+              onFinish={() => {
+                if (replayingWelcome) navigate("/settings/about");
+                else finishOnboarding();
+              }}
+              onClose={replayingWelcome ? () => navigate("/settings/about") : undefined}
+            />
+          </Suspense>
+        </ErrorBoundary>
         <SignInHost />
       </>
     );
   }
+
+  let fallbackActive: "community" | "skills" | "plugins" | `plugin:${string}` | undefined;
+  let route;
+  if (project) {
+    route = <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />;
+  } else if (path === "/projects") {
+    route = <Projects paid={paid} />;
+  } else if (settings) {
+    route = <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} detail={settings[2] ? decodeURIComponent(settings[2]) : undefined} />;
+  } else if (path === "/community") {
+    fallbackActive = "community";
+    route = <Community />;
+  } else if (communityCreator) {
+    fallbackActive = "community";
+    route = <CommunityCreator key={communityCreator[1]} id={decodeURIComponent(communityCreator[1]!)} />;
+  } else if (communityGame) {
+    fallbackActive = "community";
+    route = <CommunityGame key={communityGame[1]} id={decodeURIComponent(communityGame[1]!)} />;
+  } else if (path === "/skills" || path === "/skills/") {
+    fallbackActive = "skills";
+    route = <Skills />;
+  } else if (pluginPage) {
+    const plugin = decodeURIComponent(pluginPage[1]!);
+    const page = decodeURIComponent(pluginPage[2]!);
+    fallbackActive = `plugin:${plugin}:${page}`;
+    route = <PluginPage key={path} plugin={plugin} page={page} />;
+  } else if (plugins) {
+    fallbackActive = "plugins";
+    route = <Plugins selected={plugins[1] ? decodeURIComponent(plugins[1]) : undefined} />;
+  } else {
+    route = <Home />;
+  }
+
   return (
     <>
       <EngineConnectionBanner />
-      {project ? (
-        <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />
-      ) : path === "/projects" ? (
-        <Projects paid={paid} />
-      ) : settings ? (
-        <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} detail={settings[2] ? decodeURIComponent(settings[2]) : undefined} />
-      ) : path === "/community" ? (
-        <Community />
-      ) : communityCreator ? (
-        <CommunityCreator key={communityCreator[1]} id={decodeURIComponent(communityCreator[1]!)} />
-      ) : communityGame ? (
-        <CommunityGame key={communityGame[1]} id={decodeURIComponent(communityGame[1]!)} />
-      ) : path === "/skills" || path === "/skills/" ? (
-        <Skills />
-      ) : pluginPage ? (
-        <PluginPage key={path} plugin={decodeURIComponent(pluginPage[1]!)} page={decodeURIComponent(pluginPage[2]!)} />
-      ) : plugins ? (
-        <Plugins selected={plugins[1] ? decodeURIComponent(plugins[1]) : undefined} />
-      ) : (
-        <Home />
-      )}
+      <ErrorBoundary resetKey={path} className="error-boundary-page">
+        <Suspense fallback={<RouteFallback active={fallbackActive} />}>
+          {route}
+        </Suspense>
+      </ErrorBoundary>
       <SignInHost />
       <UpdateLetter ready={isLocal() && choicesSettled && onboardingDone} />
       <CommandMenuHost />

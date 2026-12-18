@@ -40,9 +40,278 @@ static MAIN_LOADED: AtomicBool = AtomicBool::new(false);
 static SHOWING_MAIN: AtomicBool = AtomicBool::new(false);
 static ENGINE_WAKE_LOCK: Mutex<()> = Mutex::new(());
 static LAST_HEALTH_OK: Mutex<Option<Instant>> = Mutex::new(None);
-#[cfg(target_os = "macos")]
-static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 const FOCUS_HEALTH_COOLDOWN: Duration = Duration::from_secs(5);
+
+/// Maximum automatic reloads for a WebView within `CRASH_WINDOW` before stopping the crash-reload loop.
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+const CRASH_RELOAD_LIMIT: usize = 3;
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+const CRASH_WINDOW: Duration = Duration::from_secs(30);
+
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CrashAction {
+    Reload,
+    StopLoop,
+}
+
+/// Tracks recent content-process terminations per WebView label so isolated OOMs/crashes recover
+/// automatically while repeated immediate crashes stop looping and surface a calm recovery option.
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+struct CrashTracker {
+    crashes: HashMap<String, Vec<Instant>>,
+    limit: usize,
+    window: Duration,
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+impl CrashTracker {
+    fn new(limit: usize, window: Duration) -> Self {
+        Self { crashes: HashMap::new(), limit, window }
+    }
+
+    fn record_at(&mut self, label: &str, now: Instant) -> CrashAction {
+        let entries = self.crashes.entry(label.to_owned()).or_default();
+        entries.retain(|at| now.saturating_duration_since(*at) <= self.window);
+        entries.push(now);
+        if entries.len() <= self.limit { CrashAction::Reload } else { CrashAction::StopLoop }
+    }
+
+    fn clear(&mut self, label: &str) {
+        self.crashes.remove(label);
+    }
+}
+
+static CRASH_TRACKER: Mutex<Option<CrashTracker>> = Mutex::new(None);
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+static RECOVERY_PROMPTS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn record_webview_crash(label: &str) -> CrashAction {
+    let mut guard = CRASH_TRACKER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard.get_or_insert_with(|| CrashTracker::new(CRASH_RELOAD_LIMIT, CRASH_WINDOW)).record_at(label, Instant::now())
+}
+
+pub(crate) fn clear_crash_history(label: &str) {
+    let mut guard = CRASH_TRACKER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(tracker) = guard.as_mut() {
+        tracker.clear(label);
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
+fn recovery_prompt_copy(zh: bool, reason: &str) -> (&'static str, String, &'static str, &'static str) {
+    if zh {
+        (
+            "OhMyGame 意外停止",
+            format!("由于页面内容进程反复停止（{reason}），窗口已停止自动重新加载。你可以尝试重新加载，或关闭窗口。"),
+            "重新加载",
+            "关闭",
+        )
+    } else {
+        (
+            "OhMyGame stopped unexpectedly",
+            format!(
+                "The window stopped reloading automatically after its web content process terminated repeatedly ({reason}). Reload to try again, or close the window."
+            ),
+            "Reload",
+            "Close",
+        )
+    }
+}
+
+#[cfg(windows)]
+fn confirm_windows_recovery(owner: Option<isize>, title: &str, message: &str) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    const MB_RETRYCANCEL: u32 = 0x0000_0005;
+    const MB_ICONERROR: u32 = 0x0000_0010;
+    const IDRETRY: i32 = 4;
+    let wide = |text: &str| std::ffi::OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let text = wide(message);
+    let caption = wide(title);
+    // SAFETY: `text` and `caption` are NUL-terminated UTF-16 buffers valid for the duration of the call.
+    unsafe { MessageBoxW(owner.unwrap_or(0), text.as_ptr(), caption.as_ptr(), MB_RETRYCANCEL | MB_ICONERROR) == IDRETRY }
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn recover_webview(app: &AppHandle, label: &str, browser_exited: bool) {
+    if browser_exited && label == MAIN {
+        retry_main(app, false);
+        return;
+    }
+    if is_page_label(label) {
+        if app.get_webview(label).is_some() {
+            ensure_engine_then_reload(app.clone(), label.to_owned(), false);
+        } else if label == MAIN {
+            retry_main(app, false);
+        }
+        return;
+    }
+    if let Some(view) = app.get_webview(label) {
+        let _ = view.reload();
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn finish_crash_recovery_prompt(app: &AppHandle, label: &str, reload: bool, browser_exited: bool) {
+    if let Ok(mut guard) = RECOVERY_PROMPTS.lock() {
+        if let Some(set) = guard.as_mut() {
+            set.remove(label);
+        }
+    }
+    if reload {
+        clear_crash_history(label);
+        recover_webview(app, label, browser_exited);
+    } else if let Some(window) = app.get_window(label) {
+        let _ = window.destroy();
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn show_crash_recovery_prompt(app: AppHandle, label: String, reason: String, browser_exited: bool) {
+    {
+        let mut guard = RECOVERY_PROMPTS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let open = guard.get_or_insert_with(HashSet::new);
+        if !open.insert(label.clone()) {
+            return;
+        }
+    }
+    let (title, message, reload_label, close_label) = recovery_prompt_copy(preferred_chinese(), &reason);
+    #[cfg(target_os = "macos")]
+    {
+        let reload = webkit::confirm_recovery(title, &message, reload_label, close_label);
+        finish_crash_recovery_prompt(&app, &label, reload, browser_exited);
+    }
+    #[cfg(windows)]
+    {
+        let _ = (reload_label, close_label);
+        let owner = app.get_webview(&label).and_then(|view| window_hwnd(&view));
+        let title = title.to_owned();
+        std::thread::spawn(move || {
+            let reload = confirm_windows_recovery(owner, &title, &message);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || finish_crash_recovery_prompt(&handle, &label, reload, browser_exited));
+        });
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        let _ = (app, title, message, reload_label, close_label, browser_exited);
+        if let Ok(mut guard) = RECOVERY_PROMPTS.lock() {
+            if let Some(set) = guard.as_mut() {
+                set.remove(&label);
+            }
+        }
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn handle_webview_crash(app: &AppHandle, label: &str, reason: &str, browser_exited: bool) {
+    eprintln!("WebView '{label}' content process terminated ({reason}).");
+    let action = record_webview_crash(label);
+
+    if label.starts_with(game_view::GAME) {
+        let should_reload = matches!(action, CrashAction::Reload) && !browser_exited;
+        if !should_reload {
+            eprintln!("Game WebView '{label}' stopping automatic reload ({reason}); removing view.");
+        }
+        game_view::handle_process_terminated(app, label, should_reload, reason);
+        return;
+    }
+
+    let is_page = is_page_label(label);
+    #[cfg(target_os = "macos")]
+    if let Some(view) = app.get_webview(label) {
+        let _ = view.with_webview(|platform| webkit::clear_pointer_lock(platform.inner() as usize));
+    }
+    if is_page {
+        // The page is gone, so any native game overlay sitting over it has nothing left to anchor to.
+        let game_label = format!("{}{label}", game_view::GAME);
+        game_view::remove(app, &game_label);
+        clear_crash_history(&game_label);
+        if label == MAIN {
+            MAIN_LOADED.store(false, Ordering::Relaxed);
+        }
+        set_drag_active(label, false);
+        update_webview_badge(app, label, None);
+    }
+
+    match action {
+        CrashAction::Reload => {
+            eprintln!("Reloading WebView '{label}' after content process termination ({reason}).");
+            recover_webview(app, label, browser_exited);
+        }
+        CrashAction::StopLoop => {
+            eprintln!("WebView '{label}' content process terminated repeatedly ({reason}); stopping automatic reload.");
+            if is_page && !smoke() {
+                show_crash_recovery_prompt(app.clone(), label.to_owned(), reason.to_owned(), browser_exited);
+            }
+        }
+    }
+}
+
+/// Queues WebView crash recovery on the main thread after native WebKit/WebView2 delegate callbacks return.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+fn schedule_webview_recovery(app: AppHandle, label: String, reason: &'static str, browser_exited: bool) {
+    tauri::async_runtime::spawn(async move {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || handle_webview_crash(&handle, &label, reason, browser_exited));
+    });
+}
+
+/// Registers WebView2's `ProcessFailed` handler so Windows recovers cleanly from browser/renderer crashes and hangs.
+#[cfg(windows)]
+fn install_windows_process_failed(view: tauri::Webview) {
+    use webview2_com::{
+        Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED, COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+        },
+        ProcessFailedEventHandler,
+    };
+
+    let app = view.app_handle().clone();
+    let label = view.label().to_owned();
+    // SAFETY: CoreWebView2 and event args are used only on the UI thread inside the callback.
+    // The WebView releases the handler on close. Do not capture `view` itself.
+    let result = view.with_webview(move |platform| unsafe {
+        let Ok(core) = platform.controller().CoreWebView2() else {
+            return;
+        };
+        let handler = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            args.ProcessFailedKind(&mut kind)?;
+            let (reason, browser_exited, should_recover) = match kind {
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => ("browser-process-exited", true, true),
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => ("render-process-exited", false, true),
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => ("render-process-unresponsive", false, true),
+                COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED => ("frame-render-process-exited", false, false),
+                COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED => ("gpu-process-exited", false, false),
+                other => {
+                    eprintln!("WebView '{label}' reported process failure kind {}.", other.0);
+                    return Ok(());
+                }
+            };
+            if !should_recover {
+                eprintln!("WebView '{label}' reported non-fatal process failure ({reason}).");
+                return Ok(());
+            }
+            schedule_webview_recovery(app.clone(), label.clone(), reason, browser_exited);
+            Ok(())
+        }));
+        let mut token = 0;
+        if let Err(error) = core.add_ProcessFailed(&handler, &mut token) {
+            eprintln!("Could not register WebView2 ProcessFailed handler for '{label}': {error}");
+        }
+    });
+    if let Err(error) = result {
+        eprintln!("Could not access WebView2 for crash recovery on '{label}': {error}");
+    }
+}
 
 struct ClearFlag(&'static AtomicBool);
 impl Drop for ClearFlag {
@@ -418,21 +687,6 @@ fn ensure_engine_then_reload(app: AppHandle, label: String, force: bool) {
         let _guard = ENGINE_WAKE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _ = ensure_engine_locked(&app, false, Some((label, force)));
     });
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn recover_mac_web_content(label: &str) -> bool {
-    if !is_page_label(label) {
-        return false;
-    }
-    let Some(app) = APP_HANDLE.get() else {
-        return false;
-    };
-    if label == MAIN {
-        MAIN_LOADED.store(false, Ordering::Relaxed);
-    }
-    ensure_engine_then_reload(app.clone(), label.to_owned(), false);
-    true
 }
 
 /// Checks whether the engine is reachable and restarts it on demand when the web UI reports a lost connection.
@@ -1290,7 +1544,7 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
     let closed_label = label.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
-            webkit::forget_label(&closed_label);
+            clear_crash_history(&closed_label);
             if let Some(page) = app.get_webview(&page) {
                 let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-window', {{ detail: {} }}))", serde_json::json!({ "url": url, "open": false })));
             }
@@ -1376,7 +1630,7 @@ fn retry_main(app: &AppHandle, stop_first: bool) {
     if SHOWING_MAIN.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
         return;
     }
-    if let Some(window) = app.get_webview_window(MAIN) {
+    if let Some(window) = app.get_window(MAIN) {
         let _ = window.destroy();
     }
     spawn_main(app.clone(), stop_first);
@@ -1475,7 +1729,9 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
         }
         WindowEvent::Destroyed => {
             MAIN_LOADED.store(false, Ordering::Relaxed);
-            webkit::forget_label(tracked.label());
+            if !SHOWING_MAIN.load(Ordering::Acquire) {
+                clear_crash_history(tracked.label());
+            }
             set_drag_active(tracked.label(), false);
             update_webview_badge(tracked.app_handle(), tracked.label(), None);
         }
@@ -1650,7 +1906,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                                 ensure_engine_on_focus(tracked.app_handle());
                             }
                             WindowEvent::Destroyed => {
-                                webkit::forget_label(tracked.label());
+                                clear_crash_history(tracked.label());
                                 set_drag_active(tracked.label(), false);
                                 update_webview_badge(tracked.app_handle(), tracked.label(), None);
                             }
@@ -1956,6 +2212,7 @@ fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
         }
         "reload" | "force-reload" => {
             let force = command == "force-reload";
+            clear_crash_history(window.label());
             if is_page_label(window.label()) {
                 ensure_engine_then_reload(app.clone(), window.label().to_owned(), force);
             } else if let Some(page) = page {
@@ -2128,7 +2385,7 @@ fn main() {
         let id = instance_id(&context.config().identifier, &home);
         context.config_mut().identifier = id;
     }
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show(app)))
         .plugin(webkit::plugin())
         .menu(app_menu)
@@ -2142,7 +2399,17 @@ fn main() {
         .on_permission_request(|webview, kind| match kind {
             PermissionKind::Notifications if require_page(&webview).is_ok() => PermissionResponse::Allow,
             _ => PermissionResponse::Default,
-        })
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|webview| {
+        schedule_webview_recovery(
+            webview.app_handle().clone(),
+            webview.label().to_owned(),
+            "web-content-process-terminated",
+            false,
+        );
+    });
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             game_view::game_place,
             game_view::game_remove,
@@ -2169,11 +2436,16 @@ fn main() {
             ensure_engine,
         ])
         .setup(|app| {
-            #[cfg(target_os = "macos")]
-            let _ = APP_HANDLE.set(app.handle().clone());
             #[cfg(windows)]
             {
-                app.handle().plugin(tauri::plugin::Builder::<_>::new("shortcuts").on_webview_ready(shortcuts::install).build())?;
+                app.handle().plugin(
+                    tauri::plugin::Builder::<_>::new("shortcuts")
+                        .on_webview_ready(|view| {
+                            shortcuts::install(view.clone());
+                            install_windows_process_failed(view);
+                        })
+                        .build(),
+                )?;
                 clear_denied_loopback_notifications();
                 watch_quit_event(app.handle().clone());
             }
@@ -2429,5 +2701,44 @@ mod tests {
 
         let foreign = Url::parse("http://127.0.0.1:9999/p/demo").unwrap();
         assert_eq!(sign_in_with_route(fresh, Some(&foreign), Some(&previous)).as_str(), "http://127.0.0.1:4400/login#abc");
+    }
+
+    #[test]
+    fn crash_tracker_bounds_reloads_per_webview_and_resets_after_window() {
+        let mut tracker = CrashTracker::new(CRASH_RELOAD_LIMIT, CRASH_WINDOW);
+        let t0 = Instant::now();
+
+        assert_eq!(tracker.record_at(MAIN, t0), CrashAction::Reload);
+        assert_eq!(tracker.record_at(MAIN, t0 + Duration::from_secs(5)), CrashAction::Reload);
+        assert_eq!(tracker.record_at(MAIN, t0 + Duration::from_secs(10)), CrashAction::Reload);
+        assert_eq!(tracker.record_at(MAIN, t0 + Duration::from_secs(15)), CrashAction::StopLoop);
+
+        // Other WebView labels have independent crash budgets.
+        assert_eq!(tracker.record_at("game-main", t0 + Duration::from_secs(15)), CrashAction::Reload);
+
+        // Once previous crashes age out past CRASH_WINDOW, automatic reload resumes cleanly.
+        assert_eq!(tracker.record_at(MAIN, t0 + Duration::from_secs(50)), CrashAction::Reload);
+
+        // Explicit reset restores the full reload budget immediately.
+        assert_eq!(tracker.record_at(MAIN, t0 + Duration::from_secs(51)), CrashAction::Reload);
+        assert_eq!(tracker.record_at(MAIN, t0 + Duration::from_secs(52)), CrashAction::Reload);
+        assert_eq!(tracker.record_at(MAIN, t0 + Duration::from_secs(53)), CrashAction::StopLoop);
+        tracker.clear(MAIN);
+        assert_eq!(tracker.record_at(MAIN, t0 + Duration::from_secs(54)), CrashAction::Reload);
+    }
+
+    #[test]
+    fn recovery_prompt_copy_matches_language() {
+        let (title_en, msg_en, reload_en, close_en) = recovery_prompt_copy(false, "render-process-exited");
+        assert!(title_en.contains("OhMyGame"));
+        assert!(msg_en.contains("render-process-exited"));
+        assert_eq!(reload_en, "Reload");
+        assert_eq!(close_en, "Close");
+
+        let (title_zh, msg_zh, reload_zh, close_zh) = recovery_prompt_copy(true, "web-content-process-terminated");
+        assert!(title_zh.contains("OhMyGame"));
+        assert!(msg_zh.contains("web-content-process-terminated"));
+        assert_eq!(reload_zh, "重新加载");
+        assert_eq!(close_zh, "关闭");
     }
 }

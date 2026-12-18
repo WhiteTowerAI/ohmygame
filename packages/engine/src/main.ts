@@ -29,6 +29,14 @@ import { projectModule } from "./project/module.ts";
 import { providersModule } from "./providers/module.ts";
 import { shareModule } from "./share/module.ts";
 
+// Ignore broken stdio pipes (e.g. a closed parent pipe or console-less Windows host),
+// so writes to stdout/stderr never trigger uncaughtException and exit the engine.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code !== "EPIPE" && error.code !== "EBADF") throw error;
+  });
+}
+
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: {

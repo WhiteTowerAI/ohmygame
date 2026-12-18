@@ -195,6 +195,20 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     say(threadId, turnId, "Saved it as level-tips.");
     return done();
   }
+  if (text.includes("edit partial")) {
+    const item = {
+      type: "fileChange",
+      id: `patch_${++items}`,
+      changes: [
+        { path: path.join(cwd, "ok.txt"), kind: { type: "add" }, status: "completed", diff: "+ok" },
+        { path: path.join(cwd, "bad.txt"), kind: { type: "update" }, status: "failed", error: "permission denied", diff: "+bad" },
+      ],
+    };
+    notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress" } });
+    notify("item/completed", { threadId, turnId, item: { ...item, status: "failed" } });
+    say(threadId, turnId, "Partial failure.");
+    return done();
+  }
   if (text.includes("edit")) {
     const item = { type: "fileChange", id: `patch_${++items}`, changes: [{ path: path.join(cwd, "notes.txt"), kind: { type: "add" }, diff: "+notes" }] };
     notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress" } });
@@ -202,6 +216,32 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     notify("item/completed", { threadId, turnId, item: { ...item, status: "completed" } });
     say(threadId, turnId, "Wrote it.");
     return done();
+  }
+  if (text.includes("draw inline")) {
+    const item = { type: "imageGeneration", id: `ig_${++items}`, status: "completed", revisedPrompt: "A pixel sword", result: PNG };
+    notify("item/started", { threadId, turnId, item: { ...item, status: "inProgress", result: "" } });
+    notify("item/completed", { threadId, turnId, item });
+    say(threadId, turnId, "Drew it inline.");
+    return done();
+  }
+  if (text.includes("async ask")) {
+    const item = {
+      type: "agentMessage",
+      id: `async_${++items}`,
+      delivery: "async",
+      text: "Which genre should we make? Action or Puzzle?",
+      questions: [
+        { id: "genre", header: "Genre", question: "Which genre?", isOther: true, isSecret: false, options: [{ label: "Action (Recommended)" }, { label: "Puzzle" }] },
+      ],
+    };
+    notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+    notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: item.text });
+    notify("item/completed", { threadId, turnId, item });
+    const waitMs = text.includes("quick") ? 60 : 4_000;
+    const deadline = Date.now() + waitMs;
+    while (!steered && !interrupted && Date.now() < deadline) await pause(20);
+    if (steered) say(threadId, turnId, `Async steered: ${steered}`);
+    return done(interrupted ? "interrupted" : "completed");
   }
   if (text.includes("choose")) {
     const questions = text.includes("secret")

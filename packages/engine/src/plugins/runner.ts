@@ -65,7 +65,19 @@ process.on("message", async (message) => {
     data: process.argv[2],
     progress: (text, fraction) => process.send({ type: "progress", run, message: String(text), ...(typeof fraction === "number" ? { fraction } : {}) }),
     fetch: async (url, init = {}) => {
-      const answer = await ask({ type: "fetch", run, url: String(url), method: init.method ?? "GET", ...(await encode(init)) });
+      const timeoutMs = typeof init.timeoutMs === "number" && Number.isFinite(init.timeoutMs) ? init.timeoutMs : undefined;
+      const retries = typeof init.retries === "number" && Number.isFinite(init.retries) ? init.retries : undefined;
+      const detachSignal = init.signal === null;
+      const answer = await ask({
+        type: "fetch",
+        run,
+        url: String(url),
+        method: init.method ?? "GET",
+        ...(await encode(init)),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(retries !== undefined ? { retries } : {}),
+        ...(detachSignal ? { detachSignal: true } : {}),
+      });
       const empty = [101, 204, 205, 304].includes(answer.status);
       const response = new Response(empty ? null : answer.body, { status: answer.status, headers: answer.headers });
       Object.defineProperty(response, "url", { value: answer.url });
@@ -115,6 +127,12 @@ export interface FetchRequest {
   method: string;
   headers: Record<string, string>;
   body?: Uint8Array;
+  /** Per-attempt timeout in ms (clamped to 1_000..600_000). */
+  timeoutMs?: number;
+  /** Opt-in retry count for transient failures on idempotent requests (default 0, capped at 5). */
+  retries?: number;
+  /** Set when the plugin passes `signal: null` for post-abort cleanup requests (bounded timeout, no retries). */
+  detachSignal?: boolean;
 }
 
 export interface FetchAnswer {
@@ -343,7 +361,22 @@ export class PluginProcess {
       for (const running of this.#runs.values()) running.reject(error);
       this.#runs.clear();
     }
-    child?.kill();
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      if (process.platform !== "win32") {
+        const force = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Already exited.
+            }
+          }
+        }, 1_000);
+        force.unref();
+        child.once("exit", () => clearTimeout(force));
+      }
+    }
   }
 
   #touch(): void {
@@ -369,16 +402,39 @@ export class PluginProcess {
       return running.reject(running.cause ?? new EngineError("failed", message.message));
     }
     if (message.type === "progress") return running.hooks.progress(String(message.message).slice(0, 300), message.fraction);
-    const answer = (work: Promise<unknown>) =>
+    const answer = (work: Promise<unknown>, keepCause = true) =>
       work.then(
         (value) => child.connected && child.send({ type: "answer", id: message.id, value }),
         (cause: unknown) => {
-          if (cause instanceof EngineError) running.cause = cause;
+          if (keepCause && cause instanceof EngineError) running.cause = cause;
           return child.connected && child.send({ type: "answer", id: message.id, error: cause instanceof Error ? cause.message : String(cause) });
         },
       );
-    if (message.type === "fetch")
-      void answer(running.hooks.fetch({ url: message.url, method: message.method, headers: message.headers ?? {}, ...(message.body ? { body: message.body } : {}) }, running.hooks.signal));
+    if (message.type === "fetch") {
+      const detached = message.detachSignal === true && running.hooks.signal.aborted;
+      const detachedTimeoutMs =
+        typeof message.timeoutMs === "number" && Number.isFinite(message.timeoutMs) && message.timeoutMs > 0
+          ? Math.min(message.timeoutMs, 10_000)
+          : 10_000;
+      void answer(
+        running.hooks.fetch(
+          {
+            url: message.url,
+            method: message.method,
+            headers: message.headers ?? {},
+            ...(message.body ? { body: message.body } : {}),
+            ...(detached
+              ? { timeoutMs: detachedTimeoutMs, retries: 0 }
+              : {
+                  ...(typeof message.timeoutMs === "number" ? { timeoutMs: message.timeoutMs } : {}),
+                  ...(typeof message.retries === "number" ? { retries: message.retries } : {}),
+                }),
+          },
+          detached ? AbortSignal.timeout(detachedTimeoutMs) : running.hooks.signal,
+        ),
+        !detached,
+      );
+    }
     else if (message.type === "save") void answer(running.hooks.save(message.file, message.body ?? new Uint8Array(), message.credit));
     else if (message.type === "read") void answer(running.hooks.read(message.file));
     else if (message.type === "list") void answer(running.hooks.list(message.folder));

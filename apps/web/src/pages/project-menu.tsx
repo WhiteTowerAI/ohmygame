@@ -2,7 +2,7 @@
 // (on a card), rename, duplicate, open its folder (on this computer; elsewhere, copy its path), export, its icon, the
 // models it generates with, its file history, and remove it from the list. Renaming updates `title` in ohmygame.json
 // without moving the folder; removing asks first, keeping the folder by default with an opt-in option to move it to the OS Trash.
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, isLocal, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
@@ -13,7 +13,6 @@ import { forgetProject } from "../preferences.ts";
 import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
-import { intoProject, MediaPicker } from "./media-picker.tsx";
 import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
 import { useProjectSkillsPanel } from "./project-skills-dialog.tsx";
 import { ProjectCover, projectPath, refreshProjects, SYMBOL_ICONS } from "../shell.tsx";
@@ -21,7 +20,10 @@ import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, UNTITLED_PROJECT } from 
 import { Alert, Button, Checkbox, Dialog, IconButton, Input, Loading, type MenuEntry, Popover, Select, Tabs, useToast } from "../ui/index.ts";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
-import { Group, Row } from "./settings.tsx";
+import { Group, Row } from "./settings-shared.tsx";
+
+const loadMediaPicker = () => import("./media-picker.tsx");
+const MediaPicker = lazy(() => loadMediaPicker().then((mod) => ({ default: mod.MediaPicker })));
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 /** The pictures `omg project icon` takes. */
@@ -311,21 +313,25 @@ function ProjectSettingsDialog({ project, initialTab, onClose }: { project: Proj
   if (picking) {
     const target = picking;
     return (
-      <MediaPicker
-        title={target === "cover" ? t("mediaPicker.chooseCover") : t("mediaPicker.chooseIcon")}
-        root={project.root}
-        kinds={["image"]}
-        accept={(file) => ICON_FILE.test(file)}
-        upload="image/png,image/jpeg,image/webp,image/gif"
-        onClose={() => setPicking(undefined)}
-        onPick={([item]) => {
-          setPicking(undefined);
-          void intoProject(project.root, item!).then(
-            (image) => (target === "cover" ? changeCover({ image }) : changeIcon({ image })),
-            (cause: unknown) => toast({ title: t(target === "cover" ? "mediaPicker.coverFailed" : "mediaPicker.iconFailed"), description: failure(cause), tone: "danger" }),
-          );
-        }}
-      />
+      <Suspense fallback={null}>
+        <MediaPicker
+          title={target === "cover" ? t("mediaPicker.chooseCover") : t("mediaPicker.chooseIcon")}
+          root={project.root}
+          kinds={["image"]}
+          accept={(file) => ICON_FILE.test(file)}
+          upload="image/png,image/jpeg,image/webp,image/gif"
+          onClose={() => setPicking(undefined)}
+          onPick={([item]) => {
+            setPicking(undefined);
+            void loadMediaPicker()
+              .then(({ intoProject }) => intoProject(project.root, item!))
+              .then(
+                (image) => (target === "cover" ? changeCover({ image }) : changeIcon({ image })),
+                (cause: unknown) => toast({ title: t(target === "cover" ? "mediaPicker.coverFailed" : "mediaPicker.iconFailed"), description: failure(cause), tone: "danger" }),
+              );
+          }}
+        />
+      </Suspense>
     );
   }
 

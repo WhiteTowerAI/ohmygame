@@ -22,9 +22,10 @@ import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
-import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, handoffOf, listChats, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, forgetProjectChats, handoffOf, listChats, MAX_LOADED_CHATS, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { addProjectPermission, clearProjectPermissions, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
+import { stripThinking, ThinkingStripper } from "./thinking.ts";
 import { parseJson } from "../core/stored.ts";
 import { installedPlugins, MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
 
@@ -65,6 +66,12 @@ export interface ChatOptions {
   laterTickMs?: number;
 }
 
+export interface CanvasStamp {
+  board: string;
+  revision: string;
+  selected: string;
+}
+
 /** A message waiting for the turn to end; `release` lets it go (true) or takes it out (false). */
 /**
  * A message to send. `context`: told to the agent after the text, not shown; `canvas`: the board it was about, and
@@ -86,6 +93,8 @@ export interface Outgoing {
   speed?: string;
   context?: string;
   canvas?: { name: string; selected: number };
+  /** Pending `chat.canvasTold` stamp to commit only once the message is delivered to the agent session. */
+  canvasStamp?: CanvasStamp;
   elements?: string[];
   /** Asks for what the chat worked out to be saved as a Skill; the turn then notes the Skills it wrote. */
   skill?: boolean;
@@ -130,6 +139,8 @@ interface Turn {
   stopTimer?: NodeJS.Timeout;
   /** The chat's file couldn't be written during it, and a note has said so. */
   unsaved?: boolean;
+  /** Active transient retry notice (held in memory & SSE only, never written to `.jsonl`). */
+  retrying?: { id: string; key: string };
   progress(message: string): void;
   done(error?: string): void;
   /** What its `send` resolves with, once what it changed is noted too. */
@@ -156,8 +167,10 @@ export class Chat {
   readonly questions = new Map<string, (answers: ChatQuestionAnswers | undefined) => void>();
   /** Questions items whose recommended answers go in by themselves (`answerAt`), by item id. */
   readonly answerTimers = new Map<string, NodeJS.Timeout>();
-  /** Agent replies still being written: our item id → text so far. */
+  /** Agent replies still being written: our item id → visible text so far. */
   readonly open = new Map<string, string>();
+  /** Incremental `<thinking>`/`<thought>` strippers for agent replies still streaming, by our item id. */
+  readonly strippers = new Map<string, ThinkingStripper>();
   idle?: NodeJS.Timeout;
   /** What the person answered "always" for (`ChatMeta.allowed`): asked again, the chat answers it. */
   readonly allowed: Set<string>;
@@ -183,6 +196,8 @@ export class Chat {
   closing = false;
   /** The main design document as the agent was last told of it (id, title and text's hash); "" for none. */
   designTold?: string;
+  /** The open canvas board as the agent was last told of it (board id, revision hash, and selected node ids). */
+  canvasTold?: CanvasStamp;
   /** Monotonic next numeric item id so torn-JSONL gaps never collide with existing ids. */
   #nextId: number;
 
@@ -440,7 +455,7 @@ export class Chats {
       throw new EngineError("invalid_input", `${driver.title} can't give a single answer${can.length ? `; ${can.join(", ")} can` : ""}.`, { next: "omg chat agents" });
     }
     const text = await driver.answer({ prompt, cwd: path.join(this.#context.home, "answering"), env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: options.signal });
-    return { agent: agent!, text: text.trim() };
+    return { agent: agent!, text: stripThinking(text).trim() };
   }
 
   /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
@@ -482,7 +497,6 @@ export class Chats {
 
   /** Drops inactive chats beyond a small cache cap so long-running engines don't hold every transcript in RAM. */
   #evictIdleChats(keep?: string): void {
-    const MAX_LOADED_CHATS = 40;
     if (this.#chats.size <= MAX_LOADED_CHATS) return;
     for (const [idKey, chat] of this.#chats) {
       if (this.#chats.size <= MAX_LOADED_CHATS) break;
@@ -910,6 +924,7 @@ export class Chats {
       // If the agent was already detached (e.g. stop forced close during snapshot), don't send to the dead session.
       if (chat.agent === agent) {
         agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+        if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
       }
@@ -1038,6 +1053,7 @@ export class Chats {
       // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
       const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}), ...(message.folders?.length ? { folders: message.folders } : {}) }, record).catch(() => false);
       if (recorded || (steered && chat.turn === turn)) {
+        if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         record();
         waiting!.release(turn.whole);
         return { queued: queuedOf(waiting!), steered: true };
@@ -1253,7 +1269,15 @@ export class Chats {
    * folded (kept to read), what later turns changed in the files is put back (newest first, as `chat_undo` does), and
    * the agent carries on from that point of its own session when it can, else in a new session told what was said.
    */
-  async edit(chat: Chat, id: string, text: string | undefined, conflicts: "keep" | "overwrite" | undefined, progress: (message: string) => void, signal: AbortSignal): Promise<TurnResult> {
+  async edit(
+    chat: Chat,
+    id: string,
+    text: string | undefined,
+    conflicts: "keep" | "overwrite" | undefined,
+    progress: (message: string) => void,
+    signal: AbortSignal,
+    overrides: Pick<Outgoing, "plan" | "model" | "effort" | "speed"> = {},
+  ): Promise<TurnResult> {
     const folded = foldedItems(chat.items.values());
     const item = chat.items.get(id);
     if (item?.kind !== "user" || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no message ${id} to go back to; \`omg chat show\` lists them.`);
@@ -1269,12 +1293,29 @@ export class Chats {
     chat.meta.handoff = from.handoff ?? null;
     // The other agents' sessions went on past this point: one the chat goes back to starts again, told what was said.
     chat.meta.others = null;
+    chat.canvasTold = undefined;
+    chat.designTold = undefined;
     appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff, others: null });
     const rewound = this.#add(chat, { kind: "rewound", from: id, edited: text !== undefined && text !== item.text });
     const images = (item.images ?? []).map((file) => path.join(chat.project, file));
     const files = (item.files ?? []).map((file) => path.join(chat.project, file));
     const folders = (item.folders ?? []).map((folder) => path.resolve(chat.project, folder));
-    const result = await this.send(chat, { text: text ?? item.text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(item.plan ? { plan: true } : {}) }, progress, signal);
+    const plan = overrides.plan !== undefined ? overrides.plan : Boolean(item.plan);
+    const result = await this.send(
+      chat,
+      {
+        text: text ?? item.text,
+        images,
+        ...(files.length ? { files } : {}),
+        ...(folders.length ? { folders } : {}),
+        ...(plan ? { plan: true } : {}),
+        ...(overrides.model ? { model: overrides.model } : {}),
+        ...(overrides.effort ? { effort: overrides.effort } : {}),
+        ...(overrides.speed ? { speed: overrides.speed } : {}),
+      },
+      progress,
+      signal,
+    );
     return { ...result, items: [rewound, ...result.items] };
   }
 
@@ -1408,6 +1449,7 @@ export class Chats {
         return Promise.resolve("yes");
       }
     }
+    this.#clearRetrying(chat);
     this.#flush(chat);
     const item = this.#add(chat, { kind: "confirm", title: request.title, always: Boolean(key), ...(request.detail ? { detail: request.detail } : {}), ...(request.step ? { step: request.step } : {}) });
     this.#status(chat, "waiting");
@@ -1443,13 +1485,14 @@ export class Chats {
   }
 
   /** The agent's questions with choices, during a turn; undefined when there is no turn, or it ends first. */
-  askQuestions(chat: Chat, questions: ChatQuestion[]): Promise<ChatQuestionAnswers | undefined> {
+  askQuestions(chat: Chat, questions: ChatQuestion[], options?: { async?: boolean }): Promise<ChatQuestionAnswers | undefined> {
     if (!chat.turn) return Promise.resolve(undefined);
+    this.#clearRetrying(chat);
     this.#flush(chat);
     // The chat.answerAfter setting (default 5 min): each question's one recommended option, picked once no one has answered in time.
     const configured = this.#context.config.get("chat.answerAfter").value;
     const after = configured === "off" ? 0 : Number(configured ?? 300) * 1000;
-    const picks = after ? recommended(questions) : undefined;
+    const picks = !options?.async && after ? recommended(questions) : undefined;
     const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}) });
     if (picks) {
       const timer = setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after);
@@ -1520,6 +1563,7 @@ export class Chats {
     // Said in the chat, so a reply cut short reads as cut short, and messages that were waiting aren't lost silently.
     for (const chat of this.#chats.values()) {
       if (!chat.turn && !chat.queue.length) continue;
+      this.#clearRetrying(chat);
       this.#flush(chat);
       this.#closeQuestions(chat);
       this.#finishRunningTools(chat, "failed");
@@ -1628,6 +1672,7 @@ export class Chats {
       if (cachedKey.startsWith(`${project}\0`)) this.#commands.delete(cachedKey);
     }
     forgetProjectHashes(project);
+    forgetProjectChats(project);
     this.#dirtyObjects.delete(project);
     return undefined;
   }
@@ -1668,7 +1713,9 @@ export class Chats {
     const items = [...chat.items.values()];
     const folded = foldedItems(items);
     const prior = items.filter((each) => !folded.has(each.id) && each.id !== chat.turn?.user);
-    return prior.some((each) => each.kind === "agent" || each.kind === "plan") ? handoffOf(prior, RESUMED_LOST, AS_NOW, this.#who(chat)) : null;
+    return prior.some((each) => each.kind === "agent" || each.kind === "plan" || each.kind === "changes" || each.kind === "questions")
+      ? handoffOf(prior, RESUMED_LOST, AS_NOW, this.#who(chat))
+      : null;
   }
 
   #ensureAgent(chat: Chat): { session: DriverSession; ids: Map<string, string> } {
@@ -1692,6 +1739,8 @@ export class Chats {
       chat.meta.session = null;
       chat.meta.fork = null;
       chat.meta.handoff = handoff;
+      chat.canvasTold = undefined;
+      chat.designTold = undefined;
       appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
     };
     const fallbackHandoff = pendingRestore && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
@@ -1737,26 +1786,37 @@ export class Chats {
         text: (item, delta) => {
           if (!live()) return;
           const id = ours(item);
-          if (!chat.open.has(id)) {
+          let stripper = chat.strippers.get(id);
+          if (!stripper) {
             this.#flush(chat);
+            stripper = new ThinkingStripper();
+            chat.strippers.set(id, stripper);
+          }
+          const visible = stripper.push(delta);
+          if (!visible) return;
+          this.#clearRetrying(chat);
+          if (!chat.open.has(id)) {
             chat.open.set(id, "");
             this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
           }
           const before = chat.open.get(id)!;
-          const text = before + delta;
+          const text = before + visible;
           chat.open.set(id, text);
-          this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: delta } satisfies ChatDeltaEvent);
+          this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: visible } satisfies ChatDeltaEvent);
         },
         plan: (item, text) => {
-          if (!live() || !text.trim()) return;
+          const cleaned = stripThinking(text);
+          if (!live() || !cleaned.trim()) return;
+          this.#clearRetrying(chat);
           this.#flush(chat);
           const id = ours(item);
-          this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "plan", text });
+          this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "plan", text: cleaned });
           chat.turn?.progress("Proposed a plan");
         },
         todos: (item, todos) => {
           // An empty list clears one the turn has; it doesn't start one.
           if (!live() || (!todos.length && !ids.has(item))) return;
+          this.#clearRetrying(chat);
           this.#flush(chat);
           const id = ours(item);
           this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "todos", todos });
@@ -1765,11 +1825,15 @@ export class Chats {
           if (!live() || !chat.turn) return;
           this.#flush(chat);
           const id = ours(item);
-          this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: message, about: "retrying" });
+          const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: message, about: "retrying" };
+          chat.turn.retrying = { id, key: item };
+          // Transient notice: emitted on SSE and held in memory while retrying, never written to `.jsonl`.
+          this.#publishItem(chat, this.#remember(chat, note));
           chat.turn.progress(oneLine(message, 80));
         },
         tool: (item, title, status, detail, step) => {
           if (!live()) return;
+          this.#clearRetrying(chat);
           this.#flush(chat);
           const id = ours(item);
           if (status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
@@ -1789,9 +1853,10 @@ export class Chats {
           chat.turn?.progress(title);
         },
         confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
-        questions: (questions) => (live() ? this.askQuestions(chat, questions) : Promise.resolve(undefined)),
+        questions: (questions, options) => (live() ? this.askQuestions(chat, questions, options) : Promise.resolve(undefined)),
         ended: (outcome) => {
           if (!live()) return;
+          this.#clearRetrying(chat);
           this.#flush(chat);
           this.#closeQuestions(chat);
           this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done");
@@ -1826,6 +1891,7 @@ export class Chats {
         },
         exited: (error) => {
           if (!live()) return;
+          this.#clearRetrying(chat);
           this.#flush(chat);
           chat.agent = undefined;
           this.#closeQuestions(chat);
@@ -1889,6 +1955,7 @@ export class Chats {
         turn.stopWanted = true;
         agent.session.stop();
       }
+      this.#clearRetrying(chat);
       this.#flush(chat);
       this.#closeQuestions(chat);
       this.#finishRunningTools(chat, "failed");
@@ -1939,8 +2006,32 @@ export class Chats {
     }
   }
 
+  /** Removes any active transient retry notice once the turn recovers or ends. */
+  #clearRetrying(chat: Chat): void {
+    const active = chat.turn?.retrying;
+    if (!active) return;
+    chat.turn!.retrying = undefined;
+    chat.agent?.ids.delete(active.key);
+    const previous = chat.items.get(active.id);
+    chat.items.delete(active.id);
+    chat.turn?.items.delete(active.id);
+    if (previous) this.#publishItem(chat, { id: active.id, at: previous.at, kind: "note", text: "", about: "retrying" });
+  }
+
   /** Saves the agent's replies still being written, so the record has them before anything after them. */
   #flush(chat: Chat): void {
+    for (const [id, stripper] of chat.strippers) {
+      const tail = stripper.flush();
+      if (tail) {
+        this.#clearRetrying(chat);
+        if (!chat.open.has(id)) {
+          chat.open.set(id, "");
+          this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+        }
+        chat.open.set(id, chat.open.get(id)! + tail);
+      }
+    }
+    chat.strippers.clear();
     for (const [id, text] of chat.open) {
       const item = chat.items.get(id);
       if (item) this.#save(chat, { ...item, text } as ChatItem);

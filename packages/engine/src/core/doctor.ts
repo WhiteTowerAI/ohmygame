@@ -2,16 +2,17 @@
 // engine and each module add their own checks (ModuleContext.check). `--bundle <file>` also writes a zip to send
 // with a problem report: the report, the end of the engine's log and the settings, tokens and keys taken out.
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import { CONFIG_KEYS, type Config, type ConfigKey, shown } from "./config.ts";
 import { defineEntry, requireLocal, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 import type { Check } from "./module.ts";
+import { normalizeProxyUrl } from "./network.ts";
 import { openProgram } from "./process.ts";
 import type { RouteHandler } from "./server.ts";
+import { createArchiveTempDir, streamTempArchive } from "../project/archive.ts";
 import { writeZip } from "../share/pack.ts";
 
 export type CheckSource = () => Check[] | Promise<Check[]>;
@@ -83,17 +84,20 @@ export async function runChecks(sources: CheckSource[]): Promise<{ checks: Check
 }
 
 /** Writes the diagnostic zip at `file` (not replacing one): the report, the end of the log, the settings, redacted. */
-async function writeBundle(doctor: Doctor, report: string, file: string): Promise<string[]> {
+async function writeBundle(doctor: Doctor, report: string, file: string, signal?: AbortSignal): Promise<string[]> {
   const endpoint = await readFile(path.join(doctor.home, "run/endpoint.json"), "utf8").then((text) => [String(JSON.parse(text).token ?? "")], () => []);
   const proxySecrets: string[] = [];
   const rawProxy = doctor.config.get("network.proxy").value;
   if (rawProxy) {
     try {
-      const parsed = new URL(rawProxy);
-      if (parsed.password) {
-        proxySecrets.push(parsed.password);
-        const decoded = decodeURIComponent(parsed.password);
-        if (decoded !== parsed.password) proxySecrets.push(decoded);
+      const normalized = normalizeProxyUrl(rawProxy);
+      if (normalized) {
+        const parsed = new URL(normalized);
+        if (parsed.password) {
+          proxySecrets.push(parsed.password);
+          const decoded = decodeURIComponent(parsed.password);
+          if (decoded !== parsed.password) proxySecrets.push(decoded);
+        }
       }
     } catch {
       // Ignore malformed proxy values; URL userinfo regex still redacts them.
@@ -111,10 +115,16 @@ async function writeBundle(doctor: Doctor, report: string, file: string): Promis
     "settings.txt": redact(`${settings.join("\n")}\n`, known),
     ...(log ? { "engine.log": redact(log, known) } : {}),
   };
-  const staging = await mkdtemp(path.join(os.tmpdir(), "omg-doctor-"));
+  const staging = await createArchiveTempDir(doctor.home, "doctor-");
   try {
     for (const [name, text] of Object.entries(files)) await writeFile(path.join(staging, name), text);
-    await writeZip(staging, Object.entries(files).map(([name, text]) => ({ path: name, bytes: Buffer.byteLength(text) })), file).catch((cause: NodeJS.ErrnoException) => {
+    await writeZip(
+      staging,
+      Object.entries(files).map(([name, text]) => ({ path: name, bytes: Buffer.byteLength(text) })),
+      file,
+      { purpose: "diagnostics", signal },
+    ).catch((cause: NodeJS.ErrnoException) => {
+      if (cause instanceof EngineError) throw cause;
       throw new EngineError("invalid_input", cause.code === "EEXIST" ? `${file} is already there; give another name.` : `Couldn't write ${file}: ${cause.message}`);
     });
   } finally {
@@ -126,16 +136,23 @@ async function writeBundle(doctor: Doctor, report: string, file: string): Promis
 /** GET /v1/doctor-bundle: the same zip, for the settings page to download. */
 export function doctorBundleRoute(doctor: Doctor): RouteHandler {
   return async (_url, response) => {
-    const folder = await mkdtemp(path.join(os.tmpdir(), "omg-doctor-"));
+    const folder = await createArchiveTempDir(doctor.home, "doctor-");
+    const cancel = new AbortController();
+    const onClose = () => {
+      if (!response.writableEnded) cancel.abort();
+    };
+    response.once("close", onClose);
+    const file = path.join(folder, "bundle.zip");
     try {
-      const file = path.join(folder, "bundle.zip");
-      await writeBundle(doctor, (await runChecks(doctor.checks)).report, file);
-      const name = `ohmygame-diagnostics-${new Date().toISOString().slice(0, 10)}.zip`;
-      response.writeHead(200, { "content-type": "application/zip", "content-disposition": `attachment; filename="${name}"`, "cache-control": "no-store" });
-      response.end(await readFile(file));
-    } finally {
-      await rm(folder, { recursive: true, force: true });
+      await writeBundle(doctor, (await runChecks(doctor.checks)).report, file, cancel.signal);
+    } catch (cause) {
+      response.off("close", onClose);
+      await rm(folder, { recursive: true, force: true }).catch(() => {});
+      throw cause;
     }
+    response.off("close", onClose);
+    const name = `ohmygame-diagnostics-${new Date().toISOString().slice(0, 10)}.zip`;
+    await streamTempArchive(response, file, folder, name);
   };
 }
 
@@ -157,7 +174,7 @@ export function doctorEntry(doctor: Doctor): Entry {
       const { checks, problems, report } = await runChecks(doctor.checks);
       if (!input.bundle) return { text: report, data: { checks, problems } };
       const file = path.resolve(context.cwd ?? context.home, input.bundle.endsWith(".zip") ? input.bundle : `${input.bundle}.zip`);
-      const files = await writeBundle(doctor, report, file);
+      const files = await writeBundle(doctor, report, file, context.signal);
       return {
         text: `${report}\n\nWrote ${file}: this report, ${files.includes("engine.log") ? "the engine's log, " : ""}and the settings, with tokens and keys taken out. It still has file paths from this computer; look it over before sending it.`,
         data: { checks, problems, bundle: file, files },

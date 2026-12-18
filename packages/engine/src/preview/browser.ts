@@ -148,13 +148,15 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, label = "operati
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+type BrowserProc = { pid?: number; kill?: (signal?: NodeJS.Signals) => boolean };
+
 type BrowserInternal = Browser & {
-  process?: () => { pid?: number; kill?: (signal?: NodeJS.Signals) => boolean } | null;
+  process?: () => BrowserProc | null;
   _connection?: {
     toImpl?: (target: unknown) => {
       options?: {
         browserProcess?: {
-          process?: { pid?: number; kill?: (signal?: NodeJS.Signals) => boolean };
+          process?: BrowserProc;
           kill?: () => Promise<void>;
         };
       };
@@ -162,14 +164,40 @@ type BrowserInternal = Browser & {
   };
 };
 
+function readBrowserProcess(internal: BrowserInternal): {
+  browserProcess?: { process?: BrowserProc; kill?: () => Promise<void> };
+  proc?: BrowserProc | null;
+} {
+  let browserProcess: { process?: BrowserProc; kill?: () => Promise<void> } | undefined;
+  try {
+    browserProcess = internal._connection?.toImpl?.(internal)?.options?.browserProcess;
+  } catch {
+    browserProcess = undefined;
+  }
+  let proc: BrowserProc | null | undefined;
+  try {
+    proc = typeof internal.process === "function" ? internal.process() : undefined;
+  } catch {
+    proc = undefined;
+  }
+  return { browserProcess, proc: proc ?? browserProcess?.process };
+}
+
 /** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
 export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
+  const internal = browser as BrowserInternal;
+  // Capture the child process handle before close() begins tearing down Playwright's connection map,
+  // where `toImpl(browser)` or `browser.process()` can throw after a timeout.
+  const captured = readBrowserProcess(internal);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const closing = Promise.resolve()
+    .then(() => browser.close())
+    .then(
+      () => false,
+      () => false,
+    );
   const hung = await Promise.race([
-    browser.close().then(
-      () => false,
-      () => false,
-    ),
+    closing,
     new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(true), timeoutMs);
       timer.unref();
@@ -177,9 +205,9 @@ export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise
   ]);
   clearTimeout(timer);
   if (!hung) return;
-  const internal = browser as BrowserInternal;
-  const browserProcess = internal._connection?.toImpl?.(browser)?.options?.browserProcess;
-  const proc = internal.process?.() ?? browserProcess?.process;
+  const current = readBrowserProcess(internal);
+  const browserProcess = captured.browserProcess ?? current.browserProcess;
+  const proc = captured.proc ?? current.proc;
   if (proc?.pid) {
     try {
       process.kill(proc.pid, "SIGKILL");
@@ -193,7 +221,15 @@ export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise
       proc?.kill?.("SIGKILL");
     } catch {}
   }
-  if (browserProcess?.kill) await withTimeout(browserProcess.kill(), 2_000, "killing browser process").catch(() => {});
+  if (browserProcess?.kill) {
+    try {
+      await withTimeout(
+        Promise.resolve().then(() => browserProcess.kill!()),
+        2_000,
+        "killing browser process",
+      ).catch(() => {});
+    } catch {}
+  }
 }
 
 /** Starts the headless browser playtests use; fails as unavailable with how to get one. */

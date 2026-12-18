@@ -13,6 +13,7 @@ import {
   appearanceChoice,
   chatFontChoice,
   inShell,
+  macWindow,
   onSystemAppearance,
   paletteChoice,
   setAppIcon,
@@ -44,7 +45,7 @@ import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
-import { EditableRow, useConfig, Group, Row, failure } from "./settings.tsx";
+import { EditableRow, useConfig, Group, Row, failure } from "./settings-shared.tsx";
 import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
 import { GitHubIcon } from "./account.tsx";
 import { Diagnostics } from "./settings-agents.tsx";
@@ -698,15 +699,16 @@ export function About() {
     return () => removeEventListener("popstate", consume);
   }, [local]);
   // The engine checks periodically for a newer version; Check asks now.
+  const macDesktop = macWindow() && inShell();
   const description =
     update.state === "available"
       ? t("settings.updateAvailable", { latest: update.version, version: version ?? "" })
       : update.state === "ready"
-        ? t("update.ready", { version: update.version })
+        ? t(macDesktop ? "update.readyMac" : "update.ready", { version: update.version })
         : update.state === "downloading"
           ? `${t("update.downloading")} · ${update.percent}%`
           : update.state === "installing"
-            ? (update.message ?? t("update.installing"))
+            ? (macDesktop ? t("update.installingMac") : (update.message ?? t("update.installing")))
             : update.state === "error"
               ? `${t("update.failed")}: ${update.message}`
               : checking === "checking"
@@ -764,7 +766,7 @@ export function About() {
           </div>
           {version ? (
             <Row title={t("settings.updates")} description={description}>
-              {update.state === "error" ? (
+              {update.state === "error" && update.reason !== "update_translocated" && update.reason !== "update_read_only" ? (
                 <Button size="sm" variant="ghost" onClick={() => navigate("/settings/network")}>
                   {t("settings.about.networkSettings")}
                 </Button>

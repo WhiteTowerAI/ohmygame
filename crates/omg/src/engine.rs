@@ -2,6 +2,7 @@
 
 use crate::output::{CliError, Exit};
 use crate::protocol::{Endpoint, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -11,6 +12,133 @@ const START_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_LOCK_RESPAWNS: u32 = 3;
 /// An engine the CLI started stops itself after this many idle minutes.
 const AUTOSTART_IDLE_MINUTES: &str = "30";
+const MAX_LOG_READ_BYTES: u64 = 8 * 1024;
+const MAX_LOG_TAIL_LINES: usize = 10;
+const MAX_LOG_TAIL_BYTES: usize = 1024;
+
+fn log_file_len(path: &Path) -> u64 {
+    fs::metadata(path).map(|meta| meta.len()).unwrap_or(0)
+}
+
+fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'~' | b'+' | b'/' | b'=' | b'-')
+}
+
+fn is_sk_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
+}
+
+/// Redacts common credential patterns (Bearer tokens, `sk-...` keys, URL passwords) from a startup log line.
+fn redact_log_line(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // Case-insensitive `Bearer <token>` (at word boundary, >= 12 token chars).
+        let at_word = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        if at_word && i + 7 <= bytes.len() && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") && bytes[i + 6].is_ascii_whitespace() {
+            let mut ws = i + 6;
+            while ws < bytes.len() && bytes[ws].is_ascii_whitespace() {
+                ws += 1;
+            }
+            let mut end = ws;
+            while end < bytes.len() && is_token_byte(bytes[end]) {
+                end += 1;
+            }
+            if end - ws >= 12 {
+                out.push_str(&line[i..ws]);
+                out.push_str("[redacted]");
+                i = end;
+                continue;
+            }
+        }
+        // `sk-<16+ chars>` API keys.
+        if at_word && i + 3 <= bytes.len() && &bytes[i..i + 3] == b"sk-" {
+            let mut end = i + 3;
+            while end < bytes.len() && is_sk_byte(bytes[end]) {
+                end += 1;
+            }
+            if end - (i + 3) >= 16 {
+                out.push_str("[redacted]");
+                i = end;
+                continue;
+            }
+        }
+        // Embedded URL password: `://user:pass@host`.
+        if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"://" {
+            let rest = &line[i + 3..];
+            let authority_end = rest.find(['/', '?', '#', ' ', '\t', '"', '\'', ')']).unwrap_or(rest.len());
+            let authority = &rest[..authority_end];
+            if let Some(at_pos) = authority.rfind('@') {
+                let userinfo = &authority[..at_pos];
+                if let Some(colon) = userinfo.find(':') {
+                    out.push_str("://");
+                    out.push_str(&userinfo[..=colon]);
+                    out.push_str("***@");
+                    i += 3 + at_pos + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Reads the newly appended tail (up to 10 lines / 1 KB, redacted) written to `engine.log` since `offset`.
+/// Handles log rotation/truncation transparently when the current file is shorter than `offset`.
+fn read_new_log_tail(path: &Path, offset: u64) -> Option<String> {
+    let mut file = fs::File::open(path).ok()?;
+    let file_len = file.metadata().ok()?.len();
+    if file_len == 0 {
+        return None;
+    }
+    let base = if offset <= file_len { offset } else { 0 };
+    if base >= file_len {
+        return None;
+    }
+    let start = base.max(file_len.saturating_sub(MAX_LOG_READ_BYTES));
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let decoded = String::from_utf8_lossy(&buf);
+    let body = if start > base {
+        decoded.split_once('\n').map_or(decoded.as_ref(), |(_, rest)| rest)
+    } else {
+        decoded.as_ref()
+    };
+    let lines: Vec<String> = body
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .map(redact_log_line)
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let keep = lines.len().saturating_sub(MAX_LOG_TAIL_LINES);
+    let joined = lines[keep..].join("\n");
+    if joined.len() <= MAX_LOG_TAIL_BYTES {
+        return Some(joined);
+    }
+    let ellipsis = "…";
+    let mut cut = joined.len().saturating_sub(MAX_LOG_TAIL_BYTES - ellipsis.len());
+    while cut < joined.len() && !joined.is_char_boundary(cut) {
+        cut += 1;
+    }
+    Some(format!("{ellipsis}{}", &joined[cut..]))
+}
+
+fn format_startup_failure(detail: &str, log_path: &Path, log_offset: u64) -> String {
+    let mut message = format!("{detail} See {}.", log_path.display());
+    if let Some(tail) = read_new_log_tail(log_path, log_offset) {
+        message.push_str("\n\n");
+        message.push_str(&tail);
+    }
+    message
+}
 
 /// Waits (a while at most) for the engine that was asked to stop to let go of its lock, its last step.
 pub fn wait_stopped(home: &Path) {
@@ -98,6 +226,8 @@ fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: i
     if env::var_os("OMG_CHAT").is_some_and(|chat| !chat.is_empty()) {
         return Err(CliError::new(Exit::Unavailable, "OhMyGame can't be reached from this sandbox.").next("the ohmygame MCP tools in this chat"));
     }
+    let log_path = home.join("run/engine.log");
+    let mut log_offset = log_file_len(&log_path);
     let mut child = Some(start_engine()?);
     let mut respawns = 0u32;
     let deadline = Instant::now() + timeout;
@@ -124,22 +254,18 @@ fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: i
                     Some(code) => format!("The engine exited before starting (code {code})."),
                     None => "The engine stopped before starting.".to_owned(),
                 };
-                return Err(CliError::new(
-                    Exit::Unavailable,
-                    format!("{detail} See {}.", home.join("run/engine.log").display()),
-                ));
+                return Err(CliError::new(Exit::Unavailable, format_startup_failure(&detail, &log_path, log_offset)));
             }
         } else if !home.join(LOCK_FILE).exists() && respawns < MAX_LOCK_RESPAWNS {
             respawns += 1;
+            log_offset = log_file_len(&log_path);
             child = Some(start_engine()?);
             continue;
         }
         std::thread::sleep(Duration::from_millis(40));
     }
-    Err(CliError::new(
-        Exit::Unavailable,
-        format!("The engine did not start within {} seconds. See {}.", timeout.as_secs(), home.join("run/engine.log").display()),
-    ))
+    let detail = format!("The engine did not start within {} seconds.", timeout.as_secs());
+    Err(CliError::new(Exit::Unavailable, format_startup_failure(&detail, &log_path, log_offset)))
 }
 
 /// Re-reads the endpoint after the engine refused our token (it restarted).
@@ -636,5 +762,72 @@ HKEY_CURRENT_USER\\...\\OpenAI.Codex_26.1210.100.0_x64__2p2nqsd0c76g0
         assert_eq!(saved_agent_program(&dir, "claude"), None);
         assert_eq!(saved_agent_program(&dir, "opencode"), None);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_new_log_tail_captures_new_lines_handles_rotation_and_redacts_secrets() {
+        let dir = temp_home("log-tail");
+        let log_path = dir.join("run/engine.log");
+        fs::write(&log_path, "old line 1\nold line 2\n").unwrap();
+        let offset = log_file_len(&log_path);
+        // Nothing new yet -> None.
+        assert_eq!(read_new_log_tail(&log_path, offset), None);
+
+        // Append 12 new lines including secrets: keeps last 10 lines only, drops old lines, redacts secrets.
+        let mut appended = String::new();
+        for i in 1..=11 {
+            appended.push_str(&format!("boot step {i}\n"));
+        }
+        appended.push_str("Error: auth Bearer supersecrettoken12345 failed with sk-abcdefgh1234567890 via http://pat:hunter2@127.0.0.1:7890\n");
+        let mut file = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        file.write_all(appended.as_bytes()).unwrap();
+        drop(file);
+
+        let tail = read_new_log_tail(&log_path, offset).expect("expected new tail");
+        assert!(!tail.contains("old line"));
+        assert!(!tail.contains("boot step 1\n"));
+        assert!(!tail.contains("boot step 2\n"));
+        assert!(tail.contains("boot step 3"));
+        assert!(tail.contains("Bearer [redacted]"));
+        assert!(!tail.contains("supersecrettoken12345"));
+        assert!(!tail.contains("sk-abcdefgh1234567890"));
+        assert!(tail.contains("http://pat:***@127.0.0.1:7890"));
+        assert!(!tail.contains("hunter2"));
+        assert_eq!(tail.lines().count(), MAX_LOG_TAIL_LINES);
+
+        // Log rotation: file becomes shorter than prior offset -> reads from start of rotated file.
+        let before_rotate = log_file_len(&log_path);
+        fs::write(&log_path, "EADDRINUSE: port busy\n").unwrap();
+        assert_eq!(read_new_log_tail(&log_path, before_rotate).as_deref(), Some("EADDRINUSE: port busy"));
+
+        // Large single line exceeding MAX_LOG_TAIL_BYTES is truncated cleanly on a char boundary keeping the tail.
+        let huge_offset = log_file_len(&log_path);
+        let huge = format!("{}{}\n", "x".repeat(2000), "ROOT_CAUSE_END");
+        let mut file = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+        file.write_all(huge.as_bytes()).unwrap();
+        drop(file);
+        let capped = read_new_log_tail(&log_path, huge_offset).expect("expected capped tail");
+        assert!(capped.len() <= MAX_LOG_TAIL_BYTES);
+        assert!(capped.starts_with('…'));
+        assert!(capped.ends_with("ROOT_CAUSE_END"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn connect_includes_new_engine_log_tail_on_early_exit() {
+        let home = temp_home("fail-log-tail");
+        let log_path = home.join("run/engine.log");
+        fs::write(&log_path, "previous session line\n").unwrap();
+        let err = connect_with(&home, true, Duration::from_secs(5), || {
+            let mut file = fs::OpenOptions::new().append(true).open(&log_path).unwrap();
+            writeln!(file, "SyntaxError: broken engine boot").unwrap();
+            Ok(exit_child(1))
+        })
+        .unwrap_err();
+        assert!(err.message.contains("exited before starting (code 1)"), "unexpected error: {}", err.message);
+        assert!(err.message.contains("SyntaxError: broken engine boot"), "missing log tail: {}", err.message);
+        assert!(!err.message.contains("previous session line"), "leaked old log: {}", err.message);
+        let _ = fs::remove_dir_all(&home);
     }
 }

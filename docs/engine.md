@@ -124,7 +124,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
 | `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
-| `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
+| `GET /v1/project-export?root=&...` / `POST /v1/project-export` | One or more known projects as `omg export` packs them (streaming directly on `GET`, or returning a one-time `?ticket=` download link on `POST` for batch export without renderer buffering) |
 | `GET /v1/browser-frames?project=` | The project's browser tab as JPEG frames, each after its length as a 4-byte big-endian number (`application/octet-stream`), which the Browser panel reads with `fetch` and stops by aborting; the tab streams only while one is open |
 | `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
 | `GET /v1/ui`, `PUT /v1/ui` | The pages' choices (language, appearance, sidebar, layouts), kept in `<home>/ui.json`; a PUT sets `{ values }` (null removes one) and sends `ui.changed`. Not on the network listener |

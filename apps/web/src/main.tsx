@@ -1,13 +1,14 @@
 import { StrictMode, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
-import { ErrorBoundary } from "./error-boundary.tsx";
-import { onResync } from "./engine.ts";
 import { followAppearance } from "./appearance.ts";
-import { language, onLanguage } from "./i18n.ts";
+import { onResync } from "./engine.ts";
+import { ErrorBoundary } from "./error-boundary.tsx";
+import { initLanguage, language, onLanguage } from "./i18n.ts";
+import { preflightLogin } from "./pages/login.tsx";
 import { startPath } from "./preferences.ts";
-import { ToastProvider, TooltipLayer, watchFocusModality } from "./ui/index.ts";
 import { WindowControls } from "./shell.tsx";
+import { ToastProvider, TooltipLayer, watchFocusModality } from "./ui/index.ts";
 import "./ohmygame.css";
 import "./app.css";
 
@@ -30,20 +31,23 @@ function Localized() {
   const current = useSyncExternalStore(onLanguage, language);
   const epoch = useSyncExternalStore(onResynced, () => resynced);
   return (
-    <>
+    <ErrorBoundary resetKey={`${current}:${epoch}`} className="error-boundary-page">
       <App key={`${current}:${epoch}`} />
       <WindowControls key={current} />
-    </>
+    </ErrorBoundary>
   );
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <ToastProvider>
-      <ErrorBoundary>
+// Start redeeming `/login#<code>` in parallel with fetching the active locale chunk so cold sign-in avoids a serial round trip.
+if (location.pathname === "/login") void preflightLogin();
+
+void initLanguage().finally(() => {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <ToastProvider>
         <Localized />
-      </ErrorBoundary>
-      <TooltipLayer />
-    </ToastProvider>
-  </StrictMode>,
-);
+        <TooltipLayer />
+      </ToastProvider>
+    </StrictMode>,
+  );
+});

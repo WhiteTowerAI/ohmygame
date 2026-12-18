@@ -32,15 +32,24 @@ let agent: Agent | undefined;
 // What the engine was started with, put back when the setting is cleared.
 const started: Partial<Record<(typeof VARIABLES)[number], string>> = Object.fromEntries(VARIABLES.filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]!]));
 
-/** Why `value` can't be a proxy, or undefined when it can: http(s)://[user:password@]host[:port]. */
+/** Trims whitespace and prepends `http://` when no `scheme://` is present (handling `localhost:7890` without letting `new URL` treat `localhost:` as a URL scheme). */
+export function normalizeProxyUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`;
+}
+
+/** Why `value` can't be a proxy, or undefined when it can: [http(s)://][user:password@]host[:port]. */
 export function proxyProblem(value: string): string | undefined {
+  const normalized = normalizeProxyUrl(value);
   let url: URL;
   try {
-    url = new URL(value);
+    url = new URL(normalized);
   } catch {
     return `${value} isn't an address; a proxy looks like http://127.0.0.1:7890`;
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return `A proxy starts with http:// or https:// (SOCKS isn't supported); got ${url.protocol}`;
+  if (!url.hostname) return `${value} isn't an address; a proxy looks like http://127.0.0.1:7890`;
   if ((url.pathname && url.pathname !== "/") || url.search || url.hash) return "A proxy is only an address and a port, with no path";
   return undefined;
 }
@@ -54,7 +63,7 @@ export const bypassInUse = (): readonly string[] => bypass;
 /** The address with its password hidden, for output. */
 export function shownProxy(value: string): string {
   try {
-    const url = new URL(value);
+    const url = new URL(normalizeProxyUrl(value));
     if (url.password) url.password = "***";
     return url.href.replace(/\/$/, "");
   } catch {
@@ -118,7 +127,7 @@ function shouldBypass(url: URL, entries: readonly string[]): boolean {
 
 /** Uses `value` from now on (undefined: none), for the engine's requests and the programs it starts. */
 export function useProxy(value: string | undefined, bypassValue?: string): void {
-  const nextProxy = value || undefined;
+  const nextProxy = value ? normalizeProxyUrl(value) || undefined : undefined;
   const nextBypass = parseBypass(bypassValue);
   if (nextProxy === proxy && nextBypass.join(",") === bypass.join(",")) return;
   void agent?.close().catch(() => {});
@@ -236,10 +245,11 @@ async function systemProxy(): Promise<string | undefined> {
     // One address for all, or one per protocol: "http=host:port;https=host:port".
     const parts = new Map(server?.split(";").map((part): [string, string] => (part.includes("=") ? (part.split("=", 2) as [string, string]) : ["", part])));
     const address = parts.get("https") ?? parts.get("http") ?? parts.get("");
-    if (address) found = /^\w+:\/\//.test(address) ? address : `http://${address}`;
+    if (address) found = normalizeProxyUrl(address);
   }
   found ??= started.HTTPS_PROXY ?? started.https_proxy ?? started.HTTP_PROXY ?? started.http_proxy;
-  return found && !proxyProblem(found) && !new URL(found).password ? found.replace(/\/$/, "") : undefined;
+  const normalized = found ? normalizeProxyUrl(found) : undefined;
+  return normalized && !proxyProblem(normalized) && !new URL(normalized).password ? normalized.replace(/\/$/, "") : undefined;
 }
 
 /** `omg network check`: whether the engine reaches the internet as it is set, and the system's proxy to try. */

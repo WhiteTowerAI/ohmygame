@@ -19,7 +19,7 @@ import type { Gateway } from "../gateway/module.ts";
 import type { Lan } from "../lan/module.ts";
 import { browserMayAsk, serveApp, type WebAccess } from "./web.ts";
 
-/** A read-only route a module adds under /v1/, behind the same sign-in as the rest. */
+/** A GET route a module adds under /v1/, behind the same sign-in as the rest. */
 export type RouteHandler = (url: URL, response: ServerResponse, request?: IncomingMessage) => Promise<void>;
 
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
@@ -57,9 +57,9 @@ export interface ServerOptions {
   web?: WebAccess;
   /** The built web UI, served outside /v1/. */
   webDirectory?: string;
-  /** GET /v1/<name> routes from modules. */
+  /** `GET /v1/<name>` routes from modules. */
   routes?: Map<string, RouteHandler>;
-  /** GET /v1/<name> routes available on this computer's listener only. */
+  /** `GET /v1/<name>` routes available on this computer's listener only. */
   localRoutes?: Map<string, RouteHandler>;
   /** GET /<name>/… routes from modules that need no sign-in: files for sandboxed frames, behind a secret in the path. */
   files?: Map<string, RouteHandler>;
@@ -91,7 +91,7 @@ export function createEngineServer(options: ServerOptions): Server {
   return createServer((request, response) => {
     handle(request, response).catch((cause) => {
       if (!(cause instanceof EngineError)) options.onUnexpectedError?.(cause);
-      if (!response.headersSent) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
+      if (!response.headersSent && !response.destroyed) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
       else response.destroy();
     });
   });
@@ -187,11 +187,10 @@ export function createEngineServer(options: ServerOptions): Server {
       if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
       return send(response, 200, { ok: true, changed });
     }
-    const handler =
-      request.method === "GET" && parts.length === 2
-        ? (options.routes?.get(parts[1]!) ?? (options.lan ? undefined : options.localRoutes?.get(parts[1]!)))
-        : undefined;
-    if (handler) return handler(url, response, request);
+    if (request.method === "GET" && parts.length === 2) {
+      const handler = options.routes?.get(parts[1]!) ?? (options.lan ? undefined : options.localRoutes?.get(parts[1]!));
+      if (handler) return handler(url, response, request);
+    }
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
   }
 

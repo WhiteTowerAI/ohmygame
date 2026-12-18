@@ -167,6 +167,23 @@
   box-shadow: var(--shadow-segment);
 }
 
+.model-still {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.model-still > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 .model-still-mark {
   display: inline-flex;
 }
@@ -234,11 +251,18 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The code panel's tree draws its own rows (OhMyGame's was virtualized), so it scrolls itself. */
+/* The code panel's virtualized tree scrolls its own fixed-height rows. */
 .file-tree {
   overflow-y: auto;
   padding-bottom: var(--space-2);
   scrollbar-gutter: stable;
+  outline: none;
+}
+
+:where(:root[data-focus-modality="keyboard"]) .file-tree:focus-visible .file-tree-node-active,
+:where(:root[data-focus-modality="keyboard"]) .file-tree:focus-visible:not(:has(.file-tree-node-active)) {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .file-tree-row {
@@ -564,14 +588,14 @@ textarea.prompt-editor {
 }
 
 .model-dialog .model-view {
-  height: min(560px, calc(100dvh - 200px));
+  height: min(520px, calc(100dvh - 240px));
   border-radius: var(--radius-lg);
   background: var(--color-stage);
 }
 
-/* Room for the facts under it. */
-.model-dialog .model-view:has(+ .asset-facts) {
-  height: min(480px, calc(100dvh - 360px));
+/* Room for the footer and facts under it. */
+.model-dialog .model-view:has(~ .asset-facts) {
+  height: min(440px, calc(100dvh - 390px));
 }
 
 .canvas-media-file {
@@ -579,6 +603,71 @@ textarea.prompt-editor {
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
+}
+
+.canvas-video-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-video-stage > img,
+.canvas-video-stage > video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.canvas-video-mark {
+  color: var(--color-text-tertiary);
+}
+
+.canvas-video-play {
+  position: absolute;
+  display: inline-grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0 0 0 2px;
+  border: 1px solid color-mix(in srgb, var(--color-border-strong) 80%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-surface) 84%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--color-text);
+  box-shadow: var(--shadow-surface);
+  cursor: pointer;
+  transition:
+    transform var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.canvas-video-play:hover {
+  transform: scale(1.06);
+  background: var(--color-surface);
+}
+
+.canvas-video-play:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.canvas-model-gate {
+  padding: var(--space-4);
+}
+
+.canvas-media-reference-thumb {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-media-reference-thumb > img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .canvas-group {
@@ -594,13 +683,21 @@ textarea.prompt-editor {
   border-color: var(--color-accent);
 }
 
-.canvas-group-name {
+.canvas-group-header {
   position: absolute;
   bottom: 100%;
   left: 2px;
+  max-width: 100%;
   padding-bottom: 4px;
+}
+
+.canvas-group-name {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+  text-overflow: ellipsis;
   white-space: nowrap;
   cursor: text;
   user-select: none;
@@ -608,6 +705,13 @@ textarea.prompt-editor {
 
 .canvas-group-name:hover {
   color: var(--color-text);
+}
+
+input.canvas-node-rename.canvas-group-name {
+  width: auto;
+  min-width: 120px;
+  max-width: 280px;
+  user-select: text;
 }
 
 .canvas-board-picker {
@@ -1645,13 +1749,15 @@ button.project-skill-row.project-skill-open {
   justify-content: flex-end;
 }
 
-.settings-row-icon .plugin-tile {
+.settings-row-icon .plugin-tile,
+.onboarding-row > .plugin-tile {
   width: 28px;
   height: 28px;
   border-radius: 7px;
 }
 
-.settings-row-icon .plugin-tile .plugin-icon-image {
+.settings-row-icon .plugin-tile .plugin-icon-image,
+.onboarding-row > .plugin-tile .plugin-icon-image {
   width: 20px;
   height: 20px;
 }
@@ -2386,6 +2492,15 @@ button.project-name > svg {
   color: var(--color-text);
   font: inherit;
   outline: none;
+}
+
+.canvas-table-scroll tr.canvas-table-spacer td {
+  height: auto;
+  padding: 0;
+  border: 0;
+  font-size: 0;
+  line-height: 0;
+  pointer-events: none;
 }
 
 .canvas-table-empty {
@@ -3348,6 +3463,8 @@ a.project-row-open {
 .design-doc-notice { flex: none; padding: var(--space-2) var(--space-3) 0; }
 .design-doc-notice .ui-alert { flex-wrap: wrap; }
 .design-doc-notice .ui-alert-action { display: flex; gap: var(--space-2); }
+.canvas-document-notice { padding: 8px 8px 0; }
+.canvas-document-notice .ui-alert { padding: var(--space-2); font-size: var(--text-xs); }
 .git-diff-content .turn-change-diff { font-size: var(--text-sm); line-height: 1.6; }
 .git-diff-content .turn-change-line-text { padding-right: var(--space-2); }
 .design-doc-outline {
@@ -4264,6 +4381,147 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   box-shadow: none;
 }
 
+/* Hide canvas until saved viewport or initial fitView settles so there is no 100% -> fit flash. */
+.canvas-flow.is-viewport-pending {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Subtle pixel-dimension badge in media node headers. */
+.canvas-media-node-label .canvas-node-dimensions {
+  margin-left: 0;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.78;
+}
+
+/* Inline node title editor inside node headers. */
+.canvas-node-rename {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+  outline: none;
+}
+
+/* Crisp 1px accent alignment guides rendered in React Flow viewport coordinates. */
+.canvas-alignment-guides {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1000;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+.canvas-alignment-guides line {
+  stroke: var(--color-accent);
+  stroke-linecap: round;
+}
+
+/* Visual "Pick on canvas" reference mode button, floating status banner, and node highlight rings. */
+.canvas-media-reference-pick.is-active {
+  border-style: solid;
+  border-color: var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-surface-raised));
+  color: var(--color-accent);
+}
+.canvas-reference-mode {
+  position: absolute;
+  z-index: 10;
+  top: var(--space-3);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  padding: 6px 6px 6px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+  font-size: var(--text-sm);
+}
+:root[data-appearance="light"] .canvas-reference-mode {
+  border-color: transparent;
+  background: var(--color-surface);
+}
+.canvas-reference-mode > svg {
+  flex-shrink: 0;
+  color: var(--color-accent);
+}
+.canvas-reference-mode > div {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  margin-right: 6px;
+  line-height: 1.35;
+}
+.canvas-reference-mode strong {
+  color: var(--color-text);
+  font-weight: var(--weight-semibold);
+}
+.canvas-reference-mode span {
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.canvas-reference-mode .ui-button {
+  flex-shrink: 0;
+}
+.canvas-flow.is-picking-references .react-flow__node:is(.canvas-reference-candidate, .canvas-reference-selected, .canvas-reference-target)::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+  z-index: 6;
+  border-radius: calc(var(--canvas-node-radius, var(--radius-lg)) + 6px);
+  pointer-events: none;
+  transition: box-shadow var(--duration-fast), background-color var(--duration-fast);
+}
+.canvas-flow.is-picking-references .react-flow__node.canvas-reference-candidate {
+  cursor: pointer;
+}
+.canvas-flow.is-picking-references .react-flow__node.canvas-reference-candidate:is(:hover, :focus-visible)::after {
+  box-shadow: 0 0 0 calc(2px / var(--canvas-zoom, 1)) var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 8%, transparent);
+}
+.canvas-flow.is-picking-references .react-flow__node.canvas-reference-selected {
+  cursor: pointer;
+}
+.canvas-flow.is-picking-references .react-flow__node.canvas-reference-selected::after {
+  box-shadow: 0 0 0 calc(2px / var(--canvas-zoom, 1)) var(--color-accent);
+  background: color-mix(in srgb, var(--color-accent) 6%, transparent);
+}
+.canvas-flow.is-picking-references .react-flow__node.canvas-reference-target::after {
+  outline: calc(2px / var(--canvas-zoom, 1)) dashed var(--color-accent);
+}
+.canvas-flow.is-picking-references .react-flow__node.canvas-reference-unavailable {
+  opacity: 0.35;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
+.canvas-flow.is-picking-references .react-flow__node.canvas-reference-group {
+  pointer-events: none;
+}
+.canvas-flow.is-picking-references .react-flow__node:is(.canvas-reference-candidate, .canvas-reference-selected, .canvas-reference-unavailable) .canvas-node {
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .canvas-flow.is-picking-references .react-flow__node::after {
+    transition: none;
+  }
+}
+
 /* Model picker speed toggle and stacked thinking header. */
 .model-picker-thinking-head {
   display: flex;
@@ -4478,7 +4736,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
 
-.provider-model-pill:hover:not(:disabled) {
+.provider-model-pill:not(.is-active):hover:not(:disabled) {
   background: var(--color-hover);
   color: var(--color-text);
 }
@@ -4487,6 +4745,10 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   background: var(--color-ink);
   border-color: var(--color-ink);
   color: var(--color-on-ink);
+}
+
+.provider-model-pill.is-active:hover:not(:disabled) {
+  opacity: 0.88;
 }
 
 .provider-model-pill:disabled {
@@ -5417,8 +5679,9 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   font-size: var(--text-sm);
 }
 
-.community-list-sentinel {
+.list-page-sentinel {
   height: 1px;
+  flex: none;
 }
 
 /* Settings › Account: inline display-name editor, subscription meter, GitHub publishing. */
@@ -6879,4 +7142,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   flex: none;
   align-items: center;
   gap: var(--space-1);
+}
+
+/* Full-viewport calm surfaces for lazy route transitions and root error recovery. */
+.route-fallback,
+.error-boundary-page {
+  display: flex;
+  width: 100%;
+  height: 100dvh;
+  background: var(--color-app);
+  color: var(--color-text);
 }

@@ -3,14 +3,17 @@ import type { CanvasBoardData, CanvasNode, CanvasTable } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
 import { createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, Music2, Package, Pencil, Plus, Scissors, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
-import { documentTitle } from "./design.tsx";
-import { Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
+import { type CanvasMediaKind, mediaNodeSize, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
+import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
+import { ConflictNotice, documentTitle } from "./design.tsx";
+import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
+import { useMediaThumbnail, useNearViewport } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
-import { ModelDialog, ModelView, viewable } from "./model-view.tsx";
+import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
@@ -35,10 +38,30 @@ export interface NodeInputs {
 }
 
 /** What a drawn node needs; the canvas's own node stays as the file has it. */
-export type Shown = Node<{ node: CanvasNode; file?: string; /** The project path of a file the node made that isn't there any more. */ missing?: string; stats?: CanvasBoardData["files"][string]; run?: CanvasBoardData["runs"][string]; versions?: CanvasBoardData["versions"][string]; document?: CanvasBoardData["documents"][string]; table?: CanvasTable; inputs?: NodeInputs }>;
+export type Shown = Node<{
+  node: CanvasNode;
+  file?: string;
+  fileBytes?: number;
+  fileVersion?: string;
+  dimensions?: { width: number; height: number };
+  /** The project path of a file the node made that isn't there any more. */
+  missing?: string;
+  stats?: CanvasBoardData["files"][string];
+  run?: CanvasBoardData["runs"][string];
+  versions?: CanvasBoardData["versions"][string];
+  document?: CanvasBoardData["documents"][string];
+  table?: CanvasTable;
+  inputs?: NodeInputs;
+}>;
 
 /** The models returned for a media kind, including whether default generation is turned off. */
 export type MediaModelList = { models: MediaModel[]; off?: boolean } | "loading" | "failed";
+
+/** Outcome of saving a document node's Markdown via `file_write`. */
+export type SaveDocumentResult =
+  | { status: "saved"; content: string; merged?: boolean }
+  | { status: "conflict" }
+  | { status: "failed" };
 
 /** The board's actions, for nodes to reach without passing them through React Flow's data. */
 export const Actions = createContext<{
@@ -65,10 +88,14 @@ export const Actions = createContext<{
   /** The game's main design document's project-relative path (`design` in ohmygame.json), and changing it. */
   mainDocument?: string;
   setMain(filePath: string): Promise<void>;
-  /** Saves edited Markdown directly to the referenced project file (`file_write`), refusing stale overwrites with `base`. */
-  saveDocument(filePath: string, content: string, base?: string): Promise<"saved" | "conflict" | "failed">;
-  /** Opens the rename dialog for a node. */
-  renameNode(node: CanvasNode): void;
+  /** Saves edited Markdown directly to the referenced project file (`file_write`), merging non-overlapping edits with `base`. */
+  saveDocument(filePath: string, content: string, base?: string, notifyOnConflict?: boolean): Promise<SaveDocumentResult>;
+  /** Node id currently being renamed inline in its header. */
+  renamingId?: string;
+  /** Starts inline title editing on `nodeId`. */
+  startRename(nodeId: string): void;
+  /** Ends inline title editing; persists `next` when defined and non-empty. */
+  finishRename(node: CanvasNode, next?: string): void;
   /** Opens a project Markdown file in the Design panel. */
   openDesign?: (filePath: string) => void;
   /** Opens the project's default media models settings dialog on the Models tab. */
@@ -77,6 +104,12 @@ export const Actions = createContext<{
   pickReferences(node: CanvasNode, max: number, kinds: ("image" | "video" | "audio")[]): void;
   /** Removes a library reference atomically against the latest board state. */
   removeLibraryReference(nodeId: string, field: "images" | "references", assetId: string): void;
+  /** Target node id currently in visual "Pick on canvas" reference mode. */
+  pickingOnCanvas?: string;
+  /** Whether the board has compatible sibling nodes (or existing links) for `nodeId` to pick visually. */
+  canPickOnCanvas(nodeId: string): boolean;
+  /** Toggles visual "Pick on canvas" reference mode for `nodeId`. */
+  togglePickOnCanvas(nodeId: string): void;
 }>(null!);
 
 /** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
@@ -191,8 +224,6 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
 /** Node types by the kind `models` and `gen` know them as. */
 export const GEN_MEDIA: Record<string, string> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
 
-export type CanvasMediaKind = "image" | "video" | "audio" | "model";
-
 const MEDIA_EXTENSIONS: [RegExp, CanvasMediaKind][] = [
   [/\.(?:png|jpe?g|webp|gif|svg)$/i, "image"],
   [/\.(?:mp4|webm|mov)$/i, "video"],
@@ -212,35 +243,108 @@ export function mediaKind(node: CanvasNode, filePath?: string): CanvasMediaKind 
   return node.type === "asset" ? (normalizeMediaKind(node.data.mediaType) ?? mediaKindOfPath(filePath)) : normalizeMediaKind(node.type);
 }
 
-const IS_MAC = /Mac/.test(navigator.platform);
-const sizeOf = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
-export const WIDTH = 240;
+const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
-/** A node's port that was clicked: the menu of nodes to add already connected to it. */
+/** Inline editable node title: double-click (or context-menu Rename) edits in place; Enter commits, Escape cancels. */
+function InlineNodeTitle({ node, label, placeholder, title, className }: { node: CanvasNode; label: string; placeholder?: string; title?: string; className?: string }) {
+  const { readOnly, renamingId, startRename, finishRename } = useContext(Actions);
+  const editing = !readOnly && renamingId === node.id;
+  const cancelled = useRef(false);
+  const committed = useRef(false);
+
+  useEffect(() => {
+    if (editing) {
+      cancelled.current = false;
+      committed.current = false;
+    }
+  }, [editing]);
+
+  if (editing) {
+    return (
+      <input
+        className={`canvas-node-rename nodrag nopan nokey${className ? ` ${className}` : ""}`}
+        aria-label={t("canvas.renameNode")}
+        placeholder={placeholder ?? label}
+        autoFocus
+        maxLength={200}
+        defaultValue={label}
+        onFocus={(event) => event.currentTarget.select()}
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}
+        onBlur={(event) => {
+          if (committed.current) return;
+          committed.current = true;
+          if (cancelled.current) {
+            finishRename(node, undefined);
+            return;
+          }
+          const value = event.currentTarget.value.trim();
+          finishRename(node, !value || value === label.trim() ? undefined : [...value].slice(0, 200).join(""));
+        }}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (isComposing(event)) return;
+          if (event.key !== "Enter" && event.key !== "Escape") return;
+          event.preventDefault();
+          const input = event.currentTarget;
+          if (event.key === "Escape") {
+            cancelled.current = true;
+            input.value = label;
+          }
+          const host = input.closest<HTMLElement>(".react-flow__node");
+          input.blur();
+          host?.focus({ preventScroll: true });
+        }}
+      />
+    );
+  }
+  return (
+    <span
+      className={className}
+      title={node.description ? undefined : (title ?? label)}
+      onDoubleClick={
+        !readOnly
+          ? (event) => {
+              event.stopPropagation();
+              startRename(node.id);
+            }
+          : undefined
+      }
+    >
+      {label}
+    </span>
+  );
+}
+
+/** A node's port that was clicked or dragged to blank canvas: the menu of nodes to add already connected to it. */
 export interface PortMenu {
   node: string;
   port: "source" | "target";
   x: number;
   y: number;
+  /** Flow coordinates where a port drag was dropped on blank canvas. */
+  at?: { x: number; y: number };
 }
 
 /** A node's connection point, as OhMyGame's: drag it onto another node to connect them, or click it for a node to add connected. */
 function Port({ type, className = "" }: { type: "source" | "target"; className?: string }) {
   const node = useNodeId();
-  const { readOnly, openPort } = useContext(Actions);
+  const { readOnly, pickingOnCanvas, openPort } = useContext(Actions);
+  const disabled = readOnly || Boolean(pickingOnCanvas);
   const down = useRef<{ x: number; y: number }>(undefined);
   const label = t(type === "target" ? "canvas.addContext" : "canvas.continueFromNode");
-  const open = (x: number, y: number) => node && !readOnly && openPort({ node, port: type, x, y });
+  const open = (x: number, y: number) => node && !disabled && openPort({ node, port: type, x, y });
   return (
     <Handle
       type={type}
       position={type === "target" ? Position.Left : Position.Right}
       className={`canvas-port ${className}`}
-      isConnectable={!readOnly}
+      isConnectable={!disabled}
       role="button"
-      tabIndex={readOnly ? -1 : 0}
+      tabIndex={disabled ? -1 : 0}
       aria-label={label}
-      aria-disabled={readOnly}
+      aria-disabled={disabled}
       data-tooltip={label}
       onPointerDown={(event) => (down.current = { x: event.clientX, y: event.clientY })}
       onClick={(event) => {
@@ -294,13 +398,77 @@ export const handles = (
 
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
+/** Canvas video stage: shows a bounded WebP poster when idle and only mounts a live `<video>` while playing. */
+function CanvasVideoStage({ file, label, onDimensions }: { file: string; label: string; onDimensions?: (width: number, height: number) => void }) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
+  const [playingFile, setPlayingFile] = useState<string>();
+  const playing = playingFile === file && near;
+  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing });
+
+  useEffect(() => {
+    if (!near && playingFile) setPlayingFile(undefined);
+  }, [near, playingFile]);
+
+  return (
+    <div ref={stageRef} className="canvas-video-stage">
+      {playing ? (
+        <video
+          className="nodrag"
+          src={file}
+          controls
+          autoPlay
+          playsInline
+          preload="metadata"
+          onLoadedMetadata={(event) => onDimensions?.(event.currentTarget.videoWidth, event.currentTarget.videoHeight)}
+          onEnded={() => setPlayingFile(undefined)}
+        />
+      ) : (
+        <>
+          {thumb.src ? (
+            <img src={thumb.src} alt={label} draggable={false} decoding="async" />
+          ) : (
+            <Film size={34} className="canvas-video-mark" aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            className="canvas-video-play nodrag"
+            aria-label={t("assets.play")}
+            title={t("assets.play")}
+            onClick={(event) => {
+              event.stopPropagation();
+              setPlayingFile(file);
+            }}
+          >
+            <Play size="md" aria-hidden="true" />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Reference chip thumbnail for video inputs in the selected node composer without holding a live `<video>` decoder. */
+function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
+  const boxRef = useRef<HTMLSpanElement>(null);
+  const thumb = useMediaThumbnail(boxRef, url, "video", { rootMargin: "120px", trackExit: true });
+  return (
+    <span ref={boxRef} className="canvas-media-reference-thumb">
+      {thumb.src ? <img src={thumb.src} alt={label} draggable={false} decoding="async" /> : <Film size="md" aria-hidden="true" />}
+    </span>
+  );
+}
+
 /** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
-export const MediaNode = memo(function MediaNode({ data: { node, file, missing, run, versions, inputs }, selected }: NodeProps<Shown>) {
-  const { readOnly, multiSelected, change, root, placeBeside, tools, renameNode } = useContext(Actions);
+export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs }, selected }: NodeProps<Shown>) {
+  const { readOnly, multiSelected, renamingId, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
+  const [loadedLargeFile, setLoadedLargeFile] = useState<string>();
+  const [intrinsic, setIntrinsic] = useState<{ file?: string; width: number; height: number }>();
   const filePath = file ? fileOfUrl(file) : undefined;
-  const shown = versions?.findIndex((version) => version.assetId === node.data.assetId) ?? -1;
+  const shown = versions?.findIndex((entry) => entry.assetId === node.data.assetId) ?? -1;
+  const shownVersion = shown >= 0 ? versions?.[shown] : undefined;
   const show = (index: number) => {
     const to = versions?.[index];
     if (to) void change([{ op: "update", id: node.id, data: { assetId: to.assetId } }]);
@@ -310,13 +478,37 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
   const Icon = MEDIA_ICON[kind] ?? Box;
   const label = node.title || t(`canvas.kind.${kind}`);
   const running = run?.status === "running";
-  // A model turns once its node is selected; before, a drag moves the node.
+  const byAgent = shownVersion?.by === "agent" || (running && run?.by === "agent");
+  // A model turns once its node alone is selected; unselected or multi-selected nodes show a lightweight still.
   const turnable = Boolean(filePath && viewable(filePath));
+  const largeModelGate = Boolean(file && kind === "model" && turnable && (fileBytes ?? 0) > LARGE_MODEL_BYTES && loadedLargeFile !== file);
+  const liveModel = Boolean(file && kind === "model" && turnable && !largeModelGate && selected && !multiSelected);
+  const pixelDims = kind === "image" || kind === "video" ? (dimensions ?? (intrinsic && intrinsic.file === file ? { width: intrinsic.width, height: intrinsic.height } : undefined)) : undefined;
+  const params = (node.data.params ?? {}) as Record<string, unknown>;
+  const stageSize = mediaNodeSize(kind, pixelDims, params.aspectRatio);
+  const rememberDims = (width: number, height: number) => {
+    if (dimensions || width <= 0 || height <= 0) return;
+    setIntrinsic((prev) => (prev && prev.file === file && prev.width === width && prev.height === height ? prev : { file, width, height }));
+  };
+  const renaming = renamingId === node.id;
   return (
-    <div className={`canvas-node canvas-media-node${generatable ? " canvas-generation-media-node" : ""}${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": `${WIDTH}px`, "--canvas-media-height": `${WIDTH}px` } as CSSProperties}>
-      <header className={`canvas-media-node-label canvas-node-label is-${kind}`}>
+    <div
+      className={`canvas-node canvas-media-node${generatable ? " canvas-generation-media-node" : ""}${selected ? " is-selected" : ""}`}
+      style={{ "--canvas-media-width": `${stageSize.width}px`, "--canvas-media-height": `${stageSize.height}px` } as CSSProperties}
+    >
+      <header className={`canvas-media-node-label canvas-node-label is-${kind}`} data-tooltip={node.description || undefined}>
         <Icon size={14} aria-hidden="true" />
-        <span title={label} onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{label}</span>
+        <InlineNodeTitle node={node} label={label} placeholder={t(`canvas.kind.${kind}`)} />
+        {pixelDims && !renaming && (
+          <small className="canvas-node-dimensions">
+            {pixelDims.width}×{pixelDims.height}
+          </small>
+        )}
+        {byAgent && !renaming && (
+          <small className="canvas-node-status is-agent" title={t("canvas.generatedByAgent")}>
+            {t("canvas.agent")}
+          </small>
+        )}
         {run?.status === "failed" && (
           <small className="canvas-node-status is-danger" role="status" data-tooltip={run.error}>
             {t("canvas.failed")}
@@ -353,13 +545,40 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
       </header>
       {trimming && kind === "video" && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
       {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
-      {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} onClose={() => setViewing(false)} />}
+      {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("3d"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
-        {file && kind === "image" && <img src={file} alt="" draggable={false} onDoubleClick={filePath ? () => setViewing(true) : undefined} />}
-        {file && kind === "video" && <video className="nodrag" src={file} controls preload="metadata" />}
+        {file && kind === "image" && (
+          <img
+            src={file}
+            alt=""
+            loading="lazy"
+            decoding="async"
+            draggable={false}
+            onLoad={(event) => rememberDims(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)}
+            onDoubleClick={filePath ? () => setViewing(true) : undefined}
+          />
+        )}
+        {file && kind === "video" && <CanvasVideoStage file={file} label={label} onDimensions={rememberDims} />}
         {file && kind === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
-        {file && kind === "model" && turnable && <ModelView url={file} label={label} interactive={selected} controls={selected} />}
-        {file && kind === "model" && !turnable && <span className="canvas-media-file">{decodeURIComponent(file.split("%2F").pop() ?? "")}</span>}
+        {file && kind === "model" && turnable && largeModelGate && (
+          <div className="canvas-media-empty canvas-model-gate">
+            <Box size={30} aria-hidden="true" />
+            <strong>{formatBytes(fileBytes!)}</strong>
+            <Button
+              size="sm"
+              variant="secondary"
+              className="nodrag"
+              onClick={(event) => {
+                event.stopPropagation();
+                setLoadedLargeFile(file);
+              }}
+            >
+              {t("modelView.loadPreview")}
+            </Button>
+          </div>
+        )}
+        {file && kind === "model" && turnable && !largeModelGate && (liveModel ? <ModelView url={file} label={label} interactive controls /> : <ModelStill url={file} version={version ?? file} />)}
+        {file && kind === "model" && !turnable && <span className="canvas-media-file">{filePath ? pathName(filePath) : ""}</span>}
         {missing && !running && (
           <div className="canvas-media-empty" title={missing}>
             <Icon size={34} aria-hidden="true" />
@@ -375,7 +594,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, missing, 
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
       {node.type === "asset" ? assetHandles : mediaHandles}
-      {generatable && selected && !multiSelected && !readOnly && <Form node={node} inputs={inputs} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
+      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && <Form node={node} inputs={inputs} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
     </div>
   );
 });
@@ -423,16 +642,17 @@ function Generating({ at, jobId }: { at: string; jobId?: string }) {
 
 /** Under a selected media node, as OhMyGame's: what to make, its inputs, model and shape, and Run. */
 function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; inputs?: NodeInputs; running: boolean; jobId?: string; error?: string }) {
-  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference } = useContext(Actions);
+  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, canPickOnCanvas, togglePickOnCanvas } = useContext(Actions);
   const { cancelling, cancel } = useCancelRun(jobId);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const [prompt, setPrompt] = useState(saved);
   useEffect(() => setPrompt(saved), [saved]);
   // A long prompt is written in a dialog, the same form made big.
   const [expanded, setExpanded] = useState(false);
+  const submitting = useRef(false);
   const model = node.data.model as { provider?: string; id?: string } | undefined;
-  const save = async () => {
-    if (prompt !== saved) await change([{ op: "update", id: node.id, data: { prompt } }]);
+  const save = async (value = prompt) => {
+    if (value !== saved) await change([{ op: "update", id: node.id, data: { prompt: value } }]);
   };
   const media = GEN_MEDIA[node.type];
   useEffect(() => {
@@ -487,9 +707,22 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
   const acceptsRefs = (node.type === "image" || node.type === "video" || node.type === "model-3d") && maxRefs > 0;
   const refCount = inputs?.media.length ?? 0;
   const canAddRefs = acceptsRefs && refCount < maxRefs;
-  const showReferences = Boolean(inputs?.prompt || inputs?.source || refCount || canAddRefs);
+  const hasCanvasRefs = canPickOnCanvas(node.id);
+  const isPickingThis = pickingOnCanvas === node.id;
+  const showReferences = Boolean(inputs?.prompt || inputs?.source || refCount || canAddRefs || hasCanvasRefs || isPickingThis);
   const hasLinkedPrompt = Boolean(inputs?.prompt?.text.trim());
   const canRun = Boolean(prompt.trim() || hasLinkedPrompt || (node.type === "model-3d" && refCount));
+  const submit = async () => {
+    if (submitting.current || running || !canRun || isDefaultOff || Boolean(refIssue)) return;
+    submitting.current = true;
+    try {
+      await save();
+      setExpanded(false);
+      await run(node.id);
+    } finally {
+      submitting.current = false;
+    }
+  };
   const placeholder = inputs?.prompt
     ? t("canvas.promptSupplement")
     : node.type === "model-3d" && refCount
@@ -547,9 +780,9 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
             return (
               <div key={`${item.type}:${item.id}`} className={`canvas-media-reference${item.missing ? " is-missing" : ""}`} title={label}>
                 {item.file && item.kind === "image" ? (
-                  <img src={item.file} alt={item.label} draggable={false} />
+                  <img src={item.file} alt={item.label} loading="lazy" decoding="async" draggable={false} />
                 ) : item.file && item.kind === "video" ? (
-                  <video src={item.file} muted preload="metadata" />
+                  <ReferenceVideoThumb url={item.file} label={item.label} />
                 ) : item.missing ? (
                   <TriangleAlert size="md" aria-hidden="true" />
                 ) : item.kind === "video" ? (
@@ -577,6 +810,22 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
               <Plus size={18} aria-hidden="true" />
             </button>
           )}
+          {(hasCanvasRefs || isPickingThis) && (
+            <button
+              type="button"
+              className={`canvas-media-reference-add canvas-media-reference-pick${isPickingThis ? " is-active" : ""}`}
+              disabled={running}
+              aria-label={t("canvas.pickOnCanvas")}
+              aria-pressed={isPickingThis}
+              title={t("canvas.pickOnCanvas")}
+              onClick={() => {
+                setExpanded(false);
+                togglePickOnCanvas(node.id);
+              }}
+            >
+              <MousePointer2 size={16} aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
       <div className="canvas-media-prompt-box">
@@ -585,7 +834,22 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
             <Maximize size="sm" />
           </IconButton>
         )}
-        <textarea placeholder={placeholder} value={prompt} onChange={(event) => setPrompt(event.target.value)} onBlur={() => void save()} aria-label={t("canvas.prompt")} rows={expanded ? 16 : 3} autoFocus={expanded} />
+        <textarea
+          placeholder={placeholder}
+          value={prompt}
+          onChange={(event) => setPrompt(event.target.value)}
+          onKeyDown={(event) => {
+            if (shouldSubmitCanvasPrompt(event)) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat) void submit();
+            }
+          }}
+          onBlur={() => void save()}
+          aria-label={t("canvas.prompt")}
+          rows={expanded ? 16 : 3}
+          autoFocus={expanded}
+        />
       </div>
       {refIssue && <p role="alert">{refIssue}</p>}
       {error && <p>{error}</p>}
@@ -619,11 +883,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
             title={isDefaultOff ? t("canvas.runDisabledOff") : t("canvas.run")}
             data-tooltip={isDefaultOff ? t("canvas.runDisabledOff") : undefined}
             disabled={running || !canRun || isDefaultOff || Boolean(refIssue)}
-            onClick={async () => {
-              await save();
-              setExpanded(false);
-              await run(node.id);
-            }}
+            onClick={() => void submit()}
           >
             <ArrowUp size="md" />
           </button>
@@ -654,7 +914,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
 
 /** A note on the board, as OhMyGame's: a selected one is written in place; leaving it saves (and Undo takes it back). */
 export const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<Shown>) {
-  const { change, readOnly, renameNode } = useContext(Actions);
+  const { change, readOnly } = useContext(Actions);
   const saved = typeof node.data.text === "string" ? node.data.text : "";
   // An agent's instruction for a text not written yet.
   const hint = typeof node.data.instruction === "string" && node.data.instruction ? node.data.instruction : t("canvas.emptyText");
@@ -670,9 +930,9 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
   return (
     <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
-      <header className="canvas-media-node-label canvas-node-label is-text">
+      <header className="canvas-media-node-label canvas-node-label is-text" data-tooltip={node.description || undefined}>
         <Type size={14} aria-hidden="true" />
-        <span onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{node.title || t("canvas.kind.text")}</span>
+        <InlineNodeTitle node={node} label={node.title || t("canvas.kind.text")} placeholder={t("canvas.kind.text")} />
       </header>
       <div className="canvas-text-output">
         {readOnly ? (
@@ -700,7 +960,7 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
  * through `file_write`, toggles main design document status, and jumps straight to the Design panel for full reading.
  */
 export const DocumentNode = memo(function DocumentNode({ data: { node, document }, selected }: NodeProps<Shown>) {
-  const { boardId, readOnly, root, knownFiles, mainDocument, setMain, saveDocument, renameNode, openDesign } = useContext(Actions);
+  const { boardId, readOnly, root, knownFiles, mainDocument, setMain, saveDocument, openDesign } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : undefined;
   const main = filePath !== undefined && filePath === mainDocument;
   const title = node.title || (filePath ? documentTitle(filePath) : t("canvas.kind.document"));
@@ -709,10 +969,13 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
   const editable = !readOnly && Boolean(filePath) && document?.markdown !== undefined && !document.truncated && !document.missing;
   const [writing, setWriting] = useState(Boolean(editable && !saved.trim()));
   const [draft, setDraft] = useState(saved);
+  const [conflict, setConflict] = useState(false);
   const baseRef = useRef(saved);
   const draftRef = useRef(saved);
   const dirtyRef = useRef(false);
-  const inFlightRef = useRef(0);
+  const conflictRef = useRef(false);
+  const inFlightRef = useRef<{ path: string; content: string; force: boolean } | undefined>(undefined);
+  const pendingFlushRef = useRef<{ path: string; force: boolean; notifyOnConflict: boolean } | undefined>(undefined);
   const prevPathRef = useRef(filePath);
   const savedRef = useRef(saved);
   savedRef.current = saved;
@@ -725,46 +988,88 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
     if (prevPathRef.current !== filePath) {
       prevPathRef.current = filePath;
       dirtyRef.current = false;
+      conflictRef.current = false;
+      inFlightRef.current = undefined;
+      pendingFlushRef.current = undefined;
+      setConflict(false);
       baseRef.current = saved;
       draftRef.current = saved;
       setDraft(saved);
       return;
     }
-    if (!dirtyRef.current && inFlightRef.current === 0) {
+    if (!dirtyRef.current && !inFlightRef.current && !conflictRef.current) {
       baseRef.current = saved;
       draftRef.current = saved;
       setDraft(saved);
     }
   }, [filePath, document, saved]);
 
-  const flush = (targetPath = filePathRef.current) => {
-    if (!targetPath || !dirtyRef.current) return;
+  const flush = (targetPath = filePathRef.current, force = false, notifyOnConflict = false) => {
+    if (!targetPath) return;
+    if (!force && (conflictRef.current || !dirtyRef.current)) return;
     const content = draftRef.current;
-    const base = baseRef.current;
-    if (content === base) {
+    const base = force ? undefined : baseRef.current;
+    if (!force && content === base) {
       dirtyRef.current = false;
       return;
     }
-    dirtyRef.current = false;
-    inFlightRef.current += 1;
-    void saveDocumentRef.current(targetPath, content, base).then((outcome) => {
-      inFlightRef.current -= 1;
+    const active = inFlightRef.current;
+    if (active) {
+      if (active.path === targetPath && active.content === content && active.force === force) return;
+      pendingFlushRef.current = { path: targetPath, force: force || Boolean(pendingFlushRef.current?.force), notifyOnConflict: notifyOnConflict || Boolean(pendingFlushRef.current?.notifyOnConflict) };
+      return;
+    }
+    const attempt = { path: targetPath, content, force };
+    inFlightRef.current = attempt;
+    void saveDocumentRef.current(targetPath, content, base, notifyOnConflict).then((outcome) => {
+      if (inFlightRef.current === attempt) inFlightRef.current = undefined;
       if (filePathRef.current !== targetPath) return;
-      if (outcome === "saved") {
-        baseRef.current = content;
-      } else if (outcome === "conflict") {
-        if (!dirtyRef.current && inFlightRef.current === 0) {
-          baseRef.current = savedRef.current;
-          draftRef.current = savedRef.current;
-          setDraft(savedRef.current);
+      if (outcome.status === "saved") {
+        conflictRef.current = false;
+        setConflict(false);
+        if (draftRef.current === content) {
+          dirtyRef.current = false;
+          baseRef.current = outcome.content;
+          if (outcome.content !== content) {
+            draftRef.current = outcome.content;
+            setDraft(outcome.content);
+          }
+        } else {
+          // Keep dirty and advance base to the flushed snapshot so a follow-up save merges cleanly with newer edits.
+          baseRef.current = content;
+          dirtyRef.current = true;
         }
-      } else if (draftRef.current === content) {
+      } else if (outcome.status === "conflict") {
+        // Never overwrite the user's unsaved draft on conflict: keep dirty and let them choose Use theirs / Keep mine.
         dirtyRef.current = true;
+        conflictRef.current = true;
+        setConflict(true);
+        pendingFlushRef.current = undefined;
+        return;
+      } else {
+        dirtyRef.current = conflictRef.current || draftRef.current !== baseRef.current;
       }
+      const next = pendingFlushRef.current;
+      pendingFlushRef.current = undefined;
+      if (next && next.path === filePathRef.current) flushRef.current(next.path, next.force, next.notifyOnConflict);
     });
   };
   const flushRef = useRef(flush);
   flushRef.current = flush;
+
+  const useTheirs = () => {
+    conflictRef.current = false;
+    setConflict(false);
+    dirtyRef.current = false;
+    pendingFlushRef.current = undefined;
+    baseRef.current = savedRef.current;
+    draftRef.current = savedRef.current;
+    setDraft(savedRef.current);
+  };
+
+  const keepMine = () => {
+    flush(filePathRef.current, true);
+  };
 
   // Flush unsaved edits when leaving edit selection, switching boards, changing path, or unmounting.
   useEffect(() => {
@@ -773,7 +1078,7 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
   useEffect(() => {
     const path = filePath;
     return () => {
-      if (path) flushRef.current(path);
+      if (path) flushRef.current(path, false, true);
     };
   }, [boardId, filePath]);
 
@@ -781,9 +1086,9 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
   return (
     <div className={`canvas-node canvas-text-node canvas-document-node${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
-      <header className="canvas-media-node-label canvas-node-label is-document">
+      <header className="canvas-media-node-label canvas-node-label is-document" data-tooltip={node.description || undefined}>
         <FileText size={14} aria-hidden="true" />
-        <span title={filePath ?? title} onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{title}</span>
+        <InlineNodeTitle node={node} label={title} placeholder={filePath ? documentTitle(filePath) : t("canvas.kind.document")} title={filePath ?? title} />
         {filePath && !document?.missing && selected && openDesign ? (
           <button type="button" className="canvas-node-open nodrag" aria-label={t("designDoc.openInDesign")} title={t("designDoc.openInDesign")} onClick={() => openDesign(filePath)}>
             <ExternalLink size="xs" />
@@ -800,6 +1105,7 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
         ) : null}
       </header>
       <div className="canvas-text-output">
+        {!readOnly && conflict ? <ConflictNotice className="nodrag canvas-document-notice" onUseTheirs={useTheirs} onKeepMine={keepMine} /> : null}
         {editing ? (
           <textarea
             className="canvas-text-editor canvas-document-editor nodrag nowheel"
@@ -810,7 +1116,7 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
             onChange={(event) => {
               const next = event.target.value;
               draftRef.current = next;
-              dirtyRef.current = next !== baseRef.current;
+              dirtyRef.current = conflictRef.current || next !== baseRef.current;
               setDraft(next);
             }}
             onBlur={() => flush()}
@@ -884,13 +1190,13 @@ export function Resizer({ node, selected }: { node: CanvasNode; selected: boolea
 }
 
 export const GroupNode = memo(function GroupNode({ data: { node }, selected }: NodeProps<Shown>) {
-  const { readOnly, renameNode } = useContext(Actions);
+  const label = node.title || (node.data.name as string) || t("canvas.group");
   return (
     <div className={`canvas-group${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
-      <span className="canvas-group-name" onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>
-        {node.title || (node.data.name as string) || t("canvas.group")}
-      </span>
+      <div className="canvas-group-header" data-tooltip={node.description || undefined}>
+        <InlineNodeTitle node={node} label={label} placeholder={t("canvas.group")} className="canvas-group-name" />
+      </div>
     </div>
   );
 });
@@ -900,7 +1206,7 @@ export const GroupNode = memo(function GroupNode({ data: { node }, selected }: N
  * kind, where it is and how big; this computer's page can show it in the file browser.
  */
 export const FileNode = memo(function FileNode({ data: { node, stats }, selected }: NodeProps<Shown>) {
-  const { root, readOnly, renameNode } = useContext(Actions);
+  const { root, readOnly } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : "";
   const folder = node.data.directory === true;
   const name = node.title || pathName(filePath) || t(folder ? "canvas.folder" : "canvas.file");
@@ -917,9 +1223,9 @@ export const FileNode = memo(function FileNode({ data: { node, stats }, selected
   };
   return (
     <div className={`canvas-node canvas-media-node canvas-file-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": "300px", "--canvas-media-height": "150px" } as CSSProperties}>
-      <header className="canvas-media-node-label canvas-node-label is-code">
+      <header className="canvas-media-node-label canvas-node-label is-code" data-tooltip={node.description || undefined}>
         <Icon size={14} aria-hidden="true" />
-        <span title={name} onDoubleClick={!readOnly ? () => renameNode(node) : undefined}>{name}</span>
+        <InlineNodeTitle node={node} label={name} placeholder={pathName(filePath) || t(folder ? "canvas.folder" : "canvas.file")} />
         {folder ? <small>{t("canvas.folder")}</small> : extension ? <small>{extension}</small> : null}
       </header>
       <div className="canvas-media-stage">
@@ -928,7 +1234,7 @@ export const FileNode = memo(function FileNode({ data: { node, stats }, selected
           <span className="canvas-file-path" title={filePath}>
             {filePath}
           </span>
-          <span>{stats?.missing ? t("canvas.fileMissing") : stats?.bytes !== undefined ? sizeOf(stats.bytes) : stats?.items !== undefined ? t("canvas.folderItems", { count: stats.items }) : ""}</span>
+          <span>{stats?.missing ? t("canvas.fileMissing") : stats?.bytes !== undefined ? formatBytes(stats.bytes) : stats?.items !== undefined ? t("canvas.folderItems", { count: stats.items }) : ""}</span>
           {!readOnly && isLocal() && !stats?.missing && (
             <button className="canvas-file-reveal nodrag" type="button" onClick={() => void reveal()}>
               {IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder")}
@@ -951,9 +1257,9 @@ export const OtherNode = memo(function OtherNode({ data: { node }, selected }: N
   const title = node.title || (typeof node.data.path === "string" ? node.data.path : t("canvas.untitled"));
   return (
     <div className={`canvas-node${selected ? " is-selected" : ""}`} style={{ width: WIDTH }}>
-      <header className="canvas-media-node-label canvas-node-label is-document canvas-other-label">
+      <header className="canvas-media-node-label canvas-node-label is-document canvas-other-label" data-tooltip={node.description || undefined}>
         <FileText size={14} aria-hidden="true" />
-        <span title={title}>{title}</span>
+        <InlineNodeTitle node={node} label={title} placeholder={t("canvas.untitled")} />
         <small>{node.type}</small>
       </header>
       {node.description && <p>{node.description}</p>}

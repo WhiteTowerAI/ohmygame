@@ -1,9 +1,9 @@
 // Projects: a folder with ohmygame.json. `omg init` marks one, `omg new` makes
 // a small playable start. The engine owns both; the old app learns of a
 // project when a bridged command first needs it.
-import { createReadStream, existsSync } from "node:fs";
-import { pipeline } from "node:stream/promises";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROJECT_SYMBOLS, PROJECT_TONES, projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, UNTITLED_PROJECT } from "@omg/protocol";
@@ -16,10 +16,10 @@ import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
 import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { ProjectWatch } from "./watch.ts";
-import { fileEntries, insideProjectFile } from "./edit.ts";
+import { fileEntries, hasRenameConflict, insideProjectFile } from "./edit.ts";
 import { gitEntries } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
-import { DAY_MS, exportProject, forgetUploads, startFrom } from "./archive.ts";
+import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, startFrom, streamTempArchive } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
@@ -27,8 +27,8 @@ import { knownPluginNames } from "../chat/agents.ts";
 import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles } from "../plugins/plugin-skill.ts";
 import { scaffold } from "../plugins/scaffold.ts";
 import { ProjectRegistry } from "./registry.ts";
-import { ensureWebBuild } from "./web.ts";
-import { buildGame, gameContents, writeZip } from "../share/pack.ts";
+import { ensurePlayable } from "./web.ts";
+import { formatBytes, gameContents, writeZip } from "../share/pack.ts";
 import { allTemplates, copyTemplate, DEFAULT_GITIGNORE, DEFAULT_TEMPLATE } from "./templates.ts";
 import { openProgram, trashFolder } from "../core/process.ts";
 
@@ -182,59 +182,144 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         });
         return;
       }
-      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}`, response, {
+      const version = url.searchParams.get("v");
+      const query = version ? `?v=${encodeURIComponent(version)}` : "";
+      await serveFile(root, `/${file.split("/").map(encodeURIComponent).join("/")}${query}`, response, {
         chatPictures: url.searchParams.get("for") !== "plugin",
+        cacheable: true,
         headers: { "content-security-policy": "default-src 'none'; sandbox", "x-content-type-options": "nosniff" },
         request,
       });
     });
-    /** The game's files as `omg share publish` sends them (built first when it builds), packed at `out`: a web build to host anywhere. */
+    /** The game's files as `omg share publish` sends them (built first under the shared per-project build lock), packed at `out`. */
     const exportWeb = async (root: string, out: string, context: CallContext) => {
-      const web = await ensureWebBuild(home, catalog, root, context);
-      let contents = await gameContents(root, web);
-      if (contents.build && !web) {
-        context.progress(`Building: ${contents.build}`);
-        await buildGame(root, context.signal, { install: true, progress: (message) => context.progress(message) });
-        contents = await gameContents(root);
-      }
+      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true });
+      const contents = await gameContents(root, built?.web);
       if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
-      const { bytes } = await writeZip(contents.folder, contents.files, out, Number.MAX_SAFE_INTEGER, {}, "exporting");
+      const { bytes } = await writeZip(contents.folder, contents.files, out, { maxBytes: Number.MAX_SAFE_INTEGER, purpose: "exporting", signal: context.signal });
       return { files: contents.files.length, bytes };
     };
-    // GET /v1/project-export?root=<project>[&chats=1|&game=1]: the project as `omg export` packs it, for the page to download. Packed in
-    // a temp folder first, so a half-written ZIP never reaches the browser; the folder goes once it's sent.
+    const EXPORT_TICKET_TTL_MS = 60_000;
+    const MAX_EXPORT_TICKETS = 16;
+    interface PendingExport {
+      folder: string;
+      file: string;
+      name: string;
+      timer: NodeJS.Timeout;
+    }
+    const exportTickets = new Map<string, PendingExport>();
+    const dropExportTicket = (ticket: string) => {
+      const pending = exportTickets.get(ticket);
+      if (!pending) return;
+      exportTickets.delete(ticket);
+      clearTimeout(pending.timer);
+      void rm(pending.folder, { recursive: true, force: true }).catch(() => {});
+    };
+    const registerExportTicket = (staged: { folder: string; file: string; name: string }): string => {
+      if (exportTickets.size >= MAX_EXPORT_TICKETS) {
+        const oldest = exportTickets.keys().next().value;
+        if (oldest) dropExportTicket(oldest);
+      }
+      const ticket = randomBytes(24).toString("base64url");
+      const timer = setTimeout(() => dropExportTicket(ticket), EXPORT_TICKET_TTL_MS);
+      timer.unref();
+      exportTickets.set(ticket, { folder: staged.folder, file: staged.file, name: staged.name, timer });
+      return ticket;
+    };
+    const packExportTo = async (
+      roots: readonly string[],
+      out: string,
+      choice: { web: boolean; chats: boolean; gameOnly: boolean },
+      context: CallContext,
+    ): Promise<{ name: string; files: number; bytes: number }> => {
+      if (roots.length === 1) {
+        const root = roots[0]!;
+        const { files, bytes } = choice.web
+          ? await exportWeb(root, out, context)
+          : await exportProject(root, out, { chats: choice.chats, gameOnly: choice.gameOnly }, context.signal);
+        const title = await chosenTitle(root);
+        const base = sanitizeExportName(title && title !== UNTITLED_PROJECT ? title : path.basename(root));
+        return { name: `${base}${choice.web ? "-web" : ""}.zip`, files, bytes };
+      }
+      const targets = await Promise.all(
+        roots.map(async (root) => {
+          const title = await chosenTitle(root);
+          return { root, ...(title && title !== UNTITLED_PROJECT ? { folderName: title } : {}) };
+        }),
+      );
+      const { files, bytes } = await exportProjects(targets, out, { chats: choice.chats, gameOnly: choice.gameOnly }, context.signal);
+      return { name: `ohmygame-projects-${roots.length}.zip`, files, bytes };
+    };
+    const stageExport = async (
+      roots: readonly string[],
+      choice: { web: boolean; chats: boolean; gameOnly: boolean },
+      context: CallContext,
+    ): Promise<{ folder: string; file: string; name: string; files: number; bytes: number }> => {
+      const folder = await createArchiveTempDir(home, "export-");
+      try {
+        const file = path.join(folder, "project.zip");
+        const packed = await packExportTo(roots, file, choice, context);
+        return { folder, file, ...packed };
+      } catch (cause) {
+        await rm(folder, { recursive: true, force: true }).catch(() => {});
+        throw cause;
+      }
+    };
+    const partitionRoots = async (rawRoots: readonly string[]) => {
+      const seen = new Set<string>();
+      const valid: string[] = [];
+      const failed: string[] = [];
+      for (const root of rawRoots) {
+        if (!root || seen.has(root)) continue;
+        seen.add(root);
+        if ((await registry.has(root)) && existsSync(path.join(root, PROJECT_FILE))) valid.push(root);
+        else failed.push(root);
+      }
+      return { valid, failed };
+    };
+    // GET /v1/project-export?ticket=<id> or ?root=<project>[&root=<project>...][&chats=1|&game=1|&web=1]
     route("project-export", async (url, response) => {
-      const root = url.searchParams.get("root") ?? "";
-      const known = root ? (await registry.has(root)) && existsSync(path.join(root, PROJECT_FILE)) : false;
-      if (!known) {
+      const ticket = url.searchParams.get("ticket");
+      if (ticket !== null) {
+        const pending = exportTickets.get(ticket);
+        if (!pending) {
+          response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+          response.end("Export expired or not found");
+          return;
+        }
+        exportTickets.delete(ticket);
+        clearTimeout(pending.timer);
+        await streamTempArchive(response, pending.file, pending.folder, pending.name);
+        return;
+      }
+      const rawRoots = url.searchParams.getAll("root").filter(Boolean);
+      const { valid, failed } = await partitionRoots(rawRoots);
+      if (!valid.length || failed.length) {
         response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
         response.end("Not a known project");
         return;
       }
       // web=1: the game as it goes online, to host anywhere (Publish › Export web build).
       const web = url.searchParams.get("web") === "1";
-      const folder = await mkdtemp(path.join(os.tmpdir(), "omg-export-"));
-      const forget = () => void rm(folder, { recursive: true, force: true });
+      const chats = url.searchParams.get("chats") === "1";
+      const gameOnly = url.searchParams.get("game") === "1";
+      if (web && valid.length > 1) throw new EngineError("invalid_input", "Web build export supports one project at a time.");
+      if (chats && gameOnly) throw new EngineError("invalid_input", "Choose either chats or game-only, not both.");
+      const cancel = new AbortController();
+      const timeout = setTimeout(() => cancel.abort(), 10 * 60_000);
+      timeout.unref();
+      const onClose = () => {
+        if (!response.writableEnded) cancel.abort();
+      };
+      response.once("close", onClose);
+      let staged: { folder: string; file: string; name: string };
       try {
-        const file = path.join(folder, "project.zip");
-        if (web) await exportWeb(root, file, { home, signal: AbortSignal.timeout(10 * 60_000), progress: () => {} });
-        else await exportProject(root, file, { chats: url.searchParams.get("chats") === "1", gameOnly: url.searchParams.get("game") === "1" });
-        const title = await chosenTitle(root);
-        const base = (title && title !== UNTITLED_PROJECT ? title : path.basename(root)).replace(/[<>:"/\\|?*]/g, "_").trim() || path.basename(root);
-        const name = `${base}${web ? "-web" : ""}.zip`;
-        const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, "_");
-        response.writeHead(200, {
-          "content-type": "application/zip",
-          "content-length": (await stat(file)).size,
-          "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name).replace(/'/g, "%27")}`,
-          "cache-control": "no-store",
-        });
-        // Sent or not (the browser may stop the download), the folder goes.
-        void pipeline(createReadStream(file), response).catch(() => {}).finally(forget);
-      } catch (cause) {
-        forget();
-        throw cause;
+        staged = await stageExport(valid, { web, chats, gameOnly }, { home, signal: cancel.signal, progress: () => {} });
+      } finally {
+        clearTimeout(timeout);
+        response.off("close", onClose);
       }
+      await streamTempArchive(response, staged.file, staged.folder, staged.name);
     });
     const remember = (root: string, force = false) => registry.record(root, { force }).catch((cause: unknown) => log(`projects: ${cause instanceof Error ? cause.message : String(cause)}`));
     // Working in a project with any project command makes it known. Stopping waits for these, so none writes after.
@@ -348,7 +433,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
             const source = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.from));
             let copied: string[];
             try {
-              copied = await startFrom(source, root, context.progress);
+              copied = await startFrom(source, root, context.progress, home, context.signal);
             } catch (cause) {
               // Only what this made: the folder was empty or not there.
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
@@ -430,36 +515,71 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
       defineEntry({
         name: "project_export",
         command: ["export"],
-        summary: "Pack this project into a ZIP, to move it or give it to someone",
-        description: `Writes the project's files into a new .zip (not replacing one): the game, ${PROJECT_FILE}, the canvas and the generated media, without the chats (--chats adds them, for another computer of the person's own), node_modules, .git, .env files, a build the game's build script makes again, or what only this computer needs (running jobs, playtests, the share link, checkpoints). --game-only leaves out all of OhMyGame's files (.ohmygame/ and ${PROJECT_FILE}). \`omg new <folder> --from <zip>\` starts a project from it, here or on another computer.`,
+        summary: "Pack one or more projects into a ZIP, to move them or give them to someone",
+        description: `Writes the project's files (or several known projects' when --roots is given) into a new .zip (not replacing one): the game, ${PROJECT_FILE}, the canvas and the generated media, without the chats (--chats adds them, for another computer of the person's own), node_modules, .git, .env files, a build the game's build script makes again, or what only this computer needs (running jobs, playtests, the share link, checkpoints). --game-only leaves out all of OhMyGame's files (.ohmygame/ and ${PROJECT_FILE}). With --ticket, stages the archive and returns a short-lived one-time ticket for GET /v1/project-export?ticket=<id>. \`omg new <folder> --from <zip>\` starts a project from it, here or on another computer.`,
         risk: "write",
         scope: "project",
         positional: ["file"],
         input: Type.Object({
           file: Type.Optional(Type.String({ minLength: 1, description: "The .zip to write; <project>.zip (with --web, <project>-web.zip) next to the project by default" })),
+          roots: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Known project folders to pack into one archive" })),
+          ticket: Type.Boolean({ default: false, description: "Stage the archive and return a one-time GET /v1/project-export?ticket= download ticket" }),
           web: Type.Boolean({ default: false, description: "Only the game as it goes online with `omg share publish` (its build, for a game that builds), to host on any web server" }),
           chats: Type.Boolean({ default: false, description: "Also the project's chats: for moving it to another computer of your own, not for giving it to someone" }),
           gameOnly: Type.Boolean({ default: false, description: "Only the game's own files, without the canvas, media records, chats or ohmygame.json" }),
         }),
         async run(input, context) {
-          const root = await projectRoot(context.cwd ?? process.cwd());
-          const named = input.file ? expandTilde(input.file) : path.join(path.dirname(root), `${path.basename(root)}${input.web ? "-web" : ""}.zip`);
-          const out = path.resolve(context.cwd ?? process.cwd(), named.toLowerCase().endsWith(".zip") ? named : `${named}.zip`);
-          context.progress(`Packing ${path.basename(root)}`);
-          if (input.web) {
-            const { files, bytes } = await exportWeb(root, out, context).catch((cause: NodeJS.ErrnoException) => {
-              if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
-              throw cause;
-            });
-            return { text: `Wrote ${out}: the game's ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}. Unzipped on any web server, its index.html plays it.`, data: { root, file: out, files, bytes, web: true }, files: [out] };
-          }
           if (input.chats && input.gameOnly) throw new EngineError("invalid_input", "--game-only leaves the chats out; give one of --chats and --game-only.");
-          const { files, bytes } = await exportProject(root, out, { chats: input.chats, gameOnly: input.gameOnly }).catch((cause: NodeJS.ErrnoException) => {
+          if (input.ticket && input.file) throw new EngineError("invalid_input", "Give either a file path or --ticket, not both.");
+          let targets: string[];
+          let failed: string[] = [];
+          if (input.roots) {
+            const partitioned = await partitionRoots(input.roots);
+            targets = partitioned.valid;
+            failed = partitioned.failed;
+            if (!targets.length) throw new EngineError("not_found", "Not a known project");
+          } else {
+            targets = [await projectRoot(context.cwd ?? process.cwd())];
+          }
+          if (input.web && targets.length > 1) throw new EngineError("invalid_input", "Web build export supports one project at a time.");
+          const choice = { web: input.web, chats: input.chats, gameOnly: input.gameOnly };
+          if (input.ticket) {
+            context.progress(targets.length === 1 ? `Packing ${path.basename(targets[0]!)}` : `Packing ${targets.length} projects`);
+            const staged = await stageExport(targets, choice, context);
+            if (context.signal.aborted) {
+              await rm(staged.folder, { recursive: true, force: true }).catch(() => {});
+              throw new EngineError("cancelled", "Cancelled.");
+            }
+            const ticket = registerExportTicket(staged);
+            return {
+              text: `Prepared ${staged.name} (${formatBytes(staged.bytes)}) for ${targets.length} project${targets.length === 1 ? "" : "s"}.`,
+              data: { ticket, name: staged.name, bytes: staged.bytes, exported: targets, failed },
+            };
+          }
+          const only = targets.length === 1 ? targets[0]! : undefined;
+          const named = input.file
+            ? expandTilde(input.file)
+            : only
+              ? path.join(path.dirname(only), `${path.basename(only)}${input.web ? "-web" : ""}.zip`)
+              : `ohmygame-projects-${targets.length}.zip`;
+          const out = path.resolve(context.cwd ?? process.cwd(), named.toLowerCase().endsWith(".zip") ? named : `${named}.zip`);
+          context.progress(only ? `Packing ${path.basename(only)}` : `Packing ${targets.length} projects`);
+          const { files, bytes } = await packExportTo(targets, out, choice, context).catch((cause: NodeJS.ErrnoException) => {
             if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
             throw cause;
           });
-          const left = input.gameOnly ? " Only the game: no canvas, media records, chats or ohmygame.json." : input.chats ? "" : " The chats aren't in it (--chats adds them).";
-          return { text: `Wrote ${out}: ${files} file${files === 1 ? "" : "s"}, ${size(bytes)}.${left} \`omg new <folder> --from ${shellPath(path.basename(out))}\` starts a project from it.`, data: { root, file: out, files, bytes }, files: [out] };
+          if (only && !input.roots) {
+            if (input.web) {
+              return { text: `Wrote ${out}: the game's ${files} file${files === 1 ? "" : "s"}, ${formatBytes(bytes)}. Unzipped on any web server, its index.html plays it.`, data: { root: only, file: out, files, bytes, web: true }, files: [out] };
+            }
+            const left = input.gameOnly ? " Only the game: no canvas, media records, chats or ohmygame.json." : input.chats ? "" : " The chats aren't in it (--chats adds them).";
+            return { text: `Wrote ${out}: ${files} file${files === 1 ? "" : "s"}, ${formatBytes(bytes)}.${left} \`omg new <folder> --from ${shellPath(path.basename(out))}\` starts a project from it.`, data: { root: only, file: out, files, bytes }, files: [out] };
+          }
+          return {
+            text: `Wrote ${out}: ${targets.length} project${targets.length === 1 ? "" : "s"}, ${files} file${files === 1 ? "" : "s"}, ${formatBytes(bytes)}.`,
+            data: { file: out, files, bytes, exported: targets, failed, ...(only ? { root: only } : {}), ...(input.web ? { web: true } : {}) },
+            files: [out],
+          };
         },
       }),
     );
@@ -616,8 +736,8 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           if (problem) throw new EngineError("invalid_input", `${input.name} can't be a folder's name; ${problem}.`);
           if (name === path.basename(root)) return { text: `${root} is already called ${name}.`, data: { root, from: root } };
           const target = path.join(path.dirname(root), name);
-          // Not over anything, not even a folder that differs only in case on a case-insensitive disk.
-          if (existsSync(target) && !samePath(await realpath(target), await realpath(root))) throw new EngineError("conflict", `${target} is already there; give another name.`);
+          // Never overwrite an existing entry (including dangling symlinks or hard links), while allowing a case-only rename of the same folder.
+          if (await hasRenameConflict(root, target)) throw new EngineError("conflict", `${target} is already there; give another name.`);
           await releaseProject(root, { moving: true });
           await Promise.all(noting);
           await renameFolder(root, target);
@@ -760,7 +880,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const root = await projectRoot(context.cwd ?? process.cwd());
           const { files, folders, truncated } = await projectFiles(root);
           watching.watch(root);
-          const shown = files.slice(0, 300).map((file) => `${file.path}  ${size(file.size)}`);
+          const shown = files.slice(0, 300).map((file) => `${file.path}  ${formatBytes(file.size)}`);
           const more = files.length - shown.length;
           const text = files.length
             ? [...shown, ...(more ? [`… and ${more} more`] : []), ...(truncated ? [`Stopped at ${MAX_FILES} files.`] : [])].join("\n")
@@ -784,7 +904,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const assets = await projectAssets(root);
           watching.watch(root);
           const group = (title: string, inGame: boolean) => {
-            const lines = assets.filter((asset) => asset.inGame === inGame).map((asset) => `  ${asset.path}  ${asset.kind}  ${size(asset.size)}`);
+            const lines = assets.filter((asset) => asset.inGame === inGame).map((asset) => `  ${asset.path}  ${asset.kind}  ${formatBytes(asset.size)}`);
             return lines.length ? [`${title} (${lines.length}):`, ...lines] : [];
           };
           const text = assets.length ? [...group("In the game", true), ...group("Generated", false)].join("\n") : "No pictures, sounds, videos or models yet.";
@@ -827,6 +947,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     return {
       stop: async () => {
         clearInterval(uploadSweep);
+        for (const ticket of exportTickets.keys()) dropExportTicket(ticket);
         watching.close();
         await Promise.all(noting);
         await registry.flush();
@@ -834,10 +955,6 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
       },
     };
   };
-}
-
-function size(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 /**

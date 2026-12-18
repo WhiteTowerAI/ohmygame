@@ -2,27 +2,62 @@
 // folder; a game with package.json shares what its build script puts in
 // dist/, build/ or out/. Never tools, history or OhMyGame's own files. Packed
 // as a zip, as the cloud's deployments take it.
-import { killProcessTree, spawnProgram } from "../core/process.ts";
+import { killProcessTree, onPath, refreshUserPath, runnable, spawnProgram, userPathRead } from "../core/process.ts";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync } from "node:fs";
-import { lstat, open, readdir, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable, Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { userHome } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
-import { promisify } from "node:util";
-import { crc32, deflateRaw } from "node:zlib";
+import { crc32, createDeflateRaw } from "node:zlib";
 import { EngineError } from "../core/errors.ts";
 import { chosenDesign, PROJECT_FILE } from "../project/paths.ts";
-
-const deflateRawAsync = promisify(deflateRaw);
+import { stripImageMetadata } from "./media.ts";
 
 /** The cloud takes deployments up to this size. */
 export const MAX_SHARE_BYTES = 100 * 1024 * 1024;
 const BUILD_FOLDERS = ["dist", "build", "out"];
+const MAX_ZIP32_BYTES = 0xfffffffe;
+const CHUNK_BYTES = 64 * 1024;
+const HASH_CHUNK_BYTES = 256 * 1024;
+
+export type PackageManager = "npm" | "pnpm" | "yarn" | "bun";
+
+export interface PackageManagerResolution {
+  manager: PackageManager;
+  /** Directory where `<manager> install` runs (`root`, or an enclosing workspace root when declared). */
+  installDir: string;
+  /** Highest ancestor directory where hoisted `node_modules` may live (same as `root` for standalone games). */
+  workspaceRoot: string;
+}
+
+/** Marker written before installing dependencies and removed after install succeeds so interrupted installs always recover. */
+export const PENDING_INSTALL_MARKER = ".ohmygame-install-pending";
+
+const PACKAGE_MANAGERS = new Set<string>(["npm", "pnpm", "yarn", "bun"]);
+const LOCKFILES: readonly (readonly [string, PackageManager])[] = [
+  ["bun.lock", "bun"],
+  ["bun.lockb", "bun"],
+  ["pnpm-lock.yaml", "pnpm"],
+  ["pnpm-workspace.yaml", "pnpm"],
+  ["yarn.lock", "yarn"],
+  ["package-lock.json", "npm"],
+];
+const INSTALL_HINTS: Record<PackageManager, string> = {
+  npm: "Install Node.js from nodejs.org, which comes with npm.",
+  pnpm: "Install pnpm (pnpm.io/installation, or `corepack enable pnpm` / `npm install -g pnpm`).",
+  yarn: "Install Yarn (yarnpkg.com/getting-started/install, or `corepack enable yarn` / `npm install -g yarn`).",
+  bun: "Install Bun from bun.sh.",
+};
 
 export interface PackFile {
   /** Relative, with forward slashes. */
   path: string;
   bytes: number;
+  /** Optional source file on disk; defaults to `path.join(folder, ...path.split("/"))`. */
+  source?: string;
 }
 
 export interface GameContents {
@@ -39,6 +74,8 @@ export interface GameContents {
 }
 
 interface PackageJson {
+  packageManager?: unknown;
+  workspaces?: unknown;
   scripts?: { build?: unknown };
   dependencies?: Record<string, unknown>;
   devDependencies?: Record<string, unknown>;
@@ -58,20 +95,180 @@ async function readPackageJson(root: string): Promise<PackageJson | undefined> {
   }
 }
 
-/** npm, unless a lockfile says otherwise. */
-function packageManager(root: string): string {
-  if (existsSync(path.join(root, "bun.lock")) || existsSync(path.join(root, "bun.lockb"))) return "bun";
-  if (existsSync(path.join(root, "pnpm-lock.yaml"))) return "pnpm";
-  if (existsSync(path.join(root, "yarn.lock"))) return "yarn";
-  return "npm";
+async function readOptionalPackageJson(dir: string): Promise<PackageJson | undefined> {
+  try {
+    const parsed = parseJson(await readFile(path.join(dir, "package.json"), "utf8"));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as PackageJson) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-async function buildScript(root: string): Promise<string | undefined> {
+function parsePackageManagerField(value: unknown): PackageManager | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const name = trimmed.split("@")[0]?.trim().toLowerCase();
+  return name && PACKAGE_MANAGERS.has(name) ? (name as PackageManager) : undefined;
+}
+
+function lockfileManager(dir: string): PackageManager | undefined {
+  for (const [file, manager] of LOCKFILES) {
+    if (existsSync(path.join(dir, file))) return manager;
+  }
+  return undefined;
+}
+
+function hasWorkspacesField(json: PackageJson | undefined): boolean {
+  if (!json?.workspaces) return false;
+  if (Array.isArray(json.workspaces)) return json.workspaces.length > 0;
+  if (typeof json.workspaces === "object") {
+    const packages = (json.workspaces as { packages?: unknown }).packages;
+    return Array.isArray(packages) && packages.length > 0;
+  }
+  return false;
+}
+
+function isWorkspaceRoot(dir: string, json: PackageJson | undefined): boolean {
+  return existsSync(path.join(dir, "pnpm-workspace.yaml")) || hasWorkspacesField(json);
+}
+
+/**
+ * Resolves the package manager, install directory, and workspace root for `root`:
+ * honors `package.json`'s `packageManager` field ahead of lockfile sniffing, and walks up parent directories
+ * (stopping at the enclosing workspace root, git root, or home directory) when the game lives in a nested package.
+ */
+export async function resolvePackageManager(root: string, rootJson?: PackageJson): Promise<PackageManagerResolution> {
+  const start = path.resolve(root);
+  const homeDir = path.resolve(userHome());
+  const json = rootJson ?? (await readOptionalPackageJson(start));
+  const declared = parsePackageManagerField(json?.packageManager);
+  const localLock = lockfileManager(start);
+  const localGit = existsSync(path.join(start, ".git"));
+  const localWorkspace = isWorkspaceRoot(start, json);
+  if (localLock || localGit || localWorkspace) {
+    return { manager: declared ?? localLock ?? "npm", installDir: start, workspaceRoot: start };
+  }
+  let prev = start;
+  for (let dir = path.dirname(start); dir !== prev; prev = dir, dir = path.dirname(dir)) {
+    if (dir === homeDir) break;
+    const dirJson = await readOptionalPackageJson(dir);
+    const dirWorkspace = isWorkspaceRoot(dir, dirJson);
+    const dirLock = lockfileManager(dir);
+    const dirDeclared = parsePackageManagerField(dirJson?.packageManager);
+    const dirGit = existsSync(path.join(dir, ".git"));
+    if (dirWorkspace) {
+      return { manager: declared ?? dirDeclared ?? dirLock ?? "npm", installDir: dir, workspaceRoot: dir };
+    }
+    if (dirLock || dirDeclared) {
+      return { manager: declared ?? dirDeclared ?? dirLock ?? "npm", installDir: start, workspaceRoot: dir };
+    }
+    if (dirGit) break;
+  }
+  return { manager: declared ?? "npm", installDir: start, workspaceRoot: start };
+}
+
+function pendingMarkerPath(root: string): string {
+  return path.join(root, ".ohmygame", PENDING_INSTALL_MARKER);
+}
+
+/** True when an earlier dependency install did not finish cleanly. */
+export function hasPendingInstall(root: string): boolean {
+  return existsSync(pendingMarkerPath(root));
+}
+
+async function writePendingInstall(root: string): Promise<void> {
+  const dir = path.join(root, ".ohmygame");
+  await mkdir(dir, { recursive: true });
+  await writeFile(pendingMarkerPath(root), "Dependency installation has not completed.\n");
+}
+
+async function clearPendingInstall(root: string): Promise<void> {
+  await rm(pendingMarkerPath(root), { force: true });
+}
+
+function declaredDependencies(json: PackageJson): string[] {
+  const names = new Set<string>();
+  for (const field of [json.dependencies, json.devDependencies]) {
+    if (!field || typeof field !== "object" || Array.isArray(field)) continue;
+    for (const name of Object.keys(field)) names.add(name);
+  }
+  return [...names];
+}
+
+function packageSegments(name: string): string[] | undefined {
+  const parts = name.split("/");
+  if (parts.length === 1) {
+    const [pkg] = parts;
+    return pkg && !pkg.startsWith(".") && !pkg.includes("\\") ? [pkg] : undefined;
+  }
+  if (parts.length === 2) {
+    const [scope, pkg] = parts;
+    return scope?.startsWith("@") && scope.length > 1 && pkg && !pkg.startsWith(".") && !scope.includes("\\") && !pkg.includes("\\")
+      ? [scope, pkg]
+      : undefined;
+  }
+  return undefined;
+}
+
+function dependencyInstalled(root: string, workspaceRoot: string, name: string): boolean {
+  const segments = packageSegments(name);
+  if (!segments) return true;
+  const top = path.resolve(workspaceRoot);
+  let dir = path.resolve(root);
+  while (true) {
+    if (existsSync(path.join(dir, "node_modules", ...segments, "package.json"))) return true;
+    if (dir === top) return false;
+    const parent = path.dirname(dir);
+    if (parent === dir || path.relative(top, parent).startsWith("..")) return false;
+    dir = parent;
+  }
+}
+
+/**
+ * True when dependencies must be installed before building: either a previous install left a pending marker,
+ * or any direct dependency declared in `dependencies` / `devDependencies` is missing from `node_modules`.
+ */
+export function needsDependencyInstall(root: string, json: PackageJson, resolved: PackageManagerResolution): boolean {
+  if (hasPendingInstall(root)) return true;
+  const deps = declaredDependencies(json);
+  if (deps.length === 0) return false;
+  if (resolved.manager === "yarn" && (existsSync(path.join(resolved.installDir, ".pnp.cjs")) || existsSync(path.join(resolved.installDir, ".pnp.mjs")))) {
+    return false;
+  }
+  return deps.some((name) => !dependencyInstalled(root, resolved.workspaceRoot, name));
+}
+
+function missingPackageManagerError(command: PackageManager): EngineError {
+  return new EngineError("unavailable", `This game uses ${command}, which isn't on this computer. ${INSTALL_HINTS[command]}`);
+}
+
+async function resolvePackageManagerExecutable(command: PackageManager): Promise<string> {
+  await userPathRead();
+  let found = onPath(command, process.env, { accept: runnable });
+  if (!found) {
+    await refreshUserPath();
+    found = onPath(command, process.env, { accept: runnable });
+  }
+  if (!found) throw missingPackageManagerError(command);
+  return found;
+}
+
+async function readBuildPackage(root: string): Promise<PackageJson | undefined> {
   const json = await readPackageJson(root);
   if (!json) return undefined;
   const build = json.scripts?.build;
-  if (typeof build !== "string" || !build.trim()) throw new EngineError("invalid_input", "This game has a package.json without a build script, so there is nothing to share. Add scripts.build, or remove package.json to share the folder as it is.");
-  return `${packageManager(root)} run build`;
+  if (typeof build !== "string" || !build.trim()) {
+    throw new EngineError("invalid_input", "This game has a package.json without a build script, so there is nothing to share. Add scripts.build, or remove package.json to share the folder as it is.");
+  }
+  return json;
+}
+
+async function buildScript(root: string): Promise<string | undefined> {
+  const json = await readBuildPackage(root);
+  if (!json) return undefined;
+  const { manager } = await resolvePackageManager(root, json);
+  return `${manager} run build`;
 }
 
 /** What sharing `root` would upload, without building: the last build for games with a build script or a plugin's build. */
@@ -120,26 +317,36 @@ async function filesIn(folder: string, relative: string, projectRoot: boolean, d
 
 /** Runs the game's build script; its last lines of errors when it fails. With `install`, installs its dependencies first when they aren't. */
 export async function buildGame(root: string, signal: AbortSignal, options: { install?: boolean; progress?: (message: string) => void } = {}): Promise<void> {
-  const build = await buildScript(root);
-  if (!build) return;
-  const json = (await readPackageJson(root))!;
-  const needsInstall = Object.keys({ ...json.dependencies, ...json.devDependencies }).length > 0 && !existsSync(path.join(root, "node_modules"));
-  const [command, ...args] = build.split(" ");
-  if (needsInstall && !options.install) throw new EngineError("invalid_input", "The game's dependencies aren't installed, so it can't be built.", { next: `${command} install` });
+  const json = await readBuildPackage(root);
+  if (!json) return;
+  const resolved = await resolvePackageManager(root, json);
+  const { manager, installDir } = resolved;
+  const build = `${manager} run build`;
+  const pending = hasPendingInstall(root);
+  const needsInstall = pending || needsDependencyInstall(root, json, resolved);
+  if (needsInstall && !options.install) throw new EngineError("invalid_input", "The game's dependencies aren't installed, so it can't be built.", { next: `${manager} install` });
+  if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
+  const executable = await resolvePackageManagerExecutable(manager);
   if (needsInstall) {
-    options.progress?.(`Installing: ${command} install`);
-    await runIn(root, command!, ["install"], signal);
+    options.progress?.(`Installing: ${manager} install`);
+    await writePendingInstall(root);
+    if (pending) {
+      // Recover cleanly from an interrupted earlier install before reinstalling.
+      await rm(path.join(installDir, "node_modules"), { recursive: true, force: true });
+    }
+    await runIn(installDir, manager, executable, ["install"], signal);
+    await clearPendingInstall(root);
   }
   options.progress?.(`Building: ${build}`);
-  await runIn(root, command!, args, signal);
+  await runIn(root, manager, executable, ["run", "build"], signal);
 }
 
-async function runIn(root: string, command: string, args: string[], signal: AbortSignal): Promise<void> {
+async function runIn(root: string, command: PackageManager, executable: string, args: string[], signal: AbortSignal): Promise<void> {
   const shown = [command, ...args].join(" ");
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
   // A cancel stops the build with everything it started (on POSIX its process group), not only npm's wrapper, and is
   // reported once the build has ended, so it can't write into a build started again.
-  const child = spawnProgram(command, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+  const child = spawnProgram(executable, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   const stop = () => void killProcessTree(child, { graceMs: 500 });
   signal.addEventListener("abort", stop, { once: true });
   let output = "";
@@ -152,7 +359,7 @@ async function runIn(root: string, command: string, args: string[], signal: Abor
         signal.aborted
           ? new EngineError("cancelled", "Cancelled.")
           : cause.code === "ENOENT"
-            ? new EngineError("unavailable", `This game builds with ${command} (its package.json), which isn't on this computer. Install Node.js from nodejs.org, which comes with npm.`)
+            ? missingPackageManagerError(command)
             : new EngineError("failed", `Couldn't run ${shown}: ${cause.message}`),
       ),
     );
@@ -172,18 +379,67 @@ export async function builtFolder(root: string): Promise<{ folder: string; build
 
 // Formats that are compressed already: stored, not deflated again.
 const STORED = new Set([".avif", ".gif", ".jpeg", ".jpg", ".png", ".webp", ".m4a", ".mp3", ".ogg", ".mp4", ".mov", ".webm", ".woff2", ".zip", ".glb", ".wasm"]);
+const STRIPPABLE_IMAGES = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 
-/** Writes `files` from `folder` as a zip at `out`, `replaced` ones with other contents. Timestamps are fixed, so the same files give the same zip. */
-export async function writeZip(folder: string, files: PackFile[], out: string, maxBytes = MAX_SHARE_BYTES, replaced: Record<string, Buffer> = {}, purpose = "sharing"): Promise<{ bytes: number; sha256: string }> {
-  if (files.length > 0xffff) throw new EngineError("invalid_input", `The game has ${files.length} files, more than ${purpose} takes (65,535).`);
+export interface WriteZipOptions {
+  maxBytes?: number;
+  replaced?: Record<string, Buffer>;
+  purpose?: string;
+  stripImages?: boolean;
+  hash?: boolean;
+  signal?: AbortSignal;
+}
+
+/** Writes `files` from `folder` as a deterministic zip at `out`, streaming without buffering whole files in RAM. With `stripImages`, strips image metadata from the packed copies only; with `hash`, stream-hashes the finalized archive. */
+export function writeZip(
+  folder: string,
+  files: PackFile[],
+  out: string,
+  options: WriteZipOptions & { hash: true },
+): Promise<{ bytes: number; sha256: string }>;
+export function writeZip(
+  folder: string,
+  files: PackFile[],
+  out: string,
+  options?: WriteZipOptions,
+): Promise<{ bytes: number; sha256?: string }>;
+export async function writeZip(
+  folder: string,
+  files: PackFile[],
+  out: string,
+  options: WriteZipOptions = {},
+): Promise<{ bytes: number; sha256?: string }> {
+  const {
+    maxBytes = MAX_SHARE_BYTES,
+    replaced = {},
+    purpose = "sharing",
+    stripImages = false,
+    hash = false,
+    signal,
+  } = options;
+  if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+  if (files.length >= 0xffff) throw new EngineError("invalid_input", `The game has ${files.length} files, more than ${purpose} takes (65,534).`);
   const handle = await open(out, "wx", 0o600);
-  const hash = createHash("sha256");
+  let closed = false;
+  const closeHandle = async () => {
+    if (closed) return;
+    closed = true;
+    await handle.close();
+  };
   let offset = 0;
-  const write = async (buffer: Buffer) => {
-    offset += buffer.length;
-    if (offset > maxBytes) throw new EngineError("invalid_input", `The game is larger than ${maxBytes / 1024 / 1024} MB packed, more than ${purpose} takes.`);
-    hash.update(buffer);
-    await handle.write(buffer);
+  const writeAll = async (buffer: Buffer, position: number) => {
+    let written = 0;
+    while (written < buffer.length) {
+      const { bytesWritten } = await handle.write(buffer, written, buffer.length - written, position + written);
+      written += bytesWritten;
+    }
+  };
+  const append = async (buffer: Buffer) => {
+    const next = offset + buffer.length;
+    if (next > maxBytes) throw new EngineError("invalid_input", `The game is larger than ${maxBytes / 1024 / 1024} MB packed, more than ${purpose} takes.`);
+    if (next > MAX_ZIP32_BYTES) throw new EngineError("invalid_input", "The archive is larger than 4 GB, more than a standard ZIP takes.");
+    await writeAll(buffer, offset);
+    offset = next;
   };
   const central: Buffer[] = [];
   // 1980-01-01 00:00 in DOS time.
@@ -191,11 +447,11 @@ export async function writeZip(folder: string, files: PackFile[], out: string, m
   const date = (0 << 9) | (1 << 5) | 1;
   try {
     for (const file of files) {
-      const data = replaced[file.path] ?? (await readWhole(path.join(folder, ...file.path.split("/"))));
-      const store = STORED.has(path.extname(file.path).toLowerCase());
-      const body = store ? data : await deflateRawAsync(data, { level: 6 });
+      if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+      const ext = path.extname(file.path).toLowerCase();
+      const store = STORED.has(ext);
       const name = Buffer.from(file.path, "utf8");
-      const checksum = crc32(data);
+      if (name.length > 0xffff) throw new EngineError("invalid_input", `Path is too long for a ZIP entry: ${file.path}`);
       const local = Buffer.alloc(30);
       local.writeUInt32LE(0x04034b50, 0);
       local.writeUInt16LE(20, 4); // version needed
@@ -203,15 +459,58 @@ export async function writeZip(folder: string, files: PackFile[], out: string, m
       local.writeUInt16LE(store ? 0 : 8, 8);
       local.writeUInt16LE(time, 10);
       local.writeUInt16LE(date, 12);
-      local.writeUInt32LE(checksum, 14);
-      local.writeUInt32LE(body.length, 18);
-      local.writeUInt32LE(data.length, 22);
+      // Bytes 14..25 (CRC-32, compressed size, uncompressed size) are patched in place after streaming.
       local.writeUInt16LE(name.length, 26);
       local.writeUInt16LE(0, 28);
       const at = offset;
-      await write(local);
-      await write(name);
-      await write(body);
+      await append(local);
+      await append(name);
+
+      let checksum = 0;
+      let rawBytes = 0;
+      let packedBytes = 0;
+      const sourcePath = file.source ?? path.join(folder, ...file.path.split("/"));
+      let override = replaced[file.path];
+      if (stripImages && STRIPPABLE_IMAGES.has(ext)) {
+        const raw = override ?? (await readFile(sourcePath));
+        const stripped = stripImageMetadata(raw, ext);
+        override = stripped === raw ? raw : Buffer.from(stripped.buffer, stripped.byteOffset, stripped.byteLength);
+      }
+      const source =
+        override !== undefined
+          ? Readable.from(override.length ? [override] : [], { objectMode: false })
+          : createReadStream(sourcePath, { highWaterMark: CHUNK_BYTES });
+      const meter = new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          checksum = crc32(chunk, checksum);
+          rawBytes += chunk.length;
+          if (rawBytes > MAX_ZIP32_BYTES) return done(new EngineError("invalid_input", `${file.path} is larger than 4 GB, more than a standard ZIP takes.`));
+          done(null, chunk);
+        },
+      });
+      const sink = new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          packedBytes += chunk.length;
+          if (packedBytes > MAX_ZIP32_BYTES) return done(new EngineError("invalid_input", `${file.path} is larger than 4 GB, more than a standard ZIP takes.`));
+          append(chunk).then(() => done(), done);
+        },
+      });
+      try {
+        await (store
+          ? pipeline(source, meter, sink, ...(signal ? [{ signal }] : []))
+          : pipeline(source, meter, createDeflateRaw({ level: 6 }), sink, ...(signal ? [{ signal }] : [])));
+      } catch (cause) {
+        if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+        throw cause;
+      }
+
+      const crcUnsigned = checksum >>> 0;
+      const patch = Buffer.allocUnsafe(12);
+      patch.writeUInt32LE(crcUnsigned, 0);
+      patch.writeUInt32LE(packedBytes >>> 0, 4);
+      patch.writeUInt32LE(rawBytes >>> 0, 8);
+      await writeAll(patch, at + 14);
+
       const entry = Buffer.alloc(46);
       entry.writeUInt32LE(0x02014b50, 0);
       entry.writeUInt16LE((3 << 8) | 20, 4); // made by Unix
@@ -220,41 +519,60 @@ export async function writeZip(folder: string, files: PackFile[], out: string, m
       entry.writeUInt16LE(store ? 0 : 8, 10);
       entry.writeUInt16LE(time, 12);
       entry.writeUInt16LE(date, 14);
-      entry.writeUInt32LE(checksum, 16);
-      entry.writeUInt32LE(body.length, 20);
-      entry.writeUInt32LE(data.length, 24);
+      entry.writeUInt32LE(crcUnsigned, 16);
+      entry.writeUInt32LE(packedBytes >>> 0, 20);
+      entry.writeUInt32LE(rawBytes >>> 0, 24);
       entry.writeUInt16LE(name.length, 28);
       entry.writeUInt32LE((0o100644 << 16) >>> 0, 38); // a regular file, rw-r--r--
-      entry.writeUInt32LE(at, 42);
+      entry.writeUInt32LE(at >>> 0, 42);
       central.push(entry, name);
     }
     const start = offset;
-    for (const part of central) await write(part);
+    for (const part of central) await append(part);
     const end = Buffer.alloc(22);
     end.writeUInt32LE(0x06054b50, 0);
     end.writeUInt16LE(files.length, 8);
     end.writeUInt16LE(files.length, 10);
-    end.writeUInt32LE(offset - start, 12);
-    end.writeUInt32LE(start, 16);
-    await write(end);
+    end.writeUInt32LE((offset - start) >>> 0, 12);
+    end.writeUInt32LE(start >>> 0, 16);
+    await append(end);
+    await closeHandle();
+
+    if (!hash) return { bytes: offset };
+
+    // Stream-hash the finalized file (with patched local headers) without buffering in RAM.
+    const digest = createHash("sha256");
+    const hasher = new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        digest.update(chunk);
+        done();
+      },
+    });
+    try {
+      await pipeline(createReadStream(out, { highWaterMark: HASH_CHUNK_BYTES }), hasher, ...(signal ? [{ signal }] : []));
+    } catch (cause) {
+      if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+      throw cause;
+    }
+    return { bytes: offset, sha256: digest.digest("hex") };
   } catch (cause) {
-    await handle.close();
-    await rm(out, { force: true });
+    await closeHandle().catch(() => {});
+    await rm(out, { force: true }).catch(() => {});
     throw cause;
   }
-  await handle.close();
-  return { bytes: offset, sha256: hash.digest("hex") };
 }
 
-async function readWhole(file: string): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of createReadStream(file)) chunks.push(chunk as Buffer);
-  return Buffer.concat(chunks);
-}
+const BYTE_UNITS = ["B", "KB", "MB", "GB", "TB"] as const;
 
-/** "12.3 KB". */
+/** Formats a byte count (`512 B`, `1.0 KB`, `1.5 MB`, `2.0 GB`), rolling up before rounding reaches `1024`. */
 export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
+  if (Math.round(safe) < 1024) return `${Math.round(safe)} B`;
+  let value = safe / 1024;
+  let unit = 1;
+  while (unit < BYTE_UNITS.length - 1 && Number(value.toFixed(1)) >= 1024) {
+    value /= 1024;
+    unit++;
+  }
+  return `${value.toFixed(1)} ${BYTE_UNITS[unit]}`;
 }

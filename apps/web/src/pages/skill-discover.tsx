@@ -6,6 +6,7 @@ import { useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { t, wordsIn } from "../i18n.ts";
 import { Check, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, Search, Skill as SkillMark, Spinner } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
@@ -59,7 +60,6 @@ type Open = { collection: string } | { skill: string };
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const conflict = (cause: unknown) => (cause as { body?: { code?: string } }).body?.code === "conflict";
 const clientFor = (target: Target): EngineClient => (target.scope === "project" ? projectClient(target.root) : engine);
-const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /** Installs `sources` (market ids, a folder, a GitHub address) at `target`; returns the names installed. */
 async function install(sources: string[], target: Target, replace: boolean, names?: string[]): Promise<string[]> {
@@ -294,7 +294,7 @@ function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOp
             <dt>{t("skillDiscover.publisher")}</dt>
             <dd>{skill.publisher}</dd>
             <dt>{t("skillDiscover.size")}</dt>
-            <dd>{size(skill.size)}</dd>
+            <dd>{formatBytes(skill.size)}</dd>
             {skill.scripts ? (
               <>
                 <dt>{t("skillDiscover.scripts")}</dt>
