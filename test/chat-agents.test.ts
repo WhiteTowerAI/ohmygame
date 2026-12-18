@@ -47,7 +47,7 @@ const AGENTS = [
     denied: /Claude Code: Denied: The person said no\.$/,
     // Plan mode: its permission mode for the turn; ExitPlanMode's call is the plan, and refused.
     planned: "Claude Code: Told: The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.",
-    working: "acceptEdits",
+    working: "auto",
     // Effort: every model's levels as Claude Code lists them; with none set it thinks at its own (no --effort).
     efforts: ["low", "medium", "high", "xhigh", "max"],
     ownEffort: "its own",
@@ -93,7 +93,7 @@ const AGENTS = [
     instructions: (args: string[]) => args[args.indexOf("--append-system-prompt") + 1],
     checkArgs(args: string[]) {
       expect(args.slice(0, 5)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
-      expect(args).toEqual(expect.arrayContaining(["--permission-prompt-tool", "stdio", "--permission-mode", "acceptEdits", "Bash(omg:*)", "--append-system-prompt"]));
+      expect(args).toEqual(expect.arrayContaining(["--permission-prompt-tool", "stdio", "--permission-mode", "auto", "Bash(omg:*)", "--append-system-prompt"]));
       // A generation answers in one command: `omg` waits just under Claude Code's two minutes for a command.
       expect(args.at(-1)).toBe("OMG_WAIT=110");
     },
@@ -391,6 +391,7 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the game's code/);
     expect(texts((await send("/compact")).items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
     // (The fake asks to run a command when a message says "run", as /init's does.)
+    await client.run("chat_mode", { mode: "accept-edits" });
     const init = await sendAndAsk("/init");
     await client.run("chat_answer", { question: init.question.id, answer: "no" });
     await init.finish();
@@ -527,6 +528,7 @@ describe.each(AGENTS)("$title", (agent) => {
   });
 
   test("its permission requests become questions in the chat; always delegates natively and persists per project", async () => {
+    await client.run("chat_start", { agent: agent.name, mode: "accept-edits" });
     const refused = await sendAndAsk("run the cleanup");
     expect(refused.question).toMatchObject({ title: "Run rm -rf build", detail: "Remove the build folder", always: true });
     await client.run("chat_answer", { question: refused.question.id, answer: "no" });
@@ -542,7 +544,7 @@ describe.each(AGENTS)("$title", (agent) => {
     // Persisted in .ohmygame/permissions.json: a fresh chat in the same project skips prompting until cleared.
     const rules = ((await client.run("chat_permissions")).data as { rules: string[] }).rules;
     expect(rules.length).toBeGreaterThan(0);
-    await client.run("chat_start", { agent: agent.name });
+    await client.run("chat_start", { agent: agent.name, mode: "accept-edits" });
     const nextChat = await send("run it once more");
     expect(nextChat.items.filter((item) => item.kind === "confirm")).toEqual([]);
     await client.run("chat_permissions", { clear: true });
@@ -560,11 +562,11 @@ describe.each(AGENTS)("$title", (agent) => {
 
   test.runIf(agent.name === "claude")("chat_mode switches Claude Code's native permission mode live", async () => {
     await send("hello");
+    expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: auto");
+    await client.run("chat_mode", { mode: "accept-edits" });
     expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: acceptEdits");
     await client.run("chat_mode", { mode: "ask" });
     expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: manual");
-    await client.run("chat_mode", { mode: "auto" });
-    expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: auto");
     await client.run("chat_mode", { mode: "bypass" });
     expect(texts((await send("what mode")).items).at(-1)).toBe("agent:Mode: bypassPermissions");
   });
@@ -776,6 +778,7 @@ describe.each(AGENTS)("$title", (agent) => {
 
   // Calls an agent makes from a chat.
   test("spending from a chat waits for the person there, whatever the agent passes", async () => {
+    await client.run("chat_start", { agent: agent.name, mode: "accept-edits" });
     const yes = await sendAndAsk("spend some money");
     expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", detail: "Model: Test model", always: true });
     await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
@@ -798,7 +801,7 @@ describe.each(AGENTS)("$title", (agent) => {
 
   test("always answers the same entry's other open questions too", async () => {
     // An agent starts several generations at once (H9): each asks, and one "always" covers them all.
-    const turn = await client.call("chat_send", { text: "slow" }, { wait: 0 });
+    const turn = await client.call("chat_send", { text: "slow", mode: "accept-edits" }, { wait: 0 });
     const id = await waitWorkingChat();
     const spend = (ms = 10) =>
       fetch(`${engine.url}/v1/call/test_slow`, {
@@ -832,6 +835,7 @@ describe.each(AGENTS)("$title", (agent) => {
 
   test("auto answers the agent's questions and spending yes, and leaves publishing to the person", async () => {
     // A question already open is answered when auto turns on.
+    await client.run("chat_start", { agent: agent.name, mode: "accept-edits" });
     const open = await sendAndAsk("spend some money");
     expect(((await client.run("chat_auto", { state: "on" })).data as { chat: ChatSummary }).chat).toMatchObject({ auto: true });
     expect(await open.finish()).toMatch(agent.spent);
@@ -875,6 +879,7 @@ describe.each(AGENTS)("$title", (agent) => {
   });
 
   test("an agent can't answer a chat's questions, and outside a chat nothing changes", async () => {
+    await client.run("chat_start", { agent: agent.name, mode: "accept-edits" });
     const asked = await sendAndAsk("run the cleanup");
     const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
     const response = await fetch(`${engine.url}/v1/call/chat_answer`, {
@@ -1105,7 +1110,7 @@ describe("Pi", () => {
   });
 
   test("a message sent now goes into the turn running, which carries on", async () => {
-    const turn = await client.call("chat_send", { text: "work slowly" }, { wait: 0 });
+    const turn = await client.call("chat_send", { text: "work slowly", mode: "accept-edits" }, { wait: 0 });
     const { id } = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats[0]!;
     // `sleep` isn't OhMyGame's, so Pi's extension asks first; then it runs for two seconds.
     let question: ChatItem | undefined;
@@ -1169,6 +1174,7 @@ describe("Pi", () => {
 
   test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {
     mkdirSync(path.join(project, "build"));
+    await client.run("chat_start", { agent: "pi", mode: "accept-edits" });
     const asked = await sendAndAsk("run the cleanup");
     expect(asked.question).toMatchObject({ title: "Run rm -rf build", always: true, step: { action: "command", target: "rm -rf build" } });
     await client.run("chat_answer", { question: asked.question.id, answer: "always" });
@@ -1409,6 +1415,7 @@ describe("Pi", () => {
   });
 
   test("spending from a chat waits for the person there", async () => {
+    await client.run("chat_start", { agent: "pi", mode: "accept-edits" });
     const yes = await sendAndAsk("spend some money");
     expect(yes.question).toMatchObject({ title: "Spend credits: omg test slow", always: true });
     await client.run("chat_answer", { question: yes.question.id, answer: "yes" });
@@ -1606,7 +1613,7 @@ describe("ACP agent", () => {
   });
 
   test("its permission requests become questions in the chat; always delegates allow_always; OhMyGame MCP and bypass skip prompts", async () => {
-    await client.run("chat_start", { agent: "fake" });
+    await client.run("chat_start", { agent: "fake", mode: "accept-edits" });
     // OhMyGame catalog MCP tools auto-bypass agent permission prompts without sticking as allow_always.
     const omgMcp = await send("mcp-omg please");
     expect(omgMcp.items.filter((item) => item.kind === "confirm")).toEqual([]);

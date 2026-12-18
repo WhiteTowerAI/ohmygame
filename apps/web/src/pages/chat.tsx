@@ -2,7 +2,7 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import type { AgentLimit, ChatAnswer, ChatQuestionAnswers, ChatChangedEvent, ChatCommand, ChatDeltaEvent, ChatItem, ChatItemEvent, ChatLater, ChatLaterEvent, ChatPermissionMode, ChatQueued, ChatQueueEvent, ChatStatus, ChatStatusEvent, ChatSummary, JobState } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { useChoiceValue } from "../choices.ts";
@@ -138,7 +138,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const [stopping, setStopping] = useState(false);
   /** Plan mode, as OhMyGame's composer: on until turned off, for an agent that has one. */
   const [planning, setPlanning] = useState(false);
-  const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>("accept-edits");
+  const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>(DEFAULT_CHAT_PERMISSION);
   const rememberedPermission = useChoiceValue(readPermissionChoice);
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
   const currentRef = useRef(current);

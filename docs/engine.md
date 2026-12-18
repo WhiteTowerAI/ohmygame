@@ -175,21 +175,22 @@ ends with a changes item: `omg chat diff [item] [file]` shows what it did, line
 by line, and `omg chat undo` / `redo` take it back or put it again.
 
 Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
-`OMG_CLAUDE`) runs with your own settings and sign-in, in `acceptEdits` mode
-with `omg` allowed: it asks in the chat before other commands, and the engine
-asks there before anything an agent does from a chat spends credits or
-publishes, whatever flags it passes. Codex (`--agent codex`, or at
+`OMG_CLAUDE`) runs with your own settings and sign-in, in the chat's permission
+mode (`auto` by default) with `omg` allowed, while publishing still asks in the
+chat whatever flags it passes. Codex (`--agent codex`, or at
 `OMG_CODEX`) runs as `codex app-server` with your own settings, in the
-`workspace-write` sandbox with `on-request` approvals; its sandbox can't reach
+`workspace-write` sandbox (`never` approvals by default in `auto`, or
+`on-request` / `untrusted` in `accept-edits` / `ask`); its sandbox can't reach
 the engine, so it gets `omg mcp` for this chat, and the same questions come
 to the chat. An agent can't answer a chat's questions. Answering `always`
 holds for the rest of the chat, kept with it, whichever agent asks again: the
 same command or edit, or the same command spending. The chat answers those
 from then on, and agents are only told yes once, so nothing is written into
-their own settings. Publishing asks every time. `omg chat auto on` (the
-chat's + menu, or the `chat.auto` setting for new chats) answers the agent's
-questions and spending yes without asking, whichever agent it is; publishing
-still asks.
+their own settings. Publishing asks every time unless in `bypass`. New chats
+start in `auto` by default (configurable via `chat.permission` or `chat.auto`,
+and switchable per chat with `omg chat mode` or the composer mode selector):
+`auto` answers the agent's questions and spending yes without asking, whichever
+agent it is; publishing still asks.
 
 On Windows, the engine warms and refreshes the registry PATH in the
 background (on discovery/diagnostics or lookup misses) so newly installed

@@ -96,7 +96,7 @@ const itemOf = (kind: string) => (event: EngineEvent) => event.type === "chat.it
 describe("chats", () => {
   test("a message gets the agent's reply as a result, as events and in the project's record", async () => {
     const turn = await send("hello there");
-    expect(turn.chat).toMatchObject({ agent: "fake", title: "hello there", status: "idle", project });
+    expect(turn.chat).toMatchObject({ agent: "fake", title: "hello there", status: "idle", project, permission: "auto", auto: true });
     expect(texts(turn.items)).toEqual(["user:hello there", "agent:You said: hello there"]);
 
     // Everything a frontend needs to follow along: the item appears, its text streams in, then it is complete.
@@ -125,14 +125,26 @@ describe("chats", () => {
     expect(lines[0].meta).toMatchObject({ version: 1, id: turn.chat.id, agent: "fake" });
     expect(lines.filter((line) => line.item).map((line) => texts([line.item])[0])).toEqual(["user:hello there", "agent:You said: hello there"]);
 
-    const list = (await client.run("chats")).data as { chats: ChatSummary[]; agents: { name: string }[] };
+    const list = (await client.run("chats")).data as { chats: ChatSummary[]; agents: { name: string }[]; defaultPermission: string };
     expect(list.chats.map((chat) => chat.id)).toEqual([turn.chat.id]);
     expect(list.agents.map((agent) => agent.name)).toEqual(["fake"]);
+    expect(list.defaultPermission).toBe("auto");
     expect((await client.run("chat_show")).text).toBe(`Chat ${turn.chat.id} with Fake agent (idle): hello there\nYou [1]: hello there\nFake agent: You said: hello there`);
 
     // The next message goes to the same chat; --agent starts another.
     expect((await send("again")).chat.id).toBe(turn.chat.id);
     expect((await send("new one", { agent: "fake" })).chat.id).not.toBe(turn.chat.id);
+
+    // Default permission mode for new chats honors chat.auto=off and chat.permission overrides.
+    await client.run("config_set", { key: "chat.auto", value: "off" }, { yes: true });
+    expect((await client.run("chats")).data).toMatchObject({ defaultPermission: "accept-edits" });
+    expect((await client.run("chat_start", {})).data).toMatchObject({ permission: "accept-edits" });
+    await client.run("config_set", { key: "chat.permission", value: "ask" }, { yes: true });
+    expect((await client.run("chats")).data).toMatchObject({ defaultPermission: "ask" });
+    expect((await client.run("chat_start", {})).data).toMatchObject({ permission: "ask" });
+    await client.run("config_unset", { key: "chat.permission" }, { yes: true });
+    await client.run("config_unset", { key: "chat.auto" }, { yes: true });
+    expect((await client.run("chats")).data).toMatchObject({ defaultPermission: "auto" });
   });
 
   test("a message about the open canvas board tells the agent the board and the selected nodes", async () => {
@@ -206,7 +218,7 @@ describe("chats", () => {
   });
 
   test("tool calls show as items, and a question waits for whoever answers first", async () => {
-    const { data } = await client.run("chat_start", {});
+    const { data } = await client.run("chat_start", { mode: "accept-edits" });
     const chat = (data as ChatSummary).id;
     const job = await sendLater("use a tool, then ask");
     const events = await eventsUntil(status("waiting"));
@@ -247,7 +259,7 @@ describe("chats", () => {
     expect((await finished(cancelled)).status).toBe("cancelled");
     await idle();
 
-    const asking = await sendLater("ask me");
+    const asking = await sendLater("ask me", { mode: "accept-edits" });
     await eventsUntil(itemOf("confirm"));
     await client.run("chat_stop");
     expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
@@ -398,7 +410,7 @@ describe("chats", () => {
   });
 
   test("a project can't be renamed while its agent works; after, its chats go with it", async () => {
-    const asking = await sendLater("ask me");
+    const asking = await sendLater("ask me", { mode: "accept-edits" });
     await eventsUntil(itemOf("confirm"));
     expect(await failure(client.run("project_rename", { name: "renamed" }))).toMatchObject({ code: "conflict", message: "game is in use: an agent is working in it; stop its chat first." });
     await client.run("chat_stop");

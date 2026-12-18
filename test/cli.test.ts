@@ -294,7 +294,7 @@ describe("before the engine runs", () => {
       expect(there(["chat", "send", "remember this", "--agent", "claude"])).toMatchObject({ code: 0, stdout: expect.stringContaining("You said: remember this") });
       expect(recorded()).toMatchObject({ CLAUDE_CODE_ENTRYPOINT: "ohmygame", CLAUDE_CODE_DISABLE_ARTIFACT: "1" });
 
-      const active = runAsync({ home: other, cwd: game, env }, ["chat", "send", "run the cleanup"]);
+      const active = runAsync({ home: other, cwd: game, env }, ["chat", "send", "run the cleanup", "--mode", "accept-edits"]);
       let question: string | undefined;
       for (let tries = 0; tries < 100 && !question; tries++) {
         const show = JSON.parse(there(["chat", "show", "--json"]).stdout).result.data;
@@ -1575,7 +1575,7 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send", "a double jump", "--plan"])).toMatchObject({ code: 0, stdout: "Fake agent's plan:\n  | ## Plan for: a double jump\n  | \n  | 1. Draw the hero\n  | 2. Add a jump\nFake agent: That's the plan; say go to build it." });
     expect(run({ home, cwd: game }, ["chat", "show"]).stdout).toMatch(/You \[\d+\]: a double jump \[plan mode\]\n/);
     // Permission mode & project-scoped always-allow rules through the CLI.
-    expect(run({ home, cwd: game }, ["chat", "mode"]).stdout).toMatch(/permission mode: accept-edits\./);
+    expect(run({ home, cwd: game }, ["chat", "mode"]).stdout).toMatch(/permission mode: auto\./);
     expect(run({ home, cwd: game }, ["chat", "mode", "bypass"]).stdout).toMatch(/permission mode: bypass\./);
     expect(run({ home, cwd: game }, ["chat", "mode", "accept-edits"]).stdout).toMatch(/permission mode: accept-edits\./);
     expect(run({ home, cwd: game }, ["chat", "permissions"]).stdout).toBe("No saved always-allow rules for this project.");

@@ -1,8 +1,7 @@
 // Drives Claude Code for a chat (H9): one long-lived `claude -p` per chat speaking stream-json on stdin and
 // stdout. Its permission requests come to us as `can_use_tool` control requests and become questions in the
-// chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
-// commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
-// settings, sign-in and Skills apply.
+// chat. It runs in the project in the chat's permission mode (`auto` by default) with `omg` allowed, while
+// publishing still asks in the engine. The person's own Claude Code settings, sign-in and Skills apply.
 import { envValue, killProgram, spawnProgram, type Message, readRecords } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
@@ -11,7 +10,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFile
 import os from "node:os";
 import path from "node:path";
 import { stageSkills } from "../skills/library.ts";
-import type { ChatCommand, ChatModel, ChatPermissionMode, ChatStep, ChatUsage } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
@@ -159,16 +158,16 @@ function resultText(content: unknown): string {
 }
 
 /** Maps OhMyGame's unified permission mode to Claude Code's native `--permission-mode` / `set_permission_mode`. */
-function claudePermissionMode(mode: ChatPermissionMode | undefined): string {
+function claudePermissionMode(mode: ChatPermissionMode): string {
   switch (mode) {
     case "ask":
       return "manual";
+    case "accept-edits":
+      return "acceptEdits";
     case "auto":
       return "auto";
     case "bypass":
       return "bypassPermissions";
-    default:
-      return "acceptEdits";
   }
 }
 
@@ -447,6 +446,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     start(start, sink) {
       const [program, ...first] = options.command ?? [claudePath()];
       const mcp = mcpVariables(start.mcp ?? []);
+      const permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
       const args = [
         ...first,
         "-p",
@@ -456,7 +456,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--include-partial-messages",
         "--permission-prompt-tool", "stdio",
         // Omit `--permission-mode` for `ask` so both newer (`manual`) and older (`default`) Claude CLIs start in ask mode.
-        ...(start.permission === "ask" ? [] : ["--permission-mode", claudePermissionMode(start.permission)]),
+        ...(permission === "ask" ? [] : ["--permission-mode", claudePermissionMode(permission)]),
         "--allowedTools", "Bash(omg:*)", "Bash(ohmygame:*)",
         "--append-system-prompt", withInstructions(INSTRUCTIONS, start),
         // Going back: a new session from the old one, through the message `--resume-session-at` names.
@@ -528,7 +528,7 @@ class ClaudeSession {
     this.#start = start;
     this.#cwd = start.cwd;
     this.#model = start.model;
-    this.#permission = start.permission ?? "accept-edits";
+    this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
     this.#mode = this.#permission === "ask" ? "" : claudePermissionMode(this.#permission);
     const from = start.fork?.session ?? start.resume;
     this.#costBefore = from === undefined ? 0 : costTotals.get(from);
