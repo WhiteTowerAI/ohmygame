@@ -55,7 +55,7 @@ const env: Record<string, string | undefined> = {
 };
 mkdirSync(env.HOME!, { recursive: true });
 mkdirSync(env.OMG_HOME!, { recursive: true });
-writeFileSync(path.join(env.OMG_HOME!, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
+writeFileSync(path.join(env.OMG_HOME!, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done", "omg.letterSeen": "0.0.0-beta.6" } })}\n`);
 const omg = (cwd: string, ...command: string[]) => execFileSync(omgBinary, command, { cwd, env, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).trim();
 const json = (cwd: string, ...command: string[]) => JSON.parse(omg(cwd, ...command, "--json")).result;
 
@@ -243,7 +243,7 @@ try {
   measure("open the file tree", performance.now() - start, 2000, `${busy.count} long tasks, longest ${busy.longest} ms`);
   start = performance.now();
   await page.fill(".file-filter input", `file-${Math.floor((fileCount - 1) / 100)}`);
-  await page.locator(`.file-tree-row[data-path$='file-${fileCount - 1}.js']`).waitFor({ timeout: 60_000 });
+  await page.locator(`.file-tree-row[data-path$='file-${Math.floor((fileCount - 1) / 100)}.js']`).waitFor({ timeout: 60_000 });
   busy = await longTasks();
   measure("filter the file tree (about a hundred matches)", performance.now() - start, 1000, `${busy.count} long tasks, longest ${busy.longest} ms, ${await page.locator(".file-tree-row").count()} rows`);
   start = performance.now();

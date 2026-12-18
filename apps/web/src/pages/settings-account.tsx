@@ -9,7 +9,7 @@ import { isComposing } from "../keys.ts";
 import { Check, Copy, ExternalLink, Pencil, RefreshCw, Spinner, User, X } from "../icons.ts";
 import { Alert, Avatar, Badge, Button, Dialog, IconButton, Input, Loading } from "../ui/index.ts";
 import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./account.tsx";
-import { failure, Group, Row } from "./settings.tsx";
+import { failure, Group, Row } from "./settings-shared.tsx";
 
 const DEFAULT_ACCOUNT_URL = "https://account.ohmygame.ai";
 const FOCUS_COOLDOWN_MS = 30_000;

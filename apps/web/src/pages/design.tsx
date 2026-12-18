@@ -78,9 +78,9 @@ const documentViews = (): { value: DocumentView; label: string }[] => [
   { value: "split", label: t("designDoc.split") },
 ];
 
-function ConflictNotice({ onUseTheirs, onKeepMine }: { onUseTheirs: () => void; onKeepMine: () => void }) {
+export function ConflictNotice({ onUseTheirs, onKeepMine, className }: { onUseTheirs: () => void; onKeepMine: () => void; className?: string }) {
   return (
-    <div className="design-doc-notice">
+    <div className={className ? `design-doc-notice ${className}` : "design-doc-notice"}>
       <Alert
         tone="danger"
         title={t("designDoc.conflict")}
@@ -118,6 +118,8 @@ export function useMarkdownFile({
 }) {
   const [loaded, setLoaded] = useState<{ path: string; text: string; truncated?: boolean }>();
   const [draft, setDraft] = useState<{ path: string; text: string }>();
+  const draftRef = useRef<{ path: string; text: string } | undefined>(undefined);
+  draftRef.current = draft;
   const [conflicts, setConflicts] = useState<Record<string, string>>({});
   const [picking, setPicking] = useState(false);
 
@@ -149,6 +151,7 @@ export function useMarkdownFile({
           bases.current.delete(target);
           setLoaded((current) => (current?.path === target ? undefined : current));
           if (!typing.current && !isSaving(target) && pending.current?.path !== target) {
+            if (draftRef.current?.path === target) draftRef.current = undefined;
             setDraft((current) => (current?.path === target ? undefined : current));
           }
           return;
@@ -157,6 +160,7 @@ export function useMarkdownFile({
           setLoaded({ path: target, text: "" });
           if (!typing.current && !isSaving(target) && pending.current?.path !== target) {
             bases.current.set(target, "");
+            if (draftRef.current?.path === target) draftRef.current = undefined;
             setDraft((current) => (current?.path === target ? undefined : current));
           }
           return;
@@ -170,9 +174,11 @@ export function useMarkdownFile({
         setLoaded({ path: target, text: content, ...(truncated ? { truncated: true } : {}) });
         if (truncated) {
           bases.current.delete(target);
+          if (draftRef.current?.path === target) draftRef.current = undefined;
           setDraft((current) => (current?.path === target ? undefined : current));
         } else if (!typing.current && !isSaving(target) && pending.current?.path !== target) {
           bases.current.set(target, content);
+          if (draftRef.current?.path === target) draftRef.current = undefined;
           setDraft((current) => (current?.path === target ? undefined : current));
         }
       } catch (cause) {
@@ -192,9 +198,21 @@ export function useMarkdownFile({
       const run = async () => {
         const from = force ? undefined : bases.current.get(save.path);
         try {
-          await client.run("file_write", { path: save.path, content: save.text, ...(from !== undefined ? { base: from } : {}) });
-          bases.current.set(save.path, save.text);
-          setLoaded((current) => (current?.path === save.path ? { path: save.path, text: save.text } : current));
+          const result = await client.run("file_write", { path: save.path, content: save.text, ...(from !== undefined ? { base: from } : {}) });
+          const data = result.data as { merged?: boolean; content?: string } | undefined;
+          const written = data?.merged && typeof data.content === "string" ? data.content : save.text;
+          const hasNewerEdit = pending.current?.path === save.path || (draftRef.current?.path === save.path && draftRef.current.text !== save.text);
+          if (hasNewerEdit) {
+            // Advance base to the exact flushed text so the next save three-way merges any merged lines with newer edits.
+            bases.current.set(save.path, save.text);
+          } else {
+            bases.current.set(save.path, written);
+            if (draftRef.current?.path === save.path && draftRef.current.text === save.text) {
+              draftRef.current = undefined;
+              setDraft((current) => (current?.path === save.path && current.text === save.text ? undefined : current));
+            }
+          }
+          setLoaded((current) => (current?.path === save.path ? { path: save.path, text: written } : current));
           settle(save.path);
         } catch (cause) {
           if ((cause as { body?: { code?: string } }).body?.code === "conflict") settle(save.path, save.text);
@@ -240,9 +258,11 @@ export function useMarkdownFile({
 
   const edit = (text: string) => {
     if (!filePath || truncated) return;
-    setDraft({ path: filePath, text });
+    const next = { path: filePath, text };
+    draftRef.current = next;
+    setDraft(next);
     if (conflict) return settle(filePath, text);
-    pending.current = { path: filePath, text };
+    pending.current = next;
     clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush(), SAVE_AFTER_MS);
   };
@@ -279,12 +299,14 @@ export function useMarkdownFile({
   const useTheirs = () => {
     if (!conflict) return;
     settle(conflict.path);
+    if (draftRef.current?.path === conflict.path) draftRef.current = undefined;
     setDraft((current) => (current?.path === conflict.path ? undefined : current));
     void read(conflict.path);
   };
 
   const resetDraft = () => {
     void flush();
+    draftRef.current = undefined;
     setDraft(undefined);
   };
 

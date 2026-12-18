@@ -114,44 +114,121 @@ async function baseline(root: string, head: string | undefined): Promise<string>
 /** The engine's own work is not the game's, as in the file tree. */
 const own = (file: string) => file === ".ohmygame" || file.startsWith(".ohmygame/");
 
-const DIFF = ["diff", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"];
+const DIFF = ["diff", "--raw", "--numstat", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv"];
+const INDEX_REMOVAL_CONCURRENCY = 8;
+const UNTRACKED_CONCURRENCY = 16;
+
+function parseDiff(output: Buffer): Map<string, GitChange> {
+  const changes = new Map<string, GitChange>();
+  const records = output.toString("utf8").split("\0");
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index]!;
+    if (!record) continue;
+    if (record.startsWith(":")) {
+      const status = record.slice(record.lastIndexOf(" ") + 1);
+      const file = records[++index];
+      if (!file || own(file)) continue;
+      changes.set(file, { path: file, change: status === "A" ? "added" : status === "D" ? "removed" : "modified" });
+    } else {
+      const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(record);
+      const change = match && changes.get(match[3]!);
+      if (change && match[1] !== "-") Object.assign(change, { added: Number(match[1]), removed: Number(match[2]) });
+    }
+  }
+  return changes;
+}
+
+/** Compares a file removed from the index (`git rm --cached`) whose working copy remains on disk against `base`. */
+async function diffIndexRemoval(
+  root: string,
+  base: string,
+  file: string,
+  modeSettings: Map<string, Promise<Buffer>>,
+): Promise<Buffer | undefined> {
+  try {
+    const diff = await git(root, [...DIFF, `${base}:${file}`, "--", file]);
+    // Blob/file comparisons do not apply Git's mode settings. Compare the bare blob when Git ignores executable bits
+    // or stores symlinks as regular placeholder files.
+    const modes = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]+) /.exec(diff.toString("utf8"));
+    if (!modes || !/^100(644|755)$/.test(modes[2]!)) return diff;
+    let setting: string;
+    if (modes[1] === "120000") setting = "core.symlinks";
+    else if (/^100(644|755)$/.test(modes[1]!) && modes[1] !== modes[2]) setting = "core.filemode";
+    else return diff;
+
+    let value = modeSettings.get(setting);
+    if (!value) {
+      value = git(root, ["config", "--type=bool", "--default=true", "--get", setting]);
+      modeSettings.set(setting, value);
+    }
+    return (await value).toString("utf8").trim() === "false"
+      ? await git(root, [...DIFF, modes[3]!, "--", file])
+      : diff;
+  } catch (cause) {
+    // The untracked snapshot may outlive the file. Keep its deletion when it disappears or becomes a directory;
+    // propagate other Git failures.
+    const info = await lstat(path.join(root, file)).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (!info || info.isDirectory()) return undefined;
+    throw cause;
+  }
+}
 
 export async function gitChanges(root: string): Promise<GitChanges> {
   const repo = await repository(root);
   if (!repo) return { available: false };
   const base = await baseline(root, repo.head);
-  const [status, counts, untracked] = await Promise.all([git(root, [...DIFF, "--name-status", base, "--"]), git(root, [...DIFF, "--numstat", base, "--"]), git(root, ["ls-files", "--others", "--exclude-standard", "-z"])]);
-  const changes = new Map<string, GitChange>();
-  const fields = status.toString().split("\0");
-  for (let index = 0; index + 1 < fields.length; index += 2) {
-    const [letter, file] = [fields[index]!, fields[index + 1]!];
-    if (!file || own(file)) continue;
-    changes.set(file, { path: file, change: letter === "A" ? "added" : letter === "D" ? "removed" : "modified" });
+  const [tracked, untracked] = await Promise.all([
+    git(root, [...DIFF, base, "--"]),
+    git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
+  ]);
+  const changes = parseDiff(tracked);
+  const untrackedPaths = untracked.toString("utf8").split("\0").filter((file) => file && !own(file));
+  const indexRemovals: string[] = [];
+  const addedUntracked: string[] = [];
+  for (const file of untrackedPaths) {
+    // An index removal (`git rm --cached`) leaves the working copy on disk; compare it to HEAD instead of leaving it as removed.
+    if (changes.get(file)?.change === "removed") indexRemovals.push(file);
+    else if (!changes.has(file)) addedUntracked.push(file);
   }
-  for (const record of counts.toString().split("\0")) {
-    const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(record);
-    const change = match && changes.get(match[3]!);
-    if (change && match[1] !== "-") Object.assign(change, { added: Number(match[1]), removed: Number(match[2]) });
+  if (indexRemovals.length) {
+    const modeSettings = new Map<string, Promise<Buffer>>();
+    for (let start = 0; start < indexRemovals.length; start += INDEX_REMOVAL_CONCURRENCY) {
+      await Promise.all(
+        indexRemovals.slice(start, start + INDEX_REMOVAL_CONCURRENCY).map(async (file) => {
+          const diff = await diffIndexRemoval(root, base, file, modeSettings);
+          if (diff === undefined) return;
+          const current = parseDiff(diff).get(file);
+          if (current) changes.set(file, { ...current, untracked: true });
+          else changes.delete(file);
+        }),
+      );
+    }
   }
-  const rootReal = await realpath(root).catch(() => root);
-  let truncated = false;
-  for (const file of untracked.toString().split("\0")) {
-    if (!file || own(file) || changes.has(file)) continue;
-    if (changes.size >= MAX_CHANGES) {
-      truncated = true;
-      break;
+  const room = Math.max(0, MAX_CHANGES - changes.size);
+  const truncated = addedUntracked.length > room;
+  const toRead = addedUntracked.slice(0, room);
+  if (toRead.length) {
+    const rootReal = await realpath(root).catch(() => root);
+    for (let start = 0; start < toRead.length; start += UNTRACKED_CONCURRENCY) {
+      await Promise.all(
+        toRead.slice(start, start + UNTRACKED_CONCURRENCY).map(async (file) => {
+          const change: GitChange = { path: file, change: "added", untracked: true };
+          const full = path.join(root, file);
+          const info = await lstat(full).catch(() => undefined);
+          if (info?.isFile() && info.size <= MAX_BYTES) {
+            const real = await realpath(full).catch(() => undefined);
+            if (real && isInsidePath(rootReal, real)) {
+              const shown = compareBytes(change, undefined, await readFile(real).catch(() => undefined));
+              if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
+            }
+          }
+          changes.set(file, change);
+        }),
+      );
     }
-    const change: GitChange = { path: file, change: "added", untracked: true };
-    const full = path.join(root, file);
-    const info = await lstat(full).catch(() => undefined);
-    if (info?.isFile() && info.size <= MAX_BYTES) {
-      const real = await realpath(full).catch(() => undefined);
-      if (real && isInsidePath(rootReal, real)) {
-        const shown = compareBytes(change, undefined, await readFile(real).catch(() => undefined));
-        if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
-      }
-    }
-    changes.set(file, change);
   }
   const all = [...changes.values()].sort((a, b) => a.path.localeCompare(b.path));
   return { available: true, ...(repo.head ? { head: repo.head } : {}), changes: all.slice(0, MAX_CHANGES), ...(truncated || all.length > MAX_CHANGES ? { truncated: true as const } : {}) };

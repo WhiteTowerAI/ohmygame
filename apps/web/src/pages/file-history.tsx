@@ -4,10 +4,11 @@
 // shortens.
 import { useEffect, useState } from "react";
 import { type Project, projectClient } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { Clock, Spinner } from "../icons.ts";
 import { Button, Dialog, Input, SegmentedControl, Select } from "../ui/index.ts";
-import { Row, useConfig } from "./settings.tsx";
+import { Row, useConfig } from "./settings-shared.tsx";
 
 type Period = "7" | "30" | "90" | "365" | "custom";
 const PERIODS: readonly Period[] = ["7", "30", "90", "365", "custom"];
@@ -18,14 +19,6 @@ interface History {
   bytes: number;
   oldest?: string;
   clearable?: { turns: number; bytes: number };
-}
-
-/** In gigabytes from one: a project's file history often takes more than that. */
-export function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  return `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
 const periodLabel = (days: string) => t(`fileHistory.period${days}` as "fileHistory.period7");
@@ -107,14 +100,14 @@ export function FileHistoryDialog({ project, onClose }: { project: Project; onCl
             {t("common.close")}
           </Button>
           <Button variant="primary" disabled={busy || !clearable || nothing} onClick={() => void clear()}>
-            {busy ? t("fileHistory.clearing") : nothing ? t("fileHistory.nothing") : clearable ? t("fileHistory.clearSize", { size: size(clearable.bytes) }) : t("fileHistory.clear")}
+            {busy ? t("fileHistory.clearing") : nothing ? t("fileHistory.nothing") : clearable ? t("fileHistory.clearSize", { size: formatBytes(clearable.bytes) }) : t("fileHistory.clear")}
           </Button>
         </>
       }
     >
       <div className="project-file-history-dialog">
         <p className="file-history-kept">
-          {kept ? (kept.turns ? t(kept.turns === 1 ? "fileHistory.keptOne" : "fileHistory.kept", { count: kept.turns, size: size(kept.bytes), date: format(Date.parse(kept.oldest!), false) }) : t("fileHistory.none")) : <Spinner size="sm" />}
+          {kept ? (kept.turns ? t(kept.turns === 1 ? "fileHistory.keptOne" : "fileHistory.kept", { count: kept.turns, size: formatBytes(kept.bytes), date: format(Date.parse(kept.oldest!), false) }) : t("fileHistory.none")) : <Spinner size="sm" />}
         </p>
         <div className="project-file-history-period">
           <span className="project-file-history-label">{t("fileHistory.period")}</span>
@@ -124,7 +117,7 @@ export function FileHistoryDialog({ project, onClose }: { project: Project; onCl
         <div className={`project-file-history-summary${!shown ? " is-loading" : ""}${nothing ? " is-empty" : ""}`} aria-live="polite" aria-busy={!shown}>
           <div className="project-file-history-stats">
             <div className="project-file-history-stat">
-              <strong>{clearable ? size(clearable.bytes) : "—"}</strong>
+              <strong>{clearable ? formatBytes(clearable.bytes) : "—"}</strong>
               <span>{t("fileHistory.frees")}</span>
             </div>
             <div className="project-file-history-stat">

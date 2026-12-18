@@ -7,6 +7,7 @@ import qrcode from "qrcode-generator";
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, fileUrl } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -65,12 +66,6 @@ const isReservedError = (cause: unknown) => code(cause) === "invalid_input" && /
 const readable = (url: string) => url.replace(/^https?:\/\//, "");
 /** The cloud's rule for a page name. */
 const PAGE_NAME = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
-
-function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
 
 /** The title bar's button, before share.tsx has loaded: the same look, and a click opens it once it has. */
 export function ShareButton({ onClick }: { onClick?: () => void }) {
@@ -394,7 +389,7 @@ function PublishContentsReport({ preview }: { preview: Preview }) {
       {entries.map((entry) => (
         <li key={entry.path}>
           <span title={entry.path}>{entry.path}</span>
-          <span>{size(entry.bytes)}</span>
+          <span>{formatBytes(entry.bytes)}</span>
         </li>
       ))}
     </ul>
@@ -403,7 +398,7 @@ function PublishContentsReport({ preview }: { preview: Preview }) {
     <div className="publish-contents">
       <div className="publish-contents-heading">
         {heading}
-        <span>{t(preview.files.length === 1 ? "share.oneFile" : "share.files", { count: preview.files.length, size: size(preview.bytes) })}</span>
+        <span>{t(preview.files.length === 1 ? "share.oneFile" : "share.files", { count: preview.files.length, size: formatBytes(preview.bytes) })}</span>
       </div>
       <div
         className={`publish-contents-meter${over ? " over" : ""}`}
@@ -412,12 +407,12 @@ function PublishContentsReport({ preview }: { preview: Preview }) {
         aria-valuemin={0}
         aria-valuemax={MAX_SHARE_BYTES}
         aria-valuenow={Math.min(preview.bytes, MAX_SHARE_BYTES)}
-        aria-valuetext={size(preview.bytes)}
+        aria-valuetext={formatBytes(preview.bytes)}
       >
         <span style={{ width: `${Math.min(100, (preview.bytes / MAX_SHARE_BYTES) * 100)}%` }} />
       </div>
       {preview.source === "build" ? <p className="publish-cover-status">{t("share.contentsFromBuild", { tool: preview.build ?? "" })}</p> : null}
-      {over ? <p className="publish-contents-notice">{t("share.contentsOverLimit", { limit: size(MAX_SHARE_BYTES) })}</p> : null}
+      {over ? <p className="publish-contents-notice">{t("share.contentsOverLimit", { limit: formatBytes(MAX_SHARE_BYTES) })}</p> : null}
       {largest.length ? (
         <details className="publish-contents-details">
           <summary>

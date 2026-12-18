@@ -39,13 +39,20 @@ pub fn alert_message(title: &str, message: &str) {
     mac::alert_message(title, message);
 }
 
+/// Shows a native macOS `NSAlert` asking whether to reload a crashed WebView or close its window.
+/// Returns `true` when the primary `reload_label` button was chosen.
+#[cfg(target_os = "macos")]
+pub fn confirm_recovery(title: &str, message: &str, reload_label: &str, close_label: &str) -> bool {
+    mac::confirm_recovery(title, message, reload_label, close_label)
+}
+
 /// Whether the WKWebView at `view` currently holds Pointer Lock.
 #[cfg(target_os = "macos")]
 pub fn is_pointer_locked(view: usize) -> bool {
     mac::is_pointer_locked(view)
 }
 
-/// Clears any tracked Pointer Lock state for a WKWebView being removed or destroyed.
+/// Clears any tracked Pointer Lock state for a WKWebView being removed, crashed, or destroyed.
 #[cfg(target_os = "macos")]
 pub fn clear_pointer_lock(view: usize) {
     mac::clear_pointer_lock(view);
@@ -112,8 +119,8 @@ mod mac {
         let navigation: *mut AnyObject = msg_send![view, navigationDelegate];
         if !navigation.is_null() {
             DECIDE.get_or_init(|| {
-                let class = object_getClass(navigation.cast());
-                class_replaceMethod(class, sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as *mut c_void, c"v@:@@@?".as_ptr()) as usize
+                let nav_class = object_getClass(navigation.cast());
+                class_replaceMethod(nav_class, sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as *mut c_void, c"v@:@@@?".as_ptr()) as usize
             });
         }
     }
@@ -181,9 +188,10 @@ mod mac {
 
     /// The page asked to close its window: a popup's closes; any other page's request does nothing.
     extern "C" fn close(_this: *mut AnyObject, _: Sel, view: *mut AnyObject) {
-        if !view.is_null() {
-            clear_pointer_lock(view as usize);
+        if view.is_null() {
+            return;
         }
+        clear_pointer_lock(view as usize);
         unsafe {
             if !objc_getAssociatedObject(view, (&raw const POPUP).cast()).is_null() {
                 let window: *mut AnyObject = msg_send![view, window];
@@ -249,6 +257,18 @@ mod mac {
             let _: () = msg_send![panel, setInformativeText: text(message)];
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("OK", "好"))];
             let _: isize = msg_send![panel, runModal];
+        }
+    }
+
+    /// Shows a native NSAlert for repeated WebContent process termination with primary Reload and secondary Close buttons.
+    pub fn confirm_recovery(title: &str, message: &str, reload_label: &str, close_label: &str) -> bool {
+        unsafe {
+            let panel = panel(text(title));
+            let _: () = msg_send![panel, setInformativeText: text(message)];
+            let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(reload_label)];
+            let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(close_label)];
+            let answer: isize = msg_send![panel, runModal];
+            answer == FIRST_BUTTON
         }
     }
 

@@ -152,7 +152,7 @@ export const fakeDriver: AgentDriver = {
         sink.text(id, text.includes("This Skill is the art style of the pictures selected") ? "Saved the style as level-tips." : "Saved it as level-tips.");
         return sink.ended({});
       }
-      const write = /\bwrite (\S+) (.+)$/.exec(text);
+      const write = /\bwrite (\S+) (.+)$/.exec(text.split("\n")[0] ?? "");
       if (write) {
         mkdirSync(path.dirname(path.join(options.cwd, write[1]!)), { recursive: true });
         writeFileSync(path.join(options.cwd, write[1]!), write[2]!.replace(/\\n/g, "\n").replace(/\\0/g, "\0"));

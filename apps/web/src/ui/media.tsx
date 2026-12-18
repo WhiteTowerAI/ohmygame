@@ -44,8 +44,8 @@ export function MediaTile({
   const [pixelArtSrc, setPixelArtSrc] = useState<string>();
   const [failedSrc, setFailedSrc] = useState<string>();
   const showImage = !!src && failedSrc !== src;
-  const pixelated = showImage && pixelArtSrc === src;
-  const checker = showImage || category === "model";
+  const pixelated = showImage && category === "image" && pixelArtSrc === src;
+  const checker = (showImage && category === "image") || category === "model";
   const tile = (
     <button
       ref={ref}
@@ -61,9 +61,11 @@ export function MediaTile({
             src={src}
             alt=""
             loading="lazy"
+            decoding="async"
             draggable={false}
-            className={pixelated ? "is-pixelated" : undefined}
+            className={pixelated ? "is-pixelated" : category === "video" ? "is-cover" : undefined}
             onLoad={(event) => {
+              if (category !== "image") return;
               const { naturalWidth, naturalHeight } = event.currentTarget;
               if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) setPixelArtSrc(src);
             }}

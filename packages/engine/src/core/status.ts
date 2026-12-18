@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import type { TelemetryStatus } from "@omg/protocol";
 import { defineEntry, type Entry } from "./entry.ts";
 import type { Jobs } from "./jobs.ts";
 
@@ -16,6 +17,8 @@ export interface CoreOptions {
   downloaded?: () => string | undefined;
   /** Number of running engine-managed background processes (such as plugin `host.process` workers). */
   activeProcesses?: () => number;
+  /** Current telemetry opt-in state and build-configured endpoints for frontends. */
+  telemetry?: () => TelemetryStatus;
 }
 
 /** Running jobs other than the caller's own. */
@@ -57,6 +60,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
           ...(processesRunning ? { processesRunning } : {}),
           home: context.home,
           cwd: context.cwd ?? null,
+          ...(options.telemetry ? { telemetry: options.telemetry() } : {}),
         };
         const lines = [
           `Engine ${options.version} · pid ${process.pid} · up ${duration(data.uptimeMs)}`,

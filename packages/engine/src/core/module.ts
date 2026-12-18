@@ -45,7 +45,7 @@ export interface ModuleContext {
   job(entry: string, about: { cwd?: string; subject?: string }, work: (signal: AbortSignal) => Promise<CallResult>): void;
   /** Hears every call as it starts (after its input is checked), with the caller's folder. */
   onCall(listener: (entry: EntryDescriptor, cwd: string | undefined) => void): void;
-  /** Adds a read-only `GET /v1/<name>` route, signed in like the rest. Part of the protocol: document it. */
+  /** Adds a `GET /v1/<name>` route, signed in like the rest. Part of the protocol: document it. */
   route(name: string, handler: RouteHandler): void;
   /**
    * Adds `GET /<name>/…`, which needs no sign-in: files a sandboxed frame loads (it can't send the session's cookie),

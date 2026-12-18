@@ -10,23 +10,84 @@ import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
 import { fileUrl } from "./engine.ts";
 import { blocks, type ListBlock } from "./markdown-blocks.ts";
 import { projectFile } from "./paths.ts";
-import { ContextMenu } from "./ui/index.ts";
+import { ContextMenu, useToast } from "./ui/index.ts";
+
+/** How a fenced block's language reads in its header; anything else shows as written. */
+const CODE_LANGUAGE_NAMES: Record<string, string> = {
+  bash: "Shell",
+  c: "C",
+  cpp: "C++",
+  "c++": "C++",
+  cs: "C#",
+  csharp: "C#",
+  css: "CSS",
+  diff: "Diff",
+  gd: "GDScript",
+  gdscript: "GDScript",
+  glsl: "GLSL",
+  go: "Go",
+  hlsl: "HLSL",
+  html: "HTML",
+  java: "Java",
+  javascript: "JavaScript",
+  js: "JavaScript",
+  json: "JSON",
+  jsx: "JSX",
+  kotlin: "Kotlin",
+  lua: "Lua",
+  markdown: "Markdown",
+  md: "Markdown",
+  php: "PHP",
+  py: "Python",
+  python: "Python",
+  rb: "Ruby",
+  ruby: "Ruby",
+  rs: "Rust",
+  rust: "Rust",
+  sh: "Shell",
+  shell: "Shell",
+  sql: "SQL",
+  swift: "Swift",
+  toml: "TOML",
+  ts: "TypeScript",
+  tsx: "TSX",
+  typescript: "TypeScript",
+  wgsl: "WGSL",
+  xml: "XML",
+  yaml: "YAML",
+  yml: "YAML",
+  zsh: "Shell",
+};
+
+/** Readable header label for a fenced code block language tag. */
+export function codeLanguageLabel(lang: string): string {
+  return CODE_LANGUAGE_NAMES[lang.toLowerCase()] ?? lang;
+}
 
 /** In a project: opens a web address in its Browser panel. */
 export const Browse = createContext<((url: string) => void) | undefined>(undefined);
 
 function WebLink({ href, children }: { href: string; children: ReactNode }) {
   const browse = useContext(Browse);
+  const toast = useToast();
   return (
     <ContextMenu
       inline
       items={[
         ...(browse ? [{ label: t("browser.openHere"), icon: <Globe2 size="sm" />, onSelect: () => browse(href) }] : []),
         { label: t("browser.openOutside"), icon: <ExternalLink size="sm" />, onSelect: () => void window.open(href, "_blank", "noreferrer") },
-        { label: t("browser.copyAddress"), icon: <Copy size="sm" />, onSelect: () => void copyText(href) },
+        {
+          label: t("browser.copyAddress"),
+          icon: <Copy size="sm" />,
+          onSelect: () => {
+            void copyText(href).then((ok) => {
+              if (!ok) toast({ title: t("common.copyFailed"), tone: "danger" });
+            });
+          },
+        },
       ]}
     >
-      <a href={href} target="_blank" rel="noreferrer">
+      <a href={href} title={href} target="_blank" rel="noreferrer">
         {children}
       </a>
     </ContextMenu>
@@ -158,36 +219,35 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
 
 function CodeBlock({ text, lang }: { text: string; lang?: string }) {
   const { copied, copy } = useCopied();
+  const toast = useToast();
+  const copyCode = () => {
+    void copy(text).then((ok) => {
+      if (!ok) toast({ title: t("common.copyFailed"), tone: "danger" });
+    });
+  };
+  const copyButton = (
+    <button
+      type="button"
+      className={`markdown-code-copy${copied ? " is-copied" : ""}`}
+      aria-label={t(copied ? "common.copied" : "common.copy")}
+      title={t(copied ? "common.copied" : "common.copy")}
+      onClick={copyCode}
+    >
+      {copied ? <Check size="xs" /> : <Copy size="xs" />}
+    </button>
+  );
   return (
     <div className={`markdown-code-block${lang ? " has-header" : ""}`}>
       {lang ? (
         <div className="markdown-code-header">
-          <span>{lang}</span>
-          <button
-            type="button"
-            className={`markdown-code-copy${copied ? " is-copied" : ""}`}
-            aria-label={t(copied ? "common.copied" : "common.copy")}
-            title={t(copied ? "common.copied" : "common.copy")}
-            onClick={() => void copy(text)}
-          >
-            {copied ? <Check size="xs" /> : <Copy size="xs" />}
-          </button>
+          <span>{codeLanguageLabel(lang)}</span>
+          {copyButton}
         </div>
       ) : null}
       <pre>
         <code>{text}</code>
       </pre>
-      {!lang ? (
-        <button
-          type="button"
-          className={`markdown-code-copy${copied ? " is-copied" : ""}`}
-          aria-label={t(copied ? "common.copied" : "common.copy")}
-          title={t(copied ? "common.copied" : "common.copy")}
-          onClick={() => void copy(text)}
-        >
-          {copied ? <Check size="xs" /> : <Copy size="xs" />}
-        </button>
-      ) : null}
+      {!lang ? copyButton : null}
     </div>
   );
 }

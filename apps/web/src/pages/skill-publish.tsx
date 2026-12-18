@@ -35,6 +35,8 @@ const readPicture = (file: File) =>
 export function SkillPublish({
   name,
   project,
+  folder,
+  initialCollection,
   choices,
   categories,
   initialCategories,
@@ -43,6 +45,8 @@ export function SkillPublish({
 }: {
   name: string;
   project: boolean;
+  folder?: string;
+  initialCollection?: { repository?: string; title?: string; description?: string };
   choices: string[];
   categories?: { id: string; name: Record<string, string> }[];
   initialCategories?: string[];
@@ -53,11 +57,11 @@ export function SkillPublish({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   const [published, setPublished] = useState<Published>();
-  const [chosen, setChosen] = useState<string[]>([name]);
+  const [chosen, setChosen] = useState<string[]>(() => (choices.length > 1 && initialCollection?.repository ? choices : [name]));
   const [selectedCategories, setSelectedCategories] = useState<string[]>(() => (initialCategories ?? []).slice(0, 3));
-  const [repository, setRepository] = useState("skills");
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
+  const [repository, setRepository] = useState(initialCollection?.repository || "skills");
+  const [title, setTitle] = useState(initialCollection?.title || "");
+  const [description, setDescription] = useState(initialCollection?.description || "");
   const [cover, setCover] = useState<File>();
   const coverInput = useRef<HTMLInputElement>(null);
   const login = account?.login;
@@ -122,7 +126,7 @@ export function SkillPublish({
       const input = many
         ? { names: chosen, repository: target, title: title.trim(), description: description.trim(), ...common }
         : { names: chosen, ...common };
-      setPublished((await client.run("skill_publish", { ...input, ...(project ? { project: true } : {}) }, { yes: true })).data as Published);
+      setPublished((await client.run("skill_publish", { ...input, ...(folder ? { folder } : {}), ...(project ? { project: true } : {}) }, { yes: true })).data as Published);
     });
 
   const footer = published ? (

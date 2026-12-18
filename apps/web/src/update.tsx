@@ -1,21 +1,15 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
-import { engine, isLocal, onEvents, onResync } from "./engine.ts";
+import { engine, isLocal, onEvents, onResync, setEngineUpdateHold } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { ArrowDownToLine, DangerCircle, RefreshCw, Spinner } from "./icons.ts";
+import { resolveUpdateState, type Update } from "./update-state.ts";
 
 /**
  * A newer omg, as this computer's engine sees it: found by its periodic check, downloaded beside the install, then put in
  * place with the engine starting again. Only a page on this computer offers it: the update changes this computer.
  */
-export type Update =
-  | { state: "none" }
-  | { state: "available"; version: string }
-  | { state: "downloading"; percent: number }
-  | { state: "ready"; version: string }
-  | { state: "installing"; message?: string }
-  | { state: "error"; message: string; download: boolean };
 
 let update: Update = { state: "none" };
 let running = "";
@@ -37,6 +31,7 @@ function reloadUpdatedApp(): void {
 
 function set(next: Update): void {
   update = next;
+  setEngineUpdateHold(next.state === "installing");
   for (const listener of Array.from(listeners)) listener();
 }
 
@@ -49,9 +44,7 @@ async function read(force = false): Promise<string | undefined> {
   if (status.engineVersion !== known) reloadUpdatedApp();
   // A failure stays until tried again or re-checked from Settings › About.
   else if (running || (!force && update.state === "error")) return status.engineVersion;
-  else if (status.updateDownloaded) set({ state: "ready", version: status.updateDownloaded });
-  else if (status.updateAvailable) set({ state: "available", version: status.updateAvailable });
-  else set({ state: "none" });
+  else set(resolveUpdateState(status));
   return status.engineVersion;
 }
 
@@ -77,14 +70,17 @@ async function run(download: boolean): Promise<void> {
   if (running) return;
   running = download ? "download" : "install";
   set(download ? { state: "downloading", percent: 0 } : { state: "installing" });
-  const failed = (message: string) => {
+  const failed = (message: string, reason?: string) => {
     running = "";
-    set({ state: "error", message, download });
+    set({ state: "error", message, download, ...(reason ? { reason } : {}) });
   };
   try {
     await engine.run("update", download ? { download: true } : {});
   } catch (cause) {
-    failed(cause instanceof Error ? cause.message : String(cause));
+    const body = (cause as { body?: { reason?: string; message?: string } })?.body;
+    const reason = body?.reason;
+    const localized = reason === "update_translocated" ? t("update.macTranslocated") : reason === "update_read_only" ? t("update.macReadOnly") : undefined;
+    failed(localized ?? (cause instanceof Error ? cause.message : String(cause)), reason);
     return;
   }
   if (download) {
@@ -136,8 +132,9 @@ export function UpdatePill() {
   }
   if (update.state === "installing") {
     // Nothing to click: the engine is putting it in place and starting again.
+    const installingTip = macWindow() && inShell() ? t("update.installingMac") : (update.message ?? t("update.installing"));
     return (
-      <span className="sidebar-update is-busy" role="status" aria-label={update.message ?? t("update.installing")} title={update.message ?? t("update.installing")}>
+      <span className="sidebar-update is-busy" role="status" aria-label={installingTip} title={installingTip}>
         <Spinner size="sm" />
         <span>{t("update.installing")}</span>
       </span>

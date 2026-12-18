@@ -8,7 +8,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchWithRetry, readResponseBytes } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
 import { newer } from "../update/module.ts";
 import { AGENT_ID, APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX_ICON_BYTES, MAX_PAGES, MAX_TRIES, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
@@ -109,25 +109,29 @@ export function indexUrl(setting: string | undefined): string | undefined {
   return url === "off" ? undefined : url;
 }
 
-async function read(url: string, maxBytes: number, timeoutMs = TIMEOUT_MS): Promise<Buffer> {
-  const response = await netFetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  if (!response.ok) throw new Error(`${response.status} from ${url}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) throw new Error(`${url} is larger than expected`);
-  return bytes;
+async function read(url: string, maxBytes: number, timeoutMs = TIMEOUT_MS, retries = 2): Promise<Buffer> {
+  const response = await fetchWithRetry(url, undefined, { timeoutMs, retries });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${response.status} from ${url}`);
+  }
+  const bytes = await readResponseBytes(response, maxBytes, url);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 async function readPointer(url: string, etag: string | undefined): Promise<{ status: 304 } | { status: 200; bytes: Buffer; etag?: string }> {
-  const response = await netFetch(url, {
-    ...(etag ? { headers: { "if-none-match": etag } } : {}),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-  if (response.status === 304) return { status: 304 };
-  if (!response.ok) throw new Error(`${response.status} from ${url}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > 64 * 1024) throw new Error(`${url} is larger than expected`);
+  const response = await fetchWithRetry(url, etag ? { headers: { "if-none-match": etag } } : undefined, { timeoutMs: TIMEOUT_MS });
+  if (response.status === 304) {
+    await response.body?.cancel().catch(() => {});
+    return { status: 304 };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${response.status} from ${url}`);
+  }
+  const bytes = await readResponseBytes(response, 64 * 1024, url);
   const nextEtag = response.headers.get("etag") ?? undefined;
-  return { status: 200, bytes, ...(nextEtag ? { etag: nextEtag } : {}) };
+  return { status: 200, bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), ...(nextEtag ? { etag: nextEtag } : {}) };
 }
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -161,6 +165,8 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
   const index = raw as { schemaVersion?: number; versions?: IndexedVersion[]; repositories?: Record<string, { stars?: number }>; featured?: unknown };
   if (!index || index.schemaVersion !== 3 || !Array.isArray(index.versions)) throw new Error("the plugin index isn't one OhMyGame reads");
   const newest = new Map<string, MarketPlugin>();
+  // A repository's stars belong to a plugin only when no other signed plugin shares that repository.
+  const repoPlugins = new Map<string, Set<string>>();
   for (const version of index.versions) {
     const { plugin, release } = version ?? {};
     if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id) || typeof version.version !== "string" || !version.version) continue;
@@ -169,7 +175,12 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
     if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== publisherOwner(owner)) continue;
     if (release.id !== plugin.id || release.version !== version.version || !words(plugin.description, 500) || (plugin.displayName !== undefined && !words(plugin.displayName, 60))) continue;
     if (!(release.size > 0 && release.size <= MAX_ARCHIVE_BYTES) || !/^[0-9a-f]{64}$/.test(release.sha256) || !https(release.url)) continue;
-    if (!signed(release) || tooNew(plugin, appRelease)) continue;
+    if (!signed(release)) continue;
+    const repoKey = version.repository.toLowerCase();
+    let owners = repoPlugins.get(repoKey);
+    if (!owners) repoPlugins.set(repoKey, (owners = new Set()));
+    owners.add(plugin.id.toLowerCase());
+    if (tooNew(plugin, appRelease)) continue;
     const kept = newest.get(plugin.id);
     if (kept && !newer(version.version, kept.version)) continue;
     const { about: rawAbout, homepage: rawHomepage, try: rawTry, pages: rawPages, templates: rawTemplates, skills: rawSkills, agents: rawAgents, ...base } = plugin;
@@ -215,11 +226,18 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
       repository: version.repository,
       release,
       ...(https(version.github) ? { github: version.github } : {}),
-      ...(typeof index.repositories?.[version.repository]?.stars === "number" ? { stars: index.repositories[version.repository]!.stars } : {}),
     });
   }
   const featured = Array.isArray(index.featured) ? index.featured.filter((id): id is string => typeof id === "string" && newest.has(id)) : [];
-  return { plugins: [...newest.values()].sort((a, b) => (b.stars ?? 0) - (a.stars ?? 0) || a.id.localeCompare(b.id)), featured };
+  const plugins = [...newest.values()]
+    .map((plugin) => {
+      const stars = index.repositories?.[plugin.repository]?.stars;
+      return typeof stars === "number" && Number.isFinite(stars) && stars >= 0 && repoPlugins.get(plugin.repository.toLowerCase())?.size === 1
+        ? { ...plugin, stars }
+        : plugin;
+    })
+    .sort((a, b) => (b.stars ?? 0) - (a.stars ?? 0) || a.id.localeCompare(b.id));
+  return { plugins, featured };
 }
 
 interface Kept {
@@ -332,9 +350,13 @@ export function downloadOrder(plugin: MarketPlugin, setting: string | undefined,
 /** A plugin's archive as the market signed it, from the first place that has it. */
 export async function downloadPlugin(plugin: MarketPlugin, setting: string | undefined): Promise<Buffer> {
   const problems: string[] = [];
-  for (const url of downloadOrder(plugin, setting)) {
+  const urls = downloadOrder(plugin, setting);
+  for (let i = 0; i < urls.length; i++) {
+    const url = urls[i]!;
+    // When another mirror/source is available, fail over immediately; retry transient errors on the final source.
+    const retries = i === urls.length - 1 ? 2 : 0;
     try {
-      const bytes = await read(url, MAX_ARCHIVE_BYTES, ARCHIVE_TIMEOUT_MS);
+      const bytes = await read(url, MAX_ARCHIVE_BYTES, ARCHIVE_TIMEOUT_MS, retries);
       if (bytes.length !== plugin.release.size || sha256(bytes) !== plugin.release.sha256) throw new Error("it isn't the archive the market signed");
       return bytes;
     } catch (cause) {

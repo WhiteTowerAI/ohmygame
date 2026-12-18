@@ -1,12 +1,17 @@
 // `bun run dev` serves the UI with hot reload and passes /v1 to a running engine
 // (OMG_ENGINE_URL, from `omg status --json`). Sign in with `omg open --no-browser`,
 // then open the printed /login#… path on the dev server's address instead.
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { sentryVitePlugin } from "@sentry/vite-plugin";
 import react from "@vitejs/plugin-react";
 import { build, defineConfig, type Plugin } from "vite";
 
 const engine = process.env.OMG_ENGINE_URL ?? "http://127.0.0.1:0";
+const sentryAuthToken = process.env.SENTRY_AUTH_TOKEN?.trim();
+const versionSource = readFileSync(path.resolve(import.meta.dirname, "../../packages/engine/src/core/version.ts"), "utf8");
+const appVersion = versionSource.match(/ENGINE_VERSION\s*=\s*"([^"]+)"/)?.[1] ?? "";
 
 /**
  * `virtual:plugin-ui`: OhMyGame's page components (sdk/plugin-ui, published as @ohmygame/plugin-ui) as one module and
@@ -67,7 +72,23 @@ function changelog(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), pluginUi(), changelog()],
+  plugins: [
+    react(),
+    pluginUi(),
+    changelog(),
+    ...(sentryAuthToken
+      ? [
+          sentryVitePlugin({
+            org: process.env.SENTRY_ORG?.trim() || "whitetower-hk-limited",
+            project: process.env.SENTRY_PROJECT?.trim() || "ohmygame",
+            authToken: sentryAuthToken,
+            telemetry: false,
+            release: { name: `ohmygame@${appVersion}`, inject: false },
+            sourcemaps: { filesToDeleteAfterUpload: ["dist/**/*.map"] },
+          }),
+        ]
+      : []),
+  ],
   server: {
     proxy: {
       // The engine only takes its own origin; the proxy speaks as the engine's.
@@ -78,5 +99,6 @@ export default defineConfig({
   },
   // CSS for the browsers the page runs in: without browsers named, the minifier takes -webkit-user-select and other
   // prefixes out, and the desktop app's system WebKit needs them (text got selected while dragging a panel's edge).
-  build: { target: "es2023", cssTarget: ["chrome120", "safari16"], sourcemap: true },
+  // Release builds upload hidden source maps to Sentry and delete them so packages never ship `.map` files.
+  build: { target: "es2023", cssTarget: ["chrome120", "safari16"], sourcemap: sentryAuthToken ? "hidden" : false },
 });

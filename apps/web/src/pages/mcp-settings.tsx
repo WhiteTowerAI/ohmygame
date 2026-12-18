@@ -7,7 +7,7 @@ import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ExternalLink, Pencil, Trash2 } from "../icons.ts";
 import { Alert, Badge, Button, Dialog, Field, IconButton, Input, SegmentedControl, Switch, Textarea, useConfirm, useToast } from "../ui/index.ts";
-import { failure, Group, Row } from "./settings.tsx";
+import { failure, Group, Row } from "./settings-shared.tsx";
 
 interface McpServer {
   name: string;

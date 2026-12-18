@@ -3,27 +3,79 @@
 import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import type { ChatAnswer, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
+import type { ChatAnswer, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
 import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
-import { useCopied } from "../clipboard.ts";
+import { projectPath, refreshProjects } from "../shell.tsx";
+import { copyText, useCopied } from "../clipboard.ts";
+import { download } from "../download.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
+import { formatBytes } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
+import { useMediaThumbnail } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
-import { Button, CategoryMark, IconButton, Input, Kbd, PIXEL_ART } from "../ui/index.ts";
+import { Button, CategoryMark, Disclosure, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
 import { type OpenFile } from "./project.tsx";
 import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
-function chatTurns(items: ChatItem[], folded: Set<string>) {
-  return turnsOf(group(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item))));
+function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
+  const turns = turnsOf(group(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item))));
+  for (const turn of turns) {
+    if (!turn.rewound) continue;
+    const fromId = Number(turn.rewound.from);
+    const toId = Number(turn.rewound.id);
+    turn.rewoundSaid = items.filter(
+      (item): item is ChatItem & { kind: "user" | "agent" } =>
+        Number(item.id) >= fromId && Number(item.id) < toId && (item.kind === "user" || item.kind === "agent") && Boolean(item.text.trim()),
+    );
+  }
+  return turns;
+}
+
+function sameArray<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameEntry(a: Entry, b: Entry): boolean {
+  if (a === b) return true;
+  return Array.isArray(a) && Array.isArray(b) && sameArray(a, b);
+}
+
+function sameTurn(a: ChatTurn, b: ChatTurn): boolean {
+  if (a.user !== b.user || a.rewound !== b.rewound) return false;
+  if (!sameArray(a.rewoundSaid, b.rewoundSaid)) return false;
+  if (a.entries.length !== b.entries.length) return false;
+  for (let i = 0; i < a.entries.length; i++) if (!sameEntry(a.entries[i]!, b.entries[i]!)) return false;
+  return true;
+}
+
+const turnStabilityKey = (turn: ChatTurn, index: number) => (turn.rewound ? `r:${turn.rewound.id}` : turn.user?.id ?? `i:${index}`);
+
+/** Defers mounting collapsed `<details>` children until toggled open so folded tool outputs/diffs stay out of the DOM. */
+function LazyDetails({ className, summary, children }: { className?: string; summary: ReactNode; children: () => ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className={className}
+      onToggle={(event) => {
+        if (event.currentTarget === event.target) setOpen(event.currentTarget.open);
+      }}
+    >
+      {summary}
+      {open ? children() : null}
+    </details>
+  );
 }
 
 /** A question still waiting: it shows above the composer, not in the chat. */
@@ -56,92 +108,301 @@ function formatMessageTime(at: string): string {
 /** Turns a thread draws at first, and how many more each "Show earlier" adds: a long chat opens as fast as a short one. */
 const TURNS_SHOWN = 60;
 
-interface ThreadActions {
-  openFile: OpenFile;
-  openMedia: (file: string) => void;
-  goBack: (id: string, text?: string, conflicts?: "keep" | "overwrite") => void;
-  copy: (text: string, id: string) => void;
-  setEdit: (id: string, draft: string) => void;
+interface TurnActions {
+  copyUser: (text: string, id: string) => void;
+  startEdit: (id: string, text: string) => void;
+  changeEdit: (id: string, draft: string) => void;
   cancelEdit: () => void;
+  goBack: (id: string, text?: string, conflicts?: "keep" | "overwrite") => void;
+  startRetry: (id: string) => void;
   cancelRetry: () => void;
-  retryTurn: (userId: string) => void;
-  carryOutPlan: () => void;
-  scheduleLimit: () => void;
   undo: ChatState["undo"];
   diff: ChatState["diff"];
-  branch: (id: string) => void;
+  branch: (itemId: string) => void;
+  carryOutPlan: () => void;
+  scheduleLimit: () => void;
 }
 
-function sameItems<T>(a: T[], b: T[]): boolean {
-  if (a === b) return true;
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
+export function Thread({ state, items, onOpenFile, fileVersions }: { state: ChatState; items: ChatItem[]; onOpenFile?: OpenFile; fileVersions?: ReadonlyMap<string, string> }) {
+  const { status } = state;
+  const busy = status === "working" || status === "waiting";
+  const folded = useMemo(() => foldedItems(items), [items]);
+  const prevTurnsRef = useRef<ChatTurn[]>([]);
+  const turns = useMemo(() => {
+    const next = chatTurns(items, folded);
+    const prevByKey = new Map<string, ChatTurn>();
+    for (let i = 0; i < prevTurnsRef.current.length; i++) {
+      const prev = prevTurnsRef.current[i]!;
+      prevByKey.set(turnStabilityKey(prev, i), prev);
+    }
+    const stabilized = next.map((turn, index) => {
+      const prev = prevByKey.get(turnStabilityKey(turn, index));
+      return prev && sameTurn(prev, turn) ? prev : turn;
+    });
+    prevTurnsRef.current = stabilized;
+    return stabilized;
+  }, [items, folded]);
+  const threadGallery = useMemo(() => {
+    const seen = new Set<string>();
+    const paths: { path: string }[] = [];
+    for (const turn of turns) {
+      if (turn.rewound) continue;
+      for (const each of turn.entries) {
+        if (!Array.isArray(each)) continue;
+        for (const step of each) {
+          for (const file of step.files ?? []) {
+            if (seen.has(file)) continue;
+            seen.add(file);
+            paths.push({ path: file });
+          }
+        }
+      }
+    }
+    return paths;
+  }, [turns]);
+  const openFileRef = useRef(onOpenFile);
+  openFileRef.current = onOpenFile;
+  const galleryRef = useRef(threadGallery);
+  galleryRef.current = threadGallery;
+  const hasOpenFile = Boolean(onOpenFile);
+  const stableOpenFile = useMemo<OpenFile | undefined>(
+    () => (hasOpenFile ? (file, details, gallery) => openFileRef.current?.(file, details, gallery) : undefined),
+    [hasOpenFile],
+  );
+  const stableOpenMedia = useMemo<((file: string) => void) | undefined>(
+    () => (hasOpenFile ? (file) => openFileRef.current?.(file, undefined, galleryRef.current) : undefined),
+    [hasOpenFile],
+  );
+  // How many of the latest turns show, for this chat; another chat starts again from the latest.
+  const [shown, setShown] = useState({ chat: state.current, turns: TURNS_SHOWN });
+  const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
+  const from = Math.max(0, turns.length - showing);
+  const earlierRef = useRef<HTMLDivElement>(null);
+  const scrollBeforeEarlier = useRef<{ body: Element; top: number; height: number } | undefined>(undefined);
+  useLayoutEffect(() => {
+    const saved = scrollBeforeEarlier.current;
+    if (!saved) return;
+    scrollBeforeEarlier.current = undefined;
+    saved.body.scrollTop = saved.top + (saved.body.scrollHeight - saved.height);
+  }, [showing]);
+  const waiting = items.some(waitsForAnswer);
+  // The latest message the person sent: a turn after it that ended on an error can send it again.
+  const latestUser = turns.at(-1)?.user?.id;
+  // The running turn goes quiet: no step running and no reply being written (a reply still for a second). The agent is
+  // thinking, as OhMyGame says under its last step.
+  const running = busy ? turns.at(-1) : undefined;
+  const lastEntry = running?.entries.at(-1);
+  // Wait a full second after any new prose or finished tool before flipping to "Thinking", so fast tools (e.g. 30ms reads/edits) stay visible as they tick past.
+  const activityKey = !lastEntry
+    ? ""
+    : Array.isArray(lastEntry)
+      ? `tools:${lastEntry.length}:${lastEntry.filter((step) => step.status === "running").length}:${lastEntry.at(-1)?.id}:${lastEntry.at(-1)?.status}`
+      : lastEntry.kind === "agent"
+        ? `agent:${lastEntry.id}:${lastEntry.text.length}`
+        : `item:${lastEntry.id}`;
+  const settled = useSettled(activityKey, 1000);
+  // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
+  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && splitTurn(turn.entries).final.length > 0);
+  const retryPending = !Array.isArray(lastEntry) && lastEntry?.kind === "note" && lastEntry.about === "retrying";
+  const quiet = Boolean(running && lastEntry && !retryPending && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && settled);
+  // The chat's latest plan, while nothing the person said came after it.
+  const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
+  const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
+  /** Highest non-undone, non-folded `changes` item id, so `changedAfter(userId)` is an O(1) comparison. */
+  const latestChangesId = useMemo(() => {
+    let max = -1;
+    for (const item of items) {
+      if (item.kind === "changes" && !item.undone && !folded.has(item.id)) {
+        const n = Number(item.id);
+        if (n > max) max = n;
+      }
+    }
+    return max;
+  }, [items, folded]);
+  const afterLimitScheduled = state.later.some((each) => each.afterLimit);
+  /** The message being changed, and what it says so far. */
+  const [editing, setEditing] = useState<{ id: string; draft: string }>();
+  /** A retry that would roll back files from later turns waits for confirmation first. */
+  const [retrying, setRetrying] = useState<string>();
+  /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
+  const [conflict, setConflict] = useState<{ id: string; text?: string; message: string }>();
+  const { copied, copy } = useCopied<string>();
+  useEffect(() => {
+    if (busy) setRetrying(undefined);
+  }, [busy]);
+  const goBack = (id: string, text?: string, conflicts?: "keep" | "overwrite") => {
+    setConflict(undefined);
+    state.edit(id, text, conflicts).then(
+      () => setEditing(undefined),
+      (cause: unknown) => {
+        if (cause instanceof EngineCallError && cause.body.code === "conflict" && cause.body.message.includes("changed after the turn")) setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
+        else state.fail(cause);
+      },
+    );
+  };
+  const actionsRef = useRef<TurnActions>(undefined!);
+  actionsRef.current = {
+    copyUser: (text, id) => void copy(text, id),
+    startEdit: (id, text) => {
+      setRetrying(undefined);
+      setEditing({ id, draft: text });
+    },
+    changeEdit: (id, draft) => setEditing({ id, draft }),
+    cancelEdit: () => setEditing(undefined),
+    goBack,
+    startRetry: (id) => setRetrying(id),
+    cancelRetry: () => setRetrying(undefined),
+    undo: state.undo,
+    diff: state.diff,
+    branch: state.branch,
+    carryOutPlan: () => {
+      state.setPlanning(false);
+      void state.send(CARRY_OUT_PLAN).catch(() => {});
+    },
+    scheduleLimit: () => void state.schedule("limit").catch(state.fail),
+  };
+  const actions = useMemo<TurnActions>(
+    () => ({
+      copyUser: (text, id) => actionsRef.current.copyUser(text, id),
+      startEdit: (id, text) => actionsRef.current.startEdit(id, text),
+      changeEdit: (id, draft) => actionsRef.current.changeEdit(id, draft),
+      cancelEdit: () => actionsRef.current.cancelEdit(),
+      goBack: (id, text, conflicts) => actionsRef.current.goBack(id, text, conflicts),
+      startRetry: (id) => actionsRef.current.startRetry(id),
+      cancelRetry: () => actionsRef.current.cancelRetry(),
+      undo: (item, direction, conflicts) => actionsRef.current.undo(item, direction, conflicts),
+      diff: (item, file) => actionsRef.current.diff(item, file),
+      branch: (itemId) => actionsRef.current.branch(itemId),
+      carryOutPlan: () => actionsRef.current.carryOutPlan(),
+      scheduleLimit: () => actionsRef.current.scheduleLimit(),
+    }),
+    [],
+  );
+  const { loadMentions } = state;
+  const hasMention = items.some((item) => item.kind === "user" && item.text.includes("@"));
+  useEffect(() => {
+    if (hasMention) loadMentions();
+  }, [hasMention, loadMentions]);
 
-function sameEntry(a: Entry, b: Entry): boolean {
-  return a === b || (Array.isArray(a) && Array.isArray(b) && sameItems(a, b));
-}
-
-function sameTurn(a: ChatTurn, b: ChatTurn): boolean {
-  if (a.user !== b.user || a.rewound !== b.rewound || a.entries.length !== b.entries.length) return false;
-  for (let i = 0; i < a.entries.length; i++) if (!sameEntry(a.entries[i]!, b.entries[i]!)) return false;
-  return true;
-}
-
-/** Reuses unchanged ChatTurn references so plain `React.memo(FinishedTurn)` skips re-rendering historical turns. */
-function reuseTurns(previous: ChatTurn[], next: ChatTurn[]): ChatTurn[] {
-  if (!previous.length) return next;
-  const byKey = new Map<string, ChatTurn>();
-  for (const turn of previous) {
-    const id = turn.user?.id ?? turn.rewound?.id;
-    if (id) byKey.set(id, turn);
-  }
-  return next.map((turn) => {
-    const id = turn.user?.id ?? turn.rewound?.id;
-    const prior = id ? byKey.get(id) : undefined;
-    return prior && sameTurn(prior, turn) ? prior : turn;
-  });
-}
-
-function UserMessage({
-  item,
-  root,
-  mentions,
-  busy,
-  canOpenFile,
-  editingDraft,
-  hasChangesAfter,
-  conflict,
-  retrying,
-  copied,
-  actions,
-}: {
-  item: ChatItem & { kind: "user" };
-  root: string;
-  mentions: ChatState["mentions"];
-  busy: boolean;
-  canOpenFile: boolean;
-  editingDraft?: string;
-  hasChangesAfter: boolean;
-  conflict?: { text?: string; message: string };
-  retrying: boolean;
-  copied: boolean;
-  actions: ThreadActions;
-}) {
   return (
-    <div className="user-input">
+    <>
+      {from > 0 && (
+        <div ref={earlierRef} className="chat-show-earlier">
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => {
+              const body = earlierRef.current?.closest(".agent-body");
+              if (body) scrollBeforeEarlier.current = { body, top: body.scrollTop, height: body.scrollHeight };
+              setShown({ chat: state.current, turns: showing + TURNS_SHOWN });
+            }}
+          >
+            {t("chat.showEarlier", { count: from })}
+          </Button>
+        </div>
+      )}
+      {turns.slice(from).map((turn, index) => {
+        const turnIndex = from + index;
+        if (turn.rewound) return <Earlier key={turn.rewound.id} said={turn.rewoundSaid ?? []} root={state.root} />;
+        const key = turn.user?.id ?? `turn-${turnIndex}`;
+        const active = busy && turnIndex === turns.length - 1;
+        const userId = turn.user?.id;
+        const activePlanId = lastPlan && turn.entries.some((each) => !Array.isArray(each) && each.kind === "plan" && each.id === lastPlan) ? lastPlan : undefined;
+        return (
+          <Turn
+            key={key}
+            turn={turn}
+            root={state.root}
+            fileVersions={fileVersions}
+            active={active}
+            busy={busy}
+            waiting={active && waiting}
+            quiet={active && quiet}
+            isLatestAnswered={turnIndex === answered}
+            isLatestUserTurn={Boolean(userId && userId === latestUser)}
+            hasChangesAfter={Boolean(userId && latestChangesId > Number(userId))}
+            activePlanId={activePlanId}
+            afterLimitScheduled={afterLimitScheduled}
+            agent={state.agent}
+            agents={state.agents}
+            mentions={state.mentions}
+            editingDraft={userId && editing?.id === userId ? editing.draft : undefined}
+            isRetrying={Boolean(userId && retrying === userId)}
+            conflict={userId && conflict?.id === userId ? conflict : undefined}
+            isUserCopied={Boolean(userId && copied === userId)}
+            onOpenFile={stableOpenFile}
+            onOpenMedia={stableOpenMedia}
+            actions={actions}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+interface TurnProps {
+  turn: ChatTurn;
+  root: string;
+  fileVersions?: ReadonlyMap<string, string>;
+  active: boolean;
+  busy: boolean;
+  waiting: boolean;
+  quiet: boolean;
+  isLatestAnswered: boolean;
+  isLatestUserTurn: boolean;
+  hasChangesAfter: boolean;
+  activePlanId: string | undefined;
+  afterLimitScheduled: boolean;
+  agent: string | undefined;
+  agents: ChatState["agents"];
+  mentions: ChatState["mentions"];
+  editingDraft: string | undefined;
+  isRetrying: boolean;
+  conflict: { id: string; text?: string; message: string } | undefined;
+  isUserCopied: boolean;
+  onOpenFile?: OpenFile;
+  onOpenMedia?: (file: string) => void;
+  actions: TurnActions;
+}
+
+/** One conversation turn; memoized with stable props/callbacks so streaming tokens only re-render the active turn. */
+const Turn = memo(function Turn({
+  turn,
+  root,
+  fileVersions,
+  active,
+  busy,
+  waiting,
+  quiet,
+  isLatestAnswered,
+  isLatestUserTurn,
+  hasChangesAfter,
+  activePlanId,
+  afterLimitScheduled,
+  agent,
+  agents,
+  mentions,
+  editingDraft,
+  isRetrying,
+  conflict,
+  isUserCopied,
+  onOpenFile,
+  onOpenMedia,
+  actions,
+}: TurnProps) {
+  const userMessage = (item: ChatItem & { kind: "user" }) => (
+    <div key={item.id} className="user-input">
       {item.images?.length ? (
         <div className="user-message-images">
-          {item.images.map((file, number) =>
-            canOpenFile ? (
-              <button key={file} type="button" className="user-message-image-open" aria-label={t("chat.picture", { number: number + 1 })} onClick={() => actions.openFile(file, undefined, item.images!.map((path) => ({ path })))}>
-                <img src={fileUrl(root, file)} alt={t("chat.picture", { number: number + 1 })} />
-              </button>
-            ) : (
-              <img key={file} src={fileUrl(root, file)} alt={t("chat.picture", { number: number + 1 })} />
-            ),
-          )}
+          {item.images.map((file, number) => (
+            <ChatUserImage
+              key={file}
+              url={fileUrl(root, file, fileVersions?.get(file))}
+              name={file.split("/").at(-1) ?? file}
+              label={t("chat.picture", { number: number + 1 })}
+              onOpen={onOpenFile ? () => onOpenFile(file, undefined, item.images!.map((path) => ({ path }))) : undefined}
+            />
+          ))}
         </div>
       ) : null}
       {item.files?.length || item.folders?.length ? (
@@ -160,7 +421,7 @@ function UserMessage({
             autoFocus
             value={editingDraft}
             aria-label={t("chat.editMessage")}
-            onChange={(event) => actions.setEdit(item.id, event.target.value)}
+            onChange={(event) => actions.changeEdit(item.id, event.target.value)}
             onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
             onKeyDown={(event) => {
               if (isComposing(event)) return;
@@ -232,26 +493,26 @@ function UserMessage({
         <div className="user-message-actions">
           <button
             type="button"
-            className={copied ? "is-copied" : undefined}
-            aria-label={copied ? t("common.copied") : t("chat.copyMessage")}
-            title={copied ? t("common.copied") : t("common.copy")}
-            onClick={() => actions.copy(item.text, item.id)}
+            className={isUserCopied ? "is-copied" : undefined}
+            aria-label={isUserCopied ? t("common.copied") : t("chat.copyMessage")}
+            title={isUserCopied ? t("common.copied") : t("common.copy")}
+            onClick={() => actions.copyUser(item.text, item.id)}
           >
-            {copied ? <Check size="sm" /> : <Copy size="sm" />}
+            {isUserCopied ? <Check size="sm" /> : <Copy size="sm" />}
           </button>
           {!busy && (
             <button
               type="button"
               aria-label={t("chat.editMessage")}
               title={t("chat.edit")}
-              onClick={() => actions.setEdit(item.id, item.text)}
+              onClick={() => actions.startEdit(item.id, item.text)}
             >
               <Pencil size="sm" />
             </button>
           )}
         </div>
       )}
-      {retrying && (
+      {isRetrying && (
         <div className="chat-edit-conflict" role="alert">
           <span>{t("chat.editUndoes")}</span>
           <Button
@@ -272,154 +533,103 @@ function UserMessage({
       )}
     </div>
   );
-}
 
-/**
- * Renders one timeline entry (`live`: in the running turn, steps show what they made under them and keep a stable
- * single-line slot; `latest`: the frontier tool group shows the latest single step while ticking and morphs into
- * "Thinking" once `thinking` settles, saving the group summary for when that phase finishes).
- */
-function renderThreadEntry({
-  item,
-  live = false,
-  latest = false,
-  thinking = false,
-  root,
-  agents,
-  agent,
-  busy,
-  canOpenFile,
-  lastPlanId,
-  retryUserId,
-  limitScheduled,
-  actions,
-}: {
-  item: Entry;
-  live?: boolean;
-  latest?: boolean;
-  thinking?: boolean;
-  root: string;
-  agents: ChatState["agents"];
-  agent?: string;
-  busy: boolean;
-  canOpenFile: boolean;
-  lastPlanId?: string;
-  retryUserId?: string;
-  limitScheduled: boolean;
-  actions: ThreadActions;
-}): ReactNode {
-  const openFile = canOpenFile ? actions.openFile : undefined;
-  const openMedia = canOpenFile ? actions.openMedia : undefined;
-  return Array.isArray(item) ? (
-    <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} onOpenFile={openFile} onOpenMedia={openMedia} />
-  ) : item.kind === "agent" ? (
-    <div key={item.id} className="assistant-message">
-      <Markdown text={item.text} root={root} onFile={openFile} />
-    </div>
-  ) : item.kind === "confirm" ? (
-    <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
-  ) : item.kind === "questions" ? (
-    <QuestionsOutcome key={item.id} item={item} />
-  ) : item.kind === "plan" ? (
-    <section key={item.id} className="proposed-plan" aria-label={t("proposedPlan.label")}>
-      <span className="chat-card-kind">
-        <ClipboardList size="xs" aria-hidden="true" />
-        {t("proposedPlan.label")}
-      </span>
-      <Markdown text={item.text} root={root} onFile={openFile} />
-      {/* The latest plan, once its turn ended: carried out by a message out of plan mode. */}
-      {!busy && item.id === lastPlanId ? (
-        <footer className="proposed-plan-actions">
-          <Button size="sm" variant="primary" onClick={actions.carryOutPlan}>
-            {t("proposedPlan.carryOut")}
-          </Button>
-        </footer>
-      ) : null}
-    </section>
-  ) : item.kind === "note" ? (
-    item.about === "stopped" ? null : item.about === "retrying" ? (
-      <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: item.text })} />
-    ) : item.about ? (
-      <TurnError key={item.id} item={item} retry={retryUserId && Number(item.id) > Number(retryUserId) && !busy ? () => actions.retryTurn(retryUserId) : undefined} agent={agent} limitScheduled={limitScheduled} onScheduleLimit={actions.scheduleLimit} />
-    ) : (
-      <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
-    )
-  ) : item.kind === "switched" ? (
-    <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
-  ) : item.kind === "changes" ? (
-    <TurnChanges key={item.id} item={item} root={root} busy={busy} onUndo={actions.undo} onDiff={actions.diff} onOpenFile={openFile} />
-  ) : item.kind === "skill" ? (
-    <SkillSaved key={item.id} item={item} root={root} />
-  ) : null;
-}
+  // `live`: in the running turn, steps show what they made under them and keep a stable single-line slot; `latest`: the
+  // frontier tool group shows the latest single step while ticking and morphs into "Thinking" once `thinking` (`quiet`)
+  // settles, saving the group summary for when that phase finishes.
+  const entry = (item: Entry, live = false, latest = false, thinking = false) =>
+    Array.isArray(item) ? (
+      <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+    ) : item.kind === "agent" ? (
+      <div key={item.id} className="assistant-message">
+        <Markdown text={item.text} root={root} onFile={onOpenFile} />
+      </div>
+    ) : item.kind === "confirm" ? (
+      <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
+    ) : item.kind === "questions" ? (
+      <QuestionsOutcome key={item.id} item={item} />
+    ) : item.kind === "plan" ? (
+      <section key={item.id} className="proposed-plan" aria-label={t("proposedPlan.label")}>
+        <span className="chat-card-kind">
+          <ClipboardList size="xs" aria-hidden="true" />
+          {t("proposedPlan.label")}
+        </span>
+        <Markdown text={item.text} root={root} onFile={onOpenFile} />
+        {/* The latest plan, once its turn ended: carried out by a message out of plan mode. */}
+        {!busy && item.id === activePlanId ? (
+          <footer className="proposed-plan-actions">
+            <Button size="sm" variant="primary" onClick={actions.carryOutPlan}>
+              {t("proposedPlan.carryOut")}
+            </Button>
+          </footer>
+        ) : null}
+      </section>
+    ) : item.kind === "note" ? (
+      item.about === "stopped" ? null : item.about === "retrying" ? (
+        live && item.text ? <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: item.text })} /> : null
+      ) : item.about ? (
+        <TurnError
+          key={item.id}
+          item={item}
+          retry={isLatestUserTurn && turn.user && Number(item.id) > Number(turn.user.id) && !busy ? () => (hasChangesAfter ? actions.startRetry(turn.user!.id) : actions.goBack(turn.user!.id)) : undefined}
+          agent={agent}
+          afterLimitScheduled={afterLimitScheduled}
+          onScheduleLimit={actions.scheduleLimit}
+        />
+      ) : item.diagnostics ? (
+        <div key={item.id}>
+          <Event icon={InfoCircle} wrap text={item.text} />
+          <ChatDiagnostics text={item.text} diagnostics={item.diagnostics} />
+        </div>
+      ) : (
+        <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
+      )
+    ) : item.kind === "switched" ? (
+      <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
+    ) : item.kind === "changes" ? (
+      <TurnChanges key={item.id} item={item} root={root} busy={busy} onUndo={actions.undo} onDiff={actions.diff} onOpenFile={onOpenFile} />
+    ) : item.kind === "skill" ? (
+      <SkillSaved key={item.id} item={item} root={root} />
+    ) : null;
 
-interface FinishedTurnProps {
-  turn: ChatTurn;
-  root: string;
-  mentions: ChatState["mentions"];
-  agents: ChatState["agents"];
-  agent?: string;
-  busy: boolean;
-  canOpenFile: boolean;
-  latestAnswered: boolean;
-  lastPlanId?: string;
-  retryUserId?: string;
-  limitScheduled: boolean;
-  editingDraft?: string;
-  hasChangesAfter: boolean;
-  conflict?: { text?: string; message: string };
-  retrying: boolean;
-  copied: boolean;
-  actions: ThreadActions;
-}
-
-/** A finished turn: memoized so streaming and new turns don't re-render up to TURNS_SHOWN historical Markdown trees. */
-const FinishedTurn = memo(function FinishedTurn({
-  turn,
-  root,
-  mentions,
-  agents,
-  agent,
-  busy,
-  canOpenFile,
-  latestAnswered,
-  lastPlanId,
-  retryUserId,
-  limitScheduled,
-  editingDraft,
-  hasChangesAfter,
-  conflict,
-  retrying,
-  copied,
-  actions,
-}: FinishedTurnProps) {
   const since = turn.user?.at ?? firstAt(turn.entries[0]);
+  // The turn running: what it does so far, under how long it has worked.
+  if (active) {
+    const lastIsTools = Array.isArray(turn.entries.at(-1));
+    return (
+      <article className="agent-turn">
+        {turn.user && userMessage(turn.user)}
+        {/* Waiting on a question with nothing done yet: the card above the composer is all there is. */}
+        {(!waiting || turn.entries.length > 0) && (
+          <section className="work-activity work-activity-active">
+            {!waiting && <Working since={since} started={turn.entries.length > 0} />}
+            {turn.entries.length > 0 && (
+              <div className="active-work-items">
+                {turn.entries.map((each, eachIndex) => {
+                  const isFrontier = !waiting && lastIsTools && eachIndex === turn.entries.length - 1;
+                  return entry(each, true, isFrontier, isFrontier && quiet);
+                })}
+                {quiet && !lastIsTools && (
+                  <div className="thinking-activity" role="status">
+                    <Shimmer text={t("chat.thinking")} />
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+      </article>
+    );
+  }
+  // A finished turn: its work folded under how long it took, the answer it ended with, its changes.
   const { work, final, footer } = splitTurn(turn.entries);
   const stopped = turn.entries.some((each) => !Array.isArray(each) && each.kind === "note" && each.about === "stopped");
   const took = duration(since, lastAt(turn.entries));
   const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
-  const made = [...new Set(workTools.flatMap((step) => step.files ?? []))];
-  const openFile = canOpenFile ? actions.openFile : undefined;
-  const openMedia = canOpenFile ? actions.openMedia : undefined;
-  const entry = (item: Entry) =>
-    renderThreadEntry({ item, root, agents, agent, busy, canOpenFile, lastPlanId, retryUserId, limitScheduled, actions });
+  const { files: made, times: madeTimes } = collectStepFiles(workTools);
   return (
     <article className="agent-turn">
-      {turn.user && (
-        <UserMessage
-          item={turn.user}
-          root={root}
-          mentions={mentions}
-          busy={busy}
-          canOpenFile={canOpenFile}
-          editingDraft={editingDraft}
-          hasChangesAfter={hasChangesAfter}
-          conflict={conflict}
-          retrying={retrying}
-          copied={copied}
-          actions={actions}
-        />
-      )}
+      {turn.user && userMessage(turn.user)}
       {/* No answer at the end (stopped, failed): the work is what there is, open, as OhMyGame's. */}
       {stopped && work.every((each) => !Array.isArray(each) && each.kind === "note") ? (
         <div className="stopped-work-note">{t("chat.stoppedBefore")}</div>
@@ -428,26 +638,32 @@ const FinishedTurn = memo(function FinishedTurn({
           <div className="work-summary work-summary-stopped">
             <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
           </div>
-          <div className="work-items">{work.map((each) => entry(each))}</div>
+          <div className="work-items">{work.map((each) => entry(each, false))}</div>
         </section>
-      ) : work.length > 0 && (
-        <details className="work-activity">
-          <summary className="work-summary">
-            <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
-            <ChevronRight className="work-chevron" size="sm" />
-          </summary>
-          <div className="work-items">{work.map((each) => entry(each))}</div>
-        </details>
+      ) : (
+        work.length > 0 && (
+          <LazyDetails
+            className="work-activity"
+            summary={
+              <summary className="work-summary">
+                <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                <ChevronRight className="work-chevron" size="sm" />
+              </summary>
+            }
+          >
+            {() => <div className="work-items">{work.map((each) => entry(each, false))}</div>}
+          </LazyDetails>
+        )
       )}
-      {made.length > 0 && <StepFiles files={made} root={root} onOpenFile={openMedia} />}
+      {made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia} />}
       {final.length > 0 ? (
         <FinalResponse
           items={final as (ChatItem & { kind: "agent" | "plan" })[]}
-          latest={latestAnswered}
+          latest={isLatestAnswered}
           usage={turnUsage(footer)}
           other={(each) => entry(each)}
           root={root}
-          onFile={openFile}
+          onFile={onOpenFile}
           onBranch={busy ? undefined : () => actions.branch(final.at(-1) && !Array.isArray(final.at(-1)) ? (final.at(-1) as ChatItem).id : turn.user!.id)}
         >
           {footer.map((each) => entry(each))}
@@ -459,252 +675,21 @@ const FinishedTurn = memo(function FinishedTurn({
   );
 });
 
-export function Thread({ state, onOpenFile }: { state: ChatState; onOpenFile?: OpenFile }) {
-  const { items, status } = state;
-  const busy = status === "working" || status === "waiting";
-  const folded = useMemo(() => foldedItems(items), [items]);
-  const prevTurnsRef = useRef<ChatTurn[]>([]);
-  const turns = useMemo(() => {
-    const next = reuseTurns(prevTurnsRef.current, chatTurns(items, folded));
-    prevTurnsRef.current = next;
-    return next;
-  }, [items, folded]);
-  const threadGallery = useMemo(() => {
-    const seen = new Set<string>();
-    const paths: { path: string }[] = [];
-    for (const turn of turns) {
-      if (turn.rewound) continue;
-      for (const each of turn.entries) {
-        if (!Array.isArray(each)) continue;
-        for (const step of each) {
-          for (const file of step.files ?? []) {
-            if (seen.has(file)) continue;
-            seen.add(file);
-            paths.push({ path: file });
-          }
-        }
-      }
-    }
-    return paths;
-  }, [turns]);
-  // How many of the latest turns show, for this chat; another chat starts again from the latest.
-  const [shown, setShown] = useState({ chat: state.current, turns: TURNS_SHOWN });
-  const showing = shown.chat === state.current ? shown.turns : TURNS_SHOWN;
-  const from = Math.max(0, turns.length - showing);
-  const earlierRef = useRef<HTMLDivElement>(null);
-  const scrollBeforeEarlier = useRef<{ body: Element; top: number; height: number } | undefined>(undefined);
-  useLayoutEffect(() => {
-    const saved = scrollBeforeEarlier.current;
-    if (!saved) return;
-    scrollBeforeEarlier.current = undefined;
-    saved.body.scrollTop = saved.top + (saved.body.scrollHeight - saved.height);
-  }, [showing]);
-  const waiting = items.some(waitsForAnswer);
-  // The latest message the person sent: a turn after it that ended on an error can send it again.
-  const latestUser = turns.at(-1)?.user?.id;
-  // The running turn goes quiet: no step running and no reply being written (a reply still for a second). The agent is
-  // thinking, as OhMyGame says under its last step.
-  const running = busy ? turns.at(-1) : undefined;
-  const lastEntry = running?.entries.at(-1);
-  // Wait a full second after any new prose or finished tool before flipping to "Thinking", so fast tools (e.g. 30ms reads/edits) stay visible as they tick past.
-  const activityKey = !lastEntry
-    ? ""
-    : Array.isArray(lastEntry)
-      ? `tools:${lastEntry.length}:${lastEntry.filter((step) => step.status === "running").length}:${lastEntry.at(-1)?.id}:${lastEntry.at(-1)?.status}`
-      : lastEntry.kind === "agent"
-        ? `agent:${lastEntry.id}:${lastEntry.text.length}`
-        : `item:${lastEntry.id}`;
-  const settled = useSettled(activityKey, 1000);
-  // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
-  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && splitTurn(turn.entries).final.length > 0);
-  const retryPending = !Array.isArray(lastEntry) && lastEntry?.kind === "note" && lastEntry.about === "retrying";
-  const quiet = Boolean(running && lastEntry && !retryPending && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && settled);
-  // The chat's latest plan, while nothing the person said came after it.
-  const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
-  const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
-  const limitScheduled = state.later.some((each) => each.afterLimit);
-  const canOpenFile = Boolean(onOpenFile);
-  /** The message being changed, and what it says so far. */
-  const [editing, setEditing] = useState<{ id: string; draft: string }>();
-  /** A retry that would roll back files from later turns waits for confirmation first. */
-  const [retrying, setRetrying] = useState<string>();
-  /** Going back stopped at files edited since: the person chooses to keep or overwrite them. */
-  const [conflict, setConflict] = useState<{ id: string; text?: string; message: string }>();
-  const { copied, copy } = useCopied<string>();
-  useEffect(() => {
-    if (busy) setRetrying(undefined);
-  }, [busy]);
-  const goBack = (id: string, text?: string, conflicts?: "keep" | "overwrite") => {
-    setConflict(undefined);
-    state.edit(id, text, conflicts).then(
-      () => setEditing(undefined),
-      (cause: unknown) => {
-        if (cause instanceof EngineCallError && cause.body.code === "conflict" && cause.body.message.includes("changed after the turn")) setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
-        else state.fail(cause);
-      },
-    );
-  };
-  const { loadMentions } = state;
-  const hasMention = items.some((item) => item.kind === "user" && item.text.includes("@"));
-  useEffect(() => {
-    if (hasMention) loadMentions();
-  }, [hasMention, loadMentions]);
-  // Files later turns changed, which going back puts back.
-  const changedAfter = (id: string) => items.some((item) => item.kind === "changes" && !item.undone && Number(item.id) > Number(id) && !folded.has(item.id));
-  const liveRef = useRef({ state, onOpenFile, threadGallery, goBack, copy, changedAfter });
-  liveRef.current = { state, onOpenFile, threadGallery, goBack, copy, changedAfter };
-  const actions = useMemo<ThreadActions>(
-    () => ({
-      openFile: (file, line, gallery) => liveRef.current.onOpenFile?.(file, line, gallery),
-      openMedia: (file) => liveRef.current.onOpenFile?.(file, undefined, liveRef.current.threadGallery),
-      goBack: (id, text, conflicts) => liveRef.current.goBack(id, text, conflicts),
-      copy: (text, id) => void liveRef.current.copy(text, id),
-      setEdit: (id, draft) => {
-        setRetrying(undefined);
-        setEditing({ id, draft });
-      },
-      cancelEdit: () => setEditing(undefined),
-      cancelRetry: () => setRetrying(undefined),
-      retryTurn: (userId) => (liveRef.current.changedAfter(userId) ? setRetrying(userId) : liveRef.current.goBack(userId)),
-      carryOutPlan: () => {
-        liveRef.current.state.setPlanning(false);
-        void liveRef.current.state.send(CARRY_OUT_PLAN).catch(() => {});
-      },
-      scheduleLimit: () => void liveRef.current.state.schedule("limit").catch(liveRef.current.state.fail),
-      undo: (id, direction, conflicts) => liveRef.current.state.undo(id, direction, conflicts),
-      diff: (id, file) => liveRef.current.state.diff(id, file),
-      branch: (id) => void liveRef.current.state.branch(id),
-    }),
-    [],
-  );
-
-  return (
-    <>
-      {from > 0 && (
-        <div ref={earlierRef} className="chat-show-earlier">
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => {
-              const body = earlierRef.current?.closest(".agent-body");
-              if (body) scrollBeforeEarlier.current = { body, top: body.scrollTop, height: body.scrollHeight };
-              setShown({ chat: state.current, turns: showing + TURNS_SHOWN });
-            }}
-          >
-            {t("chat.showEarlier", { count: from })}
-          </Button>
-        </div>
-      )}
-      {turns.slice(from).map((turn, index) => {
-        const last = from + index === turns.length - 1;
-        if (turn.rewound) {
-          const rewound = turn.rewound;
-          const said = items.filter((item): item is ChatItem & { kind: "user" | "agent" } => Number(item.id) >= Number(rewound.from) && Number(item.id) < Number(rewound.id) && (item.kind === "user" || item.kind === "agent") && Boolean(item.text.trim()));
-          return <Earlier key={rewound.id} said={said} root={state.root} />;
-        }
-        const key = turn.user?.id ?? `turn-${from + index}`;
-        const userId = turn.user?.id;
-        const editingDraft = userId && editing?.id === userId ? editing.draft : undefined;
-        const turnConflict = userId && conflict?.id === userId ? conflict : undefined;
-        const turnRetrying = Boolean(userId && retrying === userId);
-        const turnCopied = Boolean(userId && copied === userId);
-        const hasChangesAfter = Boolean(userId && editingDraft !== undefined && changedAfter(userId));
-        // The turn running: what it does so far, under how long it has worked.
-        if (last && busy) {
-          const since = turn.user?.at ?? firstAt(turn.entries[0]);
-          const lastIsTools = Array.isArray(turn.entries.at(-1));
-          return (
-            <article key={key} className="agent-turn">
-              {turn.user && (
-                <UserMessage
-                  item={turn.user}
-                  root={state.root}
-                  mentions={state.mentions}
-                  busy={busy}
-                  canOpenFile={canOpenFile}
-                  editingDraft={editingDraft}
-                  hasChangesAfter={hasChangesAfter}
-                  conflict={turnConflict}
-                  retrying={turnRetrying}
-                  copied={turnCopied}
-                  actions={actions}
-                />
-              )}
-              {/* Waiting on a question with nothing done yet: the card above the composer is all there is. */}
-              {(!waiting || turn.entries.length > 0) && (
-                <section className="work-activity work-activity-active">
-                  {!waiting && <Working since={since} started={turn.entries.length > 0} />}
-                  {turn.entries.length > 0 && (
-                    <div className="active-work-items">
-                      {turn.entries.map((each, eachIndex) => {
-                        const isFrontier = !waiting && lastIsTools && eachIndex === turn.entries.length - 1;
-                        return renderThreadEntry({
-                          item: each,
-                          live: true,
-                          latest: isFrontier,
-                          thinking: isFrontier && quiet,
-                          root: state.root,
-                          agents: state.agents,
-                          agent: state.agent,
-                          busy,
-                          canOpenFile,
-                          lastPlanId: lastPlan,
-                          retryUserId: undefined,
-                          limitScheduled,
-                          actions,
-                        });
-                      })}
-                      {quiet && !lastIsTools && (
-                        <div className="thinking-activity" role="status">
-                          <Shimmer text={t("chat.thinking")} />
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </section>
-              )}
-            </article>
-          );
-        }
-        const turnLastPlan = lastPlan && turn.entries.some((each) => !Array.isArray(each) && each.id === lastPlan) ? lastPlan : undefined;
-        return (
-          <FinishedTurn
-            key={key}
-            turn={turn}
-            root={state.root}
-            mentions={state.mentions}
-            agents={state.agents}
-            agent={state.agent}
-            busy={busy}
-            canOpenFile={canOpenFile}
-            latestAnswered={from + index === answered}
-            lastPlanId={turnLastPlan}
-            retryUserId={last && !busy ? latestUser : undefined}
-            limitScheduled={limitScheduled}
-            editingDraft={editingDraft}
-            hasChangesAfter={hasChangesAfter}
-            conflict={turnConflict}
-            retrying={turnRetrying}
-            copied={turnCopied}
-            actions={actions}
-          />
-        );
-      })}
-    </>
-  );
-}
-
 /** What a chat went back from (`chat_edit`), folded where it went back: the messages and replies it had. */
-const Earlier = memo(
-  function Earlier({ said, root }: { said: (ChatItem & { kind: "user" | "agent" })[]; root: string }) {
-    // Omit failed/stopped attempts that never produced an assistant reply so retrying a quota or network error stays clean.
-    if (!said.some((item) => item.kind === "agent")) return null;
-    return (
-      <details className="work-activity chat-earlier">
+const Earlier = memo(function Earlier({ said, root }: { said: (ChatItem & { kind: "user" | "agent" })[]; root: string }) {
+  // Omit failed/stopped attempts that never produced an assistant reply so retrying a quota or network error stays clean.
+  if (!said.some((item) => item.kind === "agent")) return null;
+  return (
+    <LazyDetails
+      className="work-activity chat-earlier"
+      summary={
         <summary className="work-summary">
           <span>{t("chat.earlier")}</span>
           <ChevronRight className="work-chevron" size="sm" />
         </summary>
+      }
+    >
+      {() => (
         <div className="work-items chat-earlier-items">
           {said.map((item) =>
             item.kind === "user" ? (
@@ -718,11 +703,10 @@ const Earlier = memo(
             ),
           )}
         </div>
-      </details>
-    );
-  },
-  (prev, next) => prev.root === next.root && sameItems(prev.said, next.said),
-);
+      )}
+    </LazyDetails>
+  );
+});
 
 /** What a turn's agent read and wrote, for its time's tip: kept off the transcript, as OhMyGame shows none. */
 function turnUsage(entries: Entry[]): string | undefined {
@@ -769,7 +753,12 @@ function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, ch
 
 type Entry = ChatItem | Tool[];
 
-type ChatTurn = { user?: ChatItem & { kind: "user" }; entries: Entry[]; rewound?: ChatItem & { kind: "rewound" } };
+type ChatTurn = {
+  user?: ChatItem & { kind: "user" };
+  entries: Entry[];
+  rewound?: ChatItem & { kind: "rewound" };
+  rewoundSaid?: (ChatItem & { kind: "user" | "agent" })[];
+};
 
 /** The chat by turns: each message the person sent, with what came after it; where the chat went back, a turn of its own. */
 function turnsOf(entries: Entry[]): ChatTurn[] {
@@ -822,14 +811,14 @@ export function Event({ icon: Icon, text, muted = false, error = false, wrap = f
   );
 }
 
-/** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, and it can go to every project. */
+/** "Saved the Skill level-tips": the Skill a turn asked to save one wrote; View opens it, Studio polishes it independently, and it can go to every project. */
 function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: string }) {
   const [moved, setMoved] = useState(false);
-  const [working, setWorking] = useState(false);
+  const [working, setWorking] = useState<"share" | "studio">();
   const [error, setError] = useState<string>();
   const view = () => navigate(`/skills?${new URLSearchParams({ name: item.name, ...(moved ? { scope: "global" } : { scope: "project", root }) })}`);
   const share = async () => {
-    setWorking(true);
+    setWorking("share");
     setError(undefined);
     try {
       await projectClient(root).run("skill_move", { name: item.name, to: "global" }, { yes: true });
@@ -837,7 +826,24 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
     } catch (cause) {
       setError(callFailure(cause).message);
     }
-    setWorking(false);
+    setWorking(undefined);
+  };
+  const openStudio = async () => {
+    setWorking("studio");
+    setError(undefined);
+    try {
+      const result = await projectClient(root).run("skill_studio", {
+        name: item.name,
+        scope: moved ? "global" : "project",
+        action: moved ? "move" : "copy",
+      });
+      const data = result.data as { projectName: string };
+      await refreshProjects();
+      navigate(projectPath({ name: data.projectName }));
+    } catch (cause) {
+      setError(callFailure(cause).message);
+      setWorking(undefined);
+    }
   };
   return (
     <div className="chat-skill-saved">
@@ -849,11 +855,16 @@ function SkillSaved({ item, root }: { item: ChatItem & { kind: "skill" }; root: 
         </div>
       </div>
       <div className="chat-skill-actions">
+        {isLocal() ? (
+          <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void openStudio()}>
+            {t("chat.skillPolish")}
+          </Button>
+        ) : null}
         <Button size="sm" variant="ghost" onClick={view}>
           {t("chat.skillView")}
         </Button>
         {!moved && isLocal() ? (
-          <Button size="sm" variant="ghost" disabled={working} onClick={() => void share()}>
+          <Button size="sm" variant="ghost" disabled={working !== undefined} onClick={() => void share()}>
             {t("chat.skillShare")}
           </Button>
         ) : null}
@@ -964,7 +975,7 @@ function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: C
   );
 }
 
-const sizeOf = (bytes: number | undefined) => (bytes === undefined ? "—" : bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`);
+const sizeOf = (bytes: number | undefined) => (bytes === undefined ? "—" : formatBytes(bytes));
 
 /** Compact display for a moved file: `dir/{old → new}` when the parent folder stayed the same, else `from → to`. */
 function formatRename(from: string, to: string): string {
@@ -978,11 +989,12 @@ function formatRename(from: string, to: string): string {
 
 type ChangeEntry = Changes["files"][number];
 const AUDIO = /\.(?:mp3|wav|ogg|m4a)$/i;
-const PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
+const CHECKPOINT_PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
+const PICTURE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 const VIDEO = /\.(?:mp4|webm)$/i;
 const MODEL = /\.(?:glb|gltf)$/i;
 type PreviewMediaKind = "audio" | "image" | "video";
-const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
+const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : CHECKPOINT_PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
 
 /** Inline preview for added, removed, modified, or moved audio/image/video files from their kept checkpoint objects. */
 function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string; checkpoint: string; path: string; diff: FileDiff; kind: PreviewMediaKind }) {
@@ -1148,7 +1160,7 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
 }
 
 /** Tool calls in a row, folded into one stable line (morphing smoothly with "Thinking" while live) so expanded turns stay scannable. */
-function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, fileVersions, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
   const steps = foldGenerationWaits(rawSteps);
   const merged = coalesceSteps(steps);
   const running = steps.findLast((step) => step.status === "running");
@@ -1158,53 +1170,70 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
   const showThinking = !running && thinking;
   const label = showThinking ? t("chat.thinking") : shown?.label ?? stepsSummary(steps);
   const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
-  const made = [...new Set(rawSteps.flatMap((step) => step.files ?? []))];
-  const rows = merged.map(({ step, count }) => {
-    const { icon: StepIcon, label: line, parts } = stepLine(step);
-    const opens = stepDetails(step, onOpenFile);
-    const row = (
-      <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${opens ? " tool-row-expandable" : ""}`}>
-        <StepIcon size={13} aria-hidden="true" />
-        <StepLabel label={line} parts={parts} count={count} active={step.status === "running"} />
-        {opens ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
-        <span className="tool-result" aria-label={step.status}>
-          {step.status === "failed" ? <X size="xs" /> : step.status === "running" ? <Spinner size="xs" /> : null}
-        </span>
-      </div>
-    );
-    return opens ? (
-      <details key={step.id} className="tool-activity-details">
-        <summary>{row}</summary>
-        {opens}
-      </details>
-    ) : (
-      <div key={step.id}>{row}</div>
-    );
-  });
+  const { files: made, times: madeTimes } = collectStepFiles(rawSteps);
+  const renderRows = () =>
+    merged.map(({ step, count }) => {
+      const { icon: StepIcon, label: line, parts } = stepLine(step);
+      const expandable = hasStepDetails(step, Boolean(onOpenFile));
+      const row = (
+        <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${expandable ? " tool-row-expandable" : ""}`}>
+          <StepIcon size={13} aria-hidden="true" />
+          <StepLabel label={line} parts={parts} count={count} active={step.status === "running"} />
+          {expandable ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
+          <span className="tool-result" aria-label={step.status}>
+            {step.status === "failed" ? <X size="xs" /> : step.status === "running" ? <Spinner size="xs" /> : null}
+          </span>
+        </div>
+      );
+      return expandable ? (
+        <LazyDetails key={step.id} className="tool-activity-details" summary={<summary>{row}</summary>}>
+          {() => stepDetails(step, onOpenFile)}
+        </LazyDetails>
+      ) : (
+        <div key={step.id}>{row}</div>
+      );
+    });
   return (
     <>
       {/* A single finished non-live step lists directly without a redundant 1-item group wrapper. */}
       {!live && merged.length === 1 && !running ? (
-        <div className="tool-flat-list">{rows}</div>
+        <div className="tool-flat-list">{renderRows()}</div>
       ) : (
-        <details className="tool-activity-group">
-          <summary className={`tool-group-summary${showThinking ? " tool-group-thinking" : ""}`}>
-            {!showThinking && <Icon size={13} aria-hidden="true" />}
-            <Shimmer
-              text={showThinking ? label : shown?.parts ? [shown.parts.before, shown.parts.name, shown.parts.after].filter(Boolean).join(" ") : label}
-              active={Boolean(running) || showThinking}
-              role={showThinking ? "status" : undefined}
-              className="tool-label"
-              title={label}
-            />
-            <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
-          </summary>
-          <div className="tool-group-items">{rows}</div>
-        </details>
+        <LazyDetails
+          className="tool-activity-group"
+          summary={
+            <summary className={`tool-group-summary${showThinking ? " tool-group-thinking" : ""}`}>
+              {!showThinking && <Icon size={13} aria-hidden="true" />}
+              <Shimmer
+                text={showThinking ? label : shown?.parts ? [shown.parts.before, shown.parts.name, shown.parts.after].filter(Boolean).join(" ") : label}
+                active={Boolean(running) || showThinking}
+                role={showThinking ? "status" : undefined}
+                className="tool-label"
+                title={label}
+              />
+              <ChevronRight className="tool-group-chevron" size="sm" aria-hidden="true" />
+            </summary>
+          }
+        >
+          {() => <div className="tool-group-items">{renderRows()}</div>}
+        </LazyDetails>
       )}
-      {live && made.length > 0 && <StepFiles files={made} root={root} onOpenFile={onOpenMedia ?? onOpenFile} />}
+      {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
     </>
   );
+}
+
+/** Whether `stepDetails` would render an expandable disclosure drawer for `step`. */
+function hasStepDetails(step: Tool, hasOpenFile: boolean): boolean {
+  if (step.detail || step.generation?.error?.provider) return true;
+  const { action, target } = step.step ?? {};
+  if (!target) return false;
+  if (action === "command" || action === "web_search" || action === "helper") return true;
+  if (action === "web_fetch") return /^https?:\/\//.test(target);
+  if (hasOpenFile && (action === "read" || action === "write" || action === "edit")) {
+    return !target.includes(", ") && !target.startsWith("/") && !target.startsWith("..");
+  }
+  return false;
 }
 
 /** What a step did, as fits its kind: the command and its output, the file it worked on, the page or search, the entry. */
@@ -1320,76 +1349,232 @@ function AudioArtifactTile({ url, name, onOpen }: { url: string; name: string; o
   );
 }
 
-/** Files steps made, as square tiles of one size: a picture or video itself, a model or sound matching Assets; each opens. */
-function StepFiles({ files, root, onOpenFile }: { files: string[]; root: string; onOpenFile?: (file: string) => void }) {
-  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
-  const [pixelated, setPixelated] = useState<ReadonlySet<string>>(() => new Set());
-  const addFileKey = (set: typeof setFailed, file: string) =>
-    set((prev) => {
-      const key = `${root}\0${file}`;
-      if (prev.has(key)) return prev;
-      const next = new Set(prev);
-      next.add(key);
-      return next;
+/** Unique files made by `steps`, paired with each file's latest step timestamp for cache-busting fallback. */
+function collectStepFiles(steps: Tool[]): { files: string[]; times: Map<string, string> } {
+  const times = new Map<string, string>();
+  const files: string[] = [];
+  for (const step of steps) {
+    for (const file of step.files ?? []) {
+      if (!times.has(file)) files.push(file);
+      times.set(file, step.at);
+    }
+  }
+  return { files, times };
+}
+
+async function imageBlobToPng(blob: Blob): Promise<Blob> {
+  if (blob.type === "image/png") return blob;
+  const canvas = document.createElement("canvas");
+  if (blob.type !== "image/svg+xml" && typeof createImageBitmap === "function") {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      try {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+      } finally {
+        bitmap.close();
+      }
+      return await new Promise<Blob>((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("no PNG"))), "image/png"));
+    } catch {
+      // Fall through to HTMLImageElement decoding.
+    }
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("image load failed"));
+      el.src = objectUrl;
     });
-  const visible = files.filter((file) => !failed.has(`${root}\0${file}`));
-  if (!visible.length) return null;
+    canvas.width = img.naturalWidth || img.width || 512;
+    canvas.height = img.naturalHeight || img.height || 512;
+    canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise<Blob>((resolve, reject) => canvas.toBlob((png) => (png ? resolve(png) : reject(new Error("no PNG"))), "image/png"));
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function fetchImageAsPng(url: string): Promise<Blob> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return imageBlobToPng(await response.blob());
+}
+
+/** Right-click Copy image / Save image context menu for chat image thumbnails. */
+function useChatImageMenu(url: string, name: string, enabled = true) {
+  const toast = useToast();
+  const items = useMemo<MenuEntry[]>(
+    () => [
+      {
+        label: t("chat.copyImage"),
+        icon: <Copy size="sm" />,
+        onSelect: () => {
+          const copyImage = async () => {
+            if (window.isSecureContext && typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
+              const pngPromise = fetchImageAsPng(url);
+              try {
+                // Pass the PNG promise synchronously into ClipboardItem so Safari/WebKit keeps the user gesture.
+                await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
+                toast({ title: t("imageViewer.copied"), tone: "success" });
+                return;
+              } catch {
+                try {
+                  const blob = await pngPromise;
+                  await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+                  toast({ title: t("imageViewer.copied"), tone: "success" });
+                  return;
+                } catch {
+                  // Fall through to URL fallback.
+                }
+              }
+            }
+            if (await copyText(new URL(url, location.href).href)) toast({ title: t("common.copied") });
+            else toast({ title: t("imageViewer.copyFailed"), tone: "danger" });
+          };
+          void copyImage();
+        },
+      },
+      {
+        label: t("chat.saveImage"),
+        icon: <Download size="sm" />,
+        onSelect: () => download(url, name),
+      },
+    ],
+    [name, toast, url],
+  );
+  return useContextMenu(items, { disabled: !enabled, contained: true });
+}
+
+function ChatUserImage({ url, name, label, onOpen }: { url: string; name: string; label: string; onOpen?: () => void }) {
+  const { onContextMenu, menu } = useChatImageMenu(url, name, true);
+  return (
+    <>
+      {onOpen ? (
+        <button type="button" className="user-message-image-open" aria-label={label} onClick={onOpen} onContextMenu={onContextMenu}>
+          <img src={url} alt={label} loading="lazy" decoding="async" />
+        </button>
+      ) : (
+        <img src={url} alt={label} loading="lazy" decoding="async" onContextMenu={onContextMenu} />
+      )}
+      {menu}
+    </>
+  );
+}
+
+/** One generated media tile in a chat turn, using bounded image/video thumbnails and versioned 3D stills. */
+function StepFileTile({
+  file,
+  root,
+  version,
+  stepAt,
+  onOpenFile,
+}: {
+  file: string;
+  root: string;
+  version?: string;
+  stepAt?: string;
+  onOpenFile?: (file: string) => void;
+}) {
+  const tileRef = useRef<HTMLDivElement>(null);
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const [pixelatedSrc, setPixelatedSrc] = useState<string>();
+  const name = file.split("/").at(-1) ?? file;
+  const url = fileUrl(root, file, version);
+  const isPicture = PICTURE.test(file);
+  const isVideo = VIDEO.test(file);
+  const isModel = MODEL.test(file);
+  const isAudio = AUDIO.test(file);
+  const wantsThumb = isPicture || isVideo;
+  const thumb = useMediaThumbnail(tileRef, wantsThumb ? url : undefined, isVideo ? "video" : "image", {
+    rootMargin: "160px",
+    trackExit: true,
+  });
+  const imageMenu = useChatImageMenu(url, name, isPicture);
+
+  if (isPicture && (failedUrl === url || thumb.failed)) return null;
+  if (isAudio) {
+    return (
+      <div ref={tileRef} className="tool-artifact-tile">
+        <AudioArtifactTile url={url} name={name} onOpen={onOpenFile ? () => onOpenFile(file) : undefined} />
+      </div>
+    );
+  }
+  const Kind = isModel ? Box : isVideo ? Film : FileText;
+  const tile = isPicture ? (
+    thumb.src ? (
+      <img
+        src={thumb.src}
+        alt={name}
+        loading="lazy"
+        decoding="async"
+        className={pixelatedSrc === thumb.src ? "is-pixelated" : undefined}
+        onLoad={(event) => {
+          const { naturalWidth, naturalHeight } = event.currentTarget;
+          if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) setPixelatedSrc(thumb.src);
+        }}
+        onError={() => setFailedUrl(url)}
+      />
+    ) : (
+      <CategoryMark category="image" size={20} />
+    )
+  ) : isVideo ? (
+    <>
+      {thumb.src ? (
+        <img src={thumb.src} alt={name} className="is-cover" loading="lazy" decoding="async" />
+      ) : (
+        <span className="tool-artifact-kind">
+          <Film size="lg" aria-hidden="true" />
+        </span>
+      )}
+      <span className="tool-artifact-badge" aria-hidden="true">
+        <Play size="xs" />
+      </span>
+    </>
+  ) : isModel && viewable(file) ? (
+    <ModelStill url={url} version={version ?? stepAt ?? file} />
+  ) : (
+    <span className="tool-artifact-kind">
+      <Kind size="lg" aria-hidden="true" />
+      <span className="tool-artifact-name">{name}</span>
+    </span>
+  );
+  return (
+    <div ref={tileRef} className={`tool-artifact-tile${isPicture ? " tool-artifact-tile-image" : ""}`} onContextMenu={isPicture ? imageMenu.onContextMenu : undefined}>
+      {onOpenFile ? (
+        <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={() => onOpenFile(file)}>
+          {tile}
+        </button>
+      ) : (
+        tile
+      )}
+      {isPicture ? imageMenu.menu : null}
+    </div>
+  );
+}
+
+/** Files steps made, as square tiles of one size: a picture or video poster, a model still or sound matching Assets; each opens. */
+function StepFiles({
+  files,
+  root,
+  fileVersions,
+  stepTimes,
+  onOpenFile,
+}: {
+  files: string[];
+  root: string;
+  fileVersions?: ReadonlyMap<string, string>;
+  stepTimes?: ReadonlyMap<string, string>;
+  onOpenFile?: (file: string) => void;
+}) {
+  if (!files.length) return null;
   return (
     <div className="tool-artifact-strip">
-      {visible.map((file) => {
-        const name = file.split("/").at(-1) ?? file;
-        const url = fileUrl(root, file);
-        const isPicture = PICTURE.test(file);
-        const isVideo = VIDEO.test(file);
-        const isModel = MODEL.test(file);
-        const isAudio = AUDIO.test(file);
-        if (isAudio) {
-          return (
-            <div key={file} className="tool-artifact-tile">
-              <AudioArtifactTile url={url} name={name} onOpen={onOpenFile ? () => onOpenFile(file) : undefined} />
-            </div>
-          );
-        }
-        const Kind = isModel ? Box : isVideo ? Film : FileText;
-        const tile = isPicture ? (
-          <img
-            src={url}
-            alt={name}
-            loading="lazy"
-            className={pixelated.has(`${root}\0${file}`) ? "is-pixelated" : undefined}
-            onLoad={(event) => {
-              const { naturalWidth, naturalHeight } = event.currentTarget;
-              if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) addFileKey(setPixelated, file);
-            }}
-            onError={() => addFileKey(setFailed, file)}
-          />
-        ) : isVideo ? (
-          <>
-            <video src={url} muted preload="metadata" onError={() => addFileKey(setFailed, file)} />
-            <span className="tool-artifact-badge" aria-hidden="true">
-              <Play size="xs" />
-            </span>
-          </>
-        ) : isModel && viewable(file) ? (
-          <ModelStill url={url} version={file} />
-        ) : (
-          <span className="tool-artifact-kind">
-            <Kind size="lg" aria-hidden="true" />
-            <span className="tool-artifact-name">{name}</span>
-          </span>
-        );
-        return (
-          <div key={file} className={`tool-artifact-tile${isPicture ? " tool-artifact-tile-image" : ""}`}>
-            {onOpenFile ? (
-              <button type="button" className="tool-artifact-open" aria-label={t("chat.openFile", { name })} onClick={() => onOpenFile(file)}>
-                {tile}
-              </button>
-            ) : (
-              tile
-            )}
-          </div>
-        );
-      })}
+      {files.map((file) => (
+        <StepFileTile key={file} file={file} root={root} version={fileVersions?.get(file)} stepAt={stepTimes?.get(file)} onOpenFile={onOpenFile} />
+      ))}
     </div>
   );
 }
@@ -1401,17 +1586,51 @@ const ENDED = {
   signedOut: ["chat.endedSignedOut", "chat.endedSignedOutHint"],
 } as const;
 
+function formatDiagnostics(text: string, diagnostics: ChatErrorDiagnostics): string {
+  const lines: string[] = [];
+  if (diagnostics.status !== undefined) lines.push(`status: ${diagnostics.status}`);
+  if (diagnostics.provider) lines.push(`provider: ${diagnostics.provider}`);
+  if (diagnostics.model) lines.push(`model: ${diagnostics.model}`);
+  if (diagnostics.requestId) lines.push(`request_id: ${diagnostics.requestId}`);
+  if (diagnostics.proxy) lines.push(`proxy: ${diagnostics.proxy}`);
+  if (diagnostics.retries !== undefined) lines.push(`retries: ${diagnostics.retries}`);
+  if (diagnostics.code) lines.push(`code: ${diagnostics.code}`);
+  if (diagnostics.detail) lines.push(`detail: ${diagnostics.detail}`);
+  else if (text.trim()) lines.push(`message: ${text.trim()}`);
+  return lines.join("\n");
+}
+
+function ChatDiagnostics({ text, diagnostics }: { text: string; diagnostics: ChatErrorDiagnostics }) {
+  const { copied, copy } = useCopied();
+  const formatted = useMemo(() => formatDiagnostics(text, diagnostics), [text, diagnostics]);
+  return (
+    <Disclosure className="chat-diagnostics" summary={t("chat.showDetails")}>
+      <pre className="chat-diagnostics-pre">{formatted}</pre>
+      <Button
+        size="sm"
+        variant="ghost"
+        className={copied ? "is-copied" : undefined}
+        icon={copied ? <Check size="xs" /> : <Copy size="xs" />}
+        onClick={() => void copy(formatted)}
+      >
+        {t(copied ? "common.copied" : "chat.copyDetails")}
+      </Button>
+    </Disclosure>
+  );
+}
+
 /**
  * A turn that ended on an error, as OhMyGame shows one: what happened and what to do; the agent's own words behind
  * Details. The latest turn's can send its message again, and one at a usage limit go on once it resets.
  */
-function TurnError({ item, retry, agent, limitScheduled, onScheduleLimit }: { item: ChatItem & { kind: "note" }; retry?: () => void; agent?: string; limitScheduled: boolean; onScheduleLimit: () => void }) {
+function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }: { item: ChatItem & { kind: "note" }; retry?: () => void; agent?: string; afterLimitScheduled: boolean; onScheduleLimit: () => void }) {
   const [open, setOpen] = useState(false);
   const { copied, copy } = useCopied();
+  const hasDiagnostics = Boolean(item.diagnostics);
   const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
   const [title, hint] = ENDED[kind];
   const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
-  const scheduled = limitScheduled;
+  const scheduled = afterLimitScheduled;
   const limitReset = kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
   const urlMatch = /https:\/\/[^\s<>()]+/i.exec(item.text);
   const rawUrl = urlMatch?.[0].replace(/["'`}\]).,;:!?]+$/, "");
@@ -1435,9 +1654,11 @@ function TurnError({ item, retry, agent, limitScheduled, onScheduleLimit }: { it
         <DangerCircle size="sm" aria-hidden="true" />
         <strong>{t(title)}</strong>
         <span className="agent-error-spacer" />
-        <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-          {t("chat.showDetails")}
-        </Button>
+        {!hasDiagnostics ? (
+          <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+            {t("chat.showDetails")}
+          </Button>
+        ) : null}
       </div>
       {kind === "failed" ? (
         <p className="agent-error-preview" title={item.text}>
@@ -1445,7 +1666,9 @@ function TurnError({ item, retry, agent, limitScheduled, onScheduleLimit }: { it
         </p>
       ) : null}
       <p className="agent-error-text">{t(hint, { time: resets })}</p>
-      {open ? (
+      {item.diagnostics ? (
+        <ChatDiagnostics text={item.text} diagnostics={item.diagnostics} />
+      ) : open ? (
         <dl className="agent-error-rows">
           <div>
             <dt>{t("chat.agentSaid")}</dt>
@@ -1453,7 +1676,7 @@ function TurnError({ item, retry, agent, limitScheduled, onScheduleLimit }: { it
           </div>
         </dl>
       ) : null}
-      {retry || open || recovery || billingUrl ? (
+      {retry || (!hasDiagnostics && open) || recovery || billingUrl ? (
         <div className="agent-error-actions">
           {retry ? (
             <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} onClick={retry}>
@@ -1475,7 +1698,7 @@ function TurnError({ item, retry, agent, limitScheduled, onScheduleLimit }: { it
               {recovery.label}
             </Button>
           ) : null}
-          {open ? (
+          {!hasDiagnostics && open ? (
             <Button size="sm" variant="ghost" className={copied ? "is-copied" : undefined} onClick={() => void copy(item.text)}>
               {t(copied ? "common.copied" : "chat.copyDetails")}
             </Button>
@@ -1793,21 +2016,27 @@ function AnswersAt({ at }: { at: string }) {
 /** Questions answered or skipped, in the chat: folded, opening to each question and its answer, as OhMyGame's. */
 function QuestionsOutcome({ item }: { item: ChatItem & { kind: "questions" } }) {
   return (
-    <details className="questionnaire-outcome">
-      <summary className={`timeline-event timeline-event-expandable${item.answers ? "" : " timeline-event-muted"}`}>
-        <ChatSquare size="sm" aria-hidden="true" />
-        <span>{t(item.auto ? "questionnaire.answeredAuto" : item.answers ? "questionnaire.answered" : "questionnaire.notAnswered")}</span>
-        <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
-      </summary>
-      <dl className="questionnaire-answers">
-        {item.questions.map((question) => (
-          <div key={question.id}>
-            <dt>{question.question}</dt>
-            {item.answers?.[question.id] ? <dd>{item.answers[question.id]!.join(", ")}</dd> : null}
-          </div>
-        ))}
-      </dl>
-    </details>
+    <LazyDetails
+      className="questionnaire-outcome"
+      summary={
+        <summary className={`timeline-event timeline-event-expandable${item.answers ? "" : " timeline-event-muted"}`}>
+          <ChatSquare size="sm" aria-hidden="true" />
+          <span>{t(item.auto ? "questionnaire.answeredAuto" : item.answers ? "questionnaire.answered" : "questionnaire.notAnswered")}</span>
+          <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" />
+        </summary>
+      }
+    >
+      {() => (
+        <dl className="questionnaire-answers">
+          {item.questions.map((question) => (
+            <div key={question.id}>
+              <dt>{question.question}</dt>
+              {item.answers?.[question.id] ? <dd>{item.answers[question.id]!.join(", ")}</dd> : null}
+            </div>
+          ))}
+        </dl>
+      )}
+    </LazyDetails>
   );
 }
 

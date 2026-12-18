@@ -105,8 +105,14 @@ pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, wi
             });
             let loaded = before.as_ref().is_some_and(|(_, loaded)| *loaded);
             match before {
-                Some((shown, _)) if shown.url != url => view.navigate(address).map_err(|cause| cause.to_string())?,
-                Some((shown, _)) if shown.reload != reload => view.reload().map_err(|cause| cause.to_string())?,
+                Some((shown, _)) if shown.url != url => {
+                    crate::clear_crash_history(&label);
+                    view.navigate(address).map_err(|cause| cause.to_string())?;
+                }
+                Some((shown, _)) if shown.reload != reload => {
+                    crate::clear_crash_history(&label);
+                    view.reload().map_err(|cause| cause.to_string())?;
+                }
                 _ => {}
             }
             view.set_position(position).map_err(|cause| cause.to_string())?;
@@ -115,6 +121,7 @@ pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, wi
         }
         None if !visible => Ok(()),
         None => {
+            crate::clear_crash_history(&label);
             showing(|map| map.insert(label.clone(), Shown { url, reload, visible, loaded: false }));
             let view = webview.window().add_child(builder(webview.app_handle(), &label, address), position, size).map_err(|cause| cause.to_string())?;
             #[cfg(target_os = "macos")]
@@ -296,6 +303,7 @@ pub fn game_remove(webview: Webview) -> Result<(), String> {
     crate::require_page(&webview)?;
     let label = label_for(&webview);
     remove(webview.app_handle(), &label);
+    crate::clear_crash_history(&label);
     Ok(())
 }
 
@@ -307,6 +315,48 @@ pub fn remove(app: &tauri::AppHandle, label: &str) {
     if let Some(view) = app.get_webview(label) {
         let _ = view.close();
     }
+}
+
+/// Handles a `game-*` child WebView whose content process terminated.
+/// When `reload` is true, marks it unloaded (so the page's loading screen stands in instead of a dead blank
+/// surface), emits `omg-game-crashed`, and reloads the view; if reloading fails or `reload` is false (crash-loop
+/// guard tripped), removes the crashed overlay view and notifies the parent page so the panel can recover cleanly.
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
+pub fn handle_process_terminated(app: &AppHandle, label: &str, reload: bool, reason: &str) {
+    #[cfg(target_os = "macos")]
+    mac::clear_pointer_lock_for_label(label);
+
+    let notify = |url: Option<&str>, reloading: bool| {
+        if let Some(page) = label.strip_prefix(GAME).and_then(|page| app.get_webview(page)) {
+            let detail = serde_json::json!({ "url": url, "reloading": reloading, "reason": reason });
+            let _ = page.eval(format!("dispatchEvent(new CustomEvent('omg-game-crashed', {{ detail: {detail} }}))"));
+        }
+    };
+
+    if reload {
+        if let Some(view) = app.get_webview(label) {
+            let state = showing(|map| {
+                map.get_mut(label).map(|shown| {
+                    shown.loaded = false;
+                    (shown.url.clone(), shown.visible)
+                })
+            });
+            if let Some((url, visible)) = state {
+                let _ = set_visible(&view, visible, false);
+                if view.reload().is_ok() {
+                    notify(Some(&url), true);
+                    return;
+                }
+            } else if view.reload().is_ok() {
+                notify(None, true);
+                return;
+            }
+        }
+    }
+
+    let url = showing(|map| map.get(label).map(|shown| shown.url.clone()));
+    remove(app, label);
+    notify(url.as_deref(), false);
 }
 
 /// The window whose page fills it with its game in full screen: whether it was full screen already (it stays so
@@ -361,6 +411,7 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         tauri::WindowEvent::Destroyed => {
             let label = format!("{GAME}{}", window.label());
             showing(|map| map.remove(&label));
+            crate::clear_crash_history(&label);
             #[cfg(target_os = "macos")]
             mac::forget_label(&label);
             filling(|each| {
@@ -518,6 +569,17 @@ mod mac {
             .as_mut()
             .and_then(|views| views.remove(label));
         if let Some(ptr) = removed {
+            crate::webkit::clear_pointer_lock(ptr);
+        }
+    }
+
+    pub fn clear_pointer_lock_for_label(label: &str) {
+        let ptr = VIEWS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(|views| views.get(label).copied());
+        if let Some(ptr) = ptr {
             crate::webkit::clear_pointer_lock(ptr);
         }
     }
