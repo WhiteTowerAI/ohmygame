@@ -2422,6 +2422,68 @@ describe("with the engine", () => {
     expect(omg("device", "list").stdout).toBe("No paired devices. `omg device pair` pairs a phone.");
   });
 
+  test("telemetry.enabled controls usage data and crash reports end-to-end across CLI and engine", async () => {
+    const captured: { url: string; body: string }[] = [];
+    const receiver = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        captured.push({ url: req.url ?? "", body: Buffer.concat(chunks).toString("utf8") });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end('{"status":1}');
+      });
+    });
+    await new Promise<void>((resolve) => receiver.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = receiver.address() as { port: number };
+    const own = path.join(home, "telemetry-e2e");
+    const games = path.join(own, "games");
+    mkdirSync(games, { recursive: true });
+    const env = {
+      OMG_POSTHOG_KEY: "phc_cli_test",
+      OMG_POSTHOG_HOST: `http://127.0.0.1:${port}`,
+      OMG_SENTRY_DSN: `http://pubkey@127.0.0.1:${port}/42`,
+    };
+    const options = { home: own, cwd: games, env };
+    try {
+      const status = JSON.parse(run(options, ["status", "--json"]).stdout).result.data;
+      expect(status.telemetry).toMatchObject({
+        enabled: true,
+        configured: { analytics: true, crashes: true },
+        posthogKey: "phc_cli_test",
+        posthogHost: `http://127.0.0.1:${port}`,
+        sentryDsn: `http://pubkey@127.0.0.1:${port}/42`,
+      });
+      expect(status.telemetry.deviceId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(run(options, ["new", "secret-project-name"]).code).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const events = captured
+        .filter((entry) => entry.url === "/capture/")
+        .map((entry) => JSON.parse(entry.body) as { event: string; distinct_id: string; properties: Record<string, unknown> });
+      expect(events.map((entry) => entry.event)).toContain("app_active");
+      expect(events.map((entry) => entry.event)).toContain("project_created");
+      expect(JSON.stringify(events)).not.toContain("secret-project-name");
+
+      // Turning telemetry off stops all further capture immediately and hides endpoints from status.
+      expect(run(options, ["config", "set", "telemetry.enabled", "off"]).code).toBe(0);
+      const beforeCount = captured.length;
+      const offStatus = JSON.parse(run(options, ["status", "--json"]).stdout).result.data;
+      expect(offStatus.telemetry).toEqual({ enabled: false, configured: { analytics: true, crashes: true } });
+      expect(run(options, ["new", "second-project"]).code).toBe(0);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(captured.length).toBe(beforeCount);
+
+      // DO_NOT_TRACK=1 disables telemetry even when telemetry.enabled is unset.
+      expect(run(options, ["stop", "--no-start"]).code).toBe(0);
+      expect(run(options, ["config", "unset", "telemetry.enabled"]).code).toBe(0);
+      expect(run(options, ["stop", "--no-start"]).code).toBe(0);
+      const dnt = JSON.parse(run({ ...options, env: { ...env, DO_NOT_TRACK: "1" } }, ["status", "--json"]).stdout).result.data;
+      expect(dnt.telemetry).toEqual({ enabled: false, envDisabled: true, configured: { analytics: true, crashes: true } });
+    } finally {
+      run(options, ["stop", "--no-start"]);
+      await new Promise<void>((resolve) => receiver.close(() => resolve()));
+    }
+  });
+
   // Windows won't delete a folder a program works in, and keeps it busy a moment after that program exits.
   test("a stopped engine leaves its home free to delete at once", () => {
     for (let round = 0; round < 3; round++) {

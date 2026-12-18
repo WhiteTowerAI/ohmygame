@@ -553,6 +553,12 @@ const zhCN: typeof en = {
       gameIcons: "游戏图标包",
       openCredit: "打开 {{name}}",
     },
+    usageData: {
+      title: "使用数据",
+      description: "帮助我们了解哪些功能好用、更快修复崩溃。不会发送提示词、项目文件和密钥。登录后仅关联你的 OhMyGame 账号 ID。",
+      toggle: "发送使用数据和崩溃报告",
+      envDisabled: "已被环境变量 OMG_NO_TELEMETRY 或 DO_NOT_TRACK 停用。",
+    },
     computerHint: "本机运行环境检查。",
     computerHintLocal: "脱敏诊断包不含密钥。",
     checkAgain: "再查一次",
@@ -2451,6 +2457,11 @@ const zhCN: typeof en = {
     ahead: "Beta 6 是新的开始，也会是最后一个测试版系列。下一个系列将去掉 Beta 的标签，让我们一起期待它。",
     sign: "OhMyGame 团队",
     start: "开始使用",
+  },
+  errorBoundary: {
+    title: "页面出了点问题",
+    description: "重新加载页面即可继续使用。",
+    reload: "重新加载",
   },
 };
 

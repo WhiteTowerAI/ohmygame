@@ -47,6 +47,10 @@ export interface ServerOptions {
   settled?: (ms: number) => Promise<void>;
   /** Called as each call starts. */
   onCall?: (entry: EntryDescriptor, cwd: string | undefined) => void;
+  /** Called right after a call creates a job, with the caller surface and validated input (for allowlisted telemetry). */
+  onJobStarted?: (jobId: string, entry: EntryDescriptor, surface: "cli" | "mcp" | "web" | "chat", input: unknown) => void;
+  /** Called on unexpected non-EngineError failures inside HTTP request handling. */
+  onUnexpectedError?: (cause: unknown) => void;
   /** A call from an outside agent through `omg mcp`, by the client's name; throws to refuse it. */
   onMcpClient?: (client: string) => void;
   /** Browser sign-in; without it only the bearer token works. */
@@ -86,6 +90,7 @@ export function createEngineServer(options: ServerOptions): Server {
 
   return createServer((request, response) => {
     handle(request, response).catch((cause) => {
+      if (!(cause instanceof EngineError)) options.onUnexpectedError?.(cause);
       if (!response.headersSent) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
       else response.destroy();
     });
@@ -255,6 +260,13 @@ export function createEngineServer(options: ServerOptions): Server {
     const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
     const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
     const generation = chat && /^gen_(image|video|audio|3d)$/.test(name) ? { chat, linked: false } : undefined;
+    const surface: "cli" | "mcp" | "web" | "chat" = chat
+      ? "chat"
+      : typeof mcpHeader === "string" && mcpHeader
+        ? "mcp"
+        : options.lan || Boolean(options.web?.allows(request))
+          ? "web"
+          : "cli";
     const state = options.jobs.start(
       name,
       async (signal, progress, jobId) => {
@@ -267,6 +279,7 @@ export function createEngineServer(options: ServerOptions): Server {
       about,
       generation,
     );
+    options.onJobStarted?.(state.id, entry.descriptor, surface, input);
     return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)), Boolean(generation));
   }
 

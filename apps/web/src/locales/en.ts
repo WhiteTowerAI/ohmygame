@@ -552,6 +552,12 @@ export default {
       gameIcons: "Game icon pack",
       openCredit: "Open {{name}}",
     },
+    usageData: {
+      title: "Usage data",
+      description: "Helps us see which features work and fix crashes faster. Prompts, project files, and keys are never sent. When signed in, it is linked by your OhMyGame account id only.",
+      toggle: "Send usage data and crash reports",
+      envDisabled: "Disabled by OMG_NO_TELEMETRY or DO_NOT_TRACK in the environment.",
+    },
     computerHint: "Environment checks on this computer.",
     computerHintLocal: "Redacted bundles omit keys.",
     checkAgain: "Check again",
@@ -2450,5 +2456,10 @@ export default {
     ahead: "Beta 6 is a new start, and the last beta series. The next series drops the beta label. We can't wait.",
     sign: "The OhMyGame team",
     start: "Get started",
+  },
+  errorBoundary: {
+    title: "Something went wrong",
+    description: "Reload the page to keep working.",
+    reload: "Reload",
   },
 };

@@ -6,6 +6,7 @@ import mark from "../brand/mark.svg";
 import { engine, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
+import { setTelemetryAccount } from "../telemetry.ts";
 import { Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "../icons.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator, useModal } from "../ui/index.ts";
@@ -27,6 +28,7 @@ function publishUser(user: User | null): void {
   userVersion++;
   refreshingUser = undefined;
   known = user;
+  setTelemetryAccount(user?.id ?? null);
   for (const listener of listeners) listener(known);
 }
 

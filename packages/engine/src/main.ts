@@ -8,7 +8,10 @@ import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { EngineRunningError, type RunningEngine, startEngine } from "./engine.ts";
+import { builtInDefaults, Config } from "./core/config.ts";
 import { DEFAULT_PORT } from "./core/listen.ts";
+import { Telemetry } from "./core/telemetry.ts";
+import { installedVersion, installRoot } from "./update/module.ts";
 import { claudeDriver } from "./chat/claude.ts";
 import { codexDriver } from "./chat/codex.ts";
 import { piDriver } from "./chat/pi.ts";
@@ -47,6 +50,8 @@ const idleMinutes = Number(values["idle-timeout"] ?? 0);
 async function main(): Promise<void> {
   const managed = process.send !== undefined;
   const testEntries = process.env.OMG_TEST_ENTRIES === "1";
+  const config = new Config(home, builtInDefaults());
+  const telemetry = new Telemetry({ home, config, version: installedVersion(installRoot()) });
   let running: RunningEngine | undefined;
   let shuttingDown = false;
   let crashing = false;
@@ -64,17 +69,20 @@ async function main(): Promise<void> {
     crashing = true;
     const detail = cause instanceof Error ? (cause.stack ?? cause.message) : String(cause);
     process.stderr.write(`[${new Date().toISOString()}] ${kind}: ${detail}\n`);
+    telemetry.captureException(cause, { level: "fatal", mechanism: kind });
     if (!running) {
-      process.exit(1);
+      void telemetry.flush(1_500).finally(() => process.exit(1));
       return;
     }
-    void Promise.race([running.close().catch(() => {}), new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())]).finally(() => process.exit(1));
+    void Promise.race([Promise.allSettled([running.close(), telemetry.flush(1_500)]), new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())]).finally(() => process.exit(1));
   };
   process.on("uncaughtException", (cause) => onFatal("uncaughtException", cause));
   process.on("unhandledRejection", (cause) => onFatal("unhandledRejection", cause));
   try {
     const engine = await startEngine({
       home,
+      config,
+      telemetry,
       port: values.port ? Number(values.port) : "last",
       // Everyone's engine on the same address, which the page keeps its choices for; test and dev homes pick their own.
       ...(path.resolve(home) === path.join(os.homedir(), ".ohmygame") ? { firstPort: DEFAULT_PORT } : {}),
@@ -118,6 +126,8 @@ async function main(): Promise<void> {
       process.stderr.write(`${cause.message}\n`);
       process.exit(3);
     }
+    telemetry.captureException(cause, { level: "fatal", mechanism: "startup" });
+    await telemetry.flush(1_500);
     throw cause;
   }
 }

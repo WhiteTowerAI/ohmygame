@@ -22,6 +22,7 @@ import { watchRuns } from "./run-alerts.ts";
 import { SignedOut } from "./pages/signed-out.tsx";
 import { Onboarding } from "./pages/onboarding.tsx";
 import { followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
+import { capturePageview, watchTelemetry } from "./telemetry.ts";
 import { LETTER, LETTER_KEY, UpdateLetter } from "./update-letter.tsx";
 
 function usePath(): string {
@@ -130,6 +131,12 @@ export function App() {
 
   // A run's end alerts wherever the page is, once signed in (the event stream needs it).
   useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);
+  // Usage data and crash reporting follow the engine's `telemetry.enabled` setting; skip `/login`, `/pair`, and `/shot/*`.
+  const shotPage = path.startsWith("/shot/");
+  useEffect(() => (signedIn && !authPage && !shotPage ? watchTelemetry() : undefined), [signedIn, authPage, shotPage]);
+  useEffect(() => {
+    if (signedIn && !authPage && !shotPage) capturePageview(path);
+  }, [signedIn, authPage, shotPage, path]);
   // This computer's choices, kept by the engine for all its pages; a phone keeps its own.
   useEffect(() => {
     if (!isLocal()) {

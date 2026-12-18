@@ -12,7 +12,7 @@
 
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
-import { engine } from "../engine.ts";
+import { engine, onNewEvents } from "../engine.ts";
 import { framelessWindow } from "../appearance.ts";
 import { t } from "../i18n.ts";
 import { follow, useSidebarLayout } from "../shell.tsx";
@@ -212,7 +212,12 @@ export function useConfig(): { loaded: boolean; value: (key: string) => string |
       setFailed(failure(cause));
     }
   }, []);
-  useEffect(() => void load(), [load]);
+  useEffect(() => {
+    void load();
+    return onNewEvents((event) => {
+      if (event.type === "config.changed") void load();
+    });
+  }, [load]);
   const list = settings ?? [];
   return {
     loaded: settings !== undefined,

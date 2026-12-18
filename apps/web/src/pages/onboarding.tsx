@@ -11,6 +11,7 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { type Language, language, setLanguage, t } from "../i18n.ts";
 import { ArrowLeft, ArrowRight, Check, ChevronDown, CirclePlus, ExternalLink, Globe2, Key, Palette as PaletteIcon, Spinner, X } from "../icons.ts";
+import { captureEvent } from "../telemetry.ts";
 import { Button, IconButton, Input, SearchInput, SegmentedControl } from "../ui/index.ts";
 import { CustomProviderDialog } from "./custom-provider.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
@@ -103,6 +104,14 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   const languageProviders = (providers ?? []).filter((each) => each.kinds.includes("language") && each.enabled !== false);
   const isProviderReady = (each: ProviderRow) => each.set || Boolean(each.custom);
   const ready = accountReady || agents.some(agentReady) || languageProviders.some(isProviderReady);
+  const completeOnboarding = (method?: "agent_cli" | "api_key" | "account" | "skipped") => {
+    if (!replaying) {
+      const connectMethod =
+        method ?? (accountReady ? "account" : agents.some(agentReady) ? "agent_cli" : languageProviders.some(isProviderReady) ? "api_key" : "skipped");
+      captureEvent("onboarding_completed", { connect_method: connectMethod });
+    }
+    onFinish();
+  };
 
   const popular = POPULAR[lang];
   const rank = (provider: ProviderRow) => (isProviderReady(provider) ? -1 : popular.includes(provider.id) ? popular.indexOf(provider.id) : popular.length);
@@ -259,7 +268,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                           {agent.needs === "signIn" ? (
                             <Button size="sm" onClick={() => {
                                 // Its sign-in is on the agent's settings page: the setup ends there.
-                                onFinish();
+                                completeOnboarding("agent_cli");
                                 navigate(`/settings/agents/${encodeURIComponent(agent.name)}`);
                               }}>
                               {t("sidebar.signIn")}
@@ -411,7 +420,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
             <ArrowRight size="sm" aria-hidden="true" />
           </Button>
         ) : (
-          <Button variant={ready ? "primary" : "secondary"} className="onboarding-cta" onClick={onFinish}>
+          <Button variant={ready ? "primary" : "secondary"} className="onboarding-cta" onClick={() => completeOnboarding()}>
             {replaying ? t("common.done") : ready ? t("onboarding.start") : t("onboarding.later")}
           </Button>
         )}
