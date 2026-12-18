@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
@@ -15,7 +16,11 @@ import { EventLog } from "../packages/engine/src/core/events.ts";
 import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
 import { mergeLines } from "../packages/engine/src/core/line-diff.ts";
-import { netFetch, normalizeProxyUrl, proxyProblem } from "../packages/engine/src/core/network.ts";
+import { fetchWithRetry, netFetch, normalizeProxyUrl, proxyProblem, readResponseBytes, readResponseText, ResponseTooLargeError } from "../packages/engine/src/core/network.ts";
+import { Account } from "../packages/engine/src/account/module.ts";
+import { removeFileWithRetry } from "../packages/engine/src/engine.ts";
+import { download as downloadPluginArchive, fetchReleaseMeta } from "../packages/engine/src/plugins/archive.ts";
+import { readIndex as readPluginIndex } from "../packages/engine/src/plugins/market.ts";
 import {
   captureDescendantGroups,
   execProgram,
@@ -1865,4 +1870,280 @@ setTimeout(() => {
     await new Promise((resolve) => setTimeout(resolve, 1200));
     expect(existsSync(path.join(slow, "dist/index.html"))).toBe(false);
   }, 30_000);
+
+  test("readResponseBytes, fetchWithRetry, market/archive retries, and streaming byte caps enforce limits and fail fast on 4xx", async () => {
+    const hits = new Map<string, number>();
+    let chunkedCount = 0;
+    const srv = createServer((req, res) => {
+      const pathname = (req.url ?? "/").split("?")[0]!;
+      const count = (hits.get(pathname) ?? 0) + 1;
+      hits.set(pathname, count);
+      if (pathname === "/flaky-503") {
+        if (count <= 2) return void res.writeHead(503).end("busy");
+        return void res.writeHead(200).end("recovered");
+      }
+      if (pathname === "/flaky-429") {
+        if (count === 1) return void res.writeHead(429, { "retry-after": "0" }).end("slow down");
+        return void res.writeHead(200).end("ok-after-429");
+      }
+      if (pathname === "/perm-400") return void res.writeHead(400).end("bad");
+      if (pathname === "/perm-401") return void res.writeHead(401).end("unauth");
+      if (pathname === "/perm-403") return void res.writeHead(403).end("forbidden");
+      if (pathname === "/perm-404") return void res.writeHead(404).end("missing");
+      if (pathname === "/chunked-huge") {
+        res.writeHead(200, { "transfer-encoding": "chunked" });
+        const chunk = Buffer.alloc(1024, 0x78);
+        const timer = setInterval(() => {
+          if (res.destroyed || res.writableEnded) return clearInterval(timer);
+          chunkedCount++;
+          res.write(chunk);
+          if (chunkedCount >= 64) {
+            clearInterval(timer);
+            res.end();
+          }
+        }, 5);
+        req.on("close", () => clearInterval(timer));
+        return;
+      }
+      if (pathname === "/plugins/index.json") {
+        if (count === 1) return void res.writeHead(503).end("retry");
+        const indexBody = Buffer.from(JSON.stringify({ schemaVersion: 3, versions: [], repositories: {}, featured: [] }));
+        const digest = createHash("sha256").update(indexBody).digest("hex");
+        return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ latest: "index.v3.json", sha256: digest }));
+      }
+      if (pathname === "/plugins/index.v3.json") {
+        return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ schemaVersion: 3, versions: [], repositories: {}, featured: [] }));
+      }
+      if (pathname === "/plugins/huge-pointer.json") {
+        res.writeHead(200, { "transfer-encoding": "chunked" });
+        const chunk = Buffer.alloc(16 * 1024, 0x61);
+        for (let i = 0; i < 8; i++) res.write(chunk);
+        return void res.end();
+      }
+      if (pathname === "/repos/acme/demo/releases/latest") {
+        if (count === 1) return void res.writeHead(502).end("bad gateway");
+        return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1.2.3", tarball_url: `${base}/archive.tar.gz` }));
+      }
+      if (pathname === "/repos/acme/missing/releases/latest") {
+        return void res.writeHead(404).end("{}");
+      }
+      if (pathname === "/huge-archive.tar.gz") {
+        return void res.writeHead(200, { "content-length": String(60 * 1024 * 1024) }).end();
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    const prevGh = process.env.OMG_GITHUB_API;
+    process.env.OMG_GITHUB_API = base;
+    try {
+      // 1. Streaming byte cap cancels chunked transfer early without Content-Length and handles null body safely.
+      const chunkedRes = await fetch(`${base}/chunked-huge`);
+      await expect(readResponseBytes(chunkedRes, 4096, "chunked")).rejects.toThrow(ResponseTooLargeError);
+      expect(chunkedCount).toBeLessThan(20);
+      expect((await readResponseBytes(new Response(null, { status: 204 }), 1024)).byteLength).toBe(0);
+      expect(await readResponseText(new Response("hello"), 1024)).toBe("hello");
+      await expect(readResponseText(new Response("too long"), 4, "body")).rejects.toThrow("body is larger than 4 bytes");
+
+      // 2. fetchWithRetry retries 503/429 and fails fast on permanent 4xx (400/401/403/404).
+      const recovered = await fetchWithRetry(`${base}/flaky-503`, undefined, { retries: 2, baseDelayMs: 10, maxDelayMs: 50 });
+      expect(await recovered.text()).toBe("recovered");
+      expect(hits.get("/flaky-503")).toBe(3);
+
+      const after429 = await fetchWithRetry(`${base}/flaky-429`, undefined, { retries: 2, baseDelayMs: 10, maxDelayMs: 50 });
+      expect(await after429.text()).toBe("ok-after-429");
+      expect(hits.get("/flaky-429")).toBe(2);
+
+      for (const status of [400, 401, 403, 404]) {
+        const res = await fetchWithRetry(`${base}/perm-${status}`, undefined, { retries: 2, baseDelayMs: 10, maxDelayMs: 50 });
+        expect(res.status).toBe(status);
+        await res.body?.cancel();
+        expect(hits.get(`/perm-${status}`)).toBe(1);
+      }
+
+      // 3. Plugin market index retries transient 503 and rejects oversized chunked pointers.
+      const marketHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-market-cap-")));
+      try {
+        const loaded = await readPluginIndex(marketHome, `${base}/plugins/index.json`, undefined, true);
+        expect(loaded.index.plugins).toEqual([]);
+        expect(hits.get("/plugins/index.json")).toBe(2);
+        await expect(readPluginIndex(marketHome, `${base}/plugins/huge-pointer.json`, undefined, true)).rejects.toThrow(/larger than/);
+      } finally {
+        rmSync(marketHome, { recursive: true, force: true, maxRetries: 20 });
+      }
+
+      // 4. Plugin archive fetchReleaseMeta retries 502, fails fast on 404, and download rejects >50 MB via header/streaming cap.
+      const meta = await fetchReleaseMeta("acme", "demo");
+      expect(meta).toMatchObject({ status: 200, tag: "v1.2.3", version: "1.2.3" });
+      expect(hits.get("/repos/acme/demo/releases/latest")).toBe(2);
+      await expect(fetchReleaseMeta("acme", "missing")).rejects.toMatchObject({ code: "not_found" });
+      expect(hits.get("/repos/acme/missing/releases/latest")).toBe(1);
+      await expect(downloadPluginArchive("acme", "demo", undefined, home, { url: `${base}/huge-archive.tar.gz` })).rejects.toMatchObject({
+        code: "invalid_input",
+        message: "The plugin's archive is larger than 50 MB",
+      });
+    } finally {
+      if (prevGh === undefined) delete process.env.OMG_GITHUB_API;
+      else process.env.OMG_GITHUB_API = prevGh;
+      srv.closeAllConnections();
+      srv.close();
+    }
+  });
+
+  test("Account unwraps network failures via fetchErrorReason with a network.proxy hint and never leaks secrets", async () => {
+    const acctHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-acct-net-")));
+    try {
+      const config = new Config(acctHome);
+      config.set("auth.url", "https://auth.example.test");
+      config.set("auth.key", "sb_publishable_test");
+      config.set("cloud.url", "https://cloud.example.test");
+
+      // 1. Nested undici-style fetch error with proxy password + auth secret echoed in cause.
+      const failingFetch: typeof fetch = async () => {
+        const cause = Object.assign(new Error("connect ECONNREFUSED https://pat:superSecretPass@127.0.0.1:7890 with tok-secret-999"), {
+          code: "ECONNREFUSED",
+        });
+        throw Object.assign(new TypeError("fetch failed"), { cause });
+      };
+      const account = new Account(acctHome, config, failingFetch);
+      await expect(account.sendCode("pat@example.com")).rejects.toMatchObject({
+        code: "unavailable",
+        retryable: true,
+        message: expect.stringMatching(/ECONNREFUSED[\s\S]*network\.proxy/),
+      });
+      try {
+        await account.sendCode("pat@example.com");
+      } catch (err) {
+        const msg = (err as Error).message;
+        expect(msg).not.toContain("superSecretPass");
+        expect(msg).toContain("https://pat:***@127.0.0.1:7890");
+      }
+
+      // 2. TimeoutError surfaces "timed out" + network.proxy hint.
+      const timingOutFetch: typeof fetch = async () => {
+        throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+      };
+      const timedAccount = new Account(acctHome, config, timingOutFetch);
+      await expect(timedAccount.sendCode("pat@example.com")).rejects.toMatchObject({
+        code: "unavailable",
+        retryable: true,
+        message: expect.stringMatching(/timed out[\s\S]*network\.proxy/),
+      });
+
+      // 3. Cloud rename network error unwraps cause, hints network.proxy, and never leaks the bearer access token.
+      const prevKeychain = process.env.OMG_KEYCHAIN;
+      process.env.OMG_KEYCHAIN = "file";
+      try {
+        writeFileSync(
+          path.join(acctHome, "account.json"),
+          JSON.stringify({
+            version: 1,
+            service: "https://auth.example.test",
+            accessToken: "secret-access-token-xyz",
+            refreshToken: "secret-refresh-token-xyz",
+            expiresAt: Math.floor(Date.now() / 1000) + 3600,
+            user: { id: "u1", name: "Pat" },
+          }),
+          { mode: 0o600 },
+        );
+        const cloudFailFetch: typeof fetch = async () => {
+          const cause = Object.assign(new Error("getaddrinfo ENOTFOUND cloud.example.test (Bearer secret-access-token-xyz)"), {
+            code: "ENOTFOUND",
+          });
+          throw Object.assign(new TypeError("fetch failed"), { cause });
+        };
+        const cloudAccount = new Account(acctHome, config, cloudFailFetch);
+        let caught: Error | undefined;
+        try {
+          await cloudAccount.rename("Captain Pat");
+        } catch (err) {
+          caught = err as Error;
+        }
+        expect(caught).toBeDefined();
+        expect(caught!.message).toContain("ENOTFOUND");
+        expect(caught!.message).toContain("network.proxy");
+        expect(caught!.message).not.toContain("secret-access-token-xyz");
+      } finally {
+        if (prevKeychain === undefined) delete process.env.OMG_KEYCHAIN;
+        else process.env.OMG_KEYCHAIN = prevKeychain;
+      }
+    } finally {
+      rmSync(acctHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("engine lock retries transient Windows EPERM/EBUSY removals and reclaims stale locks from recycled live PIDs via /v1/health", async () => {
+    // 1. removeFileWithRetry retries transient EPERM and EBUSY failures before succeeding, and fails fast on non-transient errors.
+    let tries = 0;
+    removeFileWithRetry("ignored.lock", {
+      retries: 5,
+      delayMs: 1,
+      remove: () => {
+        tries++;
+        if (tries === 1) throw Object.assign(new Error("locked"), { code: "EPERM" });
+        if (tries === 2) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      },
+    });
+    expect(tries).toBe(3);
+
+    let fatalTries = 0;
+    expect(() =>
+      removeFileWithRetry("ignored.lock", {
+        retries: 5,
+        delayMs: 1,
+        remove: () => {
+          fatalTries++;
+          throw Object.assign(new Error("is a directory"), { code: "EISDIR" });
+        },
+      }),
+    ).toThrow("is a directory");
+    expect(fatalTries).toBe(1);
+
+    // 2. Spawn an unrelated live dummy process to simulate a recycled OS PID.
+    const { spawn } = await import("node:child_process");
+    const dummy = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    await new Promise((resolve) => dummy.once("spawn", resolve));
+    const pidReuseHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-pid-reuse-")));
+    mkdirSync(path.join(pidReuseHome, "run"), { recursive: true });
+    const dummyServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, pid: dummy.pid! + 9999 }));
+    });
+    await new Promise<void>((resolve) => dummyServer.listen(0, "127.0.0.1", resolve));
+    const wrongServerUrl = `http://127.0.0.1:${(dummyServer.address() as AddressInfo).port}`;
+    try {
+      // 2a. Recycled live PID + endpoint.json pointing to a dead port -> /v1/health fails immediately -> reclaims lock and starts!
+      writeFileSync(path.join(pidReuseHome, "run/engine.lock"), `${dummy.pid}\n`);
+      writeFileSync(
+        path.join(pidReuseHome, "run/endpoint.json"),
+        JSON.stringify({ protocolVersion: 1, url: "http://127.0.0.1:1", token: "stale", pid: dummy.pid, startedAt: new Date().toISOString() }),
+      );
+      const started1 = await startEngine({ home: pidReuseHome });
+      await started1.close();
+
+      // 2b. Recycled live PID + endpoint.json pointing to a server answering a different PID -> reclaims lock and starts!
+      writeFileSync(path.join(pidReuseHome, "run/engine.lock"), `${dummy.pid}\n`);
+      writeFileSync(
+        path.join(pidReuseHome, "run/endpoint.json"),
+        JSON.stringify({ protocolVersion: 1, url: wrongServerUrl, token: "stale", pid: dummy.pid, startedAt: new Date().toISOString() }),
+      );
+      const started2 = await startEngine({ home: pidReuseHome });
+      await started2.close();
+
+      // 2c. Recycled live PID + no endpoint.json + aged lock file -> reclaims lock immediately and starts!
+      const lockPath = path.join(pidReuseHome, "run/engine.lock");
+      writeFileSync(lockPath, `${dummy.pid}\n`);
+      const past = new Date(Date.now() - 10_000);
+      utimesSync(lockPath, past, past);
+      const started3 = await startEngine({ home: pidReuseHome });
+      // While started3 is genuinely running and answering /v1/health, a second engine is still refused!
+      await expect(startEngine({ home: pidReuseHome })).rejects.toBeInstanceOf(EngineRunningError);
+      await started3.close();
+    } finally {
+      dummyServer.closeAllConnections();
+      dummyServer.close();
+      dummy.kill();
+      await new Promise<void>((resolve) => (dummy.exitCode !== null || dummy.signalCode !== null ? resolve() : dummy.once("exit", () => resolve())));
+      rmSync(pidReuseHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
 });

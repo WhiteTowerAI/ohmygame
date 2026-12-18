@@ -187,10 +187,10 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
   };
 }
 
-/** A plugin's commands as an agent is told them, without those only its pages use. */
+/** A plugin's commands as an agent is told them, without media providers, secrets, or page-only entries. */
 const commandsOf = (plugin: string, entries: EntryDescriptor[]) =>
   entries
-    .filter((entry) => entry.command[0] === plugin && entry.agents !== false)
+    .filter((entry) => entry.command[0] === plugin && !entry.provides && entry.agents !== false && entry.risk !== "secret")
     .map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`)
     .join("; ");
 

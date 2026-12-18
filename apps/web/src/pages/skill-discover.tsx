@@ -17,6 +17,7 @@ export interface MarketSkill {
   name: string;
   displayName?: Record<string, string>;
   publisher: string;
+  repository?: string;
   description: string;
   summary?: Record<string, string>;
   categories: string[];
@@ -30,6 +31,8 @@ export interface MarketSkill {
 
 export interface MarketCollection {
   id: string;
+  publisher?: string;
+  repository?: string;
   title: string;
   displayName?: Record<string, string>;
   description: string;
@@ -52,10 +55,31 @@ export const localizedText = (map: Record<string, string> | undefined, fallback:
 /** Joins every locale entry so search matches English, Chinese, and canonical slugs alike. */
 export const searchableWords = (map: Record<string, string> | undefined) => (map ? Object.values(map).join(" ") : "");
 
+const GITHUB_REPO_SLUG = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
+
+/** Formats a Skill market publisher handle with a single leading `@`. */
+export const publisherHandle = (publisher: string) => (publisher.startsWith("@") ? publisher : `@${publisher}`);
+
+/** Validated GitHub repository link from `owner/repo` or `https://github.com/owner/repo`. */
+export function skillRepoLink(repository: string | undefined): { href: string; label: string } | undefined {
+  if (!repository) return undefined;
+  const trimmed = repository.trim();
+  if (!trimmed) return undefined;
+  if (GITHUB_REPO_SLUG.test(trimmed)) return { href: `https://github.com/${trimmed}`, label: trimmed };
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" || parsed.hostname.toLowerCase() !== "github.com") return undefined;
+    const slug = parsed.pathname.replace(/^\/+|\/+$/g, "");
+    return GITHUB_REPO_SLUG.test(slug) ? { href: `https://github.com/${slug}`, label: slug } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Where Install puts it: for every project, or one project's own. */
 export type Target = { scope: "global" } | { scope: "project"; root: string };
 
-type Open = { collection: string } | { skill: string };
+type Open = { collection: string; member?: string } | { skill: string };
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const conflict = (cause: unknown) => (cause as { body?: { code?: string } }).body?.code === "conflict";
@@ -146,7 +170,31 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
   const inCollections = new Set((market.collections ?? []).flatMap((each) => each.skills));
   const loose = skills.filter((skill) => !inCollections.has(skill.id) && inCategory(skill) && matches(skill));
   const openCollection = open && "collection" in open ? market.collections?.find((each) => each.id === open.collection) : undefined;
+  const openCollectionMembers = openCollection ? membersOf(openCollection) : [];
+  const openMember = open && "collection" in open && open.member ? openCollectionMembers.find((skill) => skill.id === open.member) : undefined;
   const openSkill = open && "skill" in open ? skills.find((skill) => skill.id === open.skill) : undefined;
+  // Visible Discover card order (and member order inside a collection) for ← / → navigation in ModalPanel.
+  const cards: Open[] = [...collections.map((each): Open => ({ collection: each.id })), ...loose.map((skill): Open => ({ skill: skill.id }))];
+  let hasNav = false;
+  let onPrev: (() => void) | undefined;
+  let onNext: (() => void) | undefined;
+  if (openCollection && openMember) {
+    const memberIdx = openCollectionMembers.findIndex((each) => each.id === openMember.id);
+    if (openCollectionMembers.length > 1 && memberIdx >= 0) {
+      hasNav = true;
+      onPrev = memberIdx > 0 ? () => setOpen({ collection: openCollection.id, member: openCollectionMembers[memberIdx - 1]!.id }) : undefined;
+      onNext = memberIdx < openCollectionMembers.length - 1 ? () => setOpen({ collection: openCollection.id, member: openCollectionMembers[memberIdx + 1]!.id }) : undefined;
+    }
+  } else if (openCollection || openSkill) {
+    const cardIdx = cards.findIndex((card) =>
+      "collection" in card ? Boolean(openCollection && card.collection === openCollection.id) : Boolean(openSkill && card.skill === openSkill.id),
+    );
+    if (cards.length > 1 && cardIdx >= 0) {
+      hasNav = true;
+      onPrev = cardIdx > 0 ? () => setOpen(cards[cardIdx - 1]) : undefined;
+      onNext = cardIdx < cards.length - 1 ? () => setOpen(cards[cardIdx + 1]) : undefined;
+    }
+  }
   const done = (name: string, target: Target, collectionId?: string) => {
     setOpen(undefined);
     onInstalled(name, target, collectionId);
@@ -207,11 +255,28 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
         <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} />
       )}
       {openCollection ? (
-        <ModalPanel label={localizedText(openCollection.displayName, openCollection.title)} onClose={() => setOpen(undefined)}>
-          <CollectionView collection={openCollection} members={membersOf(openCollection)} all={skills} installed={installed} projects={projects} nameOf={nameOf} onInstalled={done} />
+        <ModalPanel
+          label={openMember ? localizedText(openMember.displayName, openMember.name) : localizedText(openCollection.displayName, openCollection.title)}
+          hasNav={hasNav}
+          onPrev={onPrev}
+          onNext={onNext}
+          onClose={() => setOpen(undefined)}
+        >
+          <CollectionView
+            collection={openCollection}
+            members={openCollectionMembers}
+            member={openMember}
+            all={skills}
+            installed={installed}
+            projects={projects}
+            nameOf={nameOf}
+            onOpenMember={(id) => setOpen({ collection: openCollection.id, ...(id ? { member: id } : {}) })}
+            onOpenSkill={(id) => setOpen({ skill: id })}
+            onInstalled={done}
+          />
         </ModalPanel>
       ) : openSkill ? (
-        <ModalPanel label={localizedText(openSkill.displayName, openSkill.name)} onClose={() => setOpen(undefined)}>
+        <ModalPanel label={localizedText(openSkill.displayName, openSkill.name)} hasNav={hasNav} onPrev={onPrev} onNext={onNext} onClose={() => setOpen(undefined)}>
           <SkillView
             skill={openSkill}
             all={skills}
@@ -230,28 +295,71 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
 }
 
 /** A collection, opened: its cover, what it is, Install for all of it, and its Skills, each opening in place. */
-function CollectionView({ collection, members, all, installed, projects, nameOf, onInstalled }: { collection: MarketCollection; members: MarketSkill[]; all: MarketSkill[]; installed: Set<string>; projects: Project[]; nameOf: (id: string) => string; onInstalled: (name: string, target: Target, collectionId?: string) => void }) {
-  const [inner, setInner] = useState<string>();
-  const skill = inner ? all.find(({ id }) => id === inner) : undefined;
+function CollectionView({
+  collection,
+  members,
+  member,
+  all,
+  installed,
+  projects,
+  nameOf,
+  onOpenMember,
+  onOpenSkill,
+  onInstalled,
+}: {
+  collection: MarketCollection;
+  members: MarketSkill[];
+  member?: MarketSkill;
+  all: MarketSkill[];
+  installed: Set<string>;
+  projects: Project[];
+  nameOf: (id: string) => string;
+  onOpenMember: (id?: string) => void;
+  onOpenSkill: (id: string) => void;
+  onInstalled: (name: string, target: Target, collectionId?: string) => void;
+}) {
   const title = localizedText(collection.displayName, collection.title);
   const description = localizedText(collection.summary, collection.description);
-  if (skill) return <SkillView skill={skill} all={all} installed={installed} projects={projects} nameOf={nameOf} back={{ label: title, onBack: () => setInner(undefined) }} onOpenSkill={setInner} onInstalled={(target) => onInstalled(skill.name, target)} />;
+  if (member) {
+    return (
+      <SkillView
+        skill={member}
+        all={all}
+        installed={installed}
+        projects={projects}
+        nameOf={nameOf}
+        partOf={collection}
+        back={{ label: title, onBack: () => onOpenMember(undefined) }}
+        onOpenSkill={(id) => (members.some((each) => each.id === id) ? onOpenMember(id) : onOpenSkill(id))}
+        onInstalled={(target) => onInstalled(member.name, target)}
+      />
+    );
+  }
   const lead = members.find(({ id }) => id === collection.id) ?? members[0];
+  const subtitle = [collection.publisher ? publisherHandle(collection.publisher) : undefined, t("skillDiscover.count", { count: members.length })].filter(Boolean).join(" · ");
+  const repo = skillRepoLink(collection.repository);
   return (
     <article className="skills-open">
       <div className="skills-open-main">
         <MarketCover cover={collection.cover} large />
         <header className="skills-open-title">
           <h1>{title}</h1>
-          <p>{t("skillDiscover.count", { count: members.length })}</p>
+          <p>{subtitle}</p>
         </header>
         <InstallMenu sources={members.map((each) => each.id)} label={t("skillDiscover.installCollection")} title={title} installed={members.every((each) => installed.has(each.id))} projects={projects} onInstalled={(target) => lead && onInstalled(lead.name, target, collection.id)} />
         <p className="skills-open-text">{description}</p>
+        {repo ? (
+          <p className="skills-open-text">
+            <a href={repo.href} title={repo.href} target="_blank" rel="noreferrer">
+              {repo.label}
+            </a>
+          </p>
+        ) : null}
       </div>
       <div className="skills-open-side">
         <section className="skills-open-section" aria-label={t("skillDiscover.collectionSkills")}>
           <h2>{t("skillDiscover.collectionSkills")}</h2>
-          <SkillRows skills={members} lead={lead?.id} installed={installed} onOpen={setInner} />
+          <SkillRows skills={members} lead={lead?.id} installed={installed} onOpen={(id) => onOpenMember(id)} />
         </section>
       </div>
     </article>
@@ -264,6 +372,7 @@ function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOp
   const title = localizedText(skill.displayName, skill.name);
   const description = localizedText(skill.summary, skill.description);
   const subtitle = [...(title !== skill.name ? [skill.name] : []), ...skill.categories.map(nameOf)].join(" · ");
+  const repo = skillRepoLink(skill.repository ?? partOf?.repository);
   return (
     <article className="skills-open">
       <div className="skills-open-main">
@@ -292,7 +401,17 @@ function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOp
           <h2>{t("skills.information")}</h2>
           <dl className="plugin-props skills-open-props">
             <dt>{t("skillDiscover.publisher")}</dt>
-            <dd>{skill.publisher}</dd>
+            <dd>{publisherHandle(skill.publisher)}</dd>
+            {repo ? (
+              <>
+                <dt>{t("skills.source")}</dt>
+                <dd>
+                  <a href={repo.href} title={repo.href} target="_blank" rel="noreferrer">
+                    {repo.label}
+                  </a>
+                </dd>
+              </>
+            ) : null}
             <dt>{t("skillDiscover.size")}</dt>
             <dd>{formatBytes(skill.size)}</dd>
             {skill.scripts ? (
@@ -301,7 +420,7 @@ function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOp
                 <dd>{t("skillDiscover.scriptsHint")}</dd>
               </>
             ) : null}
-            {partOf && onOpenCollection ? (
+            {partOf && !back && onOpenCollection ? (
               <>
                 <dt>{t("skillDiscover.partOf")}</dt>
                 <dd>

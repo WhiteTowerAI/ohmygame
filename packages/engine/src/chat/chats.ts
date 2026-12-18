@@ -8,8 +8,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
+import { normalizeProxyUrl, proxyInUse } from "../core/network.ts";
 import { inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
@@ -17,17 +18,20 @@ import { KeepAwake } from "../core/keep-awake.ts";
 import { expandTilde, shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { chosenSkillSync, PROJECT_FILE, projectFileText } from "../project/paths.ts";
-import { activeProjectPlugins, builtinSkill, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
+import { activeProjectPlugins, builtinSkill, PROJECT_SKILLS, readSkill, readSkillText, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
-import { type AgentDriver, type AgentLimit, type DriverSession, isSlashControlCommand } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
-import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, forgetProjectChats, handoffOf, listChats, MAX_LOADED_CHATS, readChat, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, takeSinkDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { addProjectPermission, clearProjectPermissions, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
 import { parseJson } from "../core/stored.ts";
 import { installedPlugins, MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
+
+/** Context notice delivered to the agent on the turn after an explicit user stop (never shown as visible user text). */
+export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped by the user before finishing.]";
 
 export const SKILL_LAB_PANEL = "ohmygame/skill-lab";
 export const SKILL_LAB_BASELINE_PANEL = "ohmygame/skill-lab-baseline";
@@ -168,6 +172,8 @@ interface Turn {
   unsaved?: boolean;
   /** Active transient retry notice (held in memory & SSE only, never written to `.jsonl`). */
   retrying?: { id: string; key: string };
+  /** Number of transient retry events reported by the driver during this turn. */
+  retries: number;
   progress(message: string): void;
   done(error?: string): void;
   /** What its `send` resolves with, once what it changed is noted too. */
@@ -735,19 +741,20 @@ export class Chats {
     });
   }
 
-  /** The `/` commands `agent` runs in `project`; none when its driver can't say. */
+  /** The `/` commands `agent` runs in `project`; merges agent-reported commands with project command/skill folders. */
   async commands(agent: string, project: string): Promise<ChatCommand[]> {
     const driver = this.#driver(agent);
-    if (!driver.commands) return [];
+    const local = discoverAgentCommands(agent, project);
+    if (!driver.commands) return local;
     const at = key(project, agent);
     const now = Date.now();
     const known = this.#commands.get(at);
-    if (known && now - known.at < COMMANDS_TTL_MS) return known.commands;
+    if (known && now - known.at < COMMANDS_TTL_MS) return mergeCommands(await known.commands, local);
     // Reuse commands already reported by a live session for this project + agent (avoids cold-spawning an ACP CLI).
     for (const chat of this.#chats.values()) {
       if (chat.project === project && chat.meta.agent === agent && chat.agent && !chat.restart && chat.agent.session.commands) {
         const live = await chat.agent.session.commands();
-        if (live) return live;
+        if (live) return mergeCommands(live, local);
       }
     }
     for (const [cachedKey, cached] of this.#commands) {
@@ -761,7 +768,7 @@ export class Chats {
     commands.catch(() => {
       if (this.#commands.get(at)?.commands === commands) this.#commands.delete(at);
     });
-    return commands;
+    return mergeCommands(await commands, local);
   }
 
   #driver(agent: string | undefined): AgentDriver {
@@ -884,6 +891,7 @@ export class Chats {
         toolStarted: new Map(),
         pendingFiles: [],
         fileHashes: new Map(),
+        retries: 0,
         progress,
         done: (error) => {
           clearTimeout(chat.turn?.stopTimer);
@@ -950,7 +958,12 @@ export class Chats {
       const skillsBefore = message.skill ? projectSkillFiles(chat.project) : undefined;
       // If the agent was already detached (e.g. stop forced close during snapshot), don't send to the dead session.
       if (chat.agent === agent) {
-        agent.session.send({ text: text + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+        // Tell the agent once when the previous turn was stopped by the user; keep slash control commands clean
+        // and leave the visible user chat item untouched.
+        const interrupted = !control && Boolean(chat.meta.interrupted);
+        if (interrupted) this.#clearInterrupted(chat);
+        const interruptedNote = interrupted ? (text ? `\n\n${INTERRUPTED_NOTICE}` : INTERRUPTED_NOTICE) : "";
+        agent.session.send({ text: text + interruptedNote + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
@@ -1325,11 +1338,12 @@ export class Chats {
     chat.meta.session = null;
     chat.meta.fork = from.fork ?? null;
     chat.meta.handoff = from.handoff ?? null;
+    chat.meta.interrupted = null;
     // The other agents' sessions went on past this point: one the chat goes back to starts again, told what was said.
     chat.meta.others = null;
     chat.canvasTold = undefined;
     chat.designTold = undefined;
-    appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff, others: null });
+    appendMeta(chat.project, chat.meta.id, { session: null, fork: chat.meta.fork, handoff: chat.meta.handoff, interrupted: null, others: null });
     const rewound = this.#add(chat, { kind: "rewound", from: id, edited: text !== undefined && text !== item.text });
     const images = (item.images ?? []).map((file) => path.join(chat.project, file));
     const files = (item.files ?? []).map((file) => path.join(chat.project, file));
@@ -1460,8 +1474,8 @@ export class Chats {
       if (since.some((each) => each.kind === "user")) handoff = handoffOf(since, BACK, changed.length ? `Files changed since: ${changed.slice(0, 50).join(", ")}${changed.length > 50 ? `, and ${changed.length - 50} more` : ""}. Read them again before relying on what you remember of them.` : "No project files changed since.", who, "What was said since you left");
     } else if (visible.some((each) => each.kind === "user")) handoff = handoffOf(visible, JOINED, AS_NOW, who);
     const resumed = back && chat.items.has(back.seen) ? back : undefined;
-    Object.assign(chat.meta, { session: resumed?.session ?? null, model: resumed?.model ?? null, effort: resumed?.effort ?? null, speed: resumed?.speed ?? null, fork: null, handoff, others });
-    appendMeta(chat.project, chat.meta.id, { agent: to, session: chat.meta.session, model: chat.meta.model, effort: chat.meta.effort, speed: chat.meta.speed, fork: null, handoff, others });
+    Object.assign(chat.meta, { session: resumed?.session ?? null, model: resumed?.model ?? null, effort: resumed?.effort ?? null, speed: resumed?.speed ?? null, fork: null, handoff, interrupted: null, others });
+    appendMeta(chat.project, chat.meta.id, { agent: to, session: chat.meta.session, model: chat.meta.model, effort: chat.meta.effort, speed: chat.meta.speed, fork: null, handoff, interrupted: null, others });
     return this.#add(chat, { kind: "switched", agent: to, from });
   }
 
@@ -1781,167 +1795,191 @@ export class Chats {
     let session: DriverSession;
     const labRun = isSkillLabPanel(chat.meta.panel) && Boolean(chosenSkillSync(chat.project));
     const runCwd = labRun ? ensureSkillSandbox(chat.project) : chat.project;
+    const sink: DriverSink = {
+      session: (id) => {
+        if (!live()) return;
+        pendingRestore = false;
+        if (chat.meta.session === id && !chat.meta.fork) return;
+        // A fork is made once: from here on the chat resumes the new session.
+        chat.meta.session = id;
+        chat.meta.fork = null;
+        try {
+          appendMeta(chat.project, chat.meta.id, { session: id, fork: null });
+        } catch (cause) {
+          this.#context.log(`chat ${chat.meta.id}: session not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+      },
+      mark: (mark) => {
+        if (live() && chat.turn) chat.turn.mark = mark;
+      },
+      limits: (limits) => {
+        this.#reportLimits(chat.meta.agent, limits, false);
+        if (live() && chat.turn && limits.some((limit) => limit.usedPercent >= 100 && limit.resetsAt !== undefined && limit.resetsAt * 1000 > Date.now())) {
+          chat.turn.limitHit = true;
+        }
+      },
+      text: (item, delta) => {
+        if (!live()) return;
+        const id = ours(item);
+        let stripper = chat.strippers.get(id);
+        if (!stripper) {
+          this.#flush(chat);
+          stripper = new ThinkingStripper();
+          chat.strippers.set(id, stripper);
+        }
+        const visible = stripper.push(delta);
+        if (!visible) return;
+        this.#clearRetrying(chat);
+        if (!chat.open.has(id)) {
+          chat.open.set(id, "");
+          this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+        }
+        const before = chat.open.get(id)!;
+        const text = before + visible;
+        chat.open.set(id, text);
+        this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: visible } satisfies ChatDeltaEvent);
+      },
+      plan: (item, text) => {
+        const cleaned = stripThinking(text);
+        if (!live() || !cleaned.trim()) return;
+        this.#clearRetrying(chat);
+        this.#flush(chat);
+        const id = ours(item);
+        this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "plan", text: cleaned });
+        chat.turn?.progress("Proposed a plan");
+      },
+      todos: (item, todos) => {
+        // An empty list clears one the turn has; it doesn't start one.
+        if (!live() || (!todos.length && !ids.has(item))) return;
+        this.#clearRetrying(chat);
+        this.#flush(chat);
+        const id = ours(item);
+        this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "todos", todos });
+      },
+      retrying: (item, message) => {
+        if (!live() || !chat.turn) return;
+        chat.turn.retries++;
+        this.#flush(chat);
+        const id = ours(item);
+        const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: message, about: "retrying" };
+        chat.turn.retrying = { id, key: item };
+        // Transient notice: emitted on SSE and held in memory while retrying, never written to `.jsonl`.
+        this.#publishItem(chat, this.#remember(chat, note));
+        chat.turn.progress(oneLine(message, 80));
+      },
+      tool: (item, title, status, detail, step) => {
+        if (!live()) return;
+        this.#clearRetrying(chat);
+        this.#flush(chat);
+        const id = ours(item);
+        if (status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
+        const started = chat.turn?.toolStarted.get(id);
+        if (status !== "running") chat.turn?.toolStarted.delete(id);
+        const existing = chat.items.get(id);
+        const receipt = status !== "running" && detail && generationReceipt(step, detail);
+        const job = receipt && this.#generationJob(chat, receipt);
+        const prevFiles = !job && existing?.kind === "tool" ? (existing.files ?? []) : [];
+        const pending = !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
+        const produced = !job && status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started, this.#hasVanishedTurnMedia(chat)) : [];
+        const viewed = !job && status === "done" ? readImageFiles(chat.project, step) : [];
+        const merged = uniqueLimited([...prevFiles, ...pending, ...produced, ...viewed], MAX_STEP_MEDIA);
+        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
+        const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
+        const changed = this.#reconcileTurnMedia(chat, tool) ?? tool;
+        this.#save(chat, changed);
+        chat.turn?.progress(title);
+      },
+      confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
+      questions: (questions, options) => (live() ? this.askQuestions(chat, questions, options) : Promise.resolve(undefined)),
+      ended: (outcome) => {
+        if (!live()) return;
+        this.#clearRetrying(chat);
+        this.#flush(chat);
+        this.#closeQuestions(chat);
+        this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done");
+        this.#reconcileTurnMedia(chat);
+        if (outcome.stopped && !chat.closing) {
+          this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
+          this.#markInterrupted(chat);
+        }
+        // At a usage limit only on the agent's own subscription (never OhMyGame relay models) and when the turn itself
+        // hit a limit (or reported a limit-related error), so stale cached 100% windows never misclassify network/403 errors.
+        const limitResets =
+          outcome.error && !outcome.signedOut && !isOwnModel(chat.meta.model ?? undefined) && (chat.turn?.limitHit || LIMIT_ERROR.test(outcome.error))
+            ? this.limitAt(chat.meta.agent)
+            : undefined;
+        let reportedError = outcome.error;
+        if (outcome.error) {
+          const { text, diagnostics } = this.#failurePayload(chat, sink, outcome.error, chat.turn?.retries ?? 0);
+          reportedError = text;
+          this.#add(chat, {
+            kind: "note",
+            text,
+            about: outcome.signedOut ? "signedOut" : limitResets ? "limit" : "error",
+            ...(limitResets ? { resets: new Date(limitResets).toISOString() } : {}),
+            ...(diagnostics ? { diagnostics } : {}),
+          });
+        } else {
+          takeSinkDiagnostics(sink);
+        }
+        // Known at once, not at the next minute's asking: the composer says how to sign in.
+        if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
+        if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
+        if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
+        if (pendingRestore && outcome.error && MISSING_SESSION.test(outcome.error)) {
+          resetLostRestore();
+          chat.restart = true;
+        } else if (!outcome.error) {
+          pendingRestore = false;
+        }
+        // Let go before the turn ends, so a queued message starts the agent again with the new settings.
+        if (chat.restart) this.#letGo(chat);
+        else this.#status(chat, "idle");
+        // Cut short by the limit, not a turn that finished as a window filled up.
+        if (limitResets !== undefined && !outcome.stopped && this.#context.config.get("chat.autoContinue").value !== "off") this.onLimit?.(chat, limitResets);
+        chat.turn?.done(reportedError);
+        if (chat.agent) this.#idleLater(chat);
+      },
+      exited: (error) => {
+        if (!live()) return;
+        this.#clearRetrying(chat);
+        this.#flush(chat);
+        chat.agent = undefined;
+        this.#closeQuestions(chat);
+        this.#finishRunningTools(chat, "failed");
+        this.#reconcileTurnMedia(chat);
+        // If a resumed or forked native session disappeared (e.g. pruned or folder moved), clear it and prepare a handoff so the next retry recovers.
+        if (pendingRestore && error && MISSING_SESSION.test(error)) resetLostRestore();
+        let reportedError = error;
+        if (error) {
+          const { text, diagnostics } = this.#failurePayload(chat, sink, error, chat.turn?.retries ?? 0);
+          reportedError = text;
+          this.#add(chat, { kind: "note", text, about: "error", ...(diagnostics ? { diagnostics } : {}) });
+        } else {
+          takeSinkDiagnostics(sink);
+        }
+        clearTimeout(chat.idle);
+        this.#status(chat, "off");
+        chat.turn?.done(reportedError ?? "The agent stopped.");
+        if (!chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
+      },
+    };
     try {
       session = driver.start(
-      {
-        cwd: runCwd,
-        ...(chat.meta.fork ? { fork: chat.meta.fork, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
-        ...(chat.meta.model ? { model: chat.meta.model } : {}),
-        permission: permissionOf(chat.meta),
-        ohmygameTools: () => this.#ohmygameTools(),
-        env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
-        ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
-        skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel), staging: stagingFolder(this.#context.home, chat.meta.id) },
-        mcp: mcpServers(this.#context.home).forAgents(),
-        ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
-        ...(this.#pluginInstructions(chat.project) ? { plugins: this.#pluginInstructions(chat.project) } : {}),
-      },
-      {
-        session: (id) => {
-          if (!live()) return;
-          pendingRestore = false;
-          if (chat.meta.session === id && !chat.meta.fork) return;
-          // A fork is made once: from here on the chat resumes the new session.
-          chat.meta.session = id;
-          chat.meta.fork = null;
-          try {
-            appendMeta(chat.project, chat.meta.id, { session: id, fork: null });
-          } catch (cause) {
-            this.#context.log(`chat ${chat.meta.id}: session not written: ${cause instanceof Error ? cause.message : String(cause)}`);
-          }
+        {
+          cwd: runCwd,
+          ...(chat.meta.fork ? { fork: chat.meta.fork, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
+          ...(chat.meta.model ? { model: chat.meta.model } : {}),
+          permission: permissionOf(chat.meta),
+          ohmygameTools: () => this.#ohmygameTools(),
+          env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
+          ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
+          skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel), staging: stagingFolder(this.#context.home, chat.meta.id) },
+          mcp: mcpServers(this.#context.home).forAgents(),
+          ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
+          ...(this.#pluginInstructions(chat.project) ? { plugins: this.#pluginInstructions(chat.project) } : {}),
         },
-        mark: (mark) => {
-          if (live() && chat.turn) chat.turn.mark = mark;
-        },
-        limits: (limits) => {
-          this.#reportLimits(chat.meta.agent, limits, false);
-          if (live() && chat.turn && limits.some((limit) => limit.usedPercent >= 100 && limit.resetsAt !== undefined && limit.resetsAt * 1000 > Date.now())) {
-            chat.turn.limitHit = true;
-          }
-        },
-        text: (item, delta) => {
-          if (!live()) return;
-          const id = ours(item);
-          let stripper = chat.strippers.get(id);
-          if (!stripper) {
-            this.#flush(chat);
-            stripper = new ThinkingStripper();
-            chat.strippers.set(id, stripper);
-          }
-          const visible = stripper.push(delta);
-          if (!visible) return;
-          this.#clearRetrying(chat);
-          if (!chat.open.has(id)) {
-            chat.open.set(id, "");
-            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
-          }
-          const before = chat.open.get(id)!;
-          const text = before + visible;
-          chat.open.set(id, text);
-          this.#context.publish("chat.delta", { chat: chat.meta.id, project: chat.project, item: id, offset: before.length, text: visible } satisfies ChatDeltaEvent);
-        },
-        plan: (item, text) => {
-          const cleaned = stripThinking(text);
-          if (!live() || !cleaned.trim()) return;
-          this.#clearRetrying(chat);
-          this.#flush(chat);
-          const id = ours(item);
-          this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "plan", text: cleaned });
-          chat.turn?.progress("Proposed a plan");
-        },
-        todos: (item, todos) => {
-          // An empty list clears one the turn has; it doesn't start one.
-          if (!live() || (!todos.length && !ids.has(item))) return;
-          this.#clearRetrying(chat);
-          this.#flush(chat);
-          const id = ours(item);
-          this.#save(chat, { id, at: chat.items.get(id)?.at ?? now(), kind: "todos", todos });
-        },
-        retrying: (item, message) => {
-          if (!live() || !chat.turn) return;
-          this.#flush(chat);
-          const id = ours(item);
-          const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: message, about: "retrying" };
-          chat.turn.retrying = { id, key: item };
-          // Transient notice: emitted on SSE and held in memory while retrying, never written to `.jsonl`.
-          this.#publishItem(chat, this.#remember(chat, note));
-          chat.turn.progress(oneLine(message, 80));
-        },
-        tool: (item, title, status, detail, step) => {
-          if (!live()) return;
-          this.#clearRetrying(chat);
-          this.#flush(chat);
-          const id = ours(item);
-          if (status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
-          const started = chat.turn?.toolStarted.get(id);
-          if (status !== "running") chat.turn?.toolStarted.delete(id);
-          const existing = chat.items.get(id);
-          const receipt = status !== "running" && detail && generationReceipt(step, detail);
-          const job = receipt && this.#generationJob(chat, receipt);
-          const prevFiles = !job && existing?.kind === "tool" ? (existing.files ?? []) : [];
-          const pending = !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
-          const produced = !job && status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started, this.#hasVanishedTurnMedia(chat)) : [];
-          const merged = uniqueLimited([...prevFiles, ...pending, ...produced], MAX_STEP_MEDIA);
-          const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
-          const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
-          const changed = this.#reconcileTurnMedia(chat, tool) ?? tool;
-          this.#save(chat, changed);
-          chat.turn?.progress(title);
-        },
-        confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
-        questions: (questions, options) => (live() ? this.askQuestions(chat, questions, options) : Promise.resolve(undefined)),
-        ended: (outcome) => {
-          if (!live()) return;
-          this.#clearRetrying(chat);
-          this.#flush(chat);
-          this.#closeQuestions(chat);
-          this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done");
-          this.#reconcileTurnMedia(chat);
-          if (outcome.stopped && !chat.closing) this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
-          // At a usage limit only on the agent's own subscription (never OhMyGame relay models) and when the turn itself
-          // hit a limit (or reported a limit-related error), so stale cached 100% windows never misclassify network/403 errors.
-          const limitResets =
-            outcome.error && !outcome.signedOut && !isOwnModel(chat.meta.model ?? undefined) && (chat.turn?.limitHit || LIMIT_ERROR.test(outcome.error))
-              ? this.limitAt(chat.meta.agent)
-              : undefined;
-          if (outcome.error) {
-            this.#add(chat, { kind: "note", text: outcome.error, about: outcome.signedOut ? "signedOut" : limitResets ? "limit" : "error", ...(limitResets ? { resets: new Date(limitResets).toISOString() } : {}) });
-          }
-          // Known at once, not at the next minute's asking: the composer says how to sign in.
-          if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
-          if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
-          if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
-          if (pendingRestore && outcome.error && MISSING_SESSION.test(outcome.error)) {
-            resetLostRestore();
-            chat.restart = true;
-          } else if (!outcome.error) {
-            pendingRestore = false;
-          }
-          // Let go before the turn ends, so a queued message starts the agent again with the new settings.
-          if (chat.restart) this.#letGo(chat);
-          else this.#status(chat, "idle");
-          // Cut short by the limit, not a turn that finished as a window filled up.
-          if (limitResets !== undefined && !outcome.stopped && this.#context.config.get("chat.autoContinue").value !== "off") this.onLimit?.(chat, limitResets);
-          chat.turn?.done(outcome.error);
-          if (chat.agent) this.#idleLater(chat);
-        },
-        exited: (error) => {
-          if (!live()) return;
-          this.#clearRetrying(chat);
-          this.#flush(chat);
-          chat.agent = undefined;
-          this.#closeQuestions(chat);
-          this.#finishRunningTools(chat, "failed");
-          this.#reconcileTurnMedia(chat);
-          // If a resumed or forked native session disappeared (e.g. pruned or folder moved), clear it and prepare a handoff so the next retry recovers.
-          if (pendingRestore && error && MISSING_SESSION.test(error)) resetLostRestore();
-          if (error) this.#add(chat, { kind: "note", text: error, about: "error" });
-          clearTimeout(chat.idle);
-          this.#status(chat, "off");
-          chat.turn?.done(error ?? "The agent stopped.");
-          if (!chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
-        },
-      },
+        sink,
       );
     } catch (cause) {
       chat.agent = undefined;
@@ -1951,6 +1989,52 @@ export class Chats {
     this.#status(chat, "idle");
     this.#idleLater(chat);
     return chat.agent;
+  }
+
+  #markInterrupted(chat: Chat): void {
+    chat.meta.interrupted = true;
+    try {
+      appendMeta(chat.project, chat.meta.id, { interrupted: true });
+    } catch (cause) {
+      this.#context.log(`chat ${chat.meta.id}: interrupted flag not written: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  #clearInterrupted(chat: Chat): void {
+    if (!chat.meta.interrupted) return;
+    chat.meta.interrupted = null;
+    try {
+      appendMeta(chat.project, chat.meta.id, { interrupted: null });
+    } catch (cause) {
+      this.#context.log(`chat ${chat.meta.id}: interrupted flag not cleared: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }
+
+  #failurePayload(chat: Chat, sink: object, error: string, retries: number): { text: string; diagnostics?: ChatErrorDiagnostics } {
+    const driverDiag = takeSinkDiagnostics(sink);
+    const proxyRaw = activeProxyRaw();
+    const secrets = activeProxySecrets(proxyRaw);
+    const text = redactDiagnosticText(error, 4_000, secrets) ?? error;
+    const fromText = extractDiagnosticsFromText(error);
+    const model = driverDiag?.model ?? chat.meta.model ?? undefined;
+    const inferredProvider = model && model.includes("/") ? model.slice(0, model.indexOf("/")) : undefined;
+    const provider = driverDiag?.provider ?? inferredProvider ?? chat.meta.agent;
+    const totalRetries = Math.max(driverDiag?.retries ?? 0, retries);
+    const detail = driverDiag?.detail && redactDiagnosticText(driverDiag.detail, 1_000, secrets) !== redactDiagnosticText(error, 1_000, secrets) ? driverDiag.detail : undefined;
+    const diagnostics = sanitizeDiagnostics(
+      {
+        status: driverDiag?.status ?? fromText.status,
+        provider,
+        model,
+        requestId: driverDiag?.requestId ?? fromText.requestId,
+        proxy: driverDiag?.proxy ?? proxyRaw,
+        retries: totalRetries || undefined,
+        code: driverDiag?.code ?? fromText.code,
+        detail,
+      },
+      secrets,
+    );
+    return { text, ...(diagnostics ? { diagnostics } : {}) };
   }
 
   #idleLater(chat: Chat): void {
@@ -1986,9 +2070,11 @@ export class Chats {
     const turn = chat.turn;
     if (agent) {
       if (turn) {
+        const userStopped = Boolean(turn.stopWanted);
         clearTimeout(turn.stopTimer);
         turn.stopTimer = undefined;
         turn.stopWanted = true;
+        if (userStopped && !chat.closing) this.#markInterrupted(chat);
         agent.session.stop();
       }
       this.#clearRetrying(chat);
@@ -2161,6 +2247,8 @@ type ToolChatItem = ChatItem & { kind: "tool" };
 
 /** Pictures, models, sounds and videos a page can show. */
 const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm)$/i;
+/** Project images surfaced when an agent explicitly reads them via a `Read` tool call. */
+const READ_IMAGE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 /** Read-only step actions never produce new media artifacts. */
 const READ_ONLY_STEP_ACTIONS = new Set<ChatStep["action"]>(["read", "list", "search", "web_search", "web_fetch", "todo"]);
 /** Slack for filesystems with coarse mtime granularity. */
@@ -2212,8 +2300,8 @@ function mediaFiles(project: string, files: readonly string[]): string[] {
 }
 
 /** Validates a candidate path as an existing non-empty project media file (excluding ephemeral internal folders). */
-function resolveMediaFile(project: string, roots: readonly string[], named: string, since?: number): string | undefined {
-  if (!MEDIA.test(named)) return undefined;
+function resolveMediaFile(project: string, roots: readonly string[], named: string, since?: number, pattern: RegExp = MEDIA): string | undefined {
+  if (!pattern.test(named)) return undefined;
   const full = path.resolve(project, expandTilde(named));
   const relative = roots.map((root) => path.relative(root, full)).find((each) => each && !each.startsWith("..") && !path.isAbsolute(each));
   if (!relative) return undefined;
@@ -2224,6 +2312,17 @@ function resolveMediaFile(project: string, roots: readonly string[], named: stri
   const st = statSync(full, { throwIfNoEntry: false });
   if (!st?.isFile() || st.size === 0 || (since !== undefined && st.mtimeMs < since)) return undefined;
   return normalized;
+}
+
+/**
+ * Project image file explicitly read by a completed `read` tool step (project-relative).
+ * Checks only `step.target` (never scraping text output) so reading source code that mentions an image path
+ * never attaches unrelated thumbnails.
+ */
+export function readImageFiles(project: string, step: ChatStep | undefined): string[] {
+  if (step?.action !== "read" || !step.target) return [];
+  const normalized = resolveMediaFile(project, projectRoots(project), step.target.trim(), undefined, READ_IMAGE);
+  return normalized ? [normalized] : [];
 }
 
 /** Store the job outcome once, with the message in the regular tool detail. */
@@ -2404,4 +2503,195 @@ const readdirSafe = (folder: string): string[] => {
 /** A project-relative path with forward slashes, as items keep them. */
 function relativeTo(project: string, file: string): string {
   return path.relative(project, file).split(path.sep).join("/");
+}
+
+function activeProxyRaw(): string | undefined {
+  return proxyInUse() ?? process.env.HTTPS_PROXY ?? process.env.https_proxy ?? process.env.HTTP_PROXY ?? process.env.http_proxy;
+}
+
+function activeProxySecrets(raw: string | undefined): string[] {
+  const candidate = raw ? normalizeProxyUrl(raw) : "";
+  if (!candidate) return [];
+  try {
+    const url = new URL(candidate);
+    if (!url.password) return [];
+    const secrets = [url.password];
+    try {
+      const decoded = decodeURIComponent(url.password);
+      if (decoded && decoded !== url.password) secrets.push(decoded);
+    } catch {
+      // Malformed percent-encoding: raw password is already captured.
+    }
+    return secrets;
+  } catch {
+    return [];
+  }
+}
+
+const DISCOVERED_COMMAND_NAME = /^[a-zA-Z0-9](?:[a-zA-Z0-9._:-]*[a-zA-Z0-9_-])?$/;
+const OPENCODE_IGNORED_DIRS = new Set(["node_modules", "venv", "__pycache__"]);
+
+function mergeCommands(primary: readonly ChatCommand[], extra: readonly ChatCommand[]): ChatCommand[] {
+  if (!extra.length) return [...primary];
+  const out = [...primary];
+  const seen = new Set(primary.map((command) => command.name.toLowerCase()));
+  for (const command of extra) {
+    const keyName = command.name.toLowerCase();
+    if (seen.has(keyName)) continue;
+    seen.add(keyName);
+    out.push(command);
+  }
+  return out;
+}
+
+function parseCommandFrontmatter(text: string): { fields: Record<string, string>; body: string } {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (!match) return { fields: {}, body: text };
+  const fields: Record<string, string> = {};
+  for (const line of match[1]!.split(/\r?\n/)) {
+    const field = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line);
+    if (!field) continue;
+    const raw = field[2]!.trim();
+    const unquoted =
+      (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
+        ? raw.slice(1, -1)
+        : raw;
+    fields[field[1]!.toLowerCase()] = unquoted.trim();
+  }
+  return { fields, body: text.slice(match[0].length) };
+}
+
+function readDiscoveredCommand(file: string, fallbackName: string, kind: "skill" | "command" | "opencode"): ChatCommand | undefined {
+  let content: string;
+  try {
+    content = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  const { fields, body } = parseCommandFrontmatter(content);
+  if (fields["user-invocable"]?.toLowerCase() === "false") return undefined;
+  const skillMeta = kind !== "command" ? readSkillText(content) : undefined;
+  const name = kind === "skill" ? (skillMeta?.name ?? fields.name ?? fallbackName) : fallbackName;
+  if (!DISCOVERED_COMMAND_NAME.test(name)) return undefined;
+  const description =
+    skillMeta?.description ||
+    fields.description ||
+    (kind === "command"
+      ? (body
+          .split(/\r?\n/)
+          .map((line) => line.replace(/^#+\s*/, "").trim())
+          .find(Boolean) ?? "")
+      : "");
+  const argument = fields["argument-hint"] || undefined;
+  return {
+    name,
+    ...(description ? { description: oneLine(description, 200) } : {}),
+    ...(argument ? { argument: oneLine(argument, 80) } : {}),
+  };
+}
+
+function sortedEntries(folder: string) {
+  try {
+    return readdirSync(folder, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  } catch {
+    return [];
+  }
+}
+
+function walkCommandMarkdown(root: string, prefix = "", depth = 0, visited = new Set<string>()): { file: string; name: string }[] {
+  if (depth > 4) return [];
+  try {
+    const real = realpathSync(root);
+    if (visited.has(real)) return [];
+    visited.add(real);
+  } catch {
+    return [];
+  }
+  const found: { file: string; name: string }[] = [];
+  for (const entry of sortedEntries(root)) {
+    if (entry.name.startsWith(".")) continue;
+    const full = path.join(root, entry.name);
+    const info = entry.isSymbolicLink() ? statSync(full, { throwIfNoEntry: false }) : entry;
+    if (!info) continue;
+    if (info.isDirectory()) {
+      const nextPrefix = prefix ? `${prefix}:${entry.name}` : entry.name;
+      found.push(...walkCommandMarkdown(full, nextPrefix, depth + 1, visited));
+    } else if (info.isFile() && entry.name.endsWith(".md")) {
+      const base = entry.name.slice(0, -3);
+      found.push({ file: full, name: prefix ? `${prefix}:${base}` : base });
+    }
+  }
+  return found;
+}
+
+function walkOpenCodeSkillFiles(directory: string, depth = 0, visited = new Set<string>()): string[] {
+  try {
+    const real = realpathSync(directory);
+    if (visited.has(real)) return [];
+    visited.add(real);
+  } catch {
+    return [];
+  }
+  const children = sortedEntries(directory)
+    .filter((entry) => !entry.name.startsWith(".") && !OPENCODE_IGNORED_DIRS.has(entry.name))
+    .map((entry) => {
+      const file = path.join(directory, entry.name);
+      const info = entry.isSymbolicLink() ? statSync(file, { throwIfNoEntry: false }) : entry;
+      return { name: entry.name, file, isFile: info?.isFile() ?? false, isDirectory: info?.isDirectory() ?? false };
+    });
+  const skill = children.find((child) => child.isFile && child.name === "SKILL.md");
+  if (skill) return [skill.file];
+  const flat = depth === 0 ? children.filter((child) => child.isFile && child.name.endsWith(".md")).map((child) => child.file) : [];
+  if (depth >= 6) return flat;
+  const nested = children.filter((child) => child.isDirectory).flatMap((child) => walkOpenCodeSkillFiles(child.file, depth + 1, visited));
+  return [...flat, ...nested];
+}
+
+/**
+ * Discovers project-local agent commands and skills (`.claude/commands`, `.claude/skills`, `.codex/skills`,
+ * `.opencode/skills`, `.opencode/skill`, `.opencode/commands`) so slash menus stay complete even when a CLI
+ * omits them or runs without a live session.
+ */
+export function discoverAgentCommands(agent: string, project: string): ChatCommand[] {
+  const found: ChatCommand[] = [];
+  const push = (command: ChatCommand | undefined) => {
+    if (command) found.push(command);
+  };
+  if (agent === "claude") {
+    for (const entry of walkCommandMarkdown(path.join(project, ".claude", "commands"))) {
+      push(readDiscoveredCommand(entry.file, entry.name, "command"));
+    }
+    const skillsDir = path.join(project, ".claude", "skills");
+    for (const entry of sortedEntries(skillsDir)) {
+      if (entry.name.startsWith(".")) continue;
+      const full = path.join(skillsDir, entry.name);
+      const info = entry.isSymbolicLink() ? statSync(full, { throwIfNoEntry: false }) : entry;
+      if (info?.isDirectory()) push(readDiscoveredCommand(path.join(full, "SKILL.md"), entry.name, "skill"));
+    }
+  } else if (agent === "codex") {
+    for (const folder of [path.join(project, ".codex", "skills"), path.join(project, PROJECT_SKILLS)]) {
+      for (const entry of sortedEntries(folder)) {
+        if (entry.name.startsWith(".")) continue;
+        const full = path.join(folder, entry.name);
+        const info = entry.isSymbolicLink() ? statSync(full, { throwIfNoEntry: false }) : entry;
+        if (info?.isDirectory()) push(readDiscoveredCommand(path.join(full, "SKILL.md"), entry.name, "skill"));
+      }
+    }
+  } else if (agent === "opencode") {
+    for (const entry of walkCommandMarkdown(path.join(project, ".opencode", "commands"))) {
+      push(readDiscoveredCommand(entry.file, entry.name, "command"));
+    }
+    for (const root of [
+      path.join(project, ".opencode", "skills"),
+      path.join(project, ".opencode", "skill"),
+      path.join(project, ".claude", "skills"),
+      path.join(project, PROJECT_SKILLS),
+    ]) {
+      for (const file of walkOpenCodeSkillFiles(root).sort()) {
+        const id = path.basename(file) === "SKILL.md" ? path.basename(path.dirname(file)) : path.basename(file, ".md");
+        push(readDiscoveredCommand(file, id, "opencode"));
+      }
+    }
+  }
+  return mergeCommands([], found);
 }

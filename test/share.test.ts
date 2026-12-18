@@ -12,7 +12,7 @@ import { unzipFile } from "../packages/engine/src/core/zip.ts";
 import { archiveCacheDir, projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { coverWebp } from "../packages/engine/src/share/cover.ts";
 import { stripImageMetadata } from "../packages/engine/src/share/media.ts";
-import { PENDING_INSTALL_MARKER, resolvePackageManager } from "../packages/engine/src/share/pack.ts";
+import { PENDING_INSTALL_MARKER, resolvePackageManager, validateArchivePaths } from "../packages/engine/src/share/pack.ts";
 import { gameService, PRODUCTION_CLOUD, sharedManifest } from "../packages/engine/src/share/sdk.ts";
 
 let home: string;
@@ -494,6 +494,91 @@ describe("the zip", () => {
     const aborted = new AbortController();
     aborted.abort();
     await expect(unzipFile(honestZip, path.join(home, "out-abort"), { maxFiles: 10, maxBytes: 10_000 }, aborted.signal)).rejects.toMatchObject({ code: "cancelled" });
+  });
+
+  test("writeZip rejects case-insensitive, Unicode NFC/NFD, duplicate, and file-vs-directory path collisions before writing", async () => {
+    const srcA = path.join(home, "a.bin");
+    const srcB = path.join(home, "b.bin");
+    writeFileSync(srcA, "A");
+    writeFileSync(srcB, "B");
+    const out = path.join(home, "collision.zip");
+
+    // Case-insensitive file collision (Hero.png vs hero.png).
+    await expect(
+      writeZip(
+        game,
+        [
+          { path: "assets/Hero.png", bytes: 1, source: srcA },
+          { path: "assets/hero.png", bytes: 1, source: srcB },
+        ],
+        out,
+      ),
+    ).rejects.toMatchObject({
+      code: "invalid_input",
+      message: expect.stringMatching(/assets\/Hero\.png[\s\S]*assets\/hero\.png[\s\S]*case-insensitive/),
+    });
+    expect(existsSync(out)).toBe(false);
+
+    // Case-insensitive directory collision (Assets/ship.png vs assets/ship.png).
+    expect(() =>
+      validateArchivePaths([
+        { path: "Assets/ship.png", bytes: 1 },
+        { path: "assets/ship.png", bytes: 1 },
+      ]),
+    ).toThrow(/Assets\/ship\.png[\s\S]*assets\/ship\.png/);
+
+    // Unicode NFC vs NFD collision (café.png vs café.png) and combined case + NFC/NFD.
+    const nfc = "caf\u00e9.png";
+    const nfd = "cafe\u0301.png";
+    await expect(
+      writeZip(
+        game,
+        [
+          { path: nfc, bytes: 1, source: srcA },
+          { path: nfd, bytes: 1, source: srcB },
+        ],
+        out,
+        { purpose: "an export" },
+      ),
+    ).rejects.toMatchObject({
+      code: "invalid_input",
+      message: expect.stringMatching(/Unicode normalization \(NFC\/NFD\)/),
+    });
+    expect(existsSync(out)).toBe(false);
+
+    expect(() =>
+      validateArchivePaths([
+        { path: "CAF\u00c9.png", bytes: 1 },
+        { path: nfd, bytes: 1 },
+      ]),
+    ).toThrow(/collide/);
+
+    // File vs directory prefix collision (assets vs Assets/ship.png) and exact duplicate.
+    expect(() =>
+      validateArchivePaths([
+        { path: "assets", bytes: 1 },
+        { path: "Assets/ship.png", bytes: 1 },
+      ]),
+    ).toThrow(/assets[\s\S]*Assets\/ship\.png/);
+    expect(() =>
+      validateArchivePaths([
+        { path: "index.html", bytes: 1 },
+        { path: "index.html", bytes: 1 },
+      ]),
+    ).toThrow(/duplicate archive path "index\.html"/);
+
+    // Non-colliding distinct names succeed cleanly.
+    await expect(
+      writeZip(
+        game,
+        [
+          { path: "assets/hero.png", bytes: 1, source: srcA },
+          { path: nfc, bytes: 1, source: srcB },
+        ],
+        out,
+      ),
+    ).resolves.toMatchObject({ bytes: expect.any(Number) });
+    expect(existsSync(out)).toBe(true);
   });
 });
 
@@ -1166,6 +1251,25 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
     expect(cloud.games.size).toBe(0);
     expect(existsSync(path.join(game, ".ohmygame", "share.json"))).toBe(false);
     await expect(client().run("unshare", {})).rejects.toMatchObject({ body: { code: "not_found", next: "omg share publish" } });
+  });
+
+  test("backfills missing name and pageUrl on legacy share.json across preview and share list", async () => {
+    write("index.html", "<title>Moon Hop</title>");
+    write("ohmygame.json", "{}");
+    await client().run("share", {}, { yes: true });
+    const sharePath = path.join(game, ".ohmygame", "share.json");
+    const saved = JSON.parse(readFileSync(sharePath, "utf8")) as Record<string, unknown>;
+    delete saved.name;
+    saved.url = `${cloud.url}/play/game-1/`;
+    writeFileSync(sharePath, JSON.stringify(saved));
+
+    await client(home).run("shares", {});
+    expect(JSON.parse(readFileSync(sharePath, "utf8"))).toMatchObject({ name: "game-1", url: "https://ohmygame.example/g/game-1" });
+
+    writeFileSync(sharePath, JSON.stringify(saved));
+    const preview = (await client().run("share", {}).catch((cause: unknown) => cause)) as { confirm?: { data?: Record<string, unknown> } };
+    expect(preview.confirm?.data).toMatchObject({ name: "game-1", url: "https://ohmygame.example/g/game-1" });
+    expect(JSON.parse(readFileSync(sharePath, "utf8"))).toMatchObject({ name: "game-1", url: "https://ohmygame.example/g/game-1" });
   });
 
   test("omg share list lists the account's games with their projects here; unshare --game takes one down from anywhere", async () => {

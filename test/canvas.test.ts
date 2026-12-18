@@ -1,12 +1,13 @@
 // The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
 // `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { canvasModule, projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { clearDimensionsCache, readMediaDimensions } from "../packages/engine/src/canvas/dimensions.ts";
+import { latestCanvasCover, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasBoardData, CanvasChangedEvent, EngineEvent } from "../packages/protocol/src/index.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
@@ -975,4 +976,92 @@ test("canvas_board surfaces probed width and height on media assets", async () =
     width: 1024,
     height: 768,
   });
+});
+
+test("Asset Canvas projects fall back to the most recent existing canvas image as their cover", async () => {
+  const registry = ProjectRegistry.for(path.join(temp, "home"));
+  await registry.record(project, { force: true });
+  const listedCover = async () => (await registry.list()).find((entry) => entry.root === project)?.cover;
+  expect(await listedCover()).toBeUndefined();
+
+  // Seed two boards with multiple images (including a deleted newer node, an unrelated unreferenced image, and a non-image asset).
+  write(".ohmygame/canvas/index.json", {
+    version: 1,
+    boards: [
+      { id: BOARD, name: "Board 1" },
+      { id: "second", name: "Board 2" },
+    ],
+  });
+  write(`.ohmygame/canvas/boards/${BOARD}.json`, {
+    version: 2,
+    viewport: { width: 1280, height: 720 },
+    nodes: [
+      image("old", "Old Hero", "asset-old"),
+      { id: "clip", type: "asset", position: { x: 0, y: 0 }, data: { mediaType: "video", assetId: "asset-video" } },
+      image("gone", "Deleted", "asset-gone"),
+    ],
+    edges: [],
+  });
+  write(".ohmygame/canvas/boards/second.json", {
+    version: 2,
+    viewport: { width: 1280, height: 720 },
+    nodes: [
+      { id: "fresh", type: "asset", position: { x: 0, y: 0 }, data: { mediaType: "image", assetId: "asset-fresh" } },
+      image("escape", "Outside", "asset-escape"),
+      image("link", "Symlink", "asset-link"),
+    ],
+    edges: [],
+  });
+
+  const oldPath = path.join(project, ".ohmygame/media/generated/old.png");
+  const freshPath = path.join(project, ".ohmygame/media/generated/fresh.webp");
+  const unrefPath = path.join(project, ".ohmygame/media/generated/unreferenced.png");
+  const videoPath = path.join(project, ".ohmygame/media/generated/clip.mp4");
+  const outsidePath = path.join(temp, "outside-secret.png");
+  mkdirSync(path.dirname(oldPath), { recursive: true });
+  writeFileSync(oldPath, makePng(64, 64));
+  writeFileSync(freshPath, makeWebp("VP8 ", 64, 64));
+  writeFileSync(unrefPath, makePng(64, 64));
+  writeFileSync(videoPath, "mp4");
+  writeFileSync(outsidePath, makePng(64, 64));
+  const linkPath = path.join(project, ".ohmygame/media/generated/escape-link.png");
+  symlinkSync(outsidePath, linkPath);
+
+  utimesSync(oldPath, new Date("2026-01-01T00:00:00Z"), new Date("2026-01-01T00:00:00Z"));
+  utimesSync(freshPath, new Date("2026-01-02T00:00:00Z"), new Date("2026-01-02T00:00:00Z"));
+  utimesSync(unrefPath, new Date("2026-01-09T00:00:00Z"), new Date("2026-01-09T00:00:00Z"));
+  utimesSync(outsidePath, new Date("2026-01-10T00:00:00Z"), new Date("2026-01-10T00:00:00Z"));
+
+  write(".ohmygame/assets.json", {
+    version: 2,
+    assets: {
+      "asset-old": { name: "old.png", path: ".ohmygame/media/generated/old.png" },
+      "asset-fresh": { name: "fresh.webp", path: ".ohmygame/media/generated/fresh.webp" },
+      "asset-gone": { name: "gone.png", path: ".ohmygame/media/generated/gone.png" },
+      "asset-video": { name: "clip.mp4", path: ".ohmygame/media/generated/clip.mp4" },
+      "asset-escape": { name: "outside-secret.png", path: "../outside-secret.png" },
+      "asset-link": { name: "escape-link.png", path: ".ohmygame/media/generated/escape-link.png" },
+      "asset-unref": { name: "unreferenced.png", path: ".ohmygame/media/generated/unreferenced.png" },
+    },
+  });
+
+  // Picks the newest existing on-board image inside the project (ignoring deleted, non-image, unreferenced, and outside/symlinked files).
+  expect(await latestCanvasCover(project)).toBe(freshPath);
+  expect(await listedCover()).toBe(freshPath);
+
+  // Removing the newest image falls back cleanly to the earlier on-board image.
+  rmSync(freshPath);
+  expect(await listedCover()).toBe(oldPath);
+
+  // A playtest screenshot takes precedence over the canvas fallback, and an explicit cover takes precedence over both.
+  const shotPath = path.join(project, ".ohmygame/playtest/2026-01-03/1.jpg");
+  mkdirSync(path.dirname(shotPath), { recursive: true });
+  writeFileSync(shotPath, "jpg");
+  expect(await listedCover()).toBe(shotPath);
+
+  const explicitPath = path.join(project, "art/cover.png");
+  mkdirSync(path.dirname(explicitPath), { recursive: true });
+  writeFileSync(explicitPath, makePng(32, 32));
+  write("ohmygame.json", { cover: "art/cover.png" });
+  expect(await listedCover()).toBe(explicitPath);
 });

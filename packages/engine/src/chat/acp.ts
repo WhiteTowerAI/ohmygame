@@ -14,6 +14,7 @@ import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
 import { type AgentDriver, AgentProcess, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
+import { setSinkDiagnostics } from "./store.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** The ACP version this driver speaks. */
@@ -256,6 +257,10 @@ class AcpSession {
     return this.#config.find((option) => option.category === category);
   }
 
+  #currentModel(): string | undefined {
+    return this.#option("model")?.currentValue ?? this.#models?.currentModelId ?? this.#start.model;
+  }
+
   /** Syncs `#ownThought` and drops any persisted `#effort` that the current model's `thought_level` option no longer offers (#1249). */
   #syncThought(): void {
     const thought = this.#option("thought_level");
@@ -473,14 +478,40 @@ class AcpSession {
           const planText = resolveAcpPlanText(this.#planned, this.#planFile, this.#start.cwd);
           this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, planText);
         }
-        if (reason === "refusal") return this.#sink.ended({ error: `${this.#spec.title} refused to go on.`, ...withUsage });
-        if (reason === "max_tokens" || reason === "max_turn_requests") return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.`, ...withUsage });
+        if (reason === "refusal") {
+          setSinkDiagnostics(this.#sink, {
+            provider: this.#spec.id,
+            ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+            code: reason,
+          });
+          return this.#sink.ended({ error: `${this.#spec.title} refused to go on.`, ...withUsage });
+        }
+        if (reason === "max_tokens" || reason === "max_turn_requests") {
+          setSinkDiagnostics(this.#sink, {
+            provider: this.#spec.id,
+            ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+            code: reason,
+          });
+          return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.`, ...withUsage });
+        }
         this.#sink.ended(withUsage);
       } catch (cause) {
         this.#busy = false;
         if (this.#gone) return;
         if (this.#stopped) return this.#sink.ended({ stopped: true });
-        const error = cause as Error & { code?: number };
+        const error = cause as Error & { code?: number; data?: unknown };
+        const detail =
+          typeof error.data === "string"
+            ? error.data
+            : error.data && typeof error.data === "object"
+              ? JSON.stringify(error.data)
+              : error.message;
+        setSinkDiagnostics(this.#sink, {
+          provider: this.#spec.id,
+          ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+          ...(error.code !== undefined ? { code: String(error.code) } : {}),
+          ...(detail ? { detail } : {}),
+        });
         const signIn = this.#spec.install?.signIn;
         if (error.code === AUTH_REQUIRED || /auth|sign.?in|log.?in|api key/i.test(error.message))
           return this.#sink.ended({ error: `${this.#spec.title} isn't signed in${signIn ? `: run \`${signIn}\` in a terminal, then send the message again` : ""}. (${error.message})`, signedOut: true });
@@ -548,7 +579,16 @@ class AcpSession {
     if (record.method !== undefined && record.id !== undefined) return void this.#answer(record);
     if (record.method === "session/update") return this.#update(record.params ?? {});
     if (record.id === undefined) return;
-    this.#process.settle(record.id, record.error ? Object.assign(new Error(String(record.error.message ?? "failed")), { code: record.error.code }) : undefined, record.result);
+    this.#process.settle(
+      record.id,
+      record.error
+        ? Object.assign(new Error(String(record.error.message ?? "failed")), {
+            ...(record.error.code !== undefined ? { code: record.error.code } : {}),
+            ...(record.error.data !== undefined ? { data: record.error.data } : {}),
+          })
+        : undefined,
+      record.result,
+    );
   }
 
   /** The agent asks: permission requests (`session/request_permission`) or structured form questions (`elicitation/create`). */
@@ -717,7 +757,7 @@ function isTodoTool(call: ToolDetails): boolean {
 function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<string>): { title: string; step: ChatStep } {
   const suppliedTitle = nonEmpty(call.title);
   const title = suppliedTitle?.slice(0, 200) ?? "Used a tool";
-  const where = call.path !== undefined ? relativePath(cwd, call.path) || "." : undefined;
+  const where = call.path !== undefined ? (path.isAbsolute(call.path) ? relativePath(cwd, call.path) || "." : call.path.replaceAll("\\", "/")) : undefined;
   const mcpTitle = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title);
   const mcpName = typeof call.name === "string" && /ohmygame/.test(call.name);
   if (mcpTitle || mcpName) {
@@ -734,7 +774,12 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
       return { title, step: server ? mcpStep(server, parsed.tool, call.rawInput) : { action: "mcp", name: parsed.tool } };
     }
   }
-  const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
+  const rawAction: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
+  const normalizedTool = (nonEmpty(call.name) ?? suppliedTitle)?.toLowerCase().replace(/[\s-]+/g, "_");
+  const action: ChatStep["action"] =
+    rawAction === "other" && where && normalizedTool && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)
+      ? "read"
+      : rawAction;
   if (action === "command") return { title, step: shellStep(call.command ?? suppliedTitle ?? "") };
   const target =
     action === "search"

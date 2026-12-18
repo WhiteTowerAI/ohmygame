@@ -1,5 +1,5 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
-import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react";
+import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
@@ -93,18 +93,7 @@ export function GamePanel({
     return (
       <section className="viewer-pane coding-workspace" aria-label={t("panels.game")}>
         <div className="coding-workspace-preview-panel">
-          <Empty
-            fill
-            title={t("game.notRunning")}
-            description={error}
-            tone="error"
-            action={
-              <>
-                <Button onClick={onRetry}>{t("common.retry")}</Button>
-                <Button onClick={() => onFix("start", error)}>{t("game.fix")}</Button>
-              </>
-            }
-          />
+          <GameBuildError error={error} onRetry={onRetry} onFix={() => onFix("start", error)} />
         </div>
       </section>
     );
@@ -150,6 +139,73 @@ export function GamePanel({
         ) : null}
       </div>
     </section>
+  );
+}
+
+const BUILD_ERROR_LINE_LIMIT = 6;
+const BUILD_ERROR_CHAR_LIMIT = 400;
+const BUILD_ERROR_SUMMARY_CHARS = 320;
+const BUILD_ERROR_KEYWORD = /\b(error|err!|failed|cannot|could not|syntaxerror|referenceerror|typeerror|enoent|unexpected)\b|✘/i;
+const STACK_FRAME_LINE = /^\s*at\s+/;
+const SCRIPT_ECHO_LINE = /^>\s+/;
+
+/** Splits a long game build error into a concise summary upfront while folding the full verbose build log. */
+export function summarizeBuildError(raw: string): { summary: string; isLong: boolean } {
+  const trimmed = raw.replace(/\r\n?/g, "\n").trim();
+  const lines = trimmed.split("\n");
+  const isLong = lines.length > BUILD_ERROR_LINE_LIMIT || trimmed.length > BUILD_ERROR_CHAR_LIMIT;
+  if (!isLong) return { summary: trimmed, isLong: false };
+  const nonEmpty = lines.map((line) => line.trim()).filter(Boolean);
+  const diagnostic = nonEmpty.filter((line) => !STACK_FRAME_LINE.test(line) && !SCRIPT_ECHO_LINE.test(line) && BUILD_ERROR_KEYWORD.test(line));
+  let picked: string[];
+  if (diagnostic.length) {
+    picked = diagnostic.slice(0, 2);
+    const tail = diagnostic.at(-1);
+    if (tail && !picked.includes(tail)) picked.push(tail);
+  } else {
+    const meaningful = nonEmpty.filter((line) => !STACK_FRAME_LINE.test(line) && !SCRIPT_ECHO_LINE.test(line));
+    picked = (meaningful.length ? meaningful : nonEmpty).slice(0, 3);
+  }
+  const joined = picked.join("\n");
+  const summary = joined.length > BUILD_ERROR_SUMMARY_CHARS ? `${joined.slice(0, BUILD_ERROR_SUMMARY_CHARS - 1).trimEnd()}…` : joined;
+  return { summary, isLong: true };
+}
+
+/** Preview startup/build failure view: short errors show inline; long stack traces fold behind a collapsible details block. */
+function GameBuildError({ error, onRetry, onFix }: { error: string; onRetry: () => void; onFix: () => void }) {
+  const toast = useToast();
+  const { summary, isLong } = useMemo(() => summarizeBuildError(error), [error]);
+  return (
+    <Empty
+      key={error}
+      fill
+      title={t("game.notRunning")}
+      description={
+        isLong ? (
+          summary.split("\n").map((line, index) => (
+            <p key={index}>{line}</p>
+          ))
+        ) : (
+          summary
+        )
+      }
+      tone="error"
+      action={
+        <>
+          <Button onClick={onRetry}>{t("common.retry")}</Button>
+          <Button onClick={onFix}>{t("game.fix")}</Button>
+          {isLong ? (
+            <Button
+              variant="ghost"
+              onClick={() => void copyText(error).then((copied) => copied && toast({ title: t("game.copied") }))}
+            >
+              {t("game.copyError")}
+            </Button>
+          ) : null}
+        </>
+      }
+      details={isLong ? error : undefined}
+    />
   );
 }
 
@@ -588,6 +644,16 @@ export function useAssetImport(root: string, onImported: () => void) {
   };
 }
 
+/** Pauses an audio element and drops its src/decoder so Chromium/WebKit/Windows release open file handles immediately. */
+function releaseAudio(audio: HTMLAudioElement | null): void {
+  if (!audio) return;
+  audio.pause();
+  if (audio.hasAttribute("src") || audio.currentSrc) {
+    audio.removeAttribute("src");
+    audio.load();
+  }
+}
+
 export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
   const assetVersions = useMemo(() => {
     const map = new Map<string, string>();
@@ -609,8 +675,14 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     onHover: importer.setDropping,
     onDrop: importer.importNative,
   });
-  // One sound at a time plays on the tiles.
-  const player = useRef<HTMLAudioElement>(null);
+  // One sound at a time plays on the tiles; callback ref guarantees decoder/file handles release on unmount too.
+  const player = useRef<HTMLAudioElement | null>(null);
+  const setPlayer = useCallback((node: HTMLAudioElement | null) => {
+    if (player.current && player.current !== node) {
+      releaseAudio(player.current);
+    }
+    player.current = node;
+  }, []);
   const [playing, setPlaying] = useState<string>();
   const local = isLocal();
   const reveal = async (file: string) => {
@@ -628,18 +700,31 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
       toast({ title: t("assets.coverFailed"), description: (cause as { body?: { message?: string } }).body?.message ?? String(cause), tone: "danger" });
     }
   };
-  const stop = () => {
-    player.current?.pause();
+  const stop = useCallback(() => {
+    releaseAudio(player.current);
     setPlaying(undefined);
-  };
+  }, []);
+  useEffect(() => {
+    stop();
+  }, [root, stop]);
+  useEffect(() => {
+    if (playing && assets && !assets.some((asset) => asset.path === playing)) {
+      stop();
+    }
+  }, [assets, playing, stop]);
   const listen = (path: string) => {
     const audio = player.current;
     if (!audio) return;
     if (playing === path) return stop();
-    audio.src = fileUrl(root, path, assetVersions.get(path));
+    releaseAudio(audio);
+    const nextUrl = fileUrl(root, path, assetVersions.get(path));
+    audio.src = nextUrl;
     setPlaying(path);
     // A sound picked before this one started is stopped by this one, not the other way round.
-    audio.play().catch(() => setPlaying((current) => (current === path ? undefined : current)));
+    audio.play().catch(() => {
+      if (audio.getAttribute("src") === nextUrl) releaseAudio(audio);
+      setPlaying((current) => (current === path ? undefined : current));
+    });
   };
   // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
   const kinds = assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : [];
@@ -787,7 +872,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
           {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
         </div>
       )}
-      <audio ref={player} hidden onEnded={() => setPlaying(undefined)} />
+      <audio ref={setPlayer} hidden onEnded={stop} />
       {dialog}
     </div>
   );

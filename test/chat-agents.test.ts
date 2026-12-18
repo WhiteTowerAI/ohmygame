@@ -7,6 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
+import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, type PiRuntimeLike, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -14,12 +15,13 @@ import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp/module.ts";
 import { piHasKey, providerKeys } from "../packages/engine/src/providers/module.ts";
 import { lookupModelsDev, readPiModels } from "../packages/engine/src/providers/custom.ts";
-import { maybeRefreshPiCatalog } from "../packages/engine/src/chat/pi.ts";
+import { imageBudgetExtension, maybeRefreshPiCatalog } from "../packages/engine/src/chat/pi.ts";
 import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolStep } from "../packages/engine/src/chat/claude.ts";
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
-import { AgentProcess, agentUpdateCommand } from "../packages/engine/src/chat/driver.ts";
+import { AgentProcess, agentUpdateCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
+import { takeSinkDiagnostics } from "../packages/engine/src/chat/store.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
@@ -2865,4 +2867,484 @@ test("providers: isolates shared-env Pi pairs and drives OAuth and multi-step cl
     await engine?.close();
     rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
   }
+});
+
+describe("Pi visual history budget, merged Codex probe, rejection replay, and driver diagnostics", () => {
+  test("imageBudgetExtension trims older images beyond byte and count budgets while keeping recent images and cache identity intact", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-pi-budget-")));
+    const prevBytes = process.env.OMG_PI_IMAGE_BUDGET_BYTES;
+    const prevCount = process.env.OMG_PI_IMAGE_BUDGET_COUNT;
+    try {
+      const register = (fn: (pi: unknown) => void) => {
+        const handlers = new Map<string, (event: unknown, ctx?: unknown) => unknown>();
+        fn({
+          on: (name: string, handler: (event: unknown, ctx?: unknown) => unknown) => handlers.set(name, handler),
+        });
+        return handlers.get("context")!;
+      };
+      const onContext = register(imageBudgetExtension);
+      const makeMessages = () => [
+        { role: "user", content: [{ type: "text", text: "turn 1" }, { type: "image", mimeType: "image/png", data: "A".repeat(100) }] },
+        { role: "assistant", content: [{ type: "text", text: "saw 1" }] },
+        { role: "toolResult", content: [{ type: "text", text: "read" }, { type: "image", mimeType: "image/png", data: "B".repeat(100) }] },
+        { role: "user", content: [{ type: "text", text: "turn 2" }, { type: "image", mimeType: "image/png", data: "C".repeat(100) }] },
+      ];
+
+      // 1. Within budget: returns undefined so Pi preserves exact references and prompt cache.
+      process.env.OMG_PI_IMAGE_BUDGET_BYTES = "500";
+      process.env.OMG_PI_IMAGE_BUDGET_COUNT = "10";
+      expect(onContext({ messages: makeMessages() })).toBeUndefined();
+
+      // 2. Over byte budget (250 B): keeps newest 2 images (200 B) and omits oldest with text placeholder without mutating inputs.
+      process.env.OMG_PI_IMAGE_BUDGET_BYTES = "250";
+      const original = makeMessages();
+      const trimmed = onContext({ messages: original }) as { messages: { role: string; content: { type: string; text?: string; data?: string }[] }[] };
+      expect(original[0]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: "A".repeat(100) });
+      expect(trimmed.messages[0]!.content).toEqual([
+        { type: "text", text: "turn 1" },
+        { type: "text", text: "[older image omitted to fit request size limit]" },
+      ]);
+      expect(trimmed.messages[2]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: "B".repeat(100) });
+      expect(trimmed.messages[3]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: "C".repeat(100) });
+
+      // 3. Over count budget (1 image): keeps only the newest image.
+      process.env.OMG_PI_IMAGE_BUDGET_BYTES = "5000";
+      process.env.OMG_PI_IMAGE_BUDGET_COUNT = "1";
+      const byCount = onContext({ messages: makeMessages() }) as { messages: { content: { type: string; text?: string; data?: string }[] }[] };
+      expect(byCount.messages[0]!.content[1]).toEqual({ type: "text", text: "[older image omitted to fit request size limit]" });
+      expect(byCount.messages[2]!.content[1]).toEqual({ type: "text", text: "[older image omitted to fit request size limit]" });
+      expect(byCount.messages[3]!.content[1]).toEqual({ type: "image", mimeType: "image/png", data: "C".repeat(100) });
+
+      // 4. piDriver writes `<home>/pi/ohmygame-image-budget.mjs` as valid runnable ESM and passes it via `-e`.
+      const home = path.join(temp, "home");
+      const argsFile = path.join(temp, "pi-args.json");
+      const fakePi = path.join(temp, "fake-pi-args.mjs");
+      writeFileSync(
+        fakePi,
+        `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(argsFile)}, JSON.stringify(process.argv.slice(2)));\nsetTimeout(() => {}, 5000);\n`,
+      );
+      const session = piDriver({ command: [process.execPath, fakePi] }).start(
+        { cwd: temp, env: { OMG_HOME: home } },
+        { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended() {}, exited() {} },
+      );
+      try {
+        for (let i = 0; i < 100 && !existsSync(argsFile); i++) await new Promise((resolve) => setTimeout(resolve, 15));
+        const extPath = path.join(piFolder(home), "ohmygame-image-budget.mjs");
+        expect(existsSync(extPath)).toBe(true);
+        const passed = JSON.parse(readFileSync(argsFile, "utf8")) as string[];
+        const flagIdx = passed.indexOf(extPath);
+        expect(flagIdx).toBeGreaterThan(0);
+        expect(passed[flagIdx - 1]).toBe("-e");
+        const loaded = (await import(pathToFileURL(extPath).href)) as { default: (pi: unknown) => void };
+        const loadedContext = register(loaded.default);
+        process.env.OMG_PI_IMAGE_BUDGET_BYTES = "150";
+        process.env.OMG_PI_IMAGE_BUDGET_COUNT = "10";
+        const fromModule = loadedContext({ messages: makeMessages() }) as { messages: { content: { type: string; text?: string }[] }[] };
+        expect(fromModule.messages[0]!.content[1]).toEqual({ type: "text", text: "[older image omitted to fit request size limit]" });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      if (prevBytes === undefined) delete process.env.OMG_PI_IMAGE_BUDGET_BYTES;
+      else process.env.OMG_PI_IMAGE_BUDGET_BYTES = prevBytes;
+      if (prevCount === undefined) delete process.env.OMG_PI_IMAGE_BUDGET_COUNT;
+      else process.env.OMG_PI_IMAGE_BUDGET_COUNT = prevCount;
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("concurrent Codex models and limits probes share one short-lived app-server process and close immediately after", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-codex-probe-")));
+    try {
+      const spawnsFile = path.join(temp, "spawns.log");
+      const probeScript = path.join(temp, "probe-codex.mjs");
+      writeFileSync(
+        probeScript,
+        `import { appendFileSync } from "node:fs";
+import readline from "node:readline";
+appendFileSync(${JSON.stringify(spawnsFile)}, String(process.pid) + "\\n");
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "fake-codex" } });
+  if (msg.method === "config/read") return send({ id: msg.id, result: { config: {} } });
+  if (msg.method === "model/list") {
+    return setTimeout(() => send({ id: msg.id, result: { data: [{ id: "gpt-5.4", displayName: "GPT-5.4", isDefault: true }] } }), 40);
+  }
+  if (msg.method === "account/rateLimits/read") {
+    return setTimeout(() => send({ id: msg.id, result: { rateLimits: { primary: { usedPercent: 25, windowDurationMins: 300 } } } }), 40);
+  }
+});
+`,
+      );
+      const driver = codexDriver({ command: [process.execPath, probeScript] });
+      const start = { cwd: temp, env: { OMG_HOME: temp } };
+      const [models, limits] = await Promise.all([driver.models(start), driver.limits!(start)]);
+      expect(models).toEqual([expect.objectContaining({ id: "gpt-5.4", default: true })]);
+      expect(limits).toEqual([expect.objectContaining({ id: "codex/primary", usedPercent: 25 })]);
+      const concurrentSpawns = readFileSync(spawnsFile, "utf8").trim().split("\n");
+      expect(concurrentSpawns).toHaveLength(1);
+
+      // Process closed immediately once both finished (no warm pool): next sequential probe spawns a fresh process.
+      await driver.limits!(start);
+      const totalSpawns = readFileSync(spawnsFile, "utf8").trim().split("\n");
+      expect(totalSpawns).toHaveLength(2);
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Codex replays transient turn/start rejections after interrupt, surfaces imageView reads, and attaches failure diagnostics", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-codex-replay-")));
+    try {
+      const script = path.join(temp, "replay-codex.mjs");
+      writeFileSync(
+        script,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let startCount = 0;
+let rejectedOnce = false;
+let threadStarts = 0;
+const seenThreads = [];
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "fake-codex" } });
+  if (msg.method === "thread/start") {
+    threadStarts++;
+    if (threadStarts === 1) return send({ id: msg.id, result: { thread: { id: "th-1" }, model: "gpt-5.4" } });
+    return send({ id: msg.id, result: { thread: { id: "th-2" }, model: msg.params.model ?? "gpt-5.4" } });
+  }
+  if (msg.method === "turn/steer") {
+    seenThreads.push("steer:" + msg.params.threadId);
+    return send({ id: msg.id, result: { turnId: msg.params.expectedTurnId } });
+  }
+  if (msg.method === "turn/interrupt") {
+    seenThreads.push("interrupt:" + msg.params.threadId);
+    send({ id: msg.id, result: {} });
+    return send({ method: "turn/completed", params: { turn: { id: msg.params.turnId, status: "interrupted" } } });
+  }
+  if (msg.method === "turn/start") {
+    const text = msg.params.input?.[0]?.text ?? "";
+    if (text === "first-stop") {
+      startCount++;
+      send({ id: msg.id, result: { turn: { id: "t-1" } } });
+      return send({ method: "turn/started", params: { turn: { id: "t-1" } } });
+    }
+    if (text === "after-stop" && !rejectedOnce) {
+      rejectedOnce = true;
+      return send({ id: msg.id, error: { code: -32001, message: "Previous turn is still interrupting" } });
+    }
+    if (text === "after-stop") {
+      startCount++;
+      send({ id: msg.id, result: { turn: { id: "t-2" } } });
+      send({ method: "item/completed", params: { item: { id: "img-1", type: "imageView", path: "assets/hero.png", status: "completed" } } });
+      send({ method: "item/agentMessage/delta", params: { itemId: "m-2", delta: "Replayed ok" } });
+      return send({ method: "turn/completed", params: { turn: { id: "t-2", status: "completed" } } });
+    }
+    if (text === "fail-504") {
+      send({ id: msg.id, result: { turn: { id: "t-3" } } });
+      send({ method: "error", params: { turnId: "t-3", willRetry: true, error: { message: "Reconnecting 1/3", additionalDetails: "HTTP 504" } } });
+      return send({
+        method: "turn/completed",
+        params: {
+          turn: {
+            id: "t-3",
+            status: "failed",
+            error: {
+              message: "Upstream gateway timeout",
+              codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 504 } },
+              additionalDetails: "gateway timed out",
+            },
+          },
+        },
+      });
+    }
+    if (text === "recover-thread") {
+      if (msg.params.threadId === "th-1") {
+        return send({ id: msg.id, error: { code: -32002, message: "Thread not found" } });
+      }
+      seenThreads.push("start:" + msg.params.threadId);
+      send({ id: msg.id, result: { turn: { id: "t-4" } } });
+      return send({ method: "turn/completed", params: { turn: { id: "t-4", status: "completed" } } });
+    }
+    if (text === "after-recovery") {
+      seenThreads.push("start:" + msg.params.threadId);
+      send({ id: msg.id, result: { turn: { id: "t-5" } } });
+      return send({ method: "turn/started", params: { turn: { id: "t-5" } } });
+    }
+    if (text === "fail-own") {
+      seenThreads.push("own:" + msg.params.threadId);
+      send({ id: msg.id, result: { turn: { id: "t-6" } } });
+      send({ method: "item/agentMessage/delta", params: { itemId: "m-6", delta: seenThreads.join(",") } });
+      return send({
+        method: "turn/completed",
+        params: {
+          turn: {
+            id: "t-6",
+            status: "failed",
+            error: { message: "Relay failed", codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 502 } } },
+          },
+        },
+      });
+    }
+  }
+});
+`,
+      );
+      const sessions: string[] = [];
+      const texts: string[] = [];
+      const tools: { title: string; step?: unknown; status: string }[] = [];
+      let resolveTurn!: (outcome: { stopped?: boolean; error?: string }) => void;
+      const waitTurn = () => new Promise<{ stopped?: boolean; error?: string }>((resolve) => (resolveTurn = resolve));
+      const sink: DriverSink = {
+        session(id) {
+          sessions.push(id);
+        },
+        text(_id, delta) {
+          texts.push(delta);
+        },
+        tool(_id, title, status, _detail, step) {
+          tools.push({ title, step, status });
+        },
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended(outcome) {
+          resolveTurn(outcome);
+        },
+        exited() {},
+      };
+      const session = codexDriver({ command: [process.execPath, script] }).start({ cwd: temp, env: { OMG_HOME: temp } }, sink);
+      try {
+        const turn1 = waitTurn();
+        session.send({ text: "first-stop", images: [] });
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        session.stop();
+        expect(await turn1).toMatchObject({ stopped: true });
+
+        // Turn 2 hits a transient `Previous turn is still interrupting` rejection and replays cleanly.
+        const turn2 = waitTurn();
+        session.send({ text: "after-stop", images: [] });
+        expect(await turn2).toEqual({});
+        expect(texts.join("")).toBe("Replayed ok");
+        expect(tools).toContainEqual({ title: "Read assets/hero.png", status: "done", step: { action: "read", target: "assets/hero.png" } });
+
+        // Turn 3 fails with structured Codex error diagnostics attached to the sink.
+        const turn3 = waitTurn();
+        session.send({ text: "fail-504", images: [] });
+        expect(await turn3).toMatchObject({ error: "Upstream gateway timeout" });
+        expect(takeSinkDiagnostics(sink)).toEqual({
+          provider: "codex",
+          model: "gpt-5.4",
+          status: 504,
+          retries: 1,
+          code: "httpConnectionFailed",
+          detail: "gateway timed out",
+        });
+
+        // Turn 4 recovers from a missing thread (`th-1` -> `th-2`), and subsequent send/steer/stop target `th-2`.
+        const turn4 = waitTurn();
+        session.send({ text: "recover-thread", images: [] });
+        expect(await turn4).toEqual({});
+        expect(sessions).toEqual(["th-1", "th-2"]);
+
+        const turn5 = waitTurn();
+        session.send({ text: "after-recovery", images: [] });
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        expect(await session.steer!({ text: "nudge", images: [] })).toBe(true);
+        session.stop();
+        expect(await turn5).toMatchObject({ stopped: true });
+
+        // Turn 6 fails with a per-turn `ohmygame/` model and attributes diagnostics to `provider: "ohmygame"`.
+        texts.length = 0;
+        const turn6 = waitTurn();
+        session.send({ text: "fail-own", images: [], model: "ohmygame/gpt-5.4" });
+        expect(await turn6).toMatchObject({ error: "Relay failed" });
+        expect(texts.join("")).toBe("interrupt:th-1,start:th-2,start:th-2,steer:th-2,interrupt:th-2,own:th-2");
+        expect(takeSinkDiagnostics(sink)).toEqual({
+          provider: "ohmygame",
+          model: "gpt-5.4",
+          status: 502,
+          code: "httpConnectionFailed",
+          detail: "Relay failed",
+        });
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Pi, Claude, and ACP drivers attach structured failure diagnostics and map ACP image reads", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-driver-diag-")));
+    try {
+      // 1. Pi diagnostics from omg-response-diag + auto_retry_start + message_end error.
+      const piScript = path.join(temp, "diag-pi.mjs");
+      writeFileSync(
+        piScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "get_state") return send({ type: "response", id: msg.id, command: "get_state", success: true, data: { sessionId: "pi-s1", model: { provider: "openai", id: "gpt-5" } } });
+  if (msg.type === "get_fork_messages") return send({ type: "response", id: msg.id, command: "get_fork_messages", success: true, data: { messages: [] } });
+  if (msg.type === "get_session_stats") return send({ type: "response", id: msg.id, command: "get_session_stats", success: true, data: {} });
+  if (msg.type === "prompt") {
+    send({ type: "response", id: msg.id, command: "prompt", success: true, data: {} });
+    send({ type: "auto_retry_start", attempt: 1, maxAttempts: 3, errorMessage: "HTTP 429" });
+    send({ type: "extension_ui_request", id: "n1", method: "notify", message: 'omg-response-diag:{"status":429,"requestId":"req_pi_1","provider":"openai","model":"openai/gpt-5"}' });
+    send({ type: "message_end", message: { role: "assistant", provider: "openai", model: "gpt-5", stopReason: "error", errorMessage: "Rate limited" } });
+    return send({ type: "agent_settled" });
+  }
+});
+`,
+      );
+      let piDone!: (outcome: { error?: string }) => void;
+      const piWait = new Promise<{ error?: string }>((resolve) => (piDone = resolve));
+      const piSink: DriverSink = {
+        session() {},
+        text() {},
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended: (outcome) => piDone(outcome),
+        exited() {},
+      };
+      const piSession = piDriver({ command: [process.execPath, piScript] }).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, piSink);
+      try {
+        piSession.send({ text: "hello", images: [] });
+        expect(await piWait).toMatchObject({ error: "Rate limited" });
+        expect(takeSinkDiagnostics(piSink)).toEqual({
+          status: 429,
+          requestId: "req_pi_1",
+          provider: "openai",
+          model: "openai/gpt-5",
+          retries: 1,
+          detail: "Rate limited",
+        });
+      } finally {
+        await piSession.close();
+      }
+
+      // 2. Claude diagnostics from api_retry + is_api_error_message + result.
+      const claudeScript = path.join(temp, "diag-claude.mjs");
+      writeFileSync(
+        claudeScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request") return send({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 3, error_status: 529, error: "overloaded_error", retry_delay_ms: 1000 });
+    send({ type: "assistant", is_api_error_message: true, error: "overloaded_error", message: { model: "claude-sonnet-4-6" } });
+    return send({ type: "result", subtype: "error_during_execution", is_error: true, result: "Overloaded" });
+  }
+});
+`,
+      );
+      let claudeDone!: (outcome: { error?: string }) => void;
+      const claudeWait = new Promise<{ error?: string }>((resolve) => (claudeDone = resolve));
+      const claudeSink: DriverSink = {
+        session() {},
+        text() {},
+        tool() {},
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended: (outcome) => claudeDone(outcome),
+        exited() {},
+      };
+      const claudeSession = claudeDriver({ command: [process.execPath, claudeScript] }).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, claudeSink);
+      try {
+        claudeSession.send({ text: "hello", images: [] });
+        expect(await claudeWait).toMatchObject({ error: "Overloaded" });
+        expect(takeSinkDiagnostics(claudeSink)).toEqual({
+          provider: "anthropic",
+          model: "claude-sonnet-4-6",
+          status: 529,
+          retries: 1,
+          code: "overloaded_error",
+          detail: "Overloaded",
+        });
+      } finally {
+        await claudeSession.close();
+      }
+
+      // 3. ACP diagnostics + mapping `view_image` (kind: "other") to `step.action === "read"`.
+      const acpScript = path.join(temp, "diag-acp.mjs");
+      writeFileSync(
+        acpScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-1", models: { currentModelId: "oc/model-1", availableModels: [{ id: "oc/model-1", name: "Model 1" }] } } });
+  if (msg.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-1",
+          name: "view_image",
+          title: "View assets/hero.png",
+          kind: "other",
+          status: "completed",
+          rawInput: { path: "assets/hero.png" },
+        },
+      },
+    });
+    return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32005, message: "Backend failed", data: "HTTP 503 upstream" } });
+  }
+});
+`,
+      );
+      const acpTools: { title: string; step?: unknown }[] = [];
+      let acpDone!: (outcome: { error?: string }) => void;
+      const acpWait = new Promise<{ error?: string }>((resolve) => (acpDone = resolve));
+      const acpSink: DriverSink = {
+        session() {},
+        text() {},
+        tool(_id, title, _status, _detail, step) {
+          acpTools.push({ title, step });
+        },
+        confirm: async () => "no",
+        questions: async () => undefined,
+        ended: (outcome) => acpDone(outcome),
+        exited() {},
+      };
+      const acpSession = acpDriver(
+        { id: "opencode", title: "OpenCode", driver: "acp", command: process.execPath, args: [acpScript] },
+        { program: process.execPath },
+      ).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") } }, acpSink);
+      try {
+        acpSession.send({ text: "inspect", images: [] });
+        expect(await acpWait).toMatchObject({ error: "OpenCode couldn't take the message: Backend failed" });
+        expect(acpTools).toContainEqual({ title: "View assets/hero.png", step: { action: "read", target: "assets/hero.png" } });
+        expect(takeSinkDiagnostics(acpSink)).toEqual({
+          provider: "opencode",
+          model: "oc/model-1",
+          code: "-32005",
+          detail: "HTTP 503 upstream",
+        });
+      } finally {
+        await acpSession.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
 });

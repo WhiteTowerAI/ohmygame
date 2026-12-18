@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { chatModule, fakeDriver, githubModule, previewModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
-import { sessionSkills } from "../packages/engine/src/skills/library.ts";
+import { sessionSkills, stageSkills } from "../packages/engine/src/skills/library.ts";
 import { readMarket } from "../packages/engine/src/skills/market.ts";
 import { linkIfAllowed } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
@@ -555,6 +555,89 @@ describe("archive and market hardening", () => {
       "/skills/v2/index.json": { body: JSON.stringify({ schemaVersion: 1, latest: "https://evil.example/index.json", sha256: "a".repeat(64) }) },
     });
     await expect(readMarket(home, `${origin}/skills/v2/index.json`, true)).rejects.toThrow("points to another host");
+  });
+
+  test("skills market retries transient 503, fails fast on 404, and enforces streaming byte cap on chunked pointer", async () => {
+    const hits = new Map<string, number>();
+    const indexBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, categories: [], publishers: {}, collections: [], skills: [] }));
+    const digest = createHash("sha256").update(indexBytes).digest("hex");
+    const flaky = createServer((req, res) => {
+      const pathname = (req.url ?? "/").split("?")[0]!;
+      const count = (hits.get(pathname) ?? 0) + 1;
+      hits.set(pathname, count);
+      if (pathname === "/retry/index.json") {
+        if (count === 1) return void res.writeHead(503).end("retry");
+        return void res.writeHead(200).end(JSON.stringify({ latest: `index.${digest}.json`, sha256: digest }));
+      }
+      if (pathname === `/retry/index.${digest}.json`) {
+        return void res.writeHead(200).end(indexBytes);
+      }
+      if (pathname === "/missing/index.json") {
+        return void res.writeHead(404).end("nope");
+      }
+      if (pathname === "/huge/index.json") {
+        res.writeHead(200, { "transfer-encoding": "chunked" });
+        const chunk = Buffer.alloc(16 * 1024, 0x62);
+        for (let i = 0; i < 8; i++) res.write(chunk);
+        return void res.end();
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => flaky.listen(0, "127.0.0.1", resolve));
+    const origin = `http://127.0.0.1:${(flaky.address() as AddressInfo).port}`;
+    try {
+      const ok = await readMarket(home, `${origin}/retry/index.json`, true);
+      expect(ok.index.skills).toEqual([]);
+      expect(hits.get("/retry/index.json")).toBe(2);
+
+      await expect(readMarket(home, `${origin}/missing/index.json`, true)).rejects.toThrow("404");
+      expect(hits.get("/missing/index.json")).toBe(1);
+
+      await expect(readMarket(home, `${origin}/huge/index.json`, true)).rejects.toThrow(/larger than/);
+    } finally {
+      flaky.closeAllConnections();
+      flaky.close();
+    }
+  });
+
+  test("stageSkills excludes top-level cover.* showcase files and preview/ directory while keeping SKILL.md and real assets", () => {
+    const srcRoot = path.join(temp, "stage-src");
+    const target = path.join(temp, "stage-out");
+    skill(srcRoot, "juice", "name: juice\ndescription: Adds screen shake and hitstop");
+    const juice = path.join(srcRoot, "juice");
+    writeFileSync(path.join(juice, "cover.png"), "big-cover-png");
+    writeFileSync(path.join(juice, "cover.mp4"), "big-cover-mp4");
+    writeFileSync(path.join(juice, "Cover.WEBP"), "big-cover-webp");
+    writeFileSync(path.join(juice, "preview.md"), "# Keep top-level markdown file");
+    mkdirSync(path.join(juice, "preview", "clips"), { recursive: true });
+    writeFileSync(path.join(juice, "preview", "shot.png"), "preview-shot");
+    writeFileSync(path.join(juice, "preview", "clips", "demo.mp4"), "preview-video");
+    mkdirSync(path.join(juice, "scripts", "preview"), { recursive: true });
+    writeFileSync(path.join(juice, "scripts", "run.sh"), "echo ok\n");
+    writeFileSync(path.join(juice, "scripts", "preview", "helper.sh"), "echo nested\n");
+    mkdirSync(path.join(juice, "references"), { recursive: true });
+    writeFileSync(path.join(juice, "references", "guide.md"), "# Guide");
+    mkdirSync(path.join(juice, "assets"), { recursive: true });
+    writeFileSync(path.join(juice, "assets", "cover.png"), "nested-asset-cover");
+    writeFileSync(path.join(juice, "assets", "sprite.png"), "sprite");
+    linkIfAllowed("/etc/hosts", path.join(juice, "escape-link"));
+
+    expect(stageSkills([juice], target)).toEqual(["juice"]);
+    const staged = path.join(target, "juice");
+    // Top-level showcase media and symlinks are omitted.
+    expect(existsSync(path.join(staged, "cover.png"))).toBe(false);
+    expect(existsSync(path.join(staged, "cover.mp4"))).toBe(false);
+    expect(existsSync(path.join(staged, "Cover.WEBP"))).toBe(false);
+    expect(existsSync(path.join(staged, "preview"))).toBe(false);
+    expect(existsSync(path.join(staged, "escape-link"))).toBe(false);
+    // SKILL.md, scripts, references, nested cover/preview paths, and top-level non-dir preview.md stay intact.
+    expect(existsSync(path.join(staged, "SKILL.md"))).toBe(true);
+    expect(existsSync(path.join(staged, "preview.md"))).toBe(true);
+    expect(existsSync(path.join(staged, "scripts", "run.sh"))).toBe(true);
+    expect(existsSync(path.join(staged, "scripts", "preview", "helper.sh"))).toBe(true);
+    expect(existsSync(path.join(staged, "references", "guide.md"))).toBe(true);
+    expect(existsSync(path.join(staged, "assets", "cover.png"))).toBe(true);
+    expect(existsSync(path.join(staged, "assets", "sprite.png"))).toBe(true);
   });
 });
 

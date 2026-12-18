@@ -144,7 +144,15 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
     forgetProject(name);
     return (
       <PageFrame active="projects">
-        <Empty fill title={t("project.notFound", { name })} />
+        <Empty
+          fill
+          title={t("project.notFound", { name })}
+          action={
+            <Button variant="secondary" onClick={() => navigate("/projects")}>
+              {t("project.backToProjects")}
+            </Button>
+          }
+        />
       </PageFrame>
     );
   }
