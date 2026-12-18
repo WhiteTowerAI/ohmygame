@@ -91,6 +91,9 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
       const named = choices(properties.model);
       const ids = named ?? [entry.command.slice(1).join("-")];
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
+      if (properties.model?.const !== undefined && typeof (properties.model as { title?: unknown }).title === "string") {
+        titles.set(properties.model.const, (properties.model as { title: string }).title);
+      }
       return ids.map((id) => {
         const allInputs = inputsOf(entry, named ? id : undefined);
         const maxImages = maxOf(allInputs.images);

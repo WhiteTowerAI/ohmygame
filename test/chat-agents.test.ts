@@ -1349,6 +1349,10 @@ describe("Pi", () => {
                 modalities: { input: ["text", "image"] },
                 limit: { context: 1_050_000, output: 128_000 },
               },
+              "nova-canvas-9": {
+                name: "Nova Canvas 9",
+                modalities: { input: ["text"], output: ["image"] },
+              },
             },
           },
         }),
@@ -1390,8 +1394,8 @@ describe("Pi", () => {
         maxTokens: 64_000,
       });
 
-      // Custom providers also enrich newly added models from models.dev.
-      await client.run("provider_add", { name: "Astra Proxy", url: model.url, models: ["gpt-6.3-astra"] });
+      // Custom providers also enrich newly added models from models.dev (including output_modalities -> image usage) and support per-model protocol / Base URL overrides in Pi.
+      await client.run("provider_add", { name: "Astra Proxy", url: model.url, models: ["gpt-6.3-astra", "nova-canvas-9"] });
       expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["astra-proxy"].models).toEqual([
         {
           id: "gpt-6.3-astra",
@@ -1402,6 +1406,19 @@ describe("Pi", () => {
           maxTokens: 128_000,
         },
       ]);
+      // Overriding a model to `anthropic-messages` on an OpenAI `/v1` relay strips `/v1` for Pi's Anthropic SDK; an explicit `baseUrl` wins.
+      await client.run("provider_model", { provider: "astra-proxy", model: "gpt-6.3-astra", api: "anthropic-messages" });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["astra-proxy"].models[0]).toMatchObject({
+        id: "gpt-6.3-astra",
+        api: "anthropic-messages",
+        baseUrl: model.url.replace(/\/v1$/, ""),
+      });
+      await client.run("provider_model", { provider: "astra-proxy", model: "gpt-6.3-astra", baseUrl: "https://alt.relay.invalid/anthropic" });
+      expect(JSON.parse(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).providers["astra-proxy"].models[0]).toMatchObject({
+        id: "gpt-6.3-astra",
+        api: "anthropic-messages",
+        baseUrl: "https://alt.relay.invalid/anthropic",
+      });
       await client.run("provider_remove", { provider: "astra-proxy" });
 
       // Clearing extra models removes the built-in entry from Pi's models.json.

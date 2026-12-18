@@ -1,38 +1,107 @@
-// Custom providers and provider settings: custom services (by address and API), built-in provider Base URL overrides,
-// disabled providers, and hidden models. Kept in <home>/providers.json; language providers and Base URL overrides are
-// written into Pi's models.json (keys named as variables there, given through Pi's environment).
-import { createHash } from "node:crypto";
+// Custom providers and provider settings: custom services (by address and default protocol), per-model usages
+// (language / image / video) and capability overrides, built-in provider Base URL overrides, disabled providers,
+// and hidden models. Kept in <home>/providers.json; custom language models and Base URL overrides are written
+// into Pi's models.json (keys named as variables there, given through Pi's environment).
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { Type } from "typebox";
-import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
-import { projectRoot } from "../project/paths.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "../core/stored.ts";
 
-/** The APIs a custom provider may speak: four for language models (Pi's names), one for pictures. */
-export const CUSTOM_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai", "openai-images"] as const;
+/** Language model wire APIs Pi speaks for custom providers. */
+export const CUSTOM_LANGUAGE_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
+export type CustomLanguageApi = (typeof CUSTOM_LANGUAGE_APIS)[number];
+
+/** All custom provider APIs: four for language models (Pi's names), plus legacy `openai-images` for image-only CLI/migrations. */
+export const CUSTOM_APIS = [...CUSTOM_LANGUAGE_APIS, "openai-images"] as const;
 export type CustomApi = (typeof CUSTOM_APIS)[number];
+
+/** Image generation protocols a custom provider model may speak. */
+export const CUSTOM_IMAGE_PROTOCOLS = ["openai-images", "gemini-generate-content", "openrouter-images", "openai-chat-images"] as const;
+export type CustomImageProtocol = (typeof CUSTOM_IMAGE_PROTOCOLS)[number];
+
+/** Video generation protocols a custom provider model may speak. */
+export const CUSTOM_VIDEO_PROTOCOLS = ["openrouter-videos", "seedance"] as const;
+export type CustomVideoProtocol = (typeof CUSTOM_VIDEO_PROTOCOLS)[number];
+
+/** Authentication modes for a custom provider. */
+export const CUSTOM_AUTH_MODES = ["api_key", "none"] as const;
+export type CustomAuthMode = (typeof CUSTOM_AUTH_MODES)[number];
+
+/** Local service presets shown as one-click setup rows in Settings › Providers. */
+export const CUSTOM_PRESETS = ["ollama", "lmstudio"] as const;
+export type CustomPreset = (typeof CUSTOM_PRESETS)[number];
+
+/** Standard aspect ratios and resolutions supported by custom media models. */
+export const CUSTOM_IMAGE_ASPECT_RATIOS = ["1:1", "3:2", "2:3", "4:3", "3:4", "4:5", "5:4", "16:9", "9:16", "21:9"] as const;
+export const CUSTOM_IMAGE_RESOLUTIONS = ["1K", "2K", "4K"] as const;
+export const CUSTOM_VIDEO_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] as const;
+export const CUSTOM_VIDEO_RESOLUTIONS = ["480p", "720p", "1080p", "4K"] as const;
 
 /** Pi's thinking levels, least to greatest. */
 export const CUSTOM_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export type CustomThinkingLevel = (typeof CUSTOM_THINKING_LEVELS)[number];
+type CustomThinkingLevel = (typeof CUSTOM_THINKING_LEVELS)[number];
 
 /** Pi's OpenAI-completions thinking parameter formats (when omitted, Pi auto-detects from the provider URL). */
 export const CUSTOM_THINKING_FORMATS = ["openai", "openrouter", "deepseek", "qwen", "qwen-chat-template", "zai", "together"] as const;
-export type CustomThinkingFormat = (typeof CUSTOM_THINKING_FORMATS)[number];
+type CustomThinkingFormat = (typeof CUSTOM_THINKING_FORMATS)[number];
 
+const LANGUAGE_API_SET = new Set<string>(CUSTOM_LANGUAGE_APIS);
+const IMAGE_PROTOCOL_SET = new Set<string>(CUSTOM_IMAGE_PROTOCOLS);
+const VIDEO_PROTOCOL_SET = new Set<string>(CUSTOM_VIDEO_PROTOCOLS);
+const IMAGE_RATIO_SET = new Set<string>(CUSTOM_IMAGE_ASPECT_RATIOS);
+const IMAGE_RES_SET = new Set<string>(CUSTOM_IMAGE_RESOLUTIONS);
+const VIDEO_RATIO_SET = new Set<string>(CUSTOM_VIDEO_ASPECT_RATIOS);
+const VIDEO_RES_SET = new Set<string>(CUSTOM_VIDEO_RESOLUTIONS);
 const FORMAT_SET = new Set<string>(CUSTOM_THINKING_FORMATS);
 const STANDARD_THINKING_LEVELS = new Set<CustomThinkingLevel>(["off", "minimal", "low", "medium", "high"]);
 
 const own = <T>(record: Record<string, T> | undefined, key: string): T | undefined =>
   record && Object.hasOwn(record, key) ? record[key] : undefined;
 
+export interface CustomImageUsage {
+  protocol: CustomImageProtocol;
+  /** Optional Base URL override for this image model (defaults to the provider's Base URL). */
+  baseUrl?: string;
+  /** Optional supported aspect ratios (defaults to protocol defaults when omitted). */
+  aspectRatios?: string[];
+  /** Optional supported resolutions (defaults to protocol defaults when omitted). */
+  resolutions?: string[];
+  /** Maximum reference pictures (0 disables reference pictures; defaults to 8 when omitted). */
+  maxReferenceImages?: number;
+}
+
+export interface CustomVideoUsage {
+  protocol: CustomVideoProtocol;
+  /** Optional Base URL override for this video model (defaults to the provider's Base URL). */
+  baseUrl?: string;
+  /** Optional supported aspect ratios. */
+  aspectRatios?: string[];
+  /** Optional supported resolutions. */
+  resolutions?: string[];
+  /** Optional supported durations in seconds. */
+  durations?: number[];
+  /** Maximum reference pictures (0 disables reference pictures; defaults to 4 when omitted). */
+  maxReferenceImages?: number;
+  /** Preferred reference image mode (`frame` for first/last frame, `reference` for style/subject references). */
+  referenceMode?: "frame" | "reference";
+}
+
+export interface CustomModelUsages {
+  language?: true;
+  image?: CustomImageUsage;
+  video?: CustomVideoUsage;
+}
+
 export interface CustomModelConfig {
   /** Optional display name shown in pickers. */
   name?: string;
+  /** Optional per-model language wire API override (when different from the provider's default `api`). */
+  api?: CustomLanguageApi;
+  /** Optional per-model language Base URL override (e.g. when a relay's Anthropic endpoint omits `/v1`). */
+  baseUrl?: string;
+  /** Per-model usages (language / image / video). Omitted means the provider's default usage; `{}` means unassigned ("needs a use"). */
+  usages?: CustomModelUsages;
   /** Whether the model supports thinking / reasoning levels in Pi. */
   reasoning?: boolean;
   /** Supported thinking levels when `reasoning` is true (defaults to Pi's off..high when omitted). */
@@ -53,10 +122,14 @@ export interface CustomProvider {
   /** Its API's address, with /v1 when the service has it. */
   url: string;
   api: CustomApi;
+  /** Authentication mode (`api_key` or `none`). Omitted falls back to whether a key is stored. */
+  auth?: CustomAuthMode;
+  /** Optional local service preset tag (`ollama` or `lmstudio`). */
+  preset?: CustomPreset;
   models: string[];
   /** Subset of `models` discovered from `/models`; delisted entries are pruned on `--refresh`, while other models stay manual. */
   discoveredModels?: string[];
-  /** Optional per-model capability overrides synced into Pi's models.json. */
+  /** Optional per-model usage and capability overrides. */
   modelConfigs?: Record<string, CustomModelConfig>;
 }
 
@@ -65,7 +138,7 @@ export interface BuiltInExtraModels {
   modelConfigs?: Record<string, CustomModelConfig>;
 }
 
-export interface ProvidersState {
+interface ProvidersState {
   custom: CustomProvider[];
   /** Built-in provider id -> custom Base URL override (for Pi language providers). */
   urls: Record<string, string>;
@@ -77,9 +150,15 @@ export interface ProvidersState {
   hiddenModels: string[];
 }
 
+type CustomUsageKind = "language" | "image" | "video";
+
 const FILE = "providers.json";
 /** Pi's own providers: a custom one by the same name would replace Pi's. */
-const PI_PROVIDERS = new Set("amazon-bedrock ant-ling anthropic azure baseten cerebras cloudflare-ai-gateway cloudflare-workers-ai deepseek fireworks github-copilot google-vertex google groq huggingface kimi-coding meta minimax-cn minimax mistral moonshotai-cn moonshotai nvidia openai-codex openai opencode-go opencode openrouter qwen-token-plan-cn qwen-token-plan-individual-cn qwen-token-plan-individual qwen-token-plan radius together typesafe vercel-ai-gateway xai xiaomi-token-plan-ams xiaomi-token-plan-cn xiaomi-token-plan-sgp xiaomi zai-coding-cn zai".split(" "));
+const PI_PROVIDERS = new Set(
+  "amazon-bedrock ant-ling anthropic azure baseten cerebras cloudflare-ai-gateway cloudflare-workers-ai deepseek fireworks github-copilot google-vertex google groq huggingface kimi-coding meta minimax-cn minimax mistral moonshotai-cn moonshotai nvidia openai-codex openai opencode-go opencode openrouter qwen-token-plan-cn qwen-token-plan-individual-cn qwen-token-plan-individual qwen-token-plan radius together typesafe vercel-ai-gateway xai xiaomi-token-plan-ams xiaomi-token-plan-cn xiaomi-token-plan-sgp xiaomi zai-coding-cn zai".split(
+    " ",
+  ),
+);
 
 export const isImageApi = (api: CustomApi) => api === "openai-images";
 
@@ -94,27 +173,216 @@ const positiveInt = (value: unknown, min: number, max: number): number | undefin
   return rounded >= min && rounded <= max ? rounded : undefined;
 };
 
+/** Whether two URLs share the same scheme, host, and port. */
+export function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/** Validates an http(s) Base URL and refuses embedded credentials, query strings, or fragments. */
+export function cleanBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new EngineError("invalid_input", "Base URL must be a valid http:// or https:// address.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new EngineError("invalid_input", "Base URL must start with http:// or https://.");
+  if (parsed.username || parsed.password) throw new EngineError("invalid_input", "Base URL must not include a username or password.");
+  if (parsed.search || parsed.hash) throw new EngineError("invalid_input", "Base URL must not include a query string or fragment.");
+  return trimmed;
+}
+
+const ACCIDENTAL_ENDPOINT_SUFFIX = /\/(?:chat\/completions|responses|messages|images\/generations|images\/edits|videos|models)$/i;
+
+/** Strips accidental full-endpoint suffixes people paste from docs (e.g. `.../v1/chat/completions` → `.../v1`). */
+export function normalizeUserBaseUrl(raw: string): { url: string; normalized: boolean } {
+  const cleaned = cleanBaseUrl(raw);
+  const parsed = new URL(cleaned);
+  const strippedPath = parsed.pathname.replace(ACCIDENTAL_ENDPOINT_SUFFIX, "").replace(/\/+$/, "");
+  if (strippedPath !== parsed.pathname.replace(/\/+$/, "")) {
+    parsed.pathname = strippedPath || "/";
+    return { url: parsed.toString().replace(/\/+$/, ""), normalized: true };
+  }
+  return { url: cleaned, normalized: false };
+}
+
+function optionalBaseUrl(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value.trim()) return undefined;
+  try {
+    return cleanBaseUrl(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function cleanStringList(value: unknown, allowed: ReadonlySet<string>): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const kept = [...new Set(value.filter((item): item is string => typeof item === "string" && allowed.has(item)))];
+  return kept.length ? kept : undefined;
+}
+
+function cleanDurations(value: unknown): number[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const kept = [...new Set(value.map((item) => positiveInt(item, 1, 60)).filter((item): item is number => item !== undefined))].sort((a, b) => a - b);
+  return kept.length ? kept : undefined;
+}
+
+function cleanImageUsage(raw: unknown): CustomImageUsage | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const protocol = typeof value.protocol === "string" && IMAGE_PROTOCOL_SET.has(value.protocol) ? (value.protocol as CustomImageProtocol) : "openai-images";
+  const baseUrl = optionalBaseUrl(value.baseUrl);
+  const aspectRatios = cleanStringList(value.aspectRatios, IMAGE_RATIO_SET);
+  const resolutions = cleanStringList(value.resolutions, IMAGE_RES_SET);
+  const maxReferenceImages = positiveInt(value.maxReferenceImages, 0, 16);
+  return {
+    protocol,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(aspectRatios ? { aspectRatios } : {}),
+    ...(resolutions ? { resolutions } : {}),
+    ...(maxReferenceImages !== undefined ? { maxReferenceImages } : {}),
+  };
+}
+
+function cleanVideoUsage(raw: unknown): CustomVideoUsage | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const protocol = typeof value.protocol === "string" && VIDEO_PROTOCOL_SET.has(value.protocol) ? (value.protocol as CustomVideoProtocol) : "openrouter-videos";
+  const baseUrl = optionalBaseUrl(value.baseUrl);
+  const aspectRatios = cleanStringList(value.aspectRatios, VIDEO_RATIO_SET);
+  const resolutions = cleanStringList(value.resolutions, VIDEO_RES_SET);
+  const durations = cleanDurations(value.durations);
+  const maxReferenceImages = positiveInt(value.maxReferenceImages, 0, 16);
+  const referenceMode = value.referenceMode === "frame" || value.referenceMode === "reference" ? value.referenceMode : undefined;
+  return {
+    protocol,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(aspectRatios ? { aspectRatios } : {}),
+    ...(resolutions ? { resolutions } : {}),
+    ...(durations ? { durations } : {}),
+    ...(maxReferenceImages !== undefined ? { maxReferenceImages } : {}),
+    ...(referenceMode ? { referenceMode } : {}),
+  };
+}
+
+function isDefaultUsages(usages: CustomModelUsages, providerApi?: CustomApi): boolean {
+  if (!providerApi) return false;
+  if (isImageApi(providerApi)) {
+    return (
+      !usages.language &&
+      !usages.video &&
+      Boolean(usages.image) &&
+      usages.image!.protocol === "openai-images" &&
+      !usages.image!.baseUrl &&
+      !usages.image!.aspectRatios &&
+      !usages.image!.resolutions &&
+      usages.image!.maxReferenceImages === undefined
+    );
+  }
+  return usages.language === true && !usages.image && !usages.video;
+}
+
+/** Effective usages for a model on a custom provider (`undefined` usages inherits the provider's default; `{}` means unassigned). */
+export function effectiveUsages(providerApi: CustomApi, config?: CustomModelConfig): CustomModelUsages {
+  if (config?.usages !== undefined) return config.usages;
+  return isImageApi(providerApi) ? { image: { protocol: "openai-images" } } : { language: true };
+}
+
+/** Active kinds of one model (`language`, `image`, `video`). Empty means unassigned ("needs a use"). */
+function modelKinds(providerApi: CustomApi, config?: CustomModelConfig): CustomUsageKind[] {
+  const usages = effectiveUsages(providerApi, config);
+  const kinds: CustomUsageKind[] = [];
+  if (usages.language) kinds.push("language");
+  if (usages.image) kinds.push("image");
+  if (usages.video) kinds.push("video");
+  return kinds;
+}
+
+/** Aggregated kinds offered by a custom provider across all of its models. */
+export function providerKinds(provider: Pick<CustomProvider, "api" | "models" | "modelConfigs">): CustomUsageKind[] {
+  const found = new Set<CustomUsageKind>();
+  for (const id of provider.models) {
+    for (const kind of modelKinds(provider.api, own(provider.modelConfigs, id))) found.add(kind);
+  }
+  const ordered = (["language", "image", "video"] as const).filter((kind) => found.has(kind));
+  return ordered.length ? ordered : [isImageApi(provider.api) ? "image" : "language"];
+}
+
+/** Language model IDs on a custom provider (synced into Pi's `models.json`). */
+export function providerLanguageModels(provider: Pick<CustomProvider, "api" | "models" | "modelConfigs">): string[] {
+  return provider.models.filter((id) => Boolean(effectiveUsages(provider.api, own(provider.modelConfigs, id)).language));
+}
+
+/** Image model specs on a custom provider (registered as `<id> image` in the catalog). */
+export function providerImageModels(provider: Pick<CustomProvider, "api" | "models" | "modelConfigs">): { id: string; name?: string; usage: CustomImageUsage }[] {
+  const list: { id: string; name?: string; usage: CustomImageUsage }[] = [];
+  for (const id of provider.models) {
+    const config = own(provider.modelConfigs, id);
+    const usage = effectiveUsages(provider.api, config).image;
+    if (usage) list.push({ id, ...(config?.name ? { name: config.name } : {}), usage });
+  }
+  return list;
+}
+
+/** Video model specs on a custom provider (registered as `<id> video` in the catalog). */
+export function providerVideoModels(provider: Pick<CustomProvider, "api" | "models" | "modelConfigs">): { id: string; name?: string; usage: CustomVideoUsage }[] {
+  const list: { id: string; name?: string; usage: CustomVideoUsage }[] = [];
+  for (const id of provider.models) {
+    const config = own(provider.modelConfigs, id);
+    const usage = effectiveUsages(provider.api, config).video;
+    if (usage) list.push({ id, ...(config?.name ? { name: config.name } : {}), usage });
+  }
+  return list;
+}
+
 /** Sanitizes a per-model override object; returns undefined when empty. */
 export function cleanModelConfig(raw: unknown, api?: CustomApi): CustomModelConfig | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const value = raw as Record<string, unknown>;
   const out: CustomModelConfig = {};
   if (typeof value.name === "string" && value.name.trim()) out.name = value.name.trim().slice(0, 80);
-  if (typeof value.reasoning === "boolean") out.reasoning = value.reasoning;
-  const rawLevels = value.thinkingLevels;
-  const pickedLevels = Array.isArray(rawLevels) ? CUSTOM_THINKING_LEVELS.filter((level) => rawLevels.includes(level)) : [];
-  const validFormat =
-    (!api || api === "openai-completions") && typeof value.thinkingFormat === "string" && FORMAT_SET.has(value.thinkingFormat)
-      ? (value.thinkingFormat as CustomThinkingFormat)
-      : undefined;
-  if (out.reasoning === undefined && (pickedLevels.length > 0 || validFormat !== undefined)) out.reasoning = true;
-  if (out.reasoning === true && pickedLevels.length) out.thinkingLevels = pickedLevels;
-  if (out.reasoning === true && validFormat) out.thinkingFormat = validFormat;
-  if (typeof value.vision === "boolean") out.vision = value.vision;
-  const contextWindow = positiveInt(value.contextWindow, 1024, 10_000_000);
-  if (contextWindow !== undefined) out.contextWindow = contextWindow;
-  const maxTokens = positiveInt(value.maxTokens, 1, 2_000_000);
-  if (maxTokens !== undefined && (contextWindow === undefined || maxTokens <= contextWindow)) out.maxTokens = maxTokens;
+
+  let explicitUsages: CustomModelUsages | undefined;
+  if (value.usages && typeof value.usages === "object" && !Array.isArray(value.usages)) {
+    const rawUsages = value.usages as Record<string, unknown>;
+    const cleaned: CustomModelUsages = {};
+    if (rawUsages.language === true) cleaned.language = true;
+    const image = cleanImageUsage(rawUsages.image);
+    if (image) cleaned.image = image;
+    const video = cleanVideoUsage(rawUsages.video);
+    if (video) cleaned.video = video;
+    explicitUsages = cleaned;
+    if (!isDefaultUsages(cleaned, api)) out.usages = cleaned;
+  }
+
+  const hasLanguage = explicitUsages !== undefined ? Boolean(explicitUsages.language) : !api || !isImageApi(api);
+  if (hasLanguage) {
+    const modelApi = typeof value.api === "string" && LANGUAGE_API_SET.has(value.api) ? (value.api as CustomLanguageApi) : undefined;
+    if (modelApi && modelApi !== api) out.api = modelApi;
+    const baseUrl = optionalBaseUrl(value.baseUrl);
+    if (baseUrl) out.baseUrl = baseUrl;
+    const effectiveLangApi = modelApi ?? (api && !isImageApi(api) ? api : undefined);
+    if (typeof value.reasoning === "boolean") out.reasoning = value.reasoning;
+    const rawLevels = value.thinkingLevels;
+    const pickedLevels = Array.isArray(rawLevels) ? CUSTOM_THINKING_LEVELS.filter((level) => rawLevels.includes(level)) : [];
+    const validFormat =
+      (!effectiveLangApi || effectiveLangApi === "openai-completions") && typeof value.thinkingFormat === "string" && FORMAT_SET.has(value.thinkingFormat)
+        ? (value.thinkingFormat as CustomThinkingFormat)
+        : undefined;
+    if (out.reasoning === undefined && (pickedLevels.length > 0 || validFormat !== undefined)) out.reasoning = true;
+    if (out.reasoning === true && pickedLevels.length) out.thinkingLevels = pickedLevels;
+    if (out.reasoning === true && validFormat) out.thinkingFormat = validFormat;
+    if (typeof value.vision === "boolean") out.vision = value.vision;
+    const contextWindow = positiveInt(value.contextWindow, 1024, 10_000_000);
+    if (contextWindow !== undefined) out.contextWindow = contextWindow;
+    const maxTokens = positiveInt(value.maxTokens, 1, 2_000_000);
+    if (maxTokens !== undefined && (contextWindow === undefined || maxTokens <= contextWindow)) out.maxTokens = maxTokens;
+  }
   return Object.keys(out).length ? out : undefined;
 }
 
@@ -134,13 +402,13 @@ export function pruneDiscoveredModels(models: readonly string[], discovered?: re
   return kept.length ? kept : undefined;
 }
 
-/** Keeps only non-empty model configs belonging to `models` (and clears all for image providers). */
+/** Keeps only non-empty model configs belonging to `models`. */
 export function pruneModelConfigs(
   models: readonly string[],
   api?: CustomApi,
   configs?: Record<string, CustomModelConfig>,
 ): Record<string, CustomModelConfig> | undefined {
-  if ((api && isImageApi(api)) || !configs) return undefined;
+  if (!configs) return undefined;
   const allowed = new Set(models);
   const kept: [string, CustomModelConfig][] = [];
   for (const [id, raw] of Object.entries(configs)) {
@@ -151,9 +419,8 @@ export function pruneModelConfigs(
   return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
-/** Best-effort default capabilities for well-known model families routed through custom proxies/relays. */
-export function inferModelConfig(id: string): CustomModelConfig | undefined {
-  // Strip optional vendor prefix such as `anthropic/claude-opus-4-6` or `openai/gpt-5`.
+/** Best-effort default capabilities for well-known language model families routed through custom proxies/relays. */
+function inferModelConfig(id: string): CustomModelConfig | undefined {
   const lower = id.toLowerCase();
   const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
   if (/^claude-(?:opus|sonnet|haiku)-4/.test(bare) || bare.startsWith("claude-3-7-sonnet")) {
@@ -177,7 +444,7 @@ export function inferModelConfig(id: string): CustomModelConfig | undefined {
   if (/^gpt-4o(?:[.-]|$)/.test(bare)) {
     return { vision: true, contextWindow: 128_000, maxTokens: 16_384 };
   }
-  if (/^gemini-(?:2\.5|3)(?:[.-]|$)/.test(bare)) {
+  if (/^gemini-(?:2\.5|3|4)(?:[.-]|$)/.test(bare)) {
     return { reasoning: true, vision: true, contextWindow: 1_000_000, maxTokens: 65_536 };
   }
   if (/^deepseek-(?:r1|reasoner)(?:[.-]|$)/.test(bare)) {
@@ -187,6 +454,68 @@ export function inferModelConfig(id: string): CustomModelConfig | undefined {
     return { reasoning: true, contextWindow: 128_000, maxTokens: 16_384 };
   }
   return undefined;
+}
+
+const isOpenRouterUrl = (url?: string) => Boolean(url && /(?:^|\.)openrouter\.ai\b/i.test(url));
+const isVolcengineUrl = (url?: string) => Boolean(url && /(?:volces\.com|volcengine\.com|bytepluses\.com)\b/i.test(url));
+
+function defaultImageProtocolFor(url?: string, api?: CustomApi): CustomImageProtocol {
+  if (api === "google-generative-ai") return "gemini-generate-content";
+  if (isOpenRouterUrl(url)) return "openrouter-images";
+  return "openai-images";
+}
+
+function defaultVideoProtocolFor(url?: string): CustomVideoProtocol {
+  return isVolcengineUrl(url) ? "seedance" : "openrouter-videos";
+}
+
+/** Detects known image generation model IDs and chooses the best-fit wire protocol. */
+function detectImageProtocol(id: string, url?: string, api?: CustomApi): CustomImageProtocol | undefined {
+  const lower = id.toLowerCase();
+  const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
+  if (/^(?:gpt-image|dall-e)(?:[.-]|$)/.test(bare)) {
+    return isOpenRouterUrl(url) ? "openrouter-images" : "openai-images";
+  }
+  if (/^(?:gpt-4o-image|chatgpt-image)(?:[.-]|$)/.test(bare)) {
+    return isOpenRouterUrl(url) ? "openrouter-images" : "openai-chat-images";
+  }
+  if (/^gemini-[\w.-]*-image(?:[.-]|$)/.test(bare) || /(?:^|[/_.-])nano-banana(?:[.-]|$)/.test(lower)) {
+    return isOpenRouterUrl(url) ? "openrouter-images" : "gemini-generate-content";
+  }
+  if (
+    /(?:^|[/_.:-])(?:imagen|flux|sdxl|stable-diffusion|kolors|qwen-image|seedream|ideogram|recraft|cogview|midjourney|mj|t2i|text-to-image|image-gen)(?=$|[\d/_.:-])/.test(
+      lower,
+    )
+  ) {
+    return defaultImageProtocolFor(url, api);
+  }
+  return undefined;
+}
+
+/** Detects known video generation model IDs and chooses the best-fit wire protocol. */
+function detectVideoProtocol(id: string, url?: string): CustomVideoProtocol | undefined {
+  const lower = id.toLowerCase();
+  if (/(?:^|[/_.:-])seedance(?=$|[\d/_.:-])/.test(lower)) {
+    return isOpenRouterUrl(url) ? "openrouter-videos" : "seedance";
+  }
+  if (
+    /(?:^|[/_.:-])(?:veo|sora|kling|runway|luma-ray|hailuo|minimax-video|cogvideo|cogvideox|vidu|pixverse|wan2|t2v|i2v|text-to-video|image-to-video|video-gen)(?=$|[\d/_.:-])/.test(
+      lower,
+    )
+  ) {
+    return defaultVideoProtocolFor(url);
+  }
+  return undefined;
+}
+
+/**
+ * Whether a model ID names an embedding, reranking, speech, transcription, realtime, or moderation model
+ * that cannot be used directly for chat, image, or video generation.
+ */
+function namedNotForChat(id: string): boolean {
+  return /(?:^|[/_.:-])(?:(?:embed|embedding|embeddings|rerank|reranker|bge|tts|stt|asr|whisper|transcribe|transcription|moderation|realtime|audio-preview)(?=$|[\d/_.:-])|sensevoice|cosyvoice|fish-speech)/i.test(
+    id,
+  );
 }
 
 /** Canonical models.dev providers preferred when resolving a bare model id without an explicit provider hint. */
@@ -250,7 +579,7 @@ async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | 
   });
 }
 
-function modelsDevEntryToConfig(raw: Record<string, unknown>, id: string, api: CustomApi): CustomModelConfig | undefined {
+function modelsDevEntryToConfig(raw: Record<string, unknown>, id: string, api: CustomApi, url?: string): CustomModelConfig | undefined {
   const out: CustomModelConfig = {};
   if (typeof raw.name === "string" && raw.name.trim() && raw.name.trim() !== id) out.name = raw.name.trim();
   if (typeof raw.reasoning === "boolean") out.reasoning = raw.reasoning;
@@ -258,6 +587,16 @@ function modelsDevEntryToConfig(raw: Record<string, unknown>, id: string, api: C
   if (Array.isArray(modalities?.input)) {
     const inputs = modalities.input.filter((item): item is string => typeof item === "string");
     if (inputs.length) out.vision = inputs.includes("image");
+  }
+  if (Array.isArray(modalities?.output)) {
+    const outputs = modalities.output.filter((item): item is string => typeof item === "string").map((item) => item.toLowerCase());
+    if (outputs.length && !(outputs.length === 1 && outputs[0] === "text")) {
+      const usages: CustomModelUsages = {};
+      if (outputs.includes("text")) usages.language = true;
+      if (outputs.includes("image")) usages.image = { protocol: detectImageProtocol(id, url, api) ?? defaultImageProtocolFor(url, api) };
+      if (outputs.includes("video")) usages.video = { protocol: detectVideoProtocol(id, url) ?? defaultVideoProtocolFor(url) };
+      out.usages = usages;
+    }
   }
   const limit = raw.limit && typeof raw.limit === "object" ? (raw.limit as Record<string, unknown>) : undefined;
   if (typeof limit?.context === "number") out.contextWindow = limit.context;
@@ -308,16 +647,17 @@ function modelsDevEntryToCost(raw: Record<string, unknown>): ModelCost | undefin
 }
 
 /**
- * Looks up real model capabilities (name, reasoning, vision, context/output limits) from models.dev for newly added
- * models. Best-effort: returns `{}` offline or on timeout so model addition never blocks on external network access.
+ * Looks up real model capabilities (name, usages, reasoning, vision, context/output limits) from models.dev for
+ * newly added models. Best-effort: returns `{}` offline or on timeout so model addition never blocks on external network access.
  */
 export async function lookupModelsDev(
   ids: readonly string[],
   api: CustomApi,
   providerHint?: string,
   signal?: AbortSignal,
+  url?: string,
 ): Promise<Record<string, CustomModelConfig>> {
-  if (!ids.length || isImageApi(api)) return {};
+  if (!ids.length) return {};
   const catalog = await fetchModelsDev(signal);
   if (!catalog) return {};
   const searchOrder = modelsDevSearchOrder(catalog, providerHint);
@@ -325,7 +665,7 @@ export async function lookupModelsDev(
   for (const id of ids) {
     const raw = findModelsDevEntry(catalog, id, searchOrder);
     if (!raw) continue;
-    const config = modelsDevEntryToConfig(raw, id, api);
+    const config = modelsDevEntryToConfig(raw, id, api, url);
     if (config) found[id] = config;
   }
   return found;
@@ -369,8 +709,8 @@ export function mergeModelConfigs(
   existing: Record<string, CustomModelConfig> = {},
   knownModels?: ReadonlySet<string>,
   catalog: Record<string, CustomModelConfig> = {},
+  url?: string,
 ): Record<string, CustomModelConfig> | undefined {
-  if (isImageApi(api)) return undefined;
   const entries: [string, CustomModelConfig][] = [];
   for (const id of models) {
     if (knownModels?.has(id)) {
@@ -381,17 +721,49 @@ export function mergeModelConfigs(
     const user = own(existing, id);
     const fromEndpoint = own(discovered, id);
     const fromCatalog = own(catalog, id);
-    const inferred = user || fromCatalog ? undefined : inferModelConfig(id);
-    const combined = cleanModelConfig({ ...inferred, ...fromCatalog, ...fromEndpoint, ...user }, api);
+    let mergedUsages = user?.usages ?? fromEndpoint?.usages ?? fromCatalog?.usages;
+    if (mergedUsages === undefined && url && !isImageApi(api)) {
+      const videoProtocol = detectVideoProtocol(id, url);
+      if (videoProtocol) {
+        mergedUsages = { video: { protocol: videoProtocol } };
+      } else {
+        const imageProtocol = detectImageProtocol(id, url, api);
+        if (imageProtocol) mergedUsages = { image: { protocol: imageProtocol } };
+      }
+    }
+    const isLanguage = mergedUsages !== undefined ? Boolean(mergedUsages.language) : !isImageApi(api);
+    const inferred = !isLanguage || user || fromCatalog ? undefined : inferModelConfig(id);
+    const combined = cleanModelConfig(
+      {
+        ...inferred,
+        ...fromCatalog,
+        ...fromEndpoint,
+        ...user,
+        ...(mergedUsages !== undefined ? { usages: mergedUsages } : {}),
+      },
+      api,
+    );
     if (combined) entries.push([id, combined]);
   }
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
-/** Formats one custom model entry for Pi's models.json, keeping unconfigured models as bare `{ id }`. */
-function toPiModel(id: string, api: CustomApi, config?: CustomModelConfig): Record<string, unknown> {
+/** Formats one custom language model entry for Pi's models.json, keeping unconfigured models as bare `{ id }`. */
+function toPiModel(id: string, providerUrl: string, providerApi: CustomLanguageApi, config?: CustomModelConfig): Record<string, unknown> {
   const entry: Record<string, unknown> = { id };
   if (!config) return entry;
+  const effectiveApi = config.api ?? providerApi;
+  if (config.api && config.api !== providerApi) entry.api = config.api;
+  if (config.baseUrl) {
+    entry.baseUrl = config.baseUrl;
+  } else if (config.api && config.api !== providerApi) {
+    // Relays typically use `/v1` for OpenAI; Anthropic SDK appends `/v1/messages` itself, and Google expects `/v1beta`.
+    if (config.api === "anthropic-messages" && /\/v1$/i.test(providerUrl)) {
+      entry.baseUrl = providerUrl.replace(/\/v1$/i, "");
+    } else if (config.api === "google-generative-ai" && /\/v1$/i.test(providerUrl)) {
+      entry.baseUrl = providerUrl.replace(/\/v1$/i, "/v1beta");
+    }
+  }
   if (config.name) entry.name = config.name;
   if (config.reasoning !== undefined) entry.reasoning = config.reasoning;
   if (config.reasoning && config.thinkingLevels?.length) {
@@ -403,7 +775,7 @@ function toPiModel(id: string, api: CustomApi, config?: CustomModelConfig): Reco
         if (!allowed.has(level)) map[level] = null;
       } else if (allowed.has(level)) {
         // Google's SDK thinking enum stops at XHIGH; map `max` to "xhigh" there so it never throws locally.
-        map[level] = level === "max" && api === "google-generative-ai" ? "xhigh" : level;
+        map[level] = level === "max" && effectiveApi === "google-generative-ai" ? "xhigh" : level;
       }
     }
     if (Object.keys(map).length) entry.thinkingLevelMap = map;
@@ -411,7 +783,7 @@ function toPiModel(id: string, api: CustomApi, config?: CustomModelConfig): Reco
   if (config.vision !== undefined) entry.input = config.vision ? ["text", "image"] : ["text"];
   if (config.contextWindow !== undefined) entry.contextWindow = config.contextWindow;
   if (config.maxTokens !== undefined) entry.maxTokens = config.maxTokens;
-  if (api === "openai-completions" && config.reasoning && config.thinkingFormat) {
+  if (effectiveApi === "openai-completions" && config.reasoning && config.thinkingFormat) {
     entry.compat = { thinkingFormat: config.thinkingFormat };
   }
   return entry;
@@ -438,11 +810,15 @@ const loadState = (home: string): Stored<ProvidersState> =>
       const models = Array.isArray(provider.models) ? provider.models : [];
       const discoveredModels = pruneDiscoveredModels(models, provider.discoveredModels);
       const modelConfigs = pruneModelConfigs(models, provider.api, provider.modelConfigs);
+      const auth = provider.auth === "api_key" || provider.auth === "none" ? provider.auth : undefined;
+      const preset = provider.preset === "ollama" || provider.preset === "lmstudio" ? provider.preset : undefined;
       return {
         id: provider.id,
         name: provider.name,
         url: provider.url,
         api: provider.api,
+        ...(auth ? { auth } : {}),
+        ...(preset ? { preset } : {}),
         models,
         ...(discoveredModels ? { discoveredModels } : {}),
         ...(modelConfigs ? { modelConfigs } : {}),
@@ -467,7 +843,7 @@ export function saveProvidersState(
     dropped?: string[];
     piUrls?: Record<string, string>;
     droppedPiUrls?: string[];
-    piExtras?: Record<string, { api: CustomApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }>;
+    piExtras?: Record<string, { api: CustomLanguageApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }>;
     droppedPiExtras?: string[];
   } = {},
 ): void {
@@ -485,6 +861,8 @@ export function saveProvidersState(
       name: provider.name,
       url: provider.url,
       api: provider.api,
+      ...(provider.auth ? { auth: provider.auth } : {}),
+      ...(provider.preset ? { preset: provider.preset } : {}),
       models: provider.models,
       ...(discoveredModels ? { discoveredModels } : {}),
       ...(modelConfigs ? { modelConfigs } : {}),
@@ -492,12 +870,15 @@ export function saveProvidersState(
   });
   for (const provider of cleanedCustom) {
     delete providers[provider.id];
-    if (isImageApi(provider.api) || disabled.has(provider.id)) continue;
+    if (disabled.has(provider.id)) continue;
+    const langModels = providerLanguageModels(provider);
+    if (!langModels.length) continue;
+    const piApi: CustomLanguageApi = isImageApi(provider.api) ? "openai-completions" : provider.api;
     providers[provider.id] = {
       baseUrl: provider.url,
-      api: provider.api,
+      api: piApi,
       apiKey: `$${keyVariable(provider.id)}`,
-      models: provider.models.map((id) => toPiModel(id, provider.api, own(provider.modelConfigs, id))),
+      models: langModels.map((id) => toPiModel(id, provider.url, piApi, own(provider.modelConfigs, id))),
     };
   }
   for (const piId of options.droppedPiUrls ?? []) {
@@ -521,7 +902,7 @@ export function saveProvidersState(
     if (!extra.models.length) continue;
     providers[piId] = {
       ...providers[piId],
-      models: extra.models.map((id) => ({ ...toPiModel(id, extra.api, own(extra.modelConfigs, id)), api: extra.api })),
+      models: extra.models.map((id) => ({ ...toPiModel(id, "", extra.api, own(extra.modelConfigs, id)), api: extra.api })),
     };
   }
   writeStored(piFile, { ...models, providers });
@@ -583,140 +964,371 @@ export function setPiProvider(home: string, id: string, value: Record<string, un
 
 /** An id for `name`, unlike the others and Pi's own providers. */
 export function customId(name: string, taken: (id: string) => boolean): string {
-  const base = name.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^(\d)/, "p$1") || "custom";
+  const base =
+    name
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .replace(/^(\d)/, "p$1") || "custom";
   let id = PI_PROVIDERS.has(base) || base === OHMYGAME_PROVIDER ? `${base}-custom` : base;
   for (let n = 2; taken(id); n++) id = `${base}-${n}`;
   return id;
 }
 
-/** Extracts optional capability metadata from one `/models` entry (OpenRouter, Gemini, vLLM, OpenAI-compat). */
-function extractModelConfig(raw: Record<string, unknown>, api: CustomApi): CustomModelConfig | undefined {
+const CHAT_ENDPOINTS: Partial<Record<CustomApi, string>> = {
+  "openai-completions": "/chat/completions",
+  "openai-responses": "/responses",
+  "anthropic-messages": "/messages",
+};
+const NOT_CHAT_KINDS = /^(?:embed|embedding|embeddings|rerank|reranker|tts|stt|asr|speech|transcription|moderation|audio)$/;
+const CHAT_KINDS = /^(?:chat|llm|text|text-generation|completion|vlm|reasoning)$/;
+const IMAGE_KINDS = /^(?:image|image-gen|image-generation|text-to-image|t2i)$/;
+const VIDEO_KINDS = /^(?:video|video-gen|video-generation|text-to-video|t2v|i2v)$/;
+
+function declaredKinds(raw: Record<string, unknown>): string[] {
+  const metadata = raw.metadata && typeof raw.metadata === "object" ? (raw.metadata as Record<string, unknown>) : undefined;
+  const tags = Array.isArray(metadata?.tags) ? metadata.tags : Array.isArray(raw.tags) ? raw.tags : [];
+  return [raw.model_type, raw.type, ...tags].flatMap((item) => (typeof item === "string" && item !== "model" ? [item.toLowerCase()] : []));
+}
+
+function supportedFlag(value: unknown): boolean | undefined {
+  return value && typeof value === "object" && typeof (value as { supported?: unknown }).supported === "boolean"
+    ? ((value as { supported: boolean }).supported)
+    : undefined;
+}
+
+function extractThinkingLevels(raw: Record<string, unknown>, anthropicCaps?: Record<string, unknown>): CustomThinkingLevel[] | undefined {
+  const router = raw.reasoning && typeof raw.reasoning === "object" ? (raw.reasoning as Record<string, unknown>) : undefined;
+  const params = raw.supported_parameters && typeof raw.supported_parameters === "object" && !Array.isArray(raw.supported_parameters)
+    ? (raw.supported_parameters as Record<string, unknown>)
+    : undefined;
+  const effortParam = params?.reasoning_effort && typeof params.reasoning_effort === "object" ? (params.reasoning_effort as Record<string, unknown>) : undefined;
+  const values = raw.supported_reasoning_efforts ?? effortParam?.values ?? router?.supported_efforts;
+  const levels = new Set<CustomThinkingLevel>();
+  if (Array.isArray(values) && values.length) {
+    for (const item of values) {
+      if (typeof item !== "string") continue;
+      const lower = item.toLowerCase();
+      if (lower === "none") levels.add("off");
+      else if (lower === "ultra") levels.add("max");
+      else if ((CUSTOM_THINKING_LEVELS as readonly string[]).includes(lower)) levels.add(lower as CustomThinkingLevel);
+    }
+    if (router?.mandatory === false) levels.add("off");
+    if (router?.mandatory === true) levels.delete("off");
+  } else {
+    const nativeEffort = anthropicCaps?.effort && typeof anthropicCaps.effort === "object" ? (anthropicCaps.effort as Record<string, unknown>) : undefined;
+    if (nativeEffort && supportedFlag(nativeEffort) !== false) {
+      let sawAny = false;
+      for (const level of CUSTOM_THINKING_LEVELS) {
+        const flag = supportedFlag(nativeEffort[level]);
+        if (flag !== undefined) {
+          sawAny = true;
+          if (flag) levels.add(level);
+        }
+      }
+      const thinking = anthropicCaps?.thinking && typeof anthropicCaps.thinking === "object" ? (anthropicCaps.thinking as Record<string, unknown>) : undefined;
+      const types = thinking?.types && typeof thinking.types === "object" ? (thinking.types as Record<string, unknown>) : undefined;
+      const disabledFlag = supportedFlag(types?.disabled);
+      if (sawAny && disabledFlag === true) levels.add("off");
+      if (sawAny && disabledFlag === false) levels.delete("off");
+    }
+  }
+  const ordered = CUSTOM_THINKING_LEVELS.filter((level) => levels.has(level));
+  return ordered.length ? ordered : undefined;
+}
+
+/** Extracts display name, usages (language / image / video / unassigned), and capability metadata from one `/models` entry. */
+function extractModelConfig(raw: Record<string, unknown>, id: string, api: CustomApi, url: string): { config?: CustomModelConfig; explicitUsages: boolean } | undefined {
+  const kinds = declaredKinds(raw);
+  const declaresImage = kinds.some((kind) => IMAGE_KINDS.test(kind));
+  const declaresVideo = kinds.some((kind) => VIDEO_KINDS.test(kind));
+  const declaresChat = kinds.some((kind) => CHAT_KINDS.test(kind));
+  // Models explicitly declared as embedding, reranking, speech, or moderation cannot chat or generate images/videos.
+  if (kinds.some((kind) => NOT_CHAT_KINDS.test(kind)) && !declaresChat && !declaresImage && !declaresVideo) return undefined;
+
+  // Multi-protocol gateways (e.g. Command Code) list all models and declare which endpoints each serves.
+  const endpoints = Array.isArray(raw.supported_endpoints) ? raw.supported_endpoints.filter((item): item is string => typeof item === "string") : undefined;
+  const endpointImage = Boolean(endpoints?.some((ep) => /\/images(?:\/|$)/i.test(ep)));
+  const endpointVideo = Boolean(endpoints?.some((ep) => /\/videos(?:\/|$)/i.test(ep)));
+  const chatEndpoint = CHAT_ENDPOINTS[api];
+  if (
+    endpoints &&
+    chatEndpoint &&
+    !endpoints.includes(chatEndpoint) &&
+    !endpointImage &&
+    !endpointVideo &&
+    Object.values(CHAT_ENDPOINTS).some((ep) => ep && endpoints.includes(ep))
+  ) {
+    return undefined;
+  }
+
   const out: CustomModelConfig = {};
-  const contextWindow =
+  const rawName =
+    (typeof raw.displayName === "string" && raw.displayName.trim()) ||
+    (typeof raw.display_name === "string" && raw.display_name.trim()) ||
+    (typeof raw.name === "string" && !raw.name.startsWith("models/") && raw.name.trim()) ||
+    undefined;
+  if (rawName && rawName !== id) out.name = rawName.slice(0, 80);
+
+  // Classify usages from endpoint declarations + known media families + non-chat name guard.
+  const architecture = raw.architecture && typeof raw.architecture === "object" ? (raw.architecture as Record<string, unknown>) : undefined;
+  const modalities = raw.modalities && typeof raw.modalities === "object" ? (raw.modalities as Record<string, unknown>) : undefined;
+  const rawOutputs = Array.isArray(architecture?.output_modalities)
+    ? architecture.output_modalities
+    : Array.isArray(modalities?.output)
+      ? modalities.output
+      : undefined;
+  const outputs = new Set<string>(rawOutputs ? rawOutputs.filter((item): item is string => typeof item === "string").map((item) => item.toLowerCase()) : []);
+  if (declaresChat) outputs.add("text");
+  if (declaresImage || endpointImage) outputs.add("image");
+  if (declaresVideo || endpointVideo) outputs.add("video");
+
+  const detectedImage = detectImageProtocol(id, url, api);
+  const detectedVideo = detectVideoProtocol(id, url);
+  let explicitUsages = false;
+  const usages: CustomModelUsages = {};
+
+  if (outputs.size > 0) {
+    explicitUsages = true;
+    if (outputs.has("text")) usages.language = true;
+    if (outputs.has("image")) usages.image = { protocol: detectedImage ?? defaultImageProtocolFor(url, api) };
+    if (outputs.has("video")) usages.video = { protocol: detectedVideo ?? defaultVideoProtocolFor(url) };
+    out.usages = usages;
+  } else if (isImageApi(api)) {
+    usages.image = { protocol: "openai-images" };
+    out.usages = usages;
+  } else if (detectedImage) {
+    explicitUsages = true;
+    usages.image = { protocol: detectedImage };
+    out.usages = usages;
+  } else if (detectedVideo) {
+    explicitUsages = true;
+    usages.video = { protocol: detectedVideo };
+    out.usages = usages;
+  } else if (namedNotForChat(id)) {
+    explicitUsages = true;
+    out.usages = {};
+  } else if (api === "google-generative-ai" && Array.isArray(raw.supportedGenerationMethods)) {
+    const methods = raw.supportedGenerationMethods.filter((item): item is string => typeof item === "string");
+    if (methods.length && !methods.includes("generateContent")) {
+      explicitUsages = true;
+      out.usages = {};
+    }
+  }
+
+  const topProvider = raw.top_provider && typeof raw.top_provider === "object" ? (raw.top_provider as Record<string, unknown>) : undefined;
+  const routeContext = positiveInt(topProvider?.context_length, 1024, 10_000_000);
+  const modelContext =
     positiveInt(raw.context_length, 1024, 10_000_000) ??
     positiveInt(raw.context_window, 1024, 10_000_000) ??
     positiveInt(raw.inputTokenLimit, 1024, 10_000_000) ??
+    positiveInt(raw.max_input_tokens, 1024, 10_000_000) ??
     positiveInt(raw.max_model_len, 1024, 10_000_000);
+  const contextWindow = routeContext !== undefined && modelContext !== undefined ? Math.min(routeContext, modelContext) : (routeContext ?? modelContext);
   if (contextWindow !== undefined) out.contextWindow = contextWindow;
 
-  const topProvider = raw.top_provider && typeof raw.top_provider === "object" ? (raw.top_provider as Record<string, unknown>) : undefined;
   const maxTokens =
     positiveInt(topProvider?.max_completion_tokens, 1, 2_000_000) ??
     positiveInt(raw.max_completion_tokens, 1, 2_000_000) ??
     positiveInt(raw.max_output_tokens, 1, 2_000_000) ??
+    positiveInt(raw.max_tokens, 1, 2_000_000) ??
     positiveInt(raw.outputTokenLimit, 1, 2_000_000);
   if (maxTokens !== undefined && (contextWindow === undefined || maxTokens <= contextWindow)) out.maxTokens = maxTokens;
 
-  const architecture = raw.architecture && typeof raw.architecture === "object" ? (raw.architecture as Record<string, unknown>) : undefined;
-  const modalities = raw.modalities && typeof raw.modalities === "object" ? (raw.modalities as Record<string, unknown>) : undefined;
   const capabilities = raw.capabilities && typeof raw.capabilities === "object" ? (raw.capabilities as Record<string, unknown>) : undefined;
+  const anthropicCaps = api === "anthropic-messages" ? capabilities : undefined;
   const inputs = Array.isArray(architecture?.input_modalities) ? architecture.input_modalities : Array.isArray(modalities?.input) ? modalities.input : undefined;
-  if (inputs?.includes("image") || raw.vision === true || capabilities?.vision === true) out.vision = true;
-  else if (raw.vision === false || capabilities?.vision === false || (inputs && inputs.length > 0)) out.vision = false;
+  const anthropicVision = supportedFlag(anthropicCaps?.image_input);
+  if (anthropicVision === true || inputs?.includes("image") || raw.vision === true || capabilities?.vision === true) out.vision = true;
+  else if (anthropicVision === false || raw.vision === false || capabilities?.vision === false || (inputs && inputs.length > 0)) out.vision = false;
 
   const params = Array.isArray(raw.supported_parameters) ? raw.supported_parameters : undefined;
-  if (params?.includes("reasoning") || params?.includes("include_reasoning") || raw.reasoning === true || raw.thinking === true || capabilities?.reasoning === true) {
+  const thinkingLevels = extractThinkingLevels(raw, anthropicCaps);
+  const anthropicThinking = supportedFlag(anthropicCaps?.thinking);
+  if (
+    params?.includes("reasoning") ||
+    params?.includes("include_reasoning") ||
+    params?.includes("reasoning_effort") ||
+    raw.reasoning === true ||
+    raw.thinking === true ||
+    capabilities?.reasoning === true ||
+    anthropicThinking === true ||
+    Boolean(thinkingLevels?.length)
+  ) {
     out.reasoning = true;
-  } else if (raw.reasoning === false || raw.thinking === false || capabilities?.reasoning === false) {
+    if (thinkingLevels?.length) out.thinkingLevels = thinkingLevels;
+  } else if (raw.reasoning === false || raw.thinking === false || capabilities?.reasoning === false || anthropicThinking === false) {
     out.reasoning = false;
   }
-  return cleanModelConfig(out, api);
+
+  return { config: cleanModelConfig(out, api), explicitUsages };
 }
 
-/** The models the service lists (`GET <url>/models`), along with any capability metadata the endpoint reports. */
+const MAX_DISCOVER_PAGES = 20;
+const MAX_DISCOVER_MODELS = 2_000;
+
+interface DiscoverCandidate {
+  modelsUrl: string;
+  resolvedBase: string;
+}
+
+function discoveryCandidates(base: string, api: CustomApi): DiscoverCandidate[] {
+  if (api === "anthropic-messages") {
+    if (/\/v1$/i.test(base)) return [{ modelsUrl: `${base}/models`, resolvedBase: base }];
+    return [
+      { modelsUrl: `${base}/v1/models`, resolvedBase: base },
+      { modelsUrl: `${base}/models`, resolvedBase: base },
+    ];
+  }
+  if (api === "google-generative-ai") {
+    const list: DiscoverCandidate[] = [{ modelsUrl: `${base}/models`, resolvedBase: base }];
+    if (!/\/v1beta$/i.test(base)) {
+      const altBase = `${base.replace(/\/v1$/i, "")}/v1beta`;
+      list.push({ modelsUrl: `${altBase}/models`, resolvedBase: altBase });
+    }
+    return list;
+  }
+  const list: DiscoverCandidate[] = [{ modelsUrl: `${base}/models`, resolvedBase: base }];
+  if (!/\/v1$/i.test(base)) {
+    const altBase = `${base}/v1`;
+    list.push({ modelsUrl: `${altBase}/models`, resolvedBase: altBase });
+  }
+  return list;
+}
+
+interface DiscoveredModelsResult {
+  models: string[];
+  modelConfigs: Record<string, CustomModelConfig>;
+  /** Set of model IDs whose usages were determined directly by endpoint metadata or family heuristics (rather than default fallback). */
+  classifiedIds: Set<string>;
+  /** Normalized/probed Base URL when it differed from the raw trimmed input URL. */
+  resolvedUrl?: string;
+  truncated: boolean;
+}
+
+/**
+ * Lists models from an endpoint (`GET <url>/models`), with smart URL normalization/fallback probing,
+ * Anthropic/Google pagination, automatic model classification (language / image / video / unassigned),
+ * and capability extraction.
+ */
 export async function discoverModels(
   url: string,
   api: CustomApi,
   key: string | undefined,
   signal: AbortSignal,
-): Promise<{ models: string[]; modelConfigs: Record<string, CustomModelConfig>; truncated: boolean }> {
-  const base = url.replace(/\/+$/, "");
+): Promise<DiscoveredModelsResult> {
+  const rawTrimmed = url.trim().replace(/\/+$/, "");
+  const { url: base, normalized } = normalizeUserBaseUrl(url);
   const headers: Record<string, string> =
     api === "anthropic-messages"
-      ? { "anthropic-version": "2023-06-01", ...(key ? { "x-api-key": key } : {}) }
+      ? { accept: "application/json", "anthropic-version": "2023-06-01", ...(key ? { "x-api-key": key } : {}) }
       : api === "google-generative-ai"
-        ? key
-          ? { "x-goog-api-key": key }
-          : {}
-        : key
-          ? { authorization: `Bearer ${key}` }
-          : {};
-  const response = await netFetch(`${base}/models`, { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const body = (await response.json()) as { data?: Record<string, unknown>[]; models?: Record<string, unknown>[]; has_more?: unknown; nextPageToken?: unknown };
-  const items = api === "google-generative-ai" && Array.isArray(body.models) ? body.models : Array.isArray(body.data) ? body.data : [];
-  const models: string[] = [];
-  const seen = new Set<string>();
-  const configEntries: [string, CustomModelConfig][] = [];
-  let truncated = body.has_more === true || (typeof body.nextPageToken === "string" && body.nextPageToken.length > 0);
-  for (const item of items) {
-    if (!item || typeof item !== "object") continue;
-    const rawId = api === "google-generative-ai" && Array.isArray(body.models) ? (typeof item.name === "string" ? item.name.replace(/^models\//, "") : undefined) : item.id;
-    if (typeof rawId !== "string" || !rawId || seen.has(rawId)) continue;
-    if (models.length >= 500) {
-      truncated = true;
-      break;
-    }
-    seen.add(rawId);
-    models.push(rawId);
-    const meta = extractModelConfig(item, api);
-    if (meta) configEntries.push([rawId, meta]);
-  }
-  if (!models.length) throw new Error("it lists none");
-  return { models, modelConfigs: Object.fromEntries(configEntries), truncated };
-}
+        ? { accept: "application/json", ...(key ? { "x-goog-api-key": key } : {}) }
+        : { accept: "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) };
 
-/** The sizes OpenAI-compatible Images APIs take for each shape. */
-const SIZES: Record<string, string> = { "1:1": "1024x1024", "3:2": "1536x1024", "2:3": "1024x1536" };
+  const candidates = discoveryCandidates(base, api);
+  let lastError: Error | undefined;
 
-const typeOf = (bytes: Buffer) => (bytes[0] === 0x89 && bytes[1] === 0x50 ? "png" : bytes[0] === 0xff && bytes[1] === 0xd8 ? "jpg" : bytes.subarray(8, 12).toString() === "WEBP" ? "webp" : undefined);
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const candidate = candidates[idx]!;
+    const hasFallback = idx + 1 < candidates.length;
+    const models: string[] = [];
+    const seen = new Set<string>();
+    const configEntries: [string, CustomModelConfig][] = [];
+    const classifiedIds = new Set<string>();
+    let truncated = false;
+    let cursor: string | undefined;
+    const seenCursors = new Set<string>();
+    let fallbackToNext = false;
 
-/** `<id> image`: a picture from a custom provider's OpenAI-compatible Images API. */
-export function imageEntry(provider: CustomProvider, key: () => string | undefined): Entry {
-  const [first, ...rest] = provider.models.map((id) => Type.Literal(id));
-  return defineEntry({
-    name: `${provider.id.replaceAll("-", "_")}_image`,
-    command: [provider.id, "image"],
-    summary: `Make a picture with ${provider.name}, a provider you added`,
-    description: `Calls ${provider.url}/images/generations, an OpenAI-compatible Images API, with your key for it; what it costs is up to ${provider.name}. Saves the picture in the project's .ohmygame/media/${provider.id}/.`,
-    risk: "paid",
-    scope: "project",
-    provides: "image",
-    positional: ["prompt"],
-    input: Type.Object({
-      prompt: Type.String({ minLength: 1, description: "What to draw" }),
-      model: rest.length ? Type.Union([first!, ...rest], { default: provider.models[0] }) : Type.Optional(first!),
-      aspectRatio: Type.Optional(Type.Union(Object.keys(SIZES).map((ratio) => Type.Literal(ratio)), { description: "1:1 when left out" })),
-    }),
-    async run(input, context) {
-      const root = await projectRoot(context.cwd ?? process.cwd());
-      const model = (input.model as string | undefined) ?? provider.models[0]!;
-      const secret = key();
-      context.progress(`${provider.name} is drawing`);
-      const response = await netFetch(`${provider.url.replace(/\/+$/, "")}/images/generations`, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...(secret ? { authorization: `Bearer ${secret}` } : {}) },
-        body: JSON.stringify({ model, prompt: input.prompt, n: 1, size: SIZES[input.aspectRatio ?? "1:1"] }),
-        signal: context.signal,
-      });
-      const body = (await response.json().catch(() => ({}))) as { data?: { b64_json?: string; url?: string }[]; error?: { message?: string } };
+    for (let page = 0; page < MAX_DISCOVER_PAGES; page++) {
+      const reqUrl = new URL(candidate.modelsUrl);
+      if (api === "anthropic-messages") {
+        reqUrl.searchParams.set("limit", "100");
+        if (cursor) reqUrl.searchParams.set("after_id", cursor);
+      } else if (api === "google-generative-ai") {
+        reqUrl.searchParams.set("pageSize", "100");
+        if (cursor) reqUrl.searchParams.set("pageToken", cursor);
+      }
+      const response = await netFetch(reqUrl.toString(), { headers, signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]) });
       if (!response.ok) {
-        if (response.status === 401) throw new EngineError("auth_required", `${provider.name} turned the key down`, { next: `omg provider key ${provider.id} <key>` });
-        throw new EngineError("failed", `${provider.name} HTTP ${response.status}: ${String(body.error?.message ?? "request failed").slice(0, 500)}`);
+        if (page === 0 && hasFallback && (response.status === 404 || response.status === 405)) {
+          fallbackToNext = true;
+          lastError = new Error(`HTTP ${response.status}`);
+          break;
+        }
+        throw new Error(`HTTP ${response.status}`);
       }
-      const picture = body.data?.[0];
-      let bytes: Buffer | undefined;
-      if (picture?.b64_json) bytes = Buffer.from(picture.b64_json, "base64");
-      else if (picture?.url) {
-        const download = await netFetch(picture.url, { signal: context.signal });
-        if (download.ok) bytes = Buffer.from(await download.arrayBuffer());
+      let body: { data?: Record<string, unknown>[]; models?: Record<string, unknown>[]; has_more?: unknown; last_id?: unknown; nextPageToken?: unknown };
+      try {
+        body = (await response.json()) as typeof body;
+      } catch {
+        if (page === 0 && hasFallback) {
+          fallbackToNext = true;
+          lastError = new Error("endpoint did not return JSON");
+          break;
+        }
+        throw new Error("endpoint did not return a model list");
       }
-      const type = bytes && typeOf(bytes);
-      if (!bytes || !type) throw new EngineError("failed", `${provider.name} returned no picture`);
-      const file = path.join(root, ".ohmygame", "media", provider.id, `${model.replace(/[^\w.-]+/g, "-")}-${createHash("sha256").update(bytes).digest("hex").slice(0, 10)}.${type}`);
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, bytes);
-      return { text: `Drew it with ${provider.name} ${model}:`, data: { model }, files: [file] };
-    },
-  });
+      const items = api === "google-generative-ai" && Array.isArray(body.models) ? body.models : Array.isArray(body.data) ? body.data : undefined;
+      if (!items) {
+        if (page === 0 && hasFallback) {
+          fallbackToNext = true;
+          lastError = new Error("incompatible model list format");
+          break;
+        }
+        throw new Error("it lists none");
+      }
+      for (const item of items) {
+        if (!item || typeof item !== "object") continue;
+        const rawId = api === "google-generative-ai" && Array.isArray(body.models) ? (typeof item.name === "string" ? item.name.replace(/^models\//, "") : undefined) : item.id;
+        if (typeof rawId !== "string" || !rawId.trim() || seen.has(rawId.trim())) continue;
+        const cleanId = rawId.trim();
+        const extracted = extractModelConfig(item, cleanId, api, candidate.resolvedBase);
+        if (!extracted) continue;
+        if (models.length >= MAX_DISCOVER_MODELS) {
+          truncated = true;
+          break;
+        }
+        seen.add(cleanId);
+        models.push(cleanId);
+        if (extracted.explicitUsages) classifiedIds.add(cleanId);
+        if (extracted.config) configEntries.push([cleanId, extracted.config]);
+      }
+      if (truncated) break;
+      const nextCursor =
+        api === "anthropic-messages" && body.has_more === true && typeof body.last_id === "string" && body.last_id.trim()
+          ? body.last_id.trim()
+          : api === "google-generative-ai" && typeof body.nextPageToken === "string" && body.nextPageToken.trim()
+            ? body.nextPageToken.trim()
+            : undefined;
+      if (nextCursor) {
+        if (seenCursors.has(nextCursor) || page + 1 >= MAX_DISCOVER_PAGES) {
+          truncated = true;
+          break;
+        }
+        seenCursors.add(nextCursor);
+        cursor = nextCursor;
+      } else {
+        if (body.has_more === true || (typeof body.nextPageToken === "string" && body.nextPageToken.length > 0)) {
+          truncated = true;
+        }
+        break;
+      }
+    }
+
+    if (fallbackToNext) continue;
+    if (!models.length) {
+      if (hasFallback) {
+        lastError = new Error("it lists none");
+        continue;
+      }
+      throw new Error("it lists none");
+    }
+    const resolvedUrl = normalized || candidate.resolvedBase !== rawTrimmed ? candidate.resolvedBase : undefined;
+    return { models, modelConfigs: Object.fromEntries(configEntries), classifiedIds, ...(resolvedUrl ? { resolvedUrl } : {}), truncated };
+  }
+
+  throw lastError ?? new Error("it lists none");
 }

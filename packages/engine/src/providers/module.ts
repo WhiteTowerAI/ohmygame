@@ -14,29 +14,49 @@ import { refreshPiCatalog } from "../chat/pi.ts";
 import {
   type BuiltInExtraModels,
   CUSTOM_APIS,
+  CUSTOM_AUTH_MODES,
+  CUSTOM_IMAGE_ASPECT_RATIOS,
+  CUSTOM_IMAGE_PROTOCOLS,
+  CUSTOM_IMAGE_RESOLUTIONS,
+  CUSTOM_LANGUAGE_APIS,
+  CUSTOM_PRESETS,
+  CUSTOM_THINKING_FORMATS,
   CUSTOM_THINKING_LEVELS,
-  type CustomApi,
+  CUSTOM_VIDEO_ASPECT_RATIOS,
+  CUSTOM_VIDEO_PROTOCOLS,
+  CUSTOM_VIDEO_RESOLUTIONS,
+  type CustomAuthMode,
+  type CustomLanguageApi,
   type CustomModelConfig,
+  type CustomPreset,
   type CustomProvider,
+  cleanBaseUrl,
   cleanModelConfig,
   customId,
   discoverModels,
-  imageEntry,
+  effectiveUsages,
   isImageApi,
   keyVariable,
   lookupModelsDev,
   mergeModelConfigs,
+  normalizeUserBaseUrl,
   OHMYGAME_PROVIDER,
   piProvider,
   piProviderHasModels,
+  providerImageModels,
+  providerKinds,
+  providerLanguageModels,
+  providerVideoModels,
   pruneDiscoveredModels,
   pruneModelConfigs,
   readCustom,
   readDisabledProviders,
   readPiModels,
   readProvidersState,
+  sameOrigin,
   saveProvidersState,
 } from "./custom.ts";
+import { customImageEntry, customVideoEntry } from "./custom-media.ts";
 
 export const PROVIDER_KINDS = ["language", "image", "video", "audio", "3d"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
@@ -48,7 +68,7 @@ export interface ProviderSpec {
   /** Where people make a key. */
   keyUrl: string;
   /** Pi's provider, key env var, wire API, and default Base URL for model discovery and extra models. */
-  pi?: { provider: string; env: string; api: CustomApi; defaultUrl: string };
+  pi?: { provider: string; env: string; api: CustomLanguageApi; defaultUrl: string };
   /** The plugin that makes its media, and which of its secrets is this key. */
   plugin?: { name: string; secret: string; kinds: ProviderKind[] };
 }
@@ -136,7 +156,7 @@ export class ProviderKeys {
       ...PROVIDERS.flatMap((provider) =>
         provider.pi ? (disabled.has(provider.id) ? [[provider.pi.env, ""]] : keys[provider.id] ? [[provider.pi.env, keys[provider.id]!]] : []) : [],
       ),
-      ...readCustom(this.#home).flatMap((provider) => (isImageApi(provider.api) || disabled.has(provider.id) ? [] : [[keyVariable(provider.id), keys[provider.id] ?? "none"]])),
+      ...readCustom(this.#home).flatMap((provider) => (!providerLanguageModels(provider).length || disabled.has(provider.id) ? [] : [[keyVariable(provider.id), keys[provider.id] ?? "none"]])),
     ]);
   }
 }
@@ -157,7 +177,7 @@ export function piHasKey(home: string): boolean {
   const disabled = readDisabledProviders(home);
   return (
     PROVIDERS.some((provider) => provider.pi && !disabled.has(provider.id) && (keys[provider.id] || process.env[provider.pi.env])) ||
-    readCustom(home).some((provider) => !isImageApi(provider.api) && !disabled.has(provider.id)) ||
+    readCustom(home).some((provider) => providerLanguageModels(provider).length > 0 && !disabled.has(provider.id)) ||
     (!disabled.has(OHMYGAME_PROVIDER) && piProviderHasModels(home, OHMYGAME_PROVIDER)) ||
     piHasOwnModels(home, disabled)
   );
@@ -193,14 +213,22 @@ interface Listed {
   /** Pi's provider, whose models (`<pi>/<model>`) are this one's language models. */
   pi?: string;
   /** Default wire API for a built-in Pi language provider. */
-  piApi?: CustomApi;
+  piApi?: CustomLanguageApi;
   /** User-added extra models for a built-in Pi language provider. */
   extraModels?: BuiltInExtraModels;
   plugin?: string;
   pluginKey?: string;
   /** Added by an installed plugin that makes media, not one of OhMyGame's: its name in the plugin's own words. */
   displayName?: Words;
-  custom?: { url: string; api: string; models: string[]; discoveredModels?: string[]; modelConfigs?: Record<string, CustomModelConfig> };
+  custom?: {
+    url: string;
+    api: string;
+    auth?: CustomAuthMode;
+    preset?: CustomPreset;
+    models: string[];
+    discoveredModels?: string[];
+    modelConfigs?: Record<string, CustomModelConfig>;
+  };
 }
 
 /** An installed plugin as `plugin list` lists it, for the model services plugins add. */
@@ -224,12 +252,18 @@ export function disabledProviderOwners(home: string, map: "pi" | "plugin"): Set<
   ]);
 }
 
-function sameOrigin(a: string, b: string): boolean {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
+function buildCustomProvider(provider: CustomProvider): CustomProvider {
+  return {
+    id: provider.id,
+    name: provider.name,
+    url: provider.url,
+    api: provider.api,
+    ...(provider.auth ? { auth: provider.auth } : {}),
+    ...(provider.preset ? { preset: provider.preset } : {}),
+    models: provider.models,
+    ...(provider.discoveredModels?.length ? { discoveredModels: provider.discoveredModels } : {}),
+    ...(provider.modelConfigs && Object.keys(provider.modelConfigs).length ? { modelConfigs: provider.modelConfigs } : {}),
+  };
 }
 
 /** Maps only built-in Pi providers that have an active OhMyGame-managed Base URL override. */
@@ -247,8 +281,8 @@ function piUrlMap(urls: Record<string, string>, disabled: Set<string>): Record<s
 function piExtraMap(
   extraModels: Record<string, BuiltInExtraModels>,
   disabled: Set<string>,
-): Record<string, { api: CustomApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }> {
-  const mapped: Record<string, { api: CustomApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }> = {};
+): Record<string, { api: CustomLanguageApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }> {
+  const mapped: Record<string, { api: CustomLanguageApi; models: string[]; modelConfigs?: Record<string, CustomModelConfig> }> = {};
   for (const provider of PROVIDERS) {
     if (!provider.pi || disabled.has(provider.id)) continue;
     const entry = extraModels[provider.id];
@@ -263,19 +297,36 @@ function pruneHiddenModels(hidden: string[], provider: string, models: string[])
   return hidden.filter((id) => !id.startsWith(prefix) || kept.has(id.slice(prefix.length)));
 }
 
-/** Validates an http(s) Base URL and refuses embedded credentials so secrets are never stored or echoed in URLs. */
-function cleanBaseUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, "");
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new EngineError("invalid_input", "Base URL must be a valid http:// or https:// address.");
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new EngineError("invalid_input", "Base URL must start with http:// or https://.");
-  if (parsed.username || parsed.password) throw new EngineError("invalid_input", "Base URL must not include a username or password.");
-  return trimmed;
+function replaceHiddenModels(hidden: string[], provider: string, models: string[], nextHiddenIds: string[]): string[] {
+  const prefix = `${provider}/`;
+  const allowed = new Set(models);
+  const kept = hidden.filter((id) => !id.startsWith(prefix));
+  const added = [...new Set(nextHiddenIds.map((id) => id.trim()).filter((id) => id && allowed.has(id)))].map((id) => `${prefix}${id}`);
+  return [...kept, ...added];
 }
+
+const LanguageApiSchema = Type.Union(CUSTOM_LANGUAGE_APIS.map((api) => Type.Literal(api)));
+const ImageUsageSchema = Type.Object({
+  protocol: Type.Union(CUSTOM_IMAGE_PROTOCOLS.map((protocol) => Type.Literal(protocol))),
+  baseUrl: Type.Optional(Type.String({ pattern: "^https?://" })),
+  aspectRatios: Type.Optional(Type.Array(Type.Union(CUSTOM_IMAGE_ASPECT_RATIOS.map((ratio) => Type.Literal(ratio))))),
+  resolutions: Type.Optional(Type.Array(Type.Union(CUSTOM_IMAGE_RESOLUTIONS.map((res) => Type.Literal(res))))),
+  maxReferenceImages: Type.Optional(Type.Integer({ minimum: 0, maximum: 16 })),
+});
+const VideoUsageSchema = Type.Object({
+  protocol: Type.Union(CUSTOM_VIDEO_PROTOCOLS.map((protocol) => Type.Literal(protocol))),
+  baseUrl: Type.Optional(Type.String({ pattern: "^https?://" })),
+  aspectRatios: Type.Optional(Type.Array(Type.Union(CUSTOM_VIDEO_ASPECT_RATIOS.map((ratio) => Type.Literal(ratio))))),
+  resolutions: Type.Optional(Type.Array(Type.Union(CUSTOM_VIDEO_RESOLUTIONS.map((res) => Type.Literal(res))))),
+  durations: Type.Optional(Type.Array(Type.Integer({ minimum: 1, maximum: 60 }))),
+  maxReferenceImages: Type.Optional(Type.Integer({ minimum: 0, maximum: 16 })),
+  referenceMode: Type.Optional(Type.Union([Type.Literal("frame"), Type.Literal("reference")])),
+});
+const CustomModelUsagesSchema = Type.Object({
+  language: Type.Optional(Type.Literal(true)),
+  image: Type.Optional(ImageUsageSchema),
+  video: Type.Optional(VideoUsageSchema),
+});
 
 const ThinkingLevelSchema = Type.Union([
   Type.Literal("off"),
@@ -297,6 +348,9 @@ const ThinkingFormatSchema = Type.Union([
 ]);
 const CustomModelConfigSchema = Type.Object({
   name: Type.Optional(Type.String({ maxLength: 80 })),
+  api: Type.Optional(LanguageApiSchema),
+  baseUrl: Type.Optional(Type.String({ pattern: "^https?://" })),
+  usages: Type.Optional(CustomModelUsagesSchema),
   reasoning: Type.Optional(Type.Boolean()),
   thinkingLevels: Type.Optional(Type.Array(ThinkingLevelSchema)),
   thinkingFormat: Type.Optional(ThinkingFormatSchema),
@@ -388,12 +442,14 @@ export function providersModule(): EngineModule {
         state.custom.map((provider) => ({
           id: provider.id,
           title: provider.name,
-          kinds: [isImageApi(provider.api) ? "image" : "language"],
+          kinds: providerKinds(provider),
           set: Boolean(set[provider.id]),
           enabled: !disabled.has(provider.id),
           custom: {
             url: provider.url,
             api: provider.api,
+            ...(provider.auth ? { auth: provider.auth } : {}),
+            ...(provider.preset ? { preset: provider.preset } : {}),
             models: provider.models,
             ...(provider.discoveredModels ? { discoveredModels: provider.discoveredModels } : {}),
             ...(provider.modelConfigs ? { modelConfigs: provider.modelConfigs } : {}),
@@ -401,14 +457,23 @@ export function providersModule(): EngineModule {
         })),
       );
     };
-    // Each enabled custom image provider is an entry of its own (`<id> image`).
-    const images = () => {
+    // Each enabled custom provider with image or video models registers its media entries (`<id> image` / `<id> video`).
+    const syncMedia = () => {
       const state = readProvidersState(home);
       const disabled = new Set(state.disabled);
-      for (const problem of catalog.replaceGroup("custom-providers", state.custom.filter((provider) => isImageApi(provider.api) && !disabled.has(provider.id)).map((provider) => imageEntry(provider, () => keys.get(provider.id)))))
-        log(`custom provider: ${problem}`);
+      const entries = state.custom.flatMap((provider) => {
+        if (disabled.has(provider.id)) return [];
+        const getKey = () => keys.get(provider.id);
+        const imageModels = providerImageModels(provider);
+        const videoModels = providerVideoModels(provider);
+        return [
+          ...(imageModels.length ? [customImageEntry(provider, imageModels, getKey)] : []),
+          ...(videoModels.length ? [customVideoEntry(provider, videoModels, getKey)] : []),
+        ];
+      });
+      for (const problem of catalog.replaceGroup("custom-providers", entries)) log(`custom provider: ${problem}`);
     };
-    images();
+    syncMedia();
     catalog.register(
       defineEntry({
         name: "providers",
@@ -483,7 +548,7 @@ export function providersModule(): EngineModule {
         localOnly: true,
         summary: "Add a provider the list doesn't have, by its address and the API it speaks",
         description:
-          "A language model one (openai-completions, openai-responses, anthropic-messages, google-generative-ai) goes into Pi's models for chats; an image one (openai-images, an OpenAI-compatible Images API) becomes `omg <id> image` and one of `omg gen image`'s models. Without --models, a language model one takes the models the service lists at <url>/models. Adding one with the same name again changes it.",
+          "Adds a custom provider or relay. Language models sync into Pi for chats; image and video models register as `omg <id> image` / `omg <id> video` and appear in `omg gen`. Without --models, models are discovered from <url>/models and automatically classified. Adding one with the same name updates it unless --no-allow-overwrite is passed.",
         risk: "secret",
         scope: "global",
         positional: ["name", "url", "models"],
@@ -491,17 +556,26 @@ export function providersModule(): EngineModule {
           name: Type.String({ minLength: 1, maxLength: 60, description: "What to call it" }),
           url: Type.String({ pattern: "^https?://", description: "Its API's address, with /v1 when the service has it" }),
           models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "The model ids to use" })),
+          hiddenModels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Subset of `models` kept hidden until enabled on the provider page" })),
           discoveredModels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Subset of `models` discovered from `/models` (pruned when delisted on refresh)" })),
-          modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional per-model capability settings" })),
-          api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { default: "openai-completions", description: "The API it speaks" })),
+          modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional per-model usage and capability settings" })),
+          api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { default: "openai-completions", description: "Default language protocol (or openai-images)" })),
+          auth: Type.Optional(Type.Union(CUSTOM_AUTH_MODES.map((mode) => Type.Literal(mode)), { description: "Authentication mode: api_key or none" })),
+          preset: Type.Optional(Type.Union(CUSTOM_PRESETS.map((preset) => Type.Literal(preset)), { description: "Optional local service preset (ollama or lmstudio)" })),
           key: Type.Optional(Type.String({ description: "Its key; leave it out for one that needs none (a model on this computer)" })),
+          allowOverwrite: Type.Optional(Type.Boolean({ default: true, description: "Allow replacing an existing custom provider with the same name" })),
         }),
         run: async (input, context) => {
           const before = readProvidersState(home);
           const api = input.api ?? "openai-completions";
-          const url = cleanBaseUrl(input.url);
-          const sameBefore = before.custom.find((provider) => provider.name.toLowerCase() === input.name.trim().toLowerCase());
-          const key = input.key?.trim() || (sameBefore && sameOrigin(sameBefore.url, url) ? keys.get(sameBefore.id) : undefined);
+          const normalized = normalizeUserBaseUrl(input.url);
+          let url = normalized.url;
+          const trimmedName = input.name.trim();
+          const sameBefore = before.custom.find((provider) => provider.name.toLowerCase() === trimmedName.toLowerCase());
+          if (sameBefore && input.allowOverwrite === false) {
+            throw new EngineError("conflict", `A custom provider named "${sameBefore.name}" already exists.`);
+          }
+          const key = input.auth === "none" ? undefined : input.key?.trim() || (sameBefore && sameOrigin(sameBefore.url, url) ? keys.get(sameBefore.id) : undefined);
           let models = input.models?.map((model) => model.trim()).filter(Boolean);
           let discoveredConfigs: Record<string, CustomModelConfig> = {};
           let autoDiscovered = false;
@@ -511,21 +585,25 @@ export function providersModule(): EngineModule {
               const discovered = await discoverModels(url, api, key, context.signal);
               models = discovered.models;
               discoveredConfigs = discovered.modelConfigs;
+              if (discovered.resolvedUrl) url = discovered.resolvedUrl;
               autoDiscovered = true;
             } catch (cause) {
-              throw new EngineError("failed", `Couldn't list ${input.name}'s models (${cause instanceof Error ? cause.message : String(cause)}); name them: omg provider add "${input.name}" ${url} <model>...`);
+              throw new EngineError("failed", `Couldn't list ${trimmedName}'s models (${cause instanceof Error ? cause.message : String(cause)}); name them: omg provider add "${trimmedName}" ${url} <model>...`);
             }
           }
           // Reload state after network I/O so concurrent edits to other settings aren't lost.
           const state = readProvidersState(home);
           const custom = state.custom;
-          const same = custom.find((provider) => provider.name.toLowerCase() === input.name.trim().toLowerCase());
-          // A command another entry has (a plugin's) can't be an image provider's.
+          const same = custom.find((provider) => provider.name.toLowerCase() === trimmedName.toLowerCase());
+          if (same && input.allowOverwrite === false) {
+            throw new EngineError("conflict", `A custom provider named "${same.name}" already exists.`);
+          }
+          // A command another entry has (a plugin's) can't be a custom media provider's.
           const commands = new Set(catalog.document().entries.filter((entry) => !custom.some((provider) => entry.command[0] === provider.id)).map((entry) => entry.command[0]));
-          const id = same?.id ?? customId(input.name, (taken) => PROVIDERS.some((provider) => provider.id === taken) || custom.some((provider) => provider.id === taken) || commands.has(taken));
+          const id = same?.id ?? customId(trimmedName, (taken) => PROVIDERS.some((provider) => provider.id === taken) || custom.some((provider) => provider.id === taken) || commands.has(taken));
           const uniqueModels = [...new Set(models)];
           const newlyAdded = same ? uniqueModels.filter((model) => !same.models.includes(model)) : uniqueModels;
-          const catalogConfigs = await lookupModelsDev(newlyAdded, api, undefined, context.signal);
+          const catalogConfigs = await lookupModelsDev(newlyAdded, api, undefined, context.signal, url);
           const modelConfigs = mergeModelConfigs(
             uniqueModels,
             api,
@@ -533,26 +611,49 @@ export function providersModule(): EngineModule {
             same?.modelConfigs,
             same ? new Set(same.models) : undefined,
             catalogConfigs,
+            url,
           );
           const discoveredModels = pruneDiscoveredModels(uniqueModels, autoDiscovered ? uniqueModels : (input.discoveredModels ?? same?.discoveredModels));
-          const provider: CustomProvider = {
+          const auth = input.auth ?? same?.auth;
+          const preset = input.preset ?? same?.preset;
+          const provider = buildCustomProvider({
             id,
-            name: input.name.trim(),
+            name: trimmedName,
             url,
             api,
+            auth,
+            preset,
             models: uniqueModels,
-            ...(discoveredModels ? { discoveredModels } : {}),
-            ...(modelConfigs ? { modelConfigs } : {}),
-          };
-          const hiddenModels = same ? pruneHiddenModels(state.hiddenModels, id, uniqueModels) : state.hiddenModels;
-          saveState({ ...state, hiddenModels, custom: [...custom.filter((each) => each.id !== id), provider] }, same && isImageApi(api) && !isImageApi(same.api) ? [id] : []);
-          if (input.key?.trim()) keys.set(id, input.key.trim());
+            discoveredModels,
+            modelConfigs,
+          });
+          const hiddenModels = input.hiddenModels !== undefined
+            ? replaceHiddenModels(state.hiddenModels, id, uniqueModels, input.hiddenModels)
+            : same
+              ? pruneHiddenModels(state.hiddenModels, id, uniqueModels)
+              : state.hiddenModels;
+          saveState({ ...state, hiddenModels, custom: [...custom.filter((each) => each.id !== id), provider] }, same && !providerLanguageModels(provider).length ? [id] : []);
+          if (auth === "none") keys.set(id, "");
+          else if (input.key?.trim()) keys.set(id, input.key.trim());
           else if (same && !sameOrigin(same.url, url)) keys.set(id, "");
           else keys.changed(id);
           publish("providers.changed", { provider: id });
-          images();
-          const use = isImageApi(api) ? `omg gen image --model ${id}/${provider.models[0]}` : `chats with Pi offer ${id}/${provider.models[0]}`;
-          return { text: `${same ? "Changed" : "Added"} ${provider.name} (${id}): ${provider.models.length} model${provider.models.length === 1 ? "" : "s"}, ${provider.models.slice(0, 5).join(", ")}${provider.models.length > 5 ? ", …" : ""}\nUse it: ${use}`, data: { id, models: provider.models } };
+          syncMedia();
+          const kinds = providerKinds(provider);
+          const firstLang = providerLanguageModels(provider)[0];
+          const firstImg = providerImageModels(provider)[0]?.id;
+          const firstVid = providerVideoModels(provider)[0]?.id;
+          const use = firstLang
+            ? `chats with Pi offer ${id}/${firstLang}`
+            : firstImg
+              ? `omg gen image --model ${id}/${firstImg}`
+              : firstVid
+                ? `omg gen video --model ${id}/${firstVid}`
+                : `configure models in Settings → Providers`;
+          return {
+            text: `${same ? "Changed" : "Added"} ${provider.name} (${id}): ${provider.models.length} model${provider.models.length === 1 ? "" : "s"}, ${provider.models.slice(0, 5).join(", ")}${provider.models.length > 5 ? ", …" : ""}\nUse it: ${use}`,
+            data: { id, models: provider.models, kinds },
+          };
         },
       }),
       defineEntry({
@@ -568,10 +669,12 @@ export function providersModule(): EngineModule {
           provider: Type.String({ minLength: 1, description: "Its id (see `omg provider list`)" }),
           name: Type.Optional(Type.String({ minLength: 1, maxLength: 60, description: "New display name" })),
           url: Type.Optional(Type.String({ pattern: "^https?://", description: "New Base URL" })),
-          api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { description: "New API protocol" })),
+          api: Type.Optional(Type.Union(CUSTOM_APIS.map((api) => Type.Literal(api)), { description: "New default protocol" })),
+          auth: Type.Optional(Type.Union(CUSTOM_AUTH_MODES.map((mode) => Type.Literal(mode)), { description: "Authentication mode: api_key or none" })),
           models: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Model ids to use (empty clears extra models on a built-in provider)" })),
+          hiddenModels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Subset of `models` kept hidden until enabled" })),
           discoveredModels: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { description: "Subset of `models` discovered from `/models` (pruned when delisted on refresh)" })),
-          modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional capability settings for newly added models" })),
+          modelConfigs: Type.Optional(Type.Record(Type.String(), CustomModelConfigSchema, { description: "Optional usage and capability settings for newly added models" })),
           key: Type.Optional(Type.String({ description: "New key (omit to keep current; empty string clears)" })),
         }),
         run: async (input, context) => {
@@ -611,36 +714,46 @@ export function providersModule(): EngineModule {
             };
           }
           const nextApi = input.api ?? foundBefore.api;
-          const nextModels = input.models ? [...new Set(input.models.map((each) => each.trim()).filter(Boolean))] : foundBefore.models;
-          if (!nextModels.length) throw new EngineError("invalid_input", "Keep at least one model id.");
+          const nextModels = input.models !== undefined ? [...new Set(input.models.map((each) => each.trim()).filter(Boolean))] : foundBefore.models;
+          if (input.models !== undefined && !nextModels.length) throw new EngineError("invalid_input", "Keep at least one model id.");
+          const nextUrlPreview = input.url ? normalizeUserBaseUrl(input.url).url : foundBefore.url;
           const added = nextModels.filter((id) => !foundBefore.models.includes(id));
-          const catalogConfigs = added.length ? await lookupModelsDev(added, nextApi, undefined, context.signal) : {};
+          const catalogConfigs = added.length ? await lookupModelsDev(added, nextApi, undefined, context.signal, nextUrlPreview) : {};
           const state = readProvidersState(home);
           const found = state.custom.find((each) => each.id === input.provider);
           if (!found) throw new EngineError("not_found", `No custom provider ${input.provider}.`, { next: "omg provider list" });
           const nextName = input.name?.trim() || found.name;
-          const nextUrl = input.url ? cleanBaseUrl(input.url) : found.url;
-          const modelConfigs = mergeModelConfigs(nextModels, nextApi, input.modelConfigs, found.modelConfigs, new Set(found.models), catalogConfigs);
+          if (state.custom.some((each) => each.id !== found.id && each.name.toLowerCase() === nextName.toLowerCase())) {
+            throw new EngineError("conflict", `A custom provider named "${nextName}" already exists.`);
+          }
+          const nextUrl = input.url ? normalizeUserBaseUrl(input.url).url : found.url;
+          const nextAuth = input.auth ?? found.auth;
+          const modelConfigs = mergeModelConfigs(nextModels, nextApi, input.modelConfigs, found.modelConfigs, new Set(found.models), catalogConfigs, nextUrl);
           const discoveredModels = pruneDiscoveredModels(nextModels, input.discoveredModels ?? found.discoveredModels);
-          const hiddenModels = pruneHiddenModels(state.hiddenModels, found.id, nextModels);
-          const updated: CustomProvider = {
-            id: found.id,
+          const hiddenModels =
+            input.hiddenModels !== undefined
+              ? replaceHiddenModels(state.hiddenModels, found.id, nextModels, input.hiddenModels)
+              : pruneHiddenModels(state.hiddenModels, found.id, nextModels);
+          const updated = buildCustomProvider({
+            ...found,
             name: nextName,
             url: nextUrl,
             api: nextApi,
+            auth: nextAuth,
             models: nextModels,
-            ...(discoveredModels ? { discoveredModels } : {}),
-            ...(modelConfigs ? { modelConfigs } : {}),
-          };
+            discoveredModels,
+            modelConfigs,
+          });
           saveState(
             { ...state, hiddenModels, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) },
-            isImageApi(nextApi) && !isImageApi(found.api) ? [found.id] : [],
+            !providerLanguageModels(updated).length ? [found.id] : [],
           );
-          if (input.key !== undefined) keys.set(found.id, input.key.trim());
-          else if (new URL(nextUrl).origin !== new URL(found.url).origin) keys.set(found.id, "");
+          if (nextAuth === "none") keys.set(found.id, "");
+          else if (input.key !== undefined) keys.set(found.id, input.key.trim());
+          else if (!sameOrigin(nextUrl, found.url)) keys.set(found.id, "");
           else keys.changed(found.id);
           publish("providers.changed", { provider: found.id });
-          images();
+          syncMedia();
           return { text: `Updated ${updated.name} (${updated.id}): ${updated.models.length} model${updated.models.length === 1 ? "" : "s"}.`, data: { provider: updated } };
         },
       }),
@@ -679,30 +792,32 @@ export function providersModule(): EngineModule {
           const builtInUrl = builtIn ? (before.urls[builtIn.id] ?? builtIn.pi!.defaultUrl) : undefined;
           const rawUrl = input.url ?? existing?.url ?? builtInUrl;
           if (!rawUrl) throw new EngineError("invalid_input", "Give --provider or --url.");
-          const url = cleanBaseUrl(rawUrl);
+          const cleanedUrl = cleanBaseUrl(rawUrl);
           const api = input.api ?? existing?.api ?? builtIn?.pi!.api ?? "openai-completions";
-          if (existing && input.refresh && (url !== existing.url || api !== existing.api)) {
+          if (existing && input.refresh && (cleanedUrl !== existing.url || api !== existing.api)) {
             throw new EngineError("invalid_input", "Refresh requires the provider's saved URL and API. Omit --refresh to preview other settings.");
           }
           // Only reuse a provider's saved key when fetching from that provider's own origin.
           const savedOrigin = existing?.url ?? builtInUrl;
           const key =
             input.key?.trim() ||
-            (savedOrigin && sameOrigin(url, savedOrigin)
+            (savedOrigin && sameOrigin(cleanedUrl, savedOrigin)
               ? (existing ? keys.get(existing.id) : builtIn ? (keys.get(builtIn.id) ?? process.env[builtIn.pi!.env]) : undefined)
               : undefined);
-          let fetched: { models: string[]; modelConfigs: Record<string, CustomModelConfig>; truncated: boolean };
+          let fetched: Awaited<ReturnType<typeof discoverModels>>;
           try {
-            fetched = await discoverModels(url, api, key, context.signal);
+            fetched = await discoverModels(cleanedUrl, api, key, context.signal);
           } catch (cause) {
-            throw new EngineError("failed", `Couldn't fetch models from ${url}: ${cause instanceof Error ? cause.message : String(cause)}`);
+            throw new EngineError("failed", `Couldn't fetch models from ${cleanedUrl}: ${cause instanceof Error ? cause.message : String(cause)}`);
           }
-          const catalogConfigs = await lookupModelsDev(fetched.models, api, builtIn?.id, context.signal);
+          const effectiveUrl = fetched.resolvedUrl ?? cleanedUrl;
+          const catalogConfigs = await lookupModelsDev(fetched.models, api, builtIn?.id, context.signal, effectiveUrl);
           const mergedMeta: Record<string, CustomModelConfig> = {};
           for (const id of fetched.models) {
             const fromCatalog = Object.hasOwn(catalogConfigs, id) ? catalogConfigs[id] : undefined;
             const fromEndpoint = Object.hasOwn(fetched.modelConfigs, id) ? fetched.modelConfigs[id] : undefined;
-            const combined = fromCatalog || fromEndpoint ? cleanModelConfig({ ...fromCatalog, ...fromEndpoint }, api) : undefined;
+            const usages = fetched.classifiedIds.has(id) ? fromEndpoint?.usages : (fromEndpoint?.usages ?? fromCatalog?.usages);
+            const combined = fromCatalog || fromEndpoint ? cleanModelConfig({ ...fromCatalog, ...fromEndpoint, ...(usages !== undefined ? { usages } : {}) }, api) : undefined;
             if (combined) mergedMeta[id] = combined;
           }
           const fetchedMeta = Object.keys(mergedMeta).length ? { modelConfigs: mergedMeta } : {};
@@ -710,7 +825,7 @@ export function providersModule(): EngineModule {
             // Only sync if the provider still uses the endpoint we queried.
             const latest = readProvidersState(home);
             const current = latest.custom.find((each) => each.id === existing.id);
-            if (!current || current.url !== url || current.api !== api) {
+            if (!current || current.url !== cleanedUrl || current.api !== api) {
               throw new EngineError("conflict", `${existing.name} changed while refreshing models; try again.`);
             }
             const known = new Set(current.models);
@@ -727,21 +842,18 @@ export function providersModule(): EngineModule {
             ]);
             const discoveredChanged = JSON.stringify(nextDiscovered ?? []) !== JSON.stringify(current.discoveredModels ?? []);
             if (added.length || removed.length || discoveredChanged) {
-              const modelConfigs = mergeModelConfigs(nextModels, current.api, fetched.modelConfigs, current.modelConfigs, known, catalogConfigs);
+              const modelConfigs = mergeModelConfigs(nextModels, current.api, mergedMeta, current.modelConfigs, known, catalogConfigs, current.url);
               const hiddenModels = pruneHiddenModels(latest.hiddenModels, current.id, nextModels);
-              const updated: CustomProvider = {
-                id: current.id,
-                name: current.name,
-                url: current.url,
-                api: current.api,
+              const updated = buildCustomProvider({
+                ...current,
                 models: nextModels,
-                ...(nextDiscovered ? { discoveredModels: nextDiscovered } : {}),
-                ...(modelConfigs ? { modelConfigs } : {}),
-              };
+                discoveredModels: nextDiscovered,
+                modelConfigs,
+              });
               saveState({ ...latest, hiddenModels, custom: latest.custom.map((each) => (each.id === current.id ? updated : each)) });
               if (added.length || removed.length) {
                 notify(current.id);
-                images();
+                syncMedia();
               }
             }
             const summary =
@@ -754,10 +866,25 @@ export function providersModule(): EngineModule {
                     : `No model changes for ${current.name}.`;
             return {
               text: summary,
-              data: { models: fetched.models, ...fetchedMeta, added, removed, ...(fetched.truncated ? { truncated: true } : {}) },
+              data: {
+                models: fetched.models,
+                ...fetchedMeta,
+                added,
+                removed,
+                ...(fetched.resolvedUrl ? { resolvedUrl: fetched.resolvedUrl } : {}),
+                ...(fetched.truncated ? { truncated: true } : {}),
+              },
             };
           }
-          return { text: `Found ${fetched.models.length} model${fetched.models.length === 1 ? "" : "s"}.`, data: { models: fetched.models, ...fetchedMeta, ...(fetched.truncated ? { truncated: true } : {}) } };
+          return {
+            text: `Found ${fetched.models.length} model${fetched.models.length === 1 ? "" : "s"}.`,
+            data: {
+              models: fetched.models,
+              ...fetchedMeta,
+              ...(fetched.resolvedUrl ? { resolvedUrl: fetched.resolvedUrl } : {}),
+              ...(fetched.truncated ? { truncated: true } : {}),
+            },
+          };
         },
       }),
       defineEntry({
@@ -765,36 +892,31 @@ export function providersModule(): EngineModule {
         command: ["provider", "model"],
         agents: false,
         localOnly: true,
-        summary: "Show or configure a custom model's reasoning, vision, and context limits",
-        description: "Configures one model belonging to a custom language provider and syncs it to Pi's models.json. Leave out all options to inspect its current settings; pass --reset to restore Pi defaults.",
+        summary: "Show, configure, or remove a custom model's usages and capabilities",
+        description:
+          "Configures one model belonging to a custom provider (or a built-in provider's extra models), including its usages (language / image / video), protocol override, reasoning, vision, and token limits. Leave out all options to inspect; pass --reset to restore defaults or --remove to delete a custom model.",
         risk: "write",
         scope: "global",
         positional: ["provider", "model"],
         input: Type.Object({
-          provider: Type.String({ minLength: 1, description: "Custom provider id (see `omg provider list`)" }),
+          provider: Type.String({ minLength: 1, description: "Provider id (see `omg provider list`)" }),
           model: Type.String({ minLength: 1, description: "Model id belonging to that provider" }),
           name: Type.Optional(Type.String({ maxLength: 80, description: "Display name in pickers (empty string clears)" })),
+          api: Type.Optional(Type.Union([Type.Literal("default"), ...CUSTOM_LANGUAGE_APIS.map((api) => Type.Literal(api))], { description: "Per-model language protocol override (`default` inherits the provider's protocol)" })),
+          baseUrl: Type.Optional(Type.String({ description: "Per-model language Base URL override (empty string inherits the provider's URL)" })),
+          usages: Type.Optional(CustomModelUsagesSchema),
           reasoning: Type.Optional(Type.Boolean({ description: "Whether the model supports thinking / reasoning levels (--no-reasoning disables)" })),
           thinkingLevels: Type.Optional(Type.Array(ThinkingLevelSchema, { description: "Allowed thinking levels when reasoning is enabled (empty list restores Pi defaults)" })),
           thinkingFormat: Type.Optional(
-            Type.Union(
-              [
-                Type.Literal("auto"),
-                Type.Literal("openai"),
-                Type.Literal("openrouter"),
-                Type.Literal("deepseek"),
-                Type.Literal("qwen"),
-                Type.Literal("qwen-chat-template"),
-                Type.Literal("zai"),
-                Type.Literal("together"),
-              ],
-              { description: "OpenAI-completions thinking parameter format (`auto` lets Pi detect it)" },
-            ),
+            Type.Union([Type.Literal("auto"), ...CUSTOM_THINKING_FORMATS.map((fmt) => Type.Literal(fmt))], {
+              description: "OpenAI-completions thinking parameter format (`auto` lets Pi detect it)",
+            }),
           ),
           vision: Type.Optional(Type.Boolean({ description: "Whether the model accepts image input (--no-vision disables)" })),
           contextWindow: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000_000, description: "Context window in tokens (0 restores Pi default: 128000)" })),
           maxTokens: Type.Optional(Type.Integer({ minimum: 0, maximum: 2_000_000, description: "Max output tokens per reply (0 restores Pi default: 16384)" })),
-          reset: Type.Optional(Type.Boolean({ default: false, description: "Clear all overrides for this model and restore Pi defaults" })),
+          reset: Type.Optional(Type.Boolean({ default: false, description: "Clear all overrides for this model and restore defaults" })),
+          remove: Type.Optional(Type.Boolean({ default: false, description: "Remove this model from a custom provider" })),
         }),
         run: async (input) => {
           const state = readProvidersState(home);
@@ -802,17 +924,36 @@ export function providersModule(): EngineModule {
           const builtIn = !found ? PROVIDERS.find((each) => each.id === input.provider && each.pi) : undefined;
           const builtInExtra = builtIn ? state.extraModels[builtIn.id] : undefined;
           if (!found && !builtIn) throw new EngineError("not_found", `No custom or built-in language provider ${input.provider}.`, { next: "omg provider list" });
-          if (found && isImageApi(found.api)) throw new EngineError("invalid_input", `${found.name} is an image provider and does not have language model capability settings.`);
           const providerApi = found ? found.api : builtIn!.pi!.api;
           const providerTitle = found ? found.name : builtIn!.title;
           const providerId = found ? found.id : builtIn!.id;
           const providerModels = found ? found.models : (builtInExtra?.models ?? []);
           const providerConfigs = found ? found.modelConfigs : builtInExtra?.modelConfigs;
           if (!providerModels.includes(input.model)) throw new EngineError("not_found", `${providerTitle} has no custom model ${input.model}.`, { next: "omg provider list" });
+          if (input.remove) {
+            if (!found) throw new EngineError("invalid_input", "Use `omg provider update` to remove extra models from a built-in provider.");
+            const nextModels = found.models.filter((id) => id !== input.model);
+            const nextDiscovered = pruneDiscoveredModels(nextModels, found.discoveredModels);
+            const nextConfigs = pruneModelConfigs(nextModels, found.api, found.modelConfigs);
+            const updated = buildCustomProvider({
+              ...found,
+              models: nextModels,
+              discoveredModels: nextDiscovered,
+              modelConfigs: nextConfigs,
+            });
+            const hiddenModels = pruneHiddenModels(state.hiddenModels, found.id, nextModels);
+            saveState({ ...state, hiddenModels, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) }, !providerLanguageModels(updated).length ? [found.id] : []);
+            notify(found.id);
+            syncMedia();
+            return { text: `Removed ${input.model} from ${found.name}.`, data: { provider: found.id, model: input.model, removed: true } };
+          }
           const current = providerConfigs && Object.hasOwn(providerConfigs, input.model) ? providerConfigs[input.model] : undefined;
           const changing =
             input.reset === true ||
             input.name !== undefined ||
+            input.api !== undefined ||
+            input.baseUrl !== undefined ||
+            input.usages !== undefined ||
             input.reasoning !== undefined ||
             input.thinkingLevels !== undefined ||
             input.thinkingFormat !== undefined ||
@@ -822,11 +963,11 @@ export function providersModule(): EngineModule {
           if (!changing) {
             return { text: describeModelConfig(providerId, input.model, current), data: { provider: providerId, model: input.model, ...(current ? { config: current } : {}) } };
           }
+          if (!found && (input.usages !== undefined || input.api !== undefined || input.baseUrl !== undefined)) {
+            throw new EngineError("invalid_input", "Per-model usages and protocol overrides apply only to custom providers.");
+          }
           if (input.contextWindow !== undefined && input.contextWindow > 0 && input.contextWindow < 1024) {
             throw new EngineError("invalid_input", "Context window must be at least 1024 tokens, or 0 for default.");
-          }
-          if (input.thinkingFormat !== undefined && input.thinkingFormat !== "auto" && providerApi !== "openai-completions") {
-            throw new EngineError("invalid_input", "Thinking format applies only to openai-completions providers.");
           }
           const next: CustomModelConfig = input.reset ? {} : { ...current };
           if (input.name !== undefined) {
@@ -834,57 +975,80 @@ export function providersModule(): EngineModule {
             if (trimmed) next.name = trimmed;
             else delete next.name;
           }
-          if (input.reasoning !== undefined) {
-            next.reasoning = input.reasoning;
-            if (!input.reasoning) {
-              delete next.thinkingLevels;
-              delete next.thinkingFormat;
+          if (input.usages !== undefined) {
+            next.usages = input.usages;
+          }
+          if (input.api !== undefined) {
+            if (input.api === "default" || input.api === providerApi) delete next.api;
+            else next.api = input.api;
+          }
+          if (input.baseUrl !== undefined) {
+            const trimmed = input.baseUrl.trim();
+            if (trimmed) next.baseUrl = cleanBaseUrl(trimmed);
+            else delete next.baseUrl;
+          }
+          const nextUsages = effectiveUsages(providerApi, next);
+          const effectiveLangApi = next.api ?? (isImageApi(providerApi) ? "openai-completions" : providerApi);
+          if (input.thinkingFormat !== undefined && input.thinkingFormat !== "auto" && effectiveLangApi !== "openai-completions") {
+            throw new EngineError("invalid_input", "Thinking format applies only to openai-completions providers.");
+          }
+          if (nextUsages.language) {
+            if (input.reasoning !== undefined) {
+              next.reasoning = input.reasoning;
+              if (!input.reasoning) {
+                delete next.thinkingLevels;
+                delete next.thinkingFormat;
+              }
             }
-          }
-          if (input.thinkingLevels !== undefined) {
-            if (input.thinkingLevels.length) {
-              if (next.reasoning === false) throw new EngineError("invalid_input", "Enable reasoning before setting thinking levels.");
-              next.reasoning = true;
-              next.thinkingLevels = CUSTOM_THINKING_LEVELS.filter((level) => input.thinkingLevels!.includes(level));
-            } else {
-              delete next.thinkingLevels;
+            if (input.thinkingLevels !== undefined) {
+              if (input.thinkingLevels.length) {
+                if (next.reasoning === false) throw new EngineError("invalid_input", "Enable reasoning before setting thinking levels.");
+                next.reasoning = true;
+                next.thinkingLevels = CUSTOM_THINKING_LEVELS.filter((level) => input.thinkingLevels!.includes(level));
+              } else {
+                delete next.thinkingLevels;
+              }
             }
-          }
-          if (input.thinkingFormat !== undefined) {
-            if (input.thinkingFormat === "auto") {
-              delete next.thinkingFormat;
-            } else {
-              if (next.reasoning === false) throw new EngineError("invalid_input", "Enable reasoning before setting a thinking format.");
-              next.reasoning = true;
-              next.thinkingFormat = input.thinkingFormat;
+            if (input.thinkingFormat !== undefined) {
+              if (input.thinkingFormat === "auto") {
+                delete next.thinkingFormat;
+              } else {
+                if (next.reasoning === false) throw new EngineError("invalid_input", "Enable reasoning before setting a thinking format.");
+                next.reasoning = true;
+                next.thinkingFormat = input.thinkingFormat;
+              }
             }
-          }
-          if (input.vision !== undefined) next.vision = input.vision;
-          if (input.contextWindow !== undefined) {
-            if (input.contextWindow === 0) delete next.contextWindow;
-            else next.contextWindow = input.contextWindow;
-          }
-          if (input.maxTokens !== undefined) {
-            if (input.maxTokens === 0) delete next.maxTokens;
-            else next.maxTokens = input.maxTokens;
-          }
-          if (next.contextWindow !== undefined && next.maxTokens !== undefined && next.maxTokens > next.contextWindow) {
-            throw new EngineError("invalid_input", "Max output tokens cannot exceed the context window.");
+            if (input.vision !== undefined) next.vision = input.vision;
+            if (input.contextWindow !== undefined) {
+              if (input.contextWindow === 0) delete next.contextWindow;
+              else next.contextWindow = input.contextWindow;
+            }
+            if (input.maxTokens !== undefined) {
+              if (input.maxTokens === 0) delete next.maxTokens;
+              else next.maxTokens = input.maxTokens;
+            }
+            if (next.contextWindow !== undefined && next.maxTokens !== undefined && next.maxTokens > next.contextWindow) {
+              throw new EngineError("invalid_input", "Max output tokens cannot exceed the context window.");
+            }
           }
           const cleaned = cleanModelConfig(next, providerApi);
           const nextEntries = Object.entries(providerConfigs ?? {}).filter(([key]) => key !== input.model);
           if (cleaned) nextEntries.push([input.model, cleaned]);
           const pruned = pruneModelConfigs(providerModels, providerApi, Object.fromEntries(nextEntries));
           if (found) {
-            const updated: CustomProvider = {
-              id: found.id,
-              name: found.name,
-              url: found.url,
-              api: found.api,
-              models: found.models,
-              ...(pruned ? { modelConfigs: pruned } : {}),
-            };
-            saveState({ ...state, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) });
+            const updated = buildCustomProvider({
+              ...found,
+              modelConfigs: pruned,
+            });
+            // Giving a previously unassigned model its first use automatically unhides it so it's immediately usable.
+            const wasUnassigned = !effectiveUsages(found.api, current).language && !effectiveUsages(found.api, current).image && !effectiveUsages(found.api, current).video;
+            const nowAssigned = Boolean(nextUsages.language || nextUsages.image || nextUsages.video);
+            const hiddenModels =
+              wasUnassigned && nowAssigned
+                ? state.hiddenModels.filter((id) => id !== `${found.id}/${input.model}`)
+                : state.hiddenModels;
+            saveState({ ...state, hiddenModels, custom: state.custom.map((each) => (each.id === found.id ? updated : each)) }, !providerLanguageModels(updated).length ? [found.id] : []);
+            syncMedia();
           } else {
             const extraModels = {
               ...state.extraModels,
@@ -965,7 +1129,7 @@ export function providersModule(): EngineModule {
           const droppedPiExtras = !input.enabled && spec && state.extraModels[spec.id]?.models.length ? [spec.pi!.provider] : [];
           saveState({ ...state, disabled: [...disabled] }, [], droppedPiUrls, droppedPiExtras);
           notify(found.id);
-          images();
+          syncMedia();
           return { text: `${input.enabled ? "Enabled" : "Disabled"} ${found.title}.`, data: { provider: found.id, enabled: input.enabled } };
         },
       }),
@@ -1017,7 +1181,7 @@ export function providersModule(): EngineModule {
           );
           keys.set(found.id, "");
           publish("providers.changed", { provider: found.id });
-          images();
+          syncMedia();
           return { text: `Removed ${found.name} with its key` };
         },
       }),

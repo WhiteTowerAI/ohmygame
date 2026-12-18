@@ -8,10 +8,11 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { navigate } from "../app.tsx";
 import { type AppearanceChoice, appearanceChoice, framelessWindow, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, onNewEvents } from "../engine.ts";
+import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { type Language, language, setLanguage, t } from "../i18n.ts";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ExternalLink, Globe2, Key, Palette as PaletteIcon, Spinner, X } from "../icons.ts";
+import { ArrowLeft, ArrowRight, Check, ChevronDown, CirclePlus, ExternalLink, Globe2, Key, Palette as PaletteIcon, Spinner, X } from "../icons.ts";
 import { Button, IconButton, Input, SearchInput, SegmentedControl } from "../ui/index.ts";
+import { CustomProviderDialog } from "./custom-provider.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
 import { failure, SettingsMark } from "./settings.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
@@ -34,6 +35,7 @@ interface ProviderRow {
   set: boolean;
   enabled: boolean;
   keyUrl?: string;
+  custom?: { url: string; api: string; preset?: string; models: string[] };
 }
 
 const APPEARANCES: readonly AppearanceChoice[] = ["system", "light", "dark"];
@@ -58,9 +60,11 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   const [allProviders, setAllProviders] = useState(false);
   const [query, setQuery] = useState("");
   const [editingProvider, setEditingProvider] = useState<string>();
+  const [addingCustom, setAddingCustom] = useState(false);
   const [keyDraft, setKeyDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
+  const local = isLocal();
   const heading = useRef<HTMLHeadingElement>(null);
 
   const loadConnect = useCallback(() => {
@@ -94,16 +98,18 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   }, [step]);
 
   const languageProviders = (providers ?? []).filter((each) => each.kinds.includes("language") && each.enabled !== false);
-  const ready = accountReady || agents.some(agentReady) || languageProviders.some((each) => each.set);
+  const isProviderReady = (each: ProviderRow) => each.set || Boolean(each.custom);
+  const ready = accountReady || agents.some(agentReady) || languageProviders.some(isProviderReady);
 
   const popular = POPULAR[lang];
-  const rank = (provider: ProviderRow) => (provider.set ? -1 : popular.includes(provider.id) ? popular.indexOf(provider.id) : popular.length);
+  const rank = (provider: ProviderRow) => (isProviderReady(provider) ? -1 : popular.includes(provider.id) ? popular.indexOf(provider.id) : popular.length);
   const ordered = [...languageProviders].sort((a, b) => rank(a) - rank(b));
   const trimmedQuery = query.trim().toLowerCase();
   const listedProviders = allProviders
     ? ordered.filter((each) => !trimmedQuery || `${each.title} ${each.id}`.toLowerCase().includes(trimmedQuery))
-    : ordered.filter((each) => each.set || popular.includes(each.id));
+    : ordered.filter((each) => isProviderReady(each) || popular.includes(each.id));
   const moreCount = ordered.length - listedProviders.length;
+  const existingCustomNames = (providers ?? []).filter((each) => Boolean(each.custom)).map((each) => each.title);
 
   const editKey = (providerId?: string) => {
     setEditingProvider(providerId);
@@ -269,7 +275,11 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                     <h2 id="onboarding-keys" className="onboarding-section-title">
                       {t("onboarding.providers")}
                     </h2>
-                    {keysOpen ? <span className="onboarding-section-note">{t("onboarding.keyLocal")}</span> : null}
+                    {local ? (
+                      <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAddingCustom(true)}>
+                        {t("settings.providerCustom")}
+                      </Button>
+                    ) : null}
                   </div>
                   <div className="onboarding-card">
                     {!keysOpen ? (
@@ -295,11 +305,11 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                       return (
                         <div key={provider.id} className="onboarding-provider">
                           <div className="onboarding-row">
-                            <SettingsMark id={provider.id} name={provider.title} />
+                            <SettingsMark id={provider.custom?.preset ?? provider.id} name={provider.title} />
                             <span className="onboarding-row-copy">
                               <strong>{provider.title}</strong>
                             </span>
-                            {provider.set ? (
+                            {isProviderReady(provider) ? (
                               <ReadyTag />
                             ) : (
                               <Button size="sm" variant={open ? "ghost" : "secondary"} aria-expanded={open} onClick={() => editKey(open ? undefined : provider.id)}>
@@ -367,6 +377,17 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
           </div>
         )}
       </div>
+      {addingCustom ? (
+        <CustomProviderDialog
+          existingNames={existingCustomNames}
+          onClose={() => setAddingCustom(false)}
+          onSaved={() => {
+            setAddingCustom(false);
+            setKeysOpen(true);
+            loadConnect();
+          }}
+        />
+      ) : null}
 
       <footer className="onboarding-footer">
         {step === "welcome" ? (

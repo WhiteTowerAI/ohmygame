@@ -981,6 +981,20 @@ describe("with the engine", () => {
     expect(omg("provider", "key", "minimax-cn", "").code).toBe(0);
     expect(omg("provider", "url", "openai", "https://relay.example.test/v1")).toMatchObject({ code: 0, stdout: expect.stringContaining("https://relay.example.test/v1") });
     expect(omg("provider", "url", "openai", "")).toMatchObject({ code: 0, stdout: expect.stringContaining("default") });
+    // Multi-usage custom relay through the CLI: duplicate guard, automatic image/video classification, per-model protocol override, and removal.
+    expect(omg("provider", "add", "Multi Relay", "http://127.0.0.1:9/v1", "gpt-5.4", "gpt-image-2", "veo-3.1", "--no-allow-overwrite")).toMatchObject({ code: 0 });
+    expect(omg("provider", "add", "multi relay", "http://127.0.0.1:9/v1", "gpt-5.4", "--no-allow-overwrite").code).not.toBe(0);
+    expect(providers().find((provider) => provider.id === "multi-relay")).toMatchObject({ kinds: ["language", "image", "video"] });
+    expect(omg("models", "image").stdout).toContain("multi-relay/gpt-image-2");
+    expect(omg("models", "video").stdout).toContain("multi-relay/veo-3.1");
+    expect(omg("provider", "model", "multi-relay", "gpt-5.4", "--api", "anthropic-messages", "--base-url", "https://alt.example.test")).toMatchObject({ code: 0 });
+    expect((JSON.parse(omg("provider", "model", "multi-relay", "gpt-5.4", "--json").stdout) as { result: { data: { config?: Record<string, unknown> } } }).result.data.config).toMatchObject({
+      api: "anthropic-messages",
+      baseUrl: "https://alt.example.test",
+    });
+    expect(omg("provider", "model", "multi-relay", "veo-3.1", "--remove")).toMatchObject({ code: 0, stdout: expect.stringContaining("Removed veo-3.1") });
+    expect(omg("models", "video").stdout).not.toContain("multi-relay/veo-3.1");
+    expect(omg("provider", "remove", "multi-relay").code).toBe(0);
     expect(omg("provider", "remove", "pics").code).toBe(0);
     expect(omg("plugin", "remove", "pics", "--yes").code).toBe(0);
     rmSync(pics, { recursive: true });
