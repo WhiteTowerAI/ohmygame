@@ -1349,4 +1349,70 @@ describe("chats", () => {
     controller.abort();
     await reading.catch(() => {});
   });
+
+  test("chat_send checks effort and speed from cached models without spawning driver.models()", async () => {
+    let modelsCalls = 0;
+    const sent: { effort?: string; speed?: string }[] = [];
+    const driver: AgentDriver = {
+      title: "CachedModelsAgent",
+      async models() {
+        modelsCalls++;
+        return [
+          {
+            id: "fast-1",
+            title: "Fast 1",
+            default: true,
+            efforts: ["low", "high"],
+            speeds: [{ id: "priority", label: "Fast" }],
+          },
+        ];
+      },
+      start(_options, sink) {
+        return {
+          send(message) {
+            sent.push({ effort: message.effort, speed: message.speed });
+            sink.text("reply", "ok");
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+
+    await engine.close();
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { cached: driver }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    // Cold cache: chat_send with effort/speed never blocks on driver.models().
+    const first = (await client.run("chat_send", { agent: "cached", text: "hi", effort: "high", speed: "priority" })).data as Turn;
+    expect(modelsCalls).toBe(0);
+    expect(sent).toEqual([{ effort: "high", speed: "priority" }]);
+
+    // Warm cache: chat_models populates the cache; invalid effort/speed is refused without re-listing.
+    await client.run("chat_models", { agent: "cached" });
+    expect(modelsCalls).toBe(1);
+    await expect(client.run("chat_send", { chat: first.chat.id, text: "bad effort", effort: "turbo" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+    });
+    await expect(client.run("chat_send", { chat: first.chat.id, text: "bad speed", speed: "warp" })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("not warp") },
+    });
+    expect(modelsCalls).toBe(1);
+
+    // Stale cache (>10 min TTL): chat_send still validates against stale cached models without spawning driver.models().
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 11 * 60_000);
+    try {
+      await client.run("chat_send", { chat: first.chat.id, text: "still fast", effort: "low", speed: "priority" });
+      await expect(client.run("chat_send", { chat: first.chat.id, text: "still checked", effort: "turbo" })).rejects.toMatchObject({
+        body: { code: "invalid_input", message: expect.stringContaining("not turbo") },
+      });
+      expect(modelsCalls).toBe(1);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

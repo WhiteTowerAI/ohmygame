@@ -705,9 +705,9 @@ export function chatModule(options: ChatOptions): EngineModule {
             const checkEffort = Boolean(named && input.effort && input.effort !== "default");
             const checkSpeed = Boolean(named && input.speed && input.speed !== "default" && input.speed !== "standard");
             if (checkEffort || checkSpeed) {
-              // Checked against the model's own capabilities when the agent lists them; when it can't, the agent itself says.
+              // Checked against cached model capabilities without spawning the agent; when uncached or unlisted, the agent itself says.
               const model = input.model ?? (switching ? found?.meta.others?.[switching]?.model : found?.meta.model) ?? undefined;
-              const offered = (await Promise.resolve(named!).then((agent) => chats.models(agent)).catch((): ChatModel[] => [])).find((each) => (model ? each.id === model : each.default));
+              const offered = chats.cachedModels(named!).find((each) => (model ? each.id === model : each.default));
               if (checkEffort && offered && !offered.efforts?.includes(input.effort!))
                 throw new EngineError("invalid_input", offered.efforts ? `${offered.title} thinks at ${offered.efforts.join(", ")}, or "default"; not ${input.effort}.` : `${offered.title} has no effort levels to choose from.`, { next: "omg chat models" });
               if (checkSpeed && offered && !offered.speeds?.some((tier) => tier.id === input.speed))
