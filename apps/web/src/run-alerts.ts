@@ -6,20 +6,22 @@ import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
 import { useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
-import { isHistoricalEvent, onEvents, onResync } from "./engine.ts";
+import { engine, isHistoricalEvent, onEvents, onResync, pageSettled } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import { IS_MAC, runNotifications, runSound } from "./preferences.ts";
 import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
 
 export interface ProjectAlerts {
+  /** Project roots with a chat turn currently working. */
+  working: ReadonlySet<string>;
   /** Project roots with a chat waiting for the user's answer or approval. */
   waiting: ReadonlySet<string>;
   /** Project roots whose chat finished while the user was looking elsewhere. */
   unread: ReadonlySet<string>;
 }
 
-let alertsSnapshot: ProjectAlerts = { waiting: new Set(), unread: new Set() };
+let alertsSnapshot: ProjectAlerts = { working: new Set(), waiting: new Set(), unread: new Set() };
 const alertListeners = new Set<() => void>();
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -28,16 +30,17 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true;
 }
 
-function publishAlerts(waiting: Map<string, string>, unread: Map<string, { where: string; project: string }>): void {
+function publishAlerts(working: Map<string, string>, waiting: Map<string, string>, unread: Map<string, { where: string; project: string }>): void {
+  const nextWorking = new Set(working.values());
   const nextWaiting = new Set(waiting.values());
   const nextUnread = new Set<string>();
   for (const entry of unread.values()) nextUnread.add(entry.project);
-  if (sameSet(alertsSnapshot.waiting, nextWaiting) && sameSet(alertsSnapshot.unread, nextUnread)) return;
-  alertsSnapshot = { waiting: nextWaiting, unread: nextUnread };
+  if (sameSet(alertsSnapshot.working, nextWorking) && sameSet(alertsSnapshot.waiting, nextWaiting) && sameSet(alertsSnapshot.unread, nextUnread)) return;
+  alertsSnapshot = { working: nextWorking, waiting: nextWaiting, unread: nextUnread };
   for (const listener of alertListeners) listener();
 }
 
-/** Reactive per-project waiting and unread states fed by the single `watchRuns` event subscription. */
+/** Reactive per-project working, waiting, and unread states fed by the single `watchRuns` event subscription. */
 export function useProjectAlerts(): ProjectAlerts {
   return useSyncExternalStore(
     (listener) => {
@@ -148,17 +151,57 @@ export function watchRuns(): () => void {
   const last = new Map<string, string>();
   const planned = new Set<string>();
   const failed = new Set<string>();
+  const working = new Map<string, string>();
   const waiting = new Map<string, string>();
   const unread = new Map<string, { where: string; project: string }>();
   let lastBadge = -1;
+  let stopped = false;
+  let readSeq = 0;
+  let statusBuffer: ChatStatusEvent[] | undefined;
+
+  const applyStatus = ({ chat, project, status }: ChatStatusEvent) => {
+    if (status === "working") {
+      working.set(chat, project);
+      waiting.delete(chat);
+    } else if (status === "waiting") {
+      waiting.set(chat, project);
+      working.delete(chat);
+    } else {
+      working.delete(chat);
+      waiting.delete(chat);
+    }
+  };
 
   const sync = () => {
-    publishAlerts(waiting, unread);
+    publishAlerts(working, waiting, unread);
     if (!inShell()) return;
     const count = waiting.size + unread.size;
     if (count === lastBadge) return;
     lastBadge = count;
     void shellInvoke("set_badge", { count }).catch(() => {});
+  };
+
+  // Seeds working/waiting chats from the engine on cold load and SSE resync in case earlier `chat.status` events left the ring buffer.
+  const hydrateActiveChats = async (waitForSettle: boolean) => {
+    const seq = ++readSeq;
+    if (waitForSettle) {
+      await pageSettled;
+      if (stopped || seq !== readSeq) return;
+    }
+    const buffer: ChatStatusEvent[] = [];
+    statusBuffer = buffer;
+    const data = (await engine.run("status", {}).catch(() => undefined))?.data as { activeChats?: ChatStatusEvent[] } | undefined;
+    if (statusBuffer === buffer) statusBuffer = undefined;
+    if (stopped || seq !== readSeq || !data) return;
+    const active = data.activeChats ?? [];
+    working.clear();
+    waiting.clear();
+    for (const entry of active) {
+      applyStatus(entry);
+      if (!last.has(entry.chat)) last.set(entry.chat, entry.status);
+    }
+    for (const entry of buffer) applyStatus(entry);
+    sync();
   };
 
   const clearHere = () => {
@@ -178,13 +221,17 @@ export function watchRuns(): () => void {
   document.addEventListener("visibilitychange", clearHere);
   void ensureShellNotifications();
   void ensureProjects().catch(() => {});
+  void hydrateActiveChats(true);
 
   const stopResync = onResync(() => {
     last.clear();
     planned.clear();
     failed.clear();
+    working.clear();
     waiting.clear();
+    statusBuffer = undefined;
     sync();
+    void hydrateActiveChats(false);
   });
 
   const stop = onEvents((event) => {
@@ -198,11 +245,12 @@ export function watchRuns(): () => void {
       return;
     }
     if (event.type !== "chat.status") return;
-    const { chat, project, status } = event.data as ChatStatusEvent;
+    const statusEvent = event.data as ChatStatusEvent;
+    const { chat, project, status } = statusEvent;
     const before = last.get(chat);
     last.set(chat, status);
-    if (status === "waiting") waiting.set(chat, project);
-    else waiting.delete(chat);
+    statusBuffer?.push(statusEvent);
+    applyStatus(statusEvent);
     if (historical) {
       sync();
       return;
@@ -280,14 +328,17 @@ export function watchRuns(): () => void {
   });
 
   return () => {
+    stopped = true;
     stop();
     stopResync();
     removeEventListener("focus", clearHere);
     removeEventListener("popstate", clearHere);
     document.removeEventListener("visibilitychange", clearHere);
+    working.clear();
     waiting.clear();
     unread.clear();
-    publishAlerts(waiting, unread);
+    statusBuffer = undefined;
+    publishAlerts(working, waiting, unread);
     if (inShell() && lastBadge > 0) void shellInvoke("set_badge", { count: 0 }).catch(() => {});
   };
 }

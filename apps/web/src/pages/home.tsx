@@ -4,7 +4,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
-import { engine, isGameProject, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
+import { engine, isGameProject, isLocal, type Project } from "../engine.ts";
 import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
@@ -39,7 +39,6 @@ function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
 export function Home() {
   const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
   const checks = useChecks();
-  const working = useWorkingProjects();
   const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
   const [continueColumns, continueGrid] = useShelfColumns();
@@ -132,7 +131,7 @@ export function Home() {
                 {showContinueSkeleton
                   ? Array.from({ length: continueSkeletonCount }, (_, index) => <ProjectCardSkeleton key={index} />)
                   : live.slice(0, continueColumns).map((project) => (
-                      <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} priority />
+                      <ProjectCard key={project.root} project={project} working={alerts.working.has(project.root)} waiting={alerts.waiting.has(project.root)} priority />
                     ))}
               </div>
             </section>

@@ -1608,12 +1608,14 @@ describe("with the engine", () => {
     const choosing = runAsync({ home, cwd: game }, ["chat", "send", "choose for me"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(waiting)"); tries++) pause(50);
     const shown = run({ home, cwd: game }, ["chat", "show"]).stdout;
+    expect(JSON.parse(run({ home, cwd: game }, ["status", "--json"]).stdout).result.data.activeChats).toEqual([{ chat: expect.any(String), project: game, status: "waiting" }]);
     expect(shown).toMatch(/\? \[\d+ 0\] Which art style\? \(Pixel art \/ Hand-drawn \/ your own\): waiting\n {2}\? \[\d+ 1\] Which levels first\? \(Forest \/ Cave \/ Sky; several\): waiting/);
     const questions = /\? \[(\d+) 0\]/.exec(shown)![1]!;
     expect(run({ home, cwd: game }, ["chat", "answer", questions, "yes"])).toMatchObject({ code: 2, stderr: expect.stringContaining("give --answers or --skip") });
     expect(run({ home, cwd: game }, ["chat", "answer", questions, "--answers", '{"0":["Watercolour"],"1":["Moon"]}'])).toMatchObject({ code: 2, stderr: expect.stringContaining("Question 1's answers are Forest, Cave, Sky.") });
     expect(run({ home, cwd: game }, ["chat", "answer", questions, "--answers", '{"0":["Watercolour"],"1":["Forest","Sky"]}'])).toMatchObject({ code: 0, stdout: "Answered the questions." });
     expect(await choosing).toMatchObject({ code: 0, stdout: expect.stringContaining("Fake agent: Style: Watercolour. Levels: Forest, Sky.") });
+    expect(JSON.parse(run({ home, cwd: game }, ["status", "--json"]).stdout).result.data.activeChats).toBeUndefined();
     expect(run({ home, cwd: game }, ["chat", "answer", questions, "--skip"])).toMatchObject({ code: 1, stderr: expect.stringContaining("were already answered") });
     // Plan mode: the agent proposes a plan and changes nothing; the message says it went in plan mode.
     expect(run({ home, cwd: game }, ["chat", "send", "a double jump", "--plan"])).toMatchObject({ code: 0, stdout: "Fake agent's plan:\n  | ## Plan for: a double jump\n  | \n  | 1. Draw the hero\n  | 2. Add a jump\nFake agent: That's the plan; say go to build it." });

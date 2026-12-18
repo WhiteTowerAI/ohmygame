@@ -318,10 +318,12 @@ describe("chats", () => {
   test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
     const slow = await sendLater("slow please");
     await slowReplying();
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: expect.any(String), project, status: "working" }] });
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     const stopped = await finished(slow);
     expect(stopped.status).toBe("succeeded");
     expect(stopped.text).toMatch(/^Fake agent: 1\n.*\n {2}— Stopped\.$/s);
+    expect(((await client.run("status")).data as { activeChats?: unknown[] }).activeChats).toBeUndefined();
 
     const cancelled = await sendLater("slow again");
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -331,6 +333,7 @@ describe("chats", () => {
 
     const asking = await sendLater("ask me", { mode: "accept-edits" });
     await eventsUntil(itemOf("confirm"));
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: expect.any(String), project, status: "waiting" }] });
     await client.run("chat_stop");
     expect((await finished(asking)).text).toMatch(/^ {2}\? \[\d+\] Write notes\.txt \(notes\.txt in the project\): no\n {2}— Stopped\.$/);
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: false });
@@ -900,6 +903,15 @@ describe("chats", () => {
     await start();
     const told = (await client.run("chat_edit", { item: "3", text: "recall told", chat: branched.chat.id })).data as Turn;
     expect(texts(told.items).at(-1)).toBe("agent:I remember: recall told (told what was said)");
+
+    // Retrying / editing a turn reports `activeChats` in `status` while working and clears once stopped.
+    const slowEdit = await client.call("chat_edit", { item: told.items[1]!.id, text: "slow please", chat: branched.chat.id }, { wait: 0 });
+    expect(slowEdit).toMatchObject({ ok: true, job: { status: "running" } });
+    await slowReplying();
+    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: branched.chat.id, project, status: "working" }] });
+    await client.run("chat_stop", { chat: branched.chat.id });
+    await finished((slowEdit as { job: JobState }).job);
+    expect(((await client.run("status")).data as { activeChats?: unknown[] }).activeChats).toBeUndefined();
   });
 
   test("a message set for later goes when due, waits as missed when the engine was stopped, and can be taken out", async () => {

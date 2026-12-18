@@ -1282,6 +1282,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       }),
     );
     return {
+      activeChats: () => chats.active(),
       closing: () => chats.closing(),
       stop: () => {
         later.stop();
