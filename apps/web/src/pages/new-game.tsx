@@ -686,7 +686,7 @@ function NewGameDialog({
         className={`prompt-box prompt-box-home${dropping ? " prompt-box-drop-active" : ""}`}
         onSubmit={(event) => void submit(event)}
         onPaste={(event) => {
-          handlePasteFiles(event, (files) => void add(files), setError);
+          handlePasteFiles(event, { onFiles: (files) => void add(files), onNative: addNative, onError: setError });
         }}
         onDragEnter={(event) => {
           if (busy || ![...event.dataTransfer.types].includes("Files")) return;
