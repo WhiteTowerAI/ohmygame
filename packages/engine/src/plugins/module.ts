@@ -404,8 +404,19 @@ export function pluginsModule(): EngineModule {
         `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${wordsIn(about)}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
         ...(manifest.uses?.length ? [`Calls: ${usesOf(manifest).map((each) => (each.command ? `omg ${each.command}` : `${each.name} (not in this engine)`)).join(", ")}`] : []),
         ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${wordsIn(about)})`).join("; ")}, in the project's folder`] : []),
-        manifest.entries ? "Its code runs on this computer, uses the internet and can read only its own folder and the project it runs in. Install plugins you trust." : "It has no code.",
+        ...(manifest.agents?.length ? [`Agents: ${manifest.agents.map((agent) => `${agent.title} (${agent.id}, runs ${[agent.command, ...(agent.args ?? [])].join(" ")})`).join("; ")}`] : []),
+        manifest.entries
+          ? "Its code runs on this computer, uses the internet and can read only its own folder and the project it runs in. Install plugins you trust."
+          : manifest.agents?.length
+            ? "It adds coding agents to chats; OhMyGame starts their programs when you chat with them."
+            : "It has no code.",
       ].join("\n");
+    const previewAgents = (manifest: Manifest) =>
+      manifest.agents?.length ? { agents: manifest.agents.map(({ id, title, command, args }) => ({ id, title, command, ...(args?.length ? { args } : {}) })) } : {};
+    const installedSummary = (manifest: Manifest, entryCount: number) =>
+      entryCount === 0 && manifest.agents?.length
+        ? `${manifest.agents.length} agent${manifest.agents.length === 1 ? "" : "s"} (${manifest.agents.map((agent) => agent.id).join(", ")}; omg chat agents)`
+        : `${entryCount} entr${entryCount === 1 ? "y" : "ies"} (omg ${manifest.name} --help)`;
 
     type Staged = Awaited<ReturnType<typeof stage>>;
     interface UpdatePlan {
@@ -873,7 +884,7 @@ export function pluginsModule(): EngineModule {
       const lines = [
         keepDisabled
           ? `Installed ${manifest.name} ${manifest.version} (remains disabled)`
-          : `Installed ${manifest.name} ${manifest.version}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help)`,
+          : `Installed ${manifest.name} ${manifest.version}: ${installedSummary(manifest, result.entries.length)}`,
       ];
       for (const problem of result.problems) lines.push(`Problem: ${problem}`);
       for (const key of missing) lines.push(`Needs ${key}: omg plugin config ${manifest.name} ${key} <value>`);
@@ -992,6 +1003,7 @@ export function pluginsModule(): EngineModule {
                 source: staged.source,
                 ...(earlier ? { replaces: earlier.version } : {}),
                 programs: Object.keys(manifest.programs),
+                ...previewAgents(manifest),
                 secrets: Object.keys(manifest.secrets),
                 ...keyFacts(manifest),
                 uses: usesOf(manifest),
@@ -1246,7 +1258,7 @@ export function pluginsModule(): EngineModule {
               ...notes.map((note) => `Note: ${note}`),
               `Next: omg plugin dev ${shellPath(input.folder)} to use it as you work on it.`,
             ].join("\n"),
-            data: { name: manifest.name, version: manifest.version, entries, examples, templates, skills, files: files.length, bytes, ...(notes.length ? { notes } : {}) },
+            data: { name: manifest.name, version: manifest.version, entries, examples, pages, templates, skills, files: files.length, bytes, ...(notes.length ? { notes } : {}) },
           };
         },
       }),
@@ -1370,6 +1382,7 @@ export function pluginsModule(): EngineModule {
               source: root,
               ...(earlier ? { replaces: earlier.version } : {}),
               programs: Object.keys(manifest.programs),
+              ...previewAgents(manifest),
               secrets: Object.keys(manifest.secrets),
               ...keyFacts(manifest),
               uses: usesOf(manifest),
@@ -1403,7 +1416,7 @@ export function pluginsModule(): EngineModule {
             watchDev(manifest.name, root);
             const result = await load(manifest.name);
             publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems, ...(!existed ? { installed: true } : {}) });
-            const lines = [`Linked ${manifest.name} ${manifest.version} from ${root}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help). Saving a file loads it again; omg plugin remove ${manifest.name} unlinks it and keeps the folder.`];
+            const lines = [`Linked ${manifest.name} ${manifest.version} from ${root}: ${installedSummary(manifest, result.entries.length)}. Saving a file loads it again; omg plugin remove ${manifest.name} unlinks it and keeps the folder.`];
             for (const problem of result.problems) lines.push(`Problem: ${problem}`);
             return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, folder: root, entries: result.entries, problems: result.problems } };
           });
@@ -1595,7 +1608,14 @@ export function pluginsModule(): EngineModule {
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
-          const ready = builtIns.map((plugin) => `  ${plugin.name} ${plugin.version}${unsetOf(plugin).length ? `  needs ${unsetOf(plugin).join(", ")} (omg provider key)` : ""}`);
+          const ready = builtIns.map((plugin) => {
+            const unset = unsetOf(plugin);
+            if (!unset.length) return `  ${plugin.name} ${plugin.version}`;
+            const viaProvider = unset.every((key) => Boolean(sharedProvider(plugin.name, key)));
+            const someProvider = viaProvider || unset.some((key) => Boolean(sharedProvider(plugin.name, key)));
+            const hint = viaProvider ? "omg provider key" : someProvider ? `omg provider key / omg plugin config ${plugin.name}` : `omg plugin config ${plugin.name}`;
+            return `  ${plugin.name} ${plugin.version}  needs ${unset.join(", ")} (${hint})`;
+          });
           return { text: [...lines, ...(starredNotes.length ? ["", ...starredNotes] : []), ...(ready.length ? [...(lines.length ? [""] : []), "Part of OhMyGame:", ...ready] : []), ...offer].join("\n"), data: { plugins, ...extra } };
         },
       }),
@@ -1652,6 +1672,9 @@ export function pluginsModule(): EngineModule {
         run: async (input) => {
           await busy;
           const current = loaded.get(input.plugin);
+          if (!current && loadState().value.plugins[input.plugin]?.disabled) {
+            throw new EngineError("not_found", `${input.plugin} is disabled`, { next: `omg plugin enable ${input.plugin}` });
+          }
           const pages = current?.manifest.pages ?? [];
           const page = input.page === undefined ? pages[0] : pages.find((each) => each.id === input.page);
           if (!page) throw new EngineError("not_found", input.page === undefined || !pages.length ? `${input.plugin} has no pages` : `${input.plugin} has no page ${input.page}; it has ${pages.map((each) => each.id).join(", ")}`, { next: "omg plugin list" });
@@ -1701,6 +1724,12 @@ export function pluginsModule(): EngineModule {
             if (all[input.name]) {
               delete all[input.name];
               writeKeys(all);
+            }
+            for (const provider of PROVIDERS) {
+              if (provider.plugin?.name === input.name && !provider.pi && shared.read()[provider.id]) {
+                shared.set(provider.id, "");
+                publish("providers.changed", { provider: provider.id });
+              }
             }
           }
           publish("plugin.changed", { name: input.name, removed: true });

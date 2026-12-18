@@ -216,7 +216,19 @@ describe("installing", () => {
       await expect(client().run("plugin_add", { source: path.join(home, name) }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining(says) } });
     }
     writePlugin(path.join(home, "gem"), { ...manifest, name: "gem", agents: [agent] });
+    const preview = ((await client().run("plugin_add", { source: path.join(home, "gem") }).catch((cause: unknown) => cause)) as ConfirmRequired).confirm;
+    expect(preview.text).toContain("Agents: Gem CLI (gem, runs gem --acp)");
+    expect(preview.data).toMatchObject({ agents: [{ id: "gem", title: "Gem CLI", command: "gem", args: ["--acp"] }] });
     await client().run("plugin_add", { source: path.join(home, "gem") }, { yes: true });
+    // Agent-only plugins (no entries) say which agent they added rather than pointing at a broken --help.
+    const agentOnly = path.join(home, "gem-only");
+    writePlugin(agentOnly, { name: "gem-only", version: "0.1.0", description: "Agent only", agents: [{ ...agent, id: "gem-only" }] });
+    const onlyPreview = ((await client().run("plugin_add", { source: agentOnly }).catch((cause: unknown) => cause)) as ConfirmRequired).confirm;
+    expect(onlyPreview.text).toContain("It adds coding agents to chats");
+    const installedOnly = await client().run("plugin_add", { source: agentOnly }, { yes: true });
+    expect(installedOnly.text).toBe("Installed gem-only 0.1.0: 1 agent (gem-only; omg chat agents)");
+    const linkedOnly = await client().run("plugin_dev", { folder: agentOnly }, { yes: true });
+    expect(linkedOnly.text).toContain("1 agent (gem-only; omg chat agents)");
   });
 
   test("a plugin's icon comes with the list as a data: URL, and must be an image in its folder", async () => {
@@ -225,11 +237,14 @@ describe("installing", () => {
     mkdirSync(path.join(home, "pictured/assets"));
     writeFileSync(path.join(home, "pictured/assets/icon.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
     await client().run("plugin_add", { source: path.join(home, "pictured") }, { yes: true });
-    const listed = (await client().run("plugin_list", { all: true })).data as { plugins: { name: string; icon?: string; builtIn?: true }[] };
+    const listAll = await client().run("plugin_list", { all: true });
+    const listed = listAll.data as { plugins: { name: string; icon?: string; builtIn?: true }[] };
     expect(listed.plugins.find((plugin) => plugin.name === "pictured")?.icon).toBe(`data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")}`);
-    // The plugins that come with OhMyGame have OhMyGame's icons.
+    // The plugins that come with OhMyGame have OhMyGame's icons, and built-in key hints reflect whether every missing key goes through `omg provider key`.
     expect(listed.plugins.find((plugin) => plugin.name === "fal")?.icon).toMatch(/^data:image\/svg\+xml;base64,/);
     expect(listed.plugins.filter((plugin) => plugin.builtIn).every((plugin) => plugin.icon?.startsWith("data:image/"))).toBe(true);
+    expect(listAll.text).toMatch(/  fal \S+  needs apiKey \(omg provider key\)/);
+    expect(listAll.text).toMatch(/  volcengine \S+  needs apiKey, byteplusKey, speechKey \(omg provider key \/ omg plugin config volcengine\)/);
     writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "../icon.svg" });
     await expect(client().run("plugin_add", { source: path.join(home, "unpictured") }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining('"icon"') } });
     writePlugin(path.join(home, "unpictured"), { ...manifest, name: "unpictured", icon: "icon.gif" });
@@ -250,6 +265,9 @@ describe("installing", () => {
     ]);
     expect((await client().run("plugin_ui", { plugin: "paged" })).data).toMatchObject({ html: "<p>board</p>", page: "board", place: "sidebar" });
     expect((await client().run("plugin_ui", { plugin: "paged", page: "panel" })).data).toMatchObject({ html: "<p>panel</p>", page: "panel", place: "project" });
+    await client().run("plugin_enable", { name: "paged", enabled: false });
+    await expect(client().run("plugin_ui", { plugin: "paged" })).rejects.toMatchObject({ body: { code: "not_found", message: "paged is disabled", next: "omg plugin enable paged" } });
+    await client().run("plugin_enable", { name: "paged", enabled: true });
     await expect(client().run("plugin_ui", { plugin: "paged", page: "nope" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("board, panel") } });
     await expect(client().run("plugin_ui", { plugin: "demo" })).rejects.toMatchObject({ body: { code: "not_found" } });
     // A picture of a page that isn't there fails before a browser starts.
@@ -614,6 +632,20 @@ describe("providers", () => {
     // Cleared from the plugin, it is cleared for every use.
     expect((await client().run("plugin_config", { plugin: "openai", key: "apiKey", value: "" })).text).toBe("Cleared openai apiKey, OpenAI's key for every use (kept in a file only you can read)");
     expect(await openai()).toMatchObject({ set: false });
+    // Removing a media-only provider plugin clears its provider key too so provider list doesn't stay stuck set.
+    writePlugin(path.join(home, "shipped/meshy"), { ...manifest, name: "meshy", displayName: "Meshy" });
+    await client().run("provider_key", { provider: "meshy", value: "sk-meshy-test" });
+    const meshyProvider = async () => ((await client().run("providers")).data as { providers: { id: string; set: boolean }[] }).providers.find((provider) => provider.id === "meshy");
+    expect(await meshyProvider()).toMatchObject({ set: true });
+    await client().run("plugin_remove", { name: "meshy" });
+    expect(await meshyProvider()).toMatchObject({ set: false });
+    const stop = new AbortController();
+    const seenEvents: { type: string; data: unknown }[] = [];
+    for await (const event of client().events({ since: 0, signal: stop.signal })) {
+      seenEvents.push({ type: event.type, data: event.data });
+      if (event.type === "plugin.changed" && (event.data as { name?: string; removed?: boolean }).name === "meshy" && (event.data as { removed?: boolean }).removed) stop.abort();
+    }
+    expect(seenEvents.filter((event) => event.type === "providers.changed" && (event.data as { provider?: string }).provider === "meshy")).toHaveLength(2);
     await expect(client().run("provider_key", { provider: "nope", value: "x" })).rejects.toMatchObject({ body: { code: "invalid_input", next: "omg provider list" } });
   });
 });
@@ -856,7 +888,7 @@ describe("working on a plugin", () => {
     const checked = await client(home).run("plugin_check", { folder: "tinter" });
     expect(checked.text).toContain("tinter 0.1.0 is ready: 1 entry, 1 page, 1 Skill");
     expect(checked.text).not.toContain("Note:");
-    expect(checked.data).toMatchObject({ entries: ["tinter_hello"], skills: 1, examples: [{ entry: "tinter_hello", input: { name: "Ada" }, ok: true, text: "Hello, Ada!" }] });
+    expect(checked.data).toMatchObject({ entries: ["tinter_hello"], pages: 1, skills: 1, examples: [{ entry: "tinter_hello", input: { name: "Ada" }, ok: true, text: "Hello, Ada!" }] });
     const panelHtml = readFileSync(path.join(folder, "pages", "panel.html"), "utf8");
     writeFileSync(path.join(folder, "pages", "panel.html"), panelHtml.replace("</omg-panel>", "<select><option>16:9</option></select></omg-panel>"));
     const withRawSelect = await client(home).run("plugin_check", { folder: "tinter" });

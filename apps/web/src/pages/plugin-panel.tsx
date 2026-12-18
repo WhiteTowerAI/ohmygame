@@ -121,7 +121,7 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 }
 
 /** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
-export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, onAttach }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; onAttach?: (item: ChatDropItem) => void }) {
+export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, trackPresence = true, onAttach }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; trackPresence?: boolean; onAttach?: (item: ChatDropItem) => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
   const [page, setPage] = useState<{ html: string; base: string; page: string; load: number }>();
@@ -181,6 +181,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       if (!window || event.source !== window || typeof message?.omg !== "string") return;
       // Said, not asked: nothing to answer.
       if (message.omg === "state") {
+        if (!trackPresence) return;
         const said = { ...(typeof message.summary === "string" ? { summary: message.summary } : {}), ...(message.state === undefined ? {} : { state: message.state }) };
         client.run("panel_state", { plugin, page: page.page, instance, ...said }).catch((cause: unknown) => console.error(`${plugin} page: state failed: ${cause instanceof Error ? cause.message : String(cause)}`));
         return;
@@ -285,12 +286,12 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       removeEventListener("message", listen);
       endPointerDrag(instance, undefined, undefined, true);
     };
-  }, [client, root, page, plugin, confirm, instance]);
+  }, [client, root, page, plugin, confirm, instance, trackPresence]);
 
   // Register open presence for `omg panels` and active project Skills (and re-register after engine restarts), clearing on unmount.
   const shown = page?.page;
   useEffect(() => {
-    if (!shown) return;
+    if (!shown || !trackPresence) return;
     const register = () => void client.run("panel_state", { plugin, page: shown, instance, opened: true }).catch(() => {});
     register();
     const stopResync = onResync(register);
@@ -298,7 +299,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       stopResync();
       void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
     };
-  }, [client, plugin, shown, instance]);
+  }, [client, plugin, shown, instance, trackPresence]);
 
   // The events it asked for, in its project (any, for a page outside one; global plugin events reach both).
   useEffect(
