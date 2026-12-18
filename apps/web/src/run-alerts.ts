@@ -198,9 +198,12 @@ export function watchRuns(): () => void {
     waiting.clear();
     for (const entry of active) {
       applyStatus(entry);
-      if (!last.has(entry.chat)) last.set(entry.chat, entry.status);
+      last.set(entry.chat, entry.status);
     }
-    for (const entry of buffer) applyStatus(entry);
+    for (const entry of buffer) {
+      applyStatus(entry);
+      last.set(entry.chat, entry.status);
+    }
     sync();
   };
 
@@ -249,7 +252,7 @@ export function watchRuns(): () => void {
     const { chat, project, status } = statusEvent;
     const before = last.get(chat);
     last.set(chat, status);
-    statusBuffer?.push(statusEvent);
+    if (!historical) statusBuffer?.push(statusEvent);
     applyStatus(statusEvent);
     if (historical) {
       sync();
