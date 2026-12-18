@@ -127,13 +127,14 @@ export async function saveGeneratedPicture(root: string, folder: string, prefix:
 }
 
 /** Reads verified PNG/JPEG/WebP reference pictures from inside the project (including through symlinks). */
-export async function readReferencePictures(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; bytes: Buffer; type: PictureType }[]> {
+export async function readReferencePictures(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; real: string; bytes: Buffer; type: PictureType }[]> {
   return Promise.all(
     (files ?? []).map(async (file) => {
       const { real } = await resolveProjectInput(root, cwd, file);
       const info = await stat(real).catch(() => {
         throw new EngineError("not_found", `No picture ${file}`);
       });
+      if (!info.isFile()) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
       if (info.size > MAX_PICTURE_BYTES) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
       const bytes = await readFile(real).catch(() => {
         throw new EngineError("not_found", `No picture ${file}`);
@@ -141,7 +142,7 @@ export async function readReferencePictures(files: string[] | undefined, cwd: st
       if (bytes.length > MAX_PICTURE_BYTES) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
       const type = pictureType(bytes);
       if (!type) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
-      return { file, bytes, type };
+      return { file, real, bytes, type };
     }),
   );
 }
@@ -258,7 +259,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
-      const images = await Promise.all((input.images ?? []).map(async (file) => (await resolveProjectInput(root, cwd, file)).real));
+      const images = (await readReferencePictures(input.images, cwd, root)).map((ref) => ref.real);
       context.progress("Codex is preparing");
       // Codex picks the size from what it's asked; the shape goes in the request, as its own sizes.
       const shape = input.aspectRatio ? shapeFor(input.aspectRatio) : undefined;
