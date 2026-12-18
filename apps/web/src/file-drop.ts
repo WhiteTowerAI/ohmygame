@@ -8,6 +8,8 @@ export interface DroppedEntry {
   name: string;
   dir: boolean;
   size: number;
+  /** Number of regular files inside a dropped directory (bounded scan). */
+  count?: number;
   /** Bounded `data:image/...;base64,...` thumbnail for small dropped regular image files (<= 5 MB, up to 4). */
   preview?: string;
 }

@@ -20,11 +20,11 @@ import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, reset
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import type { CanvasBoardData, ChatItem } from "../packages/protocol/src/index.ts";
+import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
-import { GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
+import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, fitMediaSize, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, parseCanvasViews, pinchedViewport, putCanvasView, shouldSubmitCanvasPrompt } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
@@ -1209,6 +1209,296 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   expect(Object.keys(map)).toEqual(["p\0b1", "p\0b3"]);
 });
 
+test("canvas remembered generation settings keep per-kind choices and filter incompatible models/params (#51)", () => {
+  const memory = new GenerationMemory();
+  const imageModels: ModelSchemaLike[] = [
+    {
+      provider: "openai",
+      id: "gpt-image-1",
+      default: true,
+      settings: {
+        aspectRatio: { enum: ["1:1", "16:9"] },
+        resolution: { enum: ["1K", "2K"] },
+        quality: { anyOf: [{ const: "standard", title: "Standard" }, { const: "hd", title: "HD" }] },
+      },
+    },
+    {
+      provider: "fal",
+      id: "flux-pro",
+      settings: {
+        aspectRatio: { enum: ["1:1", "21:9"] },
+        steps: { type: "integer", minimum: 1, maximum: 50 },
+        seed: { type: "number", minimum: 0 },
+      },
+    },
+  ];
+  const videoModels: ModelSchemaLike[] = [
+    {
+      provider: "fal",
+      id: "kling-2",
+      default: true,
+      settings: {
+        aspectRatio: { enum: ["16:9", "9:16"] },
+        seconds: { enum: [5, 10] },
+        audio: { type: "boolean" },
+      },
+    },
+  ];
+  const model3dModels: ModelSchemaLike[] = [
+    {
+      provider: "hyper3d",
+      id: "rodin",
+      default: true,
+      settings: {
+        targetPolycount: { type: "integer", minimum: 1000, maximum: 50000 },
+        pbr: { type: "boolean" },
+      },
+    },
+  ];
+
+  // Stores independently per kind and maps `seconds` schema key <-> `duration` node param.
+  memory.remember("image", { model: { provider: "fal", id: "flux-pro" }, params: { aspectRatio: "21:9", steps: 28, resolution: "4K", bogus: true } });
+  memory.remember("video", { model: { provider: "fal", id: "kling-2" }, params: { aspectRatio: "9:16", duration: 10, audio: true, unsupported: "x" } });
+  memory.remember("3d", { params: { targetPolycount: 20000, pbr: true } });
+
+  expect(memory.resolve("image", imageModels)).toEqual({
+    model: { provider: "fal", id: "flux-pro" },
+    params: { aspectRatio: "21:9", steps: 28 },
+  });
+  expect(memory.resolve("video", videoModels)).toEqual({
+    model: { provider: "fal", id: "kling-2" },
+    params: { aspectRatio: "9:16", duration: 10, audio: true },
+  });
+  expect(memory.resolve("3d", model3dModels)).toEqual({
+    params: { targetPolycount: 20000, pbr: true },
+  });
+  expect(memory.resolve("audio", [])).toEqual({});
+
+  // When a remembered model is no longer offered, drop the model and filter params against the default model's schema.
+  memory.remember("image", { model: { provider: "gemini", id: "removed-model" }, params: { aspectRatio: "16:9", steps: 28, quality: "hd" } });
+  expect(memory.resolve("image", imageModels)).toEqual({
+    params: { aspectRatio: "16:9", quality: "hd" },
+  });
+  // When default generation is turned off and the remembered model is missing, seed nothing.
+  expect(memory.resolve("image", imageModels, true)).toEqual({});
+
+  // Schema bounds reject out-of-range numbers, non-integers for integer settings, and wrong types.
+  expect(
+    filterParamsForSettings(
+      { steps: 100, seed: -1, aspectRatio: "4:3" },
+      imageModels[1]!.settings,
+    ),
+  ).toEqual({});
+  expect(
+    filterParamsForSettings(
+      { steps: 12.5, seed: 42.5, aspectRatio: "1:1" },
+      imageModels[1]!.settings,
+    ),
+  ).toEqual({ seed: 42.5, aspectRatio: "1:1" });
+});
+
+test("cloneNodeForDuplicate preserves authored fields while stripping transient runtime fields and external node links (#230)", () => {
+  expect(ALT_COPY_MIN_DISTANCE).toBe(8);
+
+  const imageNode = {
+    id: "image-orig",
+    type: "image",
+    title: "Hero Portrait",
+    description: "Main character bust",
+    position: { x: 10, y: 20 },
+    parentId: "group-1",
+    jobId: "job-top-level",
+    status: "running",
+    error: "stale-top",
+    startedAt: "2026-12-01T00:00:00Z",
+    by: "agent",
+    source: "upstream",
+    data: {
+      id: "stale-data-id",
+      prompt: "pixel art hero knight",
+      model: { provider: "openai", id: "gpt-image-1" },
+      params: { aspectRatio: "16:9", resolution: "2K" },
+      assetId: "asset-42",
+      images: [
+        { type: "library", assetId: "lib-ref-1" },
+        { type: "node", nodeId: "image-upstream" },
+      ],
+      promptSource: { type: "node", nodeId: "text-upstream" },
+      jobId: "job-123",
+      status: "failed",
+      error: "rate limited",
+      startedAt: "2026-12-01T00:00:00Z",
+      by: "agent",
+      source: { type: "node", nodeId: "model-upstream" },
+    },
+  } as unknown as CanvasNode;
+
+  const cloned = cloneNodeForDuplicate(imageNode, { x: 145.6, y: 210.2 });
+  expect(cloned).toEqual({
+    op: "add",
+    type: "image",
+    title: "Hero Portrait",
+    description: "Main character bust",
+    position: { x: 146, y: 210 },
+    data: {
+      prompt: "pixel art hero knight",
+      model: { provider: "openai", id: "gpt-image-1" },
+      params: { aspectRatio: "16:9", resolution: "2K" },
+      assetId: "asset-42",
+      images: [{ type: "library", assetId: "lib-ref-1" }],
+    },
+  });
+  for (const forbidden of ["id", "jobId", "status", "error", "startedAt", "by", "source", "parentId"]) {
+    expect(Object.hasOwn(cloned, forbidden)).toBe(false);
+    expect(Object.hasOwn(cloned.data, forbidden)).toBe(false);
+  }
+  // Deep-cloned: mutating the copy never mutates the original node.
+  (cloned.data.params as Record<string, unknown>).resolution = "4K";
+  expect((imageNode.data.params as Record<string, unknown>).resolution).toBe("2K");
+
+  // Multi-node remap preserves internal wires between duplicated siblings while still stripping external ones.
+  const remapped = cloneNodeForDuplicate(imageNode, { x: 300, y: 400 }, {
+    id: "image-copy",
+    parentId: "group-copy",
+    remapNodeRef: (nodeId) => (nodeId === "text-upstream" ? "text-copy" : undefined),
+  });
+  expect(remapped.id).toBe("image-copy");
+  expect(remapped.parentId).toBe("group-copy");
+  expect(remapped.data.promptSource).toEqual({ type: "node", nodeId: "text-copy" });
+  expect(remapped.data.images).toEqual([{ type: "library", assetId: "lib-ref-1" }]);
+
+  // Table clone strips `tableId` and carries cloned `title`, `columns`, and `rows` so `canvas_edit` creates an independent table.
+  const tableNode: CanvasNode = {
+    id: "table-1",
+    type: "table",
+    title: "Units",
+    width: 640,
+    height: 360,
+    position: { x: 0, y: 0 },
+    data: { tableId: "tbl-orig", status: "running" },
+  };
+  const tableClone = cloneNodeForDuplicate(tableNode, { x: 50, y: 60 }, {
+    table: {
+      title: "Units Table",
+      columns: [{ id: "c1", title: "Name", type: "text" }],
+      rows: [{ id: "r1", cells: { c1: "Knight" } }],
+    },
+  });
+  expect(tableClone).toEqual({
+    op: "add",
+    type: "table",
+    title: "Units",
+    width: 640,
+    height: 360,
+    position: { x: 50, y: 60 },
+    columns: [{ id: "c1", title: "Name", type: "text" }],
+    rows: [{ id: "r1", cells: { c1: "Knight" } }],
+    data: {},
+  });
+
+  // Table clone without explicit `node.title` falls back to `table.title`.
+  const untitledTableNode: CanvasNode = {
+    id: "table-2",
+    type: "table",
+    width: 640,
+    height: 360,
+    position: { x: 0, y: 0 },
+    data: { tableId: "tbl-2" },
+  };
+  const untitledTableClone = cloneNodeForDuplicate(untitledTableNode, { x: 10, y: 20 }, {
+    table: {
+      title: "Loot Table",
+      columns: [{ id: "c1", title: "Item", type: "text" }],
+      rows: [],
+    },
+  });
+  expect(untitledTableClone.title).toBe("Loot Table");
+
+  // 3D nodes (`model-3d` / `animate-3d`) preserve and remap internal `data.source` node refs while dropping external ones.
+  const animateNode: CanvasNode = {
+    id: "anim-orig",
+    type: "animate-3d",
+    title: "Walk Cycle",
+    position: { x: 300, y: 0 },
+    data: { source: { type: "node", nodeId: "model-orig" }, prompt: "walk forward", status: "succeeded" },
+  };
+  const internal3dClone = cloneNodeForDuplicate(animateNode, { x: 360, y: 40 }, {
+    id: "anim-copy",
+    remapNodeRef: (nodeId) => (nodeId === "model-orig" ? "model-copy" : undefined),
+  });
+  expect(internal3dClone.data.source).toEqual({ type: "node", nodeId: "model-copy" });
+  const external3dClone = cloneNodeForDuplicate(animateNode, { x: 360, y: 40 }, {
+    id: "anim-solo",
+    remapNodeRef: () => undefined,
+  });
+  expect(Object.hasOwn(external3dClone.data, "source")).toBe(false);
+  expect(remapNodeRefs({ source: { type: "node", nodeId: "m1" }, prompt: "hi" }, (id) => (id === "m1" ? "m2" : undefined))).toEqual({
+    source: { type: "node", nodeId: "m2" },
+    prompt: "hi",
+  });
+
+  // Option/Alt-drag placement via `planDragEdits`: dropping a cloned node from `g1` across `g2`'s top-left corner
+  // reparents the clone into `g2`, expands `g2`, and shifts `g2`'s existing siblings while keeping `g1` untouched.
+  const existingSnapshot: DragNode[] = [
+    { id: "g1", type: "group", parentId: null, position: { x: 0, y: 0 }, width: 300, height: 240 },
+    { id: "orig", type: "text", parentId: "g1", position: { x: 40, y: 60 }, width: 120, height: 80 },
+    { id: "g2", type: "group", parentId: null, position: { x: 500, y: 100 }, width: 400, height: 300 },
+    { id: "g2-sib", type: "text", parentId: "g2", position: { x: 180, y: 120 }, width: 100, height: 80 },
+  ];
+  const cloneRoot: DragNode = { id: "text-clone", type: "text", parentId: null, position: { x: 480, y: 90 }, width: 120, height: 80 };
+  const rootCloneIds = new Set(["text-clone"]);
+  const placementEdits = planDragEdits([...existingSnapshot, cloneRoot], rootCloneIds);
+  const placementById = new Map(placementEdits.map((edit) => [edit.id, edit]));
+  const groupAdjustEdits = placementEdits.filter((edit) => !rootCloneIds.has(edit.id));
+  const cloneShiftX = 20 + GROUP_EXPAND_PAD;
+  const cloneShiftY = 10 + GROUP_EXPAND_TOP_PAD;
+  expect(placementById.get("text-clone")).toEqual({
+    op: "update",
+    id: "text-clone",
+    parentId: "g2",
+    position: { x: GROUP_EXPAND_PAD, y: GROUP_EXPAND_TOP_PAD },
+  });
+  expect(groupAdjustEdits).toEqual([
+    { op: "update", id: "g2", position: { x: 500 - cloneShiftX, y: 100 - cloneShiftY }, width: 400 + cloneShiftX, height: 300 + cloneShiftY },
+    { op: "update", id: "g2-sib", position: { x: 180 + cloneShiftX, y: 120 + cloneShiftY } },
+  ]);
+});
+
+test("shouldConfirmFolderDrop triggers only for > 12 files or > 50 MB folder/multi-file drops (#382)", () => {
+  expect(shouldConfirmFolderDrop([])).toBe(false);
+  expect(summarizeFolderDrop([])).toEqual({ count: 0, bytes: 0, hasFolder: false });
+
+  // Exact count boundary (12) does not confirm; 13 files does.
+  const twelve = Array.from({ length: FOLDER_DROP_CONFIRM_FILES }, () => ({ size: 1024 }));
+  expect(shouldConfirmFolderDrop(twelve)).toBe(false);
+  expect(shouldConfirmFolderDrop([...twelve, { size: 1024 }])).toBe(true);
+
+  // A single large non-folder file (> 50 MB) imports directly without a false folder confirmation.
+  expect(shouldConfirmFolderDrop([{ size: FOLDER_DROP_CONFIRM_BYTES }])).toBe(false);
+  expect(shouldConfirmFolderDrop([{ size: 60 * 1024 * 1024 }])).toBe(false);
+  expect(summarizeFolderDrop([{ size: 60 * 1024 * 1024 }])).toEqual({ count: 1, bytes: 60 * 1024 * 1024, hasFolder: false });
+
+  // A dropped folder with even 1 file over 50 MB confirms; exact 50 MB and empty folders do not.
+  expect(shouldConfirmFolderDrop([{ size: FOLDER_DROP_CONFIRM_BYTES, folder: true }])).toBe(false);
+  expect(shouldConfirmFolderDrop([{ size: 0, count: 0, folder: true }])).toBe(false);
+  expect(summarizeFolderDrop([{ size: 60 * 1024 * 1024, folder: true }])).toEqual({ count: 1, bytes: 60 * 1024 * 1024, hasFolder: true });
+  expect(shouldConfirmFolderDrop([{ size: 60 * 1024 * 1024, folder: true }])).toBe(true);
+
+  // Desktop dropped folder entry carrying bounded scan count & bytes triggers confirmation.
+  expect(summarizeFolderDrop([{ size: 1024, count: 15, folder: true }])).toEqual({ count: 15, bytes: 1024, hasFolder: true });
+  expect(shouldConfirmFolderDrop([{ size: 1024, count: 15, folder: true }])).toBe(true);
+
+  // Multi-file batch over 50 MB confirms with hasFolder === false.
+  const multiBatch = [{ size: 30 * 1024 * 1024 }, { size: 30 * 1024 * 1024 }];
+  expect(summarizeFolderDrop(multiBatch)).toEqual({ count: 2, bytes: 60 * 1024 * 1024, hasFolder: false });
+  expect(shouldConfirmFolderDrop(multiBatch)).toBe(true);
+  expect(shouldConfirmFolderDrop([{ size: 25 * 1024 * 1024 }, { size: 25 * 1024 * 1024 }])).toBe(false);
+
+  // Aggregated folder count + invalid/negative size handling.
+  expect(summarizeFolderDrop([{ count: 15, size: 12_000, folder: true }, { size: -5 }, { size: Number.NaN }])).toEqual({ count: 17, bytes: 12_000, hasFolder: true });
+  expect(shouldConfirmFolderDrop([{ count: 13, size: 100 }])).toBe(true);
+});
+
 test("chat drafts persist text + planning per chat across reloads and guard async upload clear races (#119)", () => {
   const backing = new Map<string, string>();
   const fakeStorage = {
@@ -1356,7 +1646,7 @@ test("chat scroll decouples auto-follow from Back to latest with hysteresis, jum
   expect(unpinned).toMatchObject({ following: true, behind: false });
 });
 
-test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, provider deep-links, skills, and plugin search", async () => {
+test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, provider deep-links, skills, plugin search, and assets panel helpers", async () => {
   // Root tsconfig compiles tests without --jsx; dynamic imports let Vitest's Vite pipeline load the real TSX modules.
   vi.stubGlobal("document", { readyState: "complete" });
   vi.stubGlobal("addEventListener", () => {});
@@ -1437,6 +1727,124 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Assets panel pure helpers: sort parsing & persisted choices, stable tie-breakers, source classification, and time-range filtering.
+    type AssetLike = { path: string; size: number; modifiedAt: string; origin?: "generated" | "uploaded" | "source" };
+    type AssetSort = "newest" | "oldest" | "largest" | "smallest" | "name";
+    type AssetSource = "generated" | "imported" | "recorded" | "project";
+    type AssetTimeRange = "all" | "today" | "week" | "month";
+    const panels = await loadTsx<{
+      ASSETS_SORT_KEY: string;
+      ASSET_SORTS: readonly AssetSort[];
+      parseAssetSort: (value: string | null | undefined) => AssetSort;
+      assetSourceOf: (asset: Pick<AssetLike, "path" | "origin"> | string) => AssetSource;
+      matchesAssetTime: (modifiedAt: string | number | undefined, range: AssetTimeRange, now?: number) => boolean;
+      sortAssets: <T extends Pick<AssetLike, "path" | "size" | "modifiedAt">>(assets: readonly T[], sort: AssetSort) => T[];
+    }>("../apps/web/src/pages/project-panels.tsx");
+    const choices = await loadTsx<{
+      keepChoice: (key: string, value: string | null) => void;
+      readChoice: (key: string) => string | null;
+    }>("../apps/web/src/choices.ts");
+
+    for (const sort of panels.ASSET_SORTS) expect(panels.parseAssetSort(sort)).toBe(sort);
+    expect(panels.parseAssetSort(null)).toBe("newest");
+    expect(panels.parseAssetSort(undefined)).toBe("newest");
+    expect(panels.parseAssetSort("bogus")).toBe("newest");
+    expect(panels.ASSETS_SORT_KEY).toBe("omg.assets-sort");
+    choices.keepChoice(panels.ASSETS_SORT_KEY, "largest");
+    expect(panels.parseAssetSort(choices.readChoice(panels.ASSETS_SORT_KEY))).toBe("largest");
+    choices.keepChoice(panels.ASSETS_SORT_KEY, null);
+    expect(panels.parseAssetSort(choices.readChoice(panels.ASSETS_SORT_KEY))).toBe("newest");
+
+    const sameTime = "2026-12-10T12:00:00.000Z";
+    const assetItems: AssetLike[] = [
+      { path: "z/sprite-10.png", size: 500, modifiedAt: sameTime },
+      { path: "b/hero.png", size: 500, modifiedAt: sameTime },
+      { path: "a/hero.png", size: 200, modifiedAt: "2026-12-15T12:00:00.000Z" },
+      { path: "m/sprite-2.png", size: 900, modifiedAt: "2026-12-01T12:00:00.000Z" },
+      { path: "c/missing-date.png", size: 500, modifiedAt: "" },
+    ];
+    const reversedAssets = [...assetItems].reverse();
+    const assetSnapshot = assetItems.map((item) => item.path);
+
+    expect(panels.sortAssets(assetItems, "newest").map((item) => item.path)).toEqual([
+      "a/hero.png",
+      "b/hero.png",
+      "z/sprite-10.png",
+      "m/sprite-2.png",
+      "c/missing-date.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "newest").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "newest").map((item) => item.path));
+    expect(panels.sortAssets(assetItems, "oldest").map((item) => item.path)).toEqual([
+      "m/sprite-2.png",
+      "b/hero.png",
+      "z/sprite-10.png",
+      "a/hero.png",
+      "c/missing-date.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "oldest").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "oldest").map((item) => item.path));
+    expect(panels.sortAssets(assetItems, "largest").map((item) => item.path)).toEqual([
+      "m/sprite-2.png",
+      "b/hero.png",
+      "c/missing-date.png",
+      "z/sprite-10.png",
+      "a/hero.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "largest").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "largest").map((item) => item.path));
+    expect(panels.sortAssets(assetItems, "smallest").map((item) => item.path)).toEqual([
+      "a/hero.png",
+      "b/hero.png",
+      "c/missing-date.png",
+      "z/sprite-10.png",
+      "m/sprite-2.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "smallest").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "smallest").map((item) => item.path));
+    expect(panels.sortAssets(assetItems, "name").map((item) => item.path)).toEqual([
+      "a/hero.png",
+      "b/hero.png",
+      "c/missing-date.png",
+      "m/sprite-2.png",
+      "z/sprite-10.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "name").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "name").map((item) => item.path));
+    expect(assetItems.map((item) => item.path)).toEqual(assetSnapshot);
+
+    // Source classification: recordings take precedence even with origin="uploaded", plugin outputs default to generated unless origin="source".
+    expect(panels.assetSourceOf({ path: "assets/hero.png", origin: "generated" })).toBe("generated");
+    expect(panels.assetSourceOf({ path: "assets/hero.png", origin: "uploaded" })).toBe("imported");
+    expect(panels.assetSourceOf({ path: "assets/hero.png", origin: "source" })).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame/media/plugins/foo/out.png")).toBe("generated");
+    expect(panels.assetSourceOf({ path: ".ohmygame/media/plugins/kenney/tile.png", origin: "source" })).toBe("imported");
+    expect(panels.assetSourceOf({ path: ".ohmygame/media/recordings/clip.webm", origin: "uploaded" })).toBe("recorded");
+    expect(panels.assetSourceOf(".ohmygame/media/codex/ship.png")).toBe("generated");
+    expect(panels.assetSourceOf(".OHMYGAME/MEDIA/ohmygame/tile.png")).toBe("generated");
+    expect(panels.assetSourceOf(".ohmygame/media/imported-lookalike.png")).toBe("generated");
+    expect(panels.assetSourceOf(".ohmygame/media/imported/photo.png")).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame\\media\\imported\\win.png")).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame/media/files/clip.mp4")).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame/imported/legacy.png")).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame/media/recordings/run.webm")).toBe("recorded");
+    expect(panels.assetSourceOf(".ohmygame/playtest/2026-12-18/1.jpg")).toBe("recorded");
+    expect(panels.assetSourceOf(".ohmygame/playtests/2026-12-18/1.jpg")).toBe("recorded");
+    expect(panels.assetSourceOf("assets/sprites/hero.png")).toBe("project");
+    expect(panels.assetSourceOf("sprites\\boss.png")).toBe("project");
+    expect(panels.assetSourceOf("hero.png")).toBe("project");
+
+    // Time-range filtering: exact rolling boundaries for ISO strings and epoch ms, invalid timestamps excluded except "all".
+    const now = Date.parse("2026-12-18T12:00:00.000Z");
+    const day = 24 * 60 * 60 * 1000;
+    expect(panels.matchesAssetTime(now - day, "today", now)).toBe(true);
+    expect(panels.matchesAssetTime(new Date(now - day).toISOString(), "today", now)).toBe(true);
+    expect(panels.matchesAssetTime(now - day - 1, "today", now)).toBe(false);
+    expect(panels.matchesAssetTime(now - 7 * day, "week", now)).toBe(true);
+    expect(panels.matchesAssetTime(now - 7 * day - 1, "week", now)).toBe(false);
+    expect(panels.matchesAssetTime(now - 30 * day, "month", now)).toBe(true);
+    expect(panels.matchesAssetTime(now - 30 * day - 1, "month", now)).toBe(false);
+    expect(panels.matchesAssetTime(0, "all", now)).toBe(true);
+    expect(panels.matchesAssetTime(undefined, "all", now)).toBe(true);
+    expect(panels.matchesAssetTime("", "today", now)).toBe(false);
+    expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
+    expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

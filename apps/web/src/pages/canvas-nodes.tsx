@@ -1,15 +1,15 @@
 // The canvas's nodes as React Flow draws them, and the board's actions they reach through `Actions`.
 import type { CanvasBoardData, CanvasNode, CanvasTable } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
-import { createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
+import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { type CanvasMediaKind, mediaNodeSize, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
+import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
 import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
-import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch } from "../ui/index.ts";
+import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
 import { useMediaThumbnail, useNearViewport } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
@@ -52,6 +52,8 @@ export type Shown = Node<{
   document?: CanvasBoardData["documents"][string];
   table?: CanvasTable;
   inputs?: NodeInputs;
+  /** True while this node is being Option/Alt-dragged to create a duplicate. */
+  altCopying?: boolean;
 }>;
 
 /** The models returned for a media kind, including whether default generation is turned off. */
@@ -110,6 +112,8 @@ export const Actions = createContext<{
   canPickOnCanvas(nodeId: string): boolean;
   /** Toggles visual "Pick on canvas" reference mode for `nodeId`. */
   togglePickOnCanvas(nodeId: string): void;
+  /** Remembers the user's last-chosen generation model & params for a media kind within this session. */
+  rememberGeneration(media: GenerationMediaKind, settings: RememberedGenerationSettings): void;
 }>(null!);
 
 /** A model as `models` lists it, with how a node names it; the canvas needs its name and sizes. */
@@ -129,31 +133,12 @@ export interface MediaModel {
   default?: boolean;
 }
 
-/** One of a model's settings, as its JSON Schema: the canvas offers choices, numbers and switches. */
-export interface Setting {
-  type?: string;
-  title?: string;
-  enum?: unknown[];
-  anyOf?: { const?: unknown; title?: string }[];
-  minimum?: number;
-  maximum?: number;
-  default?: unknown;
-}
+export type { Setting };
 const NAMED: Record<string, string> = { aspectRatio: "canvas.aspectRatio", resolution: "canvas.resolution", seconds: "canvas.seconds" };
-/** Where a node keeps a setting: the old app's name for how long, the input's own name for the rest. */
-const paramOf = (key: string) => (key === "seconds" ? "duration" : key);
-/** How the canvas offers a setting, or nothing for one it can't (text, lists). */
-function shapeOf(setting: Setting): { choices: { value: string | number; label: string }[] } | "number" | "switch" | undefined {
-  const choices = setting.enum?.map((value) => ({ value, label: String(value) })) ?? setting.anyOf?.map((option) => ({ value: option.const, label: option.title ?? String(option.const) }));
-  if (choices?.every((choice) => typeof choice.value === "string" || typeof choice.value === "number")) return { choices: choices as { value: string | number; label: string }[] };
-  if (setting.type === "boolean") return "switch";
-  if (setting.type === "number" || setting.type === "integer") return "number";
-  return undefined;
-}
 
 /** A model's settings for a node, kept in its `params`, behind one chip that says the chosen choices. */
 function Settings({ node, settings }: { node: CanvasNode; settings: Record<string, Setting> }) {
-  const { change } = useContext(Actions);
+  const { change, rememberGeneration } = useContext(Actions);
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const params = (node.data.params ?? {}) as Record<string, unknown>;
@@ -162,7 +147,22 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
     return shape ? [{ key, setting, shape, name: NAMED[key] ? t(NAMED[key]) : (setting.title ?? key), value: params[paramOf(key)] ?? setting.default }] : [];
   });
   if (!shown.length) return null;
-  const set = (key: string, value: unknown) => void change([{ op: "update", id: node.id, data: { params: { [paramOf(key)]: value } } }]);
+  const set = (key: string, value: unknown) => {
+    const paramKey = paramOf(key);
+    const media = GEN_MEDIA[node.type];
+    if (media) {
+      const nextParams: Record<string, unknown> = { ...params };
+      if (value === null || value === undefined) delete nextParams[paramKey];
+      else nextParams[paramKey] = value;
+      const filtered = filterParamsForSettings(nextParams, settings);
+      const currentModel = node.data.model as { provider?: string; id?: string } | undefined;
+      rememberGeneration(media, {
+        ...(currentModel?.provider && currentModel?.id ? { model: { provider: currentModel.provider, id: currentModel.id } } : {}),
+        ...(Object.keys(filtered).length ? { params: filtered } : {}),
+      });
+    }
+    void change([{ op: "update", id: node.id, data: { params: { [paramKey]: value } } }]);
+  };
   const summary = shown
     .flatMap(({ key, shape, value }) => {
       if (typeof shape === "object") return shape.choices.filter((choice) => choice.value === value).map((choice) => choice.label);
@@ -222,7 +222,156 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
 
 
 /** Node types by the kind `models` and `gen` know them as. */
-export const GEN_MEDIA: Record<string, string> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
+export const GEN_MEDIA: Record<string, GenerationMediaKind> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
+
+const TEXT_AUTOSAVE_DELAY_MS = 800;
+
+/**
+ * Debounced auto-save for canvas text/prompt fields (~800ms after typing pauses, paused during IME composition,
+ * flushed on blur, unmount, `pagehide`, and `visibilitychange` when hidden, with double-commit deduplication).
+ */
+function useDebouncedCommit({
+  saved,
+  commit,
+  resetKey,
+  disabled = false,
+  isActive,
+}: {
+  saved: string;
+  commit: (value: string) => Promise<unknown> | void;
+  resetKey: string;
+  disabled?: boolean;
+  isActive?: () => boolean;
+}) {
+  const [value, setValue] = useState(saved);
+  const valueRef = useRef(saved);
+  const lastCommittedRef = useRef(saved);
+  const composingRef = useRef(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const inFlightRef = useRef<Promise<unknown>>(undefined);
+  const commitRef = useRef(commit);
+  const disabledRef = useRef(disabled);
+  const isActiveRef = useRef(isActive);
+  const prevKeyRef = useRef(resetKey);
+  const latestRef = useRef({ saved, commit, disabled, isActive });
+  latestRef.current = { saved, commit, disabled, isActive };
+
+  const sameKey = prevKeyRef.current === resetKey;
+  if (sameKey) {
+    commitRef.current = commit;
+    disabledRef.current = disabled;
+    isActiveRef.current = isActive;
+  }
+
+  const cancelTimer = () => {
+    if (timerRef.current !== undefined) {
+      clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+    }
+  };
+
+  const flush = (): Promise<void> => {
+    cancelTimer();
+    if (disabledRef.current) return Promise.resolve();
+    const next = valueRef.current;
+    if (next === lastCommittedRef.current) {
+      return inFlightRef.current ? inFlightRef.current.then(() => undefined) : Promise.resolve();
+    }
+    lastCommittedRef.current = next;
+    const promise = Promise.resolve(commitRef.current(next)).finally(() => {
+      if (inFlightRef.current === promise) inFlightRef.current = undefined;
+    });
+    inFlightRef.current = promise;
+    return promise.then(() => undefined);
+  };
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
+
+  const schedule = () => {
+    cancelTimer();
+    if (disabledRef.current || composingRef.current) return;
+    if (valueRef.current === lastCommittedRef.current) return;
+    timerRef.current = setTimeout(() => {
+      timerRef.current = undefined;
+      if (!composingRef.current) void flushRef.current();
+    }, TEXT_AUTOSAVE_DELAY_MS);
+  };
+  const scheduleRef = useRef(schedule);
+  scheduleRef.current = schedule;
+
+  // Declared before the `[resetKey, saved]` sync effect so when `resetKey` changes, cleanup flushes the
+  // previous node through its own `commitRef` before setup swaps refs and resets local state to the new `saved`.
+  useEffect(() => {
+    if (prevKeyRef.current !== resetKey) {
+      const next = latestRef.current;
+      prevKeyRef.current = resetKey;
+      commitRef.current = next.commit;
+      disabledRef.current = next.disabled;
+      isActiveRef.current = next.isActive;
+      cancelTimer();
+      inFlightRef.current = undefined;
+      composingRef.current = false;
+      valueRef.current = next.saved;
+      lastCommittedRef.current = next.saved;
+      setValue(next.saved);
+    }
+    const onPageHide = () => {
+      void flushRef.current();
+    };
+    const onVisibility = () => {
+      if (document.hidden && !composingRef.current) void flushRef.current();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibility);
+      void flushRef.current();
+    };
+  }, [resetKey]);
+
+  useEffect(() => {
+    // Own commit echoing back from optimistic patch or reload: preserve any newer characters typed meanwhile.
+    if (saved === lastCommittedRef.current) return;
+    const dirty = valueRef.current !== lastCommittedRef.current;
+    if (!dirty || !isActiveRef.current?.()) {
+      cancelTimer();
+      valueRef.current = saved;
+      lastCommittedRef.current = saved;
+      setValue(saved);
+    } else if (saved === valueRef.current) {
+      cancelTimer();
+      lastCommittedRef.current = saved;
+    } else if (!inFlightRef.current) {
+      // Server now holds an external edit while the user is actively editing a draft: advance baseline and schedule commit.
+      lastCommittedRef.current = saved;
+      scheduleRef.current();
+    }
+  }, [resetKey, saved]);
+
+  return {
+    value: sameKey ? value : saved,
+    onChange: (next: string) => {
+      valueRef.current = next;
+      setValue(next);
+      schedule();
+    },
+    onCompositionStart: () => {
+      composingRef.current = true;
+      cancelTimer();
+    },
+    onCompositionEnd: (event: CompositionEvent<HTMLTextAreaElement>) => {
+      composingRef.current = false;
+      const next = event.currentTarget.value;
+      if (next !== valueRef.current) {
+        valueRef.current = next;
+        setValue(next);
+      }
+      schedule();
+    },
+    flush,
+  };
+}
 
 const MEDIA_EXTENSIONS: [RegExp, CanvasMediaKind][] = [
   [/\.(?:png|jpe?g|webp|gif|svg)$/i, "image"],
@@ -460,7 +609,7 @@ function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
 }
 
 /** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
-export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs }, selected }: NodeProps<Shown>) {
+export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, altCopying }, selected }: NodeProps<Shown>) {
   const { readOnly, multiSelected, renamingId, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
@@ -493,7 +642,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
   const renaming = renamingId === node.id;
   return (
     <div
-      className={`canvas-node canvas-media-node${generatable ? " canvas-generation-media-node" : ""}${selected ? " is-selected" : ""}`}
+      className={`canvas-node canvas-media-node${generatable ? " canvas-generation-media-node" : ""}${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`}
       style={{ "--canvas-media-width": `${stageSize.width}px`, "--canvas-media-height": `${stageSize.height}px` } as CSSProperties}
     >
       <header className={`canvas-media-node-label canvas-node-label is-${kind}`} data-tooltip={node.description || undefined}>
@@ -642,18 +791,21 @@ function Generating({ at, jobId }: { at: string; jobId?: string }) {
 
 /** Under a selected media node, as OhMyGame's: what to make, its inputs, model and shape, and Run. */
 function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; inputs?: NodeInputs; running: boolean; jobId?: string; error?: string }) {
-  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, canPickOnCanvas, togglePickOnCanvas } = useContext(Actions);
+  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, canPickOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
   const { cancelling, cancel } = useCancelRun(jobId);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
-  const [prompt, setPrompt] = useState(saved);
-  useEffect(() => setPrompt(saved), [saved]);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
+  const promptField = useDebouncedCommit({
+    saved,
+    resetKey: node.id,
+    commit: (next) => change([{ op: "update", id: node.id, data: { prompt: next } }]),
+    isActive: () => document.activeElement === promptRef.current,
+  });
+  const prompt = promptField.value;
   // A long prompt is written in a dialog, the same form made big.
   const [expanded, setExpanded] = useState(false);
   const submitting = useRef(false);
   const model = node.data.model as { provider?: string; id?: string } | undefined;
-  const save = async (value = prompt) => {
-    if (value !== saved) await change([{ op: "update", id: node.id, data: { prompt: value } }]);
-  };
   const media = GEN_MEDIA[node.type];
   useEffect(() => {
     if (media) loadModels(media);
@@ -689,7 +841,17 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
                 ...(repeated ? { description: providerLabel(option.provider) } : {}),
                 checked: option === chosen,
                 radio: true,
-                onSelect: () => void change([{ op: "update", id: node.id, data: { model: { provider: option.provider, id: option.id } } }]),
+                onSelect: () => {
+                  const nextModel = { provider: option.provider, id: option.id };
+                  if (media) {
+                    const filtered = filterParamsForSettings(node.data.params as Record<string, unknown> | undefined, option.settings);
+                    rememberGeneration(media, {
+                      model: nextModel,
+                      ...(Object.keys(filtered).length ? { params: filtered } : {}),
+                    });
+                  }
+                  void change([{ op: "update", id: node.id, data: { model: nextModel } }]);
+                },
               };
             })
           : [{ label: t("canvas.noModels"), disabled: true }]),
@@ -716,7 +878,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
     if (submitting.current || running || !canRun || isDefaultOff || Boolean(refIssue)) return;
     submitting.current = true;
     try {
-      await save();
+      await promptField.flush();
       setExpanded(false);
       await run(node.id);
     } finally {
@@ -835,9 +997,12 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
           </IconButton>
         )}
         <textarea
+          ref={promptRef}
           placeholder={placeholder}
           value={prompt}
-          onChange={(event) => setPrompt(event.target.value)}
+          onChange={(event) => promptField.onChange(event.target.value)}
+          onCompositionStart={promptField.onCompositionStart}
+          onCompositionEnd={promptField.onCompositionEnd}
           onKeyDown={(event) => {
             if (shouldSubmitCanvasPrompt(event)) {
               event.preventDefault();
@@ -845,7 +1010,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
               if (!event.repeat) void submit();
             }
           }}
-          onBlur={() => void save()}
+          onBlur={() => void promptField.flush()}
           aria-label={t("canvas.prompt")}
           rows={expanded ? 16 : 3}
           autoFocus={expanded}
@@ -899,7 +1064,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
           size="lg"
           title={t("canvas.promptEditor")}
           onClose={() => {
-            void save();
+            void promptField.flush();
             setExpanded(false);
           }}
         >
@@ -912,27 +1077,51 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
   );
 }
 
-/** A note on the board, as OhMyGame's: a selected one is written in place; leaving it saves (and Undo takes it back). */
-export const TextNode = memo(function TextNode({ data: { node }, selected }: NodeProps<Shown>) {
-  const { change, readOnly } = useContext(Actions);
+/** A note on the board, as OhMyGame's: a selected one is written in place or in an expanded dialog; auto-saves after pauses and flushes on leave. */
+export const TextNode = memo(function TextNode({ data: { node, altCopying }, selected }: NodeProps<Shown>) {
+  const { change, readOnly, renamingId } = useContext(Actions);
   const saved = typeof node.data.text === "string" ? node.data.text : "";
   // An agent's instruction for a text not written yet.
   const hint = typeof node.data.instruction === "string" && node.data.instruction ? node.data.instruction : t("canvas.emptyText");
-  const [draft, setDraft] = useState(saved);
+  const title = node.title || t("canvas.kind.text");
+  const renaming = renamingId === node.id;
+  const [expanded, setExpanded] = useState(false);
+  const expandedRef = useRef(false);
+  expandedRef.current = expanded;
   const editor = useRef<HTMLTextAreaElement>(null);
-  // What the board says, whenever it is read again (Undo, an agent's edit), unless the person is writing.
-  useEffect(() => {
-    if (document.activeElement !== editor.current) setDraft(saved);
-  }, [node, saved]);
-  const save = () => {
-    if (draft !== saved) void change([{ op: "update", id: node.id, data: { text: draft } }]);
+  const textField = useDebouncedCommit({
+    saved,
+    resetKey: node.id,
+    disabled: readOnly,
+    commit: (next) => change([{ op: "update", id: node.id, data: { text: next } }]),
+    isActive: () => expandedRef.current || document.activeElement === editor.current,
+  });
+  const closeExpanded = () => {
+    void textField.flush();
+    setExpanded(false);
   };
   return (
-    <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}`}>
+    <div className={`canvas-node canvas-text-node${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`}>
       <Resizer node={node} selected={selected} />
       <header className="canvas-media-node-label canvas-node-label is-text" data-tooltip={node.description || undefined}>
         <Type size={14} aria-hidden="true" />
-        <InlineNodeTitle node={node} label={node.title || t("canvas.kind.text")} placeholder={t("canvas.kind.text")} />
+        <InlineNodeTitle node={node} label={title} placeholder={t("canvas.kind.text")} />
+        {!readOnly && !renaming && (
+          <button
+            type="button"
+            className="canvas-node-open nodrag"
+            aria-label={t("canvas.editText")}
+            title={t("canvas.editText")}
+            onMouseDown={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+            onClick={(event) => {
+              event.stopPropagation();
+              setExpanded(true);
+            }}
+          >
+            <Maximize size="xs" />
+          </button>
+        )}
       </header>
       <div className="canvas-text-output">
         {readOnly ? (
@@ -941,15 +1130,50 @@ export const TextNode = memo(function TextNode({ data: { node }, selected }: Nod
           <textarea
             ref={editor}
             className={`canvas-text-editor${selected ? " nodrag nowheel" : ""}`}
-            aria-label={t("canvas.textLabel", { title: node.title || t("canvas.kind.text") })}
-            value={draft}
+            aria-label={t("canvas.textLabel", { title })}
+            value={textField.value}
             readOnly={!selected}
             placeholder={hint}
-            onChange={(event) => setDraft(event.target.value)}
-            onBlur={save}
+            onChange={(event) => textField.onChange(event.target.value)}
+            onCompositionStart={textField.onCompositionStart}
+            onCompositionEnd={textField.onCompositionEnd}
+            onBlur={() => void textField.flush()}
           />
         )}
       </div>
+      {expanded && !readOnly && (
+        <Dialog
+          open
+          size="lg"
+          className="canvas-text-dialog"
+          title={title}
+          onClose={closeExpanded}
+          footer={
+            <Button variant="primary" onClick={closeExpanded}>
+              {t("common.done")}
+            </Button>
+          }
+        >
+          <Textarea
+            aria-label={t("canvas.textLabel", { title })}
+            value={textField.value}
+            placeholder={hint}
+            rows={16}
+            autoFocus
+            onChange={(event) => textField.onChange(event.target.value)}
+            onCompositionStart={textField.onCompositionStart}
+            onCompositionEnd={textField.onCompositionEnd}
+            onBlur={() => void textField.flush()}
+            onKeyDown={(event) => {
+              if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !isComposing(event)) {
+                event.preventDefault();
+                event.stopPropagation();
+                closeExpanded();
+              }
+            }}
+          />
+        </Dialog>
+      )}
       {ports}
     </div>
   );
@@ -983,10 +1207,12 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
   filePathRef.current = filePath;
   const saveDocumentRef = useRef(saveDocument);
   saveDocumentRef.current = saveDocument;
+  const composingRef = useRef(false);
 
   useEffect(() => {
     if (prevPathRef.current !== filePath) {
       prevPathRef.current = filePath;
+      composingRef.current = false;
       dirtyRef.current = false;
       conflictRef.current = false;
       inFlightRef.current = undefined;
@@ -1081,8 +1307,23 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
       if (path) flushRef.current(path, false, true);
     };
   }, [boardId, filePath]);
+  useEffect(() => {
+    const onPageHide = () => flushRef.current();
+    const onVisibility = () => {
+      if (window.document.hidden && !composingRef.current) flushRef.current();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    window.document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      window.document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   const editing = editable && selected && writing;
+  useEffect(() => {
+    if (!editing) composingRef.current = false;
+  }, [editing]);
   return (
     <div className={`canvas-node canvas-text-node canvas-document-node${selected ? " is-selected" : ""}`}>
       <Resizer node={node} selected={selected} />
@@ -1115,6 +1356,16 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
             placeholder={t("canvas.emptyDocument")}
             onChange={(event) => {
               const next = event.target.value;
+              draftRef.current = next;
+              dirtyRef.current = conflictRef.current || next !== baseRef.current;
+              setDraft(next);
+            }}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={(event) => {
+              composingRef.current = false;
+              const next = event.currentTarget.value;
               draftRef.current = next;
               dirtyRef.current = conflictRef.current || next !== baseRef.current;
               setDraft(next);
@@ -1189,10 +1440,10 @@ export function Resizer({ node, selected }: { node: CanvasNode; selected: boolea
   );
 }
 
-export const GroupNode = memo(function GroupNode({ data: { node }, selected }: NodeProps<Shown>) {
+export const GroupNode = memo(function GroupNode({ data: { node, altCopying }, selected }: NodeProps<Shown>) {
   const label = node.title || (node.data.name as string) || t("canvas.group");
   return (
-    <div className={`canvas-group${selected ? " is-selected" : ""}`}>
+    <div className={`canvas-group${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`}>
       <Resizer node={node} selected={selected} />
       <div className="canvas-group-header" data-tooltip={node.description || undefined}>
         <InlineNodeTitle node={node} label={label} placeholder={t("canvas.group")} className="canvas-group-name" />
@@ -1205,7 +1456,7 @@ export const GroupNode = memo(function GroupNode({ data: { node }, selected }: N
  * A file or folder in the project that isn't media, a document or a table, as OhMyGame's file node: its name and
  * kind, where it is and how big; this computer's page can show it in the file browser.
  */
-export const FileNode = memo(function FileNode({ data: { node, stats }, selected }: NodeProps<Shown>) {
+export const FileNode = memo(function FileNode({ data: { node, stats, altCopying }, selected }: NodeProps<Shown>) {
   const { root, readOnly } = useContext(Actions);
   const filePath = typeof node.data.path === "string" ? node.data.path : "";
   const folder = node.data.directory === true;
@@ -1222,7 +1473,7 @@ export const FileNode = memo(function FileNode({ data: { node, stats }, selected
     }
   };
   return (
-    <div className={`canvas-node canvas-media-node canvas-file-node${selected ? " is-selected" : ""}`} style={{ "--canvas-media-width": "300px", "--canvas-media-height": "150px" } as CSSProperties}>
+    <div className={`canvas-node canvas-media-node canvas-file-node${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`} style={{ "--canvas-media-width": "300px", "--canvas-media-height": "150px" } as CSSProperties}>
       <header className="canvas-media-node-label canvas-node-label is-code" data-tooltip={node.description || undefined}>
         <Icon size={14} aria-hidden="true" />
         <InlineNodeTitle node={node} label={name} placeholder={pathName(filePath) || t(folder ? "canvas.folder" : "canvas.file")} />
@@ -1253,10 +1504,10 @@ export const FileNode = memo(function FileNode({ data: { node, stats }, selected
 });
 
 /** Plugin nodes: shown, not run here yet. */
-export const OtherNode = memo(function OtherNode({ data: { node }, selected }: NodeProps<Shown>) {
+export const OtherNode = memo(function OtherNode({ data: { node, altCopying }, selected }: NodeProps<Shown>) {
   const title = node.title || (typeof node.data.path === "string" ? node.data.path : t("canvas.untitled"));
   return (
-    <div className={`canvas-node${selected ? " is-selected" : ""}`} style={{ width: WIDTH }}>
+    <div className={`canvas-node${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`} style={{ width: WIDTH }}>
       <header className="canvas-media-node-label canvas-node-label is-document canvas-other-label" data-tooltip={node.description || undefined}>
         <FileText size={14} aria-hidden="true" />
         <InlineNodeTitle node={node} label={title} placeholder={t("canvas.untitled")} />

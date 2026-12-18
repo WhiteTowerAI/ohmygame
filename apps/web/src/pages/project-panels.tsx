@@ -1,6 +1,7 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
 import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
@@ -432,19 +433,83 @@ type AssetsProps = {
   importer: ReturnType<typeof useAssetImport>;
 };
 
-const nameOf = (asset: Asset) => asset.path.slice(asset.path.lastIndexOf("/") + 1);
+const nameOf = (asset: Pick<Asset, "path">) => {
+  const slash = Math.max(asset.path.lastIndexOf("/"), asset.path.lastIndexOf("\\"));
+  return slash >= 0 ? asset.path.slice(slash + 1) : asset.path;
+};
 const folderOf = (asset: Asset) => {
   const slash = asset.path.lastIndexOf("/");
   return slash > 0 ? asset.path.slice(0, slash) : "";
 };
-const SORTS = {
-  newest: (a: Asset, b: Asset) => b.modifiedAt.localeCompare(a.modifiedAt),
-  oldest: (a: Asset, b: Asset) => a.modifiedAt.localeCompare(b.modifiedAt),
-  largest: (a: Asset, b: Asset) => b.size - a.size,
-  smallest: (a: Asset, b: Asset) => a.size - b.size,
-  name: (a: Asset, b: Asset) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true }),
+
+export const ASSETS_SORT_KEY = "omg.assets-sort";
+export const ASSET_SORTS = ["newest", "oldest", "largest", "smallest", "name"] as const;
+export type AssetSort = (typeof ASSET_SORTS)[number];
+export const ASSET_SOURCES = ["generated", "imported", "recorded", "project"] as const;
+export type AssetSource = (typeof ASSET_SOURCES)[number];
+export const ASSET_TIME_RANGES = ["all", "today", "week", "month"] as const;
+export type AssetTimeRange = (typeof ASSET_TIME_RANGES)[number];
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TIME_RANGE_MS: Record<Exclude<AssetTimeRange, "all">, number> = {
+  today: DAY_MS,
+  week: 7 * DAY_MS,
+  month: 30 * DAY_MS,
 };
-type Sort = keyof typeof SORTS;
+
+/** Validates a stored asset sort choice, falling back to `"newest"`. */
+export function parseAssetSort(value: string | null | undefined): AssetSort {
+  return value && (ASSET_SORTS as readonly string[]).includes(value) ? (value as AssetSort) : "newest";
+}
+
+/** Classifies an asset's source: recording paths first, then origin metadata, then project-relative path prefixes. */
+export function assetSourceOf(asset: Pick<Asset, "path" | "origin"> | string): AssetSource {
+  const normalized = (typeof asset === "string" ? asset : asset.path).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+  if (normalized.startsWith(".ohmygame/media/recordings/") || normalized.startsWith(".ohmygame/playtest/") || normalized.startsWith(".ohmygame/playtests/")) {
+    return "recorded";
+  }
+  const origin = typeof asset === "string" ? undefined : asset.origin;
+  if (origin === "generated") return "generated";
+  if (origin === "uploaded" || origin === "source") return "imported";
+  if (
+    normalized.startsWith(".ohmygame/media/imported/") ||
+    normalized.startsWith(".ohmygame/media/files/") ||
+    normalized.startsWith(".ohmygame/imported/")
+  ) {
+    return "imported";
+  }
+  if (normalized.startsWith(".ohmygame/media/")) return "generated";
+  return "project";
+}
+
+/** Whether an asset timestamp (ISO string or epoch ms) falls within `range` relative to `now`. */
+export function matchesAssetTime(modifiedAt: string | number | undefined, range: AssetTimeRange, now = Date.now()): boolean {
+  if (range === "all") return true;
+  const time = typeof modifiedAt === "number" ? modifiedAt : typeof modifiedAt === "string" ? Date.parse(modifiedAt) : Number.NaN;
+  if (!Number.isFinite(time)) return false;
+  return time >= now - TIME_RANGE_MS[range];
+}
+
+function assetTimestamp(modifiedAt: string): number | undefined {
+  const time = Date.parse(modifiedAt);
+  return Number.isFinite(time) ? time : undefined;
+}
+
+function compareAssets(left: Pick<Asset, "path" | "size" | "modifiedAt">, right: Pick<Asset, "path" | "size" | "modifiedAt">, sort: AssetSort): number {
+  if (sort === "largest") return right.size - left.size;
+  if (sort === "smallest") return left.size - right.size;
+  if (sort === "name") return nameOf(left).localeCompare(nameOf(right), undefined, { numeric: true, sensitivity: "base" });
+  const leftTime = assetTimestamp(left.modifiedAt);
+  const rightTime = assetTimestamp(right.modifiedAt);
+  // Assets with no parseable timestamp stay at the end in either direction.
+  if (leftTime === undefined || rightTime === undefined) return Number(leftTime === undefined) - Number(rightTime === undefined);
+  return sort === "newest" ? rightTime - leftTime : leftTime - rightTime;
+}
+
+/** Returns a sorted copy of `assets`, breaking equal primary keys deterministically by path. */
+export function sortAssets<T extends Pick<Asset, "path" | "size" | "modifiedAt">>(assets: readonly T[], sort: AssetSort): T[] {
+  return [...assets].sort((left, right) => compareAssets(left, right, sort) || left.path.localeCompare(right.path));
+}
 
 /** What's known of an asset, under it in its viewer: where it came from, what made it, its size, time and path. */
 function AssetFacts({ asset }: { asset: Asset }) {
@@ -668,8 +733,19 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
   const paneRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
+  const [source, setSource] = useState<"all" | AssetSource>("all");
+  const [timeRange, setTimeRange] = useState<AssetTimeRange>("all");
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<Sort>("newest");
+  const sort = parseAssetSort(useChoice(ASSETS_SORT_KEY));
+  const setSort = (next: AssetSort) => keepChoice(ASSETS_SORT_KEY, next);
+  const [prevRoot, setPrevRoot] = useState(root);
+  if (root !== prevRoot) {
+    setPrevRoot(root);
+    setKind("all");
+    setSource("all");
+    setTimeRange("all");
+    setQuery("");
+  }
   useFileDrop(paneRef, {
     disabled: importer.importing,
     onHover: importer.setDropping,
@@ -726,18 +802,33 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
       setPlaying((current) => (current === path ? undefined : current));
     });
   };
-  // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
+  // Kinds and sources the project actually has; with only one, there's nothing to pick.
   const kinds = assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : [];
   const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
+  const sources = assets ? ASSET_SOURCES.filter((each) => assets.some((asset) => assetSourceOf(asset) === each)) : [];
+  const shownSource: "all" | AssetSource = source !== "all" && sources.includes(source) ? source : "all";
   const words = query.trim().toLowerCase();
-  const shown = assets
-    ? assets
-        .filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)))
-        .sort(SORTS[sort])
+  const now = Date.now();
+  const narrowed = assets
+    ? assets.filter(
+        (asset) =>
+          (shownSource === "all" || assetSourceOf(asset) === shownSource) &&
+          matchesAssetTime(asset.modifiedAt, timeRange, now) &&
+          (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)),
+      )
     : [];
+  const shown = sortAssets(shownKind === "all" ? narrowed : narrowed.filter((asset) => asset.kind === shownKind), sort);
   const inGameAssets = shown.filter((asset) => asset.inGame);
   const generatedAssets = shown.filter((asset) => !asset.inGame);
-  const page = useListPage(shown.length, { batch: 36, root: listRef });
+  const hasActiveFilters = shownKind !== "all" || shownSource !== "all" || timeRange !== "all" || words.length > 0;
+  const clearFilters = () => {
+    setKind("all");
+    setSource("all");
+    setTimeRange("all");
+    setQuery("");
+  };
+  const pageKey = `${root}\0${shownKind}\0${shownSource}\0${timeRange}\0${words}\0${sort}`;
+  const page = useListPage(shown.length, { batch: 36, root: listRef, resetKey: pageKey });
   if (!assets) return null;
   const uploadButton = (
     <Button variant="secondary" size="sm" icon={importer.importing ? <Spinner size="sm" /> : <Upload size="sm" />} disabled={importer.importing} onClick={importer.pick}>
@@ -852,15 +943,39 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
                   value={shownKind}
                   onChange={setKind}
                   tabs={[
-                    { value: "all" as const, label: t("assets.kind.all"), count: assets.length },
-                    ...kinds.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} />, count: assets.filter((asset) => asset.kind === each).length })),
+                    { value: "all" as const, label: t("assets.kind.all"), count: narrowed.length },
+                    ...kinds.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} />, count: narrowed.filter((asset) => asset.kind === each).length })),
                   ]}
                 />
               )}
               <div className="assets-search">
                 <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
               </div>
-              <Select size="sm" label={t("assets.sort.label")} value={sort} onChange={setSort} options={(Object.keys(SORTS) as Sort[]).map((value) => ({ value, label: t(`assets.sort.${value}`) }))} />
+              {sources.length > 1 && (
+                <Select
+                  label={t("assets.source.label")}
+                  value={shownSource}
+                  onChange={setSource}
+                  options={[
+                    { value: "all" as const, label: t("assets.source.all") },
+                    ...sources.map((each) => ({ value: each, label: t(`assets.source.${each}`) })),
+                  ]}
+                />
+              )}
+              <Select
+                label={t("assets.time.label")}
+                value={timeRange}
+                onChange={setTimeRange}
+                options={ASSET_TIME_RANGES.map((value) => ({ value, label: t(`assets.time.${value}`) }))}
+              />
+              {hasActiveFilters && (
+                <Button variant="ghost" onClick={clearFilters}>
+                  {t("assets.clearFilters")}
+                </Button>
+              )}
+              <span className="assets-sort">
+                <Select label={t("assets.sort.label")} value={sort} onChange={setSort} options={ASSET_SORTS.map((value) => ({ value, label: t(`assets.sort.${value}`) }))} />
+              </span>
             </div>
           )}
           {jobs.map((job) => (
@@ -869,7 +984,19 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
           {group(t("assets.inGame"), inGameAssets, page.limit, true)}
           {group(t("assets.generated"), generatedAssets, page.limit - inGameAssets.length, false)}
           {page.more}
-          {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
+          {assets.length > 0 && !shown.length && (
+            <Empty
+              icon={<Search size="md" />}
+              title={t("assets.noMatch")}
+              action={
+                hasActiveFilters ? (
+                  <Button variant="secondary" size="sm" onClick={clearFilters}>
+                    {t("assets.clearFilters")}
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
         </div>
       )}
       <audio ref={setPlayer} hidden onEnded={stop} />

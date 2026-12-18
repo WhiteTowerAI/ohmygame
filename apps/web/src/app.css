@@ -2146,6 +2146,42 @@ button.project-name > svg {
   cursor: default;
 }
 
+/* Spacious modal editor for canvas text nodes. */
+.canvas-text-dialog .ui-dialog-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 260px;
+}
+
+.canvas-text-dialog textarea {
+  flex: 1 1 auto;
+  min-height: 240px;
+  max-height: min(60dvh, 520px);
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.canvas-text-dialog .ui-dialog-footer {
+  border-top: 1px solid var(--color-hairline);
+  padding-top: var(--space-3);
+}
+
+/* Option/Alt-drag duplication feedback on canvas nodes and groups. */
+.canvas-node.is-alt-copying,
+.canvas-node.is-alt-copying *,
+.canvas-group.is-alt-copying,
+.canvas-group.is-alt-copying * {
+  cursor: copy;
+}
+
+.canvas-node.is-alt-copying,
+.canvas-group.is-alt-copying {
+  outline: calc(2px / var(--canvas-zoom, 1)) dashed var(--color-accent);
+  outline-offset: calc(4px / var(--canvas-zoom, 1));
+  opacity: 0.92;
+}
+
 /* A document node: its Markdown to read, scrolling once selected. */
 .canvas-document-body {
   flex: 1;
@@ -2169,7 +2205,7 @@ button.project-name > svg {
   container-type: inline-size;
 }
 
-/* The assets panel's toolbar, as OhMyGame's: the kinds on the left, the search on the right. */
+/* The assets panel's toolbar: kind pills on the left, search, filters and sort on the right. */
 .assets-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -2179,21 +2215,49 @@ button.project-name > svg {
 }
 
 .assets-search {
-  flex: 1 1 180px;
+  flex: 1 1 160px;
+  min-width: 140px;
   max-width: 240px;
 }
 
-/* Push search and sort to the right when kind tabs occupy the left; otherwise sit naturally on the left. */
+.assets-toolbar .ui-select {
+  max-width: 100%;
+}
+
+.assets-sort {
+  display: inline-flex;
+  max-width: 100%;
+}
+
+/* Push search and filters to the right beside kind tabs; without tabs, anchor sort to the trailing edge. */
 .assets-toolbar > .ui-tabs ~ .assets-search {
   margin-inline-start: auto;
 }
 
-@container (max-width: 560px) {
+.assets-toolbar:not(:has(> .ui-tabs)) > .assets-sort {
+  margin-inline-start: auto;
+}
+
+@container (max-width: 720px) {
   .assets-toolbar > .ui-tabs ~ .assets-search {
     margin-inline-start: 0;
   }
+}
+
+@container (max-width: 560px) {
   .assets-search {
+    flex: 1 1 100%;
     max-width: none;
+  }
+  .assets-sort {
+    margin-inline-start: auto;
+  }
+}
+
+@container (max-width: 360px) {
+  .assets-toolbar:not(:has(> .ui-tabs)) > .assets-sort,
+  .assets-sort {
+    margin-inline-start: 0;
   }
 }
 

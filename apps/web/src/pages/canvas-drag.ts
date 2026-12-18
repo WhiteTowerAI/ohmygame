@@ -1,5 +1,114 @@
-// Pure geometry for canvas drag interaction: alignment guide snapping during single-node drag,
-// reparenting nodes dragged into or out of groups, and expanding ancestor groups bottom-up.
+// Pure geometry and cloning helpers for canvas drag interaction: alignment guide snapping during single-node drag,
+// reparenting nodes dragged into or out of groups, expanding ancestor groups bottom-up, and Option/Alt-drag cloning.
+import type { CanvasNode, CanvasTable } from "@omg/protocol";
+
+/** Minimum flow-space drag distance (px) before Option/Alt-drag commits a duplicate instead of cancelling. */
+export const ALT_COPY_MIN_DISTANCE = 8;
+
+const STRIPPED_CLONE_DATA_KEYS = new Set([
+  "id",
+  "jobId",
+  "status",
+  "error",
+  "startedAt",
+  "by",
+]);
+
+export interface CloneNodeOptions {
+  /** Fresh node id for the `canvas_edit` `add` op; omitted when the engine should mint one. */
+  id?: string;
+  /** Parent group id for the cloned node (omit for top-level placement). */
+  parentId?: string;
+  /** Table title, columns & rows when cloning a `table` node so `canvas_edit` creates an independent table copy. */
+  table?: Pick<CanvasTable, "title" | "columns" | "rows">;
+  /** Optional node-reference remapper (e.g. preserving internal wires inside a duplicated group); returning undefined drops the ref. */
+  remapNodeRef?: (nodeId: string) => string | undefined;
+}
+
+export interface DuplicateNodeEdit {
+  op: "add";
+  id?: string;
+  type: string;
+  position: { x: number; y: number };
+  width?: number;
+  height?: number;
+  parentId?: string;
+  title?: string;
+  description?: string;
+  columns?: CanvasTable["columns"];
+  rows?: CanvasTable["rows"];
+  data: Record<string, unknown>;
+}
+
+/**
+ * Recursively copies `value`, rewriting every `{ type: "node", nodeId }` reference via `remapNodeRef`
+ * and dropping references when `remapNodeRef` is omitted or returns `undefined`.
+ */
+export function remapNodeRefs<T>(
+  value: T,
+  remapNodeRef?: (nodeId: string) => string | undefined,
+): T {
+  const walk = (item: unknown): unknown => {
+    if (Array.isArray(item)) {
+      return item.map(walk).filter((entry) => entry !== undefined);
+    }
+    if (!item || typeof item !== "object") return item;
+    const record = item as Record<string, unknown>;
+    if (record.type === "node" && typeof record.nodeId === "string") {
+      const mapped = remapNodeRef?.(record.nodeId);
+      return mapped ? { ...record, nodeId: mapped } : undefined;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(record)) {
+      const next = walk(entry);
+      if (next !== undefined) out[key] = next;
+    }
+    return out;
+  };
+  return walk(value) as T;
+}
+
+/**
+ * Builds a clean `canvas_edit` `add` payload for duplicating `node` at `position`.
+ * Preserves authored fields (`type`, `title`, `description`, `width`, `height`, `data.text`, `data.prompt`,
+ * `data.model`, `data.params`, `data.assetId`, library refs, table `title`/`columns`/`rows`, etc.) while
+ * stripping runtime/transient fields (`id`, `jobId`, `status`, `error`, `startedAt`, `by`) and dropping
+ * external `{ type: "node", nodeId }` links (including `data.source`) unless remapped via `options.remapNodeRef`.
+ */
+export function cloneNodeForDuplicate(
+  node: CanvasNode,
+  position: { x: number; y: number },
+  options: CloneNodeOptions = {},
+): DuplicateNodeEdit {
+  const data: Record<string, unknown> = {};
+  const rawData = node.data && typeof node.data === "object" ? node.data : {};
+  for (const [key, value] of Object.entries(rawData)) {
+    if (STRIPPED_CLONE_DATA_KEYS.has(key)) continue;
+    if (node.type === "table" && key === "tableId") continue;
+    if (value === undefined) continue;
+    const cloned = remapNodeRefs(structuredClone(value), options.remapNodeRef);
+    if (cloned !== undefined) data[key] = cloned;
+  }
+  const title = node.title || (node.type === "table" ? options.table?.title : undefined);
+  return {
+    op: "add",
+    ...(options.id ? { id: options.id } : {}),
+    type: node.type,
+    position: { x: Math.round(position.x), y: Math.round(position.y) },
+    ...(title ? { title } : {}),
+    ...(node.description ? { description: node.description } : {}),
+    ...(node.width !== undefined ? { width: node.width } : {}),
+    ...(node.height !== undefined ? { height: node.height } : {}),
+    ...(options.parentId ? { parentId: options.parentId } : {}),
+    ...(node.type === "table" && options.table
+      ? {
+          columns: structuredClone(options.table.columns),
+          rows: structuredClone(options.table.rows),
+        }
+      : {}),
+    data,
+  };
+}
 
 export interface DragNode {
   id: string;
