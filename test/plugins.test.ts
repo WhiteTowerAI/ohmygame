@@ -21,6 +21,7 @@ import { readManifest } from "../packages/engine/src/plugins/manifest.ts";
 import { ManagedProcesses } from "../packages/engine/src/plugins/processes.ts";
 import { environment } from "../packages/engine/src/plugins/programs.ts";
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
+import { PLUGIN_PROJECT_NOTES, pluginSkillFiles } from "../packages/engine/src/plugins/plugin-skill.ts";
 import { readIndex } from "../packages/engine/src/plugins/market.ts";
 import { McpServers } from "../packages/engine/src/plugins/mcp.ts";
 import { GitHubAccount } from "../packages/engine/src/github/account.ts";
@@ -285,6 +286,88 @@ describe("installing", () => {
     await rejects([{ id: "a", place: "home", file: "a.html", area: "left" }], '"area"');
     writePlugin(broken, { ...manifest, name: "broken", ui: "panel.html" });
     await expect(client().run("plugin_add", { source: broken }, { yes: true })).rejects.toMatchObject({ body: { message: expect.stringContaining('"pages": [{ "id": "panel", "place": "project", "file": "panel.html" }]') } });
+  });
+
+  test("plugin_shot routes through /login?then=, uses place-specific default sizes, switches light/dark, and flags native <select>", async () => {
+    const previousWebDir = process.env.OMG_WEB_DIR;
+    const appDir = path.join(home, "shot-web");
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(
+      path.join(appDir, "index.html"),
+      `<!doctype html><html><body><main class="plugin-shot-page"></main><script type="module">
+        const scheme = matchMedia("(prefers-color-scheme: dark)");
+        const current = () => (scheme.matches ? "dark" : "light");
+        document.documentElement.dataset.appearance = current();
+        const mountShot = async () => {
+          const match = /^\\/shot\\/plugin\\/([^/]+)\\/([^/]+)/.exec(location.pathname);
+          if (!match) return;
+          const res = await fetch("/v1/call/plugin_ui?wait=10000", { method: "POST", headers: { "content-type": "application/json", "x-omg-web": "1" }, body: JSON.stringify({ plugin: decodeURIComponent(match[1]), page: decodeURIComponent(match[2]) }) });
+          const body = await res.json();
+          const draw = () => {
+            const appearance = current();
+            document.documentElement.dataset.appearance = appearance;
+            const frame = document.createElement("iframe");
+            frame.className = "plugin-panel";
+            frame.dataset.calls = "0";
+            frame.style.cssText = "width:100vw;height:100vh;border:0;display:block";
+            frame.srcdoc = body.result.data.html.replace("<html>", '<html data-appearance="' + appearance + '">');
+            document.querySelector(".plugin-shot-page").replaceChildren(frame);
+          };
+          draw();
+          scheme.addEventListener("change", draw);
+        };
+        if (location.pathname === "/login") {
+          const code = location.hash.slice(1);
+          const then = new URLSearchParams(location.search).get("then") || "/";
+          await fetch("/v1/login", { method: "POST", headers: { "content-type": "application/json", "x-omg-web": "1" }, body: JSON.stringify({ code }) });
+          history.pushState(null, "", then);
+          await mountShot();
+        } else {
+          await mountShot();
+        }
+      </script></body></html>`,
+    );
+    process.env.OMG_WEB_DIR = appDir;
+    try {
+      await start();
+      const folder = path.join(home, "shot-demo");
+      writePlugin(folder, {
+        ...manifest,
+        name: "shot-demo",
+        pages: [
+          { id: "board", place: "sidebar", file: "board.html", title: "Board" },
+          { id: "card", place: "home", file: "card.html", title: "Card" },
+          { id: "prefs", place: "settings", file: "prefs.html", title: "Prefs" },
+        ],
+      });
+      writeFileSync(path.join(folder, "board.html"), "<!doctype html><html><body style='margin:0'><p>board</p></body></html>");
+      writeFileSync(path.join(folder, "card.html"), "<!doctype html><html><body style='margin:0'><select><option>a</option></select></body></html>");
+      writeFileSync(path.join(folder, "prefs.html"), "<!doctype html><html><body style='margin:0'><p>prefs</p></body></html>");
+      await client().run("plugin_add", { source: folder }, { yes: true });
+
+      const pngSize = (file: string) => {
+        const buf = readFileSync(file);
+        return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+      };
+      const boardShot = await client().run("plugin_shot", { plugin: "shot-demo", page: "board", appearance: "both" });
+      expect(boardShot.text).toContain("shot-demo's board page, 1040×720:");
+      const boardFiles = (boardShot.data as { files: string[]; problems: string[] }).files;
+      expect(boardFiles).toHaveLength(2);
+      expect(pngSize(boardFiles[0]!)).toEqual({ width: 1040, height: 720 });
+      expect(pngSize(boardFiles[1]!)).toEqual({ width: 1040, height: 720 });
+
+      const cardShot = await client().run("plugin_shot", { plugin: "shot-demo", page: "card", appearance: "light" });
+      expect(cardShot.text).toContain("shot-demo's card page, 480×240:");
+      expect((cardShot.data as { problems: string[] }).problems).toEqual([expect.stringContaining("Native <select>")]);
+      expect(pngSize((cardShot.data as { files: string[] }).files[0]!)).toEqual({ width: 480, height: 240 });
+
+      const prefsShot = await client().run("plugin_shot", { plugin: "shot-demo", page: "prefs", appearance: "dark" });
+      expect(prefsShot.text).toContain("shot-demo's prefs page, 720×420:");
+      expect(pngSize((prefsShot.data as { files: string[] }).files[0]!)).toEqual({ width: 720, height: 420 });
+    } finally {
+      if (previousWebDir === undefined) delete process.env.OMG_WEB_DIR;
+      else process.env.OMG_WEB_DIR = previousWebDir;
+    }
   });
 
   test("a plugin's templates show before it installs, list after, and start new projects without its links", async () => {
@@ -1047,10 +1130,15 @@ describe("working on a plugin", () => {
     expect(readFileSync(path.join(root, ".gitignore"), "utf8")).toContain(".ohmygame/");
     expect(JSON.parse(readFileSync(path.join(root, "ohmygame.json"), "utf8"))).toEqual({ plugin: "plugin" });
     expect(JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8"))).toMatchObject({ name: "lamp-maker", pages: [{ id: "panel", place: "project" }] });
-    const skill = readFileSync(path.join(root, ".agents", "skills", "ohmygame-plugin", "SKILL.md"), "utf8");
+    const skillDir = path.join(root, ".agents", "skills", "ohmygame-plugin");
+    const skillFiles = pluginSkillFiles();
+    for (const [relative, expected] of Object.entries(skillFiles)) {
+      expect(readFileSync(path.join(skillDir, relative), "utf8")).toBe(expected);
+    }
+    const skill = readFileSync(path.join(skillDir, "SKILL.md"), "utf8");
     expect(skill).toContain("name: ohmygame-plugin");
     expect(skill).toContain('"name": "palette"');
-    // Every component it names is one OhMyGame's page components have.
+    // Every component/event/CSS token named across SKILL.md and its references exists in OhMyGame's plugin UI kit.
     const elements = JSON.parse(readFileSync(path.join(import.meta.dirname, "../sdk/plugin-ui/ui/1/custom-elements.json"), "utf8"));
     const declarations = elements.modules.flatMap((module: { declarations?: { tagName?: string; events?: { name: string }[]; cssProperties?: { name: string }[] }[] }) => module.declarations ?? []);
     const known = new Set([
@@ -1062,9 +1150,14 @@ describe("working on a plugin", () => {
       "omg-plugin",
       "omg-plugin-check",
       "omg-kv",
+      "omg-accent",
+      "omg-on-accent",
+      "omg-menu",
     ]);
-    expect([...new Set(skill.match(/\bomg-[a-z-]+/g))].filter((tag) => !known.has(tag))).toEqual([]);
-    expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain("omg plugin check plugin");
+    for (const [relative, content] of Object.entries(skillFiles)) {
+      expect([...new Set(content.match(/\bomg-[a-z-]+/g))].filter((tag) => !known.has(tag)), relative).toEqual([]);
+    }
+    expect(readFileSync(path.join(root, "AGENTS.md"), "utf8")).toContain(PLUGIN_PROJECT_NOTES);
 
     // Newly created plugin projects auto-link their generated scaffold out of the box.
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { relative: "plugin", name: "lamp-maker", linked: true, entries: ["lamp_maker_hello"], problems: [], pages: [{ id: "panel", place: "project" }] } });
@@ -1097,13 +1190,16 @@ describe("working on a plugin", () => {
     await client(root).run("plugin_dev", { folder: "plugin" }, { yes: true });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { linked: true, entries: ["lamp_maker_hello"], problems: [] } });
 
-    // `project_plugin` refreshes an older ohmygame-plugin Skill snapshot in place and reports saved secret states (`keys`) for Plugin Builder configuration.
-    const skillPath = path.join(root, ".agents", "skills", "ohmygame-plugin", "SKILL.md");
+    // `project_plugin` refreshes an older ohmygame-plugin Skill snapshot (and missing references) in place and reports saved secret states (`keys`) for Plugin Builder configuration.
+    const skillPath = path.join(skillDir, "SKILL.md");
+    const uiDesignPath = path.join(skillDir, "references", "ui-design.md");
     writeFileSync(skillPath, "---\nname: ohmygame-plugin\ndescription: stale\n---\n");
+    rmSync(uiDesignPath);
     const withSecret = { ...JSON.parse(readFileSync(path.join(root, "plugin", "omg-plugin.json"), "utf8")), secrets: { apiKey: { about: "Lamp API key", hosts: ["api.lamp.test"] } } };
     writeFileSync(path.join(root, "plugin", "omg-plugin.json"), `${JSON.stringify(withSecret, null, 2)}\n`);
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { keys: { apiKey: false } } });
     expect(readFileSync(skillPath, "utf8")).toBe(skill);
+    expect(readFileSync(uiDesignPath, "utf8")).toBe(skillFiles["references/ui-design.md"]);
     await client(root).run("plugin_config", { plugin: "lamp-maker", key: "apiKey", value: "secret-lamp" });
     expect((await client(root).run("project_plugin", {})).data).toMatchObject({ plugin: { keys: { apiKey: true } } });
     writeFileSync(path.join(root, "plugin", "omg-plugin.json"), `${JSON.stringify(withIcon, null, 2)}\n`);

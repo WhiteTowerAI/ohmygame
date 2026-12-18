@@ -129,17 +129,18 @@ export function App() {
     return onUnauthorized(() => setSignedIn(false));
   }, [authPage]);
 
-  // A run's end alerts wherever the page is, once signed in (the event stream needs it).
-  useEffect(() => (signedIn ? watchRuns() : undefined), [signedIn]);
   // Usage data and crash reporting follow the engine's `telemetry.enabled` setting; skip `/login`, `/pair`, and `/shot/*`.
   const shotPage = path.startsWith("/shot/");
+  // A run's end alerts wherever the page is, once signed in (the event stream needs it).
+  useEffect(() => (signedIn && !shotPage ? watchRuns() : undefined), [signedIn, shotPage]);
   useEffect(() => (signedIn && !authPage && !shotPage ? watchTelemetry() : undefined), [signedIn, authPage, shotPage]);
   useEffect(() => {
     if (signedIn && !authPage && !shotPage) capturePageview(path);
   }, [signedIn, authPage, shotPage, path]);
   // This computer's choices, kept by the engine for all its pages; a phone keeps its own.
+  // Headless `omg plugin shot` pages skip synced user choices so Playwright's colorScheme and locale stay authoritative.
   useEffect(() => {
-    if (!isLocal()) {
+    if (shotPage || !isLocal()) {
       keepChoicesHere();
       setChoicesReady(true);
       return;
@@ -150,7 +151,7 @@ export function App() {
       setChoicesReady(true);
       setChoicesSettled(true);
     });
-  }, [signedIn]);
+  }, [signedIn, shotPage]);
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {

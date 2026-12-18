@@ -13,7 +13,7 @@ import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
 import { changeSettings, chosenPlugin, findProject, PROJECT_FILE, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
 import { pluginTemplates, templatesOf } from "../project/templates.ts";
-import { PROJECT_SKILLS, skillsOf } from "../skills/library.ts";
+import { skillsOf } from "../skills/library.ts";
 import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
@@ -25,7 +25,8 @@ import { pluginProgram, setProgram } from "../chat/agents.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
 import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex, refreshIntervalMs } from "./market.ts";
-import { pluginFiles, pluginSkill, scaffold } from "./scaffold.ts";
+import { syncPluginSkill } from "./plugin-skill.ts";
+import { pluginFiles, scaffold } from "./scaffold.ts";
 import { pluginHost, withDefaults } from "./host.ts";
 import { download, fetchReleaseMeta, hashFolder, parseGitHubSource, unpack } from "./archive.ts";
 import { folderProblems } from "./check.ts";
@@ -1305,12 +1306,7 @@ export function pluginsModule(): EngineModule {
           const root = await projectRoot(context.cwd!);
           const found = await chosenPlugin(root);
           if (!found) return { text: 'This project doesn\'t make a plugin: its ohmygame.json names no "plugin" folder.', data: { plugin: null } };
-          const skillFile = path.join(root, PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md");
-          if (existsSync(skillFile)) {
-            const latestSkill = pluginSkill();
-            const currentSkill = await readFile(skillFile, "utf8").catch(() => "");
-            if (currentSkill && currentSkill !== latestSkill) await writeFile(skillFile, latestSkill).catch(() => {});
-          }
+          await syncPluginSkill(root);
           const relative = relativePath(root, found);
           let manifest: Manifest;
           try {
