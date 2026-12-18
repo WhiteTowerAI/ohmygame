@@ -2083,9 +2083,10 @@ describe("the Douyin mini game plugin", () => {
     expect(qr).toMatch(/^\.ohmygame\/build\/douyin-preview-\w+\.png$/);
     expect(readFileSync(path.join(project, qr), "utf8")).toBe("PNG");
     expect(calls().at(-1)).toBe(`preview ${minigame} --output ${project}/${qr}`);
-    // A failed preview exits 0: the missing image tells, and an earlier one isn't taken for it.
+    // A failed preview exits 0: the missing image tells, an earlier one isn't taken for it, and the empty placeholder is cleaned up.
     process.env.FAKE_TMG_FAIL = "preview";
     await expect(client(project).run("douyin_minigame_preview", {})).rejects.toMatchObject(message("tmg made no QR code:\n✖ Error: 代码包超过 20MB"));
+    expect(readdirSync(path.join(project, ".ohmygame/build")).filter((name) => name.startsWith("douyin-preview-"))).toEqual([path.basename(qr)]);
     process.env.FAKE_TMG_FAIL = "login";
     await expect(client(project).run("douyin_minigame_preview", {})).rejects.toMatchObject(message("Sign in to Douyin's developer platform once in a terminal: tmg login (it asks for your phone number and a code)."));
     delete process.env.FAKE_TMG_FAIL;
@@ -2234,6 +2235,25 @@ describe("the Xiaohongshu plugin", () => {
       },
     });
     expect(existsSync(path.join(project, ".ohmygame/build/xiaohongshu.zip"))).toBe(false);
+
+    // Extensionless files (even one named "js") are rejected rather than packed, and single-quoted style='' URLs are caught.
+    writeFileSync(path.join(project, "index.html"), "<!doctype html><body style='background: url(https://cdn.example.com/single.png)'></body>");
+    rmSync(path.join(project, "about.html"));
+    writeFileSync(path.join(project, "game.js"), "console.log('ok');");
+    writeFileSync(path.join(project, "js"), "not javascript");
+    writeFileSync(path.join(project, "CNAME"), "example.com");
+    await expect(client(project).run("xiaohongshu_pack", {})).rejects.toMatchObject({
+      body: {
+        message: expect.stringContaining("https://cdn.example.com/single.png is on the network"),
+      },
+    });
+    writeFileSync(path.join(project, "index.html"), "<!doctype html><body>ok</body>");
+    const packedAgain = await client(project).run("xiaohongshu_pack", {});
+    expect(packedAgain.text).toContain("CNAME: mini tools don't take files without an extension.");
+    expect(packedAgain.text).toContain("js: mini tools don't take files without an extension.");
+    const unpackedAgain = await unzip(readFileSync(path.join(project, ".ohmygame/build/xiaohongshu.zip")), path.join(home, "unpacked-2"), { maxFiles: 100, maxBytes: 1_000_000 });
+    expect(unpackedAgain).not.toContain("js");
+    expect(unpackedAgain).not.toContain("CNAME");
   });
 });
 
@@ -2283,7 +2303,7 @@ describe("the Aseprite plugin", () => {
     await expect(client(folder).run("aseprite_export", { file: "art/hero.aseprite" })).rejects.toMatchObject({ body: { message: "The export of art/hero.aseprite looks wrong:\ntag jump names frames 4–6, but there are 4" } });
 
     writeFileSync(path.join(folder, "make.lua"), "print('hi')");
-    expect((await client(folder).run("aseprite_script", { script: "make.lua", file: "art/hero.aseprite", param: ["size=32"] })).text).toBe("Ran make.lua. It printed:\nran make.lua with art/hero.aseprite size=32");
+    expect((await client(folder).run("aseprite_script", { script: "make.lua", file: "art/hero.aseprite", param: ["size=32", "note=0-errors"] })).text).toBe("Ran make.lua. It printed:\nran make.lua with art/hero.aseprite size=32 note=0-errors");
   });
 });
 
@@ -2316,7 +2336,7 @@ describe("the Tiled plugin", () => {
     writeFileSync(path.join(folder, "maps/cave.tmx"), "<map/>");
     writeFileSync(path.join(folder, "maps/tiles.png"), "png");
     const exported = await client(folder).run("tiled_export", { file: "maps/cave.tmx" });
-    expect(exported.text).toBe("Exported maps/cave.tmx to maps/cave.json: 10×8 tiles of 16×16; layers: ground (tiles), spawns (1 objects); tilesets: tiles.");
+    expect(exported.text).toBe("Exported maps/cave.tmx to maps/cave.json: 10×8 tiles of 16×16; layers: ground (tiles), spawns (1 object); tilesets: tiles.");
     expect(exported.files).toEqual([path.join(folder, "maps/cave.json")]);
     expect(readFileSync(log, "utf8").trim().split("\n").at(-1)).toBe("--export-map json --embed-tilesets --resolve-types-and-properties maps/cave.tmx maps/cave.json");
     // A tileset image that isn't there, or a map out of the project, is said plainly.

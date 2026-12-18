@@ -43,7 +43,8 @@ const quiet = (host) => {
 async function blender(host) {
   const executable = await host.which("blender");
   if (!executable) throw new Error(MISSING);
-  const { output } = await host.run("blender", ["--version"], { timeoutMs: 60_000, env: quiet(host) });
+  const { exitCode, output } = await host.run("blender", ["--version"], { timeoutMs: 60_000, env: quiet(host) });
+  if (exitCode !== 0) throw new Error(`Blender (${executable}) failed to start (exit ${exitCode}):\n${output.trim().slice(-1000)}`);
   return { executable, version: output.split("\n").find((line) => line.startsWith("Blender ")) ?? output.trim().split("\n")[0] ?? "" };
 }
 

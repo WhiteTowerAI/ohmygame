@@ -1,7 +1,7 @@
 {
   "name": "blender",
   "displayName": "Blender",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": {"en": "3D models with Blender: export .blend files to the glTF games load, run Blender's Python to make or change them, and a three.js template", "zh-CN": "用 Blender 做 3D 模型：把 .blend 导出成游戏可加载的 glTF，运行 Blender 的 Python 来制作或修改，附 three.js 模板"},
   "about": {
     "en": "Integrates Blender 4.2+ into your game workflow: run Blender headlessly with Python scripts to generate or adjust 3D assets, export .blend files cleanly to game-ready glTF/GLB, and start new 3D projects from the bundled Three.js template. Includes a Skill teaching coding agents Blender's scripting and export conventions.",
