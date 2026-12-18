@@ -24,8 +24,8 @@ import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExamp
 import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
 import { knownPluginNames } from "../chat/agents.ts";
-import { pluginSkill, scaffold } from "../plugins/scaffold.ts";
-import { PROJECT_SKILLS } from "../skills/library.ts";
+import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles } from "../plugins/plugin-skill.ts";
+import { scaffold } from "../plugins/scaffold.ts";
 import { ProjectRegistry } from "./registry.ts";
 import { ensureWebBuild } from "./web.ts";
 import { buildGame, gameContents, writeZip } from "../share/pack.ts";
@@ -51,8 +51,7 @@ export const STARTS: Record<string, { summary: string; template?: string; notes?
   },
   plugin: {
     summary: "an OhMyGame plugin to make, in plugin/",
-    notes:
-      "This project makes an OhMyGame plugin in plugin/. Reshape the starter files to fit what the person asks for: omit \"entries\" (and delete plugin/entries.mjs) for a pure frontend panel, mark UI-only backend helpers `agents: false` so they don't clutter agents' tools, omit \"pages\" (and delete plugin/pages/) for a CLI/Skill-only plugin, and choose the right page `place` (\"project\" for a per-project Dock tab, \"sidebar\" for a global cross-project workspace, \"settings\" or \"home\"). Name it for what it does, author a clean `plugin/assets/icon.svg` (`viewBox=\"0 0 24 24\"` on a rounded filled tile, referenced as `\"icon\": \"assets/icon.svg\"`), and follow the ohmygame-plugin Skill: `omg plugin check plugin` after each change, `omg plugin dev plugin --yes` once if not yet linked (every save loads it again; open pages live in the Dock), `omg plugin shot <name>` whenever it has a page so you inspect both the light and dark PNGs and fix any visual or console issues, and `omg plugin publish plugin` only when the person asks. Keep the plugin's files inside plugin/.",
+    notes: PLUGIN_PROJECT_NOTES,
     plugin: true,
   },
 };
@@ -396,7 +395,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
               let name = baseSlug;
               for (let number = 2; !freeSlug(name); number++) name = `${baseSlug.slice(0, 36)}-${number}`;
-              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), [path.join(PROJECT_SKILLS, "ohmygame-plugin", "SKILL.md")]: pluginSkill() })) {
+              for (const [file, text] of Object.entries({ ...prefixed(scaffold(name, { page: true, skill: false }), PLUGIN_FOLDER), ...prefixed(pluginSkillFiles(), PLUGIN_SKILL_DIR) })) {
                 await mkdir(path.dirname(path.join(root, file)), { recursive: true });
                 await writeFile(path.join(root, file), text);
               }

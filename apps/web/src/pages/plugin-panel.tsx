@@ -136,7 +136,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   const heard = useRef(new Set<PluginEvent>());
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
-  const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}`);
+  const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`);
   // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
   const [calls, setCalls] = useState(0);
   // A plugin linked with `omg plugin dev` or updated loaded again: its page is read anew.
@@ -166,10 +166,10 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
       }, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
   }, [client, plugin, pageId, reloads, reloadKey]);
 
-  // Light, dark, or palette changed: the frame starts again with the new colours.
+  // Light, dark, palette, or language changed: the frame starts again with the new tokens and <html lang>.
   useEffect(() => {
-    const observer = new MutationObserver(() => setThemeKey(`${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}`));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance", "data-palette"] });
+    const observer = new MutationObserver(() => setThemeKey(`${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance", "data-palette", "lang"] });
     return () => observer.disconnect();
   }, []);
 

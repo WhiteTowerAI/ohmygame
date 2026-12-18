@@ -187,6 +187,10 @@ export function followAppearance(): void {
     else if (event.key === CHAT_FONT_KEY) applyChatFont();
     else if (event.key === ZOOM_KEY) applyZoomToShell(zoomChoice());
   });
+  addEventListener("popstate", () => {
+    apply();
+    applyPalette();
+  });
   apply();
   applyChatFont();
   if (inShell() && appIconChoice() !== "black") tellShellAppIcon(appIconChoice());

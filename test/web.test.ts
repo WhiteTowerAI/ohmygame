@@ -94,6 +94,11 @@ describe("web UI", () => {
       await page.evaluate(`localStorage.setItem("omg.appearance", "dark")`);
       await page.reload();
       expect(await seen()).toEqual(["dark"]);
+      // Headless `omg plugin shot` ignores persisted appearance/palette choices so Playwright's colorScheme stays authoritative.
+      await page.evaluate(`localStorage.setItem("omg.palette", "warm")`);
+      await page.goto(`${engine.url}/shot/plugin/demo/panel`);
+      expect(await seen()).toEqual(["light"]);
+      expect(await page.evaluate(`document.documentElement.dataset.palette ?? null`)).toBeNull();
     } finally {
       await browser.close();
     }

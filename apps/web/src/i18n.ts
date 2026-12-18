@@ -41,6 +41,7 @@ function apply(): void {
 if (typeof document !== "undefined") {
   apply();
   addEventListener("languagechange", apply);
+  addEventListener("popstate", apply);
   // Changed in another tab.
   addEventListener("storage", (event) => event.key === KEY && apply());
 }
