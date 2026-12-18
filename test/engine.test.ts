@@ -361,12 +361,13 @@ describe("catalog registration", () => {
 
   test("rejects RE2-incompatible JSON Schema regex patterns and validates repository names", () => {
     const catalog = () => new EntryCatalog("x");
-    for (const bad of ["^(?!\\.\\.?$)[a-z]+$", "^(?=a)a$", "(?<=a)b", "(?<!a)b", "(?<name>a)", "(?>a)", "(a)\\1", "\\k<name>", "[unclosed"]) {
+    for (const bad of ["^(?!\\.\\.?$)[a-z]+$", "^(?=a)a$", "(?<=a)b", "(?<!a)b", "(?<name>a)", "(?>a)", "(a)\\1", "\\k<name>", "[unclosed", "[]", "[^]", "[^](?!foo)"]) {
       expect(re2PatternProblem(bad)).toBeTruthy();
       expect(() => catalog().register(entry("bad", ["bad"], Type.Object({ value: Type.String({ pattern: bad }) })))).toThrow(/schema \/properties\/value pattern/);
     }
-    // Nested schema constructs (allOf / items / patternProperties) are checked too; data defaults are ignored.
+    // Nested schema constructs (allOf / items / tuple items / patternProperties) are checked too; data defaults are ignored.
     expect(schemaPatternProblem({ type: "object", properties: { list: { type: "array", items: { type: "string", pattern: "(?!x)y" } } } })).toMatch(/\/properties\/list\/items/);
+    expect(schemaPatternProblem({ type: "object", properties: { pair: { type: "array", items: [{ type: "string" }, { type: "string", pattern: "(?!x)y" }] } } })).toMatch(/\/properties\/pair\/items\/1/);
     expect(schemaPatternProblem({ type: "object", patternProperties: { "^(?!foo)": { type: "string" } } })).toMatch(/\/patternProperties/);
     expect(schemaPatternProblem({ type: "object", properties: { text: { type: "string", default: "(?!not-a-regex)" } } })).toBeUndefined();
     for (const good of [REPOSITORY_NAME_PATTERN, "^(?:a|b)+$", "^[(?!]+$", "^\\(?!literal\\)$", "^[A-Za-z0-9_-]{1,64}$"]) {
@@ -908,6 +909,7 @@ describe("reliability and boundary hardening", () => {
       "proxy http://pat:s3cr3tPass@proxy.example:8080/ok",
       "empty-user http://:secret@proxy:8080",
       "query-at http://127.0.0.1:4399?email=alice@example.com",
+      "query-secret https://api.example.com/v1?api_key=secret123&model=gpt-5#top",
       "ssh://git@github.com/org/repo.git",
       "google AIzaSyD1234567890abcdefghij1234567890",
       "ghp_1234567890abcdefghijklmnopqrstuvwxyz",
@@ -923,8 +925,9 @@ describe("reliability and boundary hardening", () => {
     expect(clean).toContain("proxy http://pat:[removed]@proxy.example:8080/ok");
     expect(clean).toContain("empty-user http://:[removed]@proxy:8080");
     expect(clean).toContain("query-at http://127.0.0.1:4399?email=alice@example.com");
+    expect(clean).toContain("query-secret https://api.example.com/v1?api_key=[removed]&model=gpt-5#top");
     expect(clean).toContain("ssh://git@github.com/org/repo.git");
-    for (const leaked of ["s3cr3tPass", ":secret@", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_", "msy_", "tsk_"]) {
+    for (const leaked of ["s3cr3tPass", ":secret@", "secret123", "AIzaSyD", "ghp_", "gho_", "github_pat_", "gsk_", "xai-", "r8_", "msy_", "tsk_"]) {
       expect(clean).not.toContain(leaked);
     }
 

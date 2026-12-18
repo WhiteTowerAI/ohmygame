@@ -1845,6 +1845,45 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.matchesAssetTime("", "today", now)).toBe(false);
     expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
     expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
+
+    // @-mention filtering: New Game (`projectScoped: false`) keeps unstarred skill-only plugins through mentionMenuRows;
+    // project scope hides unstarred skill-only plugins; media-only and UI-only plugins stay excluded in both scopes.
+    const { fetchMentions } = await loadTsx<{
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }, options?: { projectScoped?: boolean }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
+    }>("../apps/web/src/pages/chat.tsx");
+    const { mentionMenuRows } = await loadTsx<{
+      mentionMenuRows: (mentions: { kind: string; name: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
+    }>("../apps/web/src/pages/chat-composer.tsx");
+    const fakeClient = {
+      run: async (name: string) => ({
+        data:
+          name === "plugin_list"
+            ? {
+                plugins: [
+                  { name: "skill-kit", hasCommands: false, skills: ["level-design"] },
+                  { name: "starred-kit", starred: true, hasCommands: false, skills: ["shader"] },
+                  { name: "cli-tool", hasCommands: true },
+                  { name: "media-only", provides: ["image"], hasCommands: false, skills: ["prompting"] },
+                  { name: "ui-only", hasCommands: false, skills: [] },
+                  { name: "off-tool", disabled: true, hasCommands: true },
+                ],
+              }
+            : { skills: [{ name: "pixel", description: "Pixel art", on: true }] },
+      }),
+    };
+    const projectMentions = await fetchMentions(fakeClient);
+    expect(mentionMenuRows(projectMentions, "", () => {}).map((row) => row.key)).toEqual([
+      "plugin:starred-kit",
+      "plugin:cli-tool",
+      "skill:pixel",
+    ]);
+    const newGameMentions = await fetchMentions(fakeClient, { projectScoped: false });
+    expect(mentionMenuRows(newGameMentions, "", () => {}).map((row) => row.key)).toEqual([
+      "plugin:starred-kit",
+      "plugin:skill-kit",
+      "plugin:cli-tool",
+      "skill:pixel",
+    ]);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

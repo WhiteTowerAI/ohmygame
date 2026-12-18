@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use tauri::Manager;
 
-const MAX_FILES: usize = 1000;
 const MAX_DROP_PREVIEWS: usize = 4;
+/// Cap past the 1,000-attachment UI limit plus up to `MAX_DROP_PREVIEWS` picture previews so callers detect overflow.
+const MAX_FILES: usize = 1000 + MAX_DROP_PREVIEWS + 1;
 const MAX_PREVIEW_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_DIR_SCAN_FILES: usize = 1001;
 const MAX_DIR_SCAN_BYTES: u64 = 200 * 1024 * 1024 + 1;

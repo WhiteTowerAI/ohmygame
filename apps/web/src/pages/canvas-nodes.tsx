@@ -52,6 +52,8 @@ export type Shown = Node<{
   document?: CanvasBoardData["documents"][string];
   table?: CanvasTable;
   inputs?: NodeInputs;
+  /** Whether the board has compatible sibling nodes (or existing links) for this node to pick visually. */
+  canPickOnCanvas?: boolean;
   /** True while this node is being Option/Alt-dragged to create a duplicate. */
   altCopying?: boolean;
 }>;
@@ -108,8 +110,6 @@ export const Actions = createContext<{
   removeLibraryReference(nodeId: string, field: "images" | "references", assetId: string): void;
   /** Target node id currently in visual "Pick on canvas" reference mode. */
   pickingOnCanvas?: string;
-  /** Whether the board has compatible sibling nodes (or existing links) for `nodeId` to pick visually. */
-  canPickOnCanvas(nodeId: string): boolean;
   /** Toggles visual "Pick on canvas" reference mode for `nodeId`. */
   togglePickOnCanvas(nodeId: string): void;
   /** Remembers the user's last-chosen generation model & params for a media kind within this session. */
@@ -609,7 +609,7 @@ function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
 }
 
 /** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
-export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, altCopying }, selected }: NodeProps<Shown>) {
+export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, canPickOnCanvas, altCopying }, selected }: NodeProps<Shown>) {
   const { readOnly, multiSelected, renamingId, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
   const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
@@ -743,7 +743,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
         {running && <Generating at={run.at} jobId={!readOnly ? run.jobId : undefined} />}
       </div>
       {node.type === "asset" ? assetHandles : mediaHandles}
-      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && <Form node={node} inputs={inputs} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
+      {generatable && selected && !multiSelected && !readOnly && !pickingOnCanvas && <Form node={node} inputs={inputs} canPickOnCanvas={canPickOnCanvas} running={running} jobId={run?.jobId} error={run?.status === "failed" ? run.error : undefined} />}
     </div>
   );
 });
@@ -790,8 +790,8 @@ function Generating({ at, jobId }: { at: string; jobId?: string }) {
 }
 
 /** Under a selected media node, as OhMyGame's: what to make, its inputs, model and shape, and Run. */
-function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; inputs?: NodeInputs; running: boolean; jobId?: string; error?: string }) {
-  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, canPickOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
+function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: CanvasNode; inputs?: NodeInputs; canPickOnCanvas?: boolean; running: boolean; jobId?: string; error?: string }) {
+  const { change, run, models, loadModels, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration } = useContext(Actions);
   const { cancelling, cancel } = useCancelRun(jobId);
   const saved = typeof node.data.prompt === "string" ? node.data.prompt : "";
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -869,7 +869,7 @@ function Form({ node, inputs, running, jobId, error }: { node: CanvasNode; input
   const acceptsRefs = (node.type === "image" || node.type === "video" || node.type === "model-3d") && maxRefs > 0;
   const refCount = inputs?.media.length ?? 0;
   const canAddRefs = acceptsRefs && refCount < maxRefs;
-  const hasCanvasRefs = canPickOnCanvas(node.id);
+  const hasCanvasRefs = Boolean(canPickOnCanvas);
   const isPickingThis = pickingOnCanvas === node.id;
   const showReferences = Boolean(inputs?.prompt || inputs?.source || refCount || canAddRefs || hasCanvasRefs || isPickingThis);
   const hasLinkedPrompt = Boolean(inputs?.prompt?.text.trim());

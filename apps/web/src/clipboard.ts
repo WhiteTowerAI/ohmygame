@@ -81,7 +81,8 @@ export function canCopyImage(): boolean {
   return typeof window !== "undefined" && window.isSecureContext && typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function";
 }
 
-function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
+/** Encodes a canvas element as a PNG Blob. */
+export function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("Couldn't encode PNG"))), "image/png");
   });
@@ -135,23 +136,31 @@ export async function fetchImageAsPng(url: string): Promise<Blob> {
 }
 
 /**
+ * Writes a PNG Blob (or Promise resolving to one) to the system clipboard. Passing a Promise directly into
+ * `ClipboardItem` preserves the user gesture in Safari/WebKit, with a resolved-blob retry for environments where
+ * `ClipboardItem` only accepts resolved Blobs.
+ */
+export async function writePngClipboard(png: Blob | Promise<Blob>): Promise<void> {
+  if (!canCopyImage()) throw new Error("Copying images isn't supported in this browser");
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+  } catch (cause) {
+    if (!(png instanceof Promise)) throw cause;
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": await png })]);
+  }
+}
+
+/**
  * Copies an image URL to the system clipboard as PNG (passing the Promise synchronously into `ClipboardItem` so
  * Safari/WebKit keeps the user gesture, with resolved-blob and URL-text fallbacks).
  */
 export async function copyImageUrl(url: string): Promise<"image" | "url" | false> {
   if (canCopyImage()) {
-    const pngPromise = fetchImageAsPng(url);
     try {
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": pngPromise })]);
+      await writePngClipboard(fetchImageAsPng(url));
       return "image";
     } catch {
-      try {
-        const blob = await pngPromise;
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
-        return "image";
-      } catch {
-        // Fall through to URL fallback.
-      }
+      // Fall through to URL fallback.
     }
   }
   return (await copyText(new URL(url, location.href).href)) ? "url" : false;

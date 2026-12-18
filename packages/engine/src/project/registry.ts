@@ -350,8 +350,8 @@ const MAX_CANVAS_COVER_CACHE = 128;
 const canvasCoverCache = new Map<string, CachedCanvasCandidates>();
 
 async function fileSig(file: string): Promise<string | undefined> {
-  const info = await stat(file).catch(() => undefined);
-  return info?.isFile() ? `${info.mtimeMs}:${info.size}` : undefined;
+  const info = await stat(file, { bigint: true }).catch(() => undefined);
+  return info?.isFile() ? `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : undefined;
 }
 
 async function boardsSignature(root: string, boardIds: readonly string[]): Promise<string> {
@@ -406,10 +406,9 @@ export async function latestCanvasCover(root: string): Promise<string | undefine
       return undefined;
     }
     const boardIds = index.boards.map((entry) => entry.id);
-    const [boardsSig, boards] = await Promise.all([
-      boardsSignature(root, boardIds),
-      mapConcurrent(index.boards, IO_CONCURRENCY, (entry) => readBoard(root, entry.id).catch(() => undefined)),
-    ]);
+    // Capture board stats before reading so a concurrent atomic write can never pair a new signature with stale contents.
+    const boardsSig = await boardsSignature(root, boardIds);
+    const boards = await mapConcurrent(index.boards, IO_CONCURRENCY, (entry) => readBoard(root, entry.id).catch(() => undefined));
     const orderedIds = new Map<string, number>();
     let order = 0;
     for (const board of boards) {

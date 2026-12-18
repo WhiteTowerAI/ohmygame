@@ -2,6 +2,7 @@
 import { type CSSProperties, type Ref, useEffect, useMemo, useRef, useState } from "react";
 import { BrandLogoArt } from "../brand/brand-logo.tsx";
 import { keepChoice, readChoice } from "../choices.ts";
+import { canCopyImage, canvasToPng, writePngClipboard } from "../clipboard.ts";
 import { download } from "../download.ts";
 import { language, t } from "../i18n.ts";
 import { Copy, Download } from "../icons.ts";
@@ -495,7 +496,7 @@ async function svgToPng(svg: SVGSVGElement, scale: number): Promise<Blob> {
   if (!context) throw new Error("Canvas is unavailable");
   context.scale(scale, scale);
   context.drawImage(image, 0, 0, width, height);
-  return await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("Could not encode PNG"))), "image/png"));
+  return canvasToPng(canvas);
 }
 
 export function UsageShareDialog({
@@ -522,7 +523,7 @@ export function UsageShareDialog({
   const [look, setLook] = useState<CardLook>(() => (document.documentElement.dataset.appearance === "light" ? "light" : "dark"));
   const [showIdentity, setShowIdentity] = useState(false);
   const [busy, setBusy] = useState(false);
-  const canCopy = typeof navigator !== "undefined" && typeof navigator.clipboard?.write === "function" && typeof ClipboardItem !== "undefined";
+  const canCopy = canCopyImage();
 
   useEffect(() => {
     if (open) setRange(initialRange);
@@ -541,8 +542,7 @@ export function UsageShareDialog({
     if (!canCopy) return;
     setBusy(true);
     try {
-      // Pass the PNG promise directly into ClipboardItem inside the click gesture (required by Safari/WebKit).
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": toPng() })]);
+      await writePngClipboard(toPng());
       toast({ title: t("usage.share.copied"), tone: "success" });
     } catch {
       toast({ title: t("usage.share.failed"), tone: "danger" });

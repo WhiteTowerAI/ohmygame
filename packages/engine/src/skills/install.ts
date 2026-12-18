@@ -9,7 +9,7 @@ import { cp } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
-import { netFetch } from "../core/network.ts";
+import { netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
 import { readStored, refuseUnreadable, replaceWith, type Stored, writeStored } from "../core/stored.ts";
 import { unzip, unzipFile } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
@@ -176,8 +176,13 @@ async function fromGitHub(owner: string, repo: string, ref: string | undefined, 
   const response = await netFetch(tarball, { signal: AbortSignal.timeout(120_000) });
   if (response.status === 404) throw new EngineError("not_found", `GitHub has no ${owner}/${repo}${at ? ` at ${at}` : ""}`);
   if (!response.ok) throw new EngineError("unavailable", `Downloading ${owner}/${repo} failed: ${response.status}`, { retryable: true });
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > MAX_SKILL_BYTES) throw new EngineError("invalid_input", `${owner}/${repo} is larger than 50 MB`);
+  let bytes: Uint8Array;
+  try {
+    bytes = await readResponseBytes(response, MAX_SKILL_BYTES, `${owner}/${repo}`);
+  } catch (cause) {
+    if (cause instanceof ResponseTooLargeError) throw new EngineError("invalid_input", cause.message);
+    throw cause;
+  }
   const archive = path.join(dir, "source.tar.gz");
   writeFileSync(archive, bytes);
   const out = path.join(dir, "source");

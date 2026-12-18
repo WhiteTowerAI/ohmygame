@@ -18,7 +18,7 @@ import { KeepAwake } from "../core/keep-awake.ts";
 import { expandTilde, shownPath } from "../core/relative.ts";
 import { mcpServers } from "../mcp/module.ts";
 import { chosenSkillSync, PROJECT_FILE, projectFileText } from "../project/paths.ts";
-import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, readSkillText, sessionSkills, studioSkillFolders } from "../skills/library.ts";
+import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
@@ -2588,12 +2588,10 @@ async function readDiscoveredCommand(file: string, fallbackName: string, kind: "
   const fields: Record<string, string> = {};
   for (const [k, v] of Object.entries(rawFields)) fields[k.toLowerCase()] = v;
   if (fields["user-invocable"]?.toLowerCase() === "false") return undefined;
-  const skillMeta = kind !== "command" ? readSkillText(content) : undefined;
-  const name = kind === "skill" ? (skillMeta?.name ?? fields.name ?? fallbackName) : fallbackName;
+  const name = kind === "skill" ? (fields.name?.trim() || fallbackName) : fallbackName;
   if (!DISCOVERED_COMMAND_NAME.test(name)) return undefined;
   const description =
-    skillMeta?.description ||
-    fields.description ||
+    fields.description?.trim() ||
     (kind === "command"
       ? (body
           .split(/\r?\n/)

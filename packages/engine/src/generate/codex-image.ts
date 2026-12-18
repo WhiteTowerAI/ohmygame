@@ -5,7 +5,7 @@
 import { isInsidePath } from "../core/relative.ts";
 import { type Message, spawnProgram } from "../core/process.ts";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
@@ -126,16 +126,43 @@ export async function saveGeneratedPicture(root: string, folder: string, prefix:
   return file;
 }
 
+async function resolvePictureFile(file: string, cwd: string, root: string): Promise<string> {
+  const { real } = await resolveProjectInput(root, cwd, file);
+  const info = await stat(real).catch(() => {
+    throw new EngineError("not_found", `No picture ${file}`);
+  });
+  if (!info.isFile()) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
+  if (info.size > MAX_PICTURE_BYTES) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
+  return real;
+}
+
+/** Verifies PNG/JPEG/WebP reference pictures from inside the project by reading only their 12-byte magic header. */
+export async function validateReferencePictures(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; real: string; type: PictureType }[]> {
+  return Promise.all(
+    (files ?? []).map(async (file) => {
+      const real = await resolvePictureFile(file, cwd, root);
+      const handle = await open(real, "r").catch(() => {
+        throw new EngineError("not_found", `No picture ${file}`);
+      });
+      let type: PictureType | undefined;
+      try {
+        const header = Buffer.alloc(12);
+        const { bytesRead } = await handle.read(header, 0, 12, 0);
+        type = pictureType(header.subarray(0, bytesRead));
+      } finally {
+        await handle.close();
+      }
+      if (!type) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
+      return { file, real, type };
+    }),
+  );
+}
+
 /** Reads verified PNG/JPEG/WebP reference pictures from inside the project (including through symlinks). */
 export async function readReferencePictures(files: string[] | undefined, cwd: string, root: string): Promise<{ file: string; real: string; bytes: Buffer; type: PictureType }[]> {
   return Promise.all(
     (files ?? []).map(async (file) => {
-      const { real } = await resolveProjectInput(root, cwd, file);
-      const info = await stat(real).catch(() => {
-        throw new EngineError("not_found", `No picture ${file}`);
-      });
-      if (!info.isFile()) throw new EngineError("invalid_input", `${file} isn't a PNG, JPEG or WebP picture`);
-      if (info.size > MAX_PICTURE_BYTES) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
+      const real = await resolvePictureFile(file, cwd, root);
       const bytes = await readFile(real).catch(() => {
         throw new EngineError("not_found", `No picture ${file}`);
       });
@@ -259,7 +286,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
-      const images = (await readReferencePictures(input.images, cwd, root)).map((ref) => ref.real);
+      const images = (await validateReferencePictures(input.images, cwd, root)).map((ref) => ref.real);
       context.progress("Codex is preparing");
       // Codex picks the size from what it's asked; the shape goes in the request, as its own sizes.
       const shape = input.aspectRatio ? shapeFor(input.aspectRatio) : undefined;
