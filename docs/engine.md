@@ -124,7 +124,7 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
 | `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
-| `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
+| `GET /v1/project-export?root=&...` / `POST /v1/project-export` | One or more known projects as `omg export` packs them (streaming directly on `GET`, or returning a one-time `?ticket=` download link on `POST` for batch export without renderer buffering) |
 | `GET /v1/browser-frames?project=` | The project's browser tab as JPEG frames, each after its length as a 4-byte big-endian number (`application/octet-stream`), which the Browser panel reads with `fetch` and stops by aborting; the tab streams only while one is open |
 | `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
 | `GET /v1/ui`, `PUT /v1/ui` | The pages' choices (language, appearance, sidebar, layouts), kept in `<home>/ui.json`; a PUT sets `{ values }` (null removes one) and sends `ui.changed`. Not on the network listener |
@@ -175,21 +175,22 @@ ends with a changes item: `omg chat diff [item] [file]` shows what it did, line
 by line, and `omg chat undo` / `redo` take it back or put it again.
 
 Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
-`OMG_CLAUDE`) runs with your own settings and sign-in, in `acceptEdits` mode
-with `omg` allowed: it asks in the chat before other commands, and the engine
-asks there before anything an agent does from a chat spends credits or
-publishes, whatever flags it passes. Codex (`--agent codex`, or at
+`OMG_CLAUDE`) runs with your own settings and sign-in, in the chat's permission
+mode (`auto` by default) with `omg` allowed, while publishing still asks in the
+chat whatever flags it passes. Codex (`--agent codex`, or at
 `OMG_CODEX`) runs as `codex app-server` with your own settings, in the
-`workspace-write` sandbox with `on-request` approvals; its sandbox can't reach
+`workspace-write` sandbox (`never` approvals by default in `auto`, or
+`on-request` / `untrusted` in `accept-edits` / `ask`); its sandbox can't reach
 the engine, so it gets `omg mcp` for this chat, and the same questions come
 to the chat. An agent can't answer a chat's questions. Answering `always`
 holds for the rest of the chat, kept with it, whichever agent asks again: the
 same command or edit, or the same command spending. The chat answers those
 from then on, and agents are only told yes once, so nothing is written into
-their own settings. Publishing asks every time. `omg chat auto on` (the
-chat's + menu, or the `chat.auto` setting for new chats) answers the agent's
-questions and spending yes without asking, whichever agent it is; publishing
-still asks.
+their own settings. Publishing asks every time unless in `bypass`. New chats
+start in `auto` by default (configurable via `chat.permission` or `chat.auto`,
+and switchable per chat with `omg chat mode` or the composer mode selector):
+`auto` answers the agent's questions and spending yes without asking, whichever
+agent it is; publishing still asks.
 
 On Windows, the engine warms and refreshes the registry PATH in the
 background (on discovery/diagnostics or lookup misses) so newly installed

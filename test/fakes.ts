@@ -866,6 +866,8 @@ export interface FakePluginIndex {
   release(version: string): void;
   /** Lists another plugin, with what the index says about it (`plugin`), released from `repository`. */
   add(id: string, version: string, description: string, plugin: Record<string, unknown>, repository: string): void;
+  /** Sets the GitHub star count reported for `repository` in the index. */
+  setStars(repository: string, stars: number): void;
   close(): Promise<void>;
 }
 
@@ -918,8 +920,9 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
       github: `${origin}/github/${id}/${version}.tar.gz`,
     });
   };
+  const repositories: Record<string, { stars?: number }> = { "ada/tint-plugin": { stars: 12 } };
   const write = () => {
-    const index = Buffer.from(JSON.stringify({ schemaVersion: 3, versions, repositories: { "ada/tint-plugin": { stars: 12 } }, featured: ["ada/tint"] }));
+    const index = Buffer.from(JSON.stringify({ schemaVersion: 3, versions, repositories, featured: ["ada/tint"] }));
     const digest = createHash("sha256").update(index).digest("hex");
     files.set(`/plugins/v3/index.${digest}.json`, index);
     files.set("/plugins/v3/index.json", Buffer.from(JSON.stringify({ schemaVersion: 3, latest: `index.${digest}.json`, sha256: digest })));
@@ -943,6 +946,10 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
     },
     add: (id, version, description, plugin, repository) => {
       publish(id, version, description, plugin, false, repository);
+      write();
+    },
+    setStars: (repository, stars) => {
+      repositories[repository] = { stars };
       write();
     },
     close: async () => {

@@ -13,18 +13,18 @@ import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName } from "../engine.ts";
+import { engine, isGameProject, isLocal, onNewEvents, pluginSecretTitle, pluginTitle, projectDisplayName, projectKind } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import { Check, ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageFrame, PageHeader, ProjectCover, projectPath, useProjects, useSidebarLayout } from "../shell.tsx";
+import { PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, UninstallPluginDialog } from "./plugin-dialogs.tsx";
 import { ProviderCard } from "./providers.tsx";
-import { EditableRow, Group, Row } from "./settings.tsx";
+import { EditableRow, Group, Row } from "./settings-shared.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Skeleton, Switch, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 
@@ -43,6 +43,7 @@ interface PageFact {
 }
 
 interface Installed {
+  id?: string;
   name: string;
   displayName?: Words;
   /** Its icon, as a data: URL. */
@@ -118,6 +119,7 @@ export const usesAi = (uses: Used[] | undefined) => (uses ?? []).some((each) => 
 
 /** A plugin that comes with OhMyGame, or one in the plugin index, that isn't installed. */
 interface Available {
+  id?: string;
   name: string;
   /** What `plugin add` installs: the name for one that comes with OhMyGame, `<owner>/<name>` from the index. */
   source?: string;
@@ -234,6 +236,54 @@ interface MarketMeta {
 }
 
 const EMPTY_MARKET: MarketMeta = { featured: [], stars: {} };
+
+const KNOWN_PLUGIN_CATEGORIES = new Set(["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"]);
+
+export interface PluginSearchable {
+  id?: string;
+  name: string;
+  title?: string;
+  displayName?: Words;
+  description?: Words;
+  source?: string;
+  repository?: string;
+  categories?: string[];
+}
+
+/** Flattens a localized `Words` value across every locale so English queries still match on localized UIs. */
+const everyWord = (value: Words | undefined) => (value === undefined ? "" : typeof value === "string" ? value : Object.values(value).join(" "));
+
+/** Matches a plugin search query against id, name, title/description, repository/source, and categories. */
+export function matchesPluginQuery(plugin: PluginSearchable, query: string): boolean {
+  const words = query.trim().toLowerCase();
+  if (!words) return true;
+  const marketId = plugin.source?.startsWith("market:") ? plugin.source.slice("market:".length) : undefined;
+  const githubSource = plugin.source && GITHUB_PLUGIN_SOURCE.test(plugin.source) ? plugin.source : undefined;
+  const sourceOwner = marketId?.includes("/")
+    ? marketId.split("/")[0]
+    : githubSource
+      ? githubSource.split("/")[0]
+      : undefined;
+  const repoOwner = plugin.repository?.includes("/") ? plugin.repository.split("/")[0] : undefined;
+  const categoryTerms = (plugin.categories ?? []).flatMap((category) => (KNOWN_PLUGIN_CATEGORIES.has(category) ? [category, t(`plugins.categories.${category}`)] : [category]));
+  const haystack = [
+    plugin.id,
+    marketId,
+    githubSource,
+    plugin.name,
+    plugin.title,
+    everyWord(plugin.displayName),
+    everyWord(plugin.description),
+    plugin.repository,
+    repoOwner,
+    sourceOwner,
+    ...categoryTerms,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(words);
+}
 
 /** What places a plugin on Discover. */
 interface Facts {
@@ -449,9 +499,7 @@ export function Plugins({ selected }: { selected?: string }) {
   }, [selected]);
 
   const words = query.trim().toLowerCase();
-  // In every language it's written in, so a search in English finds it on a Chinese page too.
-  const every = (value: Words | undefined) => (value === undefined ? "" : typeof value === "string" ? value : Object.values(value).join(" "));
-  const matches = (plugin: { name: string; displayName?: Words; title?: string; description?: Words }) => !words || `${plugin.name} ${plugin.title ?? ""} ${every(plugin.displayName)} ${every(plugin.description)}`.toLowerCase().includes(words);
+  const matches = (plugin: PluginSearchable) => matchesPluginQuery(plugin, query);
   const updates = (plugins ?? []).filter((plugin) => plugin.update);
   const listed: Listed[] = [
     ...(plugins ?? []).map((plugin) => ({ name: plugin.name, title: titleOf(plugin), icon: plugin.icon, description: plugin.description ? wordsIn(plugin.description) : "", categories: plugin.categories, keys: Object.keys(plugin.keys).length, provides: plugin.provides, agents: plugin.agents, installed: plugin })),
@@ -787,6 +835,7 @@ export function Plugins({ selected }: { selected?: string }) {
 
   // Mine: plugin projects, each as the plugin it makes once linked, then plugins linked from elsewhere.
   const [creating, setCreating] = useState(false);
+  const [adopting, setAdopting] = useState<string>();
   const create = async () => {
     setCreating(true);
     try {
@@ -796,8 +845,21 @@ export function Plugins({ selected }: { selected?: string }) {
       setCreating(false);
     }
   };
+  const openInStudio = async (name: string, action: "fork" | "adopt") => {
+    setAdopting(name);
+    setFailed(undefined);
+    try {
+      const result = await engine.run("plugin_studio", { source: name, action });
+      const data = result.data as { projectName: string };
+      await refreshProjects();
+      navigate(projectPath({ name: data.projectName }));
+    } catch (cause) {
+      setFailed(failure(cause));
+      setAdopting(undefined);
+    }
+  };
   const mine = () => {
-    const made = (projects ?? []).filter((project) => project.plugin && !project.missing);
+    const made = (projects ?? []).filter((project) => projectKind(project) === "plugin" && !project.missing);
     const linkedTo = (project: Project) => plugins?.find((plugin) => plugin.dev && within(project.root, plugin.source) !== undefined);
     const rows = [
       ...made.map((project) => {
@@ -807,11 +869,21 @@ export function Plugins({ selected }: { selected?: string }) {
         const slug = plugin?.name ?? info?.name ?? project.name;
         const icon = plugin?.icon ?? info?.icon;
         const about = plugin?.description ? wordsIn(plugin.description) : info?.description ? wordsIn(info.description) : t("plugins.pluginProject");
-        return { key: project.root, slug, title, icon, about, open: () => navigate(projectPath(project)) };
+        const status = plugin ? t("pluginBuilder.scopeGlobal") : t("pluginBuilder.scopeStudio");
+        return { key: project.root, slug, title, icon, about, status, externalDev: false, open: () => navigate(projectPath(project)) };
       }),
       ...(plugins ?? [])
         .filter((plugin) => plugin.dev && !made.some((project) => linkedTo(project) === plugin))
-        .map((plugin) => ({ key: plugin.name, slug: plugin.name, title: titleOf(plugin), icon: plugin.icon, about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"), open: () => navigate(`/plugins/${encodeURIComponent(plugin.name)}`) })),
+        .map((plugin) => ({
+          key: plugin.name,
+          slug: plugin.name,
+          title: titleOf(plugin),
+          icon: plugin.icon,
+          about: plugin.description ? wordsIn(plugin.description) : t("plugins.inDevelopment"),
+          status: undefined as string | undefined,
+          externalDev: true,
+          open: () => (local ? void openInStudio(plugin.name, "adopt") : navigate(`/plugins/${encodeURIComponent(plugin.name)}`)),
+        })),
     ].filter((row) => matches({ name: `${row.slug} ${row.title}`, description: row.about }));
     const createButton = (
       <Button icon={creating ? <Spinner size="sm" /> : <Sparkles size="sm" />} disabled={creating || !local} onClick={() => void create()}>
@@ -834,6 +906,11 @@ export function Plugins({ selected }: { selected?: string }) {
                   <span className="plugin-card-text">
                     <strong>
                       <span className="plugin-card-name">{row.title}</span>
+                      {row.externalDev ? (
+                        <span className="plugin-card-status">{adopting === row.slug ? t("plugins.openingStudio") : t("plugins.openInStudio")}</span>
+                      ) : row.status ? (
+                        <span className="plugin-card-status">{row.status}</span>
+                      ) : null}
                     </strong>
                     <small>{row.about}</small>
                   </span>
@@ -1364,7 +1441,7 @@ function Information({ source, repository, homepage, name, facts, version, stars
           {source === name ? (
             t("plugins.bundled")
           ) : repository ? (
-            <a href={`https://github.com/${repository}`} target="_blank" rel="noreferrer">
+            <a href={`https://github.com/${repository}`} title={`https://github.com/${repository}`} target="_blank" rel="noreferrer">
               {repository}
             </a>
           ) : (
@@ -1375,7 +1452,7 @@ function Information({ source, repository, homepage, name, facts, version, stars
           <>
             <dt>{t("plugins.homepage")}</dt>
             <dd>
-              <a href={link.href} target="_blank" rel="noreferrer">
+              <a href={link.href} title={link.href} target="_blank" rel="noreferrer">
                 {link.label}
               </a>
             </dd>
@@ -1388,9 +1465,7 @@ function Information({ source, repository, homepage, name, facts, version, stars
           </>
         ) : null}
         <dt>{t("plugins.version")}</dt>
-        <dd>
-          <span className="plugins-mono">v{version}</span>
-        </dd>
+        <dd className="plugins-mono">v{version}</dd>
         {typeof stars === "number" ? (
           <>
             <dt>{t("plugins.stars")}</dt>
@@ -1412,6 +1487,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
   const [toggling, setToggling] = useState(false);
   const [templateBusy, setTemplateBusy] = useState<string>();
   const [removing, setRemoving] = useState(false);
+  const [forking, setForking] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [skillPreview, setSkillPreview] = useState<string>();
   const keys = Object.keys(plugin.keys);
@@ -1423,8 +1499,22 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
   const [tab, setTab] = useState<"about" | "settings">("about");
   const [trying, setTrying] = useState<string>();
   const tries = (plugin.try ?? []).map(wordsIn).filter(Boolean);
-  const devProject = plugin.dev ? projects.find((project) => project.plugin && !project.missing && within(project.root, plugin.source) !== undefined) : undefined;
+  const devProject = plugin.dev ? projects.find((project) => projectKind(project) === "plugin" && !project.missing && within(project.root, plugin.source) !== undefined) : undefined;
   const errorCount = plugin.errorCount ?? 0;
+
+  const openStudio = async (action: "fork" | "adopt") => {
+    setForking(true);
+    setFailed(undefined);
+    try {
+      const result = await engine.run("plugin_studio", { source: plugin.name, action });
+      const data = result.data as { projectName: string };
+      await refreshProjects();
+      navigate(projectPath({ name: data.projectName }));
+    } catch (cause) {
+      setFailed(failure(cause));
+      setForking(false);
+    }
+  };
 
   const toggleEnabled = async (enabled: boolean) => {
     setToggling(true);
@@ -1559,6 +1649,10 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
               <Button variant="secondary" icon={<Sparkles size="sm" />} onClick={() => navigate(projectPath(devProject))}>
                 {t("plugins.editWithAi")}
               </Button>
+            ) : plugin.dev ? (
+              <Button variant="secondary" disabled={forking} icon={forking ? <Spinner size="sm" /> : <Sparkles size="sm" />} onClick={() => void openStudio("adopt")}>
+                {t("plugins.openInStudio")}
+              </Button>
             ) : null}
             {errorCount > 0 && !plugin.builtIn ? (
               <Button size="sm" variant="ghost" className="plugin-error-button" icon={<TriangleAlert size="sm" />} onClick={() => setLogsOpen(true)}>
@@ -1568,25 +1662,28 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
             {plugin.builtIn ? null : (
               <Switch checked={!plugin.disabled} disabled={toggling} label={t("plugins.enableLabel", { name: titleOf(plugin) })} onChange={(on) => void toggleEnabled(on)} />
             )}
-            {plugin.builtIn ? null : (
-              <DropdownMenu
-                placement="bottom-end"
-                items={[
-                  ...(githubUpdatable ? [{ label: t("plugins.checkForUpdates"), icon: <RefreshCw size="sm" />, disabled: updating, onSelect: () => void update() }] : []),
-                  ...(folderUpdatable ? [{ label: t("plugins.updateFromFolder"), icon: <RefreshCw size="sm" />, disabled: updating, onSelect: () => void updateFromFolder() }] : []),
-                  ...(githubUpdatable || folderUpdatable ? (["separator"] as const) : []),
-                  { label: errorCount > 0 ? t("plugins.logsCount", { count: errorCount }) : t("plugins.viewLogs"), icon: <Terminal size="sm" />, onSelect: () => setLogsOpen(true) },
-                  { label: t("plugins.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() },
-                  "separator",
-                  { label: t("plugins.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => setRemoving(true) },
-                ]}
-                trigger={(props) => (
-                  <IconButton {...props} label={t("plugins.moreActionsFor", { name: titleOf(plugin) })}>
-                    <MoreHorizontal size="md" />
-                  </IconButton>
-                )}
-              />
-            )}
+            <DropdownMenu
+              placement="bottom-end"
+              items={[
+                ...(!devProject ? [{ label: t("plugins.forkToStudio"), icon: <Sparkles size="sm" />, disabled: forking, onSelect: () => void openStudio("fork") }] : []),
+                ...(!plugin.builtIn
+                  ? [
+                      ...(githubUpdatable ? [{ label: t("plugins.checkForUpdates"), icon: <RefreshCw size="sm" />, disabled: updating, onSelect: () => void update() }] : []),
+                      ...(folderUpdatable ? [{ label: t("plugins.updateFromFolder"), icon: <RefreshCw size="sm" />, disabled: updating, onSelect: () => void updateFromFolder() }] : []),
+                      ...(githubUpdatable || folderUpdatable ? (["separator"] as const) : []),
+                      { label: errorCount > 0 ? t("plugins.logsCount", { count: errorCount }) : t("plugins.viewLogs"), icon: <Terminal size="sm" />, onSelect: () => setLogsOpen(true) },
+                      { label: t("plugins.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() },
+                      "separator" as const,
+                      { label: t("plugins.remove"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => setRemoving(true) },
+                    ]
+                  : []),
+              ]}
+              trigger={(props) => (
+                <IconButton {...props} label={t("plugins.moreActionsFor", { name: titleOf(plugin) })}>
+                  <MoreHorizontal size="md" />
+                </IconButton>
+              )}
+            />
           </div>
         ) : null}
       </header>
@@ -1773,8 +1870,8 @@ export function TryProject({ label, description, words, query: start, exclude, o
   const [starting, setStarting] = useState(false);
   const [failed, setFailed] = useState<string>();
   const wanted = query.trim().toLowerCase();
-  // Games to try it in: plugin projects make plugins, not games.
-  const shown = (projects ?? []).filter((project) => !project.missing && !project.plugin && !exclude?.has(project.root) && (!wanted || projectDisplayName(project).toLowerCase().includes(wanted) || project.name.toLowerCase().includes(wanted)));
+  // Games to try it in: plugin and skill studios make plugins/skills, not games.
+  const shown = (projects ?? []).filter((project) => !project.missing && isGameProject(project) && !exclude?.has(project.root) && (!wanted || projectDisplayName(project).toLowerCase().includes(wanted) || project.name.toLowerCase().includes(wanted)));
   const fresh = async () => {
     setStarting(true);
     try {

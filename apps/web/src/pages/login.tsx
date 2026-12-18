@@ -6,15 +6,15 @@ import { Gate, WithCommand } from "./parts.tsx";
 
 type Outcome = "ok" | "expired" | "stopped";
 
-// Deduplicate the single in-flight sign-in across React StrictMode remounts: the first mount clears location.hash, so
-// a second mount without sharing the promise would POST an empty code and race ahead with a false "expired" error.
+// Deduplicate the single in-flight sign-in across startup preflight and React StrictMode remounts: the first call clears
+// location.hash, so sharing the promise avoids POSTing an empty code or repeating the probe once settled.
 let inFlight: Promise<Outcome> | undefined;
 
-function redeemOnce(): Promise<Outcome> {
+export function preflightLogin(): Promise<Outcome> {
   if (inFlight) return inFlight;
   const code = location.hash.slice(1);
-  history.replaceState(null, "", `/login${location.search}`);
-  const run = (async (): Promise<Outcome> => {
+  if (code) history.replaceState(null, "", `/login${location.search}`);
+  inFlight = (async (): Promise<Outcome> => {
     try {
       if (code) {
         const response = await fetch("/v1/login", { method: "POST", headers: { "content-type": "application/json", [WEB_HEADER]: "1" }, body: JSON.stringify({ code }) });
@@ -25,12 +25,9 @@ function redeemOnce(): Promise<Outcome> {
       return probe.ok ? "ok" : "expired";
     } catch {
       return "stopped";
-    } finally {
-      inFlight = undefined;
     }
   })();
-  inFlight = run;
-  return run;
+  return inFlight;
 }
 
 export function Login({ onDone }: { onDone: () => void }) {
@@ -40,8 +37,10 @@ export function Login({ onDone }: { onDone: () => void }) {
 
   useEffect(() => {
     let cancelled = false;
-    void redeemOnce().then((outcome) => {
+    const active = preflightLogin();
+    void active.then((outcome) => {
       if (cancelled) return;
+      if (inFlight === active) inFlight = undefined;
       if (outcome === "ok") doneRef.current();
       else setFailed(outcome);
     });

@@ -14,7 +14,8 @@ function inProject(file, what) {
 async function aseprite(host) {
   const executable = await host.which("aseprite");
   if (!executable) throw new Error("Aseprite isn't on this computer. Get Aseprite 1.3 or later from aseprite.org or Steam (on a Mac, into Applications).");
-  const { output } = await host.run("aseprite", ["--version"], { timeoutMs: 30_000 });
+  const { exitCode, output } = await host.run("aseprite", ["--version"], { timeoutMs: 30_000 });
+  if (exitCode !== 0) throw new Error(`Aseprite (${executable}) failed to start (exit ${exitCode}):\n${output.trim().slice(-1000)}`);
   return { executable, version: output.trim().split("\n").at(-1) ?? "" };
 }
 
@@ -24,6 +25,15 @@ const problems = (output) =>
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => /error|can't|cannot|not found|invalid|failed/i.test(line));
+
+/** Aseprite's own diagnostics when running a Lua script (avoids false-failing user print() output like "0 errors"). */
+const scriptProblems = (stderr, stdout) => [
+  ...problems(stderr),
+  ...stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^(?:error loading|can't |cannot |unable to |unknown option|problem loading)/i.test(line)),
+];
 
 /** Width and height from a PNG's header. */
 function pngSize(bytes) {
@@ -139,8 +149,8 @@ export default [
       await aseprite(host);
       const args = ["--batch", ...(file ? [file] : []), ...(input.param ?? []).flatMap((param) => ["--script-param", param]), "--script", script];
       host.progress(`Running ${script}`);
-      const { exitCode, output } = await host.run("aseprite", args, { timeoutMs: 300_000 });
-      const said = problems(output);
+      const { exitCode, output, stdout, stderr } = await host.run("aseprite", args, { timeoutMs: 300_000 });
+      const said = scriptProblems(stderr, stdout);
       const shown = output.trim().split("\n").slice(-40).join("\n");
       if (exitCode !== 0 || said.length) throw new Error(`${script} failed in Aseprite (exit ${exitCode}):\n${shown}`);
       return { text: shown ? `Ran ${script}. It printed:\n${shown}` : `Ran ${script}.`, data: { exitCode, output: output.slice(-8000) } };

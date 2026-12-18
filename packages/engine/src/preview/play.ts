@@ -2,8 +2,9 @@
 // player, and report what happened: screenshots, errors, failed loads, the game's state.
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Page } from "playwright-core";
+import type { Page, Request } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
+import { sortPlaytestShots } from "../project/registry.ts";
 import { closeBrowser, launchBrowser, type PlayEngine, withTimeout } from "./browser.ts";
 import { record } from "./record.ts";
 
@@ -16,6 +17,7 @@ export const MAX_PLAYERS = 4;
 const MAX_STEP_WAIT_MS = 60_000;
 const READ_TIMEOUT_MS = 5_000;
 const KEEP_RUNS = 10;
+const SHOT_JPEG_QUALITY = 82;
 const REPORT = "report.json";
 const VIDEO = "recording.webm";
 const ALIASES: Record<string, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", space: "Space", enter: "Enter", esc: "Escape", escape: "Escape", tab: "Tab" };
@@ -277,8 +279,11 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
         if (message.text().includes("GL Driver Message") && message.text().includes("ReadPixels")) return;
         if ((message.type() === "error" || message.type() === "warning") && report.console.length < 50) report.console.push(`${who}${message.type()}: ${message.text()}`);
       });
+      const isNavCancelled = trackPageNavigations(page);
       page.on("requestfailed", (request) => {
         const reason = request.failure()?.errorText ?? "failed";
+        // Leaving the page (navigation, redirect, reload) drops in-flight loads; Chromium reports those as net::ERR_FAILED.
+        if (isNavCancelled(request, reason)) return;
         // The page itself cancelled it (Godot's loader drops its first read of the .wasm, for one): not a failed load.
         if (reason === "net::ERR_ABORTED" || reason === "cancelled" || reason === "Load request cancelled") return;
         report.failedRequests.push(`${who}${request.method()} ${local(request.url())}: ${reason}`);
@@ -294,9 +299,9 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
     await Promise.all(pages.map((page) => page.goto(url.href, { waitUntil: "load", timeout: 30_000 })));
     await pages[0]!.waitForTimeout(options.settleMs);
     const shot = async (player: number) => {
-      const file = path.join(folder, players > 1 ? `${report.screenshots.length + 1}-p${player}.png` : `${report.screenshots.length + 1}.png`);
+      const file = path.join(folder, players > 1 ? `${report.screenshots.length + 1}-p${player}.jpg` : `${report.screenshots.length + 1}.jpg`);
       report.screenshots.push(file);
-      await pages[player - 1]!.screenshot({ path: file });
+      await pages[player - 1]!.screenshot({ path: file, type: "jpeg", quality: SHOT_JPEG_QUALITY });
     };
     for (const [index, step] of options.steps.entries()) {
       if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
@@ -515,10 +520,44 @@ export async function listPlaytests(root: string, limit = KEEP_RUNS): Promise<Pl
         const { version: _version, ...report } = saved;
         return { ...report, at, folder, screenshots: report.screenshots.map((file) => path.join(folder, file)), ...(report.video ? { video: path.join(folder, report.video) } : {}) };
       }
-      const shots = (await readdir(folder).catch(() => [] as string[])).filter((file) => /^\d+\.png$/.test(file)).sort((a, b) => Number.parseInt(a) - Number.parseInt(b));
+      const shots = sortPlaytestShots(await readdir(folder).catch(() => [] as string[]));
       return { at, folder, screenshots: shots.map((file) => path.join(folder, file)), incomplete: true };
     }),
   );
+}
+
+/**
+ * Tracks main-frame cross-document navigations on a page so requests started on an earlier document that get
+ * aborted with `net::ERR_FAILED` during a redirect, reload, or navigation aren't falsely reported as failed loads,
+ * while same-document history updates (`pushState`/hash) and failures on the current page still report.
+ */
+export function trackPageNavigations(page: Pick<Page, "mainFrame" | "on">): (request: Request, reason: string) => boolean {
+  let generation = 0;
+  let navigating = false;
+  const startedAt = new WeakMap<Request, number>();
+  const isMainNavigation = (request: Request) => request.isNavigationRequest() && request.frame() === page.mainFrame();
+  page.on("request", (request) => {
+    if (isMainNavigation(request)) {
+      generation += 1;
+      navigating = true;
+    }
+    startedAt.set(request, generation);
+  });
+  page.on("framenavigated", (frame) => {
+    if (frame !== page.mainFrame()) return;
+    if (navigating) {
+      generation += 1;
+      navigating = false;
+    }
+  });
+  page.on("requestfinished", (request) => {
+    if (isMainNavigation(request) && startedAt.get(request) === generation) navigating = false;
+  });
+  return (request, reason) => {
+    const started = startedAt.get(request);
+    if (isMainNavigation(request) && started === generation) navigating = false;
+    return reason === "net::ERR_FAILED" && started !== undefined && started < generation;
+  };
 }
 
 /** Run folders are named by their start time, with the time's colons and dot made dashes. */

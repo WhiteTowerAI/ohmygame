@@ -4,13 +4,19 @@
 const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const KEY = { "x-goog-api-key": "{{secret:apiKey}}" };
 
-const MODELS = ["gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-2.5-flash-image"];
-const RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"];
+const STANDARD_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
 // The very tall and wide ratios are Nano Banana 2 and 2.1's only.
-const NARROW = new Set(["1:4", "4:1", "1:8", "8:1"]);
-const NARROW_MODELS = new Set(["gemini-nano-banana-2.1", "gemini-3.1-flash-image"]);
+const NARROW_RATIOS = ["1:4", "4:1", "1:8", "8:1"];
+const RATIOS = [...STANDARD_RATIOS, ...NARROW_RATIOS];
+const RESOLUTIONS = ["1K", "2K", "4K"];
 // Gemini 2.5 Flash Image takes no size, and works best with three pictures; the others take up to 14.
-const SIZELESS = "gemini-2.5-flash-image";
+const MODELS = {
+  "gemini-nano-banana-2.1": { ratios: RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
+  "gemini-3.1-flash-image": { ratios: RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
+  "gemini-3.1-flash-lite-image": { ratios: STANDARD_RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
+  "gemini-3-pro-image": { ratios: STANDARD_RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
+  "gemini-2.5-flash-image": { ratios: STANDARD_RATIOS, resolutions: ["1K"], maxImages: 3, sizeless: true },
+};
 
 function typeOf(bytes) {
   if (bytes[0] === 0x89 && bytes[1] === 0x50) return "image/png";
@@ -22,9 +28,14 @@ const EXTENSIONS = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "web
 
 /** Why the model can't take this, if it can't. */
 function refusal(input) {
-  if (input.aspectRatio && NARROW.has(input.aspectRatio) && !NARROW_MODELS.has(input.model)) return `${input.model} doesn't take ${input.aspectRatio}; gemini-nano-banana-2.1 and gemini-3.1-flash-image do`;
-  if (input.model === SIZELESS && input.resolution && input.resolution !== "1K") return `${SIZELESS} makes 1K pictures only`;
-  if (input.model === SIZELESS && (input.images?.length ?? 0) > 3) return `${SIZELESS} takes up to 3 pictures`;
+  const spec = MODELS[input.model];
+  if (!spec) return undefined;
+  if (input.aspectRatio && !spec.ratios.includes(input.aspectRatio)) {
+    const supporting = Object.entries(MODELS).filter(([, item]) => item.ratios.includes(input.aspectRatio)).map(([id]) => id);
+    return `${input.model} doesn't take ${input.aspectRatio}; ${supporting.join(" and ")} do`;
+  }
+  if (input.resolution && !spec.resolutions.includes(input.resolution)) return `${input.model} makes ${spec.resolutions.join(" or ")} pictures only`;
+  if ((input.images?.length ?? 0) > spec.maxImages) return `${input.model} takes up to ${spec.maxImages} pictures`;
   return undefined;
 }
 
@@ -42,12 +53,23 @@ export default [
       type: "object",
       properties: {
         prompt: { type: "string", minLength: 1, maxLength: 32000, description: "What to draw" },
-        model: { enum: MODELS, default: "gemini-nano-banana-2.1", description: "Google's recommendation is gemini-nano-banana-2.1; gemini-3-pro-image for the most careful pictures" },
+        model: { enum: Object.keys(MODELS), default: "gemini-nano-banana-2.1", description: "Google's recommendation is gemini-nano-banana-2.1; gemini-3-pro-image for the most careful pictures" },
         aspectRatio: { enum: RATIOS, description: "1:1 when left out, or a reference picture's shape; 1:4, 4:1, 1:8 and 8:1 on gemini-nano-banana-2.1 and gemini-3.1-flash-image only" },
-        resolution: { enum: ["1K", "2K", "4K"], description: "1K when left out; gemini-2.5-flash-image makes 1K only" },
+        resolution: { enum: RESOLUTIONS, description: "1K when left out; gemini-2.5-flash-image makes 1K only" },
         images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 14, description: "Reference pictures in the project" },
       },
       required: ["prompt"],
+      allOf: Object.entries(MODELS).map(([id, spec]) => ({
+        if: { properties: { model: { const: id } }, required: ["model"] },
+        // oxlint-disable-next-line unicorn/no-thenable
+        then: {
+          properties: {
+            aspectRatio: { enum: spec.ratios },
+            resolution: { enum: spec.resolutions },
+            images: { maxItems: spec.maxImages },
+          },
+        },
+      })),
     },
     async run(input, host) {
       const problem = refusal(input);
@@ -57,7 +79,7 @@ export default [
         const bytes = await host.read(file);
         pictures.push({ inlineData: { mimeType: typeOf(bytes), data: Buffer.from(bytes).toString("base64") } });
       }
-      const imageConfig = { ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}), ...(input.resolution && input.model !== SIZELESS ? { imageSize: input.resolution } : {}) };
+      const imageConfig = { ...(input.aspectRatio ? { aspectRatio: input.aspectRatio } : {}), ...(input.resolution && !MODELS[input.model]?.sizeless ? { imageSize: input.resolution } : {}) };
       const body = {
         contents: [{ role: "user", parts: [{ text: input.prompt }, ...pictures] }],
         generationConfig: { responseModalities: ["TEXT", "IMAGE"], ...(Object.keys(imageConfig).length ? { imageConfig } : {}) },

@@ -12,20 +12,35 @@ pub enum Kind {
     Integer,
     Number,
     Boolean,
-    Enum(Vec<String>),
+    Enum(Vec<Value>),
     Array(Box<Kind>),
     /// Objects and anything else: only through `--input`.
     Complex,
 }
 
+pub fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
 impl Kind {
     pub fn of(schema: &Value) -> Kind {
         if let Some(options) = schema.get("anyOf").and_then(Value::as_array) {
-            let values: Option<Vec<String>> = options.iter().map(|option| option.get("const").and_then(Value::as_str).map(str::to_owned)).collect();
-            return values.map(Kind::Enum).unwrap_or(Kind::Complex);
+            let values: Option<Vec<Value>> = options
+                .iter()
+                .map(|option| option.get("const").filter(|value| scalar_text(value).is_some()).cloned())
+                .collect();
+            return values.filter(|list| !list.is_empty()).map(Kind::Enum).unwrap_or(Kind::Complex);
         }
         if let Some(values) = schema.get("enum").and_then(Value::as_array) {
-            return Kind::Enum(values.iter().filter_map(|value| value.as_str().map(str::to_owned)).collect());
+            let parsed: Option<Vec<Value>> = values.iter().map(|value| scalar_text(value).map(|_| value.clone())).collect();
+            if let Some(list) = parsed.filter(|list| !list.is_empty()) {
+                return Kind::Enum(list);
+            }
         }
         match schema.get("type").and_then(Value::as_str) {
             Some("string") => Kind::String,
@@ -47,7 +62,7 @@ impl Kind {
             Kind::Integer => "<integer>".into(),
             Kind::Number => "<number>".into(),
             Kind::Boolean => String::new(),
-            Kind::Enum(values) => format!("<{}>", values.join("|")),
+            Kind::Enum(values) => format!("<{}>", values.iter().filter_map(scalar_text).collect::<Vec<_>>().join("|")),
             Kind::Array(item) => format!("{}...", item.placeholder()),
             Kind::Complex => "<json>".into(),
         }
@@ -107,10 +122,11 @@ fn convert(kind: &Kind, flag: &str, raw: &str) -> Result<Value, CliError> {
             _ => Err(invalid("true or false")),
         },
         Kind::Enum(values) => {
-            if values.iter().any(|value| value == raw) {
-                Ok(Value::String(raw.to_owned()))
+            if let Some(found) = values.iter().find(|value| scalar_text(value).as_deref() == Some(raw)) {
+                Ok(found.clone())
             } else {
-                Err(CliError::usage(format!("--{flag} must be one of {}, got {raw:?}", values.join(", "))))
+                let choices = values.iter().filter_map(scalar_text).collect::<Vec<_>>().join(", ");
+                Err(CliError::usage(format!("--{flag} must be one of {choices}, got {raw:?}")))
             }
         }
         Kind::Array(item) => convert(item, flag, raw),
@@ -331,6 +347,7 @@ mod tests {
                     "ratio": { "type": "number" },
                     "loud": { "type": "boolean" },
                     "tone": { "anyOf": [{ "type": "string", "const": "calm" }, { "type": "string", "const": "happy" }] },
+                    "scale": { "type": "integer", "enum": [1, 4, 8], "default": 1 },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "options": { "type": "object", "properties": { "prefix": { "type": "string" } } },
                     "aspectRatio": { "type": "string" }
@@ -346,8 +363,9 @@ mod tests {
 
     #[test]
     fn positional_flags_and_types() {
-        let input = run(&["hi", "--times", "3", "--ratio=0.5", "--loud", "--tone", "calm", "--tags", "a", "--tags=b", "--aspect-ratio", "16:9"]).unwrap();
-        assert_eq!(input, json!({ "times": 3, "ratio": 0.5, "loud": true, "tone": "calm", "tags": ["a", "b"], "aspectRatio": "16:9", "message": "hi" }));
+        let input = run(&["hi", "--times", "3", "--ratio=0.5", "--loud", "--tone", "calm", "--scale", "4", "--tags", "a", "--tags=b", "--aspect-ratio", "16:9"]).unwrap();
+        assert_eq!(input, json!({ "times": 3, "ratio": 0.5, "loud": true, "tone": "calm", "scale": 4, "tags": ["a", "b"], "aspectRatio": "16:9", "message": "hi" }));
+        assert_eq!(Kind::of(&json!({ "type": "integer", "enum": [1, 4, 8] })).placeholder(), "<1|4|8>");
     }
 
     #[test]
@@ -368,6 +386,7 @@ mod tests {
         assert!(run(&[]).unwrap_err().message.contains("Missing <message>"));
         assert!(run(&["x", "--times", "two"]).unwrap_err().message.contains("whole number"));
         assert!(run(&["x", "--tone", "angry"]).unwrap_err().message.contains("calm, happy"));
+        assert!(run(&["x", "--scale", "2"]).unwrap_err().message.contains("1, 4, 8"));
         assert!(run(&["x", "y"]).unwrap_err().message.contains("Unexpected argument"));
         let unknown = run(&["x", "--tims", "2"]).unwrap_err();
         assert_eq!(unknown.next.as_deref(), Some("did you mean --times?"));

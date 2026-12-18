@@ -1,7 +1,7 @@
 {
   "name": "volcengine",
   "displayName": "Seedream & Seedance",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": {"en": "Doubao Seedream pictures and Seedance videos on Volcengine Ark (or Seedance on BytePlus ModelArk), and Doubao Speech voices, sound effects and music", "zh-CN": "火山方舟上的豆包 Seedream 图片和 Seedance 视频（或 BytePlus ModelArk 上的 Seedance），以及豆包语音的配音、音效和音乐"},
   "try": [{"en": "Make a 5-second Seedance video of the hero waving hello.", "zh-CN": "用 Seedance 做一段 5 秒的视频：主角挥手打招呼。"}],
   "icon": "assets/icon.svg",

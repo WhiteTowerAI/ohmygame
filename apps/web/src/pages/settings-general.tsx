@@ -1,6 +1,7 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { TelemetryStatus } from "@omg/protocol";
 import { entries as CHANGELOG_ENTRIES, version as BUNDLED_VERSION } from "virtual:changelog";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
@@ -12,6 +13,7 @@ import {
   appearanceChoice,
   chatFontChoice,
   inShell,
+  macWindow,
   onSystemAppearance,
   paletteChoice,
   setAppIcon,
@@ -43,7 +45,7 @@ import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
-import { EditableRow, useConfig, Group, Row, failure } from "./settings.tsx";
+import { EditableRow, useConfig, Group, Row, failure } from "./settings-shared.tsx";
 import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
 import { GitHubIcon } from "./account.tsx";
 import { Diagnostics } from "./settings-agents.tsx";
@@ -662,13 +664,18 @@ const CREDITS = [
 /** About, as OhMyGame's: the version with its links and update, what this computer has (`omg doctor`), and credits. */
 export function About() {
   const [version, setVersion] = useState<string | undefined>(() => BUNDLED_VERSION || undefined);
+  const [telemetry, setTelemetry] = useState<TelemetryStatus>();
   const [starHover, setStarHover] = useState(false);
   const update = useUpdate();
   const local = isLocal();
   const [checking, setChecking] = useState<"checking" | { failed: string }>();
   useEffect(() => {
     void engine.run("status", {}).then(
-      (status) => setVersion((status.data as { engineVersion?: string }).engineVersion),
+      (status) => {
+        const data = status.data as { engineVersion?: string; telemetry?: TelemetryStatus };
+        setVersion(data.engineVersion);
+        if (data.telemetry) setTelemetry(data.telemetry);
+      },
       () => {},
     );
   }, []);
@@ -692,15 +699,16 @@ export function About() {
     return () => removeEventListener("popstate", consume);
   }, [local]);
   // The engine checks periodically for a newer version; Check asks now.
+  const macDesktop = macWindow() && inShell();
   const description =
     update.state === "available"
       ? t("settings.updateAvailable", { latest: update.version, version: version ?? "" })
       : update.state === "ready"
-        ? t("update.ready", { version: update.version })
+        ? t(macDesktop ? "update.readyMac" : "update.ready", { version: update.version })
         : update.state === "downloading"
           ? `${t("update.downloading")} · ${update.percent}%`
           : update.state === "installing"
-            ? (update.message ?? t("update.installing"))
+            ? (macDesktop ? t("update.installingMac") : (update.message ?? t("update.installing")))
             : update.state === "error"
               ? `${t("update.failed")}: ${update.message}`
               : checking === "checking"
@@ -758,7 +766,7 @@ export function About() {
           </div>
           {version ? (
             <Row title={t("settings.updates")} description={description}>
-              {update.state === "error" ? (
+              {update.state === "error" && update.reason !== "update_translocated" && update.reason !== "update_read_only" ? (
                 <Button size="sm" variant="ghost" onClick={() => navigate("/settings/network")}>
                   {t("settings.about.networkSettings")}
                 </Button>
@@ -781,6 +789,7 @@ export function About() {
       </div>
       {version ? <ChangelogPanel currentVersion={version} availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined} /> : null}
       <Diagnostics />
+      <UsageDataSettings envDisabled={Boolean(telemetry?.envDisabled)} />
       <Group title={t("settings.about.acknowledgements")}>
         {CREDITS.map((credit) => (
           <Row key={credit.href} title={credit.title()} description={credit.licence}>
@@ -791,6 +800,33 @@ export function About() {
             </Tooltip>
           </Row>
         ))}
+      </Group>
+    </>
+  );
+}
+
+/** Usage data & redacted crash report opt-out backed by the engine's `telemetry.enabled` setting. */
+function UsageDataSettings({ envDisabled }: { envDisabled: boolean }) {
+  const config = useConfig();
+  const local = isLocal();
+  const [saving, setSaving] = useState(false);
+  const enabled = !envDisabled && config.value("telemetry.enabled") !== "off";
+  const label = t("settings.usageData.toggle");
+  const toggle = async (next: boolean) => {
+    setSaving(true);
+    try {
+      await config.change("telemetry.enabled", next ? "" : "off");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <>
+      {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+      <Group title={t("settings.usageData.title")}>
+        <Row title={label} description={t(envDisabled ? "settings.usageData.envDisabled" : "settings.usageData.description")}>
+          <Switch checked={enabled} disabled={!local || envDisabled || !config.loaded || saving} label={label} onChange={(next) => void toggle(next)} />
+        </Row>
       </Group>
     </>
   );

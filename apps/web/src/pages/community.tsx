@@ -15,6 +15,7 @@ import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
+import { useListPage } from "../list-window.tsx";
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
 import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
@@ -75,9 +76,10 @@ const COMMENT_MAX = 500;
 const RELATED_GAMES_LIMIT = 10;
 /** Initial bounded fetch size for the Community feed; expands to the full list only when needed (scrolling past it or filtering/sorting). */
 const COMMUNITY_INITIAL_LIMIT = 50;
-/** How old a cached community read may get before mount or returning to the window silently reloads it. */
+/** How old a cached community read may get before remounting reloads it. */
 const REFRESH_AFTER_MS = 5 * 60_000;
-const PAGE_BATCH = 24;
+/** Minimum interval between silent refreshes when returning to the window via focus or visibility. */
+const FOCUS_REFRESH_MS = 30_000;
 /** When each kept community key was last fetched, and any in-flight request for it, so remounts and concurrent callers reuse it. */
 const keptAt = new Map<string, number>();
 const inFlight = new Map<string, Promise<unknown>>();
@@ -106,32 +108,6 @@ function filtered(games: Game[], filters: Filters, now = Date.now()): Game[] {
       const metric = filters.sort === "likes" ? (b.likes ?? -1) - (a.likes ?? -1) : filters.sort === "views" ? (b.views ?? -1) - (a.views ?? -1) : 0;
       return metric || listed(b).localeCompare(listed(a)) || b.id.localeCompare(a.id);
     });
-}
-
-/** Keeps how many cards were revealed on a scrolling list so navigating back restores the exact scroll position. */
-const keptPageLimit = new Map<string, number>();
-
-function useListPage(total: number, keepAs?: string) {
-  const [limit, setLimit] = useState(() => (keepAs ? Math.max(PAGE_BATCH, keptPageLimit.get(keepAs) ?? PAGE_BATCH) : PAGE_BATCH));
-  const sentinel = useRef<HTMLDivElement>(null);
-  const shown = Math.min(limit, total);
-  useEffect(() => {
-    if (keepAs) keptPageLimit.set(keepAs, limit);
-  }, [keepAs, limit]);
-  useEffect(() => {
-    const node = sentinel.current;
-    if (!node || shown >= total || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) setLimit((value) => Math.min(total, value + PAGE_BATCH));
-      },
-      { rootMargin: "400px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [shown, total]);
-  const more = shown < total ? <div ref={sentinel} className="community-list-sentinel" aria-hidden="true" /> : null;
-  return { limit: shown, more };
 }
 
 /** Who is signed in ("" for nobody), undefined until known: likes and one's own games depend on it. */
@@ -197,6 +173,33 @@ function useKeptRead<T>(key: string | undefined, read: () => Promise<T>, attempt
   return { value, loading, failed, update, set };
 }
 
+/** Silently refreshes a cached community view when the window regains focus or becomes visible, throttled to avoid spam. */
+function useFocusRefresh(key: string | undefined, loading: boolean, onRefresh: () => void): void {
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+  const refreshRef = useRef(onRefresh);
+  refreshRef.current = onRefresh;
+  const lastAttemptRef = useRef(0);
+  useEffect(() => {
+    if (!key) return;
+    const refreshIfStale = () => {
+      if (document.hidden || loadingRef.current || inFlight.has(key)) return;
+      const fetchedAt = keptAt.get(key);
+      if (fetchedAt === undefined) return;
+      const last = Math.max(fetchedAt, lastAttemptRef.current);
+      if (Date.now() - last < FOCUS_REFRESH_MS) return;
+      lastAttemptRef.current = Date.now();
+      refreshRef.current();
+    };
+    window.addEventListener("focus", refreshIfStale);
+    document.addEventListener("visibilitychange", refreshIfStale);
+    return () => {
+      window.removeEventListener("focus", refreshIfStale);
+      document.removeEventListener("visibilitychange", refreshIfStale);
+    };
+  }, [key]);
+}
+
 /** A game changed on one page (a like, a comment, a republish), in what the others keep for this account, so they show it. */
 function changedEverywhere(account: string, game: Game) {
   const merged = (each: Game) => {
@@ -247,18 +250,11 @@ export function Community() {
   useEffect(() => {
     lastFilters = filters;
   }, [filters]);
-  // Silently refresh when the window returns after the cache goes stale.
-  useEffect(() => {
-    const refreshIfStale = () => {
-      const fetchedAt = key ? keptAt.get(key) : undefined;
-      if (document.visibilityState === "visible" && !loading && fetchedAt !== undefined && Date.now() - fetchedAt > REFRESH_AFTER_MS) {
-        if (key) fullCommunityKeys.delete(key);
-        setAttempt((value) => value + 1);
-      }
-    };
-    document.addEventListener("visibilitychange", refreshIfStale);
-    return () => document.removeEventListener("visibilitychange", refreshIfStale);
-  }, [key, loading]);
+  // Silently refresh when the window regains focus or returns to the foreground after the throttle interval.
+  useFocusRefresh(key, loading, () => {
+    if (key && (!games || games.length < COMMUNITY_INITIAL_LIMIT)) fullCommunityKeys.delete(key);
+    setAttempt((value) => value + 1);
+  });
   // Back from a game, the list is where it was.
   useLayoutEffect(() => {
     const scroller = section.current?.closest(".sidebar-page");
@@ -273,7 +269,7 @@ export function Community() {
     if (account !== undefined) changedEverywhere(account, game);
   };
   const shown = games ? filtered(games, filters) : [];
-  const page = useListPage(shown.length, "community-games");
+  const page = useListPage(shown.length, { keepAs: "community-games" });
   // When the initial bounded batch was full (50 games) and the user scrolls to its end or filters/sorts, expand to the full list once.
   const expandFull = Boolean(key && games && !loading && games.length >= COMMUNITY_INITIAL_LIMIT && !fullCommunityKeys.has(key) && (needsFull || page.limit >= games.length));
   useEffect(() => {
@@ -536,8 +532,9 @@ export function CommunityCreator({ id }: { id: string }) {
   const account = useAccount();
   const [attempt, setAttempt] = useState(0);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const key = account === undefined ? undefined : `creator:${account}:${id}`;
   const { value: creator, loading, failed, update } = useKeptRead<Creator>(
-    account === undefined ? undefined : `creator:${account}:${id}`,
+    key,
     async () => {
       const data = (await engine.run("community_creator", { id })).data as Creator;
       if (data.mine && account) {
@@ -549,6 +546,7 @@ export function CommunityCreator({ id }: { id: string }) {
     },
     attempt,
   );
+  useFocusRefresh(key, loading, () => setAttempt((value) => value + 1));
   const changed = (game: Game) => {
     update((profile) => ({
       ...profile,

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { engine, isLocal } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Alert, RadioGroup, Switch } from "../ui/index.ts";
-import { EditableRow, Group, Row, useConfig } from "./settings.tsx";
+import { EditableRow, Group, Row, useConfig } from "./settings-shared.tsx";
 
 type Service = "exa" | "parallel" | "custom";
 type Provider = "auto" | Service;

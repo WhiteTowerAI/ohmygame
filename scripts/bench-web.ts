@@ -21,7 +21,7 @@ execFileSync("cargo", ["build", "-q", "--release", "--manifest-path", path.join(
 const work = mkdtempSync(path.join(os.tmpdir(), "omg-h3-web-"));
 const env = { ...process.env, OMG_HOME: path.join(work, "home"), OMG_NODE: process.execPath, OMG_NO_BROWSER: "1" };
 mkdirSync(env.OMG_HOME, { recursive: true });
-writeFileSync(path.join(env.OMG_HOME, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
+writeFileSync(path.join(env.OMG_HOME, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done", "omg.letterSeen": "0.0.0-beta.6" } })}\n`);
 const omg = (args: string[], cwd = work) => execFileSync(path.join(root, "crates/omg/target/release/omg"), args, { cwd, env, encoding: "utf8" }).trim();
 
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>["newPage"]>>;
@@ -34,9 +34,14 @@ const watch = (projects: number) => `
     const images = [...document.querySelectorAll(selector)];
     return images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0);
   };
+  const expectedContinue = () => {
+    const grid = document.querySelector(".home-continue-body");
+    const columns = grid ? Number(getComputedStyle(grid).getPropertyValue("--project-shelf-columns")) || 4 : 4;
+    return Math.min(columns, ${projects});
+  };
   const usable = () =>
     location.pathname === "/"
-      ? document.querySelectorAll(".home-continue .project-card").length === Math.min(4, ${projects}) && loaded(".home-continue .project-card img")
+      ? document.querySelectorAll(".home-continue .project-card").length === expectedContinue() && loaded(".home-continue .project-card img")
       : location.pathname.startsWith("/p/") && window.__marks.frame !== undefined && document.querySelector(".dock-panel") !== null;
   const tick = () => {
     if (window.__marks.header === undefined && document.querySelector("header")) window.__marks.header = performance.now();

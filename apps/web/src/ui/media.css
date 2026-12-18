@@ -57,7 +57,8 @@
 }
 
 .ui-media-preview > img,
-.ui-media-preview > video {
+.ui-media-preview > video,
+.ui-media-preview > .model-still {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -67,6 +68,10 @@
 /* Game art and spritesheets stay uncropped; video thumbnails fill their frame. */
 .ui-media-preview > img {
   object-fit: contain;
+}
+
+.ui-media-preview > img.is-cover {
+  object-fit: cover;
 }
 
 .ui-media-preview > img.is-pixelated {

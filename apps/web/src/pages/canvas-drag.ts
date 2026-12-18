@@ -1,5 +1,5 @@
-// Pure geometry for canvas drag completion: reparents nodes dragged into or out of groups and
-// expands ancestor groups bottom-up when moved children overflow an edge.
+// Pure geometry for canvas drag interaction: alignment guide snapping during single-node drag,
+// reparenting nodes dragged into or out of groups, and expanding ancestor groups bottom-up.
 
 export interface DragNode {
   id: string;
@@ -23,6 +23,173 @@ export interface DragEdit {
 export const GROUP_EXPAND_PAD = 40;
 export const GROUP_EXPAND_TOP_PAD = 60;
 export const MAX_GROUP_SIZE = 4096;
+/** Snap distance in flow-space pixels when aligning a dragged node against siblings. */
+export const SNAP_THRESHOLD = 6;
+
+export interface AlignmentGuide {
+  axis: "vertical" | "horizontal";
+  /** Flow coordinate (`x` for vertical guides, `y` for horizontal guides). */
+  position: number;
+  /** Span start along the orthogonal axis in flow coordinates. */
+  from: number;
+  /** Span end along the orthogonal axis in flow coordinates. */
+  to: number;
+}
+
+export interface AlignmentSnap {
+  /** Snapped position in the dragged node's own coordinate space (relative to parentId when grouped). */
+  position: { x: number; y: number };
+  guides: AlignmentGuide[];
+}
+
+function lineageOf(byId: ReadonlyMap<string, DragNode>, id: string) {
+  let x = 0;
+  let y = 0;
+  let depth = 0;
+  const ancestors = new Set<string>();
+  const seen = new Set<string>();
+  for (let cursor = byId.get(id); cursor && !seen.has(cursor.id); cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined) {
+    seen.add(cursor.id);
+    x += cursor.position.x;
+    y += cursor.position.y;
+    if (cursor.id !== id) {
+      ancestors.add(cursor.id);
+      depth++;
+    }
+  }
+  return { x, y, depth, ancestors };
+}
+
+function mergeGuides(guides: AlignmentGuide[]): AlignmentGuide[] {
+  const merged: AlignmentGuide[] = [];
+  for (const guide of guides) {
+    const existing = merged.find((item) => item.axis === guide.axis && Math.abs(item.position - guide.position) < 0.5);
+    if (existing) {
+      existing.from = Math.min(existing.from, guide.from);
+      existing.to = Math.max(existing.to, guide.to);
+    } else {
+      merged.push({ ...guide });
+    }
+  }
+  return merged;
+}
+
+/**
+ * Pure in-memory alignment snapping for a single dragged node against sibling nodes (zero DOM reads).
+ * Snaps left/center/right and top/middle/bottom edges within `threshold` flow pixels and returns merged
+ * alignment guide spans in flow coordinates.
+ */
+export function snapNodeAlignment(active: DragNode, allNodes: readonly DragNode[], threshold = SNAP_THRESHOLD): AlignmentSnap {
+  const byId = new Map(allNodes.map((node) => [node.id, node]));
+  byId.set(active.id, active);
+  const activeLineage = lineageOf(byId, active.id);
+  const activeLeft = activeLineage.x;
+  const activeTop = activeLineage.y;
+  const activeCenterX = activeLeft + active.width / 2;
+  const activeCenterY = activeTop + active.height / 2;
+  const activeRight = activeLeft + active.width;
+  const activeBottom = activeTop + active.height;
+  const activeXAnchors = [activeLeft, activeCenterX, activeRight] as const;
+  const activeYAnchors = [activeTop, activeCenterY, activeBottom] as const;
+
+  interface CandidateBox {
+    left: number;
+    centerX: number;
+    right: number;
+    top: number;
+    centerY: number;
+    bottom: number;
+  }
+
+  const candidates: CandidateBox[] = [];
+  for (const candidate of allNodes) {
+    if (candidate.id === active.id || activeLineage.ancestors.has(candidate.id)) continue;
+    const info = lineageOf(byId, candidate.id);
+    if (info.ancestors.has(active.id)) continue;
+    if (candidate.width <= 0 || candidate.height <= 0) continue;
+    candidates.push({
+      left: info.x,
+      centerX: info.x + candidate.width / 2,
+      right: info.x + candidate.width,
+      top: info.y,
+      centerY: info.y + candidate.height / 2,
+      bottom: info.y + candidate.height,
+    });
+  }
+
+  let bestDx = 0;
+  let bestXDist = threshold + 1;
+  let bestXOrtho = Infinity;
+  let bestDy = 0;
+  let bestYDist = threshold + 1;
+  let bestYOrtho = Infinity;
+
+  for (const box of candidates) {
+    const xAnchors = [box.left, box.centerX, box.right] as const;
+    const orthoY = Math.abs(activeCenterY - box.centerY);
+    for (let index = 0; index < 3; index++) {
+      const delta = xAnchors[index]! - activeXAnchors[index]!;
+      const dist = Math.abs(delta);
+      if (dist <= threshold && (dist < bestXDist || (dist === bestXDist && orthoY < bestXOrtho))) {
+        bestDx = delta;
+        bestXDist = dist;
+        bestXOrtho = orthoY;
+      }
+    }
+    const yAnchors = [box.top, box.centerY, box.bottom] as const;
+    const orthoX = Math.abs(activeCenterX - box.centerX);
+    for (let index = 0; index < 3; index++) {
+      const delta = yAnchors[index]! - activeYAnchors[index]!;
+      const dist = Math.abs(delta);
+      if (dist <= threshold && (dist < bestYDist || (dist === bestYDist && orthoX < bestYOrtho))) {
+        bestDy = delta;
+        bestYDist = dist;
+        bestYOrtho = orthoX;
+      }
+    }
+  }
+
+  const snappedLeft = activeLeft + bestDx;
+  const snappedTop = activeTop + bestDy;
+  const snappedXAnchors = [snappedLeft, snappedLeft + active.width / 2, snappedLeft + active.width] as const;
+  const snappedYAnchors = [snappedTop, snappedTop + active.height / 2, snappedTop + active.height] as const;
+  const snappedBottom = snappedTop + active.height;
+  const snappedRight = snappedLeft + active.width;
+
+  const rawGuides: AlignmentGuide[] = [];
+  for (const box of candidates) {
+    const xAnchors = [box.left, box.centerX, box.right] as const;
+    for (let index = 0; index < 3; index++) {
+      if (Math.abs(snappedXAnchors[index]! - xAnchors[index]!) < 0.5) {
+        rawGuides.push({
+          axis: "vertical",
+          position: xAnchors[index]!,
+          from: Math.min(snappedTop, box.top),
+          to: Math.max(snappedBottom, box.bottom),
+        });
+      }
+    }
+    const yAnchors = [box.top, box.centerY, box.bottom] as const;
+    for (let index = 0; index < 3; index++) {
+      if (Math.abs(snappedYAnchors[index]! - yAnchors[index]!) < 0.5) {
+        rawGuides.push({
+          axis: "horizontal",
+          position: yAnchors[index]!,
+          from: Math.min(snappedLeft, box.left),
+          to: Math.max(snappedRight, box.right),
+        });
+      }
+    }
+  }
+
+  return {
+    position: {
+      x: bestXDist <= threshold ? active.position.x + bestDx : active.position.x,
+      y: bestYDist <= threshold ? active.position.y + bestDy : active.position.y,
+    },
+    guides: mergeGuides(rawGuides),
+  };
+}
 
 /** Distributes requested growth across opposing edges without exceeding `MAX_GROUP_SIZE`. */
 function clampExpansion(currentSize: number, expandBefore: number, expandAfter: number): { before: number; after: number } {
@@ -42,23 +209,7 @@ function clampExpansion(currentSize: number, expandBefore: number, expandAfter: 
 export function planDragEdits(allNodes: readonly DragNode[], movedIds: ReadonlySet<string>): DragEdit[] {
   if (!movedIds.size) return [];
   const before = new Map(allNodes.map((node) => [node.id, node]));
-  const lineage = (id: string) => {
-    let x = 0;
-    let y = 0;
-    let depth = 0;
-    const ancestors = new Set<string>();
-    const seen = new Set<string>();
-    for (let cursor = before.get(id); cursor && !seen.has(cursor.id); cursor = cursor.parentId ? before.get(cursor.parentId) : undefined) {
-      seen.add(cursor.id);
-      x += cursor.position.x;
-      y += cursor.position.y;
-      if (cursor.id !== id) {
-        ancestors.add(cursor.id);
-        depth++;
-      }
-    }
-    return { x, y, depth, ancestors };
-  };
+  const lineage = (id: string) => lineageOf(before, id);
 
   const state = new Map<string, DragNode>(
     allNodes.map((node) => [

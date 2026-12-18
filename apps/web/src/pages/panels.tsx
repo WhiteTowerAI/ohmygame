@@ -4,12 +4,18 @@
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Star, StarBold, X, type IconComponent } from "../icons.ts";
+import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Skill, Sparkles, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { Button, ContextMenu, Empty, IconButton, Popover, Skeleton, type MenuEntry } from "../ui/index.ts";
+import { Button, ContextMenu, DropdownMenu, Empty, IconButton, Popover, Skeleton, type MenuEntry } from "../ui/index.ts";
 import { keepChoice, readChoice } from "../choices.ts";
+import { ErrorBoundary } from "../error-boundary.tsx";
 import { AREAS, areaOf, type AreaId, type BuiltIn, closePanel, type Layout, LAYOUT_VERSION, movePanel, type PanelId, parseLayout, resolveLayout, showPanel, type Side, SIDES, SIZES } from "./panel-layout.ts";
+
+/** Invokes a panel's content factory inside its own ErrorBoundary so synchronous factory throws stay isolated. */
+function PanelContent({ render }: { render: () => ReactNode }) {
+  return <>{render()}</>;
+}
 
 export interface PanelDef {
   id: PanelId;
@@ -42,6 +48,8 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
   files: { icon: Code2, title: () => t("panels.files") },
   browser: { icon: Globe2, title: () => t("panels.browser") },
   plugin: { icon: Plug, title: () => t("panels.plugin") },
+  skill: { icon: Skill, title: () => t("panels.skill") },
+  lab: { icon: Sparkles, title: () => t("panels.lab") },
 };
 
 export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];
@@ -69,6 +77,9 @@ export function pluginPanel(page: { plugin: string; id: string; title: string; i
 const MIN_SIZE = 200;
 const SIDE_MIN = 160;
 const CENTER_MIN = 320;
+/** How near a crowded tab strip's edge a dragged tab scrolls it, and how far per move. */
+const DRAG_EDGE = 32;
+const DRAG_SCROLL = 12;
 /** The gap between areas, --dock-gap in OhMyGame's panel-layout.css. */
 const GAP = 8;
 
@@ -333,7 +344,58 @@ function DockAddPicker({
   );
 }
 
+/**
+ * An area's tab strip: tracks whether its scrollable `.dock-tab-list` overflows (`is-crowded`) and past which edges
+ * (`is-scrolled-start` / `is-scrolled-end`) to show edge fades and the compact `▾` all-tabs menu, and keeps the active
+ * tab scrolled into view without shifting tab widths.
+ */
+function DockTabStrip({
+  single,
+  area,
+  resetKey,
+  children,
+}: {
+  single: boolean;
+  area: AreaId;
+  resetKey: string;
+  children: ReactNode;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+  const [scroll, setScroll] = useState("");
+  useLayoutEffect(() => {
+    const list = strip.current?.querySelector<HTMLElement>(".dock-tab-list");
+    if (!list) return;
+    const measure = () => {
+      const { scrollLeft, scrollWidth, clientWidth } = list;
+      const next = `${scrollWidth > clientWidth + 1 ? " is-crowded" : ""}${scrollLeft > 1 ? " is-scrolled-start" : ""}${scrollLeft + clientWidth < scrollWidth - 1 ? " is-scrolled-end" : ""}`;
+      setScroll((prev) => (prev === next ? prev : next));
+    };
+    const activeTab = list.querySelector<HTMLElement>(".dock-tab.is-active");
+    if (activeTab) {
+      const listRect = list.getBoundingClientRect();
+      const tabRect = activeTab.getBoundingClientRect();
+      if (tabRect.left < listRect.left) list.scrollLeft -= listRect.left - tabRect.left;
+      else if (tabRect.right > listRect.right) list.scrollLeft += tabRect.right - listRect.right;
+    }
+    measure();
+    list.addEventListener("scroll", measure, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(list);
+    for (const tab of list.querySelectorAll(".dock-tab")) observer?.observe(tab);
+    return () => {
+      list.removeEventListener("scroll", measure);
+      observer?.disconnect();
+    };
+  }, [resetKey]);
+  return (
+    <div ref={strip} className={`dock-tabs${scroll}${single ? " is-single" : ""}`} data-tips-above data-dock-area={area}>
+      {children}
+    </div>
+  );
+}
+
 export function Dock({
+  project,
   layout,
   panels,
   onChange,
@@ -346,6 +408,8 @@ export function Dock({
   starredPlugins,
   onToggleStar,
 }: {
+  /** Project identifier included in each panel's ErrorBoundary resetKey. */
+  project?: string;
   layout: Layout;
   /** Every panel there is; ids in the layout without one are skipped. */
   panels: readonly PanelDef[];
@@ -491,6 +555,13 @@ export function Dock({
         document.body.append(ghost);
       }
       if (ghost) ghost.style.transform = `translate3d(${Math.round(move.clientX + 12)}px, ${Math.round(move.clientY + 12)}px, 0)`;
+      const hovered = document.elementFromPoint(move.clientX, move.clientY);
+      const list = hovered?.closest<HTMLElement>(".dock-tab-list");
+      if (list && list.scrollWidth > list.clientWidth) {
+        const box = list.getBoundingClientRect();
+        if (move.clientX < box.left + DRAG_EDGE) list.scrollLeft -= DRAG_SCROLL;
+        else if (move.clientX > box.right - DRAG_EDGE) list.scrollLeft += DRAG_SCROLL;
+      }
       const next = hitDock(move.clientX, move.clientY);
       if (next?.area !== hoveredTarget?.area || next?.before !== hoveredTarget?.before) {
         hoveredTarget = next;
@@ -530,19 +601,6 @@ export function Dock({
     if (layout[drag.area].size !== drag.size) onChange({ ...layout, [drag.area]: { ...layout[drag.area], size: drag.size } });
   }
   useEffect(() => () => document.documentElement.classList.remove("is-resizing-dock"), []);
-  const tabViewKey = phone ? (phoneFront ?? "") : `${max ?? ""}|${AREAS.map((area) => `${area}:${activeOf(area) ?? ""}:${layout[area].size}`).join("|")}`;
-  useEffect(() => {
-    const container = root.current;
-    if (!container) return;
-    for (const tab of container.querySelectorAll<HTMLElement>(".dock-tab.is-active")) {
-      const list = tab.closest<HTMLElement>(".dock-tab-list");
-      if (!list) continue;
-      const listRect = list.getBoundingClientRect();
-      const tabRect = tab.getBoundingClientRect();
-      if (tabRect.left < listRect.left) list.scrollLeft -= listRect.left - tabRect.left;
-      else if (tabRect.right > listRect.right) list.scrollLeft += tabRect.right - listRect.right;
-    }
-  }, [tabViewKey]);
 
   const track = (area: "left" | "right") => (has(area) ? `minmax(${SIDE_MIN}px, var(--drag-${area}, ${sizeOf(area)}px))` : "");
   const row = (middle: string) => [has("left") ? "left" : "", middle, has("right") ? "right" : ""].filter(Boolean).join(" ");
@@ -566,13 +624,19 @@ export function Dock({
     const toggleMax = () => onMaximize(max ? undefined : area);
     const canMax = !phone && present.length > 0;
     const toolbar = active && byId.get(active)?.toolbar;
+    const stripResetKey = `${max ?? ""}|${layout[area].size}|${active ?? ""}|${ids.map((id) => `${id}:${byId.get(id)?.heading ?? byId.get(id)?.title ?? ""}`).join(",")}`;
     return (
       <section key={area} className={`${AREA_CLASS[area]}${target?.area === area && !target.before ? " is-drop" : ""}`} style={{ gridArea: area, display: has(area) || phone ? undefined : "none" }}>
-        <div className={`dock-tabs${ids.length === 1 ? " is-single" : ""}`} data-tips-above data-dock-area={area}>
+        <DockTabStrip single={ids.length === 1} area={area} resetKey={stripResetKey}>
           <div
             className="dock-tab-list"
             role="tablist"
             aria-label={phone ? undefined : t("panels.areaPanels", { area: areaLabel(area) })}
+            onWheel={(event) => {
+              // A mouse wheel scrolls a crowded strip sideways.
+              const list = event.currentTarget;
+              if (!event.deltaX && list.scrollWidth > list.clientWidth) list.scrollLeft += event.deltaY;
+            }}
             onKeyDown={(event) => {
               if (ids.length < 2) return;
               const current = active ? ids.indexOf(active) : 0;
@@ -636,6 +700,20 @@ export function Dock({
               );
             })}
           </div>
+          {ids.length > 1 ? (
+            <DropdownMenu
+              placement="bottom-start"
+              items={ids.map((id) => {
+                const panel = byId.get(id)!;
+                return { label: panel.heading ?? panel.title, icon: panel.icon, checked: id === active, onSelect: () => select(id) };
+              })}
+              trigger={(props) => (
+                <IconButton {...props} size="sm" className="dock-all" label={t("panels.all")}>
+                  <ChevronDown size="sm" />
+                </IconButton>
+              )}
+            />
+          ) : null}
           {closed.length ? (
             <DockAddPicker
               closed={closed}
@@ -651,7 +729,7 @@ export function Dock({
               {max ? <Minimize size="sm" /> : <Maximize size="sm" />}
             </IconButton>
           ) : null}
-        </div>
+        </DockTabStrip>
         <div className="dock-body" data-dock-area={area}>
           {ids.map((id) => (
             <div key={id} role="tabpanel" aria-label={byId.get(id)!.title} className="dock-panel" hidden={id !== active}>
@@ -709,7 +787,15 @@ export function Dock({
             </div>
           ))
         : null}
-      {panels.filter((panel) => mounted.current.has(panel.id)).map((panel) => createPortal(panel.content(), nodeOf(panel.id), panel.id))}
+      {panels.filter((panel) => mounted.current.has(panel.id)).map((panel) =>
+        createPortal(
+          <ErrorBoundary resetKey={`${panel.id}:${project ?? ""}`} label={panel.title}>
+            <PanelContent render={panel.content} />
+          </ErrorBoundary>,
+          nodeOf(panel.id),
+          panel.id,
+        ),
+      )}
     </div>
   );
 }

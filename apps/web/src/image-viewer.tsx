@@ -170,7 +170,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
     : [];
 
   return (
-    <Dialog open size="lg" title={name} nav={mode === "view" && !busy ? nav : undefined} onClose={() => !busy && onClose()} className="image-viewer-dialog">
+    <Dialog open size="lg" title={name} nav={mode === "view" && !busy ? nav : undefined} onClose={() => !busy && onClose()} className="image-viewer-dialog" backdropClassName="ui-backdrop-viewer">
       <div className="image-viewer">
         <div className="image-viewer-stage">
           <div

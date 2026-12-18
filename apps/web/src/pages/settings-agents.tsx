@@ -12,7 +12,7 @@ import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, 
 import { CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
 import type { AgentLimit, ChatModel } from "@omg/protocol";
-import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
+import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
 
 export interface Check {
   name: string;
@@ -48,6 +48,8 @@ const SEVERITY: Record<Check["status"], number> = { fail: 0, warn: 1, ok: 2 };
 export interface AgentRow {
   name: string;
   title: string;
+  plugin?: string;
+  icon?: string;
   installed: boolean;
   hidden: boolean;
   version?: string;
@@ -156,7 +158,7 @@ export function Agents({ detail }: { detail?: string }) {
     <Row
       key={agent.name}
       className="settings-agent-row"
-      icon={<SettingsMark id={agent.name} name={agent.title} />}
+      icon={<SettingsMark id={agent.name} name={agent.title} icon={agent.icon} plugin={agent.plugin} />}
       title={
         <>
           {agent.title}
@@ -300,7 +302,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <ChevronLeft size="md" />
         </IconButton>
         <span className="settings-detail-mark">
-          <SettingsMark id={agent.name} name={agent.title} />
+          <SettingsMark id={agent.name} name={agent.title} icon={agent.icon} plugin={agent.plugin} size="lg" />
         </span>
         <div className="settings-detail-title">
           <h1>{agent.title}</h1>

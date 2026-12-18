@@ -2,9 +2,10 @@
 // the asset registry .ohmygame/assets.json and a record per generation in .ohmygame/jobs/.
 // Each file is written beside and renamed into place; one change at a time per project, in this engine.
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { mapConcurrent } from "../core/files.ts";
 import { keyedLock, replaceFile } from "../core/stored.ts";
 import type { CanvasTable } from "@omg/protocol";
 import { defaults, mergePatch, nextPlace, sourceIds, type Board, type Json } from "./edit.ts";
@@ -79,7 +80,7 @@ const boardFile = (root: string, id: string) => path.join(root, CANVAS_FOLDER, "
 /** The asset registry: the project's media the canvas knows, by id. */
 export const ASSETS_FILE = path.join(".ohmygame", "assets.json");
 const assetsFile = (root: string) => path.join(root, ASSETS_FILE);
-const jobsFolder = (root: string) => path.join(root, ".ohmygame", "jobs");
+const jobsFolder = (root: string) => path.join(path.resolve(root), ".ohmygame", "jobs");
 
 export async function readIndex(root: string): Promise<CanvasIndex | undefined> {
   const value = (await readJson(indexFile(root))) as CanvasIndex | undefined;
@@ -252,13 +253,126 @@ export async function moveAssets(root: string, from: string, to: string): Promis
   });
 }
 
-export async function readJobs(root: string): Promise<JobRecord[]> {
-  const names = await readdir(jobsFolder(root)).catch(() => [] as string[]);
-  const jobs = await Promise.all(names.filter((name) => name.endsWith(".json")).map((name) => readJson(path.join(jobsFolder(root), name)).catch(() => undefined)));
-  return (jobs.filter((job) => typeof job === "object" && job !== null && typeof (job as Json).id === "string") as JobRecord[]).sort((one, other) => other.createdAt.localeCompare(one.createdAt));
+/** Bound concurrent filesystem probes/reads on large canvas boards without hitting OS descriptor limits. */
+export const IO_CONCURRENCY = 16;
+
+const MAX_CACHED_JOBS = 2_000;
+
+interface CachedJob {
+  folder: string;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
+  value: Record<string, unknown>;
 }
 
-export const writeJob = (root: string, job: JobRecord) => writeJson(path.join(jobsFolder(root), `${job.id}.json`), job);
+/** Bounded LRU cache for parsed `.ohmygame/jobs/*.json` files keyed by path and file metadata. */
+const jobCache = new Map<string, CachedJob>();
+const folderJobFiles = new Map<string, Set<string>>();
+
+function evictJobCacheEntry(file: string): void {
+  const existing = jobCache.get(file);
+  if (!existing) return;
+  jobCache.delete(file);
+  const group = folderJobFiles.get(existing.folder);
+  if (group) {
+    group.delete(file);
+    if (!group.size) folderJobFiles.delete(existing.folder);
+  }
+}
+
+function storeJobCacheEntry(file: string, entry: CachedJob): void {
+  if (jobCache.has(file)) evictJobCacheEntry(file);
+  jobCache.set(file, entry);
+  let group = folderJobFiles.get(entry.folder);
+  if (!group) {
+    group = new Set();
+    folderJobFiles.set(entry.folder, group);
+  }
+  group.add(file);
+  while (jobCache.size > MAX_CACHED_JOBS) {
+    const oldest = jobCache.keys().next().value;
+    if (oldest === undefined) break;
+    evictJobCacheEntry(oldest);
+  }
+}
+
+/** Drops cached `.ohmygame/jobs/*.json` records for `root` (e.g. when a project is renamed or released). */
+export function clearJobCache(root: string): void {
+  const folder = jobsFolder(root);
+  const group = folderJobFiles.get(folder);
+  if (!group) return;
+  for (const file of group) evictJobCacheEntry(file);
+}
+
+/**
+ * Reads all valid JSON objects in `.ohmygame/jobs/*.json`, serving unchanged files from the mtime/size cache and
+ * evicting removed files on each directory scan.
+ */
+export async function readJobRecords(root: string): Promise<Record<string, unknown>[]> {
+  const folder = jobsFolder(root);
+  const names = await readdir(folder).catch(() => undefined);
+  if (!names) {
+    clearJobCache(root);
+    return [];
+  }
+  const files = names.filter((name) => name.endsWith(".json")).map((name) => path.join(folder, name));
+  const present = new Set(files);
+  const tracked = folderJobFiles.get(folder);
+  if (tracked) {
+    for (const file of tracked) {
+      if (!present.has(file)) evictJobCacheEntry(file);
+    }
+  }
+  const records = await mapConcurrent(files, IO_CONCURRENCY, async (file) => {
+    const info = await stat(file, { bigint: true }).catch(() => undefined);
+    if (!info?.isFile()) {
+      evictJobCacheEntry(file);
+      return undefined;
+    }
+    const cached = jobCache.get(file);
+    if (cached && cached.size === info.size && cached.mtimeNs === info.mtimeNs && cached.ctimeNs === info.ctimeNs && cached.ino === info.ino) {
+      // Refresh LRU position.
+      jobCache.delete(file);
+      jobCache.set(file, cached);
+      return cached.value;
+    }
+    const text = await readFile(file, "utf8").catch(() => undefined);
+    if (text === undefined) {
+      evictJobCacheEntry(file);
+      return undefined;
+    }
+    let value: Record<string, unknown> | undefined;
+    try {
+      const parsed = JSON.parse(text) as unknown;
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) value = parsed as Record<string, unknown>;
+    } catch {
+      value = undefined;
+    }
+    if (value === undefined) {
+      evictJobCacheEntry(file);
+      return undefined;
+    }
+    storeJobCacheEntry(file, { folder, size: info.size, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, ino: info.ino, value });
+    return value;
+  });
+  return records.filter((record): record is Record<string, unknown> => record !== undefined);
+}
+
+export async function readJobs(root: string): Promise<JobRecord[]> {
+  const jobs = await readJobRecords(root);
+  return (jobs.filter((job) => typeof job.id === "string") as unknown as JobRecord[]).sort((one, other) => (other.createdAt ?? "").localeCompare(one.createdAt ?? ""));
+}
+
+export async function writeJob(root: string, job: JobRecord): Promise<void> {
+  const file = path.join(jobsFolder(root), `${job.id}.json`);
+  try {
+    await writeJson(file, job);
+  } finally {
+    evictJobCacheEntry(file);
+  }
+}
 
 /** What a run on the canvas is: the node it makes a new version of, and its record. */
 export interface NodeRun {
@@ -354,7 +468,7 @@ async function resolveReferenceNodes(root: string, cwd: string, board: Board, ty
  */
 export async function startRun(
   root: string,
-  target: { board?: string; node?: string; title?: string; jobId?: string; images?: string[]; cwd?: string },
+  target: { board?: string; node?: string; title?: string; jobId?: string; images?: string[]; cwd?: string; upstream?: Record<string, string> },
   type: string,
   data: Json,
   prompt: string,
@@ -387,14 +501,25 @@ export async function startRun(
     }
     await writeBoard(root, boardId, board);
     const model = (node.data as Json).model as JobRecord["model"] | undefined;
-    const job: JobRecord = { id: randomUUID(), ...(target.jobId ? { jobId: target.jobId } : {}), toolId: TOOL_ID[type] ?? "generate-image", createdAt: new Date().toISOString(), status: "running", title: prompt.slice(0, 200) || type, context: { boardId, nodeId: node.id }, ...(model ? { model } : {}), ...(by ? { by } : {}) };
+    const job: JobRecord = {
+      id: randomUUID(),
+      ...(target.jobId ? { jobId: target.jobId } : {}),
+      toolId: TOOL_ID[type] ?? "generate-image",
+      createdAt: new Date().toISOString(),
+      status: "running",
+      title: prompt.slice(0, 200) || type,
+      context: { boardId, nodeId: node.id },
+      ...(model ? { model } : {}),
+      ...(target.upstream ? { upstream: target.upstream } : {}),
+      ...(by ? { by } : {}),
+    };
     await writeJob(root, job);
     return { root, boardId, nodeId: node.id, job };
   });
 }
 
 /** Records a pre-flight failure on a node so the board shows why it didn't run, without clobbering an active run. */
-export async function recordNodeFailure(root: string, boardId: string, node: Json, error: string, jobId?: string): Promise<void> {
+export async function recordNodeFailure(root: string, boardId: string, node: Json, error: string, jobId?: string, by?: "agent"): Promise<void> {
   await withCanvasLock(root, async () => {
     if ((await readJobs(root)).some((job) => job.status === "running" && job.context.boardId === boardId && job.context.nodeId === node.id)) return;
     const data = (node.data ?? {}) as Json;
@@ -409,6 +534,7 @@ export async function recordNodeFailure(root: string, boardId: string, node: Jso
       title: prompt.slice(0, 200) || String(node.type),
       context: { boardId, nodeId: String(node.id) },
       ...(model ? { model } : {}),
+      ...(by ? { by } : {}),
       error,
     };
     await writeJob(root, job);

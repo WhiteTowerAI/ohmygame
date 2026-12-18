@@ -189,15 +189,20 @@ describe("the gateway to OhMyGame's models", () => {
 
 describe("omg gen on the account: the relay's pictures", () => {
   const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-  // No Codex here, whatever this computer has (it's looked for on every call): OhMyGame's models are the defaults.
+  // No local CLI image generators here, whatever this computer has (they're looked for on every call): OhMyGame's models are the defaults.
   let codex: string | undefined;
+  let agy: string | undefined;
   beforeEach(() => {
     codex = process.env.OMG_CODEX;
+    agy = process.env.OMG_ANTIGRAVITY;
     process.env.OMG_CODEX = "no-codex";
+    process.env.OMG_ANTIGRAVITY = "no-agy";
   });
   afterEach(() => {
     if (codex === undefined) delete process.env.OMG_CODEX;
     else process.env.OMG_CODEX = codex;
+    if (agy === undefined) delete process.env.OMG_ANTIGRAVITY;
+    else process.env.OMG_ANTIGRAVITY = agy;
   });
   const start = async () => {
     engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });

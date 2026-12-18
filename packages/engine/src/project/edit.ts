@@ -5,16 +5,17 @@
 import { onPath, openProgram, refreshUserPath, userPathRead } from "../core/process.ts";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { constants, existsSync } from "node:fs";
+import { constants, existsSync, type BigIntStats } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasChangedEvent, EventType, ProjectChangedEvent } from "@omg/protocol";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { mergeLines } from "../core/line-diff.ts";
 import { isWithinPath, nameProblem, samePath } from "../core/relative.ts";
 import { keyedLock, replaceFile } from "../core/stored.ts";
-import { assertProjectPathNames, changeSettings, PROJECT_FILE, projectRoot } from "./paths.ts";
+import { assertProjectPathNames, changeSettings, chosenSkillSync, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
 import { assetKind, IMPORTED_MEDIA } from "./contents.ts";
@@ -83,6 +84,39 @@ function checkName(name: string): string {
   const problem = nameProblem(name);
   if (problem) throw new EngineError("invalid_input", `${name} can't be a name; ${problem}.`);
   return name;
+}
+
+/**
+ * Whether renaming `from` to `to` would overwrite an existing entry. Uses `lstat` (catching symlinks and
+ * dangling symlinks, where `existsSync` returns false) and the parent directory listing (catching distinct
+ * hard links whose `realpath` or inode matches `from`), while still allowing a case-only rename of the exact
+ * same entry on a case-insensitive filesystem.
+ */
+export async function hasRenameConflict(from: string, to: string): Promise<boolean> {
+  let targetStat: BigIntStats;
+  try {
+    targetStat = await lstat(to, { bigint: true });
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw cause;
+  }
+  const fromDir = path.dirname(from);
+  const toDir = path.dirname(to);
+  if (!samePath(fromDir, toDir)) return true;
+  const fromName = path.basename(from);
+  const toName = path.basename(to);
+  const toLower = toName.toLowerCase();
+  if (fromName.toLowerCase() !== toLower) return true;
+  const [sourceStat, entries] = await Promise.all([
+    lstat(from, { bigint: true }).catch(() => undefined),
+    readdir(fromDir),
+  ]);
+  if (!sourceStat) return true;
+  if (entries.includes(toName)) return true;
+  if (entries.filter((entry) => entry.toLowerCase() === toLower).length !== 1) return true;
+  if (sourceStat.dev !== targetStat.dev || sourceStat.ino !== targetStat.ino) return true;
+  if (sourceStat.isSymbolicLink() !== targetStat.isSymbolicLink() || sourceStat.isDirectory() !== targetStat.isDirectory()) return true;
+  return false;
 }
 
 async function trashed(root: string): Promise<Deleted[]> {
@@ -221,39 +255,55 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
       name: "file_write",
       command: ["file", "write"],
       agents: false,
-      summary: "Save UTF-8 text to a file in the project, refusing to overwrite a newer edit when --base is given",
-      description: "Writes text to a file inside the project (creating parent folders when needed), atomically. Refuses .ohmygame, .git, ohmygame.json, symlinks and directories. With --base (the text this edit started from), fails with conflict if the file on disk has changed meanwhile.",
+      summary: "Save UTF-8 text to a file in the project, merging non-overlapping concurrent edits when --base is given",
+      description: "Writes text to a file inside the project (creating parent folders when needed), atomically. Refuses .ohmygame, .git, ohmygame.json, symlinks and directories. With --base (the text this edit started from), performs a three-way line merge if the file on disk changed meanwhile without overlapping edits (returning merged: true and the written content), and fails with conflict when edits overlap.",
       risk: "write",
       scope: "project",
       positional: ["path"],
       input: Type.Object({
         path: Type.String({ minLength: 1, description: "The file, relative to the project, such as docs/design.md" }),
         content: Type.String({ maxLength: MAX_WRITE_BYTES, description: "The file's full UTF-8 text" }),
-        base: Type.Optional(Type.String({ maxLength: MAX_WRITE_BYTES, description: "The text this edit started from; the save is refused with conflict if the file changed since" })),
+        base: Type.Optional(Type.String({ maxLength: MAX_WRITE_BYTES, description: "The text this edit started from; non-overlapping concurrent edits are merged, overlapping ones fail with conflict" })),
       }),
       async run(input, context) {
         const root = await projectRoot(context.cwd ?? process.cwd());
         const full = await inside(root, input.path, false, true);
         const relative = relativeOf(root, full);
-        await writeLock(full.toLowerCase(), async () => {
+        const { written, merged } = await writeLock(full.toLowerCase(), async () => {
           const info = await lstat(full).catch(() => undefined);
           if (info?.isSymbolicLink()) throw new EngineError("invalid_input", `${relative} is a symbolic link and isn't written from here.`);
           if (info?.isDirectory()) throw new EngineError("invalid_input", `${relative} is a folder, not a file.`);
+          let written = input.content;
+          let merged = false;
           if (input.base !== undefined) {
+            if (!info && input.base !== "") throw new EngineError("conflict", `${relative} changed since this edit began; read it again and change that.`);
             const current = info ? await readFile(full, "utf8") : "";
-            if (current !== input.base) throw new EngineError("conflict", `${relative} changed since this edit began; read it again and change that.`);
+            if (current !== input.base) {
+              const resolved = mergeLines(input.base, current, input.content);
+              if (resolved === undefined) throw new EngineError("conflict", `${relative} changed since this edit began; read it again and change that.`);
+              written = resolved;
+              merged = true;
+            }
           }
           await mkdir(path.dirname(full), { recursive: true });
           const temporary = `${full}.${randomUUID()}.tmp`;
           try {
-            await writeFile(temporary, input.content, { flag: "wx" });
+            await writeFile(temporary, written, { flag: "wx" });
             await replaceFile(temporary, full);
           } finally {
             await rm(temporary, { force: true });
           }
+          return { written, merged };
         });
-        const bytes = Buffer.byteLength(input.content, "utf8");
-        return { text: `Saved ${relative}.`, data: { root, path: relative, bytes } };
+        const bytes = Buffer.byteLength(written, "utf8");
+        const studioDir = chosenSkillSync(root);
+        if (studioDir && isWithinPath(studioDir, full)) {
+          publish?.("skills.changed", { project: root });
+        }
+        return {
+          text: merged ? `Merged and saved ${relative}.` : `Saved ${relative}.`,
+          data: { root, path: relative, bytes, ...(merged ? { merged: true, content: written } : {}) },
+        };
       },
     }),
     defineEntry({
@@ -277,8 +327,8 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
         const to = await inside(root, path.join(path.dirname(relative), checkName(input.name)), true);
         const renamed = relativeOf(root, to);
         if (to === from) return { text: `${relative} is already called that.`, data: { root, from: relative, path: renamed } };
-        // Not over anything, not even a name that differs only in case on a case-insensitive disk.
-        if (existsSync(to) && !samePath(await realpath(to), await realpath(from))) throw new EngineError("conflict", `${renamed} is already there; give another name.`);
+        // Never overwrite an existing entry (including dangling symlinks or hard links), while allowing a case-only rename of the same entry.
+        if (await hasRenameConflict(from, to)) throw new EngineError("conflict", `${renamed} is already there; give another name.`);
         await replaceFile(from, to);
         // Media assets, canvas document/file nodes, and ohmygame.json's design/cover/icon follow the renamed path.
         const canvasMoved = await moveAssets(root, relative, renamed);

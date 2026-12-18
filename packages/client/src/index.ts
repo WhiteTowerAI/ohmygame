@@ -142,11 +142,23 @@ export class EngineClient {
     let stalled = false;
     let stall: ReturnType<typeof setTimeout> | undefined;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    const armStall = () => {
+      if (!options.stallMs) return;
+      clearTimeout(stall);
+      stall = setTimeout(() => {
+        stalled = true;
+        stop.abort();
+        void reader?.cancel().catch(() => {});
+      }, options.stallMs);
+    };
     try {
+      // Bound the initial handshake too: a half-open connection or frozen server after sleep can otherwise hang forever.
+      armStall();
       const response = await this.#fetch(`${this.url}/v1/events?since=${options.since ?? 0}`, {
         headers: { ...this.#auth(), accept: "text/event-stream" },
         signal: stop.signal,
       });
+      clearTimeout(stall);
       if (!response.ok || !response.body) {
         const payload = (await response.json().catch(() => undefined)) as { error?: ErrorBody } | undefined;
         if (payload?.error) throw new EngineCallError(payload.error);
@@ -168,13 +180,7 @@ export class EngineClient {
       const decoder = new TextDecoder();
       let buffer = "";
       for (;;) {
-        if (options.stallMs) {
-          stall = setTimeout(() => {
-            stalled = true;
-            stop.abort();
-            void reader?.cancel().catch(() => {});
-          }, options.stallMs);
-        }
+        armStall();
         const { value, done } = await reader.read();
         clearTimeout(stall);
         if (done) return;

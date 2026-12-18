@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
-import { ago, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useWorkingProjects } from "./engine.ts";
+import { ago, isGameProject, isLocal, isProjectWorking, onNewEvents, onResync, type Project, projectClient, projectDisplayName, useWorkingProjects } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
 import { ForgetProjectDialog, RenameProjectDialog } from "./pages/project-menu.tsx";
@@ -578,7 +578,7 @@ export function ProjectNavList({
           onSelect: () => void toggleProjectPin(menu.project.root),
         },
         "separator",
-        ...(!menu.project.plugin
+        ...(isGameProject(menu.project)
           ? [
               {
                 label: t("projectMenu.rename"),
@@ -643,7 +643,7 @@ export function ProjectNavList({
             setMenu({ project, x: event.clientX, y: event.clientY });
           }}
         >
-          <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
+          <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark lazy />
           {status ? (
             <span className={`sidebar-app-status is-${status}`} title={statusLabel} aria-hidden="true">
               {status === "working" ? <Spinner size={10} /> : null}
@@ -674,7 +674,7 @@ export function ProjectNavList({
         }}
       >
         <span className="sidebar-item-icon" aria-hidden="true">
-          <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />
+          <ProjectCover project={project} className="sidebar-cover" iconSize={12} mark lazy />
         </span>
         <span className="sidebar-item-label">{projectDisplayName(project)}</span>
         {status === "waiting" ? (

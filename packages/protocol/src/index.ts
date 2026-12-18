@@ -100,6 +100,8 @@ export interface InputIssue {
 export interface ErrorBody {
   code: ErrorCode;
   message: string;
+  /** Optional machine-readable sub-code so frontends can localize without matching English prose. */
+  reason?: string;
   /** A command that moves things forward, e.g. `omg account login`. */
   next?: string;
   /** Whether repeating the same call may succeed. */
@@ -164,11 +166,31 @@ export const EVENT_TYPES = [
   "plugin.changed",
   "plugin.event",
   "providers.changed",
+  "provider.auth",
   "account.changed",
   "update.changed",
   "ui.changed",
+  "config.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/** A setting in `<home>/config.json` changed (`omg config set|unset`): names only the key, never its value. */
+export interface ConfigChangedEvent {
+  key: string;
+}
+
+/** Effective telemetry state shared by the engine with local and paired frontends. */
+export interface TelemetryStatus {
+  enabled: boolean;
+  /** True when disabled by `OMG_NO_TELEMETRY` or `DO_NOT_TRACK`. */
+  envDisabled?: boolean;
+  configured: { analytics: boolean; crashes: boolean };
+  /** Anonymous per-home device identifier; present only while telemetry is enabled and configured. */
+  deviceId?: string;
+  posthogKey?: string;
+  posthogHost?: string;
+  sentryDsn?: string;
+}
 
 /** A project's folder took a new name: `omg project rename`, or its first chat message named it. Absolute paths. */
 /** The engine found a newer omg, downloaded one, or has none to offer any more. */
@@ -176,6 +198,31 @@ export interface UpdateChangedEvent {
   available?: string;
   downloaded?: string;
 }
+
+export type ProviderAuthMethodType = "oauth" | "api_key";
+
+export interface ProviderAuthMethod {
+  type: ProviderAuthMethodType;
+  label: string;
+  signedInLabel?: string;
+}
+
+export type ProviderAuthPrompt =
+  | { type: "select"; message: string; options: { id: string; label: string }[] }
+  | { type: "text" | "secret" | "manual_code"; message: string; placeholder?: string; optional?: boolean };
+
+export type ProviderAuthNotification =
+  | { type: "auth_url"; url: string; instructions?: string }
+  | { type: "device_code"; userCode: string; verificationUri: string; verificationUriComplete?: string; instructions?: string }
+  | { type: "progress"; message: string }
+  | { type: "info"; message: string; links?: { label: string; url: string }[] };
+
+export type ProviderAuthEvent =
+  | { operationId: string; provider: string; seq: number; type: "notification"; notification: ProviderAuthNotification }
+  | { operationId: string; provider: string; seq: number; type: "prompt"; promptId: string; prompt: ProviderAuthPrompt }
+  | { operationId: string; provider: string; seq: number; type: "completed" }
+  | { operationId: string; provider: string; seq: number; type: "cancelled" }
+  | { operationId: string; provider: string; seq: number; type: "error"; error: string };
 
 /** Choices made in the pages on this computer changed (`omg ui set`): the new values, null for removed ones. */
 export interface UiChangedEvent {
@@ -339,6 +386,8 @@ export type ChatAnswer = "yes" | "always" | "no";
 /** Unified permission modes mapped onto each agent's native permission / sandbox system. */
 export const CHAT_PERMISSION_MODES = ["ask", "accept-edits", "auto", "bypass"] as const;
 export type ChatPermissionMode = (typeof CHAT_PERMISSION_MODES)[number];
+/** Default permission mode for new chats when neither `chat.permission` nor `chat.auto=off` overrides it. */
+export const DEFAULT_CHAT_PERMISSION: ChatPermissionMode = "auto";
 
 /**
  * A question an agent asks the person (Claude Code's `AskUserQuestion`, Codex's `requestUserInput`). `header`: a short
@@ -416,10 +465,11 @@ export type ChatItem = { id: string; at: string } & (
   /**
    * Said by the engine: stopped, the agent quit, an error. `about` says which, for a page to word and offer what fits:
    * `stopped` (the person stopped the turn), `error`, `limit` (at a usage limit; `resets`: when it can go on),
-   * `signedOut` or `retrying` (the agent's request to its model failed and it tries again by itself; `text` is its
-   * words, changed in place for each try). Absent in chats from before it was said.
+   * `signedOut` or `retrying` (transient: the agent's request to its model failed and it tries again by itself; `text`
+   * is its words, changed in place for each try, never persisted to the chat file, and cleared with `text: ""` once the
+   * turn recovers or ends). Absent in chats from before it was said.
    */
-  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut" | "retrying"; resets?: string }
+  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut" | "retrying"; resets?: string; diagnostics?: ChatErrorDiagnostics }
   /**
    * The project files a turn changed, after it (at most 200 listed; `count` is all). `chat_undo` with this item's id
    * puts them back and sets `undone`; `chat_redo` puts the turn's versions again. `kept`: files edited since that the
@@ -464,6 +514,18 @@ export type ChatItem = { id: string; at: string } & (
    */
   | { kind: "switched"; agent: string; from: string }
 );
+
+/** Bounded, secret-free diagnostic metadata attached to failed turn notes. */
+export interface ChatErrorDiagnostics {
+  status?: number;
+  provider?: string;
+  model?: string;
+  requestId?: string;
+  proxy?: string;
+  retries?: number;
+  code?: string;
+  detail?: string;
+}
 
 /**
  * Tokens a turn used, as the agent counts them: `input` read fresh, `cacheRead` read from its prompt cache,
@@ -541,19 +603,19 @@ export interface CanvasBoardData {
   /** The board asked for, or the first; absent when there is none. */
   board?: { id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[] };
   /** The files the board's nodes made (their current versions), by asset id; `missing` when the file isn't in the project any more (the record stays, so an undo that puts it back shows it again). */
-  assets: Record<string, { path: string; name: string; missing?: true }>;
+  assets: Record<string, { path: string; name: string; bytes?: number; mtimeMs?: number; width?: number; height?: number; missing?: true }>;
   /** Each node's latest generation. */
-  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string; jobId?: string }>;
+  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string; jobId?: string; by?: "agent" }>;
   /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */
-  versions: Record<string, { assetId: string; at: string }[]>;
+  versions: Record<string, { assetId: string; at: string; by?: "agent" }[]>;
   /** The board's document nodes' files, by project-relative path: their Markdown (truncated when very long) or `missing` when the file is gone. */
   documents: Record<string, { markdown?: string; truncated?: boolean; missing?: true }>;
   /** The game's main design document's project-relative path (`design` in ohmygame.json), when set and present. */
   mainDocument?: string;
   /** The board's table nodes' tables, by table id (.ohmygame/canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
   tables: Record<string, CanvasTable>;
-  /** The board's file nodes' files and folders, by project path: a file's bytes, how many things a folder holds, or missing. */
-  files: Record<string, { bytes?: number; items?: number; missing?: true }>;
+  /** The board's file nodes' files and folders, by project path: a file's bytes and mtime, how many things a folder holds, or missing. */
+  files: Record<string, { bytes?: number; mtimeMs?: number; items?: number; missing?: true }>;
   /** Files that couldn't be read, said for a person. What could be read is still there. */
   issues: string[];
 }
@@ -700,6 +762,39 @@ export function projectSymbol(name: string, chosen?: { icon?: string; tone?: num
     icon: icon ?? PROJECT_SYMBOLS[hash % PROJECT_SYMBOLS.length]!,
     tone: Number.isInteger(tone) && tone! >= 0 && tone! < PROJECT_TONES ? tone! : (hash >>> 16) % PROJECT_TONES,
   };
+}
+
+/** Compares two semver strings (`1` when `a > b`, `-1` when `a < b`, `0` when equal); pre-releases come before releases. */
+export function compareVersion(a: string, b: string): number {
+  const parse = (version: string) => {
+    const trimmed = version.trim().replace(/^v/, "");
+    const plus = trimmed.indexOf("+");
+    const clean = plus === -1 ? trimmed : trimmed.slice(0, plus);
+    const dash = clean.indexOf("-");
+    const main = dash === -1 ? clean : clean.slice(0, dash);
+    const pre = dash === -1 ? undefined : clean.slice(dash + 1);
+    return { parts: main.split(".").map((part) => Number.parseInt(part, 10) || 0), pre };
+  };
+  const one = parse(a);
+  const other = parse(b);
+  for (let index = 0; index < Math.max(one.parts.length, other.parts.length); index++) {
+    const difference = (one.parts[index] ?? 0) - (other.parts[index] ?? 0);
+    if (difference) return difference > 0 ? 1 : -1;
+  }
+  if (one.pre === other.pre) return 0;
+  if (one.pre === undefined) return 1;
+  if (other.pre === undefined) return -1;
+  const mine = one.pre.split(".");
+  const theirs = other.pre.split(".");
+  for (let index = 0; index < Math.min(mine.length, theirs.length); index++) {
+    const [left = "", right = ""] = [mine[index], theirs[index]];
+    if (left === right) continue;
+    const [x, y] = [/^\d+$/.test(left) ? Number(left) : undefined, /^\d+$/.test(right) ? Number(right) : undefined];
+    if (x !== undefined && y !== undefined) return x > y ? 1 : -1;
+    if (x !== undefined || y !== undefined) return y !== undefined ? 1 : -1;
+    return left > right ? 1 : -1;
+  }
+  return mine.length === theirs.length ? 0 : mine.length > theirs.length ? 1 : -1;
 }
 
 /** How big a canvas table can be. */

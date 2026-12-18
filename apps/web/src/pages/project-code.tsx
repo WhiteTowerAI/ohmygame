@@ -1,8 +1,9 @@
 // The project page's Code panel: the file tree, a file's view and its Git changes.
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { HighlightedCode } from "../highlighted-code.tsx";
-import { fileUrl, projectClient } from "../engine.ts";
+import { fileUrl, fileVersion, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
+import { useVirtualRows } from "../list-window.tsx";
 import {
   ChevronLeft,
   ChevronRight,
@@ -27,7 +28,7 @@ import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, useToast } from 
 import { ModelView, viewable } from "./model-view.tsx";
 import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
-import { type ProjectFile } from "./project.tsx";
+import type { ProjectFile } from "./project.tsx";
 
 interface FolderNode {
   path: string;
@@ -43,6 +44,23 @@ export const MEDIA: Record<string, "image" | "audio" | "video"> = { png: "image"
 
 /** What the viewer reads at most; more shows "(truncated)". */
 const TEXT_LIMIT = 512 * 1024;
+
+/** Decodes a text file preview cleanly, holding back an incomplete trailing UTF-8 sequence when truncated. */
+export function decodeTextPreview(
+  bytes: Uint8Array,
+  truncated: boolean,
+  limit = TEXT_LIMIT,
+): { content: string; truncated: boolean; binary: boolean } {
+  const isTruncated = truncated || bytes.length > limit;
+  const slice = bytes.length > limit ? bytes.subarray(0, limit) : bytes;
+  const binary = slice.subarray(0, 8000).includes(0);
+  if (binary) return { content: "", truncated: isTruncated, binary: true };
+  // `{ stream: isTruncated }` buffers any partial multi-byte character cut at the byte limit instead of emitting U+FFFD.
+  const content = new TextDecoder("utf-8").decode(slice, { stream: isTruncated });
+  return { content, truncated: isTruncated, binary: false };
+}
+/** Fixed height of a row in `.file-tree` (matches `.file-tree-row` in `app.css`). */
+const TREE_ROW_HEIGHT = 24;
 
 /** A file's icon from its extension, tinted with the kind of file it is, as OhMyGame's code panel. Whole class names: the
  * style copy keeps the classes the code names. */
@@ -103,10 +121,15 @@ export function CodePanel({
   const changed = useMemo(() => new Map((changes ?? []).map((item) => [item.path, item.change])), [changes]);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number; target?: FileTarget }>();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const [activePath, setActivePath] = useState<string | undefined>(selected);
+  const treeId = useId();
+  const pendingScroll = useRef<string | undefined>(undefined);
   // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
   useEffect(() => {
     if (!selected) return;
     setView("files");
+    setActivePath(selected);
+    pendingScroll.current = selected;
     if (!selected.includes("/")) return;
     const parts = selected.split("/").slice(0, -1);
     setOpen((current) => new Set([...current, ...parts.map((_, index) => parts.slice(0, index + 1).join("/"))]));
@@ -114,6 +137,13 @@ export function CodePanel({
   const [width, setWidth] = useState(240);
   const [compactPane, setCompactPane] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const resizing = useRef<{ x: number; start: number; max: number; width: number } | null>(null);
+  useEffect(
+    () => () => {
+      box.current?.style.removeProperty("--drag-file-explorer-width");
+    },
+    [],
+  );
   useEffect(() => {
     const element = box.current;
     if (!element) return;
@@ -150,6 +180,20 @@ export function CodePanel({
   }, [files, folders]);
   const term = filter.trim().toLocaleLowerCase();
   const rows = useMemo(() => treeRows(tree, term, open), [tree, term, open]);
+  const treeVirtual = useVirtualRows({ count: rows.length, rowHeight: TREE_ROW_HEIGHT, overscan: 12 });
+  const resetTreeScroll = treeVirtual.reset;
+  const scrollTreeTo = treeVirtual.scrollToIndex;
+  useEffect(() => {
+    resetTreeScroll();
+  }, [term, resetTreeScroll]);
+  useEffect(() => {
+    const target = pendingScroll.current;
+    if (!target || changing) return;
+    const index = rows.findIndex((row) => row.path === target);
+    if (index < 0) return;
+    pendingScroll.current = undefined;
+    scrollTreeTo(index);
+  }, [rows, selected, changing, scrollTreeTo]);
   const file = files?.find((each) => each.path === selected);
   const toggle = (path: string) =>
     setOpen((current) => {
@@ -161,8 +205,23 @@ export function CodePanel({
   const compact = narrow || compactPane;
   const showFile = compact && (changing ? !!changePath : !!file);
   const shownChanges = (changes ?? []).filter((item) => item.path.toLocaleLowerCase().includes(term));
+  const visibleRows = rows.slice(treeVirtual.start, treeVirtual.end);
+  const activeIndex = activePath ? rows.findIndex((row) => row.path === activePath) : -1;
+  const focusRow = (index: number) => {
+    const target = rows[index];
+    if (!target) return;
+    setActivePath(target.path);
+    scrollTreeTo(index);
+  };
+  const finishResize = () => {
+    const drag = resizing.current;
+    if (!drag) return;
+    resizing.current = null;
+    box.current?.style.removeProperty("--drag-file-explorer-width");
+    if (drag.width !== width) setWidth(drag.width);
+  };
   return (
-    <div className="code-view" ref={box} style={{ "--file-explorer-width": `${width}px` } as CSSProperties}>
+    <div className="code-view" ref={box} style={{ "--file-explorer-width": `var(--drag-file-explorer-width, ${width}px)` } as CSSProperties}>
       <div className="file-explorer" hidden={showFile}>
         {git && ("failed" in git || git.available) ? (
           <div className="file-explorer-views">
@@ -227,56 +286,120 @@ export function CodePanel({
           </div>
         ) : null}
         <div
+          ref={treeVirtual.ref}
           hidden={changing}
           className="file-tree scroll-on-hover"
           role="tree"
+          tabIndex={0}
           aria-label={t("panels.files")}
+          aria-activedescendant={activeIndex >= treeVirtual.start && activeIndex < treeVirtual.end ? `${treeId}-row-${activeIndex}` : undefined}
+          onScroll={treeVirtual.onScroll}
+          onKeyDown={(event) => {
+            if (!rows.length || event.metaKey || event.ctrlKey || event.altKey) return;
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              focusRow(Math.min(rows.length - 1, activeIndex + 1));
+            } else if (event.key === "ArrowUp") {
+              event.preventDefault();
+              focusRow(activeIndex <= 0 ? 0 : activeIndex - 1);
+            } else if (event.key === "Home") {
+              event.preventDefault();
+              focusRow(0);
+            } else if (event.key === "End") {
+              event.preventDefault();
+              focusRow(rows.length - 1);
+            } else if (event.key === "ArrowRight" && activeIndex >= 0) {
+              const row = rows[activeIndex]!;
+              if (row.folder) {
+                event.preventDefault();
+                if (!term && !open.has(row.path)) toggle(row.path);
+                else if (rows[activeIndex + 1] && rows[activeIndex + 1]!.depth > row.depth) focusRow(activeIndex + 1);
+              }
+            } else if (event.key === "ArrowLeft" && activeIndex >= 0) {
+              const row = rows[activeIndex]!;
+              if (row.folder && !term && open.has(row.path)) {
+                event.preventDefault();
+                toggle(row.path);
+              } else if (row.depth > 0) {
+                const parent = row.path.slice(0, row.path.lastIndexOf("/"));
+                const parentIndex = rows.findIndex((candidate) => candidate.path === parent);
+                if (parentIndex >= 0) {
+                  event.preventDefault();
+                  focusRow(parentIndex);
+                }
+              }
+            } else if ((event.key === "Enter" || event.key === " ") && activeIndex >= 0) {
+              event.preventDefault();
+              const row = rows[activeIndex]!;
+              if (row.folder) toggle(row.path);
+              else onSelect(row.path);
+            }
+          }}
           onContextMenu={(event) => {
             event.preventDefault();
             const row = (event.target as HTMLElement).closest<HTMLElement>("[data-path]");
             setMenuAt({ x: event.clientX, y: event.clientY, ...(row ? { target: { path: row.dataset.path!, folder: row.dataset.folder === "true" } } : {}) });
           }}
         >
-          {rows.map(({ depth, folder, path, name }) => (
-            <div key={path} className="file-tree-row" role="treeitem" data-path={path} data-folder={folder} aria-expanded={folder ? !!term || open.has(path) : undefined} aria-selected={!folder && path === selected}>
+          {treeVirtual.top > 0 ? <div aria-hidden="true" style={{ height: treeVirtual.top }} /> : null}
+          {visibleRows.map(({ depth, folder, path, name }, offset) => {
+            const index = treeVirtual.start + offset;
+            return (
               <div
-                className={`file-tree-node${!folder && path === selected ? " file-tree-node-selected" : ""}`}
-                style={{ paddingLeft: depth * 12 }}
-                title={path}
-                onClick={() => (folder ? toggle(path) : onSelect(path))}
+                key={path}
+                id={`${treeId}-row-${index}`}
+                className="file-tree-row"
+                role="treeitem"
+                data-path={path}
+                data-folder={folder}
+                aria-expanded={folder ? !!term || open.has(path) : undefined}
+                aria-selected={!folder && path === selected}
               >
-                {folder ? (
-                  <button type="button" tabIndex={-1} className={`file-tree-toggle${term || open.has(path) ? " file-tree-toggle-open" : ""}`} aria-label={name}>
-                    <ChevronRight size="sm" aria-hidden="true" />
-                  </button>
-                ) : (
-                  <span className="file-tree-spacer" />
-                )}
-                {folder ? (
-                  term || open.has(path) ? (
-                    <FolderOpen className="file-tree-folder-icon" size="sm" aria-hidden="true" />
+                <div
+                  className={`file-tree-node${!folder && path === selected ? " file-tree-node-selected" : ""}${path === activePath ? " file-tree-node-active" : ""}`}
+                  style={{ paddingLeft: depth * 12 }}
+                  title={path}
+                  onClick={() => {
+                    setActivePath(path);
+                    treeVirtual.nodeRef.current?.focus({ preventScroll: true });
+                    if (folder) toggle(path);
+                    else onSelect(path);
+                  }}
+                >
+                  {folder ? (
+                    <button type="button" tabIndex={-1} className={`file-tree-toggle${term || open.has(path) ? " file-tree-toggle-open" : ""}`} aria-label={name}>
+                      <ChevronRight size="sm" aria-hidden="true" />
+                    </button>
                   ) : (
-                    <Folder className="file-tree-folder-icon" size="sm" aria-hidden="true" />
-                  )
-                ) : (
-                  (() => {
-                    const { icon: Icon, tone } = fileIcon(name);
-                    return <Icon className={`file-tree-file-icon ${tone}`} size={14} aria-hidden="true" />;
-                  })()
-                )}
-                {(() => {
-                  const mark = folder ? undefined : changed.get(path);
-                  return mark === "added" || mark === "modified" ? (
-                    <span className={`file-tree-git-${mark}`} title={t(mark === "added" ? "files.gitAdded" : "files.gitModified")}>
-                      {name}
-                    </span>
+                    <span className="file-tree-spacer" />
+                  )}
+                  {folder ? (
+                    term || open.has(path) ? (
+                      <FolderOpen className="file-tree-folder-icon" size="sm" aria-hidden="true" />
+                    ) : (
+                      <Folder className="file-tree-folder-icon" size="sm" aria-hidden="true" />
+                    )
                   ) : (
-                    <span>{name}</span>
-                  );
-                })()}
+                    (() => {
+                      const { icon: Icon, tone } = fileIcon(name);
+                      return <Icon className={`file-tree-file-icon ${tone}`} size={14} aria-hidden="true" />;
+                    })()
+                  )}
+                  {(() => {
+                    const mark = folder ? undefined : changed.get(path);
+                    return mark === "added" || mark === "modified" ? (
+                      <span className={`file-tree-git-${mark}`} title={t(mark === "added" ? "files.gitAdded" : "files.gitModified")}>
+                        {name}
+                      </span>
+                    ) : (
+                      <span>{name}</span>
+                    );
+                  })()}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
+          {treeVirtual.bottom > 0 ? <div aria-hidden="true" style={{ height: treeVirtual.bottom }} /> : null}
         </div>
         <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target) : []} onClose={() => setMenuAt(undefined)} />
       </div>
@@ -286,20 +409,25 @@ export function CodePanel({
           role="separator"
           aria-label={t("files.resize")}
           aria-orientation="vertical"
+          aria-valuenow={width}
+          aria-valuemin={140}
+          aria-valuemax={480}
           onPointerDown={(event) => {
-            if (!event.isPrimary || event.button !== 0) return;
+            if (!event.isPrimary || event.button !== 0 || !box.current) return;
             event.preventDefault();
-            const target = event.currentTarget;
-            target.setPointerCapture(event.pointerId);
-            const start = { x: event.clientX, width: target.previousElementSibling!.getBoundingClientRect().width, maximum: Math.max(140, Math.min(480, box.current!.clientWidth - 241)) };
-            const move = (moved: PointerEvent) => setWidth(Math.round(Math.max(140, Math.min(start.maximum, start.width + moved.clientX - start.x))));
-            const stop = () => {
-              target.removeEventListener("pointermove", move);
-              target.removeEventListener("lostpointercapture", stop);
-            };
-            target.addEventListener("pointermove", move);
-            target.addEventListener("lostpointercapture", stop);
+            const start = event.currentTarget.previousElementSibling!.getBoundingClientRect().width;
+            resizing.current = { x: event.clientX, start, max: Math.max(140, Math.min(480, box.current.clientWidth - 241)), width: Math.round(start) };
+            event.currentTarget.setPointerCapture(event.pointerId);
           }}
+          onPointerMove={(event) => {
+            const drag = resizing.current;
+            if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+            drag.width = Math.round(Math.max(140, Math.min(drag.max, drag.start + event.clientX - drag.x)));
+            box.current?.style.setProperty("--drag-file-explorer-width", `${drag.width}px`);
+          }}
+          onPointerUp={finishResize}
+          onPointerCancel={finishResize}
+          onLostPointerCapture={finishResize}
         />
       )}
       <div className="file-content" aria-label={changing ? changePath : file?.path} hidden={compact && !showFile}>
@@ -377,8 +505,7 @@ function treeRows(top: FolderNode, term: string, open: Set<string>): { depth: nu
 
 /** One file as OhMyGame's code panel shows it. */
 /** A video in the code panel, as OhMyGame's: it plays and trims in place; the kept part is saved beside it and opened. */
-function FileVideo({ root, path, onSaved }: { root: string; path: string; onSaved: (path: string) => void }) {
-  const url = fileUrl(root, path);
+function FileVideo({ root, path, url, onSaved }: { root: string; path: string; url: string; onSaved: (path: string) => void }) {
   const load = useCallback(() => videoFile(url, path), [url, path]);
   return <VideoTrimmer url={url} label={nameOf(path)} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />;
 }
@@ -402,32 +529,53 @@ function FileView({
   onQuote?: (text: string) => void;
   onOpenInDesign?: (path: string) => void;
 }) {
-  const url = fileUrl(root, file.path);
+  const url = fileUrl(root, file.path, fileVersion(file));
   const media = MEDIA[extensionOf(file.path)];
   const isMarkdown = isMarkdownFile(file.path);
   const client = useMemo(() => projectClient(root), [root]);
   const toast = useToast();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const loadedPath = useRef<string | undefined>(undefined);
   const [text, setText] = useState<{ content: string; truncated: boolean; binary: boolean } | "failed">();
   useEffect(() => {
     if (media || viewable(file.path) || isMarkdown) return;
     let current = true;
-    void fetch(url, { cache: "no-store", headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` } })
+    const controller = new AbortController();
+    if (loadedPath.current !== file.path) {
+      loadedPath.current = undefined;
+      setText(undefined);
+    }
+    void fetch(url, { cache: "no-store", headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` }, signal: controller.signal })
       .then(async (response) => {
         if (!response.ok) throw new Error(String(response.status));
         const bytes = new Uint8Array(await response.arrayBuffer());
-        const binary = bytes.subarray(0, 8000).includes(0);
-        const content = new TextDecoder().decode(bytes.subarray(0, TEXT_LIMIT));
-        if (current) setText({ content, truncated: file.size > TEXT_LIMIT, binary });
+        const rangeTotal = Number(response.headers.get("content-range")?.split("/")[1]);
+        const truncated = file.size > TEXT_LIMIT || (Number.isFinite(rangeTotal) && rangeTotal > TEXT_LIMIT) || bytes.length > TEXT_LIMIT;
+        const decoded = decodeTextPreview(bytes, truncated);
+        if (current) {
+          loadedPath.current = file.path;
+          setText(decoded);
+        }
       })
-      .catch(() => current && setText("failed"));
+      .catch((cause: unknown) => {
+        if (!current || (cause instanceof DOMException && cause.name === "AbortError")) return;
+        // Preserve already-displayed content on a transient refresh failure rather than wiping the view blank.
+        if (loadedPath.current === file.path) {
+          toastRef.current({ title: t("files.failed"), tone: "danger" });
+        } else {
+          setText("failed");
+        }
+      });
     return () => {
       current = false;
+      controller.abort();
     };
   }, [url, media, isMarkdown, file.path, file.size, file.modifiedAt]);
   if (media)
     return (
       <div className="workspace-media-preview">
-        {media === "image" ? <img src={url} alt={nameOf(file.path)} /> : media === "audio" ? <audio src={url} controls /> : <FileVideo root={root} path={file.path} onSaved={onOpen} />}
+        {media === "image" ? <img src={url} alt={nameOf(file.path)} /> : media === "audio" ? <audio src={url} controls /> : <FileVideo root={root} path={file.path} url={url} onSaved={onOpen} />}
       </div>
     );
   if (viewable(file.path))
@@ -526,8 +674,4 @@ function GitDiff({ root, path, first, reload, narrow, onBack }: { root: string; 
       <div className="git-diff-content scroll-on-hover">{body}</div>
     </>
   );
-}
-
-export function size(bytes: number): string {
-  return bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }

@@ -37,7 +37,10 @@ async function check(host, file) {
   const walk = (list) => {
     for (const layer of list ?? []) {
       if (layer.type === "group") walk(layer.layers);
-      else layers.push(layer.type === "objectgroup" ? `${layer.name} (${(layer.objects ?? []).length} objects)` : `${layer.name} (${layer.type === "tilelayer" ? "tiles" : layer.type})`);
+      else {
+        const count = (layer.objects ?? []).length;
+        layers.push(layer.type === "objectgroup" ? `${layer.name} (${count} object${count === 1 ? "" : "s"})` : `${layer.name} (${layer.type === "tilelayer" ? "tiles" : layer.type})`);
+      }
     }
   };
   walk(map.layers);
@@ -52,7 +55,8 @@ export default [
     async run(_input, host) {
       const executable = await host.which("tiled");
       if (!executable) return { text: MISSING, data: { found: false } };
-      const { output } = await host.run("tiled", ["--version"], { timeoutMs: 30_000 });
+      const { exitCode, output } = await host.run("tiled", ["--version"], { timeoutMs: 30_000 });
+      if (exitCode !== 0) throw new Error(`Tiled (${executable}) failed to start (exit ${exitCode}):\n${output.trim().slice(-1000)}`);
       const version = output.trim().split("\n").at(-1) ?? "";
       return { text: `${version}: ${executable}`, data: { found: true, executable, version } };
     },

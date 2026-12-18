@@ -1,7 +1,7 @@
 {
   "name": "minimax",
   "displayName": "MiniMax",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": {"en": "MiniMax (Hailuo) videos from a prompt, first and last frames or reference pictures, on your MiniMax account", "zh-CN": "MiniMax（海螺）用文字、首尾帧或参考图生成视频，使用你的 MiniMax 账号"},
   "try": [{"en": "Make a 6-second trailer shot of the ship flying through the asteroid field.", "zh-CN": "做一段 6 秒的预告镜头：飞船穿过小行星带。"}],
   "icon": "assets/icon.svg",

@@ -18,7 +18,8 @@ export { Account, type AccountAccess, type AccountUser } from "./account/module.
 export { pluginsModule } from "./plugins/module.ts";
 export { skillsModule } from "./skills/module.ts";
 export { githubModule } from "./github/module.ts";
-export { PROVIDERS, providerKeys, providersModule, type ProviderKind, type ProviderSpec } from "./providers/module.ts";
+export { PROVIDERS, providerKeys, providersModule, type ProviderKind, type ProviderSpec, type ProvidersModuleOptions } from "./providers/module.ts";
+export type { PiRuntimeLike } from "./providers/pi-runtime.ts";
 export { generateModule, entryModels, GEN_MEDIA, type GenMedia, type Model } from "./generate/module.ts";
 export { shareModule } from "./share/module.ts";
 export { buildGame, gameContents, writeZip, MAX_SHARE_BYTES, type GameContents } from "./share/pack.ts";

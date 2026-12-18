@@ -1,8 +1,8 @@
 {
   "name": "hyper3d",
   "displayName": "Hyper3D Rodin",
-  "version": "0.1.1",
-  "description": {"en": "Hyper3D Rodin 3D models from a prompt or pictures, on your Hyper3D account", "zh-CN": "Hyper3D Rodin 用文字或图片生成 3D 模型，使用你的 Hyper3D 账号"},
+  "version": "0.2.0",
+  "description": {"en": "Hyper3D Rodin 3D models, retexturing and balance on your Hyper3D account", "zh-CN": "Hyper3D Rodin 用文字或图片生成 3D 模型、重绘贴图并查询余额，使用你的 Hyper3D 账号"},
   "try": [{"en": "Make a 3D model of a friendly robot mascot from the picture on the canvas.", "zh-CN": "照画布上的图片做一个友好的机器人吉祥物 3D 模型。"}],
   "icon": "assets/icon.svg",
   "secrets": {

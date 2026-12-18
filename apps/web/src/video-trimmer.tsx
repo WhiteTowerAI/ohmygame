@@ -213,7 +213,7 @@ export function VideoDialog({ root, path, details, nav, onClose, onSaved }: { ro
   const name = path.slice(path.lastIndexOf("/") + 1);
   const load = useCallback(() => videoFile(url, path), [url, path]);
   return (
-    <Dialog open size="lg" title={name} nav={nav} onClose={onClose}>
+    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} backdropClassName="ui-backdrop-viewer">
       <VideoTrimmer key={url} url={url} label={name} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />
       {details}
     </Dialog>
