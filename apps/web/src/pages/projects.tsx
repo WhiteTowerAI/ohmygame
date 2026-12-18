@@ -5,7 +5,8 @@ import { type DragEvent, type FormEvent, type MouseEvent, type ReactNode, useEff
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
-import { ago, engine, isGameProject, isProjectWorking, onNewEvents, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
+import { ago, engine, isGameProject, isProjectWorking, onNewEvents, prepareProjectExport, type Project, projectClient, projectDisplayName, upload, useWorkingProjects } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
 import { cachedProjectCount, follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
@@ -22,23 +23,8 @@ import { Generating } from "./parts.tsx";
 import type { Check as DoctorCheck } from "./settings-agents.tsx";
 import { GameIcon } from "../game-icon.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
+import { useListPage } from "../list-window.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
-
-/** Extracts the server-chosen filename from a Content-Disposition header (`filename*` preferred over `filename`). */
-function downloadFilename(disposition: string | null, fallback: string): string {
-  if (disposition) {
-    const utf8 = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)?.[1];
-    if (utf8) {
-      try {
-        const decoded = decodeURIComponent(utf8.trim());
-        if (decoded) return decoded;
-      } catch {}
-    }
-    const quoted = /filename\s*=\s*"([^"]+)"/i.exec(disposition)?.[1] ?? /filename\s*=\s*([^;\s]+)/i.exec(disposition)?.[1];
-    if (quoted) return quoted;
-  }
-  return fallback;
-}
 
 export interface ProjectSelection {
   selecting: boolean;
@@ -79,6 +65,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const shown = projects
     ?.filter((project) => isGameProject(project) && (!needle || projectDisplayName(project).toLowerCase().includes(needle) || project.name.toLowerCase().includes(needle)))
     .sort((left, right) => (sort === "name" ? projectDisplayName(left).localeCompare(projectDisplayName(right), language()) : right.lastUsedAt.localeCompare(left.lastUsedAt)));
+  const page = useListPage(shown?.length ?? 0, { keepAs: "projects-list" });
   const selection = useProjectsSelection(shown ?? []);
   return (
     <PageFrame active="projects">
@@ -185,24 +172,30 @@ export function Projects({ paid }: { paid: Set<string> }) {
         ) : shown!.length === 0 ? (
           <Empty fill icon={<Search size="md" />} title={t("projects.noMatch", { query: query.trim() })} />
         ) : layout === "grid" ? (
-          <div className={`projects-grid${selection.selecting ? " is-selecting" : ""}`}>
-            {shown!.map((project) => (
-              <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} />
-            ))}
-          </div>
-        ) : (
-          <div className={`projects-list${selection.selecting ? " is-selecting" : ""}`} role="list" aria-label={t("sidebar.projects")}>
-            <div className="projects-list-head" aria-hidden="true">
-              <span />
-              <span>{t("projects.name")}</span>
-              <span>{t("projects.updated")}</span>
+          <>
+            <div className={`projects-grid${selection.selecting ? " is-selecting" : ""}`}>
+              {shown!.slice(0, page.limit).map((project, index) => (
+                <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} lazy={index >= 8} />
+              ))}
             </div>
-            {shown!.map((project) => (
-              <div key={project.root} role="listitem">
-                <ProjectRow project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} />
+            {page.more}
+          </>
+        ) : (
+          <>
+            <div className={`projects-list${selection.selecting ? " is-selecting" : ""}`} role="list" aria-label={t("sidebar.projects")}>
+              <div className="projects-list-head" aria-hidden="true">
+                <span />
+                <span>{t("projects.name")}</span>
+                <span>{t("projects.updated")}</span>
               </div>
-            ))}
-          </div>
+              {shown!.slice(0, page.limit).map((project, index) => (
+                <div key={project.root} role="listitem">
+                  <ProjectRow project={project} working={isProjectWorking(working, project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} lazy={index >= 8} />
+                </div>
+              ))}
+            </div>
+            {page.more}
+          </>
         )}
         {dropping ? (
           <div className="projects-drop-overlay" role="status">
@@ -288,30 +281,32 @@ function useProjectsSelection(visible: Project[]) {
   const exportChosen = async () => {
     const targets = chosen.filter((project) => !project.missing);
     if (!targets.length) return;
-    let exported = 0;
-    const failed: string[] = [];
+    const byRoot = new Map(targets.map((project) => [project.root, project]));
     setWork({ kind: "export", done: 0, total: targets.length });
-    for (const [index, project] of targets.entries()) {
-      try {
-        const response = await fetch(`/v1/project-export?${new URLSearchParams({ root: project.root })}`);
-        if (!response.ok) throw new Error(`${response.status}`);
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = downloadFilename(response.headers.get("content-disposition"), `${project.name}.zip`);
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 10_000);
-        exported += 1;
-        if (index + 1 < targets.length) await new Promise((resolve) => setTimeout(resolve, 150));
-      } catch {
-        failed.push(projectDisplayName(project));
+    try {
+      const prepared = await prepareProjectExport(targets.map((project) => project.root));
+      setWork({ kind: "export", done: targets.length, total: targets.length });
+      const link = document.createElement("a");
+      link.href = `/v1/project-export?${new URLSearchParams({ ticket: prepared.ticket })}`;
+      link.click();
+      if (prepared.exported.length) toast({ title: t("projects.exportedMany", { count: prepared.exported.length }) });
+      if (prepared.failed.length) {
+        const names = prepared.failed.map((root) => {
+          const project = byRoot.get(root);
+          return project ? projectDisplayName(project) : pathName(root);
+        });
+        toast({ title: t("projects.exportFailed", { names: names.join(", ") }), tone: "danger" });
       }
-      setWork({ kind: "export", done: index + 1, total: targets.length });
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : undefined;
+      toast({
+        title: t("projects.exportFailed", { names: targets.map(projectDisplayName).join(", ") }),
+        ...(reason ? { description: reason } : {}),
+        tone: "danger",
+      });
+    } finally {
+      setWork(undefined);
     }
-    setWork(undefined);
-    if (exported) toast({ title: t("projects.exportedMany", { count: exported }) });
-    if (failed.length) toast({ title: t("projects.exportFailed", { names: failed.join(", ") }), tone: "danger" });
   };
 
   const removeChosen = async () => {
@@ -454,12 +449,12 @@ export function ProjectCardSkeleton() {
   );
 }
 
-export function ProjectCard({ project, working = false, waiting = false, selection }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection }) {
+export function ProjectCard({ project, working = false, waiting = false, selection, lazy = false, priority = false }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection; lazy?: boolean; priority?: boolean }) {
   const display = projectDisplayName(project);
   const body = (
     <>
       <span className="project-card-preview" aria-hidden="true">
-        <ProjectCover project={project} className="project-card-cover" iconSize={38} />
+        <ProjectCover project={project} className="project-card-cover" iconSize={38} lazy={lazy} priority={priority} />
       </span>
       <span className="project-card-meta">
         <span className="project-card-copy">
@@ -550,13 +545,13 @@ function LayoutIcon({ label, children }: { label: string; children: ReactNode })
 }
 
 /** A project as a row of the list layout (OhMyGame's ProjectRow), without the type column. */
-function ProjectRow({ project, working = false, waiting = false, selection }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection }) {
+function ProjectRow({ project, working = false, waiting = false, selection, lazy = false }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection; lazy?: boolean }) {
   const display = projectDisplayName(project);
   const { menu, dialogs } = useProjectMenu(project, () => navigate(projectPath(project)));
   const inside = (
     <>
       <span className="project-card-preview" aria-hidden="true">
-        <ProjectCover project={project} className="project-card-cover" iconSize={18} />
+        <ProjectCover project={project} className="project-card-cover" iconSize={18} lazy={lazy} />
       </span>
       <span className="project-card-title">
         <span className="project-card-name" title={display}>
@@ -686,8 +681,6 @@ async function droppedSources(transfer: DataTransfer): Promise<Source[] | string
   return found;
 }
 
-const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
-
 function uniqueSlug(name: string, taken: Set<string>): string {
   const base = slugOf(name);
   let candidate = base;
@@ -717,8 +710,8 @@ function mergeSources(current: Source[], incoming: Source[]): Source[] {
 }
 
 function sourceDetail(item: Source): string {
-  if ("zip" in item) return fileSize(item.zip.size);
-  if ("zipPath" in item) return fileSize(item.size);
+  if ("zip" in item) return formatBytes(item.zip.size);
+  if ("zipPath" in item) return formatBytes(item.size);
   if ("path" in item) return item.path;
   return item.files.length === 1 ? t("newProject.oneFile") : t("newProject.files", { count: item.files.length });
 }

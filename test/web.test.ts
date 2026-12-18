@@ -1,25 +1,34 @@
 // The engine as a web server: the app, browser sign-in, and GET /v1/files.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, within } from "../apps/web/src/paths.ts";
+import { formatBytes } from "../apps/web/src/format.ts";
+import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
+import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
 import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, resetChatDraftsForTest, writeChatDraft } from "../apps/web/src/pages/chat-drafts.ts";
 import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
-import type { ChatItem } from "../packages/protocol/src/index.ts";
+import type { CanvasBoardData, ChatItem } from "../packages/protocol/src/index.ts";
 import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
-import { GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
+import { GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
+import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
+import { canvasDownloadName, fitMediaSize, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, parseCanvasViews, pinchedViewport, putCanvasView, shouldSubmitCanvasPrompt } from "../apps/web/src/pages/canvas-view.ts";
 import { splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
+import enLocale from "../apps/web/src/locales/en.ts";
+import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
@@ -296,17 +305,58 @@ describe("web UI", () => {
     expect(samePath("/games/ship", "/games/Ship")).toBe(false);
   });
 
-  test("GET /v1/files serves known projects' files only", async () => {
+  test("GET /v1/files serves known projects' files only and honors ETag/304 and ?v= immutable caching", async () => {
     const game = path.join(home, "game");
     mkdirSync(path.join(game, "assets"), { recursive: true });
-    writeFileSync(path.join(game, "assets", "ship 1.png"), "png");
+    const shipPath = path.join(game, "assets", "ship 1.png");
+    writeFileSync(shipPath, "png");
     writeFileSync(path.join(game, "assets", "intro.mov"), "MOV");
     writeFileSync(path.join(home, "secret.txt"), "secret");
-    const files = (root: string, file: string) => fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file })}`, { headers: { authorization: `Bearer ${engine.token}` } });
+    const files = (root: string, file: string, extra: Record<string, string> = {}, headers: Record<string, string> = {}) =>
+      fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file, ...extra })}`, { headers: { authorization: `Bearer ${engine.token}`, ...headers } });
     expect((await files(game, "assets/ship 1.png")).status).toBe(404);
     await tokenClient(game).run("project_init", {});
+
+    // Unversioned request gets ETag + private, no-cache and honors If-None-Match -> 304.
     const image = await files(game, "assets/ship 1.png");
-    expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
+    const info = statSync(shipPath);
+    const expectedVersion = `${Math.trunc(info.mtimeMs)}-${info.size}`;
+    const expectedEtag = `W/"${info.size}-${Math.trunc(info.mtimeMs)}"`;
+    expect([image.status, image.headers.get("content-type"), image.headers.get("etag"), image.headers.get("cache-control"), await image.text()]).toEqual([
+      200,
+      "image/png",
+      expectedEtag,
+      "private, no-cache",
+      "png",
+    ]);
+    const notModified = await files(game, "assets/ship 1.png", {}, { "if-none-match": expectedEtag });
+    expect([notModified.status, notModified.headers.get("etag"), notModified.headers.get("cache-control"), await notModified.text()]).toEqual([
+      304,
+      expectedEtag,
+      "private, no-cache",
+      "",
+    ]);
+
+    // Matching ?v= (including revision derived from project_assets) returns immutable caching.
+    const listed = ((await tokenClient(game).run("project_assets", {})).data as { assets: { path: string; size: number; modifiedAt: string }[] }).assets;
+    const shipAsset = listed.find((asset) => asset.path === "assets/ship 1.png")!;
+    expect(`${Date.parse(shipAsset.modifiedAt)}-${shipAsset.size}`).toBe(expectedVersion);
+    const immutable = await files(game, "assets/ship 1.png", { v: expectedVersion });
+    expect([immutable.status, immutable.headers.get("etag"), immutable.headers.get("cache-control"), await immutable.text()]).toEqual([
+      200,
+      expectedEtag,
+      "private, max-age=31536000, immutable",
+      "png",
+    ]);
+
+    // Overwriting the file invalidates the old ?v= so a stale request never receives immutable.
+    writeFileSync(shipPath, "png-updated");
+    const bumped = new Date(Math.trunc(info.mtimeMs) + 2000);
+    utimesSync(shipPath, bumped, bumped);
+    const stale = await files(game, "assets/ship 1.png", { v: expectedVersion });
+    expect([stale.status, stale.headers.get("cache-control"), await stale.text()]).toEqual([200, "private, no-cache", "png-updated"]);
+    expect(stale.headers.get("etag")).not.toBe(expectedEtag);
+
     const clip = await files(game, "assets/intro.mov");
     expect([clip.status, clip.headers.get("content-type"), await clip.text()]).toEqual([200, "video/quicktime", "MOV"]);
     expect((await files(game, "../secret.txt")).status).toBe(404);
@@ -650,6 +700,174 @@ describe("web UI", () => {
       await browser.close();
     }
   });
+
+  test("Home loads only its entry and active locale chunk, then lazily fetches route and language chunks on demand", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const appDir = path.join(home, "app");
+    execFileSync("bun", ["run", "--cwd", webRoot, "build", "--", "--outDir", appDir, "--emptyOutDir", "--sourcemap=false", "--minify=false"], { stdio: "pipe" });
+    const cookie = await signIn();
+    const putUi = await fetch(`${engine.url}/v1/ui`, {
+      method: "PUT",
+      headers: { cookie, "x-omg-web": "1", "content-type": "application/json" },
+      body: JSON.stringify({ values: { "omg.choicesMoved": "1", "omg.onboarding": "done", "omg.letterSeen": "0.0.0-beta.6" } }),
+    });
+    expect(putUi.status).toBe(200);
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const openUrl = (data as { url: string }).url;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      await page.addInitScript({
+        content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
+      });
+      const fetched: string[] = [];
+      page.on("request", (req) => {
+        const pathname = new URL(req.url()).pathname;
+        if (pathname.startsWith("/assets/") && pathname.endsWith(".js")) fetched.push(path.basename(pathname));
+      });
+
+      await page.goto(openUrl);
+      await page.waitForSelector(".home-page");
+      await page.waitForFunction(`document.documentElement.lang === "en" && document.querySelector("#home-new-heading")?.textContent === ${JSON.stringify(enLocale.home.newGame)}`);
+
+      // Initial Home load must fetch the entry chunk and English locale only — never zh-CN or lazy route chunks.
+      expect(fetched.some((name) => name.startsWith("index-"))).toBe(true);
+      expect(fetched.some((name) => name.startsWith("en-"))).toBe(true);
+      for (const deferred of ["zh-CN-", "settings-", "plugins-", "skills-", "community-", "onboarding-", "chat-composer-", "new-game-dialog-"]) {
+        expect(fetched.some((name) => name.startsWith(deferred)), `Home should not eagerly fetch ${deferred}`).toBe(false);
+      }
+
+      // Navigating to Settings lazily loads the settings chunk and renders localized content.
+      await page.evaluate(`history.pushState(null, "", "/settings/general"); dispatchEvent(new PopStateEvent("popstate"));`);
+      await page.waitForFunction(`document.querySelector(".settings-head h1")?.textContent === ${JSON.stringify(enLocale.settings.nav.general)}`);
+      expect(fetched.some((name) => name.startsWith("settings-"))).toBe(true);
+      expect(fetched.some((name) => name.startsWith("zh-CN-"))).toBe(false);
+
+      // Switching language to zh-CN via Settings › General dynamically fetches the Chinese locale chunk and updates the UI in place.
+      await page.getByRole("combobox", { name: enLocale.account.language }).click();
+      await page.getByRole("option", { name: "简体中文" }).click();
+      await page.waitForFunction(`document.documentElement.lang === "zh-CN" && document.querySelector(".settings-head h1")?.textContent === ${JSON.stringify(zhCNLocale.settings.nav.general)}`);
+      expect(fetched.some((name) => name.startsWith("zh-CN-"))).toBe(true);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  test("ErrorBoundary isolates panel failures, recovers on Retry, resets on resetKey change, and omits URL secrets", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "boundary-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const errorBoundaryPath = path.join(webRoot, "src/error-boundary.tsx");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { ErrorBoundary } from ${JSON.stringify(errorBoundaryPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+let shouldThrow = true;
+
+function BoomPanel() {
+  if (shouldThrow) throw new Error("canvas exploded");
+  return h("div", { "data-testid": "panel-ok" }, "Canvas ok");
+}
+
+function Harness() {
+  const [resetKey, setResetKey] = useState("canvas:proj-1");
+  const [siblingCount, setSiblingCount] = useState(0);
+  const [tick, setTick] = useState(0);
+  return h(
+    "div",
+    null,
+    h("button", { type: "button", "data-testid": "fix", onClick: () => { shouldThrow = false; } }, "Fix"),
+    h("button", { type: "button", "data-testid": "crash", onClick: () => { shouldThrow = true; setTick((n: number) => n + 1); } }, "Crash"),
+    h("button", { type: "button", "data-testid": "switch", onClick: () => { shouldThrow = false; setResetKey("canvas:proj-2"); } }, "Switch"),
+    h(
+      "div",
+      { "data-testid": "panel-wrap", "data-tick": tick },
+      h(ErrorBoundary, { resetKey, label: "Canvas" }, h(BoomPanel)),
+    ),
+    h(
+      "div",
+      { "data-testid": "sibling" },
+      h("button", { type: "button", "data-testid": "bump", onClick: () => setSiblingCount((n: number) => n + 1) }, \`Sibling \${siblingCount}\`),
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--outdir", path.join(home, "app", "assets")], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];"}}</script></head><body><div id="root"></div><script type="module" src="/assets/boundary-entry.js"></script></body></html>`,
+    );
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US", permissions: ["clipboard-read", "clipboard-write"] });
+      const page = await context.newPage();
+      await page.goto(`${engine.url}/p/demo?token=secret-query#secret-hash`);
+
+      // Crashed panel shows the localized recovery card while the sibling panel stays live and interactive.
+      const alert = page.locator('[role="alert"]');
+      await alert.waitFor();
+      expect(await alert.textContent()).toContain("Canvas ran into an error");
+      expect(await alert.textContent()).toContain("canvas exploded");
+
+      await page.click('[data-testid="bump"]');
+      expect(await page.textContent('[data-testid="bump"]')).toBe("Sibling 1");
+
+      // Error details include pathname and view label, never query or hash secrets.
+      await page.click("summary");
+      const detailsText = (await page.textContent('[role="alert"] pre')) ?? "";
+      expect(detailsText).toContain("View: Canvas");
+      expect(detailsText).toContain("Path: /p/demo");
+      expect(detailsText).toContain("canvas exploded");
+      expect(detailsText).not.toContain("secret-query");
+      expect(detailsText).not.toContain("secret-hash");
+
+      // Copy error details button copies and flips to Copied.
+      await page.getByRole("button", { name: "Copy error details" }).click();
+      await page.getByRole("button", { name: "Copied" }).waitFor();
+
+      // Clicking Try again recovers once the underlying failure clears.
+      await page.click('[data-testid="fix"]');
+      await page.getByRole("button", { name: "Try again" }).click();
+      await page.waitForSelector('[data-testid="panel-ok"]');
+
+      // A second crash resets automatically when resetKey changes (e.g. switching projects/tabs).
+      await page.click('[data-testid="crash"]');
+      await alert.waitFor();
+      await page.click('[data-testid="switch"]');
+      await page.waitForSelector('[data-testid="panel-ok"]');
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+test("en and zh-CN locale trees have exact key parity including errorBoundary strings", () => {
+  const leafKeys = (node: Record<string, unknown>, prefix = ""): string[] =>
+    Object.entries(node).flatMap(([key, value]) => {
+      const full = prefix ? `${prefix}.${key}` : key;
+      return typeof value === "object" && value !== null ? leafKeys(value as Record<string, unknown>, full) : [full];
+    });
+  const enKeys = leafKeys(enLocale).sort();
+  const zhKeys = leafKeys(zhCNLocale).sort();
+  expect(zhKeys).toEqual(enKeys);
+  for (const key of ["pageTitle", "panelTitle", "description", "copyDetails"] as const) {
+    expect(enLocale.errorBoundary[key].length).toBeGreaterThan(0);
+    expect(zhCNLocale.errorBoundary[key].length).toBeGreaterThan(0);
+  }
 });
 
 test("generation steps fold only waits for known jobs and keep the error and command available", () => {
@@ -809,6 +1027,262 @@ test("canvas drag planning reparents nodes, expands overflowing groups bottom-up
   expect(clamped.big).toEqual({ op: "update", id: "big", position: { x: 152, y: 0 }, width: MAX_GROUP_SIZE, height: 400 });
   expect(clamped.leftEdge).toEqual({ op: "update", id: "leftEdge", position: { x: -12, y: 100 } });
   expect(clamped.rightEdge).toEqual({ op: "update", id: "rightEdge", position: { x: 3908, y: 100 } });
+});
+
+test("virtualRange computes bounded slices, spacers, sticky header offset, and clamped shrink", () => {
+  expect(virtualRange(0, 24, 0, 600)).toEqual({ start: 0, end: 0, top: 0, bottom: 0 });
+  expect(virtualRange(10, 24, 0, 600, 12)).toEqual({ start: 0, end: 10, top: 0, bottom: 0 });
+
+  // 3,000-row file tree: mounts ~38–50 rows while preserving exact total height.
+  const top = virtualRange(3000, 24, 0, 600, 12);
+  expect(top).toEqual({ start: 0, end: 38, top: 0, bottom: (3000 - 38) * 24 });
+  expect(top.top + (top.end - top.start) * 24 + top.bottom).toBe(3000 * 24);
+
+  const mid = virtualRange(3000, 24, 36_000, 600, 12);
+  expect(mid).toEqual({ start: 1488, end: 1538, top: 1488 * 24, bottom: (3000 - 1538) * 24 });
+  expect(mid.top + (mid.end - mid.start) * 24 + mid.bottom).toBe(3000 * 24);
+
+  const bottom = virtualRange(3000, 24, 72_000, 600, 12);
+  expect(bottom.end).toBe(3000);
+  expect(bottom.bottom).toBe(0);
+  expect(bottom.top + (bottom.end - bottom.start) * 24 + bottom.bottom).toBe(3000 * 24);
+
+  // Shrinking count (e.g. applying a filter while scrolled far down) clamps scroll safely without empty slices.
+  expect(virtualRange(5, 24, 36_000, 600, 12)).toEqual({ start: 0, end: 5, top: 0, bottom: 0 });
+
+  // 1,000-row canvas table with 32px sticky header and 32px rows reaches row 1,000 cleanly.
+  const tableEnd = virtualRange(1000, 32, 32_000, 360, 12, 32);
+  expect(tableEnd.end).toBe(1000);
+  expect(tableEnd.bottom).toBe(0);
+  expect(tableEnd.end - tableEnd.start).toBeLessThan(40);
+  expect(tableEnd.top + (tableEnd.end - tableEnd.start) * 32 + tableEnd.bottom).toBe(1000 * 32);
+});
+
+test("canvas optimistic edits patch deterministic updates, connections, removals, and tables while deferring server-computed ops", () => {
+  const base: CanvasBoardData = {
+    boards: [{ id: "b1", name: "Main" }],
+    board: {
+      id: "b1",
+      name: "Main",
+      nodes: [
+        { id: "note", type: "text", position: { x: 40, y: 40 }, data: { text: "hello" } },
+        { id: "hero", type: "image", title: "Hero", position: { x: 300, y: 40 }, data: { prompt: "knight", assetId: "a1", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } },
+        { id: "grp", type: "group", position: { x: 200, y: 10 }, width: 400, height: 300, data: { name: "Cast" } },
+        { id: "tbl", type: "table", title: "Stats", position: { x: 0, y: 400 }, data: { tableId: "t1" } },
+      ],
+      edges: [{ id: "e1", source: "note", target: "hero" }],
+    },
+    assets: { a1: { path: "hero-v1.png", name: "hero-v1.png" } },
+    runs: {},
+    versions: { hero: [{ assetId: "a1", at: "1" }, { assetId: "a2", at: "2" }] },
+    documents: {},
+    tables: { t1: { version: 1, id: "t1", title: "Stats", columns: [{ id: "c1", title: "Name", type: "text" }], rows: [{ id: "r1", cells: { c1: "Hero" } }] } },
+    files: {},
+    issues: [],
+  };
+
+  // Version switch: cached asset applies optimistically; uncached asset bails out to server so MediaNode never blanks.
+  const cached = new Map([["a2", { path: "hero-v2.png", name: "hero-v2.png" }]]);
+  const hit = applyOptimisticEdits(base, [{ op: "update", id: "hero", data: { assetId: "a2", params: { aspectRatio: "16:9", resolution: null } } }], cached)!;
+  expect(hit.assets.a2).toEqual({ path: "hero-v2.png", name: "hero-v2.png" });
+  expect(hit.board!.nodes.find((n) => n.id === "hero")?.data).toMatchObject({ assetId: "a2", params: { aspectRatio: "16:9" } });
+  expect((hit.board!.nodes.find((n) => n.id === "hero")?.data.params as Record<string, unknown> | undefined)?.resolution).toBeUndefined();
+  expect(applyOptimisticEdits(base, [{ op: "update", id: "hero", data: { assetId: "a2" } }])).toBeUndefined();
+
+  // Connect + disconnect update node references and drawn edges immediately.
+  const connected = applyOptimisticEdits(base, [{ op: "connect", from: "note", to: "hero" }])!;
+  expect(connected.board!.nodes.find((n) => n.id === "hero")?.data.promptSource).toEqual({ type: "node", nodeId: "note" });
+  const disconnected = applyOptimisticEdits(connected, [{ op: "disconnect", from: "note", to: "hero" }])!;
+  expect(disconnected.board!.nodes.find((n) => n.id === "hero")?.data.promptSource).toBeUndefined();
+  expect(disconnected.board!.edges).toEqual([]);
+
+  // Reparenting puts parent group before child and computes relative coordinates; removing group restores absolute coords.
+  const reparented = applyOptimisticEdits(base, [{ op: "update", id: "hero", parentId: "grp" }])!;
+  const ids = reparented.board!.nodes.map((n) => n.id);
+  expect(ids.indexOf("grp")).toBeLessThan(ids.indexOf("hero"));
+  expect(reparented.board!.nodes.find((n) => n.id === "hero")).toMatchObject({ parentId: "grp", position: { x: 100, y: 30 } });
+  const ungrouped = applyOptimisticEdits(reparented, [{ op: "remove", id: "grp" }])!;
+  expect(ungrouped.board!.nodes.find((n) => n.id === "hero")).toMatchObject({ position: { x: 300, y: 40 } });
+  expect(ungrouped.board!.nodes.find((n) => n.id === "hero")?.parentId).toBeUndefined();
+
+  // Table rename + cell update works; CSV, add, group, and unresolved library paths bail out to server.
+  const tablePatched = applyOptimisticEdits(base, [{ op: "table", id: "tbl", title: "Units", rows: [{ id: "r1", cells: { c1: "Knight" } }] }])!;
+  expect(tablePatched.tables.t1?.title).toBe("Units");
+  expect(tablePatched.tables.t1?.rows[0]?.cells.c1).toBe("Knight");
+  expect(applyOptimisticEdits(base, [{ op: "table", id: "tbl", csv: "a,b\n1,2" }])).toBeUndefined();
+  expect(applyOptimisticEdits(base, [{ op: "add", type: "text", id: "t2" }])).toBeUndefined();
+  expect(applyOptimisticEdits(base, [{ op: "update", id: "hero", data: { images: [{ type: "library", path: "refs/x.png" }] } }])).toBeUndefined();
+});
+
+test("canvas drag alignment snapping aligns edges/centers within threshold, merges guides, and respects groups", () => {
+  const sibling: DragNode = { id: "a", type: "image", parentId: null, position: { x: 100, y: 200 }, width: 240, height: 180 };
+  const sibling2: DragNode = { id: "b", type: "image", parentId: null, position: { x: 100, y: 460 }, width: 240, height: 180 };
+  const dragged: DragNode = { id: "c", type: "image", parentId: null, position: { x: 100 + SNAP_THRESHOLD - 1, y: 204 }, width: 240, height: 180 };
+
+  // Within threshold on both axes: snaps left/top to sibling and merges coincident vertical guides across a and b.
+  const snapped = snapNodeAlignment(dragged, [sibling, sibling2, dragged]);
+  expect(snapped.position).toEqual({ x: 100, y: 200 });
+  const verticals = snapped.guides.filter((g) => g.axis === "vertical");
+  expect(verticals).toEqual([
+    { axis: "vertical", position: 100, from: 200, to: 640 },
+    { axis: "vertical", position: 220, from: 200, to: 640 },
+    { axis: "vertical", position: 340, from: 200, to: 640 },
+  ]);
+  const horizontals = snapped.guides.filter((g) => g.axis === "horizontal");
+  expect(horizontals).toEqual([
+    { axis: "horizontal", position: 200, from: 100, to: 340 },
+    { axis: "horizontal", position: 290, from: 100, to: 340 },
+    { axis: "horizontal", position: 380, from: 100, to: 340 },
+  ]);
+
+  // Outside threshold: no snap and no guides.
+  const far: DragNode = { id: "c", type: "image", parentId: null, position: { x: 100 + SNAP_THRESHOLD + 2, y: 0 }, width: 100, height: 100 };
+  expect(snapNodeAlignment(far, [sibling, far])).toEqual({ position: { x: 100 + SNAP_THRESHOLD + 2, y: 0 }, guides: [] });
+
+  // Center-to-center snapping with different widths, plus relative coordinates inside a parent group (ancestor ignored).
+  const group: DragNode = { id: "g", type: "group", parentId: null, position: { x: 50, y: 50 }, width: 500, height: 400 };
+  const outside: DragNode = { id: "out", type: "image", parentId: null, position: { x: 200, y: 0 }, width: 200, height: 100 }; // centerX = 300
+  const child: DragNode = { id: "in", type: "image", parentId: "g", position: { x: 203, y: 120 }, width: 100, height: 80 }; // abs left 253, centerX 303 (3px off 300)
+  const groupedSnap = snapNodeAlignment(child, [group, outside, child]);
+  expect(groupedSnap.position).toEqual({ x: 200, y: 120 });
+  expect(groupedSnap.guides).toEqual([{ axis: "vertical", position: 300, from: 0, to: 250 }]);
+
+  // Dragging a parent group does not snap to its own descendant.
+  const draggedGroup: DragNode = { id: "g", type: "group", parentId: null, position: { x: 52, y: 50 }, width: 500, height: 400 };
+  expect(snapNodeAlignment(draggedGroup, [draggedGroup, child])).toEqual({ position: { x: 52, y: 50 }, guides: [] });
+});
+
+test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU view persistence behave cleanly", () => {
+  // Adaptive aspect ratios and clamping.
+  expect(fitMediaSize(1)).toEqual({ width: 240, height: 240 });
+  expect(fitMediaSize(16 / 9)).toEqual({ width: 320, height: 180 });
+  expect(fitMediaSize(9 / 16)).toEqual({ width: 180, height: 320 });
+  expect(fitMediaSize(4)).toEqual({ width: 360, height: 150 });
+  expect(fitMediaSize(0.25)).toEqual({ width: 180, height: 340 });
+  expect(mediaNodeSize("audio")).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("image", { width: 1920, height: 1080 })).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("image", undefined, "9:16")).toEqual({ width: 180, height: 320 });
+  expect(mediaNodeSize("video", undefined, "adaptive")).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("model", { width: 1920, height: 1080 })).toEqual({ width: 240, height: 240 });
+
+  // Prompt submit shortcut respects Enter/Cmd+Enter, Shift+Enter newline, and IME composition guard.
+  expect(shouldSubmitCanvasPrompt({ key: "Enter" })).toBe(true);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", shiftKey: false })).toBe(true);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", shiftKey: true })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", altKey: true })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", isComposing: true })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", keyCode: 229 })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", nativeEvent: { isComposing: true } })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", defaultPrevented: true })).toBe(false);
+
+  // Pinch-zoom keeps pointer coordinate fixed in flow space and clamps zoom bounds.
+  const start = { x: 100, y: 50, zoom: 1 };
+  const pointer = { x: 300, y: 200 };
+  const zoomed = pinchedViewport(start, pointer, { deltaY: -10, deltaMode: 0 }, { minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, mac: true });
+  expect(zoomed.zoom).toBeGreaterThan(1);
+  // Flow point under pointer before and after zoom matches.
+  expect((pointer.x - zoomed.x) / zoomed.zoom).toBeCloseTo((pointer.x - start.x) / start.zoom, 6);
+  expect((pointer.y - zoomed.y) / zoomed.zoom).toBeCloseTo((pointer.y - start.y) / start.zoom, 6);
+  expect(pinchedViewport(start, pointer, { deltaY: -10_000, deltaMode: 0 }, { minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, mac: true }).zoom).toBe(MAX_ZOOM);
+  expect(pinchedViewport(start, pointer, { deltaY: 10_000, deltaMode: 0 }, { minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, mac: true }).zoom).toBe(MIN_ZOOM);
+
+  // Download naming uses sanitized node title + real extension.
+  expect(canvasDownloadName("Player Ship", ".ohmygame/media/generated/img-9f21a.png")).toBe("Player Ship.png");
+  expect(canvasDownloadName("Boss.png", "assets/hash.png")).toBe("Boss.png");
+  expect(canvasDownloadName('Hero: "Final" / v2?', "assets/abc.webp")).toBe("Hero Final  v2.webp");
+  expect(canvasDownloadName("CON", "assets/abc.png")).toBe("_CON.png");
+  expect(canvasDownloadName("   ", "assets/fallback.mp4")).toBe("fallback.mp4");
+  const longCjk = canvasDownloadName("角色".repeat(60), "assets/char.png");
+  expect(longCjk.endsWith(".png")).toBe(true);
+  expect(new TextEncoder().encode(longCjk).length).toBeLessThanOrEqual(200);
+
+  // Bounded LRU viewport map parsing and eviction.
+  expect(parseCanvasViews('{"ok":[12,34,0.8],"badZoom":[0,0,99],"bad":[1,2]}')).toEqual({ ok: [12, 34, 0.8] });
+  let map = putCanvasView({}, "p\0b1", { x: 10, y: 20, zoom: 1 }, 2)!;
+  map = putCanvasView(map, "p\0b2", { x: 30, y: 40, zoom: 0.5 }, 2)!;
+  expect(putCanvasView(map, "p\0b2", { x: 30, y: 40, zoom: 0.5 }, 2)).toBeUndefined();
+  map = putCanvasView(map, "p\0b1", { x: 11, y: 20, zoom: 1 }, 2)!;
+  map = putCanvasView(map, "p\0b3", { x: 50, y: 60, zoom: 1.5 }, 2)!;
+  expect(Object.keys(map)).toEqual(["p\0b1", "p\0b3"]);
+});
+
+test("chat drafts persist text + planning per chat across reloads and guard async upload clear races (#119)", () => {
+  const backing = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      backing.set(k, v);
+    },
+    removeItem: (k: string) => {
+      backing.delete(k);
+    },
+  };
+  const previous = (globalThis as { localStorage?: unknown }).localStorage;
+  Object.defineProperty(globalThis, "localStorage", { value: fakeStorage, configurable: true, writable: true });
+  try {
+    resetChatDraftsForTest();
+    const keyA = chatDraftKey("/proj", "chat-a");
+    const keyB = chatDraftKey("/proj", "chat-b");
+
+    writeChatDraft(keyA, { text: "Draft A", planning: true });
+    writeChatDraft(keyB, { text: "Draft B" });
+    expect(readChatDraft(keyA)).toEqual({ text: "Draft A", planning: true });
+    expect(readChatDraft(keyB)).toEqual({ text: "Draft B", planning: false });
+
+    // Simulated reload rehydrates both text and planning from localStorage.
+    resetChatDraftsForTest();
+    expect(readChatDraft(keyA)).toEqual({ text: "Draft A", planning: true });
+    expect(readChatDraft(keyB)).toEqual({ text: "Draft B", planning: false });
+
+    // Async upload clear race: if the user typed newer text while uploading, snapshot-checked clear does NOT wipe it.
+    writeChatDraft(keyA, { text: "Follow-up typed during upload" });
+    expect(clearChatDraftText(keyA, "Draft A")).toBe(false);
+    expect(readChatDraft(keyA)).toEqual({ text: "Follow-up typed during upload", planning: true });
+
+    // Matching snapshot clears text while preserving the chat's planning toggle.
+    expect(clearChatDraftText(keyA, "Follow-up typed during upload")).toBe(true);
+    expect(readChatDraft(keyA)).toEqual({ text: "", planning: true });
+
+    // Deleting a chat removes its draft completely.
+    deleteChatDraft(keyA);
+    expect(readChatDraft(keyA)).toEqual({ text: "", planning: false });
+
+    // Bounded LRU keeps at most 50 drafts.
+    for (let i = 0; i < 60; i++) writeChatDraft(chatDraftKey("/proj", `c${i}`), { text: `msg ${i}` });
+    resetChatDraftsForTest();
+    expect(readChatDraft(chatDraftKey("/proj", "c0")).text).toBe("");
+    expect(readChatDraft(chatDraftKey("/proj", "c59")).text).toBe("msg 59");
+  } finally {
+    resetChatDraftsForTest();
+    if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else Object.defineProperty(globalThis, "localStorage", { value: previous, configurable: true, writable: true });
+  }
+});
+
+test("formatBytes formats byte boundaries and rolls up before rounding reaches 1024", () => {
+  expect(formatBytes(-5)).toBe("0 B");
+  expect(formatBytes(0)).toBe("0 B");
+  expect(formatBytes(512)).toBe("512 B");
+  expect(formatBytes(1023)).toBe("1023 B");
+  expect(formatBytes(1023.6)).toBe("1.0 KB");
+  expect(formatBytes(1024)).toBe("1.0 KB");
+  expect(formatBytes(1536)).toBe("1.5 KB");
+  expect(formatBytes(1023.94 * 1024)).toBe("1023.9 KB");
+  expect(formatBytes(1023.95 * 1024)).toBe("1.0 MB");
+  expect(formatBytes(1024 * 1024 - 1)).toBe("1.0 MB");
+  expect(formatBytes(1024 * 1024)).toBe("1.0 MB");
+  expect(formatBytes(1024 ** 3 - 1)).toBe("1.0 GB");
+  expect(formatBytes(1.5 * 1024 ** 3)).toBe("1.5 GB");
+  expect(formatBytes(1024 ** 4)).toBe("1.0 TB");
+});
+
+test("resolveUpdateState never masks a newer available release with an older downloaded version", () => {
+  expect(resolveUpdateState({})).toEqual({ state: "none" });
+  expect(resolveUpdateState({ updateAvailable: "0.2.0" })).toEqual({ state: "available", version: "0.2.0" });
+  expect(resolveUpdateState({ updateAvailable: "0.2.0", updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
+  expect(resolveUpdateState({ updateAvailable: "0.3.0", updateDownloaded: "0.2.0" })).toEqual({ state: "available", version: "0.3.0" });
+  expect(resolveUpdateState({ updateAvailable: "0.0.0-beta.10", updateDownloaded: "0.0.0-beta.6" })).toEqual({ state: "available", version: "0.0.0-beta.10" });
+  expect(resolveUpdateState({ updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
 });
 
 test("chat scroll decouples auto-follow from Back to latest with hysteresis, jump protection, and resize sync", () => {

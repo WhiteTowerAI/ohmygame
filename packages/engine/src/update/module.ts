@@ -8,7 +8,7 @@
 // copy until the next update clears it. Running from the source repository there is nothing to replace. Signing the package is the maintainer's (it needs their certificate).
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants as fsConstants, createReadStream, createWriteStream, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
@@ -22,7 +22,7 @@ import { netFetch, fetchErrorReason } from "../core/network.ts";
 import { TAR, tarFailure, tarPath } from "../core/process.ts";
 import { readStored, writeStored } from "../core/stored.ts";
 import { verifyMinisignFile } from "./minisign.ts";
-import type { UpdateChangedEvent } from "@omg/protocol";
+import { compareVersion, type UpdateChangedEvent } from "@omg/protocol";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
 export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/latest", "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"];
@@ -116,33 +116,54 @@ export interface MacUpdateManifest {
   platforms?: Record<string, MacUpdatePlatform>;
 }
 
+/**
+ * Pre-flight check for a macOS `.app` bundle before downloading an update: rejects Gatekeeper AppTranslocation
+ * mounts, mounted DMG disk images (with an `Applications` drop symlink, matching `apps/desktop/src/mac_install.rs`),
+ * and read-only/unwritable parent directories so users fail fast instead of downloading tens of MB first.
+ */
+export function macAppUpdateProblem(
+  root: string,
+  options: { volumesRoot?: string; checkWritable?: (dir: string) => void } = {},
+): { reason: "update_translocated" | "update_read_only"; message: string } | undefined {
+  const resolved = path.resolve(root);
+  if (resolved.split(path.sep).includes("AppTranslocation")) {
+    return {
+      reason: "update_translocated",
+      message: "macOS is running OhMyGame from a temporary AppTranslocation path, so it can't update itself here. Quit OhMyGame, move OhMyGame.app into /Applications, open it from there, and update again.",
+    };
+  }
+  const parent = path.dirname(resolved);
+  const volumesRoot = path.resolve(options.volumesRoot ?? "/Volumes");
+  if (parent === volumesRoot || parent.startsWith(`${volumesRoot}${path.sep}`)) {
+    try {
+      if (lstatSync(path.join(parent, "Applications")).isSymbolicLink()) {
+        return {
+          reason: "update_read_only",
+          message: "OhMyGame is running from a mounted disk image (DMG), so it can't update itself here. Quit OhMyGame, drag OhMyGame.app into /Applications, open it from there, and update again.",
+        };
+      }
+    } catch {
+      // Writable external APFS volumes (e.g. /Volumes/MySSD/OhMyGame.app) have no DMG symlink; check writability below.
+    }
+  }
+  const check = options.checkWritable ?? ((dir: string) => accessSync(dir, fsConstants.W_OK));
+  try {
+    check(parent);
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
+      return {
+        reason: "update_read_only",
+        message: `macOS is running OhMyGame from a read-only or unwritable location (${parent}), so the update can't replace it. Quit OhMyGame, move OhMyGame.app into /Applications, open it from there, and update again.`,
+      };
+    }
+  }
+  return undefined;
+}
+
 /** True when `candidate` is a later version than `current`: numbers compared in order; a pre-release (`-…`) comes before its release. */
 export function newer(candidate: string, current: string): boolean {
-  const parse = (version: string) => {
-    const [main = "", pre] = version.trim().replace(/^v/, "").split("-", 2);
-    return { parts: main.split(".").map((part) => Number.parseInt(part, 10) || 0), pre };
-  };
-  const one = parse(candidate);
-  const other = parse(current);
-  for (let index = 0; index < Math.max(one.parts.length, other.parts.length); index++) {
-    const difference = (one.parts[index] ?? 0) - (other.parts[index] ?? 0);
-    if (difference) return difference > 0;
-  }
-  if (one.pre === other.pre) return false;
-  if (one.pre === undefined) return true;
-  if (other.pre === undefined) return false;
-  // As semver orders pre-releases: part by part, numbers as numbers (beta.10 after beta.6), more parts later.
-  const mine = one.pre.split(".");
-  const theirs = other.pre.split(".");
-  for (let index = 0; index < Math.min(mine.length, theirs.length); index++) {
-    const [a = "", b = ""] = [mine[index], theirs[index]];
-    if (a === b) continue;
-    const [x, y] = [/^\d+$/.test(a) ? Number(a) : undefined, /^\d+$/.test(b) ? Number(b) : undefined];
-    if (x !== undefined && y !== undefined) return x > y;
-    if (x !== undefined || y !== undefined) return y !== undefined;
-    return a > b;
-  }
-  return mine.length > theirs.length;
+  return compareVersion(candidate, current) > 0;
 }
 
 /** This computer or the local network (where a maintainer serves a test build), the only places plain http is used. */
@@ -458,6 +479,10 @@ export async function stageUpdate(
 ): Promise<Staged> {
   const candidates = typeof source === "string" ? [source] : [...source];
   if (!candidates.length) throw new EngineError("invalid_input", "No update source configured.");
+  if (isMacApp(root)) {
+    const problem = macAppUpdateProblem(root);
+    if (problem) throw new EngineError("invalid_input", problem.message, { reason: problem.reason });
+  }
   // Beside `root` (outside `$INSTDIR` for NSIS too), so swaps stay on the same disk (including APFS external volumes on macOS) and each install/test stays isolated.
   const parent = path.dirname(root);
   let failure: unknown;
@@ -649,11 +674,16 @@ export function updateEntries(options: {
     controller?.abort();
     if (running) await running.catch(() => {});
   };
+  /** A staged download is only offered as ready while no newer release has superseded it. */
+  const effectiveDownloaded = (nextAvailable: string | undefined, nextStaged: Staged | undefined): string | undefined =>
+    nextStaged && (!nextAvailable || !newer(nextAvailable, nextStaged.version)) ? nextStaged.version : undefined;
   const offer = (next: { available: string | undefined; staged: Staged | undefined }) => {
-    const changed = next.available !== available || next.staged?.version !== staged?.version;
+    const beforeDownloaded = effectiveDownloaded(available, staged);
+    const afterDownloaded = effectiveDownloaded(next.available, next.staged);
+    const changed = next.available !== available || afterDownloaded !== beforeDownloaded;
     available = next.available;
     staged = next.staged;
-    if (changed) options.changed({ ...(available ? { available } : {}), ...(staged ? { downloaded: staged.version } : {}) });
+    if (changed) options.changed({ ...(available ? { available } : {}), ...(afterDownloaded ? { downloaded: afterDownloaded } : {}) });
   };
   const stageInBackground = () => {
     if (!root || config.get("update.auto").value !== "on" || !available || !foundSource || installing || autoDownload) return;
@@ -766,10 +796,15 @@ export function updateEntries(options: {
       offer({ available: later ? latest : undefined, staged });
       if (input.check || !later) {
         if (input.check && later) stageInBackground();
+        const readyVersion = effectiveDownloaded(available, staged);
         const text = later ? `omg ${latest} is available (this is ${current}). \`omg update\` installs it.` : `omg ${current} is the newest version.`;
-        return { text, data: { current, latest, available: later, installed: Boolean(root), ...(staged ? { downloaded: staged.version } : {}) } };
+        return { text, data: { current, latest, available: later, installed: Boolean(root), ...(readyVersion ? { downloaded: readyVersion } : {}) } };
       }
       if (!root) throw new EngineError("invalid_input", `omg ${latest} is available, but this engine runs from the source repository; update that with git, or install the package with install.sh.`);
+      if (macApp) {
+        const problem = macAppUpdateProblem(root);
+        if (problem) throw new EngineError("invalid_input", problem.message, { reason: problem.reason });
+      }
       if (installing) throw new EngineError("conflict", "OhMyGame is already being updated.");
       installing = true;
       try {
@@ -829,7 +864,7 @@ export function updateEntries(options: {
   return {
     entries: [entry],
     available: () => available,
-    downloaded: () => staged?.version,
+    downloaded: () => effectiveDownloaded(available, staged),
     async installOnExit() {
       await stopAutoDownload();
       if (!root || installing || config.get("update.auto").value !== "on" || !staged || !existsSync(staged.folder)) return;

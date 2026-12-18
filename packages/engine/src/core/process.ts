@@ -320,9 +320,11 @@ export function userPathRead(): Promise<void> | undefined {
   return userPathReadAt === -Infinity ? refreshing : undefined;
 }
 
+const activeUserPath = (): readonly string[] => (process.env.OMG_PATH_PROBE === "1" ? [] : cachedUserPath);
+
 /** The inherited PATH merged with discovered user PATH entries (Windows registry or POSIX login shell). */
 export function inheritedPath(): string | undefined {
-  return mergePath(envValue(process.env, "PATH"), cachedUserPath);
+  return mergePath(envValue(process.env, "PATH"), activeUserPath());
 }
 
 /**
@@ -437,22 +439,46 @@ export function programAt(file: string, env: NodeJS.ProcessEnv = process.env, pl
 }
 
 /**
- * The Node script an npm, pnpm or Yarn `.cmd` shim runs, with the Node to run it (the shim's own, else the engine's):
+ * The executable and leading arguments an npm, pnpm or Yarn `.cmd` shim runs — either a native `.exe` directly
+ * (`#1090`/`#925`), or a `.js`/`.cjs`/`.mjs` script via Node (the shim's own `node.exe`, else the engine's):
  * cmd.exe can't pass an argument with a line break (cross-spawn refuses one), and a chat's instructions have them.
  */
-function shimScript(command: string, env: NodeJS.ProcessEnv): [string, string] | undefined {
-  const file = path.isAbsolute(command) ? command : onPath(command, env);
+export function shimTarget(
+  command: string,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): { file: string; args: string[] } | undefined {
+  const file = path.isAbsolute(command) ? (programAt(command, env, platform) ?? command) : onPath(command, env, { platform });
   if (!file || !/\.cmd$/i.test(file)) return undefined;
   let text: string;
   try {
+    if (statSync(file).size > 8_192) return undefined;
     text = readFileSync(file, "utf8");
   } catch {
     return undefined;
   }
-  const script = /"%~?dp0%?\\([^"\r\n]+\.[cm]?js)"\s+%\*/i.exec(text)?.[1];
-  if (!script || !/\bnode(?:\.exe)?\b/i.test(text) || !existsSync(path.join(path.dirname(file), script))) return undefined;
-  const node = path.join(path.dirname(file), "node.exe");
-  return [existsSync(node) ? node : process.execPath, path.join(path.dirname(file), script)];
+  const dir = path.dirname(file);
+  const resolveTarget = (raw: string): string | undefined => {
+    const parts = raw.split(/[\\/]+/).filter(Boolean);
+    if (!parts.length) return undefined;
+    const target = path.resolve(dir, ...parts);
+    return existsSync(target) ? target : undefined;
+  };
+  const programs = [...text.matchAll(/\bSET\s+(?:"_prog=([^"]*)"|_prog=([^\r\n&]*))/gi)]
+    .map((found) => (found[1] ?? found[2] ?? "").trim())
+    .filter(Boolean);
+  const exeMatch = /(?:^|[&|]\s*|\btitle\s+[^\r\n&]+&\s*)[ \t]*@?"%~?dp0%?\\?([^"\r\n%]+\.exe)"\s+%\*/im.exec(text);
+  if (exeMatch && programs.length === 0) {
+    const target = resolveTarget(exeMatch[1]!);
+    if (target) return { file: target, args: [] };
+  }
+  const match = /"%~?dp0%?\\?([^"\r\n%]+)"\s+%\*/i.exec(text);
+  if (!match) return undefined;
+  const target = resolveTarget(match[1]!);
+  if (!target || !/\.[cm]?js$/i.test(target) || !/\bnode(?:\.exe)?\b/i.test(text)) return undefined;
+  if (programs.length > 0 && !programs.every((program) => /(?:^|[\\/])node(?:\.exe)?$/i.test(program))) return undefined;
+  const node = path.join(dir, "node.exe");
+  return { file: existsSync(node) ? node : process.execPath, args: [target] };
 }
 
 /**
@@ -463,7 +489,7 @@ function shimScript(command: string, env: NodeJS.ProcessEnv): [string, string] |
 export function spawnProgram(command: string, args: readonly string[], options: SpawnOptions): ChildProcess {
   let env = options.env;
   const current = envValue(process.env, "PATH");
-  const updated = cachedUserPath.length ? inheritedPath() : current;
+  const updated = activeUserPath().length ? inheritedPath() : current;
   const paths = Object.entries(env ?? process.env).filter(([key]) => (process.platform === "win32" ? key.toLowerCase() === "path" : key === "PATH"));
   // A copied environment inherits the process PATH. Leave a caller's different PATH alone.
   const inherited = !env || env === process.env || (paths.length > 0 && paths.every(([, value]) => value === current));
@@ -472,27 +498,260 @@ export function spawnProgram(command: string, args: readonly string[], options: 
     env = { ...(env ?? process.env), PATH: effective };
     if (process.platform === "win32") for (const [key] of paths) if (key !== "PATH") delete env[key];
   }
-  const shim = process.platform === "win32" && !options.shell && args.some((arg) => /[\r\n]/.test(arg)) ? shimScript(command, env ?? process.env) : undefined;
-  const child = crossSpawn(shim?.[0] ?? command, shim ? [shim[1], ...args] : args, { windowsHide: !options.detached, ...options, ...(env ? { env } : {}) });
+  const shim = process.platform === "win32" && !options.shell && args.some((arg) => /[\r\n]/.test(arg)) ? shimTarget(command, env ?? process.env) : undefined;
+  const child = crossSpawn(shim?.file ?? command, shim ? [...shim.args, ...args] : args, { windowsHide: !options.detached, ...options, ...(env ? { env } : {}) });
   if (process.platform !== "win32" && options.detached) detachedChildren.add(child);
   return child;
+}
+
+/** One row from POSIX `ps -A -o pid=,ppid=,pgid=,stat=,lstart=`. */
+export interface ProcessRow {
+  pid: number;
+  ppid: number;
+  pgid: number;
+  /** `ps` state: `Z` marks a zombie, and `E` (macOS) a process trying to exit. */
+  stat: string;
+  start: string;
+}
+
+/** Captured process identities per POSIX process group, keyed by `pgid`, to guard against PID reuse. */
+export type CapturedProcessGroups = Map<number, Array<{ pid: number; start: string }>>;
+
+const PS_BIN = process.platform === "darwin" ? "/bin/ps" : existsSync("/bin/ps") ? "/bin/ps" : "ps";
+
+/** Parses POSIX `ps -A -o pid=,ppid=,pgid=,stat=,lstart=` output. */
+export function parseProcessList(output: string): ProcessRow[] {
+  const rows: ProcessRow[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(line);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const pgid = Number(match[3]);
+    if (!Number.isSafeInteger(pid) || pid <= 0 || !Number.isSafeInteger(pgid) || pgid <= 0) continue;
+    rows.push({ pid, ppid, pgid, stat: match[4]!, start: match[5]! });
+  }
+  return rows;
+}
+
+/** Whether a `ps` `stat` value describes a zombie (`Z...`) or a macOS process already trying to exit (`E`, e.g. `RE`/`SE`/`E`). */
+export function isZombieOrExitingStat(stat: string): boolean {
+  return /^Z|E/.test(stat);
+}
+
+/** Whether POSIX process group `pgid` still has at least one process that is neither a zombie nor exiting. */
+export function isGroupAlive(rows: readonly ProcessRow[], pgid: number): boolean {
+  return rows.some((row) => row.pgid === pgid && !isZombieOrExitingStat(row.stat));
+}
+
+function listProcesses(): Promise<ProcessRow[] | undefined> {
+  if (process.platform === "win32") return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    try {
+      const proc = execFile(
+        PS_BIN,
+        ["-A", "-o", "pid=,ppid=,pgid=,stat=,lstart="],
+        {
+          encoding: "utf8",
+          timeout: 2_000,
+          maxBuffer: 16 * 1024 * 1024,
+          env: { ...process.env, LC_ALL: "C" },
+        },
+        (error, stdout) => {
+          if (error) return resolve(undefined);
+          resolve(parseProcessList(stdout));
+        },
+      );
+      proc.stdin?.end();
+    } catch {
+      resolve(undefined);
+    }
+  });
+}
+
+/**
+ * Captures POSIX process groups of `rootPid`'s descendants that moved into their own process group (e.g. via
+ * `setsid`/`setpgid` or a PTY), recording `(pid, start)` per member so later `SIGKILL` escalation verifies identity
+ * against PID reuse. Never includes `rootPid`'s own group or the engine's own process group.
+ */
+export function captureDescendantGroups(
+  rows: readonly ProcessRow[],
+  rootPid: number,
+  options: { useGroup?: boolean; selfPid?: number } = {},
+): CapturedProcessGroups {
+  const groups: CapturedProcessGroups = new Map();
+  if (!Number.isSafeInteger(rootPid) || rootPid <= 0) return groups;
+  const selfPid = options.selfPid ?? process.pid;
+  const ownPgid = rows.find((row) => row.pid === selfPid)?.pgid;
+  const isProtectedGroup = (pgid: number) => pgid <= 0 || pgid === selfPid || (ownPgid !== undefined && pgid === ownPgid);
+  const rootRow = rows.find((row) => row.pid === rootPid);
+  const useGroup = options.useGroup ?? true;
+  if (!rootRow && (!useGroup || isProtectedGroup(rootPid))) return groups;
+  if (rootRow && useGroup && rootRow.pgid !== rootPid) return groups;
+
+  const children = new Map<number, ProcessRow[]>();
+  for (const row of rows) {
+    let list = children.get(row.ppid);
+    if (!list) {
+      list = [];
+      children.set(row.ppid, list);
+    }
+    list.push(row);
+  }
+
+  const seen = new Set<number>();
+  const queue: number[] = [];
+  if (rootRow) {
+    seen.add(rootPid);
+    queue.push(rootPid);
+  }
+  if (useGroup && !isProtectedGroup(rootPid)) {
+    for (const row of rows) {
+      if (row.pgid === rootPid && !seen.has(row.pid)) {
+        seen.add(row.pid);
+        queue.push(row.pid);
+      }
+    }
+  }
+
+  for (let i = 0; i < queue.length; i++) {
+    const parent = queue[i]!;
+    for (const row of children.get(parent) ?? []) {
+      if (seen.has(row.pid)) continue;
+      seen.add(row.pid);
+      queue.push(row.pid);
+      if (row.pgid === rootPid || isProtectedGroup(row.pgid)) continue;
+      let members = groups.get(row.pgid);
+      if (!members) {
+        members = [];
+        groups.set(row.pgid, members);
+      }
+      members.push({ pid: row.pid, start: row.start });
+    }
+  }
+  return groups;
+}
+
+/**
+ * Returns captured process groups that still have at least one non-zombie/non-exiting process AND at least one
+ * member still matching its captured `(pid, pgid, start)` identity, preventing kills after PID reuse.
+ */
+export function survivingCapturedGroups(
+  rows: readonly ProcessRow[],
+  captured: CapturedProcessGroups,
+  selfPid: number = process.pid,
+): number[] {
+  const ownPgid = rows.find((row) => row.pid === selfPid)?.pgid;
+  const live: number[] = [];
+  for (const [pgid, members] of captured) {
+    if (pgid <= 0 || pgid === selfPid || (ownPgid !== undefined && pgid === ownPgid)) continue;
+    if (!isGroupAlive(rows, pgid)) continue;
+    const verified = members.some((member) =>
+      rows.some((row) => row.pid === member.pid && row.pgid === pgid && row.start === member.start),
+    );
+    if (verified) live.push(pgid);
+  }
+  return live;
+}
+
+/** Snapshots detached descendant groups of `child` before closing its input or signaling it. Empty on Windows or when `ps` fails. */
+export async function snapshotDescendantGroups(
+  child: ChildProcess,
+  options: { detached?: boolean } = {},
+): Promise<CapturedProcessGroups> {
+  if (process.platform === "win32" || !child.pid || child.exitCode !== null || child.signalCode !== null) return new Map();
+  const rows = await listProcesses();
+  if (!rows) return new Map();
+  return captureDescendantGroups(rows, child.pid, { useGroup: options.detached ?? detachedChildren.has(child) });
+}
+
+export type GroupSignalOutcome = "signaled" | "gone" | "refused";
+
+/**
+ * Signals POSIX process group `-pgid` with `signal`.
+ * Treats `ESRCH` as `"gone"`, and on `EPERM` inspects `ps` `stat` so macOS zombie/exiting-only groups (`Z`/`E`)
+ * are also treated as `"gone"` instead of failing or triggering pointless retries.
+ */
+export async function signalProcessGroup(
+  pgid: number,
+  signal: NodeJS.Signals,
+  options: { list?: () => Promise<ProcessRow[] | undefined> } = {},
+): Promise<GroupSignalOutcome> {
+  if (!Number.isSafeInteger(pgid) || pgid <= 0 || pgid === process.pid) return "gone";
+  try {
+    process.kill(-pgid, signal);
+    return "signaled";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return "gone";
+    if (code === "EPERM") {
+      // On macOS, `kill(-pgid, sig)` reports EPERM when every process left in the group is a zombie or exiting
+      // (for example, a group leader that exited before Node reaped it).
+      const rows = await (options.list ?? listProcesses)();
+      if (rows !== undefined && !isGroupAlive(rows, pgid)) return "gone";
+      return "refused";
+    }
+    return "refused";
+  }
+}
+
+/** Best-effort liveness probe when `ps` is unavailable: true only when `-pgid` accepts signal 0 without error. */
+function probeGroupAlive(pgid: number): boolean {
+  if (pgid <= 0 || pgid === process.pid) return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function waitForChildExit(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      child.off("exit", done);
+      child.off("close", done);
+      resolve();
+    };
+    child.once("exit", done);
+    child.once("close", done);
+  });
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref();
+  });
+}
+
+async function raceTimeout(promise: Promise<void>, ms: number): Promise<boolean> {
+  if (ms <= 0) return true;
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = await Promise.race([
+    promise.then(() => false),
+    new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(true), ms);
+      timer.unref();
+    }),
+  ]);
+  clearTimeout(timer);
+  return timedOut;
 }
 
 /**
  * Stops `child`. On Windows with everything it started: a `.cmd`'s program runs under cmd.exe, which `kill` alone
  * would stop and leave the program running (and its folder in use). On POSIX, signals the whole process group when
- * `child` was spawned detached (its own group leader). Resolves once that is done.
+ * `child` was spawned detached (its own group leader), treating macOS zombie-group `EPERM` as already gone. Resolves
+ * once that is done.
  */
-export function killProgram(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
-  if (!child.pid) return Promise.resolve();
+export async function killProgram(child: ChildProcess, signal: NodeJS.Signals = "SIGTERM"): Promise<void> {
+  if (!child.pid) return;
   if (process.platform !== "win32") {
     if (detachedChildren.has(child)) {
-      try {
-        process.kill(-child.pid, signal);
-        return Promise.resolve();
-      } catch {
-        // Group already gone, or fall back to direct child.kill while still alive.
-      }
+      const outcome = await signalProcessGroup(child.pid, signal);
+      if (outcome === "signaled" || outcome === "gone") return;
     }
     if (child.exitCode === null && child.signalCode === null) {
       try {
@@ -501,10 +760,10 @@ export function killProgram(child: ChildProcess, signal: NodeJS.Signals = "SIGTE
         // Already exited.
       }
     }
-    return Promise.resolve();
+    return;
   }
-  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
-  return new Promise((resolve) => {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolve) => {
     const taskkill = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
     taskkill.once("error", () => {
       try {
@@ -519,53 +778,152 @@ export function killProgram(child: ChildProcess, signal: NodeJS.Signals = "SIGTE
 }
 
 /**
- * Stops `child` and its entire process tree, waiting for exit. On POSIX, signals `-pid` when `child` was spawned
- * detached (its own process group) rather than the engine's group.
+ * Stops `child` and its entire process tree, waiting for exit. On POSIX, snapshots descendant process groups (such as
+ * `setsid`/PTY grandchildren) before sending `SIGTERM`, waits up to `graceMs` even when the group leader exits early
+ * or has already exited, verifies `(pid, pgid, start)` identities before escalating to `SIGKILL`, and treats macOS
+ * zombie-group `EPERM` as already gone. Never signals the engine's own process group.
  */
-export async function killProcessTree(child: ChildProcess, options: { detached?: boolean; graceMs?: number } = {}): Promise<void> {
-  const useGroup = options.detached ?? detachedChildren.has(child);
+export async function killProcessTree(
+  child: ChildProcess,
+  options: { detached?: boolean; graceMs?: number; earlier?: CapturedProcessGroups; force?: boolean } = {},
+): Promise<void> {
   if (!child.pid) return;
-  if (child.exitCode !== null || child.signalCode !== null) {
-    if (process.platform !== "win32" && useGroup) {
-      try {
-        process.kill(-child.pid, "SIGTERM");
-      } catch {
-        // Group already gone.
+  const rootPid = child.pid;
+  const useGroup = options.detached ?? detachedChildren.has(child);
+  const graceMs = options.force ? 0 : (options.graceMs ?? 3_000);
+  const isExited = () => child.exitCode !== null || child.signalCode !== null;
+  const exited = waitForChildExit(child);
+
+  if (process.platform === "win32") {
+    await killProgram(child, options.force ? "SIGKILL" : "SIGTERM");
+    if (!isExited()) await raceTimeout(exited, graceMs || 1_000);
+    return;
+  }
+
+  if (isExited() && !useGroup && !options.earlier?.size) return;
+
+  // 1. Snapshot descendant process groups BEFORE signaling so orphaned/detached descendants stay identifiable.
+  const initialRows = await listProcesses();
+  const ownPgid = initialRows?.find((row) => row.pid === process.pid)?.pgid;
+  const isProtectedGroup = (pgid: number) => pgid <= 0 || pgid === process.pid || (ownPgid !== undefined && pgid === ownPgid);
+  const rootGroupAllowed = useGroup && !isProtectedGroup(rootPid);
+
+  const captured: CapturedProcessGroups = new Map();
+  const mergeCaptured = (source?: CapturedProcessGroups) => {
+    if (!source) return;
+    for (const [pgid, members] of source) {
+      if (pgid === rootPid || isProtectedGroup(pgid)) continue;
+      let existing = captured.get(pgid);
+      if (!existing) {
+        existing = [];
+        captured.set(pgid, existing);
+      }
+      for (const member of members) {
+        if (!existing.some((each) => each.pid === member.pid && each.start === member.start)) {
+          existing.push(member);
+        }
       }
     }
-    return;
+  };
+  mergeCaptured(options.earlier);
+  if ((!isExited() || rootGroupAllowed) && initialRows) {
+    mergeCaptured(captureDescendantGroups(initialRows, rootPid, { useGroup: rootGroupAllowed }));
   }
-  const exited = new Promise<void>((resolve) => {
-    const done = () => resolve();
-    child.once("exit", done);
-    child.once("close", done);
-  });
-  if (process.platform === "win32") {
-    await killProgram(child);
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, options.graceMs ?? 3_000).unref())]);
-    return;
-  }
-  const send = (signal: NodeJS.Signals) => {
-    try {
-      if (useGroup && child.pid) process.kill(-child.pid, signal);
-      else child.kill(signal);
-    } catch {
-      // Already exited.
+
+  const rootGroupAlive = (rows: readonly ProcessRow[] | undefined): boolean => {
+    if (!rootGroupAllowed) return false;
+    if (rows !== undefined) return isGroupAlive(rows, rootPid);
+    return probeGroupAlive(rootPid);
+  };
+
+  const inspect = async (): Promise<{ survivors: number[]; rootStillAlive: boolean }> => {
+    if (isExited() && !rootGroupAllowed && captured.size === 0) {
+      return { survivors: [], rootStillAlive: false };
+    }
+    const rows = await listProcesses();
+    if ((!isExited() || rootGroupAllowed) && rows) {
+      mergeCaptured(captureDescendantGroups(rows, rootPid, { useGroup: rootGroupAllowed }));
+    }
+    const survivors = rows ? survivingCapturedGroups(rows, captured) : [];
+    const rootStillAlive = !isExited() || rootGroupAlive(rows);
+    return { survivors, rootStillAlive };
+  };
+
+  const signalTargets = async (signal: NodeJS.Signals, groups: readonly number[], signalRoot: boolean): Promise<void> => {
+    if (signalRoot) {
+      if (rootGroupAllowed) {
+        const outcome = await signalProcessGroup(rootPid, signal);
+        if (outcome === "refused" && !isExited()) {
+          try {
+            child.kill(signal);
+          } catch {
+            // Already exited.
+          }
+        }
+      } else if (!isExited()) {
+        try {
+          child.kill(signal);
+        } catch {
+          // Already exited.
+        }
+      }
+    }
+    for (const pgid of groups) {
+      if (pgid === rootPid || isProtectedGroup(pgid)) continue;
+      await signalProcessGroup(pgid, signal);
     }
   };
-  send("SIGTERM");
-  let timer: NodeJS.Timeout | undefined;
-  const timedOut = await Promise.race([
-    exited.then(() => false),
-    new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(true), options.graceMs ?? 3_000);
-      timer.unref();
-    }),
-  ]);
-  clearTimeout(timer);
-  if (timedOut && child.exitCode === null && child.signalCode === null) {
-    send("SIGKILL");
-    await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 1_000).unref())]);
+
+  const forceKillAndWait = async (groups: readonly number[], signalRoot: boolean): Promise<void> => {
+    await signalTargets("SIGKILL", groups, signalRoot);
+    const killDeadline = Date.now() + 1_000;
+    if (!isExited()) await raceTimeout(exited, Math.max(0, killDeadline - Date.now()));
+    while (Date.now() < killDeadline) {
+      if (isExited() && !rootGroupAllowed && captured.size === 0) break;
+      const checkRows = await listProcesses();
+      const remainingSurvivors = checkRows ? survivingCapturedGroups(checkRows, captured) : [];
+      const remainingRoot = !isExited() || rootGroupAlive(checkRows);
+      if (!remainingRoot && remainingSurvivors.length === 0) break;
+      await delay(25);
+    }
+  };
+
+  const initialSurvivors = initialRows ? survivingCapturedGroups(initialRows, captured) : [];
+  const rootAliveNow = !isExited() || rootGroupAlive(initialRows);
+  if (!rootAliveNow && initialSurvivors.length === 0) return;
+
+  if (options.force) {
+    await forceKillAndWait(initialSurvivors, rootAliveNow);
+    return;
+  }
+
+  // 2. Signal root + captured descendant groups with SIGTERM.
+  await signalTargets("SIGTERM", initialSurvivors, rootAliveNow);
+  const signaled = new Set<number>(initialSurvivors);
+
+  // 3. Wait up to graceMs for both the leader and any surviving descendant groups to exit.
+  const deadline = Date.now() + graceMs;
+  if (!isExited()) {
+    const remaining = deadline - Date.now();
+    if (remaining > 0) await raceTimeout(exited, remaining);
+  }
+
+  let { survivors, rootStillAlive } = await inspect();
+
+  while ((rootStillAlive || survivors.length > 0) && Date.now() < deadline) {
+    const unsignaled = survivors.filter((pgid) => !signaled.has(pgid));
+    if (unsignaled.length) {
+      await signalTargets("SIGTERM", unsignaled, false);
+      for (const pgid of unsignaled) signaled.add(pgid);
+    }
+    const sleepMs = Math.min(50, Math.max(1, deadline - Date.now()));
+    await delay(sleepMs);
+    ({ survivors, rootStillAlive } = await inspect());
+  }
+
+  // 4. Escalate to SIGKILL on surviving root + verified `(pid, pgid, start)` descendant groups.
+  if (rootStillAlive || survivors.length > 0) {
+    await forceKillAndWait(survivors, rootStillAlive);
   }
 }
 
@@ -582,7 +940,8 @@ export function onPath(
   const current = envValue(env, "PATH", platform);
   const useLive = env === process.env && platform === process.platform;
   if (useLive) void refreshUserPath();
-  const base = useLive && cachedUserPath.length ? mergePath(current, cachedUserPath, platform) : current;
+  const userDirs = activeUserPath();
+  const base = useLive && userDirs.length ? mergePath(current, userDirs, platform) : current;
   const keyOf = (folder: string) => (platform === "win32" ? folder.toLowerCase() : folder);
   const seen = new Set<string>();
   const folders = [...pathEntries(base, platform), ...(options.extra ?? [])].filter((folder) => {
@@ -726,17 +1085,16 @@ export function execProgram(command: string, args: readonly string[], options: S
     let stdout = "";
     let stderr = "";
     let settled = false;
-    let killTimer: NodeJS.Timeout | undefined;
+    let terminating = false;
     const terminate = () => {
-      void killProgram(child, "SIGTERM");
-      killTimer ??= setTimeout(() => void killProgram(child, "SIGKILL"), 500);
-      killTimer.unref();
+      if (terminating) return;
+      terminating = true;
+      void killProcessTree(child, { detached, graceMs: 500 });
     };
     const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
     };
-    const clearKill = () => clearTimeout(killTimer);
     const onAbort = () => {
       terminate();
       if (settled) return;
@@ -753,14 +1111,12 @@ export function execProgram(command: string, args: readonly string[], options: S
     timer?.unref();
     signal?.addEventListener("abort", onAbort, { once: true });
     child.once("error", (cause) => {
-      clearKill();
       if (settled) return;
       settled = true;
       cleanup();
       reject(cause);
     });
     child.once("close", (code, closeSignal) => {
-      clearKill();
       if (settled) return;
       settled = true;
       cleanup();

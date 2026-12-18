@@ -3,12 +3,13 @@
 // /images/edits reference images), Gemini generateContent, OpenRouter Images, OpenAI Chat Completions image
 // relays, OpenRouter Videos, and Seedance (Volcengine Ark) video tasks.
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Type, type TSchema } from "typebox";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
+import { pictureType, type PictureType } from "../image/picture.ts";
 import { projectRoot, resolveProjectInput } from "../project/paths.ts";
 import {
   CUSTOM_IMAGE_ASPECT_RATIOS,
@@ -82,15 +83,6 @@ interface CustomVideoModelSpec {
   usage: CustomVideoUsage;
 }
 
-type PictureType = "png" | "jpg" | "webp";
-
-function pictureType(bytes: Buffer): PictureType | undefined {
-  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return "png";
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
-  if (bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") return "webp";
-  return undefined;
-}
-
 const mimeOf = (type: PictureType) => (type === "jpg" ? "image/jpeg" : `image/${type}`);
 
 function safeFileSegment(model: string): string {
@@ -128,6 +120,11 @@ async function readReferences(files: string[] | undefined, cwd: string, root: st
   return Promise.all(
     (files ?? []).map(async (file) => {
       const { real } = await resolveProjectInput(root, cwd, file);
+      const info = await stat(real).catch(() => {
+        throw new EngineError("not_found", `No picture ${file}`);
+      });
+      if (!info.isFile()) throw new EngineError("not_found", `No picture ${file}`);
+      if (info.size > MAX_PICTURE) throw new EngineError("invalid_input", `${file} is too large for a reference picture (max 32 MB)`);
       const bytes = await readFile(real).catch(() => {
         throw new EngineError("not_found", `No picture ${file}`);
       });
@@ -208,6 +205,24 @@ function geminiGenerateContentUrl(baseUrl: string, model: string): string {
   return parsed.toString();
 }
 
+const MAX_MASK = 4 * 1024 * 1024;
+
+async function readMask(file: string | undefined, cwd: string, root: string): Promise<Buffer | undefined> {
+  if (!file) return undefined;
+  const { real } = await resolveProjectInput(root, cwd, file);
+  const info = await stat(real).catch(() => {
+    throw new EngineError("not_found", `No mask ${file}`);
+  });
+  if (!info.isFile()) throw new EngineError("not_found", `No mask ${file}`);
+  if (info.size >= MAX_MASK) throw new EngineError("invalid_input", `${file} is too large for an edit mask (must be under 4 MB)`);
+  const bytes = await readFile(real).catch(() => {
+    throw new EngineError("not_found", `No mask ${file}`);
+  });
+  if (bytes.length >= MAX_MASK) throw new EngineError("invalid_input", `${file} is too large for an edit mask (must be under 4 MB)`);
+  if (pictureType(bytes) !== "png") throw new EngineError("invalid_input", `${file} must be a PNG mask`);
+  return bytes;
+}
+
 async function runOpenAiImages(
   provider: CustomProvider,
   baseUrl: string,
@@ -216,6 +231,7 @@ async function runOpenAiImages(
   aspectRatio: string | undefined,
   resolution: string | undefined,
   refs: { file: string; bytes: Buffer; type: PictureType }[],
+  mask: Buffer | undefined,
   secret: string | undefined,
   signal: AbortSignal,
 ): Promise<{ bytes: Buffer; type: PictureType }> {
@@ -233,6 +249,7 @@ async function runOpenAiImages(
     for (const [index, ref] of refs.entries()) {
       form.append("image[]", new Blob([new Uint8Array(ref.bytes)], { type: mimeOf(ref.type) }), `reference-${index + 1}.${ref.type}`);
     }
+    if (mask) form.set("mask", new Blob([new Uint8Array(mask)], { type: "image/png" }), "mask.png");
     response = await netFetch(`${baseUrl}/images/edits`, { method: "POST", headers: authHeaders, body: form, signal });
   } else {
     response = await netFetch(`${baseUrl}/images/generations`, {
@@ -442,6 +459,7 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
     CUSTOM_IMAGE_RESOLUTIONS,
   );
   const maxImages = Math.max(...models.map((item) => item.usage.maxReferenceImages ?? 8));
+  const supportsMask = maxImages > 0 && models.some((item) => item.usage.protocol === "openai-images");
   return defineEntry({
     name: `${provider.id.replaceAll("-", "_")}_image`,
     command: [provider.id, "image"],
@@ -457,6 +475,7 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
       aspectRatio: Type.Optional(Type.Union(ratios.map((ratio) => Type.Literal(ratio)), { description: "1:1 when left out" })),
       resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)), { description: "1K when left out" })),
       ...(maxImages > 0 ? { images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxImages, description: "Reference pictures in the project" })) } : {}),
+      ...(supportsMask ? { mask: Type.Optional(Type.String({ minLength: 1, description: "PNG mask in the project whose transparent area gets redrawn (with images)" })) } : {}),
     }),
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
@@ -474,10 +493,17 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
       }
       const refLimit = spec.usage.maxReferenceImages ?? 8;
       const rawImages = (input as { images?: string[] }).images;
+      const rawMask = (input as { mask?: string }).mask;
       if (rawImages?.length && rawImages.length > refLimit) {
         throw new EngineError("invalid_input", refLimit ? `${provider.id}/${modelId} takes up to ${refLimit} reference picture${refLimit === 1 ? "" : "s"}.` : `${provider.id}/${modelId} takes no reference pictures.`);
       }
-      const refs = await readReferences(rawImages, cwd, root);
+      if (rawMask && !rawImages?.length) {
+        throw new EngineError("invalid_input", "mask needs at least one picture in images");
+      }
+      if (rawMask && spec.usage.protocol !== "openai-images") {
+        throw new EngineError("invalid_input", `${provider.id}/${modelId} does not support edit masks.`);
+      }
+      const [refs, mask] = await Promise.all([readReferences(rawImages, cwd, root), readMask(rawMask, cwd, root)]);
       const baseUrl = (spec.usage.baseUrl ?? provider.url).replace(/\/+$/, "");
       const secret = key();
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
@@ -494,7 +520,7 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
           result = await runOpenAiChatImages(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, refs, secret, signal);
           break;
         default:
-          result = await runOpenAiImages(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, refs, secret, signal);
+          result = await runOpenAiImages(provider, baseUrl, modelId, input.prompt, input.aspectRatio, input.resolution, refs, mask, secret, signal);
           break;
       }
       const file = path.join(root, ".ohmygame", "media", provider.id, `${safeFileSegment(modelId)}-${hashBytes(result.bytes)}.${result.type}`);

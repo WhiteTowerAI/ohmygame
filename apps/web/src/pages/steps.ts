@@ -114,6 +114,7 @@ function entryOf(step: ChatStep): string | undefined {
     const entry = COMMANDS[step.name.replace(/_/g, " ")] ?? step.name;
     if (ENTRIES[entry]) return entry;
   }
+  if (step.action === "other" && step.name === "codex_image") return "codex_image";
   if (step.action === "command") {
     const entry = omgEntry(step.target);
     if (entry && ENTRIES[entry]) return entry;

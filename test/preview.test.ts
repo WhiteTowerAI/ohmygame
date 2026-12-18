@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest } from "node:http";
 import os from "node:os";
@@ -9,12 +9,14 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { findWebKit, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { browserModule } from "../packages/engine/src/browser/module.ts";
+import { streamFile } from "../packages/engine/src/core/files.ts";
 import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
-import { play } from "../packages/engine/src/preview/play.ts";
+import { listPlaytests, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
+import { projectFiles } from "../packages/engine/src/project/contents.ts";
 import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
-import { ProjectRegistry } from "../packages/engine/src/project/registry.ts";
+import { latestShot, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
@@ -91,6 +93,9 @@ describe("preview", () => {
   test("files are read fresh, the address stays the same, and --stop closes it", async () => {
     const first = (await client().run("preview", {})).text;
     writeFileSync(path.join(game, "index.html"), "<h1>changed</h1>");
+    writeFileSync(path.join(game, "sprite.png"), "png");
+    const sprite = await fetch(new URL("/sprite.png", first));
+    expect([sprite.status, sprite.headers.get("cache-control"), sprite.headers.get("etag")]).toEqual([200, "no-store", null]);
     expect((await get(first, "/")).body).toContain("<h1>changed</h1>");
     expect((await client(path.join(game, "src")).run("preview", {})).text).toBe(first);
     expect((await client().run("preview", { stop: true })).text).toContain("Stopped");
@@ -154,7 +159,11 @@ describe("play", () => {
     expect(data.failedRequests).toEqual(["GET /missing.png: HTTP 404"]);
     expect(data.console).toEqual(["warning: warming up"]);
     expect(data.screenshots).toHaveLength(2);
-    for (const file of data.screenshots) expect(file.startsWith(path.join(game, ".ohmygame", "playtest"))).toBe(true);
+    expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1.jpg", "2.jpg"]);
+    for (const file of data.screenshots) {
+      expect(file.startsWith(path.join(game, ".ohmygame", "playtest"))).toBe(true);
+      expect([...readFileSync(file).subarray(0, 2)]).toEqual([0xff, 0xd8]);
+    }
     expect(result.files).toEqual(data.screenshots);
     expect(result.text).toContain("Failed loads (1):");
     expect(result.text).toContain('Game state: {"score":2');
@@ -188,7 +197,7 @@ describe("play", () => {
     expect(one!.flag).toBe("1");
     expect(data.errors).toEqual(["player 2: boom"]);
     expect(data.rooms).toBe(`all 2 players in ${one!.multiplayer.roomId} at 1 (playing)`);
-    expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1-p1.png", "2-p2.png"]);
+    expect(data.screenshots.map((file) => path.basename(file))).toEqual(["1-p1.jpg", "2-p2.jpg"]);
     expect(result.text).toContain(`Played "Pair" as 2 players with 4 steps; 2 screenshots, 1 page error.`);
     expect(result.text).toContain("Player 2's state: ");
     // Without the code, player 2 stays in a room of its own.
@@ -693,6 +702,281 @@ describe("projects", () => {
     expect(listed).toContain(moved.root);
     expect(listed).not.toContain(root);
   });
+
+  test("file_rename and project_rename guard against dangling symlinks, symlinks, and hard links while allowing case-only renames", async () => {
+    const root = path.join(home, "rename-guard");
+    await client(home).run("project_new", { folder: "rename-guard" });
+    const source = path.join(root, "foo.txt");
+    writeFileSync(source, "original");
+
+    // Refuses overwriting an existing hard link.
+    const hardlink = path.join(root, "hard.txt");
+    linkSync(source, hardlink);
+    await expect(client(root).run("file_rename", { path: "foo.txt", name: "hard.txt" })).rejects.toMatchObject({ body: { code: "conflict" } });
+    expect(readdirSync(root)).toEqual(expect.arrayContaining(["foo.txt", "hard.txt"]));
+    expect(readFileSync(source, "utf8")).toBe("original");
+
+    // On case-sensitive filesystems, refuses renaming onto a distinct case-variant hard link too.
+    const caseInsensitive = existsSync(path.join(root, "FOO.TXT"));
+    if (!caseInsensitive) {
+      linkSync(source, path.join(root, "Foo.txt"));
+      await expect(client(root).run("file_rename", { path: "foo.txt", name: "Foo.txt" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(readdirSync(root)).toEqual(expect.arrayContaining(["foo.txt", "Foo.txt"]));
+      rmSync(path.join(root, "Foo.txt"));
+    }
+
+    // Refuses overwriting a dangling symlink or a symlink pointing to the source itself.
+    if (linkIfAllowed(path.join(root, "does-not-exist.txt"), path.join(root, "dangling.txt"))) {
+      await expect(client(root).run("file_rename", { path: "foo.txt", name: "dangling.txt" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(lstatSync(path.join(root, "dangling.txt")).isSymbolicLink()).toBe(true);
+      expect(existsSync(source)).toBe(true);
+    }
+    if (linkIfAllowed(source, path.join(root, "alias.txt"))) {
+      await expect(client(root).run("file_rename", { path: "foo.txt", name: "alias.txt" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(lstatSync(path.join(root, "alias.txt")).isSymbolicLink()).toBe(true);
+      expect(existsSync(source)).toBe(true);
+    }
+
+    // Allows a true case-only rename of the same entry.
+    await client(root).run("file_rename", { path: "foo.txt", name: "Foo.txt" });
+    expect(readdirSync(root)).toContain("Foo.txt");
+    expect(readFileSync(path.join(root, "Foo.txt"), "utf8")).toBe("original");
+
+    // project_rename refuses overwriting a dangling symlink or a symlink to the project, and allows case-only rename.
+    if (linkIfAllowed(path.join(home, "missing-target"), path.join(home, "dangling-proj"))) {
+      await expect(client(root).run("project_rename", { name: "dangling-proj" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(lstatSync(path.join(home, "dangling-proj")).isSymbolicLink()).toBe(true);
+    }
+    if (linkIfAllowed(root, path.join(home, "alias-proj"))) {
+      await expect(client(root).run("project_rename", { name: "alias-proj" })).rejects.toMatchObject({ body: { code: "conflict" } });
+      expect(lstatSync(path.join(home, "alias-proj")).isSymbolicLink()).toBe(true);
+    }
+    const renamedProject = (await client(root).run("project_rename", { name: "Rename-Guard" })).data as { root: string };
+    expect(path.basename(renamedProject.root)).toBe("Rename-Guard");
+    expect(readdirSync(home)).toContain("Rename-Guard");
+  });
+
+  test("HEAD returns 200 with accurate content-length and empty body across Range, injected HTML, rewritten manifest, errors, and streamFile", async () => {
+    writeFileSync(path.join(game, "clip.mp4"), "0123456789");
+    writeFileSync(path.join(game, "empty.mp4"), "");
+    writeFileSync(path.join(game, "manifest.json"), JSON.stringify({ name: "Moon" }));
+    mkdirSync(path.join(game, "ohmygame"), { recursive: true });
+    writeFileSync(path.join(game, "ohmygame", "client.js"), "export {}");
+    const url = (await client().run("preview", {})).text;
+
+    // Range headers (valid, unsatisfiable, or on empty files) are ignored on HEAD.
+    for (const [pathname, range, expectedLength] of [
+      ["/clip.mp4", "bytes=2-5", "10"],
+      ["/clip.mp4", "bytes=10-", "10"],
+      ["/empty.mp4", "bytes=0-", "0"],
+    ] as const) {
+      const res = await fetch(new URL(pathname, url), { method: "HEAD", headers: { range } });
+      expect(res.status, `${pathname} ${range}`).toBe(200);
+      expect(res.headers.get("content-length")).toBe(expectedLength);
+      expect(res.headers.get("content-type")).toBe("video/mp4");
+      expect(res.headers.get("accept-ranges")).toBe("bytes");
+      expect(res.headers.has("content-range")).toBe(false);
+      expect(await res.text()).toBe("");
+    }
+
+    // GET still honors byte ranges normally.
+    const partial = await fetch(new URL("/clip.mp4", url), { headers: { range: "bytes=2-5" } });
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-range")).toBe("bytes 2-5/10");
+    expect(await partial.text()).toBe("2345");
+
+    // Injected HTML and rewritten manifest.json return accurate content-length and empty body on HEAD.
+    const getHtml = await fetch(new URL("/", url));
+    const htmlBody = await getHtml.text();
+    const headHtml = await fetch(new URL("/", url), { method: "HEAD" });
+    expect(headHtml.status).toBe(200);
+    expect(headHtml.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(headHtml.headers.get("content-length")).toBe(String(Buffer.byteLength(htmlBody)));
+    expect(await headHtml.text()).toBe("");
+
+    const getManifest = await fetch(new URL("/manifest.json", url));
+    const manifestBody = await getManifest.text();
+    const headManifest = await fetch(new URL("/manifest.json", url), { method: "HEAD" });
+    expect(headManifest.status).toBe(200);
+    expect(headManifest.headers.get("content-type")).toBe("application/json; charset=utf-8");
+    expect(headManifest.headers.get("content-length")).toBe(String(Buffer.byteLength(manifestBody)));
+    expect(await headManifest.text()).toBe("");
+
+    // Missing paths return 404 with empty body on HEAD.
+    const headMissing = await fetch(new URL("/nope.txt", url), { method: "HEAD" });
+    expect(headMissing.status).toBe(404);
+    expect(Number(headMissing.headers.get("content-length"))).toBeGreaterThan(0);
+    expect(await headMissing.text()).toBe("");
+
+    // streamFile on HEAD does not open a read stream (nonexistent path still succeeds with 200 and headers).
+    const probe = createServer((req, res) => {
+      void streamFile(path.join(home, "never-opened.bin"), 42, "application/octet-stream", res, req);
+    });
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port } = probe.address() as { port: number };
+      const res = await fetch(`http://127.0.0.1:${port}/`, { method: "HEAD", headers: { range: "bytes=0-10" } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-length")).toBe("42");
+      expect(res.headers.has("content-range")).toBe(false);
+      expect(await res.text()).toBe("");
+    } finally {
+      probe.close();
+    }
+  });
+
+  test("projectFiles parallel scan preserves deterministic sorted BFS order, exclusions, symlinks, and truncation cap", async () => {
+    const root = path.join(home, "parallel-scan");
+    mkdirSync(root, { recursive: true });
+    writeFileSync(path.join(root, "ohmygame.json"), "{}\n");
+    writeFileSync(path.join(root, "root-a.txt"), "a");
+    writeFileSync(path.join(root, "root-b.txt"), "bb");
+    // Span more than 32 directories so multiple parallel BFS batches execute.
+    for (let dir = 0; dir < 40; dir++) {
+      const name = `dir-${String(dir).padStart(2, "0")}`;
+      mkdirSync(path.join(root, name, "nested"), { recursive: true });
+      writeFileSync(path.join(root, name, "alpha.ts"), `export const a = ${dir};\n`);
+      writeFileSync(path.join(root, name, "nested", "leaf.ts"), `export const l = ${dir};\n`);
+    }
+    mkdirSync(path.join(root, "empty-folder"), { recursive: true });
+    for (const skipped of ["node_modules/pkg/index.js", ".git/HEAD", ".ohmygame/state.json", "dist/out.js", ".tmp/scratch.txt", ".DS_Store"]) {
+      mkdirSync(path.dirname(path.join(root, skipped)), { recursive: true });
+      writeFileSync(path.join(root, skipped), "skip");
+    }
+    const outside = path.join(home, "outside-scan");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(path.join(outside, "ext.txt"), "outside");
+    linkIfAllowed(path.join(outside, "ext.txt"), path.join(root, "linked-file.txt"));
+    linkIfAllowed(outside, path.join(root, "linked-dir"));
+
+    const expectedFiles = [
+      "ohmygame.json",
+      "root-a.txt",
+      "root-b.txt",
+      ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/alpha.ts`),
+      ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/nested/leaf.ts`),
+    ];
+    const expectedFolders = [
+      ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}`),
+      "empty-folder",
+      ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/nested`),
+    ];
+
+    const first = await projectFiles(root);
+    const second = await projectFiles(root);
+    expect(first.truncated).toBe(false);
+    expect(first.files.map((f) => f.path)).toEqual(expectedFiles);
+    expect(first.folders).toEqual(expectedFolders);
+    expect(second.files.map((f) => f.path)).toEqual(expectedFiles);
+    expect(second.folders).toEqual(expectedFolders);
+
+    const skippedRes = await projectFiles(root, 5000, { skipPaths: new Set(["dir-00", "root-b.txt"]) });
+    expect(skippedRes.files.map((f) => f.path)).not.toContain("root-b.txt");
+    expect(skippedRes.files.map((f) => f.path)).not.toContain("dir-00/alpha.ts");
+    expect(skippedRes.files.map((f) => f.path)).not.toContain("dir-00/nested/leaf.ts");
+
+    const capped = await projectFiles(root, 20);
+    expect(capped.truncated).toBe(true);
+    expect(capped.files.map((f) => f.path)).toEqual(expectedFiles.slice(0, 20));
+  });
+
+  test("gitChanges and gitDiff handle git rm --cached, filemode, symlinks, special paths, renames, and parallel untracked reads", async () => {
+    const repo = path.join(home, "git-status-cases");
+    mkdirSync(repo, { recursive: true });
+    const runGit = (...args: string[]) =>
+      execFileSync("git", ["-C", repo, "-c", "commit.gpgsign=false", ...args], {
+        encoding: "utf8",
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_LITERAL_PATHSPECS: "1", LC_ALL: "C" },
+      });
+    runGit("init", "-q");
+    runGit("config", "user.email", "test@example.com");
+    runGit("config", "user.name", "Test");
+    runGit("config", "core.filemode", "false");
+
+    const write = (rel: string, content: string | Buffer) => {
+      mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+      writeFileSync(path.join(repo, rel), content);
+    };
+    write(".gitignore", "ignored.txt\n");
+    write("keep.txt", "same\n");
+    write("edit.txt", "line1\nline2\n");
+    write("remove.txt", "gone\n");
+    write("rename-from.txt", "moved\n");
+    write("nested/cached.txt", "before\n");
+    write("场景 space.txt", "before\n");
+    write("-option.txt", "before\n");
+    write("exec.sh", "echo ok\n");
+    write("ignored.txt", "secret\n");
+    runGit("add", ".");
+    runGit("add", "-f", "ignored.txt");
+    runGit("update-index", "--chmod=+x", "exec.sh");
+    runGit("commit", "-qm", "initial");
+
+    // git rm --cached on unchanged working copies omits them (including mode-ignored files), while ignored files stay removed.
+    runGit("rm", "--cached", "--", "nested/cached.txt", "场景 space.txt", "-option.txt", "exec.sh", "ignored.txt");
+    const afterCachedRm = await gitChanges(repo);
+    expect(afterCachedRm).toMatchObject({
+      available: true,
+      changes: [{ path: "ignored.txt", change: "removed", added: 0, removed: 1 }],
+    });
+
+    // Editing git rm --cached working copies lists them as modified (untracked) with counts matching gitDiff.
+    write("nested/cached.txt", "before\nadded\n");
+    write("场景 space.txt", "after\n");
+    write("-option.txt", "after\nextra\n");
+    write("edit.txt", "line1\nchanged\nline3\n");
+    rmSync(path.join(repo, "remove.txt"));
+    runGit("mv", "rename-from.txt", "rename-to.txt");
+    for (let i = 0; i < 20; i++) write(`untracked/u-${String(i).padStart(2, "0")}.txt`, `row ${i}\nsecond\n`);
+    write("untracked/bin.dat", Buffer.from([0, 1, 2, 3]));
+
+    const listed = await gitChanges(repo);
+    expect(listed.available).toBe(true);
+    if (!listed.available) return;
+    const byPath = new Map(listed.changes.map((item) => [item.path, item]));
+    expect(byPath.get("keep.txt")).toBeUndefined();
+    expect(byPath.get("exec.sh")).toBeUndefined();
+    expect(byPath.get("ignored.txt")).toEqual({ path: "ignored.txt", change: "removed", added: 0, removed: 1 });
+    expect(byPath.get("nested/cached.txt")).toEqual({ path: "nested/cached.txt", change: "modified", untracked: true, added: 1, removed: 0 });
+    expect(byPath.get("场景 space.txt")).toEqual({ path: "场景 space.txt", change: "modified", untracked: true, added: 1, removed: 1 });
+    expect(byPath.get("-option.txt")).toEqual({ path: "-option.txt", change: "modified", untracked: true, added: 2, removed: 1 });
+    expect(byPath.get("edit.txt")).toEqual({ path: "edit.txt", change: "modified", added: 2, removed: 1 });
+    expect(byPath.get("remove.txt")).toEqual({ path: "remove.txt", change: "removed", added: 0, removed: 1 });
+    expect(byPath.get("rename-from.txt")).toEqual({ path: "rename-from.txt", change: "removed", added: 0, removed: 1 });
+    expect(byPath.get("rename-to.txt")).toEqual({ path: "rename-to.txt", change: "added", added: 1, removed: 0 });
+    expect(byPath.get("untracked/u-00.txt")).toEqual({ path: "untracked/u-00.txt", change: "added", untracked: true, added: 2, removed: 0 });
+    expect(byPath.get("untracked/u-19.txt")).toEqual({ path: "untracked/u-19.txt", change: "added", untracked: true, added: 2, removed: 0 });
+    expect(byPath.get("untracked/bin.dat")).toEqual({ path: "untracked/bin.dat", change: "added", untracked: true });
+
+    // gitDiff agrees with gitChanges on git rm --cached files (including unicode and leading-dash paths).
+    for (const [rel, expectedAdded, expectedRemoved] of [
+      ["nested/cached.txt", 1, 0],
+      ["场景 space.txt", 1, 1],
+      ["-option.txt", 2, 1],
+    ] as const) {
+      const diff = await gitDiff(repo, rel);
+      expect(diff).toMatchObject({ path: rel, change: "modified", added: expectedAdded, removed: expectedRemoved });
+    }
+
+    // core.symlinks=false honors symlink placeholder files after git rm --cached without false mode diffs.
+    runGit("config", "core.symlinks", "false");
+    write("link.txt", "target.txt");
+    const oid = runGit("hash-object", "-w", "link.txt").trim();
+    runGit("update-index", "--add", "--cacheinfo", `120000,${oid},link.txt`);
+    runGit("commit", "-qm", "add link");
+    runGit("rm", "--cached", "link.txt");
+    const symUnchanged = await gitChanges(repo);
+    expect(symUnchanged.available && symUnchanged.changes.find((c) => c.path === "link.txt")).toBeUndefined();
+    write("link.txt", "other.txt");
+    const symChanged = await gitChanges(repo);
+    expect(symChanged.available && symChanged.changes.find((c) => c.path === "link.txt")).toEqual({
+      path: "link.txt",
+      change: "modified",
+      untracked: true,
+      added: 1,
+      removed: 1,
+    });
+  });
 });
 
 test("preview.changed says which of a previewed game's files changed, not the engine's own", async () => {
@@ -818,6 +1102,131 @@ describe("preview, playtest, recording, and browser hardening", () => {
     };
     await closeBrowser(hung as unknown as Parameters<typeof closeBrowser>[0], 25);
     expect(signals).toEqual(["SIGKILL"]);
+
+    // When browser.close() tears down Playwright's internal connection map before timing out,
+    // closeBrowser still kills the pre-captured child process and never throws.
+    let tornDown = false;
+    const preCapturedSignals: (NodeJS.Signals | undefined)[] = [];
+    const tearingDown = {
+      close: () => {
+        tornDown = true;
+        return new Promise<void>(() => {});
+      },
+      process: () => {
+        if (tornDown) throw new TypeError("Cannot read properties of undefined (reading '_object')");
+        return {
+          kill: (signal?: NodeJS.Signals) => {
+            preCapturedSignals.push(signal);
+            return true;
+          },
+        };
+      },
+      _connection: {
+        toImpl: () => {
+          if (tornDown) throw new TypeError("Cannot read properties of undefined (reading '_object')");
+          return undefined;
+        },
+      },
+    };
+    await expect(closeBrowser(tearingDown as unknown as Parameters<typeof closeBrowser>[0], 25)).resolves.toBeUndefined();
+    expect(preCapturedSignals).toEqual(["SIGKILL"]);
+
+    // Even if process() and _connection.toImpl() always throw, closeBrowser resolves cleanly.
+    const broken = {
+      close: () => new Promise<void>(() => {}),
+      process: () => {
+        throw new TypeError("Cannot read properties of undefined (reading '_object')");
+      },
+      _connection: {
+        toImpl: () => {
+          throw new TypeError("Cannot read properties of undefined (reading '_object')");
+        },
+      },
+    };
+    await expect(closeBrowser(broken as unknown as Parameters<typeof closeBrowser>[0], 25)).resolves.toBeUndefined();
+  });
+
+  test("latestShot and listPlaytests discover .jpg, legacy .png, and multiplayer screenshots in order", async () => {
+    const runs = path.join(game, ".ohmygame", "playtest");
+    const legacyRun = path.join(runs, "2026-12-01T10-00-00-000Z");
+    const multiRun = path.join(runs, "2026-12-02T10-00-00-000Z");
+    const jpegRun = path.join(runs, "2026-12-03T10-00-00-000Z");
+    mkdirSync(legacyRun, { recursive: true });
+    mkdirSync(multiRun, { recursive: true });
+    mkdirSync(jpegRun, { recursive: true });
+    for (const file of ["1.png", "2.png", "10.png", "notes.png"]) writeFileSync(path.join(legacyRun, file), "x");
+    for (const file of ["2-p2.jpg", "1-p2.png", "1-p1.png", "10-p1.jpg", "ignore.txt"]) writeFileSync(path.join(multiRun, file), "x");
+    for (const file of ["1.jpg", "2.jpg", "10.jpg"]) writeFileSync(path.join(jpegRun, file), "x");
+
+    expect(await latestShot(game)).toBe(path.join(jpegRun, "10.jpg"));
+    const listed = await listPlaytests(game, 10);
+    expect(listed.map((run) => run.screenshots.map((file) => path.basename(file)))).toEqual([
+      ["1.jpg", "2.jpg", "10.jpg"],
+      ["1-p1.png", "1-p2.png", "2-p2.jpg", "10-p1.jpg"],
+      ["1.png", "2.png", "10.png"],
+    ]);
+
+    // When the latest run is a multiplayer run, latestShot picks its final multiplayer frame.
+    rmSync(jpegRun, { recursive: true });
+    expect(await latestShot(game)).toBe(path.join(multiRun, "10-p1.jpg"));
+    rmSync(multiRun, { recursive: true });
+    expect(await latestShot(game)).toBe(path.join(legacyRun, "10.png"));
+  });
+
+  test("trackPageNavigations filters navigation-cancelled net::ERR_FAILED while keeping real failures", () => {
+    const mainFrame = { id: "main" };
+    const childFrame = { id: "child" };
+    const handlers = new Map<string, ((arg: unknown) => void)[]>();
+    const emit = (event: string, arg: unknown) => {
+      for (const fn of handlers.get(event) ?? []) fn(arg);
+    };
+    const fakePage = {
+      mainFrame: () => mainFrame,
+      on: (event: string, fn: (arg: unknown) => void) => {
+        const list = handlers.get(event) ?? [];
+        list.push(fn);
+        handlers.set(event, list);
+      },
+    };
+    const req = (nav: boolean, frame = mainFrame) => ({ isNavigationRequest: () => nav, frame: () => frame }) as unknown as Parameters<typeof isNavCancelled>[0];
+    const isNavCancelled = trackPageNavigations(fakePage as unknown as Parameters<typeof trackPageNavigations>[0]);
+
+    // Initial page load + subresources on page 1.
+    const doc1 = req(true);
+    emit("request", doc1);
+    emit("framenavigated", mainFrame);
+    const asset1 = req(false);
+    const missing1 = req(false);
+    emit("request", asset1);
+    emit("request", missing1);
+
+    // Same-document pushState/hash fires framenavigated without a navigation request: real failures must still report.
+    emit("framenavigated", mainFrame);
+    expect(isNavCancelled(missing1, "net::ERR_FAILED")).toBe(false);
+
+    // Cross-document navigation to page 2: page 1's in-flight asset dropped before OR after commit is filtered.
+    const doc2 = req(true);
+    emit("request", doc2);
+    const lateAsset1 = req(false);
+    emit("request", lateAsset1);
+    expect(isNavCancelled(asset1, "net::ERR_FAILED")).toBe(true);
+    expect(isNavCancelled(asset1, "net::ERR_CONNECTION_REFUSED")).toBe(false);
+    emit("framenavigated", childFrame); // iframe commit does not advance main-frame generation
+    emit("framenavigated", mainFrame);
+    expect(isNavCancelled(lateAsset1, "net::ERR_FAILED")).toBe(true);
+
+    // Requests started on page 2 still report net::ERR_FAILED, and a failed navigation itself still reports.
+    const asset2 = req(false);
+    emit("request", asset2);
+    expect(isNavCancelled(asset2, "net::ERR_FAILED")).toBe(false);
+    const failedDoc = req(true);
+    emit("request", failedDoc);
+    expect(isNavCancelled(failedDoc, "net::ERR_FAILED")).toBe(false);
+    // After a failed navigation, a subsequent same-document framenavigated does not falsely suppress page 2 loads.
+    emit("framenavigated", mainFrame);
+    const asset3 = req(false);
+    emit("request", asset3);
+    expect(isNavCancelled(asset3, "net::ERR_FAILED")).toBe(false);
   });
 
   test("play aborts immediately when signal is already aborted", async () => {

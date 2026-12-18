@@ -756,43 +756,48 @@ export function mergeModelConfigs(
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
-/** Formats one custom language model entry for Pi's models.json, keeping unconfigured models as bare `{ id }`. */
+/** Formats one custom language model entry for Pi's models.json. */
 function toPiModel(id: string, providerUrl: string, providerApi: CustomLanguageApi, config?: CustomModelConfig): Record<string, unknown> {
   const entry: Record<string, unknown> = { id };
-  if (!config) return entry;
-  const effectiveApi = config.api ?? providerApi;
-  if (config.api && config.api !== providerApi) entry.api = config.api;
-  if (config.baseUrl) {
-    entry.baseUrl = config.baseUrl;
-  } else if (config.api && config.api !== providerApi) {
-    // Relays typically use `/v1` for OpenAI; Anthropic SDK appends `/v1/messages` itself, and Google expects `/v1beta`.
-    if (config.api === "anthropic-messages" && /\/v1$/i.test(providerUrl)) {
-      entry.baseUrl = providerUrl.replace(/\/v1$/i, "");
-    } else if (config.api === "google-generative-ai" && /\/v1$/i.test(providerUrl)) {
-      entry.baseUrl = providerUrl.replace(/\/v1$/i, "/v1beta");
-    }
-  }
-  if (config.name) entry.name = config.name;
-  if (config.reasoning !== undefined) entry.reasoning = config.reasoning;
-  if (config.reasoning && config.thinkingLevels?.length) {
-    const allowed = new Set<CustomThinkingLevel>(config.thinkingLevels);
-    const map: Record<string, string | null> = {};
-    for (const level of CUSTOM_THINKING_LEVELS) {
-      if (STANDARD_THINKING_LEVELS.has(level)) {
-        // Leave allowed standard levels unset so Pi keeps each wire API's native mapping (e.g. "none" for OpenAI Responses off).
-        if (!allowed.has(level)) map[level] = null;
-      } else if (allowed.has(level)) {
-        // Google's SDK thinking enum stops at XHIGH; map `max` to "xhigh" there so it never throws locally.
-        map[level] = level === "max" && effectiveApi === "google-generative-ai" ? "xhigh" : level;
+  const effectiveApi = config?.api ?? providerApi;
+  if (config) {
+    if (config.api && config.api !== providerApi) entry.api = config.api;
+    if (config.baseUrl) {
+      entry.baseUrl = config.baseUrl;
+    } else if (config.api && config.api !== providerApi) {
+      // Relays typically use `/v1` for OpenAI; Anthropic SDK appends `/v1/messages` itself, and Google expects `/v1beta`.
+      if (config.api === "anthropic-messages" && /\/v1$/i.test(providerUrl)) {
+        entry.baseUrl = providerUrl.replace(/\/v1$/i, "");
+      } else if (config.api === "google-generative-ai" && /\/v1$/i.test(providerUrl)) {
+        entry.baseUrl = providerUrl.replace(/\/v1$/i, "/v1beta");
       }
     }
-    if (Object.keys(map).length) entry.thinkingLevelMap = map;
+    if (config.name) entry.name = config.name;
+    if (config.reasoning !== undefined) entry.reasoning = config.reasoning;
+    if (config.reasoning && config.thinkingLevels?.length) {
+      const allowed = new Set<CustomThinkingLevel>(config.thinkingLevels);
+      const map: Record<string, string | null> = {};
+      for (const level of CUSTOM_THINKING_LEVELS) {
+        if (STANDARD_THINKING_LEVELS.has(level)) {
+          // Leave allowed standard levels unset so Pi keeps each wire API's native mapping (e.g. "none" for OpenAI Responses off).
+          if (!allowed.has(level)) map[level] = null;
+        } else if (allowed.has(level)) {
+          // Google's SDK thinking enum stops at XHIGH; map `max` to "xhigh" there so it never throws locally.
+          map[level] = level === "max" && effectiveApi === "google-generative-ai" ? "xhigh" : level;
+        }
+      }
+      if (Object.keys(map).length) entry.thinkingLevelMap = map;
+    }
+    if (config.vision !== undefined) entry.input = config.vision ? ["text", "image"] : ["text"];
+    if (config.contextWindow !== undefined) entry.contextWindow = config.contextWindow;
+    if (config.maxTokens !== undefined) entry.maxTokens = config.maxTokens;
   }
-  if (config.vision !== undefined) entry.input = config.vision ? ["text", "image"] : ["text"];
-  if (config.contextWindow !== undefined) entry.contextWindow = config.contextWindow;
-  if (config.maxTokens !== undefined) entry.maxTokens = config.maxTokens;
-  if (effectiveApi === "openai-completions" && config.reasoning && config.thinkingFormat) {
-    entry.compat = { thinkingFormat: config.thinkingFormat };
+  // Third-party OpenAI-compatible Chat Completions endpoints often reject OpenAI's `developer` role (#953).
+  if (effectiveApi === "openai-completions") {
+    entry.compat = {
+      supportsDeveloperRole: false,
+      ...(config?.reasoning && config.thinkingFormat ? { thinkingFormat: config.thinkingFormat } : {}),
+    };
   }
   return entry;
 }

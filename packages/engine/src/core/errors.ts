@@ -8,14 +8,16 @@ import { relativePath } from "./relative.ts";
 /** An error an entry or the engine reports to the caller as it is. */
 export class EngineError extends Error {
   readonly code: ErrorCode;
+  readonly reason?: string;
   readonly next?: string;
   readonly retryable: boolean;
   readonly issues?: InputIssue[];
   provider?: ErrorBody["provider"];
 
-  constructor(code: ErrorCode, message: string, options: { next?: string; retryable?: boolean; issues?: InputIssue[] } = {}) {
+  constructor(code: ErrorCode, message: string, options: { reason?: string; next?: string; retryable?: boolean; issues?: InputIssue[] } = {}) {
     super(message);
     this.code = code;
+    this.reason = options.reason;
     this.next = options.next;
     this.retryable = options.retryable ?? (code === "unavailable");
     this.issues = options.issues;
@@ -25,6 +27,7 @@ export class EngineError extends Error {
     return {
       code: this.code,
       message: this.message,
+      ...(this.reason ? { reason: this.reason } : {}),
       ...(this.next ? { next: this.next } : {}),
       retryable: this.retryable,
       ...(this.provider ? { provider: this.provider } : {}),

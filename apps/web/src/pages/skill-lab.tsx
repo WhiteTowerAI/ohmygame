@@ -3,7 +3,7 @@
 // Skill triggered during the turn, manages saved regression test cases, and pipes structured feedback back to the
 // authoring chat on the left.
 import type { ChatItem } from "@omg/protocol";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import type { projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleCheck, Diskette, Gamepad2, MessageSquarePlus, Play, Plus, RotateCcw, Spinner, Trash2, TriangleAlert } from "../icons.ts";
@@ -95,13 +95,14 @@ export function SkillLab({
   const candidateChat = useChat(client, root, { fresh: true, panel: SKILL_LAB_PANEL });
   const baselineChat = useChat(client, root, { fresh: true, panel: SKILL_LAB_BASELINE_PANEL });
   const activeChat = mode === "baseline" ? baselineChat : candidateChat;
+  const activeStructure = useSyncExternalStore(activeChat.itemsStore.subscribeStructure, activeChat.itemsStore.getStructureSnapshot);
 
   const skillNames = useMemo(() => studio?.skills.map((skill) => skill.name) ?? [], [studio]);
   const directSkill = (targetSkill && skillNames.includes(targetSkill) ? targetSkill : skillNames[0]) ?? "";
   const cases = studio?.labCases ?? [];
   const verdict = useMemo(
-    () => detectTurnTrigger(activeChat.items, skillNames, activeChat.status),
-    [activeChat.items, activeChat.status, skillNames],
+    () => detectTurnTrigger(activeChat.itemsStore.getSnapshot(), skillNames, activeChat.status),
+    [activeChat.itemsStore, activeStructure, activeChat.status, skillNames],
   );
 
   const saveCases = async (next: SkillLabCase[]) => {
@@ -186,7 +187,7 @@ export function SkillLab({
 
   const switchMode = (next: LabMode) => {
     setMode(next);
-    if (next === "direct" && directSkill && !candidateChat.items.length) {
+    if (next === "direct" && directSkill && !candidateChat.itemsStore.getSnapshot().length) {
       setDraftPrompt({ text: `@${directSkill} `, at: Date.now() });
     }
   };
@@ -268,9 +269,9 @@ export function SkillLab({
         </div>
       </header>
 
-      {!activeChat.items.length || cases.length > 0 ? (
+      {!activeStructure.length || cases.length > 0 ? (
         <div className="skill-lab-meta">
-          {!activeChat.items.length ? (
+          {!activeStructure.length ? (
             <p className="skill-lab-mode-note">
               {mode === "natural"
                 ? t("skillLab.modeNaturalHint")

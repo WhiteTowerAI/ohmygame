@@ -130,14 +130,61 @@ export async function upload(body: Blob, name?: string): Promise<string> {
   return answer.path;
 }
 
+export interface PreparedExport {
+  ticket: string;
+  name: string;
+  bytes: number;
+  exported: string[];
+  failed: string[];
+}
+
+/** Packs one or more projects via `project_export` and returns a one-time streaming download ticket. */
+export async function prepareProjectExport(
+  roots: string[],
+  options: { chats?: boolean; game?: boolean; gameOnly?: boolean; web?: boolean } = {},
+): Promise<PreparedExport> {
+  const { game, gameOnly, ...rest } = options;
+  const result = await engine.run("project_export", {
+    roots,
+    ticket: true,
+    ...rest,
+    ...((gameOnly ?? game) !== undefined ? { gameOnly: Boolean(gameOnly ?? game) } : {}),
+  });
+  const data = (result.data ?? {}) as Partial<PreparedExport>;
+  if (!data.ticket) throw new Error("Export did not return a download ticket.");
+  return {
+    ticket: data.ticket,
+    name: data.name ?? "export.zip",
+    bytes: data.bytes ?? 0,
+    exported: data.exported ?? [],
+    failed: data.failed ?? [],
+  };
+}
+
 export async function listProjects(): Promise<Project[]> {
   return ((await engine.run("project_list", { all: true })).data as { projects: Project[] }).projects;
 }
 
-/** The address of a file in a known project, for <img> and links. */
-export function fileUrl(root: string, file: string, checkpoint?: { id: string; side: "before" | "after" }): string {
+/** Revision token matching `/v1/files`'s `?v=` immutable check (`<mtimeMs>-<bytes>`). */
+export function fileVersion(file: { bytes?: number; size?: number; mtimeMs?: number; modifiedAt?: string } | undefined): string | undefined {
+  if (!file) return undefined;
+  const bytes = file.bytes ?? file.size;
+  const mtime = file.mtimeMs ?? (file.modifiedAt ? Date.parse(file.modifiedAt) : Number.NaN);
+  if (bytes === undefined || !Number.isFinite(mtime)) return undefined;
+  return `${Math.trunc(mtime)}-${bytes}`;
+}
+
+/** The address of a file in a known project, for <img> and links; pass a revision string (`fileVersion`) for immutable caching. */
+export function fileUrl(root: string, file: string, options?: string | { id: string; side: "before" | "after" }): string {
   const relative = within(root, file) ?? file;
-  return `/v1/files?${new URLSearchParams({ root, path: relative, ...(checkpoint ? { checkpoint: checkpoint.id, side: checkpoint.side } : {}) })}`;
+  const params: Record<string, string> = { root, path: relative };
+  if (typeof options === "string") {
+    if (options) params.v = options;
+  } else if (options) {
+    params.checkpoint = options.id;
+    params.side = options.side;
+  }
+  return `/v1/files?${new URLSearchParams(params)}`;
 }
 
 /** The project path a `fileUrl` address is for. */
@@ -533,10 +580,30 @@ export function useWorkingProjects(): Set<string> {
   const [roots, setRoots] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     let stopped = false;
+    let ready = false;
     let stop = () => {};
     let stopResync = () => {};
     const active = new Map<string, string>();
-    const sync = () => setRoots(new Set(active.values()));
+    const buffered: EngineEvent[] = [];
+    const sync = () =>
+      setRoots((prev) => {
+        const next = new Set(active.values());
+        if (prev.size === next.size) {
+          let same = true;
+          for (const item of next) if (!prev.has(item)) { same = false; break; }
+          if (same) return prev;
+        }
+        return next;
+      });
+    const apply = (event: EngineEvent) => {
+      const data = event.data as JobState;
+      if (event.type === "job.started" && data.entry === "chat_send" && data.cwd) {
+        active.set(data.id, data.cwd);
+        sync();
+      } else if (event.type === "job.finished" && active.delete(data.id)) {
+        sync();
+      }
+    };
     const read = async () => {
       const listed = (await engine.run("jobs_list", { running: true }).catch(() => undefined))?.data as { jobs: JobState[] } | undefined;
       if (stopped) return;
@@ -547,17 +614,15 @@ export function useWorkingProjects(): Set<string> {
     void (async () => {
       await pageSettled;
       if (stopped) return;
+      stop = onNewEvents((event) => {
+        if (!ready) buffered.push(event);
+        else apply(event);
+      });
       await read();
       if (stopped) return;
-      stop = onEvents((event) => {
-        const data = event.data as JobState;
-        if (event.type === "job.started" && data.entry === "chat_send" && data.cwd) {
-          active.set(data.id, data.cwd);
-          sync();
-        } else if (event.type === "job.finished" && active.delete(data.id)) {
-          sync();
-        }
-      });
+      ready = true;
+      for (const event of buffered) apply(event);
+      buffered.length = 0;
       stopResync = onResync(() => void read());
     })();
     return () => {

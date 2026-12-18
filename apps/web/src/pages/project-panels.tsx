@@ -1,22 +1,23 @@
 // The project page's Game, Playtest and Assets panels (project.tsx lays them out).
-import { type DragEvent, type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
+import { type DragEvent, type PointerEvent, type ReactNode, type RefObject, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
-import { ago, fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
 import { language, t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, MessageCircle, Pause, Play, Running, Search, Spinner, Upload, X } from "../icons.ts";
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
-import { onceSeen } from "../seen.ts";
+import { useListPage } from "../list-window.tsx";
+import { useMediaThumbnail } from "../media-thumbnails.ts";
 import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
 import type { useFileActions } from "./code-actions.tsx";
 import { intoProject } from "./media-picker.tsx";
-import { ModelStill, viewable } from "./model-view.tsx";
+import { LARGE_MODEL_BYTES, ModelStill, viewable } from "./model-view.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
-import { size } from "./project-code.tsx";
+import { formatBytes } from "../format.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { filesInEntry } from "../pick.ts";
 
@@ -411,24 +412,57 @@ function AssetFacts({ asset }: { asset: Asset }) {
       {origin && row(t("assets.origin.label"), credit?.url && /^https?:\/\//i.test(credit.url) ? <a href={credit.url} target="_blank" rel="noreferrer">{origin}</a> : origin)}
       {asset.model && row(t("assets.model"), asset.model)}
       {asset.prompt && row(t("assets.prompt"), <span className="asset-facts-prompt">{asset.prompt}</span>)}
-      {row(t("assets.size"), size(asset.size))}
+      {row(t("assets.size"), formatBytes(asset.size))}
       {row(t("assets.modified"), new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(Date.parse(asset.modifiedAt)))}
       {row(t("assets.path"), asset.path)}
     </dl>
   );
 }
 
-/** A video's first frame, once it's on screen. */
-function VideoFrame({ url }: { url: string }) {
-  const [seen, setSeen] = useState(false);
-  const mark = useRef<HTMLSpanElement>(null);
-  useEffect(() => (mark.current ? onceSeen(mark.current, () => setSeen(true)) : undefined), []);
-  return seen ? (
-    <video src={`${url}#t=0.1`} preload="metadata" muted playsInline />
-  ) : (
-    <span ref={mark}>
-      <CategoryMark category="video" size={20} />
-    </span>
+/** One asset grid tile using bounded image/video WebP thumbnails and cached 3D stills. */
+function AssetTile({
+  asset,
+  url,
+  version,
+  folder,
+  badge,
+  action,
+  onClick,
+  onPointerDown,
+}: {
+  asset: Asset;
+  url: string;
+  version: string;
+  folder: string;
+  badge?: string;
+  action?: ReactNode;
+  onClick: () => void;
+  onPointerDown: (event: PointerEvent<HTMLButtonElement>) => void;
+}) {
+  const tileRef = useRef<HTMLButtonElement>(null);
+  const thumbKind = asset.kind === "video" ? "video" : "image";
+  const wantsThumb = asset.kind === "image" || asset.kind === "video";
+  const thumb = useMediaThumbnail(tileRef, wantsThumb ? url : undefined, thumbKind, {
+    bytes: asset.kind === "image" ? asset.size : undefined,
+    rootMargin: "160px",
+    trackExit: true,
+  });
+  return (
+    <MediaTile
+      ref={tileRef}
+      src={wantsThumb ? thumb.src : undefined}
+      preview={asset.kind === "model" && viewable(asset.path) && asset.size <= LARGE_MODEL_BYTES ? <ModelStill url={url} version={version} /> : undefined}
+      category={asset.kind}
+      name={nameOf(asset)}
+      title={asset.path}
+      meta={folder ? `${folder} · ${formatBytes(asset.size)}` : formatBytes(asset.size)}
+      ratio="1 / 1"
+      badge={badge}
+      action={action}
+      actionReveal={asset.kind !== "audio"}
+      onClick={onClick}
+      onPointerDown={onPointerDown}
+    />
   );
 }
 
@@ -555,9 +589,18 @@ export function useAssetImport(root: string, onImported: () => void) {
 }
 
 export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChanged, onAttach, importer }: AssetsProps) {
-  const [openFile, dialog] = useOpenFile(root, onChanged);
+  const assetVersions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const asset of assets ?? []) {
+      const version = fileVersion(asset);
+      if (version) map.set(asset.path, version);
+    }
+    return map;
+  }, [assets]);
+  const [openFile, dialog] = useOpenFile(root, onChanged, { fileVersions: assetVersions });
   const toast = useToast();
   const paneRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [kind, setKind] = useState<"all" | Asset["kind"]>("all");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<Sort>("newest");
@@ -593,36 +636,41 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     const audio = player.current;
     if (!audio) return;
     if (playing === path) return stop();
-    audio.src = fileUrl(root, path);
+    audio.src = fileUrl(root, path, assetVersions.get(path));
     setPlaying(path);
     // A sound picked before this one started is stopped by this one, not the other way round.
     audio.play().catch(() => setPlaying((current) => (current === path ? undefined : current)));
   };
+  // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
+  const kinds = assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : [];
+  const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
+  const words = query.trim().toLowerCase();
+  const shown = assets
+    ? assets
+        .filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)))
+        .sort(SORTS[sort])
+    : [];
+  const inGameAssets = shown.filter((asset) => asset.inGame);
+  const generatedAssets = shown.filter((asset) => !asset.inGame);
+  const page = useListPage(shown.length, { batch: 36, root: listRef });
   if (!assets) return null;
   const uploadButton = (
     <Button variant="secondary" size="sm" icon={importer.importing ? <Spinner size="sm" /> : <Upload size="sm" />} disabled={importer.importing} onClick={importer.pick}>
       {t(importer.importing ? "assets.importing" : "assets.upload")}
     </Button>
   );
-  // Kinds the project has, in the old app's order; with one kind there's nothing to pick.
-  const kinds = KINDS.filter((each) => assets.some((asset) => asset.kind === each));
-  const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
-  const words = query.trim().toLowerCase();
-  const shown = assets
-    .filter((asset) => (shownKind === "all" || asset.kind === shownKind) && (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)))
-    .sort(SORTS[sort]);
   const openAsset = (asset: Asset) => {
     stop();
-    const ordered = [...shown.filter((each) => each.inGame), ...shown.filter((each) => !each.inGame)];
+    const ordered = [...inGameAssets, ...generatedAssets];
     openFile(
       asset.path,
       <AssetFacts asset={asset} />,
       ordered.map((each) => ({ path: each.path, details: <AssetFacts asset={each} /> })),
     );
   };
-  const group = (title: string, inGame: boolean) => {
-    const items = shown.filter((asset) => asset.inGame === inGame);
-    if (!items.length) return null;
+  const group = (title: string, items: Asset[], visibleCount: number, inGame: boolean) => {
+    if (!items.length || visibleCount <= 0) return null;
+    const shownItems = items.slice(0, visibleCount);
     return (
       <section className="asset-group">
         <h3>
@@ -630,11 +678,12 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
           <span className="asset-group-count">{items.length}</span>
         </h3>
         <div className="asset-grid">
-          {items.map((asset) => {
+          {shownItems.map((asset) => {
             const isCover = !!cover && within(root, cover) === asset.path;
             const isIcon = !!icon && within(root, icon) === asset.path;
             const canCover = asset.kind === "image" && /\.(png|jpe?g|webp|gif)$/i.test(asset.path);
-            const url = fileUrl(root, asset.path);
+            const version = fileVersion(asset);
+            const url = fileUrl(root, asset.path, version);
             const dropItem: ChatDropItem = asset.kind === "image" ? { name: nameOf(asset), imageUrl: url } : { name: nameOf(asset), fileUrl: url };
             const target = { path: asset.path, folder: false };
             const items = [
@@ -656,14 +705,11 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
             const folder = inGame ? folderOf(asset) : "";
             return (
               <ContextMenu key={asset.path} items={items}>
-                <MediaTile
-                  src={asset.kind === "image" ? url : undefined}
-                  preview={asset.kind === "video" ? <VideoFrame url={url} /> : asset.kind === "model" && viewable(asset.path) ? <ModelStill url={url} version={asset.modifiedAt} /> : undefined}
-                  category={asset.kind}
-                  name={nameOf(asset)}
-                  title={asset.path}
-                  meta={folder ? `${folder} · ${size(asset.size)}` : size(asset.size)}
-                  ratio="1 / 1"
+                <AssetTile
+                  asset={asset}
+                  url={url}
+                  version={version ?? asset.modifiedAt}
+                  folder={folder}
                   badge={[isCover && t("assets.cover"), isIcon && t("assets.icon")].filter(Boolean).join(" · ") || undefined}
                   action={
                     asset.kind === "audio" ? (
@@ -676,7 +722,6 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
                       </IconButton>
                     ) : undefined
                   }
-                  actionReveal={asset.kind !== "audio"}
                   onClick={() => openAsset(asset)}
                   onPointerDown={(event) => beginPointerDrag(event, dropItem, root, "assets")}
                 />
@@ -712,7 +757,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
       {!assets.length && !jobs.length ? (
         <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} action={uploadButton} />
       ) : (
-        <div className="assets scroll-on-hover">
+        <div ref={listRef} className="assets scroll-on-hover">
           {assets.length > 0 && (
             <div className="assets-toolbar">
               {kinds.length > 1 && (
@@ -736,8 +781,9 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
           {jobs.map((job) => (
             <Job key={job.id} subject={job.subject} startedAt={job.startedAt} />
           ))}
-          {group(t("assets.inGame"), true)}
-          {group(t("assets.generated"), false)}
+          {group(t("assets.inGame"), inGameAssets, page.limit, true)}
+          {group(t("assets.generated"), generatedAssets, page.limit - inGameAssets.length, false)}
+          {page.more}
           {assets.length > 0 && !shown.length && <Empty icon={<Search size="md" />} title={t("assets.noMatch")} />}
         </div>
       )}

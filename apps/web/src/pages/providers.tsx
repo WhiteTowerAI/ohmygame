@@ -12,7 +12,7 @@ import { isComposing } from "../keys.ts";
 import { Ban, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, Disclosure, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Spinner, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
-import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings.tsx";
+import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
 import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
@@ -280,7 +280,7 @@ function ProviderList() {
                   <Row
                     key={agent.name}
                     className="settings-provider-row"
-                    icon={<SettingsMark id={agent.name} name={agent.title} />}
+                    icon={<SettingsMark id={agent.name} name={agent.title} icon={agent.icon} plugin={agent.plugin} />}
                     title={agent.title}
                     description={[agentStateOf(agent), t("settings.providerKinds.language")].filter(Boolean).join(" · ")}
                     onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
@@ -695,7 +695,7 @@ function ProviderRow({ provider, onToggle }: { provider: ModelProvider; onToggle
   return (
     <div className={`settings-row settings-provider-row is-link${configured && !provider.enabled ? " is-disabled" : ""}`} onClick={open}>
       <span className="settings-row-icon">
-        <SettingsMark id={provider.custom?.preset ?? provider.id} name={name} />
+        <SettingsMark id={provider.custom?.preset ?? provider.id} name={name} icon={provider.icon} plugin={provider.plugin} />
       </span>
       <div className="settings-row-text">
         <strong>
@@ -1016,7 +1016,9 @@ function ProviderDetail({ id }: { id: string }) {
         <IconButton label={t("settings.nav.providers")} onClick={() => navigate("/settings/providers")}>
           <ChevronLeft size="md" />
         </IconButton>
-        <span className="settings-detail-mark">{from?.icon && !provider.pi && !provider.keyUrl ? <PluginTile slug={from.name} name={name} icon={from.icon} size="lg" /> : <SettingsMark id={provider.custom?.preset ?? provider.id} name={name} />}</span>
+        <span className="settings-detail-mark">
+          <SettingsMark id={provider.custom?.preset ?? provider.id} name={name} icon={provider.icon ?? (!provider.pi && !provider.keyUrl ? from?.icon : undefined)} plugin={provider.plugin ?? from?.name} size="lg" />
+        </span>
         <div className="settings-detail-title">
           <h1>{name}</h1>
           <p className="settings-provider-details">

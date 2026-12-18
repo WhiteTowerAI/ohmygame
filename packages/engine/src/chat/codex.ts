@@ -17,6 +17,7 @@ import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatModel, type ChatMod
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
+import { readCodexPicture, saveCodexPicture } from "../generate/codex-image.ts";
 
 /** Maps OhMyGame's unified permission mode to Codex's native approvalPolicy + sandbox mode / per-turn sandboxPolicy. */
 function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted" | "on-request" | "never"; sandbox: "workspace-write" | "danger-full-access"; sandboxPolicy: { type: "workspaceWrite" } | { type: "dangerFullAccess" } } {
@@ -162,7 +163,7 @@ const mcpResult = (item: Message): string => {
 
 /** Runs `ask` against a short-lived app-server, which only answers requests: no model request is made. */
 async function asking<T>(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, what: string, ask: (request: (method: string, params: Message) => Promise<Message>) => Promise<T>): Promise<T> {
-  const child = spawnProgram(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawnProgram(program, [...first, "app-server"], { cwd: start.cwd, env: { ...process.env, ...start.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
   const failed = new Promise<never>((_resolve, reject) => {
     child.once("error", (cause) => reject(new Error(couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX"))));
     child.once("exit", (code) => reject(new Error(`Codex quit (${code}) before listing its ${what}.`)));
@@ -470,7 +471,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
       const child = spawnProgram(
         program!,
         [...first, "app-server", "-c", "features.default_mode_request_user_input=true", ...mcpSettings(start), ...mcp.args, ...gateway.args],
-        { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"] },
+        { cwd: start.cwd, env: { ...process.env, ...start.env, ...mcp.env, ...gateway.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" },
       );
       return new CodexSession(child, program!, start, sink);
     },
@@ -500,9 +501,14 @@ class CodexSession {
   readonly #streamed = new Set<string>();
   readonly #ready: Promise<string>;
   #next = 0;
+  #threadId: string | undefined;
   #turn: string | undefined;
   /** The turn that ended last: one whose answer comes after its end isn't running. */
   #ended: string | undefined;
+  #turnSeq = 0;
+  #finishing = false;
+  readonly #pendingImages = new Map<string, Promise<void>>();
+  readonly #asyncQuestions = new Map<string, { item: Message; text: string; answered: boolean; delivery?: Promise<void> }>();
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
   #total: ChatUsage | undefined;
   #base: ChatUsage | undefined;
@@ -566,6 +572,7 @@ class CodexSession {
     }
     const id = String(thread.thread?.id ?? "");
     if (!id) throw new Error("Codex started no thread.");
+    this.#threadId = id;
     if (typeof thread.model === "string") this.#model = thread.model;
     if (thread.collaborationMode?.mode === "plan") this.#mode = "plan";
     if (typeof thread.reasoningEffort === "string") this.#ownEffort = thread.reasoningEffort;
@@ -581,6 +588,10 @@ class CodexSession {
 
   send(message: UserMessage): void {
     this.#stopWanted = false;
+    this.#finishing = false;
+    this.#turnSeq++;
+    this.#pendingImages.clear();
+    this.#asyncQuestions.clear();
     this.#planText = "";
     void (async () => {
       try {
@@ -628,7 +639,7 @@ class CodexSession {
         this.#effort = message.effort;
         this.#appliedPermission = turnPermission;
         // Its turn/started, and even turn/completed, can come in the same read as this answer and be handled first.
-        if (started.turn?.id && started.turn.id !== this.#ended && this.#turn !== started.turn.id) {
+        if (!this.#finishing && started.turn?.id && started.turn.id !== this.#ended && this.#turn !== started.turn.id) {
           this.#turn = started.turn.id;
           this.#sink.mark?.(this.#turn!);
         }
@@ -651,7 +662,7 @@ class CodexSession {
     const started = name === "review" ? await this.#request("review/start", { threadId, target, delivery: "inline" }) : await this.#request("thread/compact/start", { threadId });
     if (name === "compact") this.#context = undefined;
     this.#mode = "default";
-    if (started.turn?.id && !this.#turn && started.turn.id !== this.#ended) {
+    if (!this.#finishing && started.turn?.id && !this.#turn && started.turn.id !== this.#ended) {
       this.#turn = started.turn.id;
       this.#sink.mark?.(this.#turn!);
     }
@@ -661,7 +672,7 @@ class CodexSession {
   /** Adds the person's message to the turn running (`turn/steer`): Codex reads it between its steps. */
   async steer(message: UserMessage, accepted?: () => void): Promise<boolean> {
     const turn = this.#turn;
-    if (!turn || this.#stopWanted) return false;
+    if (!turn || this.#stopWanted || this.#finishing) return false;
     try {
       const threadId = await this.#ready;
       const input = [{ type: "text", text: message.text + attachedNote(message, this.#cwd), text_elements: [] }, ...message.images.map((file) => ({ type: "localImage", path: file }))];
@@ -707,10 +718,16 @@ class CodexSession {
     if (message.id !== undefined) return void this.#answer(message);
     const params: Message = message.params ?? {};
     switch (message.method) {
-      case "item/agentMessage/delta":
+      case "item/agentMessage/delta": {
+        const asyncEntry = this.#asyncQuestions.get(params.itemId);
+        if (asyncEntry) {
+          asyncEntry.text += String(params.delta ?? "");
+          return;
+        }
         this.#streamed.add(params.itemId);
         this.#sink.text(params.itemId, String(params.delta ?? ""));
         return;
+      }
       case "item/plan/delta":
         if (typeof params.delta === "string") this.#planText += params.delta;
         return;
@@ -752,18 +769,147 @@ class CodexSession {
       case "turn/completed": {
         const turn: Message = params.turn ?? {};
         if (turn.id && this.#turn && turn.id !== this.#turn) return;
-        this.#turn = undefined;
-        this.#ended = turn.id;
-        this.#streamed.clear();
-        const spentNow = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
-        const usage = spentNow && this.#context ? { ...spentNow, context: this.#context } : spentNow;
-        this.#base = undefined;
-        const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
-        if (turn.status === "interrupted") return this.#sink.ended({ stopped: true, ...spent });
-        if (turn.status === "failed") return this.#sink.ended({ error: String(turn.error?.message ?? "Codex couldn't finish."), ...spent });
-        return this.#sink.ended(spent);
+        if (this.#finishing) return;
+        this.#finishing = true;
+        const seq = this.#turnSeq;
+        const deliveries =
+          turn.status === "completed"
+            ? [...this.#asyncQuestions.values()].map((entry) => entry.delivery).filter((delivery): delivery is Promise<void> => Boolean(delivery))
+            : [];
+        if (deliveries.length || this.#pendingImages.size) {
+          void Promise.allSettled([...deliveries, ...this.#pendingImages.values()]).then(() => {
+            if (this.#turnSeq === seq) this.#finishTurn(turn);
+          });
+          return;
+        }
+        this.#finishTurn(turn);
+        return;
       }
     }
+  }
+
+  #finishTurn(turn: Message): void {
+    // Open async questions close with the turn; leave their message text readable in the chat.
+    for (const [id, entry] of this.#asyncQuestions) {
+      if (entry.answered) continue;
+      entry.answered = true;
+      const fallback = entry.text || (typeof entry.item.text === "string" ? entry.item.text : "");
+      if (fallback.trim()) this.#sink.text(id, fallback);
+    }
+    this.#asyncQuestions.clear();
+    this.#pendingImages.clear();
+    this.#turn = undefined;
+    this.#ended = turn.id;
+    this.#finishing = false;
+    this.#streamed.clear();
+    const spentNow = this.#base && this.#total ? minus(this.#total, this.#base) : undefined;
+    const usage = spentNow && this.#context ? { ...spentNow, context: this.#context } : spentNow;
+    this.#base = undefined;
+    const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
+    if (turn.status === "interrupted") return this.#sink.ended({ stopped: true, ...spent });
+    if (turn.status === "failed") return this.#sink.ended({ error: String(turn.error?.message ?? "Codex couldn't finish."), ...spent });
+    return this.#sink.ended(spent);
+  }
+
+  /**
+   * Async questions arrive as an `agentMessage` with `delivery: "async"` and `questions`.
+   * Answering steers the active turn via `turn/steer`; skipping or turn completion leaves the message text readable.
+   */
+  #showAsyncQuestion(item: Message, completed: boolean): boolean {
+    const id = typeof item.id === "string" ? item.id : undefined;
+    if (!id) return false;
+    const existing = this.#asyncQuestions.get(id);
+    if (existing) {
+      existing.item = item;
+      if (completed && typeof item.text === "string" && item.text) existing.text = item.text;
+      return true;
+    }
+    if (item.delivery !== "async" || !item.questions) return false;
+    const questions = agentQuestions(item.questions, "codex");
+    if (!questions) return false;
+    const seq = this.#turnSeq;
+    const entry: { item: Message; text: string; answered: boolean; delivery?: Promise<void> } = {
+      item,
+      text: typeof item.text === "string" ? item.text : "",
+      answered: false,
+    };
+    this.#asyncQuestions.set(id, entry);
+    const showFallback = () => {
+      if (entry.answered || this.#turnSeq !== seq) return;
+      entry.answered = true;
+      const fallback = entry.text || (typeof entry.item.text === "string" ? entry.item.text : "");
+      if (fallback.trim()) this.#sink.text(id, fallback);
+    };
+    void this.#sink.questions(questions, { async: true }).then(
+      (answers) => {
+        if (!answers || this.#turnSeq !== seq) {
+          showFallback();
+          return;
+        }
+        const expectedTurnId = this.#turn;
+        const threadId = this.#threadId;
+        if (!expectedTurnId || !threadId || this.#finishing || this.#stopWanted) {
+          showFallback();
+          return;
+        }
+        const payload = JSON.stringify(
+          questions.flatMap((question) => {
+            const picked = answers[question.id];
+            return picked?.length ? [{ question: question.question, answer: picked.join(", ") }] : [];
+          }),
+        );
+        const delivery = this.#request("turn/steer", {
+          threadId,
+          expectedTurnId,
+          input: [{ type: "text", text: payload, text_elements: [] }],
+        }).then(
+          (response) => {
+            if (response.turnId === expectedTurnId) entry.answered = true;
+            else showFallback();
+          },
+          () => showFallback(),
+        );
+        entry.delivery = delivery;
+      },
+      () => showFallback(),
+    );
+    return true;
+  }
+
+  /** Imports a built-in `imageGeneration` item into `.ohmygame/media/codex/` and attaches it as a tool step. */
+  #imageGeneration(item: Message, completed: boolean): void {
+    const id = typeof item.id === "string" ? item.id : undefined;
+    if (!id) return;
+    const step: ChatStep = { action: "other", name: "codex_image" };
+    if (!completed || item.status === "inProgress") {
+      this.#sink.tool(id, "Generated an image", "running", undefined, step);
+      return;
+    }
+    if (this.#pendingImages.has(id)) return;
+    this.#sink.tool(id, "Generated an image", "running", undefined, step);
+    const seq = this.#turnSeq;
+    const threadId = this.#threadId ?? "";
+    const planMode = this.#mode === "plan";
+    const saving = (async () => {
+      try {
+        if (planMode) throw new Error("Cannot save generated images during a planning turn.");
+        if (item.status !== "completed" || item.failure) {
+          const reason = typeof item.failure === "string" ? item.failure : typeof item.failure?.message === "string" ? item.failure.message : `status: ${String(item.status ?? "failed")}`;
+          throw new Error(`Codex image generation failed (${reason}).`);
+        }
+        const bytes = await readCodexPicture(item, threadId);
+        const saved = await saveCodexPicture(this.#cwd, bytes);
+        if (this.#turnSeq !== seq || this.#stopWanted) return;
+        const rel = relativePath(this.#cwd, saved.file);
+        const prompt = typeof item.revisedPrompt === "string" && item.revisedPrompt.trim() ? item.revisedPrompt.trim() : undefined;
+        const detail = [prompt, rel].filter(Boolean).join("\n");
+        this.#sink.tool(id, "Generated an image", "done", detail, { ...step, target: rel });
+      } catch (cause) {
+        if (this.#turnSeq !== seq || this.#stopWanted) return;
+        this.#sink.tool(id, "Generated an image", "failed", cause instanceof Error ? cause.message : String(cause), step);
+      }
+    })();
+    this.#pendingImages.set(id, saving);
   }
 
   #item(item: Message, completed: boolean): void {
@@ -771,8 +917,11 @@ class CodexSession {
       !completed || value === "inProgress" ? "running" : value === "completed" ? "done" : "failed";
     switch (item.type) {
       case "agentMessage":
+        if (this.#showAsyncQuestion(item, completed)) return;
         if (completed && item.text && !this.#streamed.has(item.id)) this.#sink.text(item.id, String(item.text));
         return;
+      case "imageGeneration":
+        return this.#imageGeneration(item, completed);
       // What a review found.
       case "exitedReviewMode":
         if (completed && typeof item.review === "string" && item.review.trim()) this.#sink.text(item.id, item.review);
@@ -793,8 +942,8 @@ class CodexSession {
         return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined, commandStep(item.command, item.commandActions, this.#cwd));
       }
       case "fileChange": {
-        const files = (Array.isArray(item.changes) ? item.changes : []).map((change: Message) => (path.isAbsolute(change.path) ? relativePath(this.#cwd, change.path) : String(change.path)));
-        return this.#sink.tool(item.id, `Edited ${files.length ? files.join(", ") : "files"}`, status(item.status), undefined, files.length ? { action: "edit", target: files.join(", ") } : { action: "edit" });
+        const change = codexFileChange(item, this.#cwd, completed);
+        return this.#sink.tool(item.id, change.title, change.status, change.detail, change.step);
       }
       case "mcpToolCall":
         return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), mcpResult(item) || undefined, mcpStep(String(item.server), String(item.tool), item.arguments));
@@ -845,4 +994,60 @@ export function codexLimits(value: Message): AgentLimit[] {
       limits.push({ id: `${bucket}/${name}`, usedPercent: Math.max(0, Math.min(100, window.usedPercent)), ...(typeof window.windowDurationMins === "number" ? { windowMinutes: window.windowDurationMins } : {}), ...(typeof window.resetsAt === "number" ? { resetsAt: window.resetsAt } : {}) });
     }
   return limits;
+}
+
+function changeVerb(kind: unknown): string {
+  const record = kind && typeof kind === "object" ? (kind as Message) : undefined;
+  if (record?.type === "add") return "Added";
+  if (record?.type === "delete") return "Deleted";
+  if (record?.type === "update" && typeof record.move_path === "string" && record.move_path) return "Moved";
+  return "Updated";
+}
+
+/** Formats a Codex `fileChange` item: preserves diffs on completion and warns on batch or partial failure (#1364). */
+function codexFileChange(item: Message, cwd: string, completed: boolean): { title: string; status: "running" | "done" | "failed"; detail?: string; step: ChatStep } {
+  const changes = (Array.isArray(item.changes) ? item.changes : []).filter((entry): entry is Message => Boolean(entry && typeof entry === "object"));
+  const rel = (raw: unknown) => {
+    const value = String(raw ?? "");
+    return value && path.isAbsolute(value) ? relativePath(cwd, value) || "." : value;
+  };
+  const files = changes
+    .map((change) => {
+      const moved = change.kind && typeof change.kind === "object" && typeof change.kind.move_path === "string" && change.kind.move_path ? rel(change.kind.move_path) : undefined;
+      return moved || rel(change.path);
+    })
+    .filter(Boolean);
+  const step: ChatStep = files.length ? { action: "edit", target: files.join(", ") } : { action: "edit" };
+  const title = `Edited ${files.length ? files.join(", ") : "files"}`;
+  if (!completed || item.status === "inProgress") return { title, status: "running", step };
+
+  const failedItem = (change: Message) => change.status === "failed" || change.status === "declined" || Boolean(change.error);
+  const anyFailed = changes.some(failedItem);
+  if (item.status !== "completed" || anyFailed) {
+    const lines = changes.map((change) => {
+      const file = rel(change.path);
+      const moved = change.kind && typeof change.kind === "object" && typeof change.kind.move_path === "string" && change.kind.move_path ? rel(change.kind.move_path) : undefined;
+      const label = moved && moved !== file ? `${file} -> ${moved}` : file;
+      const err = typeof change.error === "string" ? change.error : typeof change.error?.message === "string" ? change.error.message : undefined;
+      const state = failedItem(change) ? `failed${err ? `: ${err}` : ""}` : change.status === "completed" ? "applied" : item.status === "declined" ? "declined" : "not applied";
+      return `${label} (${state})`;
+    });
+    const reason = typeof item.error?.message === "string" && item.error.message.trim() ? item.error.message.trim() : undefined;
+    const warning =
+      item.status === "declined"
+        ? "File change declined; earlier writes in this batch may still be on disk."
+        : changes.length > 1 || anyFailed
+          ? "File change partially failed; earlier writes in this batch may still be on disk."
+          : "File change failed.";
+    return { title, status: "failed", detail: [reason, warning, ...lines].filter(Boolean).join("\n"), step };
+  }
+
+  const sections = changes.map((change) => {
+    const file = rel(change.path);
+    const moved = change.kind && typeof change.kind === "object" && typeof change.kind.move_path === "string" && change.kind.move_path ? rel(change.kind.move_path) : undefined;
+    const header = `${changeVerb(change.kind)} ${moved && moved !== file ? `${file} -> ${moved}` : file}`;
+    const diff = typeof change.diff === "string" ? change.diff.trimEnd() : "";
+    return diff ? `${header}\n${diff}` : header;
+  });
+  return { title, status: "done", ...(sections.length ? { detail: sections.join("\n\n") } : {}), step };
 }

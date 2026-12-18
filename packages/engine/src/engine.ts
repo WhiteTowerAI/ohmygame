@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor, type JobFinishedEvent } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
@@ -23,6 +23,7 @@ import { UiChoices } from "./core/ui.ts";
 import { EngineError } from "./core/errors.ts";
 import type { AskInChat, PageCalls } from "./core/consent.ts";
 import { createEngineServer, type RouteHandler } from "./core/server.ts";
+import { archiveCacheDir, clearStaleArchives } from "./project/archive.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./core/web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
 import { Gateway, gatewayEntries } from "./gateway/module.ts";
@@ -83,6 +84,14 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   void refreshUserPath();
   mkdirSync(path.join(home, "run"), { recursive: true, mode: 0o700 });
   const releaseLock = acquireLock(path.join(home, LOCK_FILE));
+  // Snapshot any leftover temp archives from a crashed previous run before listening so live exports can never be touched.
+  let staleArchives: string[] = [];
+  try {
+    staleArchives = readdirSync(archiveCacheDir(home));
+  } catch {
+    // No archive cache directory yet.
+  }
+  const archiveSweep = staleArchives.length ? clearStaleArchives(home, staleArchives).catch(() => {}) : undefined;
   const token = randomBytes(32).toString("base64url");
   const startedAt = Date.now();
   const events = new EventLog();
@@ -393,6 +402,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         server.closeAllConnections();
         if (server.listening) await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
+      await archiveSweep;
       releaseLock();
       resolveClosed();
     }

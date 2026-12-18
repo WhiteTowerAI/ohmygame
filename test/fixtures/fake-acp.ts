@@ -66,7 +66,9 @@ function ask(method: string, params: Message): Promise<Message> {
 const configOptions = (session: Session) => [
   ...(process.env.FAKE_ACP_NO_MODES ? [] : [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: session.mode, options: [{ value: "build", name: "Build" }, { value: "plan", name: "Plan" }] }]),
   { id: "model", name: "Model", category: "model", type: "select", currentValue: session.model, options: [{ value: "fake-fast", name: "Fake Fast", description: "Quick" }, { value: "fake-smart", name: "Fake Smart" }] },
-  { id: "effort", name: "Thinking", category: "thought_level", type: "select", currentValue: session.effort, options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+  ...(process.env.FAKE_ACP_MODEL_LEVELS && session.model === "fake-fast"
+    ? []
+    : [{ id: "effort", name: "Thinking", category: "thought_level", type: "select", currentValue: session.effort, options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] }]),
 ];
 const commands = (sessionId: string) =>
   setTimeout(() => update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "init", description: "Make AGENTS.md" }, { name: "review", description: "Review the changes", input: { hint: "what to review" } }] }), 20);
@@ -207,7 +209,7 @@ async function handle(record: Message): Promise<Message> {
       if (process.env.FAKE_ACP_SIGNED_OUT) throw Object.assign(new Error("Authentication required"), { code: -32000 });
       const hold = process.env.FAKE_ACP_HOLD_START;
       while (hold && !existsSync(hold)) await new Promise((resolve) => setTimeout(resolve, 20));
-      const session: Session = { id: randomUUID(), cwd: params.cwd, model: "fake-fast", effort: "low", mode: "build", cost: 0, messages: [] };
+      const session: Session = { id: randomUUID(), cwd: params.cwd, model: process.env.FAKE_ACP_MODEL_LEVELS ? "fake-smart" : "fake-fast", effort: "low", mode: "build", cost: 0, messages: [] };
       sessions.set(session.id, session);
       save(session);
       commands(session.id);
@@ -219,6 +221,20 @@ async function handle(record: Message): Promise<Message> {
             availableModels: [
               { modelId: "fake-fast", name: "Fake Fast", description: "Quick" },
               { modelId: "fake-smart", name: "Fake Smart" },
+            ],
+          },
+        };
+      }
+      if (process.env.FAKE_ACP_MODEL_LEVELS) {
+        return {
+          sessionId: session.id,
+          configOptions: configOptions(session),
+          models: {
+            currentModelId: session.model,
+            availableModels: [
+              { modelId: "fake-fast", name: "Fake Fast" },
+              { modelId: "fake-smart-low", name: "Fake Smart Low" },
+              { modelId: "fake-smart-high", name: "Fake Smart High" },
             ],
           },
         };
@@ -238,7 +254,12 @@ async function handle(record: Message): Promise<Message> {
         session.model = params.value;
         confirmedModels.add(session.id);
       } else if (params.configId === "mode") session.mode = params.value;
-      else session.effort = params.value;
+      else {
+        if (process.env.FAKE_ACP_MODEL_LEVELS && session.model === "fake-fast") {
+          throw Object.assign(new Error("thought_level is not supported by fake-fast"), { code: -32602 });
+        }
+        session.effort = params.value;
+      }
       save(session);
       return { configOptions: configOptions(session) };
     }

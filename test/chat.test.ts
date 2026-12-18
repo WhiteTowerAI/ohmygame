@@ -1,6 +1,7 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -8,8 +9,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { producedMediaFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
+import { clearHistory, forgetProjectHashes, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
-import { appendItem, createChat } from "../packages/engine/src/chat/store.ts";
+import { appendItem, appendMeta, appendTurn, createChat, deleteChat, forgetProjectChats, handoffOf, listChats, readChat } from "../packages/engine/src/chat/store.ts";
+import { MAX_THINK_BUFFER, stripThinking, ThinkingStripper } from "../packages/engine/src/chat/thinking.ts";
 import { describeUsageRows, usageRows } from "../packages/engine/src/chat/usage.ts";
 import { mediaUsageRows, recordMediaUsage } from "../packages/engine/src/generate/usage.ts";
 import { estimateTokenCost, lookupModelsDevCosts } from "../packages/engine/src/providers/custom.ts";
@@ -180,6 +183,73 @@ describe("chats", () => {
     expect(style.items[0]).toMatchObject({ skill: true, style: true });
     expect(texts(style.items)[1]).toBe("agent:Saved the style as level-tips.");
     await expect(send("no pictures", { skill: true, style: true })).rejects.toThrow("--style goes with --skill");
+  });
+
+  test("canvasContext skips redundant re-injection when the board is unchanged and re-injects once a board changes", async () => {
+    mkdirSync(path.join(project, ".ohmygame/canvas/boards"), { recursive: true });
+    writeFileSync(
+      path.join(project, ".ohmygame/canvas/index.json"),
+      JSON.stringify({ version: 1, boards: [{ id: "b1", name: "Levels" }, { id: "b2", name: "Bosses" }] }),
+    );
+    const writeB1 = (nodes: unknown[]) =>
+      writeFileSync(path.join(project, ".ohmygame/canvas/boards/b1.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes, edges: [] }));
+    writeB1([
+      { id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} },
+      { id: "note", type: "text", title: "Note", position: { x: 0, y: 0 }, data: { text: "v1" } },
+    ]);
+    writeFileSync(path.join(project, ".ohmygame/canvas/boards/b2.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] }));
+
+    // Turn 1: first time seeing b1 -> injects full board + selection context.
+    const t1 = await send("first", { board: "b1", nodes: ["hero"] });
+    expect(t1.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
+    expect(texts(t1.items)[1]).toContain('The person has canvas board "Levels" (b1) open');
+    expect(texts(t1.items)[1]).toContain("canvas_read");
+
+    // Turn 2: identical board + selection + revision -> omits redundant prompt injection while keeping UI badge.
+    const t2 = await send("second", { board: "b1", nodes: ["hero"] });
+    expect(t2.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
+    expect(texts(t2.items)[1]).toBe("agent:You said: second");
+
+    // Turn 3: selection changed while board itself is unchanged -> reports new selection without nudging canvas_read.
+    const t3 = await send("third", { board: "b1", nodes: ["note"] });
+    expect(t3.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
+    expect(texts(t3.items)[1]).toContain('note "Note" (text)');
+    expect(texts(t3.items)[1]).toContain("board itself is unchanged");
+    expect(texts(t3.items)[1]).not.toContain("canvas_read");
+
+    // Turn 4: board content changes -> re-injects with changed notice and canvas_read.
+    writeB1([
+      { id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} },
+      { id: "note", type: "text", title: "Note", position: { x: 0, y: 0 }, data: { text: "v2" } },
+    ]);
+    const t4 = await send("fourth", { board: "b1", nodes: ["note"] });
+    expect(texts(t4.items)[1]).toContain("The board changed since you were last told");
+    expect(texts(t4.items)[1]).toContain("canvas_read (`omg canvas read --board b1`)");
+
+    // Turn 5: same revised board again -> skipped again.
+    const t5 = await send("fifth", { board: "b1", nodes: ["note"] });
+    expect(texts(t5.items)[1]).toBe("agent:You said: fifth");
+
+    // Turn 6: a new job record for b1 changes its revision -> re-injects.
+    mkdirSync(path.join(project, ".ohmygame/jobs"), { recursive: true });
+    writeFileSync(
+      path.join(project, ".ohmygame/jobs/j1.json"),
+      JSON.stringify({ id: "j1", toolId: "generate-image", createdAt: "2026-12-18T00:00:00.000Z", status: "succeeded", title: "Hero", context: { boardId: "b1", nodeId: "hero" }, run: { files: [{ assetId: "a1", path: "hero.png" }] } }),
+    );
+    const t6 = await send("sixth", { board: "b1", nodes: ["note"] });
+    expect(texts(t6.items)[1]).toContain("The board changed since you were last told");
+
+    // Turn 7: a failed prepare() (e.g. missing document) must NOT commit canvasTold for b2 before delivery.
+    await expect(send("bad doc", { board: "b2", document: "docs/missing.md" })).rejects.toThrow("There is no document docs/missing.md.");
+    const t7 = await send("seventh", { board: "b2" });
+    expect(texts(t7.items)[1]).toContain('The person has canvas board "Bosses" (b2) open');
+    expect(texts(t7.items)[1]).not.toContain("changed since you were last told");
+
+    // Turn 8: rewinding via chat_edit resets canvasTold so a subsequent turn re-injects board context cleanly.
+    const firstUserId = t1.items.find((item) => item.kind === "user")!.id;
+    await client.run("chat_edit", { item: firstUserId, text: "rewound" });
+    const afterEdit = await send("after rewind", { board: "b2" });
+    expect(texts(afterEdit.items)[1]).toContain('The person has canvas board "Bosses" (b2) open');
   });
 
   test("elements picked in the game go with a message: the agent is told where they are, the chat names them", async () => {
@@ -653,6 +723,134 @@ describe("chats", () => {
     writeFileSync(path.join(project, "kept-for-future.bin"), "keep-me");
     await send("hello", { chat: chat2 });
     expect(objectCount()).toBeGreaterThan(afterEdit);
+  });
+
+  test("checkpoint hash index persists settled stats across restarts, always re-hashes unsettled edits, and serializes concurrent object writes", async () => {
+    const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+    const indexFile = path.join(project, ".ohmygame", "checkpoints", "hash-index.json");
+    const aFile = path.join(project, "a.txt");
+    const bFile = path.join(project, "b.txt");
+    writeFileSync(aFile, "alpha-settled");
+    writeFileSync(bFile, "beta-settled");
+
+    // 1. Settled files persist to hash-index.json and avoid re-hashing after forgetProjectHashes (engine restart).
+    const baseNow = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(baseNow + 10_000);
+    try {
+      const first = await snapshot(project);
+      expect(first.files["a.txt"]).toBe(sha256("alpha-settled"));
+      expect(first.files["b.txt"]).toBe(sha256("beta-settled"));
+      expect(existsSync(indexFile)).toBe(true);
+      const saved = JSON.parse(readFileSync(indexFile, "utf8")) as {
+        version: number;
+        files: Record<string, { size: number; mtimeNs: string; ctimeNs: string; ino: string; sha: string }>;
+      };
+      expect(saved.version).toBe(1);
+      expect(saved.files["a.txt"]).toMatchObject({ size: "alpha-settled".length, sha: sha256("alpha-settled") });
+      expect(saved.files["a.txt"]!.mtimeNs).toMatch(/^-?[0-9]+$/);
+      expect(saved.files["a.txt"]!.ctimeNs).toMatch(/^-?[0-9]+$/);
+      expect(saved.files["a.txt"]!.ino).toMatch(/^[0-9]+$/);
+
+      // Replace a.txt's cached sha with a sentinel while keeping its exact (size, mtimeNs, ctimeNs, ino):
+      // after forgetProjectHashes, snapshot must reuse the persisted index instead of re-reading a.txt.
+      const sentinelSha = "a".repeat(64);
+      saved.files["a.txt"]!.sha = sentinelSha;
+      writeFileSync(indexFile, JSON.stringify(saved));
+      forgetProjectHashes(project);
+      const fromIndex = await snapshot(project);
+      expect(fromIndex.files["a.txt"]).toBe(sentinelSha);
+      expect(fromIndex.files["b.txt"]).toBe(sha256("beta-settled"));
+
+      // Changing any stat field (e.g. 64-bit ino string) invalidates the persisted cache entry and forces a re-hash.
+      saved.files["a.txt"]!.ino = (BigInt(saved.files["a.txt"]!.ino) + 1n).toString();
+      writeFileSync(indexFile, JSON.stringify(saved));
+      forgetProjectHashes(project);
+      const afterStatMismatch = await snapshot(project);
+      expect(afterStatMismatch.files["a.txt"]).toBe(sha256("alpha-settled"));
+
+      // Newer-version hash-index.json (version > VERSION) is treated as unreadable and never overwritten or deleted.
+      const futureIndex = JSON.stringify({ version: 99, files: { "future.txt": { custom: true } } });
+      writeFileSync(indexFile, futureIndex);
+      forgetProjectHashes(project);
+      const withFuture = await snapshot(project);
+      expect(withFuture.files["a.txt"]).toBe(sha256("alpha-settled"));
+      expect(readFileSync(indexFile, "utf8")).toBe(futureIndex);
+      await clearHistory(project, Date.now() + 1_000);
+      expect(readFileSync(indexFile, "utf8")).toBe(futureIndex);
+
+      // Corrupt hash-index.json is ignored gracefully and healed on the next dirty snapshot.
+      writeFileSync(indexFile, "{corrupt json");
+      forgetProjectHashes(project);
+      const healed = await snapshot(project);
+      expect(healed.files["a.txt"]).toBe(sha256("alpha-settled"));
+      expect(JSON.parse(readFileSync(indexFile, "utf8")).files["a.txt"].sha).toBe(sha256("alpha-settled"));
+
+      // clearHistory removes hash-index.json along with in-memory hashes.
+      await clearHistory(project, Date.now() + 1_000);
+      expect(existsSync(indexFile)).toBe(false);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // 2. Unsettled files (< 2s old) are never trusted from cache and never persisted, catching same-tick same-size edits.
+    const freshFile = path.join(project, "fresh.txt");
+    writeFileSync(freshFile, "aaaa");
+    const freshStat = lstatSync(freshFile, { bigint: true });
+    const freshNumStat = lstatSync(freshFile);
+    const snap1 = await snapshot(project);
+    expect(snap1.files["fresh.txt"]).toBe(sha256("aaaa"));
+    if (existsSync(indexFile)) {
+      expect(JSON.parse(readFileSync(indexFile, "utf8")).files["fresh.txt"]).toBeUndefined();
+    }
+    // Even if hash-index.json already holds fresh.txt's exact stat signature, an unsettled same-size edit is re-hashed.
+    writeFileSync(
+      indexFile,
+      JSON.stringify({
+        version: 1,
+        files: {
+          "fresh.txt": {
+            size: Number(freshStat.size),
+            mtimeNs: freshStat.mtimeNs.toString(),
+            ctimeNs: freshStat.ctimeNs.toString(),
+            ino: freshStat.ino.toString(),
+            sha: sha256("aaaa"),
+          },
+        },
+      }),
+    );
+    writeFileSync(freshFile, "bbbb");
+    utimesSync(freshFile, freshNumStat.atime, freshNumStat.mtime);
+    forgetProjectHashes(project);
+    const snap2 = await snapshot(project);
+    expect(snap2.files["fresh.txt"]).toBe(sha256("bbbb"));
+    expect(snap2.files["fresh.txt"]).not.toBe(snap1.files["fresh.txt"]);
+    if (existsSync(indexFile)) {
+      expect(JSON.parse(readFileSync(indexFile, "utf8")).files["fresh.txt"]).toBeUndefined();
+    }
+
+    // 3. Concurrent snapshots across duplicate and distinct files serialize same-SHA writes cleanly with no .tmp leftovers.
+    await clearHistory(project, Date.now() + 1_000);
+    rmSync(path.join(project, ".ohmygame", "checkpoints"), { recursive: true, force: true });
+    mkdirSync(path.join(project, "bulk"), { recursive: true });
+    for (let i = 0; i < 40; i++) {
+      // Every 4 files share the same content to exercise both in-snapshot and cross-snapshot SHA deduplication.
+      writeFileSync(path.join(project, "bulk", `f${i}.txt`), `group-${i % 10}`);
+    }
+    forgetProjectHashes(project);
+    const concurrent = await Promise.all([snapshot(project), snapshot(project), snapshot(project), snapshot(project)]);
+    for (const entry of concurrent) {
+      expect(entry.files).toEqual(concurrent[0]!.files);
+      expect(entry.files["bulk/f0.txt"]).toBe(sha256("group-0"));
+      expect(entry.files["bulk/f39.txt"]).toBe(sha256("group-9"));
+    }
+    const uniqueShas = new Set(Object.values(concurrent[0]!.files));
+    expect(concurrent.reduce((sum, entry) => sum + entry.created, 0)).toBe(uniqueShas.size);
+    const objectsRoot = path.join(project, ".ohmygame", "checkpoints", "objects");
+    for (const bucket of readdirSync(objectsRoot)) {
+      for (const name of readdirSync(path.join(objectsRoot, bucket))) {
+        expect(name.endsWith(".tmp")).toBe(false);
+      }
+    }
   });
 
   test("going back to a message folds what came after, puts its files back and carries on from there; a branch is a new chat", async () => {
@@ -1360,5 +1558,424 @@ describe("chats", () => {
 
     controller.abort();
     await reading.catch(() => {});
+  });
+
+  test("readChat/listChats cache hits avoid reparsing, isolate mutations, handle incremental appends, rewrites, unterminated lines, and deleteChat cleanup", () => {
+    const id = "cache01";
+    const record = path.join(project, ".ohmygame", "chats", `${id}.jsonl`);
+    createChat(project, {
+      id,
+      agent: "fake",
+      title: "Cache initial",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      allowed: ["write:notes.txt"],
+      others: { codex: { session: "s-old", seen: "1" } },
+    });
+    appendItem(project, id, { id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" });
+    appendTurn(project, id, { item: "1", session: "s1", mark: "m1" });
+
+    // Cold read populates cache.
+    const first = readChat(project, id)!;
+    expect(first.meta).toMatchObject({ id, agent: "fake", title: "Cache initial", allowed: ["write:notes.txt"] });
+    expect(first.items).toEqual([{ id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" }]);
+    expect(first.turns.get("1")).toEqual({ item: "1", session: "s1", mark: "m1" });
+    expect(first.updatedAt).toBe("2026-01-01T00:00:01.000Z");
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    try {
+      // Cache hit: repeated readChat and listChats do 0 JSON.parse calls.
+      const second = readChat(project, id)!;
+      const listed = listChats(project);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+      expect(second).toEqual(first);
+      expect(listed.map((chat) => chat.meta.id)).toEqual([id]);
+
+      // Returned snapshots must not share mutable references (even nested) with cached state.
+      second.meta.title = "MUTATED";
+      second.meta.allowed?.push("hack");
+      if (second.meta.others) {
+        second.meta.others.codex!.session = "mutated-session";
+        second.meta.others.extra = { session: "bad", seen: "9" };
+      }
+      if (second.items[0]?.kind === "user") second.items[0].text = "MUTATED ITEM";
+      second.items.push({ id: "999", at: "2026-01-01T00:09:00.000Z", kind: "note", text: "injected" });
+      second.turns.get("1")!.mark = "mutated-mark";
+      second.turns.set("999", { item: "999", session: "bad" });
+
+      const third = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+      expect(third.meta.title).toBe("Cache initial");
+      expect(third.meta.allowed).toEqual(["write:notes.txt"]);
+      expect(third.meta.others).toEqual({ codex: { session: "s-old", seen: "1" } });
+      expect(third.items).toEqual([{ id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" }]);
+      expect(third.turns.size).toBe(1);
+      expect(third.turns.get("1")).toEqual({ item: "1", session: "s1", mark: "m1" });
+
+      // forgetProjectChats evicts cached transcripts for the project so the next read reparses from disk.
+      forgetProjectChats(project);
+      expect(readChat(project, id)?.meta.title).toBe("Cache initial");
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+      parseSpy.mockClear();
+
+      // Incremental append: appendMeta, appendItem (UTF-8/emoji), appendTurn parse ONLY the 3 new lines.
+      appendMeta(project, id, { title: "Updated title", model: "model-2" });
+      appendItem(project, id, { id: "2", at: "2026-01-01T00:00:02.000Z", kind: "agent", text: "中文回复 🚀" });
+      appendTurn(project, id, { item: "1", session: "s1", mark: "m2" });
+
+      const afterAppend = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+      expect(afterAppend.meta).toMatchObject({ title: "Updated title", model: "model-2" });
+      expect(afterAppend.items).toEqual([
+        { id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" },
+        { id: "2", at: "2026-01-01T00:00:02.000Z", kind: "agent", text: "中文回复 🚀" },
+      ]);
+      expect(afterAppend.turns.get("1")).toEqual({ item: "1", session: "s1", mark: "m2" });
+      expect(afterAppend.updatedAt).toBe("2026-01-01T00:00:02.000Z");
+
+      // Replacing an earlier item id parses only 1 line and keeps updatedAt on the last inserted item.
+      parseSpy.mockClear();
+      appendItem(project, id, { id: "1", at: "2026-01-01T00:00:05.000Z", kind: "user", text: "你好更新 🎮" });
+      const afterReplace = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(afterReplace.items[0]).toMatchObject({ id: "1", text: "你好更新 🎮" });
+      expect(afterReplace.updatedAt).toBe("2026-01-01T00:00:02.000Z");
+
+      // Usage rows also observe incremental appends and hit cache on repeat reads.
+      parseSpy.mockClear();
+      appendItem(project, id, {
+        id: "3",
+        at: "2026-01-02T12:00:00.000Z",
+        kind: "usage",
+        agent: "fake",
+        model: "model-2",
+        usage: { input: 100, output: 20, cacheRead: 10, cacheWrite: 0 },
+      });
+      const rows1 = usageRows([project], "UTC");
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(rows1).toMatchObject([{ date: "2026-01-02", input: 100, output: 20, turns: 1 }]);
+      parseSpy.mockClear();
+      expect(usageRows([project], "UTC")).toEqual(rows1);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+
+      // Truncated rewrite invalidates cache and reparses cleanly.
+      const shortMeta = { version: 1, id, agent: "fake", title: "Short", createdAt: "2026-01-01T00:00:00.000Z" };
+      writeFileSync(record, `${JSON.stringify({ meta: shortMeta })}\n`);
+      const afterTruncate = readChat(project, id)!;
+      expect(afterTruncate.meta.title).toBe("Short");
+      expect(afterTruncate.items).toEqual([]);
+      expect(afterTruncate.turns.size).toBe(0);
+
+      // In-place longer rewrite on the SAME inode (tail mismatch) falls back to cold read and reparses cleanly.
+      const longerMeta = { version: 1, id, agent: "fake", title: "Rewritten in place with a much longer title than before", createdAt: "2026-01-01T00:00:00.000Z" };
+      writeFileSync(record, `${JSON.stringify({ meta: longerMeta })}\n`);
+      expect(readChat(project, id)?.meta.title).toBe("Rewritten in place with a much longer title than before");
+
+      // Same-size rewrite with bumped mtime invalidates cache and reparses cleanly.
+      const sameLenMeta = { version: 1, id, agent: "fake", title: "REWRITTEN IN PLACE WITH A MUCH LONGER TITLE THAN BEFORE", createdAt: "2026-01-01T00:00:00.000Z" };
+      writeFileSync(record, `${JSON.stringify({ meta: sameLenMeta })}\n`);
+      const bumped = new Date(Date.now() + 5_000);
+      utimesSync(record, bumped, bumped);
+      expect(readChat(project, id)?.meta.title).toBe("REWRITTEN IN PLACE WITH A MUCH LONGER TITLE THAN BEFORE");
+
+      // Unterminated valid trailing line: repaired with newline, parsed once, and future appends stay incremental.
+      appendFileSync(record, JSON.stringify({ item: { id: "10", at: "2026-01-01T00:01:00.000Z", kind: "user", text: "no newline" } }));
+      const afterUnterminated = readChat(project, id)!;
+      expect(afterUnterminated.items.at(-1)).toMatchObject({ id: "10", text: "no newline" });
+      expect(readFileSync(record, "utf8").endsWith("\n")).toBe(true);
+      parseSpy.mockClear();
+      appendItem(project, id, { id: "11", at: "2026-01-01T00:01:01.000Z", kind: "agent", text: "cleanly separated" });
+      const afterNext = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(afterNext.items.map((item) => item.id)).toEqual(["10", "11"]);
+
+      // Unterminated torn/corrupt trailing line: skipped and repaired so subsequent appends are not glued onto it.
+      appendFileSync(record, '{"item":{"id":"99","text":"cut-mid-write');
+      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11"]);
+      expect(readFileSync(record, "utf8").endsWith("\n")).toBe(true);
+      appendItem(project, id, { id: "12", at: "2026-01-01T00:01:02.000Z", kind: "note", text: "after torn tail" });
+      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12"]);
+
+      // Read-only file with an unterminated trailing line: returns valid trailing item without caching stale sig.
+      if (process.platform !== "win32") {
+        appendFileSync(record, JSON.stringify({ item: { id: "13", at: "2026-01-01T00:01:03.000Z", kind: "note", text: "readonly tail" } }));
+        chmodSync(record, 0o444);
+        try {
+          expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+          expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+        } finally {
+          chmodSync(record, 0o644);
+        }
+        // Once writable again, readChat repairs the newline and subsequent reads hit the cache.
+        expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+        parseSpy.mockClear();
+        expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+        expect(parseSpy).toHaveBeenCalledTimes(0);
+      }
+
+      // deleteChat evicts cache cleanly and recreating the same id reads fresh state.
+      deleteChat(project, id);
+      expect(readChat(project, id)).toBeUndefined();
+      expect(listChats(project).some((chat) => chat.meta.id === id)).toBe(false);
+      createChat(project, { id, agent: "fake", title: "Recreated", createdAt: "2026-01-03T00:00:00.000Z" });
+      const recreated = readChat(project, id)!;
+      expect(recreated.meta.title).toBe("Recreated");
+      expect(recreated.items).toEqual([]);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  test("strips leaked <thinking> and <thought> tags across streamed chunks, persisted text, plans, and ai_answer while preserving fenced code blocks", async () => {
+    // 1. Unit invariance: arbitrary 1-char chunking matches stripThinking() identically across edge cases.
+    const stream = (raw: string, step = 1) => {
+      const stripper = new ThinkingStripper();
+      let out = "";
+      for (let i = 0; i < raw.length; i += step) out += stripper.push(raw.slice(i, i + step));
+      return out + stripper.flush();
+    };
+    const cases: [string, string][] = [
+      ["<thinking>secret</thinking>Answer", "Answer"],
+      ["  <THINKING>a</thinking>\n\n<Thought>b</thought>\nFinal", "Final"],
+      ["Hello\n<thinking>mid thought</thinking>\nWorld", "Hello\nWorld"],
+      ["<thinking>only thought</thinking>\n\n", ""],
+      ["Use <thinking> as an XML tag", "Use <thinking> as an XML tag"],
+      ["```xml\n<thinking>inside fence</thinking>\n```\n<thinking>leaked</thinking>\nDone", "```xml\n<thinking>inside fence</thinking>\n```\nDone"],
+      ["~~~\r\n<thought>tilde fence</thought>\r\n~~~\r\n<thought>gone</thought>\r\nOk", "~~~\r\n<thought>tilde fence</thought>\r\n~~~\r\nOk"],
+      ["<thinking>pre</thinking>\n```html\n<thinking>kept</thinking>\n```", "```html\n<thinking>kept</thinking>\n```"],
+      ["Use <this> value and <<thinking>gone</thinking>ok", "Use <this> value and <ok"],
+      // Inline backtick code spans protect `<thinking>` / `</thinking>` at line start and mid-line.
+      ["Use `<thinking>` and `</thinking>` in prose", "Use `<thinking>` and `</thinking>` in prose"],
+      ["`<thinking>kept</thinking>`", "`<thinking>kept</thinking>`"],
+      ["``<thinking>kept</thinking>``<thinking>leaked</thinking>ok", "``<thinking>kept</thinking>``ok"],
+      ["  `<thinking>indented</thinking>` then <thought>gone</thought>ok", "  `<thinking>indented</thinking>` then ok"],
+      // Non-fence lines after a stripped block reset `#skipLeadingNewlines` so following blank lines stay intact.
+      ["Hello\n<thinking>x</thinking>``\n\nWorld", "Hello\n``\n\nWorld"],
+      // A blank line closes an unclosed inline backtick span so later thinking tags are still stripped.
+      ["Hello\n``\n\n<thinking>leaked</thinking>World", "Hello\n``\n\nWorld"],
+      // Trailing `\r` whitespace after leading thinking is discarded on flush; plain `\r` whitespace stays intact.
+      ["<thinking>only</thinking>  \r", ""],
+      ["  \r", "  \r"],
+    ];
+    for (const [input, expected] of cases) {
+      expect(stripThinking(input)).toBe(expected);
+      expect(stream(input, 1)).toBe(expected);
+      expect(stream(input, 4)).toBe(expected);
+    }
+
+    // Unclosed `<thinking>` exceeding MAX_THINK_BUFFER flushes raw text mid-stream without wedging.
+    const oversizeBody = "a".repeat(MAX_THINK_BUFFER + 10);
+    const oversizeInput = `<thinking>${oversizeBody}`;
+    const capStripper = new ThinkingStripper();
+    const pushed = capStripper.push(oversizeInput);
+    expect(pushed).toBe(oversizeInput);
+    expect(capStripper.push(" tail")).toBe(" tail");
+    expect(capStripper.flush()).toBe("");
+    expect(stripThinking(oversizeInput)).toBe(oversizeInput);
+    expect(stream(oversizeInput, 1024)).toBe(oversizeInput);
+
+    // 2. Live chat relay & ai_answer strip leaked thinking before SSE deltas, JSONL persistence, and plans.
+    await engine.close();
+    const leaky: AgentDriver = {
+      title: "Leaky",
+      plans: true,
+      models: async () => [],
+      answer: async () => "<thought>private chain</thought>\nShort answer",
+      start(_options, sink) {
+        return {
+          send({ text, plan }) {
+            if (plan) {
+              sink.plan?.("p1", "<thinking>drafting</thinking>\n# Real Plan\n1. Ship");
+              sink.ended({});
+              return;
+            }
+            if (text === "only-think") {
+              sink.text("m0", "<thinking>all private</thinking>");
+              sink.ended({});
+              return;
+            }
+            for (const chunk of ["<thi", "nking>hid", "den</thi", "nking>\n\nVisible\n```xml\n<thin", "king>kept</thinking>\n```"]) {
+              sink.text("m1", chunk);
+            }
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { leaky }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const deltas: string[] = [];
+    const controller = new AbortController();
+    const reading = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.delta") deltas.push((event.data as { text: string }).text);
+      }
+    })();
+
+    const turn = (await client.run("chat_send", { text: "go" })).data as Turn;
+    const expectedText = "Visible\n```xml\n<thinking>kept</thinking>\n```";
+    expect(turn.items.find((item) => item.kind === "agent")).toMatchObject({ text: expectedText });
+    expect(deltas.join("")).toBe(expectedText);
+    const jsonl = readFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), "utf8");
+    expect(jsonl).not.toContain("hidden");
+    expect(jsonl).toContain("<thinking>kept</thinking>");
+
+    const emptyTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "only-think" })).data as Turn;
+    expect(emptyTurn.items.filter((item) => item.kind === "agent")).toEqual([]);
+
+    const planTurn = (await client.run("chat_send", { chat: turn.chat.id, text: "plan", plan: true })).data as Turn;
+    expect(planTurn.items.find((item) => item.kind === "plan")).toMatchObject({ text: "# Real Plan\n1. Ship" });
+
+    const answered = await client.run("ai_answer", { prompt: "hi" });
+    expect(answered.text).toBe("Short answer");
+
+    controller.abort();
+    await reading.catch(() => {});
+  });
+
+  test("transient retrying notices stream over SSE, clear on recovery, and never persist to .jsonl", async () => {
+    await engine.close();
+    const retryDriver: AgentDriver = {
+      title: "Retry",
+      models: async () => [],
+      start(_options, sink) {
+        return {
+          send() {
+            sink.retrying?.("retry-1", "Attempt 1/3: 429");
+            sink.retrying?.("retry-1", "Attempt 2/3: 429");
+            sink.text("reply-1", "Recovered cleanly.");
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { retry: retryDriver }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const retryEvents: ChatItem[] = [];
+    const controller = new AbortController();
+    const reading = (async () => {
+      for await (const event of client.events({ signal: controller.signal })) {
+        if (event.type === "chat.item") {
+          const item = (event.data as { item: ChatItem }).item;
+          if (item.kind === "note" && item.about === "retrying") retryEvents.push(item);
+        }
+      }
+    })();
+
+    const turn = (await client.run("chat_send", { text: "try" })).data as Turn;
+    await vi.waitFor(() => expect(retryEvents.length).toBeGreaterThanOrEqual(3));
+    expect(retryEvents.map((item) => (item.kind === "note" ? item.text : ""))).toEqual(["Attempt 1/3: 429", "Attempt 2/3: 429", ""]);
+    expect(new Set(retryEvents.map((item) => item.id)).size).toBe(1);
+    expect(turn.items.filter((item) => item.kind === "note")).toEqual([]);
+    const shown = (await client.run("chat_show", { chat: turn.chat.id })).data as { items: ChatItem[] };
+    expect(shown.items.filter((item) => item.kind === "note")).toEqual([]);
+    const raw = readFileSync(path.join(project, ".ohmygame/chats", `${turn.chat.id}.jsonl`), "utf8");
+    expect(raw).not.toContain("retrying");
+    expect(raw).not.toContain("Attempt 1/3");
+
+    controller.abort();
+    await reading.catch(() => {});
+  });
+
+  test("chat_edit respects optional plan, model, effort, and speed overrides while defaulting omitted plan to the original message", async () => {
+    await engine.close();
+    const received: Array<{ text: string; plan?: boolean; model?: string; effort?: string; speed?: string }> = [];
+    const driver: AgentDriver = {
+      title: "Planner",
+      plans: true,
+      models: async () => [
+        { id: "m1", title: "Model One", default: true, efforts: ["low", "high"], speeds: [{ id: "fast", label: "Fast" }] },
+        { id: "m2", title: "Model Two", efforts: ["low", "high"], speeds: [{ id: "fast", label: "Fast" }] },
+      ],
+      start(_options, sink) {
+        return {
+          send(message) {
+            received.push({ text: message.text, plan: message.plan, model: message.model, effort: message.effort, speed: message.speed });
+            if (message.plan) sink.plan?.(`p-${received.length}`, `Plan for ${message.text}`);
+            else sink.text(`t-${received.length}`, `Done ${message.text}`);
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { planner: driver }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const first = (await client.run("chat_send", { text: "first", model: "m1" })).data as Turn;
+    const firstUser = first.items.find((item) => item.kind === "user")!;
+
+    // Edit normal message with explicit plan: true + model/effort/speed overrides.
+    const toPlan = (await client.run("chat_edit", {
+      chat: first.chat.id,
+      item: firstUser.id,
+      text: "first planned",
+      plan: true,
+      model: "m2",
+      effort: "high",
+      speed: "fast",
+    })).data as Turn;
+    expect(received.at(-1)).toEqual({ text: "first planned", plan: true, model: "m2", effort: "high", speed: "fast" });
+    expect(toPlan.chat).toMatchObject({ model: "m2", effort: "high", speed: "fast" });
+    const planUser = toPlan.items.find((item) => item.kind === "user")!;
+    expect(planUser.kind === "user" && planUser.plan).toBe(true);
+
+    // Edit without `plan` keeps the edited message's original plan mode (true).
+    const keepPlan = (await client.run("chat_edit", { chat: first.chat.id, item: planUser.id, text: "still planned" })).data as Turn;
+    expect(received.at(-1)?.plan).toBe(true);
+    const secondPlanUser = keepPlan.items.find((item) => item.kind === "user")!;
+
+    // Edit a plan message with explicit plan: false switches it back to normal execution mode.
+    const toNormal = (await client.run("chat_edit", { chat: first.chat.id, item: secondPlanUser.id, text: "now build", plan: false })).data as Turn;
+    expect(received.at(-1)?.plan).toBeUndefined();
+    const normalUser = toNormal.items.find((item) => item.kind === "user")!;
+    expect(normalUser.kind === "user" && normalUser.plan).toBeUndefined();
+  });
+
+  test("handoffOf drops oldest whole messages without mid-message slicing and preserves structured context", () => {
+    const at = "2026-12-18T00:00:00.000Z";
+    const items: ChatItem[] = [
+      { id: "1", at, kind: "user", text: `Oldest message ${"A".repeat(400)}` },
+      { id: "2", at, kind: "agent", text: `Oldest reply ${"B".repeat(400)}` },
+      { id: "3", at, kind: "plan", text: "# Old Plan\n1. Deprecated" },
+      { id: "4", at, kind: "plan", text: "# Current Plan\n1. Add boss arena" },
+      {
+        id: "5",
+        at,
+        kind: "questions",
+        questions: [{ id: "style", question: "Which art style?", options: [{ label: "Pixel art" }], other: false }],
+        answers: { style: ["Pixel art"] },
+      },
+      { id: "6", at, kind: "tool", title: "Ran npm test", status: "failed", detail: "first failure", step: { action: "command", target: "npm test" } },
+      { id: "7", at, kind: "tool", title: "Ran npm test", status: "done", detail: "passed", step: { action: "command", target: "npm test" } },
+      { id: "8", at, kind: "tool", title: "Ran npm run build", status: "failed", detail: "TS2322 type mismatch", step: { action: "command", target: "npm run build" } },
+      { id: "9", at, kind: "changes", checkpoint: "cp1", count: 2, files: [{ path: "src/boss.ts", change: "added" }, { path: "src/arena.ts", change: "modified" }] },
+      { id: "10", at, kind: "changes", checkpoint: "cp2", count: 1, files: [{ path: "src/undone.ts", change: "added" }], undone: true },
+      { id: "11", at, kind: "user", text: "Latest user ask" },
+      { id: "12", at, kind: "agent", text: "Latest reply" },
+      { id: "13", at, kind: "note", text: "Stopped.", about: "stopped" },
+    ];
+
+    const summary = handoffOf(items, "Another agent joined", "The project's files are as that conversation left them.", () => "Claude Code", undefined, 800);
+    // Drops oldest whole messages cleanly without slicing inside "AAAA..." or "BBBB...".
+    expect(summary).toContain("[2 earlier messages omitted]");
+    expect(summary).not.toContain("AAAA");
+    expect(summary).not.toContain("BBBB");
+    expect(summary).toContain("Person: Latest user ask\n\nClaude Code: Latest reply");
+    // Structured key context preserves latest plan, Q&A, unresolved failures (excluding resolved ones), stop reason, and non-undone modified files.
+    expect(summary).toContain("Latest proposed plan:\n  # Current Plan\n  1. Add boss arena");
+    expect(summary).not.toContain("Old Plan");
+    expect(summary).toContain("Which art style?: Pixel art");
+    expect(summary).toContain("Ran npm run build: TS2322 type mismatch");
+    expect(summary).not.toContain("first failure");
+    expect(summary).toContain("Last turn ended early (stopped by user)");
+    expect(summary).toContain("Modified files: src/boss.ts, src/arena.ts");
+    expect(summary).not.toContain("src/undone.ts");
   });
 });

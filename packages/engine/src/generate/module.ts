@@ -1,7 +1,8 @@
 // `omg gen <media>` and `omg models`: one way to generate, whoever does it. A model is an entry that `provides` the
 // media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry and does --save-as
 // itself, so providers only make the file. See docs/plugins.md, Generation.
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { CallResult, EntryDescriptor } from "@omg/protocol";
 import { Type, type Static } from "typebox";
@@ -10,6 +11,7 @@ import type { EntryCatalog } from "../core/catalog.ts";
 import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { hashFile, mapConcurrent } from "../core/files.ts";
 import { readPicture } from "../image/picture.ts";
 import type { EngineModule } from "../core/module.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
@@ -17,7 +19,7 @@ import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
 import { assetKind } from "../project/contents.ts";
 import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
-import { chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
+import { chooseBoard, finishRun, IO_CONCURRENCY, NODE_TYPE, readAssets, readBoard, readIndex, readJobs, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
@@ -219,6 +221,8 @@ type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resol
 interface Placing {
   /** The node's own settings stay as they are (`canvas gen` runs what is on the node). */
   keep?: boolean;
+  /** Deterministic input fingerprint recorded on `JobRecord.upstream` for deduplicating retries. */
+  upstream?: Record<string, string>;
 }
 
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
@@ -230,7 +234,8 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
     if (item === undefined) continue;
     const what = key === "aspectRatio" ? "aspect ratio" : key;
     const next = { next: `omg ${choice.entry.descriptor.command.join(" ")} --help` };
-    if (!(key in properties)) throw new EngineError("invalid_input", `${choice.model} takes no ${what}.`, next);
+    if (!(key in properties) || ((key === "images" || key === "videos" || key === "audios") && maxOf(properties[key]) === 0))
+      throw new EngineError("invalid_input", `${choice.model} takes no ${what}.`, next);
     // Said here, with what it does take, so a second try can get it right.
     const allowed = choices(properties[key]);
     if (allowed && typeof item === "string" && !allowed.includes(item)) throw new EngineError("invalid_input", `${choice.model} takes ${what} ${allowed.join(", ")}, not ${item}.`, next);
@@ -292,11 +297,13 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
         ...(value.node ? { node: value.node } : {}),
         ...(value.title ? { title: value.title } : {}),
         ...(context.jobId ? { jobId: context.jobId } : {}),
+        ...(placing.upstream ? { upstream: placing.upstream } : {}),
         ...(!placing.keep && value.images?.length ? { images: value.images, cwd } : {}),
       },
       NODE_TYPE[media],
       settings,
       value.prompt ?? "",
+      context.chat ? "agent" : undefined,
     );
   } catch (cause) {
     // Asked for a node that isn't there, or is busy: nothing is spent.
@@ -372,6 +379,124 @@ const AT_ONCE = 3;
 
 /** A node not run because one it reads failed. */
 class Skipped extends Error {}
+
+/** Stable JSON serialization with sorted object keys for deterministic input fingerprinting. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([one], [other]) => one.localeCompare(other));
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
+}
+
+/**
+ * Computes a deterministic `JobRecord.upstream` fingerprint covering model, prompt, params, and SHA-256 digests of
+ * all resolved upstream input files on disk.
+ */
+async function computeNodeFingerprint(
+  root: string,
+  media: GenMedia,
+  choice: Choice,
+  call: Record<string, unknown>,
+  asked: GenInput,
+): Promise<{ fingerprint: string; upstream: Record<string, string> }> {
+  const sourceFile = typeof asked.options?.source === "string" ? asked.options.source : undefined;
+  const maskFile = typeof asked.options?.mask === "string" ? asked.options.mask : undefined;
+  const rawPaths = [
+    ...(asked.images ?? []),
+    ...(asked.videos ?? []),
+    ...(asked.audios ?? []),
+    ...(sourceFile ? [sourceFile] : []),
+    ...(maskFile ? [maskFile] : []),
+  ];
+  const uniquePaths = [...new Set(rawPaths.map((item) => item.replace(/\\/g, "/")))].sort();
+  const fileHashes: Record<string, string> = {};
+  const upstream: Record<string, string> = { model: choice.model };
+  const digests = await mapConcurrent(uniquePaths, IO_CONCURRENCY, async (relPath) => {
+    const full = path.resolve(root, relPath);
+    const inside = path.relative(root, full);
+    if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return { relPath, digest: "outside", inside: false };
+    const digest = await hashFile(full).catch(() => "missing");
+    return { relPath, digest, inside: true };
+  });
+  for (const { relPath, digest, inside } of digests) {
+    fileHashes[relPath] = digest;
+    if (inside) upstream[`file:${relPath}`] = digest;
+  }
+  const fingerprint = createHash("sha256")
+    .update(canonicalJson({ media, model: choice.model, call, files: fileHashes }))
+    .digest("hex");
+  upstream.fingerprint = fingerprint;
+  return { fingerprint, upstream };
+}
+
+interface ActiveNodeRun {
+  fingerprint: string;
+  promise: Promise<CallResult>;
+  controller: AbortController;
+  waiters: number;
+}
+
+/** Attaches a caller's `signal` to a shared in-flight node run; aborts the underlying run only when every waiter aborts. */
+function attachNodeRun(entry: ActiveNodeRun, signal: AbortSignal): Promise<CallResult> {
+  if (signal.aborted) return Promise.reject(new EngineError("cancelled", "Cancelled"));
+  entry.waiters++;
+  return new Promise<CallResult>((resolve, reject) => {
+    let settled = false;
+    const detach = () => {
+      if (settled) return false;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      entry.waiters--;
+      return true;
+    };
+    const onAbort = () => {
+      if (!detach()) return;
+      if (entry.waiters === 0 && !entry.controller.signal.aborted) entry.controller.abort();
+      reject(new EngineError("cancelled", "Cancelled"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    entry.promise.then(
+      (value) => {
+        if (detach()) resolve(value);
+      },
+      (cause) => {
+        if (detach()) reject(cause);
+      },
+    );
+  });
+}
+
+/**
+ * Returns the project-relative path of the node's latest succeeded output if its recorded `upstream.fingerprint`
+ * matches `fingerprint`, it is still the node's active asset, and the file still exists on disk.
+ */
+async function findReusableNodeRun(
+  root: string,
+  boardId: string,
+  nodeId: string,
+  node: Json,
+  assets: Record<string, Asset>,
+  fingerprint: string,
+): Promise<string | undefined> {
+  const jobs = await readJobs(root);
+  const succeeded = jobs.filter((job) => job.status === "succeeded" && job.context?.boardId === boardId && job.context?.nodeId === nodeId);
+  if (!succeeded.length) return undefined;
+  const latestAt = succeeded[0]!.createdAt;
+  const latest = succeeded.find((job) => job.createdAt === latestAt && job.run?.files?.[0]?.assetId === node.data?.assetId) ?? succeeded[0]!;
+  if (latest.upstream?.fingerprint !== fingerprint) return undefined;
+  const out = latest.run?.files?.[0];
+  if (!out || typeof out.assetId !== "string" || typeof out.path !== "string") return undefined;
+  if (node.data?.assetId !== out.assetId) return undefined;
+  const filePath = assets[out.assetId]?.path ?? out.path;
+  const full = path.resolve(root, filePath);
+  const rel = path.relative(root, full);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+  const info = await stat(full).catch(() => undefined);
+  if (!info?.isFile()) return undefined;
+  return rel.split(path.sep).join("/");
+}
 
 /**
  * A canvas node's run, as `gen` takes it: its prompt with the text it reads, its pictures, model and settings.
@@ -501,6 +626,9 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     };
     // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
     const running = new Set<Promise<unknown>>();
+    // Active per-node runs keyed by `<root>\0<boardId>\0<nodeId>` so duplicate identical `canvas_gen` calls attach instead of double-billing.
+    const activeNodeRuns = new Map<string, ActiveNodeRun>();
+    const nodeRunKey = (root: string, boardId: string, nodeId: string) => `${root}\0${boardId}\0${nodeId}`;
     const onCanvas: typeof runOnCanvas = (...args) => {
       const work = runOnCanvas(...args);
       const settled = work.catch(() => {}).finally(() => running.delete(settled));
@@ -549,21 +677,57 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["canvas", "gen"],
         summary: "Run canvas nodes: each makes a new version of its file with its prompt, model and inputs",
         description:
-          "Runs image, video, audio and 3D nodes as they are on the board; each node's file becomes its new version and the canvas shows them generating. A node that reads another of them (its text, its pictures, a line into it) runs once that one has made its file; the rest run together, a few at a time. Change a node's prompt or model with `omg canvas edit` first.",
+          "Runs image, video, audio and 3D nodes as they are on the board; each node's file becomes its new version and the canvas shows them generating. A node that reads another of them (its text, its pictures, a line into it) runs once that one has made its file; the rest run together, a few at a time. Change a node's prompt or model with `omg canvas edit` first. Without --force, a node that is already running or already succeeded with the exact same inputs attaches to or reuses that result instead of running again.",
         risk: "paid",
         scope: "project",
         positional: ["nodes"],
         input: Type.Object({
           nodes: Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { minItems: 1, maxItems: 24, uniqueItems: true, description: "The nodes to run" }),
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Their board; the first when left out" })),
+          force: Type.Optional(Type.Boolean({ description: "Run again even when a node already succeeded with the same inputs" })),
         }),
         // Asked once for the whole batch: how many runs, on which models.
         async cost(value, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const index = await readIndex(root);
           if (!index) return undefined;
-          const board = await readBoard(root, chooseBoard(index, value.board));
+          const boardId = chooseBoard(index, value.board);
+          const board = await readBoard(root, boardId);
           const assets = await readAssets(root);
+          const force = Boolean(value.force);
+          let waits: Map<string, string[]> | undefined;
+          try {
+            waits = runOrder(board, value.nodes);
+          } catch {
+            waits = undefined;
+          }
+          const reusable = new Map<string, Promise<boolean>>();
+          const checkReusable = (id: string): Promise<boolean> => {
+            if (force) return Promise.resolve(false);
+            const known = reusable.get(id);
+            if (known) return known;
+            const work = (async () => {
+              const before = waits?.get(id) ?? [];
+              if (before.length && !(await Promise.all(before.map(checkReusable))).every(Boolean)) return false;
+              const node = board.nodes.find((candidate) => candidate.id === id);
+              const media = node && NODE_MEDIA[node.type];
+              if (!media) return false;
+              try {
+                const request = await nodeRequest(root, board, node, assets, false);
+                const choice = await chooseFor(media, request.model, context.cwd);
+                const asked = { ...fitted(choice, request), board: boardId, node: id };
+                const call = entryInput(choice, asked);
+                catalog.validate(choice.entry, call);
+                const { fingerprint } = await computeNodeFingerprint(root, media, choice, call, asked);
+                if (activeNodeRuns.get(nodeRunKey(root, boardId, id))?.fingerprint === fingerprint) return true;
+                return Boolean(await findReusableNodeRun(root, boardId, id, node, assets, fingerprint));
+              } catch {
+                return false;
+              }
+            })();
+            reusable.set(id, work);
+            return work;
+          };
           const costs = await Promise.all(
             value.nodes.map(async (id) => {
               const node = board.nodes.find((candidate) => candidate.id === id);
@@ -571,8 +735,10 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               if (!media) return undefined;
               try {
                 const request = await nodeRequest(root, board, node, assets, true);
+                const choice = await chooseFor(media, request.model, context.cwd);
+                if (await checkReusable(id)) return { model: choice.model, free: true } satisfies Cost;
                 // As the run sends it: without the settings its model has no place for.
-                return await catalog.get(`gen_${media}`)?.cost?.(fitted(await chooseFor(media, request.model, context.cwd), request), context);
+                return await catalog.get(`gen_${media}`)?.cost?.(fitted(choice, request), context);
               } catch {
                 return undefined;
               }
@@ -595,6 +761,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             if (!node) throw new EngineError("not_found", `Board ${boardId} has no node ${id}.`);
             if (!NODE_MEDIA[node.type]) throw new EngineError("invalid_input", `Node ${id} is a ${node.type} node, which makes nothing to run.`);
           }
+          const force = Boolean(value.force);
           const waits = runOrder(board, value.nodes);
           let free = AT_ONCE;
           const queue: (() => void)[] = [];
@@ -609,6 +776,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               else free++;
             }
           };
+          const formatDone = (done: CallResult) => (done.files ?? []).map((file) => relativePath(root, file)).join(", ") || done.text;
           const runs = new Map<string, Promise<string>>();
           const runNode = (id: string): Promise<string> => {
             const started = runs.get(id);
@@ -618,35 +786,64 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               const settled = await Promise.allSettled(before.map(runNode));
               const failed = before.filter((_, at) => settled[at]!.status === "rejected");
               if (failed.length) throw new Skipped(`skipped: ${failed.join(", ")} failed`);
-              return slot(async () => {
+              const outcome = await slot(async (): Promise<{ output: string } | { attach: Promise<CallResult> }> => {
                 if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
-                // What ran first changed the board and the files it reads.
-                const now = before.length ? await readBoard(root, boardId) : board;
+                // Re-read the board inside the slot: earlier nodes or edits while queued may have changed or removed this node.
+                const now = await readBoard(root, boardId);
                 const node = now.nodes.find((candidate) => candidate.id === id);
                 if (!node) throw new Skipped("skipped: node was removed while the batch ran");
                 // The person said yes (or wasn't asked, it being free) to the models the nodes had when the batch began.
                 const was = board.nodes.find((candidate) => candidate.id === id)!;
                 if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");
                 const media = NODE_MEDIA[node.type]!;
+                const assets = await readAssets(root);
                 let choice: Choice;
                 let asked: GenInput;
                 let call: Record<string, unknown>;
                 try {
-                  const request = await nodeRequest(root, now, node, await readAssets(root));
+                  const request = await nodeRequest(root, now, node, assets);
                   choice = await chooseFor(media, request.model, context.cwd);
                   asked = { ...fitted(choice, request), board: boardId, node: id };
                   call = entryInput(choice, asked);
                   catalog.validate(choice.entry, call);
                 } catch (cause) {
                   if (!context.signal.aborted) {
-                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId).catch(() => {});
+                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined).catch(() => {});
                     publish("canvas.changed", { project: root, board: boardId });
                   }
                   throw cause;
                 }
-                const done = await onCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
-                return (done.files ?? []).map((file) => relativePath(root, file)).join(", ") || done.text;
+                const { fingerprint, upstream } = await computeNodeFingerprint(root, media, choice, call, asked);
+                const runKey = nodeRunKey(root, boardId, id);
+                if (!force) {
+                  const active = activeNodeRuns.get(runKey);
+                  if (active && active.fingerprint === fingerprint) {
+                    const attached = attachNodeRun(active, context.signal);
+                    attached.catch(() => {});
+                    return { attach: attached };
+                  }
+                  const reused = await findReusableNodeRun(root, boardId, id, node, assets, fingerprint);
+                  if (reused) return { output: reused };
+                  const raced = activeNodeRuns.get(runKey);
+                  if (raced && raced.fingerprint === fingerprint) {
+                    const attached = attachNodeRun(raced, context.signal);
+                    attached.catch(() => {});
+                    return { attach: attached };
+                  }
+                }
+                if (activeNodeRuns.has(runKey)) throw new EngineError("conflict", `Node ${id} is already generating.`);
+                if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
+                const controller = new AbortController();
+                const activeWork = onCanvas(media, choice, call, asked, { ...context, cwd: root, signal: controller.signal }, { keep: true, upstream });
+                const entry: ActiveNodeRun = { fingerprint, promise: activeWork, controller, waiters: 0 };
+                activeNodeRuns.set(runKey, entry);
+                void activeWork.catch(() => {}).finally(() => {
+                  if (activeNodeRuns.get(runKey) === entry) activeNodeRuns.delete(runKey);
+                });
+                return { output: formatDone(await attachNodeRun(entry, context.signal)) };
               });
+              if ("attach" in outcome) return formatDone(await outcome.attach);
+              return outcome.output;
             })();
             runs.set(id, work);
             return work;

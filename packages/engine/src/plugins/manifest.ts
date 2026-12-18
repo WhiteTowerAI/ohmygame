@@ -376,7 +376,7 @@ export function checkEntry(value: unknown): EntrySpec | string {
   if (typeof spec.summary !== "string" || !spec.summary.trim()) return `Entry ${spec.name} needs a one-sentence summary`;
   if (!RISKS.includes(spec.risk as never)) return `Entry ${spec.name} risk must be one of ${RISKS.join(", ")}`;
   const input = spec.input ?? { type: "object", properties: {} };
-  if (typeof input !== "object" || (input as { type?: unknown }).type !== "object") return `Entry ${spec.name} input must be a JSON Schema object`;
+  if (!input || typeof input !== "object" || Array.isArray(input) || (input as { type?: unknown }).type !== "object") return `Entry ${spec.name} input must be a JSON Schema object`;
   if (spec.provides !== undefined && !MEDIA.includes(spec.provides)) return `Entry ${spec.name} provides must be one of ${MEDIA.join(", ")}`;
   let tool: Tool | undefined;
   if (spec.tool !== undefined) {

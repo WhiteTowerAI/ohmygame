@@ -5,7 +5,7 @@ import path from "node:path";
 import { Type } from "typebox";
 import { defineEntry, requireLocal, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
-import { bypassProblem, proxyProblem, shownProxy } from "./network.ts";
+import { bypassProblem, normalizeProxyUrl, proxyProblem, shownProxy } from "./network.ts";
 import { expandTilde } from "./relative.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "./stored.ts";
 import { normalizePosthogHost, parseSentryDsn } from "./telemetry.ts";
@@ -20,6 +20,8 @@ interface KeySpec {
   builtIn?: boolean;
   /** What is used while it is unset, worked out on this computer; output shows it beside the missing value. */
   fallback?: () => string;
+  /** Optional canonicalizer applied before validation and persistence. */
+  normalize?: (value: string) => string;
   /** Why a value can't be used, or undefined. */
   check?: (value: string) => string | undefined;
   /** The value as output shows it (a proxy's password hidden). */
@@ -106,7 +108,8 @@ export const CONFIG_KEYS = {
     localOnly: true,
   },
   "network.proxy": {
-    description: "A proxy for reaching the internet, http://host:port (or with user:password@): generation, the cloud, updates and downloads go through it, and agents and plugins' programs get it as HTTPS_PROXY",
+    description: "A proxy for reaching the internet, http://host:port (or host:port, with optional user:password@): generation, the cloud, updates and downloads go through it, and agents and plugins' programs get it as HTTPS_PROXY",
+    normalize: normalizeProxyUrl,
     check: proxyProblem,
     show: shownProxy,
     localOnly: true,
@@ -354,7 +357,8 @@ export function configEntries(config: Config): Entry[] {
         if (spec.localOnly) requireLocal(context);
         // A folder typed with ~, as people do (the web page has no shell to expand it).
         const typed = spec.path ? expandTilde(input.value) : input.value;
-        const value = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const resolved = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const value = spec.normalize ? spec.normalize(resolved) : resolved;
         const problem = spec.check?.(value);
         if (problem) throw new EngineError("invalid_input", problem);
         config.set(input.key, value);

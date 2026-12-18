@@ -10,7 +10,7 @@ import { Plus, Spinner, Trash2 } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, Field, IconButton, Input, SearchInput, Select, Switch, Tabs, Tooltip } from "../ui/index.ts";
 import { displayModelName } from "../providers/icons.ts";
 import { effortLabel } from "./model-picker.tsx";
-import { failure } from "./settings.tsx";
+import { failure } from "./settings-shared.tsx";
 
 export const CUSTOM_LANGUAGE_APIS = [
   { value: "openai-completions", label: "OpenAI Chat Completions" },
@@ -141,6 +141,7 @@ export interface CustomProviderSummary {
   id: string;
   title: string;
   displayName?: Words;
+  icon?: string;
   kinds: ("language" | "image" | "video" | "3d" | "audio")[];
   keyUrl?: string;
   gateway?: true;

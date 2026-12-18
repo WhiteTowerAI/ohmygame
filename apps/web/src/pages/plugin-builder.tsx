@@ -118,6 +118,16 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
     });
   }, [plugin, reload, root]);
 
+  useEffect(() => {
+    if (!plugin || plugin.problem !== undefined) return;
+    const onLog = (event: Event) => {
+      const detail = (event as CustomEvent<{ plugin?: string }>).detail;
+      if (!detail?.plugin || detail.plugin === plugin.name) void reload();
+    };
+    addEventListener("omg-plugin-logs", onLog);
+    return () => removeEventListener("omg-plugin-logs", onLog);
+  }, [plugin, reload]);
+
   const link = useCallback(
     async (scope: "studio" | "global" = "studio") => {
       if (!plugin || plugin.problem !== undefined || linking) return;

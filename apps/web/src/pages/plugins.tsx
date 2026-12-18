@@ -24,7 +24,7 @@ import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, UninstallPluginDialog } from "./plugin-dialogs.tsx";
 import { ProviderCard } from "./providers.tsx";
-import { EditableRow, Group, Row } from "./settings.tsx";
+import { EditableRow, Group, Row } from "./settings-shared.tsx";
 import { createPortal } from "react-dom";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Skeleton, Switch, Tabs, Tooltip, useConfirm, useModal } from "../ui/index.ts";
 

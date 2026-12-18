@@ -4,9 +4,17 @@
 // puts the key in for the API; downloads go without it. Sound is Doubao Speech (volcengine-tts-provider.ts,
 // volcengine-seed-audio-provider.ts), a separate Volcengine product with its own key: speech synthesis 2.0 reads text
 // in one of its voices, and Seed Audio makes speech, sound effects and music from one description.
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 import VOICES from "./voices.mjs";
 
 const POLL_MS = 5000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const POLL_FETCH = { timeoutMs: REQUEST_TIMEOUT_MS, retries: 3 };
+const RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
+const RECEIPTS_DIR = "pending-tasks";
+const HEX_KEY = /^[0-9a-f]{64}$/;
 const SERVICES = {
   ark: { api: "https://ark.cn-beijing.volces.com/api/v3", key: "{{secret:apiKey}}", secret: "apiKey", name: "Volcengine Ark" },
   byteplus: { api: "https://ark.ap-southeast.bytepluses.com/api/v3", key: "{{secret:byteplusKey}}", secret: "byteplusKey", name: "BytePlus ModelArk" },
@@ -40,18 +48,92 @@ const SEEDANCE = {
 
 const wait = (ms, signal) =>
   new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => (clearTimeout(timer), reject(signal.reason ?? new Error("Cancelled"))), { once: true });
+    if (signal.aborted) return reject(signal.reason ?? new Error("Cancelled"));
+    const onAbort = () => (clearTimeout(timer), reject(signal.reason ?? new Error("Cancelled")));
+    const timer = setTimeout(() => (signal.removeEventListener("abort", onAbort), resolve()), ms);
+    signal.addEventListener("abort", onAbort, { once: true });
   });
 const detail = (value) => (typeof value === "string" && value.trim() ? value.trim() : value && typeof value === "object" ? detail(value.message) ?? detail(value.code) : undefined);
 
-async function call(host, service, path, init = {}) {
-  const response = await host.fetch(service.api + path, { ...init, headers: { authorization: `Bearer ${service.key}`, ...init.headers }, signal: host.signal });
-  const body = await response.json().catch(() => ({}));
+const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map((item) => (item === undefined ? "null" : canonical(item))).join(",")}]`;
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value).filter((key) => value[key] !== undefined).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+const storeFile = (host, dir, key) =>
+  typeof host.data === "string" && host.data && HEX_KEY.test(key) ? path.join(host.data, dir, `${key}.json`) : undefined;
+
+async function readJson(file) {
+  let text;
+  try {
+    text = await readFile(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+  } catch {}
+  await rm(file, { force: true }).catch(() => {});
+  return undefined;
+}
+
+async function writeJson(file, value) {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`);
+    for (let tries = 0; ; tries++) {
+      try {
+        await rename(temp, file);
+        return;
+      } catch (cause) {
+        if (tries >= 10 || process.platform !== "win32" || !["EPERM", "EACCES", "EBUSY"].includes(cause?.code)) throw cause;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    }
+  } finally {
+    await rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+async function loadReceipt(host, key, valid) {
+  const file = storeFile(host, RECEIPTS_DIR, key);
+  if (!file) return undefined;
+  const found = await readJson(file);
+  if (!found) return undefined;
+  if (Number.isFinite(found.createdAt) && Date.now() - found.createdAt <= RECEIPT_TTL_MS && valid(found)) return found;
+  await rm(file, { force: true }).catch(() => {});
+  return undefined;
+}
+
+async function saveReceipt(host, key, receipt) {
+  const file = storeFile(host, RECEIPTS_DIR, key);
+  if (file) await writeJson(file, { ...receipt, createdAt: Date.now() }).catch(() => {});
+}
+
+async function clearReceipt(host, key) {
+  const file = storeFile(host, RECEIPTS_DIR, key);
+  if (file) await rm(file, { force: true }).catch(() => {});
+}
+
+async function call(host, service, endpoint, init = {}) {
+  const response = await host.fetch(service.api + endpoint, { timeoutMs: REQUEST_TIMEOUT_MS, ...init, headers: { authorization: `Bearer ${service.key}`, ...init.headers }, signal: host.signal });
+  const parsed = await response.json().catch(() => null);
+  const body = parsed && typeof parsed === "object" ? parsed : {};
   if (response.ok && !body.error) return body;
-  if (response.status === 401 || response.status === 403) throw new Error(`${service.name} turned the API key down. Check it with \`omg plugin config volcengine ${service.secret} <value>\`.`);
-  if (response.status === 429) throw new Error(`${service.name} is limiting requests; try again in a minute.`);
-  throw new Error(`${service.name}: ${detail(body.error) ?? detail(body.message) ?? `HTTP ${response.status}`}`);
+  const code = typeof body.error?.code === "string" ? body.error.code : undefined;
+  const meta = { status: response.status, ...(code ? { code } : {}) };
+  if (response.status === 401 || response.status === 403)
+    throw Object.assign(new Error(`${service.name} turned the API key down. Check it with \`omg plugin config volcengine ${service.secret} <value>\`.`), meta);
+  if (response.status === 429) throw Object.assign(new Error(`${service.name} is limiting requests; try again in a minute.`), meta);
+  throw Object.assign(new Error(`${service.name}: ${detail(body.error) ?? detail(body.message) ?? `HTTP ${response.status}`}`), meta);
 }
 
 const MEDIA = {
@@ -60,14 +142,21 @@ const MEDIA = {
   audio: { label: "MP3, WAV, OGG or M4A audio", maxBytes: 20 * 1024 * 1024, mimes: [[/\.mp3$/i, "audio/mpeg"], [/\.wav$/i, "audio/wav"], [/\.ogg$/i, "audio/ogg"], [/\.m4a$/i, "audio/mp4"]] },
 };
 
-/** A project media file as a data URI, enforcing format and size limits before base64 encoding. */
-async function mediaDataUri(host, file, kind = "image") {
+/** Validates and reads a project media file along with its digest for task receipt matching. */
+async function readMedia(host, file, kind = "image") {
   const spec = MEDIA[kind];
   const type = spec.mimes.find(([pattern]) => pattern.test(file))?.[1];
   if (!type) throw new Error(`Volcengine takes ${spec.label}, not ${file}`);
   const bytes = await host.read(file);
   if (bytes.byteLength > spec.maxBytes) throw new Error(`${file} is over Volcengine's ${Math.round(spec.maxBytes / (1024 * 1024))} MB limit`);
-  return `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
+  return { type, bytes, sha256: sha256(bytes) };
+}
+
+const toDataUri = ({ type, bytes }) => `data:${type};base64,${Buffer.from(bytes).toString("base64")}`;
+
+/** A project media file as a data URI, enforcing format and size limits before base64 encoding. */
+async function mediaDataUri(host, file, kind = "image") {
+  return toDataUri(await readMedia(host, file, kind));
 }
 
 const choice = (models) => ({ anyOf: Object.entries(models).map(([id, model]) => ({ const: id, title: model.title })) });
@@ -82,11 +171,12 @@ const SEED_AUDIO_LANGUAGES = ["zh-cn", "en", "ja", "ko", "es-mx", "es-es", "de",
 // Seed Audio takes 3,000 characters; the app keeps 256 for the length, language and delivery it adds.
 const SEED_AUDIO_PROMPT = 2744;
 
-async function speech(host, path, resource, body) {
+async function speech(host, endpoint, resource, body) {
   let response;
   try {
-    response = await host.fetch(SPEECH_API + path, {
+    response = await host.fetch(SPEECH_API + endpoint, {
       method: "POST",
+      timeoutMs: REQUEST_TIMEOUT_MS,
       headers: { "content-type": "application/json", "x-api-key": SPEECH_KEY, "x-api-request-id": crypto.randomUUID(), ...(resource ? { "x-api-resource-id": resource } : {}) },
       body: JSON.stringify(body),
       signal: host.signal,
@@ -99,7 +189,7 @@ async function speech(host, path, resource, body) {
   if (response.status === 401 || response.status === 403) throw new Error("Doubao Speech turned the key down. Check it with `omg plugin config volcengine speechKey <value>`.");
   if (response.status === 429) throw new Error("Doubao Speech is limiting requests; try again in a minute.");
   const answer = await response.json().catch(() => ({}));
-  failed({ code: answer.code ?? response.status, message: answer.message ?? `HTTP ${response.status}` }, path === "tts/create" ? "Seed Audio" : "Speech synthesis 2.0");
+  failed({ code: answer.code ?? response.status, message: answer.message ?? `HTTP ${response.status}` }, endpoint === "tts/create" ? "Seed Audio" : "Speech synthesis 2.0");
   throw new Error(`Doubao Speech: HTTP ${response.status}`);
 }
 
@@ -132,6 +222,16 @@ export default [
         images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 14, description: "Reference pictures in the project" },
       },
       required: ["prompt"],
+      allOf: Object.entries(SEEDREAM).map(([id, model]) => ({
+        if: { properties: { model: { const: id } }, required: ["model"] },
+        // oxlint-disable-next-line unicorn/no-thenable
+        then: {
+          properties: {
+            resolution: { enum: Object.keys(model.sizes) },
+            images: { maxItems: model.references },
+          },
+        },
+      })),
     },
     async run(input, host) {
       const id = input.model ?? "doubao-seedream-5-0-pro-260628";
@@ -165,7 +265,7 @@ export default [
       let bytes;
       if (typeof result?.b64_json === "string" && result.b64_json) bytes = Buffer.from(result.b64_json.replace(/^data:[^,]*,/, ""), "base64");
       else if (typeof result?.url === "string" && result.url.startsWith("https://")) {
-        const file = await host.fetch(result.url, { signal: host.signal });
+        const file = await host.fetch(result.url, { ...POLL_FETCH, signal: host.signal });
         if (!file.ok) throw new Error(`Could not download ${service.name}'s picture (HTTP ${file.status})`);
         bytes = await file.arrayBuffer();
       } else throw new Error(`${service.name} made no picture`);
@@ -196,6 +296,19 @@ export default [
         aspectRatio: { enum: VIDEO_RATIOS, description: "adaptive follows the frames" },
       },
       required: ["prompt"],
+      allOf: Object.entries(SEEDANCE).map(([id, model]) => ({
+        if: { properties: { model: { const: id } }, required: ["model"] },
+        // oxlint-disable-next-line unicorn/no-thenable
+        then: {
+          properties: {
+            images: { maxItems: model.references },
+            videos: { maxItems: model.maxVideos },
+            audios: { maxItems: model.maxAudios },
+            seconds: { minimum: model.seconds[0], maximum: model.seconds.at(-1) },
+            resolution: { enum: model.resolutions },
+          },
+        },
+      })),
     },
     async run(input, host) {
       const id = input.model ?? "doubao-seedance-2-5-260628";
@@ -219,37 +332,87 @@ export default [
       const ratios = images.length && !asReference ? model.frameRatios : VIDEO_RATIOS;
       const ratio = input.aspectRatio ?? ratios[0];
       if (!ratios.includes(ratio)) throw new Error(`With frames, ${model.title} takes the frames' shape ("adaptive"), not ${ratio}`);
-      const content = [
-        { type: "text", text: input.prompt },
-        ...(await Promise.all(images.map(async (file, index) => ({ type: "image_url", image_url: { url: await mediaDataUri(host, file, "image") }, role: asReference ? "reference_image" : index === 0 ? "first_frame" : "last_frame" })))),
-        ...(await Promise.all(videos.map(async (file) => ({ type: "video_url", video_url: { url: await mediaDataUri(host, file, "video") }, role: "reference_video" })))),
-        ...(await Promise.all(audios.map(async (file) => ({ type: "audio_url", audio_url: { url: await mediaDataUri(host, file, "audio") }, role: "reference_audio" })))),
-      ];
-      host.progress(`Sending to ${service.name}`);
-      const created = await call(host, service, "/contents/generations/tasks", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: id, content, resolution: resolution === "4K" ? "4k" : resolution, ratio, duration: seconds, generate_audio: true, watermark: false }),
-      });
-      if (typeof created.id !== "string" || !created.id) throw new Error(`${service.name} returned no task`);
-      let url;
+      const imageItems = await Promise.all(images.map((file) => readMedia(host, file, "image")));
+      const videoItems = await Promise.all(videos.map((file) => readMedia(host, file, "video")));
+      const audioItems = await Promise.all(audios.map((file) => readMedia(host, file, "audio")));
+      const apiResolution = resolution === "4K" ? "4k" : resolution;
+      const key = sha256(
+        canonical({
+          project: host.project ?? "",
+          entry: "video",
+          service: model.service,
+          model: id,
+          prompt: input.prompt,
+          resolution: apiResolution,
+          ratio,
+          duration: seconds,
+          media: [
+            ...imageItems.map((item, index) => ({ kind: "image", type: item.type, role: asReference ? "reference_image" : index === 0 ? "first_frame" : "last_frame", sha256: item.sha256 })),
+            ...videoItems.map((item) => ({ kind: "video", type: item.type, role: "reference_video", sha256: item.sha256 })),
+            ...audioItems.map((item) => ({ kind: "audio", type: item.type, role: "reference_audio", sha256: item.sha256 })),
+          ],
+        }),
+      );
+      let saved = await loadReceipt(host, key, (entry) => typeof entry.id === "string" && entry.id.length > 0 && entry.service === model.service);
       for (;;) {
-        const task = await call(host, service, `/contents/generations/tasks/${encodeURIComponent(created.id)}`);
-        const state = String(task.status ?? "").toLowerCase();
-        if (state === "succeeded") {
-          url = task.content?.video_url;
-          break;
+        const resumed = Boolean(saved);
+        let taskId = saved?.id;
+        saved = undefined;
+        if (resumed) {
+          host.progress("Resuming previous task...");
+        } else {
+          const content = [
+            { type: "text", text: input.prompt },
+            ...imageItems.map((item, index) => ({ type: "image_url", image_url: { url: toDataUri(item) }, role: asReference ? "reference_image" : index === 0 ? "first_frame" : "last_frame" })),
+            ...videoItems.map((item) => ({ type: "video_url", video_url: { url: toDataUri(item) }, role: "reference_video" })),
+            ...audioItems.map((item) => ({ type: "audio_url", audio_url: { url: toDataUri(item) }, role: "reference_audio" })),
+          ];
+          host.progress(`Sending to ${service.name}`);
+          const created = await call(host, service, "/contents/generations/tasks", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ model: id, content, resolution: apiResolution, ratio, duration: seconds, generate_audio: true, watermark: false }),
+          });
+          if (typeof created.id !== "string" || !created.id) throw new Error(`${service.name} returned no task`);
+          taskId = created.id;
+          await saveReceipt(host, key, { id: taskId, service: model.service });
         }
-        if (["failed", "expired", "cancelled", "canceled"].includes(state)) throw new Error(`${service.name}: ${detail(task.error) ?? `the video ${state}`}`);
-        host.progress(`${service.name} is making the video`);
-        await wait(POLL_MS, host.signal);
+        try {
+          let url;
+          for (;;) {
+            let task;
+            try {
+              task = await call(host, service, `/contents/generations/tasks/${encodeURIComponent(taskId)}`, POLL_FETCH);
+            } catch (cause) {
+              if (cause.status === 404 || cause.status === 410 || /not.?found/i.test(String(cause.code ?? ""))) throw Object.assign(cause, { terminal: true });
+              throw cause;
+            }
+            const state = String(task.status ?? "").toLowerCase();
+            if (state === "succeeded") {
+              url = task.content?.video_url;
+              break;
+            }
+            if (["failed", "expired", "cancelled", "canceled"].includes(state))
+              throw Object.assign(new Error(`${service.name}: ${detail(task.error) ?? `the video ${state}`}`), { terminal: true });
+            host.progress(`${service.name} is making the video`);
+            await wait(POLL_MS, host.signal);
+          }
+          if (typeof url !== "string" || !url.startsWith("https://")) throw Object.assign(new Error(`${service.name} finished without a video`), { terminal: true });
+          host.progress("Downloading");
+          const file = await host.fetch(url, { ...POLL_FETCH, signal: host.signal });
+          if (!file.ok) throw Object.assign(new Error(`Could not download ${service.name}'s video (HTTP ${file.status})`), { status: file.status });
+          await host.save(`seedance-${Date.now()}.mp4`, await file.arrayBuffer());
+          await clearReceipt(host, key);
+          return { text: `Made it with ${model.title}:`, data: { model: id, task: taskId } };
+        } catch (cause) {
+          const stale = resumed && (cause.status === 404 || cause.status === 410);
+          if (cause.terminal || stale) {
+            await clearReceipt(host, key);
+            if (resumed) continue;
+          }
+          throw cause;
+        }
       }
-      if (typeof url !== "string" || !url.startsWith("https://")) throw new Error(`${service.name} finished without a video`);
-      host.progress("Downloading");
-      const file = await host.fetch(url, { signal: host.signal });
-      if (!file.ok) throw new Error(`Could not download ${service.name}'s video (HTTP ${file.status})`);
-      await host.save(`seedance-${Date.now()}.mp4`, await file.arrayBuffer());
-      return { text: `Made it with ${model.title}:`, data: { model: id, task: created.id } };
     },
   },
   {

@@ -15,7 +15,7 @@ import { captureEvent } from "../telemetry.ts";
 import { Button, IconButton, Input, SearchInput, SegmentedControl } from "../ui/index.ts";
 import { CustomProviderDialog } from "./custom-provider.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
-import { failure, SettingsMark } from "./settings.tsx";
+import { failure, SettingsMark } from "./settings-shared.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 
 type Step = "welcome" | "connect";
@@ -24,6 +24,8 @@ const STEPS: readonly Step[] = ["welcome", "connect"];
 interface AgentRow {
   name: string;
   title: string;
+  plugin?: string;
+  icon?: string;
   installed: boolean;
   hidden: boolean;
   needs?: "signIn" | "key";
@@ -32,6 +34,8 @@ interface AgentRow {
 interface ProviderRow {
   id: string;
   title: string;
+  plugin?: string;
+  icon?: string;
   kinds: string[];
   set: boolean;
   enabled: boolean;
@@ -260,7 +264,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                     <div className="onboarding-card">
                       {agents.map((agent) => (
                         <div key={agent.name} className="onboarding-row">
-                          <SettingsMark id={agent.name} name={agent.title} />
+                          <SettingsMark id={agent.name} name={agent.title} icon={agent.icon} plugin={agent.plugin} />
                           <span className="onboarding-row-copy">
                             <strong>{agent.title}</strong>
                             {agent.needs ? <small>{agent.needs === "signIn" ? t("onboarding.agentSignedOut") : t("onboarding.agentNeedsModel")}</small> : null}
@@ -317,7 +321,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                       return (
                         <div key={provider.id} className="onboarding-provider">
                           <div className="onboarding-row">
-                            <SettingsMark id={provider.custom?.preset ?? provider.id} name={provider.title} />
+                            <SettingsMark id={provider.custom?.preset ?? provider.id} name={provider.title} icon={provider.icon} plugin={provider.plugin} />
                             <span className="onboarding-row-copy">
                               <strong>{provider.title}</strong>
                             </span>

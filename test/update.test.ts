@@ -1,7 +1,7 @@
 // `omg update`: comparing versions, checking and swapping in a downloaded package, and the entry on an installed engine.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, randomBytes, sign as edSign } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { startEngine } from "../packages/engine/src/index.ts";
 import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
-import { applyUpdate, bySetup, findStaged, installStaged, isMacApp, macPlatformKey, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate } from "../packages/engine/src/update/module.ts";
+import { applyUpdate, bySetup, findStaged, installStaged, isMacApp, macAppUpdateProblem, macPlatformKey, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate } from "../packages/engine/src/update/module.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
 let temp: string;
@@ -547,5 +547,83 @@ describe("self-contained macOS .app bundle updates", () => {
     } finally {
       server.close();
     }
+  });
+
+  test("newer release supersedes an older staged download without masking updateAvailable", async () => {
+    const appDir = path.join(temp, "supersede-volume");
+    const appPath = path.join(appDir, "OhMyGame.app");
+    makeApp(appPath, "0.1.0");
+    publishMac("0.2.0");
+    process.env.OMG_DOWNLOAD_URL = release;
+    const engine = await startEngine({ home: path.join(temp, "supersede-home"), installRoot: appPath, verifyCodesign: false });
+    try {
+      const client = new EngineClient({ url: engine.url, token: engine.token });
+      await client.run("update", { download: true });
+      expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0", updateDownloaded: "0.2.0" });
+
+      // Publish 0.3.0 while 0.2.0 is still staged: status must expose 0.3.0 as available and not mask it with stale 0.2.0.
+      publishMac("0.3.0");
+      const checked = (await client.run("update", { check: true })).data as { latest: string; available: boolean; downloaded?: string };
+      expect(checked).toMatchObject({ latest: "0.3.0", available: true });
+      expect(checked.downloaded).toBeUndefined();
+      const status = (await client.run("status", {})).data as { updateAvailable?: string; updateDownloaded?: string };
+      expect(status.updateAvailable).toBe("0.3.0");
+      expect(status.updateDownloaded).toBeUndefined();
+
+      // Downloading 0.3.0 replaces the stale 0.2.0 staged folder.
+      expect((await client.run("update", { download: true })).text).toContain("Downloaded omg 0.3.0");
+      expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.3.0", updateDownloaded: "0.3.0" });
+    } finally {
+      await engine.close();
+    }
+  });
+
+  test("macOS AppTranslocation, mounted DMG, and read-only locations fail fast before downloading", async () => {
+    const translocatedApp = path.join(temp, "AppTranslocation", "uuid", "d", "OhMyGame.app");
+    makeApp(translocatedApp, "0.1.0");
+    expect(macAppUpdateProblem(translocatedApp)).toMatchObject({ reason: "update_translocated" });
+
+    // stageUpdate fails immediately on AppTranslocation without hitting the HTTP server at all.
+    let hits = 0;
+    const server: Server = createServer((_req, res) => {
+      hits++;
+      res.writeHead(500).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      await expect(stageUpdate(translocatedApp, url, undefined, undefined, { verifyCodesign: false })).rejects.toMatchObject({
+        code: "invalid_input",
+        reason: "update_translocated",
+      });
+      expect(hits).toBe(0);
+    } finally {
+      server.close();
+    }
+
+    if (process.platform !== "win32") {
+      const volumes = path.join(temp, "Volumes");
+      const dmg = path.join(volumes, "OhMyGame");
+      const dmgApp = path.join(dmg, "OhMyGame.app");
+      makeApp(dmgApp, "0.1.0");
+      symlinkSync("/Applications", path.join(dmg, "Applications"));
+      expect(macAppUpdateProblem(dmgApp, { volumesRoot: volumes })).toMatchObject({ reason: "update_read_only" });
+
+      const externalApp = path.join(volumes, "MySSD", "OhMyGame.app");
+      makeApp(externalApp, "0.1.0");
+      expect(macAppUpdateProblem(externalApp, { volumesRoot: volumes })).toBeUndefined();
+    }
+
+    const roApp = path.join(temp, "readonly", "OhMyGame.app");
+    makeApp(roApp, "0.1.0");
+    expect(
+      macAppUpdateProblem(roApp, {
+        checkWritable: () => {
+          const err = new Error("read-only") as NodeJS.ErrnoException;
+          err.code = "EROFS";
+          throw err;
+        },
+      }),
+    ).toMatchObject({ reason: "update_read_only" });
   });
 });

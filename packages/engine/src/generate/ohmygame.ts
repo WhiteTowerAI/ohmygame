@@ -12,7 +12,7 @@ import { netFetch } from "../core/network.ts";
 import { type Gateway, isImageModel, relayError } from "../gateway/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { resolveProjectInput } from "../project/paths.ts";
-import { pictureType } from "./codex-image.ts";
+import { pictureType } from "../image/picture.ts";
 
 const GROUP = "ohmygame-media";
 /** The sizes OpenAI's image models take, by shape; other models get the shape as words. */

@@ -7,6 +7,7 @@ import type { ProviderAuthEvent, ProviderAuthMethod, ProviderAuthMethodType } fr
 import { type CallContext, defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
+import { fetchErrorReason } from "../core/network.ts";
 import { bundledPlugins } from "../plugins/bundled.ts";
 import { type Words, wordsIn } from "../plugins/manifest.ts";
 import { Secret } from "../core/secrets.ts";
@@ -321,6 +322,8 @@ interface Listed {
   pluginKey?: string;
   /** Added by an installed plugin that makes media, not one of OhMyGame's: its name in the plugin's own words. */
   displayName?: Words;
+  /** Optional custom icon (`data:` URL) from a third-party media provider plugin's manifest. */
+  icon?: string;
   custom?: {
     url: string;
     api: string;
@@ -336,6 +339,7 @@ interface Listed {
 interface InstalledPlugin {
   name: string;
   displayName?: Words;
+  icon?: string;
   provides?: ProviderKind[];
   keys: Record<string, boolean>;
 }
@@ -623,6 +627,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             id: plugin.name,
             title: plugin.displayName ? wordsIn(plugin.displayName) : plugin.name,
             ...(plugin.displayName ? { displayName: plugin.displayName } : {}),
+            ...(plugin.icon ? { icon: plugin.icon } : {}),
             kinds: PROVIDER_KINDS.filter((kind) => plugin.provides!.includes(kind)),
             set: secrets.every((key) => plugin.keys[key]),
             enabled: !disabled.has(plugin.name),
@@ -855,7 +860,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
               if (discovered.resolvedUrl) url = discovered.resolvedUrl;
               autoDiscovered = true;
             } catch (cause) {
-              throw new EngineError("failed", `Couldn't list ${trimmedName}'s models (${cause instanceof Error ? cause.message : String(cause)}); name them: omg provider add "${trimmedName}" ${url} <model>...`);
+              throw new EngineError("failed", `Couldn't list ${trimmedName}'s models (${fetchErrorReason(cause)}); name them: omg provider add "${trimmedName}" ${url} <model>...`);
             }
           }
           // Reload state after network I/O so concurrent edits to other settings aren't lost.
@@ -1075,7 +1080,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           try {
             fetched = await discoverModels(cleanedUrl, api, key, context.signal);
           } catch (cause) {
-            throw new EngineError("failed", `Couldn't fetch models from ${cleanedUrl}: ${cause instanceof Error ? cause.message : String(cause)}`);
+            throw new EngineError("failed", `Couldn't fetch models from ${cleanedUrl}: ${fetchErrorReason(cause)}`);
           }
           const effectiveUrl = fetched.resolvedUrl ?? cleanedUrl;
           const catalogConfigs = await lookupModelsDev(fetched.models, api, builtIn?.id, context.signal, effectiveUrl);

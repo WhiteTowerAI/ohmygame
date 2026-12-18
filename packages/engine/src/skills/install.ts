@@ -11,7 +11,7 @@ import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
 import { netFetch } from "../core/network.ts";
 import { readStored, refuseUnreadable, replaceWith, type Stored, writeStored } from "../core/stored.ts";
-import { unzip } from "../core/zip.ts";
+import { unzip, unzipFile } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, type MarketSkill, withLinks } from "./market.ts";
 import { expandTilde, isInsidePath, isWithinPath, relativePath } from "../core/relative.ts";
@@ -225,7 +225,7 @@ export async function stageSource(home: string, source: string, cwd: string | un
       }
       if (/\.zip$/i.test(local)) {
         const out = path.join(dir, path.basename(local).replace(/\.zip$/i, "") || "source");
-        await unzip(readFileSync(local), out, { maxFiles: MAX_FILES, maxBytes: MAX_SKILL_BYTES });
+        await unzipFile(local, out, { maxFiles: MAX_FILES, maxBytes: MAX_SKILL_BYTES });
         return { skills: skillsIn(out), source: local, done };
       }
       throw new EngineError("invalid_input", `${source} is neither a folder nor a .zip`);

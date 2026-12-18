@@ -8,7 +8,7 @@ import type { EntryCatalog } from "../core/catalog.ts";
 import type { CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { entryPrefix, installedPlugins, readManifest } from "../plugins/manifest.ts";
-import { builtFolder, buildGame } from "../share/pack.ts";
+import { builtFolder, buildGame, hasPendingInstall } from "../share/pack.ts";
 import { projectFiles } from "./contents.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -49,7 +49,7 @@ export async function webBuildFresh(root: string, build: Pick<WebBuild, "folder"
 }
 
 /** Builds the project's web build when it is stale; returns it, or undefined for a game that plays from its folder. */
-export async function ensureWebBuild(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<WebBuild | undefined> {
+async function ensureWebBuild(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<WebBuild | undefined> {
   const build = await webBuildOf(home, catalog, root);
   if (!build || (await webBuildFresh(root, build))) return build;
   const entry = catalog.get(build.entry);
@@ -60,7 +60,9 @@ export async function ensureWebBuild(home: string, catalog: EntryCatalog, root: 
   return build;
 }
 
-const building = new Map<string, Promise<{ folder: string; plugin?: true } | undefined>>();
+type PlayableBuild = { folder: string; plugin?: true; web?: WebBuild } | undefined;
+
+const building = new Map<string, { promise: Promise<PlayableBuild>; rebuild: boolean }>();
 
 function waitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(new EngineError("cancelled", "Build cancelled"));
@@ -80,11 +82,19 @@ function waitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
   });
 }
 
-async function ensurePlayableOnce(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<{ folder: string; plugin?: true } | undefined> {
+async function ensurePlayableOnce(
+  home: string,
+  catalog: EntryCatalog,
+  root: string,
+  context: CallContext,
+  rebuild = false,
+  onBuild?: () => void,
+): Promise<PlayableBuild> {
   const plugin = await ensureWebBuild(home, catalog, root, context);
-  if (plugin) return { ...plugin, plugin: true };
+  if (plugin) return { folder: plugin.folder, plugin: true, web: plugin };
   const built = await builtFolder(root);
-  if (!built || (await webBuildFresh(root, built))) return built;
+  if (!built || (!rebuild && !hasPendingInstall(root) && (await webBuildFresh(root, built)))) return built;
+  onBuild?.();
   await buildGame(root, context.signal, { install: true, progress: context.progress });
   const after = await builtFolder(root);
   if (!after || !existsSync(path.join(after.folder, "index.html"))) throw new EngineError("failed", `${built.build} finished without an index.html in dist/, build/ or out/.`);
@@ -92,27 +102,42 @@ async function ensurePlayableOnce(home: string, catalog: EntryCatalog, root: str
 }
 
 /**
- * What the preview and `omg play` serve: a plugin's build (as above), else, for a game with a package.json build
- * script (Vite and the like), what that build makes in dist/, build/ or out/, built again (dependencies installed
- * first when they aren't) when a project file changed since; else undefined, for a game that plays from its folder.
- * Concurrent calls for the same project share a single in-flight build so parallel previews/playtests never race.
+ * What the preview, `omg play`, web export and `omg share publish` serve: a plugin's build (as above), else, for a
+ * game with a package.json build script (Vite and the like), what that build makes in dist/, build/ or out/, built
+ * again (dependencies installed first when they aren't) when a project file changed since (or always when `rebuild` is
+ * set); else undefined, for a game that plays from its folder.
+ * Concurrent calls for the same project share a single in-flight build so preview, export and share never race-write dist/.
  */
-export async function ensurePlayable(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<{ folder: string; plugin?: true } | undefined> {
+export async function ensurePlayable(
+  home: string,
+  catalog: EntryCatalog,
+  root: string,
+  context: CallContext,
+  options: { rebuild?: boolean } = {},
+): Promise<PlayableBuild> {
   const key = await realpath(root).catch(() => path.resolve(root));
   while (true) {
     const existing = building.get(key);
     if (!existing) break;
     try {
-      return await waitWithSignal(existing, context.signal);
+      const result = await waitWithSignal(existing.promise, context.signal);
+      if (options.rebuild && !existing.rebuild) continue;
+      return result;
     } catch (cause) {
       if (context.signal.aborted) throw cause;
       if (cause instanceof EngineError && cause.code === "cancelled") continue;
       throw cause;
     }
   }
-  const run = ensurePlayableOnce(home, catalog, root, context).finally(() => {
-    if (building.get(key) === run) building.delete(key);
+  const entry: { promise: Promise<PlayableBuild>; rebuild: boolean } = {
+    promise: undefined!,
+    rebuild: Boolean(options.rebuild),
+  };
+  entry.promise = ensurePlayableOnce(home, catalog, root, context, options.rebuild, () => {
+    entry.rebuild = true;
+  }).finally(() => {
+    if (building.get(key) === entry) building.delete(key);
   });
-  building.set(key, run);
-  return run;
+  building.set(key, entry);
+  return entry.promise;
 }

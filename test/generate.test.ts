@@ -1,12 +1,15 @@
 // `omg gen` and `omg models`: plugins' models (entries that `provides` the media) and Codex Image, behind one command.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { canvasModule, generateModule, pluginsModule, projectModule, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { CHAT_HEADER, CWD_HEADER, type CanvasBoardData } from "../packages/protocol/src/index.ts";
+import { canvasModule, generateModule, pluginsModule, projectModule, providerKeys, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
+import { sealedCodexImageConfig } from "../packages/engine/src/generate/codex-image.ts";
+import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
 import { fakeModel, linkIfAllowed } from "./fakes.ts";
 
@@ -180,6 +183,73 @@ describe("with plugins", () => {
       await expect(client().run("provider_remove", { provider: "openai" })).rejects.toMatchObject({ body: { code: "not_found", message: expect.stringContaining("comes with OhMyGame") } });
     } finally {
       await service.close();
+    }
+  });
+
+  test("local OpenAI-compatible providers (Ollama / LM Studio) discover models and save without an API key", async () => {
+    const authSeen: (string | undefined)[] = [];
+    const server: Server = createServer((req, res) => {
+      if (req.url === "/v1/models") {
+        authSeen.push(req.headers.authorization);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ object: "list", data: [{ id: "llama3.2:latest" }, { id: "qwen2.5-coder:7b" }] }));
+        return;
+      }
+      res.writeHead(404).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    try {
+      await start(providersModule());
+      expect(piHasKey(home)).toBe(false);
+
+      // Live model preview works with no key and sends no Authorization header.
+      const preview = await client().run("provider_fetch_models", { url, api: "openai-completions" });
+      expect(preview.data).toMatchObject({ models: ["llama3.2:latest", "qwen2.5-coder:7b"] });
+      expect(authSeen).toEqual([undefined]);
+
+      // Adding Ollama with no key auto-discovers models, writes Pi models.json, and sets the Pi stand-in env var.
+      const ollama = await client().run("provider_add", { name: "Ollama", url, api: "openai-completions" });
+      expect(ollama.data).toEqual({ id: "ollama", kinds: ["language"], models: ["llama3.2:latest", "qwen2.5-coder:7b"] });
+      expect(authSeen).toEqual([undefined, undefined]);
+      expect(piHasKey(home)).toBe(true);
+      expect(providerKeys(home).env()).toMatchObject({ OMG_PROVIDER_KEY_OLLAMA: "none" });
+      const listed = ((await client().run("providers")).data as { providers: { id: string; set: boolean; enabled: boolean; custom?: { url: string; api: string; models: string[] } }[] }).providers;
+      expect(listed).toContainEqual(
+        expect.objectContaining({
+          id: "ollama",
+          title: "Ollama",
+          kinds: ["language"],
+          set: false,
+          enabled: true,
+          custom: expect.objectContaining({ url, api: "openai-completions", models: ["llama3.2:latest", "qwen2.5-coder:7b"], discoveredModels: ["llama3.2:latest", "qwen2.5-coder:7b"] }),
+        }),
+      );
+      const piModels = JSON.parse(readFileSync(path.join(home, "pi", "models.json"), "utf8")).providers.ollama;
+      expect(piModels).toMatchObject({
+        baseUrl: url,
+        api: "openai-completions",
+        apiKey: "$OMG_PROVIDER_KEY_OLLAMA",
+        models: [{ id: "llama3.2:latest" }, { id: "qwen2.5-coder:7b" }],
+      });
+
+      // Adding LM Studio with an explicit empty key also succeeds keyless, and provider_update preserves keyless state.
+      const lmStudio = await client().run("provider_add", { name: "LM Studio", url, api: "openai-completions", key: "" });
+      expect(lmStudio.data).toEqual({ id: "lm-studio", kinds: ["language"], models: ["llama3.2:latest", "qwen2.5-coder:7b"] });
+      expect(providerKeys(home).env()).toMatchObject({ OMG_PROVIDER_KEY_LM_STUDIO: "none" });
+      await client().run("provider_update", { provider: "lm-studio", models: ["qwen2.5-coder:7b"] });
+      expect(((await client().run("providers")).data as { providers: { id: string; set: boolean }[] }).providers.find((each) => each.id === "lm-studio")?.set).toBe(false);
+
+      // Unreachable local endpoints surface a concrete connection reason instead of bare "fetch failed".
+      const closed = createServer();
+      await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", resolve));
+      const closedPort = (closed.address() as AddressInfo).port;
+      await new Promise<void>((resolve) => closed.close(() => resolve()));
+      await expect(client().run("provider_fetch_models", { url: `http://127.0.0.1:${closedPort}/v1`, api: "openai-completions" })).rejects.toMatchObject({
+        body: { code: "failed", message: expect.not.stringMatching(/fetch failed$/) },
+      });
+    } finally {
+      server.close();
     }
   });
 
@@ -600,6 +670,22 @@ describe("with plugins", () => {
         duration: 5,
         content: [{ type: "text", text: "hero jumps" }, { type: "image_url", role: "first_frame" }],
       });
+
+      // 7. Pre-flight reference validation refuses non-images, oversized files (>32 MB), and outside-project/symlink paths before calling the provider.
+      const beforeInvalid = seen.length;
+      const outside = path.join(home, "outside.png");
+      writeFileSync(outside, pngBytes);
+      writeFileSync(path.join(game, "note.txt"), "not a picture");
+      const huge = path.join(game, "huge.png");
+      writeFileSync(huge, "");
+      truncateSync(huge, 33 * 1024 * 1024);
+      await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["note.txt"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("PNG, JPEG or WebP") } });
+      await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["huge.png"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("max 32 MB") } });
+      await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["../outside.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      if (linkIfAllowed(outside, path.join(game, "escape.png"))) {
+        await expect(client().run("gen_image", { prompt: "x", model: "media-relay/gpt-image-2", images: ["escape.png"] })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+      }
+      expect(seen.length).toBe(beforeInvalid);
     } finally {
       if (prevPoll === undefined) delete process.env.OMG_CUSTOM_POLL_MS;
       else process.env.OMG_CUSTOM_POLL_MS = prevPoll;
@@ -615,6 +701,63 @@ describe("with plugins", () => {
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes no resolution." } });
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", aspectRatio: "4:3" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "pics/sketch takes aspect ratio 1:1, 16:9, not 4:3." } });
     await expect(client().run("gen_video", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable" } });
+  });
+
+  test("bundled media plugins expose per-model conditional allOf schemas in models and enforce them pre-flight in gen", async () => {
+    await start();
+    for (const name of ["fal", "gemini", "volcengine", "minimax", "meshy", "tripo", "hyper3d"]) {
+      await client().run("plugin_add", { source: path.resolve("plugins", name) }, { yes: true });
+    }
+    type ListedModel = { name: string; settings: Record<string, Record<string, unknown>>; maxImages?: number; maxVideos?: number; maxAudios?: number };
+    const listed = async (media: "image" | "video" | "3d") => {
+      const res = await client().run("models", { media });
+      return new Map(((res.data as { media: { models: ListedModel[] }[] }).media[0]!.models).map((m) => [m.name, m]));
+    };
+
+    const images = await listed("image");
+    expect(images.get("fal/flux-schnell")).toMatchObject({ maxImages: 0, settings: { aspectRatio: { enum: ["1:1", "4:3", "3:4", "16:9", "9:16"] } } });
+    expect(images.get("fal/nano-banana")!.maxImages).toBe(8);
+    expect(images.get("fal/nano-banana")!.settings.aspectRatio!.enum).toContain("21:9");
+    expect(images.get("gemini/gemini-2.5-flash-image")).toMatchObject({ maxImages: 3, settings: { resolution: { enum: ["1K"] } } });
+    expect(images.get("gemini/gemini-2.5-flash-image")!.settings.aspectRatio!.enum).not.toContain("8:1");
+    expect(images.get("gemini/gemini-3.1-flash-image")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["1K", "2K", "4K"] } } });
+    expect(images.get("gemini/gemini-3.1-flash-image")!.settings.aspectRatio!.enum).toContain("8:1");
+    expect(images.get("volcengine/doubao-seedream-5-0-pro-260628")).toMatchObject({ maxImages: 10, settings: { resolution: { enum: ["1K", "2K"] } } });
+    expect(images.get("volcengine/doubao-seedream-5-0-260128")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["2K", "4K"] } } });
+
+    const videos = await listed("video");
+    expect(videos.get("volcengine/doubao-seedance-2-5-260628")).toMatchObject({
+      maxImages: 30,
+      maxVideos: 10,
+      maxAudios: 10,
+      settings: { seconds: { minimum: 4, maximum: 30 }, resolution: { enum: ["480p", "720p", "1080p"] } },
+    });
+    expect(videos.get("volcengine/doubao-seedance-2-0-260128")).toMatchObject({
+      maxImages: 9,
+      maxVideos: 3,
+      maxAudios: 3,
+      settings: { seconds: { minimum: 4, maximum: 15 }, resolution: { enum: ["480p", "720p", "1080p", "4K"] } },
+    });
+    expect(videos.get("minimax/MiniMax-H3")).toMatchObject({ settings: { seconds: { minimum: 4, maximum: 15 }, resolution: { enum: ["768p", "2K"] } } });
+    expect(videos.get("minimax/MiniMax-H3-Max")).toMatchObject({ settings: { seconds: { minimum: 5, maximum: 15 }, resolution: { enum: ["480p", "768p"] } } });
+
+    const meshes = await listed("3d");
+    expect(meshes.get("meshy/meshy-t2.5")).toMatchObject({ maxImages: 1, settings: { faces: { minimum: 100, maximum: 30_000, default: 15_000 } } });
+    expect(meshes.get("meshy/meshy-6")).toMatchObject({ maxImages: 4, settings: { faces: { minimum: 100, maximum: 300_000, default: 30_000 } } });
+    expect(meshes.get("tripo/P1-20260311")).toMatchObject({ settings: { faces: { minimum: 50, maximum: 20_000, default: 4_000 } } });
+    expect(meshes.get("tripo/v3.1-20260211")).toMatchObject({ settings: { faces: { minimum: 100, maximum: 1_500_000, default: 30_000 } } });
+    expect(meshes.get("hyper3d/Regular")).toMatchObject({ settings: { faces: { minimum: 500, maximum: 200_000 } } });
+    expect(meshes.get("hyper3d/Gen-2.5-High")).toMatchObject({ settings: { faces: { minimum: 500, maximum: 2_000_000 } } });
+
+    // Pre-flight gen validation rejects incompatible per-model inputs before invoking the plugin (no API keys needed).
+    await expect(client().run("gen_image", { prompt: "a ship", model: "fal/flux-schnell", images: ["a.png"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: "fal/flux-schnell takes no images." } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "fal/flux-schnell", aspectRatio: "21:9" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("takes aspect ratio 1:1, 4:3, 3:4, 16:9, 9:16, not 21:9") } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "gemini/gemini-2.5-flash-image", resolution: "2K" })).rejects.toMatchObject({ body: { code: "invalid_input", message: "gemini/gemini-2.5-flash-image takes resolution 1K, not 2K." } });
+    await expect(client().run("gen_image", { prompt: "a ship", model: "gemini/gemini-2.5-flash-image", images: ["1.png", "2.png", "3.png", "4.png"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/images") } });
+    await expect(client().run("gen_3d", { prompt: "a crate", model: "meshy/meshy-t2.5", images: ["a.png", "b.png"] })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/images") } });
+    await expect(client().run("gen_3d", { prompt: "a crate", model: "meshy/meshy-t2.5", options: { faces: 50_000 } })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/faces") } });
+    await expect(client().run("gen_3d", { prompt: "a crate", model: "hyper3d/Regular", options: { faces: 300_000 } })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/faces") } });
+    await expect(client().run("gen_video", { prompt: "waves", model: "volcengine/doubao-seedance-2-0-260128", seconds: 20 })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/seconds") } });
   });
 
   test("--save-as copies it into the game", async () => {
@@ -942,6 +1085,190 @@ describe("on the canvas", () => {
       "framesAud: failed: clips/frames takes no audios.",
     ]);
   });
+
+  test("gen_image and canvas_gen record by: agent when called with chat context and omit it otherwise", async () => {
+    await start(({ askInChat }) => (askInChat(async () => true), { stop: async () => {} }));
+    const callWithChat = async (entry: string, input: unknown, chat?: string) => {
+      const response = await fetch(`${engine!.url}/v1/call/${entry}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${engine!.token}`,
+          "content-type": "application/json",
+          [CWD_HEADER]: encodeURIComponent(game),
+          ...(chat ? { [CHAT_HEADER]: chat } : {}),
+        },
+        body: JSON.stringify(input),
+      });
+      return { status: response.status, body: (await response.json()) as { ok: boolean; result?: { data?: Record<string, unknown> } } };
+    };
+
+    // Direct user call (no chat context): no `by` field on job, run, or version.
+    const userGen = await client().run("gen_image", { prompt: "user hero", model: "pics/sketch" });
+    const nodeId = (userGen.data as { node: string }).node;
+
+    // Agent call (with x-omg-chat) creating a second version on the same node: sets `by: "agent"`.
+    const agentGen = await callWithChat("gen_image", { prompt: "agent hero", model: "pics/sketch", node: nodeId }, "chat42");
+    expect(agentGen.status).toBe(200);
+    expect(agentGen.body.ok).toBe(true);
+
+    const boardData = (await client().run("canvas_board", {})).data as CanvasBoardData;
+    expect(boardData.runs[nodeId]).toMatchObject({ status: "succeeded", by: "agent" });
+    expect(boardData.versions[nodeId]).toHaveLength(2);
+    expect(boardData.versions[nodeId]![0]).not.toHaveProperty("by");
+    expect(boardData.versions[nodeId]![1]).toMatchObject({ by: "agent" });
+
+    // Agent canvas_gen call (both succeeded and pre-flight failed) propagates `by: "agent"`.
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", id: "agent-node", type: "image", data: { prompt: "agent sprite", model: { provider: "pics", id: "sketch" } } },
+        { op: "add", id: "broken-node", type: "image", data: { prompt: "missing", model: { provider: "nope", id: "missing" } } },
+      ],
+    });
+    const okRun = await callWithChat("canvas_gen", { nodes: ["agent-node"] }, "chat42");
+    expect(okRun.status).toBe(200);
+    const badRun = await callWithChat("canvas_gen", { nodes: ["broken-node"] }, "chat42");
+    expect(badRun.status).toBe(500);
+
+    const after = (await client().run("canvas_board", {})).data as CanvasBoardData;
+    expect(after.runs["agent-node"]).toMatchObject({ status: "succeeded", by: "agent" });
+    expect(after.versions["agent-node"]?.[0]).toMatchObject({ by: "agent" });
+    expect(after.runs["broken-node"]).toMatchObject({ status: "failed", by: "agent" });
+  });
+
+  test("canvas gen deduplicates identical succeeded and in-flight runs via upstream fingerprint while force runs fresh", async () => {
+    await start();
+    const countedDir = path.join(home, "counted");
+    mkdirSync(countedDir);
+    writeFileSync(path.join(countedDir, "omg-plugin.json"), JSON.stringify({ name: "counted", version: "1.0.0", description: "Counting generator", entries: "./entries.mjs" }));
+    writeFileSync(
+      path.join(countedDir, "entries.mjs"),
+      `let calls = 0;
+      export default [{
+        name: "make", summary: "Make a counted image", risk: "paid", scope: "project", provides: "image", positional: ["prompt"],
+        input: {
+          type: "object",
+          properties: {
+            prompt: { type: "string" },
+            images: { type: "array", items: { type: "string" } },
+            mask: { type: "string" },
+            aspectRatio: { enum: ["1:1", "16:9"] },
+          },
+          required: ["prompt"],
+          additionalProperties: false,
+        },
+        run: async (input, host) => {
+          calls += 1;
+          const n = calls;
+          if (input.prompt.includes("delay")) {
+            await new Promise((resolve, reject) => {
+              const timer = setTimeout(resolve, 1_000);
+              host.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); }, { once: true });
+            });
+          }
+          const out = await host.save("out-" + n + ".png", "png-" + n);
+          return { text: "Made out-" + n + ".png", files: [out] };
+        },
+      }];`,
+    );
+    await client().run("plugin_add", { source: countedDir }, { yes: true });
+
+    mkdirSync(path.join(game, "refs"), { recursive: true });
+    writeFileSync(path.join(game, "refs/style.png"), "style-v1");
+    writeFileSync(path.join(game, "refs/mask.png"), "mask-v1");
+    await client().run("canvas_edit", {
+      edits: [
+        { op: "add", type: "image", id: "hero", data: { prompt: "knight", model: { provider: "counted", id: "make" }, images: [{ type: "library", path: "refs/style.png" }], params: { mask: "refs/mask.png" } } },
+        { op: "add", type: "image", id: "slow", data: { prompt: "delay knight", model: { provider: "counted", id: "make" } } },
+        { op: "add", type: "image", id: "slow-cancel", data: { prompt: "delay dragon", model: { provider: "counted", id: "make" } } },
+        { op: "add", type: "image", id: "slow-primary-cancel", data: { prompt: "delay phoenix", model: { provider: "counted", id: "make" } } },
+      ],
+    });
+
+    const usageCount = () => mediaUsageRows(home).find((row) => row.model === "counted/make")?.count ?? 0;
+
+    // First run executes the provider and records upstream fingerprint on the JobRecord.
+    const first = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(first.text).toBe("hero: .ohmygame/media/plugins/counted/out-1.png");
+    expect(usageCount()).toBe(1);
+    const jobFiles = readdirSync(path.join(game, ".ohmygame/jobs")).filter((name) => name.endsWith(".json"));
+    const firstJob = JSON.parse(readFileSync(path.join(game, ".ohmygame/jobs", jobFiles[0]!), "utf8")) as { upstream?: Record<string, string> };
+    expect(firstJob.upstream).toMatchObject({
+      fingerprint: expect.stringMatching(/^[0-9a-f]{64}$/),
+      model: "counted/make",
+      "file:refs/style.png": expect.stringMatching(/^[0-9a-f]{64}$/),
+      "file:refs/mask.png": expect.stringMatching(/^[0-9a-f]{64}$/),
+    });
+
+    // Second run with identical inputs reuses existing output and reports free cost without invoking the provider again.
+    expect(await engine!.catalog.get("canvas_gen")!.cost!({ nodes: ["hero"] }, context())).toEqual({ model: "counted/make", free: true });
+    const reused = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(reused.text).toBe("hero: .ohmygame/media/plugins/counted/out-1.png");
+    expect(usageCount()).toBe(1);
+
+    // Explicit `force: true` reports paid cost and generates a fresh variant.
+    expect(await engine!.catalog.get("canvas_gen")!.cost!({ nodes: ["hero"], force: true }, context())).toEqual({ model: "counted/make", free: false });
+    const forced = await client().run("canvas_gen", { nodes: ["hero"], force: true });
+    expect(forced.text).toBe("hero: .ohmygame/media/plugins/counted/out-2.png");
+    expect(usageCount()).toBe(2);
+
+    // Deleting the output file on disk invalidates reuse and runs fresh.
+    rmSync(path.join(game, ".ohmygame/media/plugins/counted/out-2.png"));
+    const recreated = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(recreated.text).toBe("hero: .ohmygame/media/plugins/counted/out-3.png");
+    expect(usageCount()).toBe(3);
+
+    // Editing upstream reference file bytes or mask file bytes changes the fingerprint and runs fresh.
+    writeFileSync(path.join(game, "refs/style.png"), "style-v2");
+    const changedRef = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(changedRef.text).toBe("hero: .ohmygame/media/plugins/counted/out-4.png");
+    expect(usageCount()).toBe(4);
+    writeFileSync(path.join(game, "refs/mask.png"), "mask-v2");
+    const changedMask = await client().run("canvas_gen", { nodes: ["hero"] });
+    expect(changedMask.text).toBe("hero: .ohmygame/media/plugins/counted/out-5.png");
+    expect(usageCount()).toBe(5);
+
+    // Two concurrent identical `canvas_gen` calls attach to the single in-flight run instead of erroring or double-billing.
+    const [a, b] = await Promise.all([
+      client().run("canvas_gen", { nodes: ["slow"] }),
+      client().run("canvas_gen", { nodes: ["slow"] }),
+    ]);
+    expect(a.text).toBe("slow: .ohmygame/media/plugins/counted/out-6.png");
+    expect(b.text).toBe("slow: .ohmygame/media/plugins/counted/out-6.png");
+    expect(usageCount()).toBe(6);
+
+    // Cancelling an attached waiter does not cancel the primary in-flight generation; a concurrent `force: true` conflicts cleanly.
+    const primary = await client().call("canvas_gen", { nodes: ["slow-cancel"] }, { wait: 0, yes: true });
+    if (!("job" in primary)) throw new Error("expected primary job");
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const boardData = (await client().run("canvas_board", {})).data as { runs: Record<string, { status: string; jobId?: string }> };
+      if (boardData.runs["slow-cancel"]?.status === "running" && boardData.runs["slow-cancel"]?.jobId === primary.job.id) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const waiter = await client().call("canvas_gen", { nodes: ["slow-cancel"] }, { wait: 0, yes: true });
+    if (!("job" in waiter)) throw new Error("expected waiter job");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await expect(client().run("canvas_gen", { nodes: ["slow-cancel"], force: true })).rejects.toMatchObject({ body: { code: "failed", message: expect.stringContaining("already generating") } });
+    await client().cancel(waiter.job.id);
+    const primaryDone = await client().job(primary.job.id, 10_000);
+    expect("result" in primaryDone && primaryDone.result.text).toBe("slow-cancel: .ohmygame/media/plugins/counted/out-7.png");
+    expect(usageCount()).toBe(7);
+
+    // Cancelling the PRIMARY caller while an attached waiter is still active keeps the shared run alive for the waiter.
+    const firstCaller = await client().call("canvas_gen", { nodes: ["slow-primary-cancel"] }, { wait: 0, yes: true });
+    if (!("job" in firstCaller)) throw new Error("expected firstCaller job");
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const boardData = (await client().run("canvas_board", {})).data as { runs: Record<string, { status: string; jobId?: string }> };
+      if (boardData.runs["slow-primary-cancel"]?.status === "running" && boardData.runs["slow-primary-cancel"]?.jobId === firstCaller.job.id) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const secondCaller = await client().call("canvas_gen", { nodes: ["slow-primary-cancel"] }, { wait: 0, yes: true });
+    if (!("job" in secondCaller)) throw new Error("expected secondCaller job");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await client().cancel(firstCaller.job.id);
+    const secondDone = await client().job(secondCaller.job.id, 10_000);
+    expect("result" in secondDone && secondDone.result.text).toBe("slow-primary-cancel: .ohmygame/media/plugins/counted/out-8.png");
+    expect(usageCount()).toBe(8);
+  });
 });
 
 describe("Codex Image", () => {
@@ -963,6 +1290,13 @@ describe("Codex Image", () => {
     const thread = JSON.parse(readFileSync(path.join(home, "thread.json"), "utf8"));
     expect(thread).toMatchObject({ ephemeral: true, approvalPolicy: "never", permissions: "ohmygame-image" });
     expect(thread.config).toMatchObject({ "features.shell_tool": false, "features.image_generation": true, "mcp_servers.mine.enabled": false, web_search: "disabled" });
+    // Windows sandbox requires `:root` read access, while POSIX keeps `:minimal` (#409).
+    expect(sealedCodexImageConfig(undefined, "win32").permissions).toEqual({
+      "ohmygame-image": { filesystem: { ":root": "read", ":workspace_roots": { ".": "read" } }, network: { enabled: true } },
+    });
+    expect(sealedCodexImageConfig(undefined, "darwin").permissions).toEqual({
+      "ohmygame-image": { filesystem: { ":minimal": "read", ":workspace_roots": { ".": "read" } }, network: { enabled: true } },
+    });
     expect(thread.cwd).not.toBe(game);
     expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship" }, context())).toEqual({ model: "Codex Image", free: true });
     // Its three sizes, asked for in the request; others are refused with what it takes (H1 in M8: every agent asked for one).

@@ -2,7 +2,7 @@
 // the sidebar with the brand, the sections, the projects and the account, then one sheet holding the page.
 // Narrow windows (a phone) always get the collapsed column, as there.
 import { framelessWindow, macWindow, shellInvoke, windowsWindow } from "./appearance.ts";
-import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type ReactNode, type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
@@ -50,7 +50,7 @@ import { AccountMenu } from "./pages/account.tsx";
 import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
 import { UpdatePill } from "./update.tsx";
 import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
-import { keepChoice, readChoice, subscribeChoice, useChoice } from "./choices.ts";
+import { keepChoice, useChoice } from "./choices.ts";
 import { keepLocal, keptLocal } from "./kept.ts";
 
 const NARROW = "(max-width: 720px)";
@@ -65,27 +65,17 @@ const MIN_WIDTH = 200;
 const MAX_WIDTH = 360;
 const DEFAULT_WIDTH = 232;
 const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(width)));
-// While dragging, the width changes here only; it is kept when the drag ends.
-let dragged: number | undefined;
-const dragListeners = new Set<() => void>();
-
-function subscribeLayout(changed: () => void): () => void {
+function subscribeNarrow(changed: () => void): () => void {
   const query = matchMedia(NARROW);
   query.addEventListener("change", changed);
-  dragListeners.add(changed);
-  const stopChoices = subscribeChoice(changed);
-  return () => {
-    query.removeEventListener("change", changed);
-    dragListeners.delete(changed);
-    stopChoices();
-  };
+  return () => query.removeEventListener("change", changed);
 }
 
 /** Collapsed by choice, or because the window is narrow; expanded, as wide as it was dragged (as OhMyGame's). */
 export function useSidebarLayout(): { collapsed: boolean; narrow: boolean; width: number } {
-  const narrow = useSyncExternalStore(subscribeLayout, () => matchMedia(NARROW).matches);
+  const narrow = useSyncExternalStore(subscribeNarrow, () => matchMedia(NARROW).matches);
   const chosen = useChoice(COLLAPSED_KEY) === "1";
-  const width = useSyncExternalStore(subscribeLayout, () => dragged ?? clampWidth(Number(readChoice(WIDTH_KEY)) || DEFAULT_WIDTH));
+  const width = clampWidth(Number(useChoice(WIDTH_KEY)) || DEFAULT_WIDTH);
   return { collapsed: chosen || narrow, narrow, width };
 }
 
@@ -97,18 +87,27 @@ function useQuickAccess(): { folded: boolean; count: number } {
   return { folded, count };
 }
 
-function setWidth(width: number, keep = true): void {
-  dragged = keep ? undefined : clampWidth(width);
-  if (keep) keepChoice(WIDTH_KEY, String(clampWidth(width)));
-  for (const listener of dragListeners) listener();
+function setWidth(width: number): void {
+  keepChoice(WIDTH_KEY, String(clampWidth(width)));
 }
 
 /** The expanded sidebar's right edge, as OhMyGame's: drag or use the arrow keys to resize, double-click to go back. */
-function SidebarResizer({ width }: { width: number }) {
+function SidebarResizer({ width, frame }: { width: number; frame: RefObject<HTMLDivElement | null> }) {
+  const resizing = useRef<{ left: number; width: number } | null>(null);
+  useEffect(
+    () => () => {
+      document.documentElement.classList.remove("is-resizing-sidebar");
+      frame.current?.style.removeProperty("--drag-sidebar-width");
+    },
+    [frame],
+  );
   const stop = () => {
-    if (!document.documentElement.classList.contains("is-resizing-sidebar")) return;
+    const drag = resizing.current;
+    if (!drag) return;
+    resizing.current = null;
     document.documentElement.classList.remove("is-resizing-sidebar");
-    if (dragged !== undefined) setWidth(dragged);
+    frame.current?.style.removeProperty("--drag-sidebar-width");
+    if (drag.width !== width) setWidth(drag.width);
   };
   return (
     <div
@@ -121,16 +120,20 @@ function SidebarResizer({ width }: { width: number }) {
       aria-valuemin={MIN_WIDTH}
       aria-valuemax={MAX_WIDTH}
       onPointerDown={(event) => {
-        if (!event.isPrimary || event.button !== 0) return;
+        if (!event.isPrimary || event.button !== 0 || !frame.current) return;
         event.preventDefault();
+        resizing.current = { left: frame.current.getBoundingClientRect().left, width };
         event.currentTarget.setPointerCapture(event.pointerId);
         document.documentElement.classList.add("is-resizing-sidebar");
       }}
       onPointerMove={(event) => {
-        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        setWidth(event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left, false);
+        const drag = resizing.current;
+        if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        drag.width = clampWidth(event.clientX - drag.left);
+        frame.current?.style.setProperty("--drag-sidebar-width", `${drag.width}px`);
       }}
       onPointerUp={stop}
+      onPointerCancel={stop}
       onLostPointerCapture={stop}
       onDoubleClick={() => setWidth(DEFAULT_WIDTH)}
       onKeyDown={(event) => {
@@ -283,6 +286,7 @@ export function follow(event: React.MouseEvent, to: string): void {
 /** `active`: the sidebar's item for this page; a plugin's page is `plugin:<name>:<page>`. */
 export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
   const { collapsed, narrow, width } = useSidebarLayout();
+  const frame = useRef<HTMLDivElement>(null);
   const list = useProjects();
   // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
   const quick = list?.filter((project) => !project.missing && isGameProject(project)) ?? [];
@@ -299,7 +303,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
     })),
   ];
   return (
-    <div className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `${width}px` } as CSSProperties)}>
+    <div ref={frame} className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `var(--drag-sidebar-width, ${width}px)` } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
         {/* On macOS the top row is the title bar, as OhMyGame's: the window's controls, then the sidebar toggle at its
             right end; collapsed, it spans the window. It drags the window, except at the toggle. */}
@@ -375,7 +379,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
           </div>
         </div>
       </nav>
-      {collapsed ? null : <SidebarResizer width={width} />}
+      {collapsed ? null : <SidebarResizer width={width} frame={frame} />}
       <div className="page-sheet">
         {/* In the desktop shell, the page's top edge drags the window. */}
         {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
@@ -516,7 +520,7 @@ export function SymbolTile({ symbol, iconSize }: { symbol: { icon: ProjectSymbol
  * as OhMyGame's placeholder. `mark` is for the sidebar: the project's own icon comes first there, as OhMyGame's logo,
  * then a library icon it chose.
  */
-export function ProjectCover({ project, className, iconSize, mark = false }: { project: Project; className: string; iconSize: number; mark?: boolean }) {
+export function ProjectCover({ project, className, iconSize, mark = false, lazy = false, priority = false }: { project: Project; className: string; iconSize: number; mark?: boolean; lazy?: boolean; priority?: boolean }) {
   const [failed, setFailed] = useState<string>();
   if (projectKind(project) === "plugin") {
     return (
@@ -540,7 +544,15 @@ export function ProjectCover({ project, className, iconSize, mark = false }: { p
   return (
     <span className={className} aria-hidden="true">
       {picture && failed !== picture ? (
-        <img src={fileUrl(project.root, picture)} alt="" draggable={false} onError={() => setFailed(picture)} />
+        <img
+          src={fileUrl(project.root, picture)}
+          alt=""
+          loading={lazy ? "lazy" : undefined}
+          fetchPriority={priority ? "high" : undefined}
+          decoding="async"
+          draggable={false}
+          onError={() => setFailed(picture)}
+        />
       ) : (
         <SymbolTile symbol={projectSymbol(project.name, project.symbol)} iconSize={iconSize} />
       )}

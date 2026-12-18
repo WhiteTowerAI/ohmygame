@@ -13,7 +13,7 @@ import { CODEX_ENV, CODEX_INSTALL, codexPath } from "../chat/codex.ts";
 import { AgentProcess, couldNotRun } from "../chat/driver.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { cropMiddle, decodePicture, encodePng } from "../image/picture.ts";
+import { cropMiddle, decodePicture, encodePng, pictureType } from "../image/picture.ts";
 import { projectRoot } from "../project/module.ts";
 import { resolveProjectInput } from "../project/paths.ts";
 
@@ -31,20 +31,17 @@ const TOOL_FEATURES = [
 ];
 const PICTURE = /^data:image\/(?:png|jpeg|webp);base64,/;
 
-/** The type of a picture's bytes, or undefined when they aren't one. */
-export function pictureType(bytes: Buffer): "png" | "jpg" | "webp" | undefined {
-  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpg";
-  if (bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP") return "webp";
-  return undefined;
-}
-
 /** A thread's settings that leave it Codex's image generation and nothing else. */
-function sealed(configured: Message | undefined): Message {
+export function sealedCodexImageConfig(configured: Message | undefined, platform: NodeJS.Platform = process.platform): Message {
   const servers = configured?.mcp_servers && typeof configured.mcp_servers === "object" ? Object.keys(configured.mcp_servers) : [];
+  // Windows' sandbox requires `:root` read access; `:minimal` is rejected (#409).
+  const filesystem =
+    platform === "win32"
+      ? { ":root": "read", ":workspace_roots": { ".": "read" } }
+      : { ":minimal": "read", ":workspace_roots": { ".": "read" } };
   return {
     default_permissions: PROFILE,
-    permissions: { [PROFILE]: { filesystem: { ":minimal": "read", ":workspace_roots": { ".": "read" } }, network: { enabled: true } } },
+    permissions: { [PROFILE]: { filesystem, network: { enabled: true } } },
     ...Object.fromEntries(TOOL_FEATURES.map((name) => [`features.${name}`, false])),
     "features.image_generation": true,
     "features.multi_agent_v2.enabled": false,
@@ -72,7 +69,7 @@ class AppServer {
     const [program, ...first] = command;
     let ended!: (why: string) => void;
     this.exited = new Promise((resolve) => (ended = resolve));
-    this.#process = new AgentProcess(spawnProgram(program!, [...first, "app-server"], { cwd, env: { ...process.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"] }), {
+    this.#process = new AgentProcess(spawnProgram(program!, [...first, "app-server"], { cwd, env: { ...process.env, ...CODEX_ENV }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" }), {
       title: "Codex",
       notRun: (cause) => couldNotRun("Codex", program ?? "codex", cause, CODEX_INSTALL, "OMG_CODEX"),
       record: (message) => this.#handle(message),
@@ -102,7 +99,7 @@ class AppServer {
 }
 
 /** The picture an imageGeneration item carries, as bytes, or the file Codex kept for this thread. */
-async function readPicture(item: Message, threadId: string): Promise<Buffer> {
+export async function readCodexPicture(item: Message, threadId: string): Promise<Buffer> {
   if (typeof item.result === "string" && item.result) {
     const encoded = item.result.replace(PICTURE, "");
     if (encoded.length > Math.ceil(MAX_BYTES / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error("Codex returned an unreadable picture");
@@ -116,6 +113,17 @@ async function readPicture(item: Message, threadId: string): Promise<Buffer> {
   const bytes = await readFile(file);
   if (bytes.length > MAX_BYTES) throw new Error("Codex's picture is too large");
   return bytes;
+}
+
+/** Validates image bytes and saves a Codex-generated image into `<root>/.ohmygame/media/codex/`. */
+export async function saveCodexPicture(root: string, bytes: Buffer): Promise<{ file: string; type: "png" | "jpg" | "webp" }> {
+  const type = pictureType(bytes);
+  if (!type) throw new EngineError("failed", "Codex returned something that isn't a PNG, JPEG or WebP picture");
+  const name = `codex-${new Date().toLocaleDateString("sv-SE")}-${createHash("sha256").update(bytes).digest("hex").slice(0, 10)}.${type}`;
+  const file = path.join(root, ".ohmygame", "media", "codex", name);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, bytes);
+  return { file, type };
 }
 
 /** Asks Codex for one picture; `images` are files it is shown first. */
@@ -136,7 +144,7 @@ async function generate(command: string[], prompt: string, images: string[], sig
       const item = params.item as Message | undefined;
       if (method === "item/completed" && item?.type === "imageGeneration" && !picture) {
         if (item.status !== "completed" || item.failure) return reject(new EngineError("failed", "Codex couldn't make the picture. Check your Codex plan's usage limits."));
-        picture = readPicture(item, threadId).then((bytes) => ({ bytes, ...(typeof item.revisedPrompt === "string" ? { revisedPrompt: item.revisedPrompt } : {}) }));
+        picture = readCodexPicture(item, threadId).then((bytes) => ({ bytes, ...(typeof item.revisedPrompt === "string" ? { revisedPrompt: item.revisedPrompt } : {}) }));
         // The picture is the whole answer: what the model says after it adds nothing and may take minutes.
         picture.then(resolve, reject);
       }
@@ -153,7 +161,7 @@ async function generate(command: string[], prompt: string, images: string[], sig
     server.notify("initialized");
     const read = (await Promise.race([server.request("config/read", { cwd: folder }), done])) as Message;
     const started = await Promise.race([
-      server.request("thread/start", { cwd: folder, ephemeral: true, approvalPolicy: "never", permissions: PROFILE, config: sealed(read.config), developerInstructions: INSTRUCTIONS, dynamicTools: [] }),
+      server.request("thread/start", { cwd: folder, ephemeral: true, approvalPolicy: "never", permissions: PROFILE, config: sealedCodexImageConfig(read.config), developerInstructions: INSTRUCTIONS, dynamicTools: [] }),
       done,
     ]);
     // Older Codex ignores named profiles, and its thread would have the person's own permissions.
@@ -230,7 +238,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
       const drawn = await generate(options.command ?? [codexPath()], prompt, images, context.signal);
       const { revisedPrompt } = drawn;
       let bytes = drawn.bytes;
-      let type = pictureType(bytes);
+      const type = pictureType(bytes);
       if (!type) throw new EngineError("failed", "Codex returned something that isn't a PNG, JPEG or WebP picture");
       let said = "Drew it with Codex Image:";
       if (shape?.cropped) {
@@ -240,14 +248,10 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
           const picture = decodePicture(bytes, "Codex's picture");
           const keep = shape.wanted > picture.width / picture.height ? { width: picture.width, height: Math.round(picture.width / shape.wanted) } : { width: Math.round(picture.height * shape.wanted), height: picture.height };
           bytes = encodePng(cropMiddle(picture, keep.width, keep.height));
-          type = "png";
           said = `Drew it with Codex Image at ${shape.drawn} (${picture.width}×${picture.height}) and cropped the middle to ${input.aspectRatio} (${keep.width}×${keep.height}):`;
         }
       }
-      const name = `codex-${new Date().toLocaleDateString("sv-SE")}-${createHash("sha256").update(bytes).digest("hex").slice(0, 10)}.${type}`;
-      const file = path.join(root, ".ohmygame", "media", "codex", name);
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, bytes);
+      const { file } = await saveCodexPicture(root, bytes);
       // The file follows the text in every frontend.
       return { text: said, data: revisedPrompt ? { revisedPrompt } : {}, files: [file] };
     },

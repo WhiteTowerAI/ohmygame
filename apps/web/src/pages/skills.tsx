@@ -10,6 +10,7 @@ import { ConfirmRequired } from "@omg/client";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { language, t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOpen, Globe2, Monitor, MoreHorizontal, Play, RefreshCw, Search, Skill as SkillMark, Sparkles, Spinner, Trash2 } from "../icons.ts";
@@ -1228,7 +1229,7 @@ function SkillPage({
             {typeof detailed.size === "number" ? (
               <>
                 <dt>{t("skills.size")}</dt>
-                <dd>{size(detailed.size)}</dd>
+                <dd>{formatBytes(detailed.size)}</dd>
               </>
             ) : null}
             {detailed.scripts ? (
@@ -1414,7 +1415,7 @@ function SkillFiles({ client, skill, files }: { client: typeof engine; skill: Sk
       <div className="skill-files-view">
         <div className="skill-files-head">
           <strong>{activeFile}</strong>
-          {view && !view.failed ? <span>{size(view.size)}</span> : null}
+          {view && !view.failed ? <span>{formatBytes(view.size)}</span> : null}
         </div>
         {!view ? (
           <Loading />
@@ -1437,5 +1438,3 @@ function SkillFiles({ client, skill, files }: { client: typeof engine; skill: Sk
     </div>
   );
 }
-
-const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);

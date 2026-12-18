@@ -9,7 +9,7 @@ import { t } from "./i18n.ts";
 import { isComposing } from "./keys.ts";
 import { CirclePlus, FolderWithFiles, House, Palette, Plug, Skill, UsersGroupRounded } from "./icons.ts";
 import { openNewGame } from "./pages/new-game.tsx";
-import { SETTINGS_NAV } from "./pages/settings.tsx";
+import { SETTINGS_NAV } from "./pages/settings-shared.tsx";
 import { PluginPageIcon, pluginPagePath, pluginSection, usePluginPages } from "./plugin-pages.tsx";
 import { ProjectCover, projectPath } from "./shell.tsx";
 import { type Command, CommandMenu } from "./ui/index.ts";
