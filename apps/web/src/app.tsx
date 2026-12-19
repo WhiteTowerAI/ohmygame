@@ -277,7 +277,7 @@ export function App() {
   let fallbackActive: "community" | "skills" | "plugins" | `plugin:${string}` | undefined;
   let route;
   if (project) {
-    route = <Project key={project[1]} name={decodeURIComponent(project[1]!)} paid={paid} />;
+    route = <Project name={decodeURIComponent(project[1]!)} paid={paid} />;
   } else if (path === "/projects") {
     route = <Projects paid={paid} />;
   } else if (settings) {

@@ -9187,6 +9187,9 @@ summary.work-summary:hover {
   border: 0;
   background: var(--color-stage);
 }
+.preview-frame.is-loading {
+  opacity: 0;
+}
 .preview-frame[data-native-game-preview] {
   position: relative;
 }

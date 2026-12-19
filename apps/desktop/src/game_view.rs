@@ -272,7 +272,8 @@ fn builder(app: &AppHandle, label: &str, url: Url) -> WebviewBuilder<tauri::Wry>
     let host = crate::loopback(&url);
     let opener = app.clone();
     let view = label.to_owned();
-    let builder = WebviewBuilder::new(label, WebviewUrl::External(url));
+    let (_, bg) = crate::window_state::initial_appearance();
+    let builder = WebviewBuilder::new(label, WebviewUrl::External(url)).background_color(bg);
     let builder = if host { builder.initialization_script(HOST) } else { builder };
     let builder = builder
         // A game's drags are its own, as the window's (page_window).

@@ -1,7 +1,7 @@
 // Shared project pinning, drag-to-reorder, context menu, and hover conversation popover for the left project rail and
 // Quick access sidebar. Pinning and manual order are pure UI display choices stored via `/v1/ui` (`choices.ts`).
 import type { ChatSummary } from "@omg/protocol";
-import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
@@ -12,7 +12,7 @@ import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner,
 import { ForgetProjectDialog, RenameProjectDialog } from "./pages/project-menu.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
-import { splitOrderedProjects, visibleUnpinnedProjects } from "./project-order.ts";
+import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "./project-order.ts";
 import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useToast } from "./ui/index.ts";
 
 const PINNED_KEY = "ohmygame:pinned-projects";
@@ -270,17 +270,31 @@ export function ProjectNavList({
   const itemNodes = useRef(new Map<string, HTMLAnchorElement>());
   const scrolledActive = useRef<string | undefined>(undefined);
 
-  // Reveal the active project once when switching to one further down a scrollable rail (e.g. from ⌘K or Projects).
-  useEffect(() => {
+  // Reveal the active project before paint when switching to one outside the rail's scroll window (e.g. from ⌘K or Projects).
+  useLayoutEffect(() => {
     if (!activeRoot) {
       scrolledActive.current = undefined;
       return;
     }
     if (scrolledActive.current === activeRoot) return;
+    const container = listRef.current;
     const node = itemNodes.current.get(activeRoot);
-    if (!node) return;
+    if (!container || !node) return;
     scrolledActive.current = activeRoot;
-    node.scrollIntoView?.({ block: "nearest" });
+    const containerRect = container.getBoundingClientRect();
+    const itemRect = node.getBoundingClientRect();
+    if (containerRect.height <= 0 || itemRect.height <= 0) return;
+    const style = getComputedStyle(container);
+    const next = revealScrollTop(
+      container.scrollTop,
+      containerRect.top,
+      containerRect.bottom,
+      itemRect.top,
+      itemRect.bottom,
+      Number.parseFloat(style.paddingTop) || 0,
+      Number.parseFloat(style.paddingBottom) || 0,
+    );
+    if (next !== container.scrollTop) container.scrollTop = next;
   }, [activeRoot, visible]);
 
   const [dragging, setDragging] = useState<string>();

@@ -122,6 +122,19 @@ const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
 
 export function Project({ name, paid }: { name: string; paid: Set<string> }) {
   const { projects, error, retry } = useProjectsState();
+  const { narrow } = useSidebarLayout();
+  // A phone has no room for the rail: hidden until the title bar's button shows it, closing again when switching projects.
+  const desktopRailHidden = useChoice(RAIL_HIDDEN_KEY) === "1";
+  const [narrowRailRoot, setNarrowRailRoot] = useState<string>();
+  const [railChatContext, setRailChatContext] = useState<ProjectNavChatContext>();
+  const project = projects?.find((candidate) => candidate.name === name && !candidate.missing);
+  const projectRoot = project?.root;
+  const railHidden = narrow ? !projectRoot || narrowRailRoot !== projectRoot : desktopRailHidden;
+  const toggleRail = useCallback(() => {
+    if (narrow) setNarrowRailRoot((open) => (open === projectRoot ? undefined : projectRoot));
+    else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
+  }, [narrow, desktopRailHidden, projectRoot]);
+
   if (!projects) {
     // Keep `.project-frame` mounted while loading so frameless Windows caption controls hold their project-bar height.
     if (!error) return <div className="project-frame is-sidebar-collapsed" aria-busy="true" />;
@@ -139,7 +152,6 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
       </PageFrame>
     );
   }
-  const project = projects.find((candidate) => candidate.name === name && !candidate.missing);
   const gone = !project && projects.find((candidate) => candidate.name === name && candidate.missing);
   if (gone) return <FolderGone project={gone} />;
   if (!project) {
@@ -159,7 +171,20 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
       </PageFrame>
     );
   }
-  return <Workspace key={project.root} project={project} projects={projects} paid={paid} />;
+  return (
+    <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
+      <Rail current={project} projects={projects} chatContext={railChatContext?.root === project.root ? railChatContext : undefined} />
+      <Workspace
+        key={project.root}
+        project={project}
+        paid={paid}
+        narrow={narrow}
+        railHidden={railHidden}
+        onToggleRail={toggleRail}
+        onChatContext={setRailChatContext}
+      />
+    </div>
+  );
 }
 
 /** The project's folder was moved or deleted: one place says so, with the ways on. */
@@ -196,18 +221,27 @@ function FolderGone({ project }: { project: ProjectInfo }) {
   );
 }
 
-function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
+function Workspace({
+  project,
+  paid,
+  narrow,
+  railHidden,
+  onToggleRail,
+  onChatContext,
+}: {
+  project: ProjectInfo;
+  paid: Set<string>;
+  narrow: boolean;
+  railHidden: boolean;
+  onToggleRail: () => void;
+  onChatContext: (context: ProjectNavChatContext) => void;
+}) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
   // Plugin and Skill studio projects live under Plugins/Skills › Mine and don't take over "Open to: Last project".
   useEffect(() => {
     if (isGameProject(project)) rememberProject(project.name);
   }, [project]);
   const projectMenu = useProjectMenu(project);
-  const { narrow } = useSidebarLayout();
-  // A phone has no room for the rail: hidden until the title bar's button shows it.
-  const desktopRailHidden = useChoice(RAIL_HIDDEN_KEY) === "1";
-  const [narrowRailOpen, setNarrowRailOpen] = useState(false);
-  const railHidden = narrow ? !narrowRailOpen : desktopRailHidden;
   const [preview, setPreview] = useState<string>();
   const [previewLan, setPreviewLan] = useState<string>();
   const [phoneQrOpen, setPhoneQrOpen] = useState(false);
@@ -590,10 +624,6 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     return map;
   }, [files, assets]);
   const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false, fileVersions });
-  const toggleRail = () => {
-    if (narrow) setNarrowRailOpen((open) => !open);
-    else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
-  };
 
   // The canvas board open and what is selected on it, which the chat sends with a message while the canvas is in
   // sight (as OhMyGame's). On a phone the chat takes the place of what was shown: the canvas just left still counts.
@@ -1117,29 +1147,31 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     client.run("browser_open", { url }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
   };
   const openInBrowser = useCallback((url: string) => browse.current(url), []);
-  const railChatContext: ProjectNavChatContext = {
-    root: project.root,
-    chats: chat.chats,
-    currentChatId: chat.current,
-    onSelectChat: (id) => {
-      chat.open(id);
-      show("chat");
-    },
-    onNewChat: () => {
-      chat.startNew();
-      show("chat");
-    },
-  };
+  const onSelectRailChat = useCallback((id: string) => {
+    chatNavRef.current.open(id);
+    chatNavRef.current.show("chat");
+  }, []);
+  const onNewRailChat = useCallback(() => {
+    chatNavRef.current.startNew();
+    chatNavRef.current.show("chat");
+  }, []);
+  useEffect(() => {
+    onChatContext({
+      root: project.root,
+      chats: chat.chats,
+      currentChatId: chat.current,
+      onSelectChat: onSelectRailChat,
+      onNewChat: onNewRailChat,
+    });
+  }, [onChatContext, project.root, chat.chats, chat.current, onSelectRailChat, onNewRailChat]);
   return (
     <Browse.Provider value={openInBrowser}>
-    <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
-      <Rail current={project} projects={projects} chatContext={railChatContext} />
       {/* In the desktop shell the title bar: it drags the window, except where it can be pressed. */}
       <header className="project-top" {...(framelessWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
         <div className="project-top-start">
           <div className="project-title-start">
             <div className="project-title-toggle">
-              <IconButton size="sm" label={railHidden ? t("sidebar.showRail") : t("sidebar.hideRail")} aria-expanded={!railHidden} onClick={toggleRail}>
+              <IconButton size="sm" label={railHidden ? t("sidebar.showRail") : t("sidebar.hideRail")} aria-expanded={!railHidden} onClick={onToggleRail}>
                 <PanelToggle size="md" />
               </IconButton>
             </div>
@@ -1266,7 +1298,6 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           onToggleStar={projectPlugins.toggleStar}
         />
       </div>
-    </div>
     </Browse.Provider>
   );
 }
@@ -1275,13 +1306,13 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
 const PLAYTEST_REQUEST = "Playtest the game like a player with `omg play`: get past the start screen into the game, try its main controls and goals, look at the screenshots, and tell me what works and what's broken. Pass --record on the run that plays the most, so I can watch it. Don't change any files.";
 
 /** The collapsed sidebar: in a game project it switches games; in a plugin or skill studio it returns to its Mine tab and switches workspaces of the same kind. */
-function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext: ProjectNavChatContext }) {
+function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext?: ProjectNavChatContext }) {
   const [creating, setCreating] = useState(false);
   const kind = projectKind(current);
   const isPlugin = kind === "plugin";
   const isSkill = kind === "skill";
   const isStudio = isPlugin || isSkill;
-  const items = projects.filter((project) => !project.missing && projectKind(project) === kind);
+  const items = useMemo(() => projects.filter((project) => !project.missing && projectKind(project) === kind), [projects, kind]);
   const backHref = isPlugin ? "/plugins?tab=mine" : isSkill ? "/skills?tab=mine" : "/";
   const backLabel = isPlugin ? t("plugins.mineTab") : isSkill ? t("skills.mineTab") : t("sidebar.brandHome");
   const newLabel = isPlugin ? t("plugins.createWithAi") : isSkill ? t("skills.createWithAi") : t("sidebar.newProject");
