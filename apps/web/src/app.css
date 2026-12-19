@@ -7602,3 +7602,51 @@ textarea.skill-builder-textarea {
   border: 1px solid var(--color-border);
   background: var(--color-surface);
 }
+
+/* Inline preview for an image read by a tool step inside its expanded .tool-details drawer. */
+.tool-detail-image-open,
+.tool-detail-image-frame {
+  display: block;
+  align-self: flex-start;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  background-color: var(--color-surface-raised);
+  background-image:
+    linear-gradient(45deg, var(--color-hairline) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--color-hairline) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--color-hairline) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--color-hairline) 75%);
+  background-size: 12px 12px;
+  background-position: 0 0, 0 6px, 6px -6px, -6px 0;
+}
+
+.tool-detail-image-open {
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out);
+}
+
+.tool-detail-image-open:hover {
+  border-color: var(--color-border-strong);
+}
+
+.tool-detail-image-open:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.tool-detail-image {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 180px;
+  object-fit: contain;
+}
+
+.tool-detail-image.is-pixelated {
+  image-rendering: pixelated;
+}

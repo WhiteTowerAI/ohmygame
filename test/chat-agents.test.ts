@@ -3205,7 +3205,10 @@ rl.on("line", (line) => {
     if (text === "after-stop") {
       startCount++;
       send({ id: msg.id, result: { turn: { id: "t-2" } } });
-      send({ method: "item/completed", params: { item: { id: "img-1", type: "imageView", path: "assets/hero.png", status: "completed" } } });
+      // Real Codex imageView items omit status (only id and path).
+      send({ method: "item/started", params: { item: { id: "img-1", type: "imageView", path: "assets/hero.png" } } });
+      send({ method: "item/completed", params: { item: { id: "img-1", type: "imageView", path: "assets/hero.png" } } });
+      send({ method: "item/completed", params: { item: { id: "img-2", type: "imageView", path: "assets/missing.png", status: "failed" } } });
       send({ method: "item/agentMessage/delta", params: { itemId: "m-2", delta: "Replayed ok" } });
       return send({ method: "turn/completed", params: { turn: { id: "t-2", status: "completed" } } });
     }
@@ -3304,7 +3307,9 @@ rl.on("line", (line) => {
         session.send({ text: "after-stop", images: [] });
         expect(await turn2).toEqual({});
         expect(texts.join("")).toBe("Replayed ok");
+        expect(tools).toContainEqual({ title: "Read assets/hero.png", status: "running", step: { action: "read", target: "assets/hero.png" } });
         expect(tools).toContainEqual({ title: "Read assets/hero.png", status: "done", step: { action: "read", target: "assets/hero.png" } });
+        expect(tools).toContainEqual({ title: "Read assets/missing.png", status: "failed", step: { action: "read", target: "assets/missing.png" } });
 
         // Turn 3 fails with structured Codex error diagnostics passed directly in `ended`.
         const turn3 = waitTurn();

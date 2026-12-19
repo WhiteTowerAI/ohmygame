@@ -15,6 +15,7 @@ import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
+import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { useMediaThumbnail } from "../media-thumbnails.ts";
@@ -1181,7 +1182,7 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
   const renderRows = () =>
     merged.map(({ step, count }) => {
       const { icon: StepIcon, label: line, parts } = stepLine(step);
-      const expandable = hasStepDetails(step, Boolean(onOpenFile));
+      const expandable = hasStepDetails(step, Boolean(onOpenFile), Boolean(root));
       const row = (
         <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${expandable ? " tool-row-expandable" : ""}`}>
           <StepIcon size={13} aria-hidden="true" />
@@ -1194,7 +1195,7 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
       );
       return expandable ? (
         <LazyDetails key={step.id} className="tool-activity-details" summary={<summary>{row}</summary>}>
-          {() => stepDetails(step, onOpenFile)}
+          {() => stepDetails(step, root, fileVersions, onOpenFile)}
         </LazyDetails>
       ) : (
         <div key={step.id}>{row}</div>
@@ -1231,23 +1232,22 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
 }
 
 /** Whether `stepDetails` would render an expandable disclosure drawer for `step`. */
-function hasStepDetails(step: Tool, hasOpenFile: boolean): boolean {
+function hasStepDetails(step: Tool, hasOpenFile: boolean, hasRoot: boolean): boolean {
   if (step.detail || step.generation?.error?.provider) return true;
   const { action, target } = step.step ?? {};
   if (!target) return false;
   if (action === "command" || action === "web_search" || action === "helper") return true;
   if (action === "web_fetch") return /^https?:\/\//.test(target);
-  if (hasOpenFile && (action === "read" || action === "write" || action === "edit")) {
-    return !target.includes(", ") && !target.startsWith("/") && !target.startsWith("..");
-  }
-  return false;
+  const file = stepProjectFile(step.step);
+  return Boolean(file && (hasOpenFile || (hasRoot && action === "read" && PICTURE.test(file))));
 }
 
 /** What a step did, as fits its kind: the command and its output, the file it worked on, the page or search, the entry. */
-function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode {
+function stepDetails(step: Tool, root: string, fileVersions?: ReadonlyMap<string, string>, onOpenFile?: (file: string) => void): ReactNode {
   const { action, target, server, name } = step.step ?? {};
   // One path in the project: the file opens; outside-project paths without output need no empty disclosure drawer.
-  const file = target && (action === "read" || action === "write" || action === "edit") && !target.includes(", ") && !target.startsWith("/") && !target.startsWith("..") ? target : undefined;
+  const file = stepProjectFile(step.step);
+  const readImage = root && action === "read" && file && PICTURE.test(file) ? file : undefined;
   const head =
     action === "command" && target ? (
       <pre className="tool-shell-command">
@@ -1257,6 +1257,8 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
       <button type="button" className="tool-detail-open" onClick={() => onOpenFile(file)}>
         {file}
       </button>
+    ) : readImage ? (
+      <span className="tool-detail-link">{readImage}</span>
     ) : action === "web_fetch" && target && /^https?:\/\//.test(target) ? (
       <a className="tool-detail-link" href={target} target="_blank" rel="noreferrer">
         {target}
@@ -1273,6 +1275,14 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
         {server} · {name}
       </span>
     ) : null;
+  const preview = readImage ? (
+    <ToolDetailImage
+      root={root}
+      file={readImage}
+      version={fileVersions?.get(readImage)}
+      onOpen={onOpenFile ? () => onOpenFile(readImage) : undefined}
+    />
+  ) : null;
   const provider = step.generation?.error?.provider;
   const detail = provider ? [
     t("steps.generationModel", { model: provider.model }),
@@ -1281,12 +1291,50 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
     provider.type,
     provider.requestId && t("steps.generationRequest", { id: provider.requestId }),
   ].filter(Boolean).join("\n") : step.detail;
-  if (!head && !detail) return null;
+  if (!head && !preview && !detail) return null;
   const copyable = action === "command" ? [target, detail].filter(Boolean).join("\n") : detail;
-  return <ToolDetailsDrawer action={action} head={head} detail={detail} copyable={copyable} />;
+  return <ToolDetailsDrawer action={action} head={head} preview={preview} detail={detail} copyable={copyable} />;
 }
 
-function ToolDetailsDrawer({ action, head, detail, copyable }: { action?: string; head: ReactNode; detail?: string; copyable?: string }) {
+/** Inline preview for an image read by a tool step; silently disappears if a temp file was removed since. */
+function ToolDetailImage({ root, file, version, onOpen }: { root: string; file: string; version?: string; onOpen?: () => void }) {
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const [pixelatedSrc, setPixelatedSrc] = useState<string>();
+  const url = fileUrl(root, file, version);
+  const name = file.split("/").at(-1) ?? file;
+  const { onContextMenu, menu } = useChatImageMenu(url, name, true);
+  if (failedUrl === url) return null;
+  const image = (
+    <img
+      className={`tool-detail-image${pixelatedSrc === url ? " is-pixelated" : ""}`}
+      src={url}
+      alt={name}
+      loading="lazy"
+      decoding="async"
+      onLoad={(event) => {
+        const { naturalWidth, naturalHeight } = event.currentTarget;
+        if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) setPixelatedSrc(url);
+      }}
+      onError={() => setFailedUrl(url)}
+    />
+  );
+  return (
+    <>
+      {onOpen ? (
+        <button type="button" className="tool-detail-image-open" aria-label={t("chat.openFile", { name })} onClick={onOpen} onContextMenu={onContextMenu}>
+          {image}
+        </button>
+      ) : (
+        <span className="tool-detail-image-frame" onContextMenu={onContextMenu}>
+          {image}
+        </span>
+      )}
+      {menu}
+    </>
+  );
+}
+
+function ToolDetailsDrawer({ action, head, preview, detail, copyable }: { action?: string; head: ReactNode; preview?: ReactNode; detail?: string; copyable?: string }) {
   const { copied, copy } = useCopied();
   return (
     <div className={`tool-details${action === "command" ? " tool-shell-details" : ""}`}>
@@ -1302,6 +1350,7 @@ function ToolDetailsDrawer({ action, head, detail, copyable }: { action?: string
         </button>
       ) : null}
       {head}
+      {preview}
       {detail ? <pre className={action === "command" ? "tool-shell-output" : undefined}>{detail}</pre> : null}
     </div>
   );

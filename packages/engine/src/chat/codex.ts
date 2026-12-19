@@ -1124,7 +1124,9 @@ class CodexSession {
         const rawPath = typeof item.path === "string" ? item.path : undefined;
         const rel = rawPath ? (path.isAbsolute(rawPath) ? relativePath(this.#cwd, rawPath) || "." : rawPath) : undefined;
         const step: ChatStep = rel ? { action: "read", target: rel } : { action: "read" };
-        return this.#sink.tool(item.id, rel ? `Read ${rel}` : "Read an image", status(item.status), undefined, step);
+        // Codex's `imageView` item carries no `status` field (only `id` and `path`); fall back to completion state.
+        const viewStatus = item.status == null ? (completed ? "done" : "running") : status(item.status);
+        return this.#sink.tool(item.id, rel ? `Read ${rel}` : "Read an image", viewStatus, undefined, step);
       }
       // What a review found.
       case "exitedReviewMode":
