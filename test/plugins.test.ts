@@ -2934,7 +2934,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       const installed = await client().run("plugin_add", { source }, { yes: true });
       expect(installed.text).toContain(`Installed ${name} ${version}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}`);
     }
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.2: 1 entry");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/gemini") }, { yes: true })).text).toContain("Installed gemini 0.1.3: 1 entry");
     expect(await commands()).toEqual(expect.arrayContaining(["fal image", "fal video", "fal 3d", "fal sound", "openai image", "gemini image"]));
     await expect(client().run("gemini_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config gemini apiKey <value>" } });
     await expect(client().run("fal_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config fal apiKey <value>" } });
@@ -2946,8 +2946,10 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect((await client().run("plugin_add", { source: path.resolve("plugins/minimax") }, { yes: true })).text).toContain("Installed minimax 0.1.3: 1 entry");
     // The China models ask for the China key.
     await expect(client().run("minimax_video", { prompt: "waves", model: "MiniMax-H3-cn" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config minimax chinaKey <value>" } });
-    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.3: 5 entries");
+    expect((await client().run("plugin_add", { source: path.resolve("plugins/volcengine") }, { yes: true })).text).toContain("Installed volcengine 0.2.4: 6 entries");
     await expect(client().run("volcengine_speak", { text: "Hi" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine speechKey <value>" } });
+    await expect(client().run("volcengine_seed_audio", { prompt: "rain" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine apiKey <value>" } });
+    await expect(client().run("volcengine_seed_audio", { prompt: "rain", model: "dola-seed-audio-1-5-261128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
     await expect(client().run("volcengine_video", { prompt: "waves", model: "dreamina-seedance-2-0-260128" })).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config volcengine byteplusKey <value>" } });
     expect((await client().run("plugin_add", { source: path.resolve("plugins/openrouter") }, { yes: true })).text).toContain("Installed openrouter 0.1.3: 3 entries");
     await expect(client().run("openrouter_models", {})).rejects.toMatchObject({ body: { code: "auth_required", next: "omg plugin config openrouter apiKey <value>" } });
@@ -2957,7 +2959,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
       "meshy 3d", "meshy retexture", "meshy remesh", "meshy animate", "meshy animations", "meshy balance",
       "tripo 3d", "tripo retexture", "tripo remesh", "tripo animate", "tripo balance",
       "hyper3d 3d", "hyper3d retexture", "hyper3d balance",
-      "minimax video", "volcengine image", "volcengine video", "volcengine speak", "volcengine audio", "volcengine voices", "openrouter image", "openrouter video", "openrouter models",
+      "minimax video", "volcengine image", "volcengine video", "volcengine speak", "volcengine seed-audio", "volcengine audio", "volcengine voices", "openrouter image", "openrouter video", "openrouter models",
     ]));
     const catalog = (await client().catalog()).entries;
     for (const name of ["meshy_retexture", "meshy_remesh", "meshy_animate", "tripo_retexture", "tripo_remesh", "tripo_animate"]) {
@@ -3657,6 +3659,17 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(four.requests[0]!.body).toMatchObject({ size: "4096x4096", sequential_image_generation: "disabled" });
     expect(four.failed).toBe("Volcengine Ark: Sensitive");
     expect((await sent("volcengine", "image", { prompt: "a castle", resolution: "4K" }, () => json({}))).failed).toBe("Doubao Seedream 5.0 Pro makes 1K or 2K");
+    // Seedream 5.5 supports 1.5K and transparent background; Seedream 5.0 Pro refuses both.
+    const seedream55 = await sent(
+      "volcengine",
+      "image",
+      { prompt: "a crystal icon", model: "doubao-seedream-5-5-261028", resolution: "1.5K", background: "transparent" },
+      () => json({ data: [{ b64_json: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64") }] }),
+    );
+    expect(seedream55.failed).toBeUndefined();
+    expect(seedream55.requests[0]!.body).toMatchObject({ model: "doubao-seedream-5-5-261028", size: "1536x1536", background: "transparent", output_format: "png" });
+    expect((await sent("volcengine", "image", { prompt: "a castle", background: "transparent" }, () => json({}))).failed).toBe("Doubao Seedream 5.0 Pro doesn't take background");
+    expect((await sent("volcengine", "image", { prompt: "a castle", resolution: "1.5K" }, () => json({}))).failed).toBe("Doubao Seedream 5.0 Pro makes 1K or 2K");
 
     const video = await sent("volcengine", "video", { prompt: "the knight runs", model: "dreamina-seedance-2-0-260128", images: ["first.png"], aspectRatio: "16:9", resolution: "4K", seconds: 8 }, (url) => {
       if (url.endsWith("/contents/generations/tasks")) return json({ id: "cgt-1" });
@@ -3698,6 +3711,16 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(await refused({ model: "doubao-seedance-2-0-260128", audios: ["bgm.mp3"] })).toBe("Doubao Seedance 2.0 requires at least one reference image or video when using reference audio");
     expect(await refused({ model: "doubao-seedance-2-0-260128", videos: ["1.mp4", "2.mp4", "3.mp4", "4.mp4"] })).toBe("Doubao Seedance 2.0 takes up to 3 reference videos");
     expect(await refused({ model: "doubao-seedance-2-0-260128", images: ["a.png"], audios: ["1.mp3", "2.mp3", "3.mp3", "4.mp3"] })).toBe("Doubao Seedance 2.0 takes up to 3 reference audio clips");
+    // Seedance 2.5 Flash: 480p/720p only, 10 images / 5 videos / 5 audios, supports audio-only on Ark and BytePlus.
+    const flashVideo = await sent("volcengine", "video", { prompt: "sprint", model: "dreamina-seedance-2-5-flash-261115", resolution: "720p", audios: ["bgm.mp3"] }, (url) =>
+      url.endsWith("/tasks") ? json({ id: "t-flash" }) : json({ status: "expired" }),
+    );
+    expect(flashVideo.requests[0]!.url).toBe("https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks");
+    expect(flashVideo.requests[0]!.body).toMatchObject({ model: "dreamina-seedance-2-5-flash-261115", resolution: "720p" });
+    expect(await refused({ model: "doubao-seedance-2-5-flash-261115", resolution: "1080p" })).toBe("Doubao Seedance 2.5 Flash makes 480p, 720p");
+    expect(await refused({ model: "doubao-seedance-2-5-flash-261115", imagesAs: "reference", images: Array.from({ length: 11 }, (_, index) => `${index}.png`) })).toBe("Doubao Seedance 2.5 Flash takes up to 10 reference pictures");
+    expect(await refused({ model: "doubao-seedance-2-5-flash-261115", videos: ["1.mp4", "2.mp4", "3.mp4", "4.mp4", "5.mp4", "6.mp4"] })).toBe("Doubao Seedance 2.5 Flash takes up to 5 reference videos");
+    expect(await refused({ model: "doubao-seedance-2-5-flash-261115", audios: ["1.mp3", "2.mp3", "3.mp3", "4.mp3", "5.mp3", "6.mp3"] })).toBe("Doubao Seedance 2.5 Flash takes up to 5 reference audio clips");
     expect((await sent("volcengine", "video", { prompt: "waves" }, (url) => (url.endsWith("/tasks") ? json({ id: "t" }) : json({ status: "expired" })))).failed).toBe("Volcengine Ark: the video expired");
     expect((await sent("volcengine", "image", { prompt: "a castle" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine apiKey <value>");
   });
@@ -3740,6 +3763,45 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(made.saved[0]).toMatch(/^seed-audio-\d+\.wav$/);
     expect(made.result).toMatchObject({ text: "Made it with Seed Audio (8 s):" });
     expect((await sent("volcengine", "audio", { prompt: "a knight", voice: "zh_male_m191_uranus_bigtts" }, () => json({ code: 40000001, message: "quota exceeded for types: concurrency" }))).failed).toContain("Doubao Speech is limiting requests");
+
+    // Seed Audio 1.5 runs on Volcengine Ark (apiKey) or BytePlus (byteplusKey) via /contents/generations and downloads the TOS URL without auth.
+    let arkAudioAuth: string | null = "unset";
+    let tosDownloadAuth: string | null = "unset";
+    const audio15 = await sent("volcengine", "seed_audio", { prompt: "rain on a tin roof", seconds: 12, format: "mp3", sampleRate: 44100 }, (url, init) => {
+      if (url.endsWith("/contents/generations")) {
+        arkAudioAuth = new Headers(init.headers).get("authorization");
+        return json({ content: { audios: [{ url: "https://ark-content.tos-cn-beijing.volces.com/a15.mp3", duration_ms: 12340 }] } });
+      }
+      tosDownloadAuth = new Headers(init.headers).get("authorization");
+      return new Response(new Uint8Array([0xff, 0xfb, 0x90, 0x00]));
+    });
+    expect(audio15.failed).toBeUndefined();
+    expect(arkAudioAuth).toBe("Bearer {{secret:apiKey}}");
+    expect(tosDownloadAuth).toBeNull();
+    expect(audio15.requests[0]).toEqual({
+      url: "https://ark.cn-beijing.volces.com/api/v3/contents/generations",
+      method: "POST",
+      body: { model: "doubao-seed-audio-1-5-261128", content: [{ type: "text", text: "Create audio approximately 12 seconds long. rain on a tin roof" }], output_format: "mp3", audio_config: { sample_rate: 44100 } },
+    });
+    expect(audio15.saved[0]).toMatch(/^seed-audio-\d+\.mp3$/);
+    expect(audio15.result).toMatchObject({ text: "Made it with Doubao Seed Audio 1.5 (12.3 s):", data: { model: "doubao-seed-audio-1-5-261128" } });
+    // Dola Seed Audio 1.5 routes to BytePlus ModelArk with byteplusKey; ogg_opus rejects 44100 Hz.
+    let bpAudioAuth: string | null = "unset";
+    const dola15 = await sent("volcengine", "seed_audio", { prompt: "ocean waves", model: "dola-seed-audio-1-5-261128", format: "ogg_opus" }, (url, init) => {
+      if (url.endsWith("/contents/generations")) {
+        bpAudioAuth = new Headers(init.headers).get("authorization");
+        return json({ content: { audios: [{ b64_json: Buffer.from([1, 2, 3]).toString("base64") }] }, usage: { duration_ms: 5000 } });
+      }
+      return new Response(new Uint8Array([1]));
+    });
+    expect(dola15.failed).toBeUndefined();
+    expect(bpAudioAuth).toBe("Bearer {{secret:byteplusKey}}");
+    expect(dola15.requests[0]).toMatchObject({
+      url: "https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations",
+      body: { model: "dola-seed-audio-1-5-261128", output_format: "ogg_opus", audio_config: { sample_rate: 48000 } },
+    });
+    expect(dola15.saved[0]).toMatch(/^seed-audio-\d+\.ogg$/);
+    expect((await sent("volcengine", "seed_audio", { prompt: "rain", format: "ogg_opus", sampleRate: 44100 }, () => json({}))).failed).toContain("48000 Hz");
 
     // The voices are listed from the app's catalog, without a call.
     const voices = (await sent("volcengine", "voices", { language: "en", search: "tim" }, () => json({}))) as { result: { text: string; data: { voices: { id: string }[] } }; requests: unknown[] };
@@ -3836,6 +3898,9 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     const made = await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2", aspectRatio: "16:9", resolution: "2K" }, () => json({ data: [{ b64_json: png }] }));
     expect(made.requests[0]).toEqual({ url: "https://api.openai.com/v1/images/generations", method: "POST", body: { model: "gpt-image-2", prompt: "a ship", size: "2048x1152", quality: "medium", n: 1 } });
     expect(made.saved[0]).toMatch(/^gpt-image-2-\d+\.png$/);
+    const sunburst = await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2.5-sunburst", quality: "high" }, () => json({ data: [{ b64_json: png }] }));
+    expect(sunburst.requests[0]).toEqual({ url: "https://api.openai.com/v1/images/generations", method: "POST", body: { model: "gpt-image-2.5-sunburst", prompt: "a ship", size: "1024x1024", quality: "high", n: 1 } });
+    expect(sunburst.saved[0]).toMatch(/^gpt-image-2\.5-sunburst-\d+\.png$/);
     const edit = await sent("openai", "image", { prompt: "a ship", model: "gpt-image-2", images: ["a.png", "b.png"] }, () => json({ data: [{ b64_json: png }] }));
     expect(edit.requests[0]).toMatchObject({ url: "https://api.openai.com/v1/images/edits", body: { model: 1, "image[]": 2 } });
     expect(edit.requests[0]!.body).not.toHaveProperty("mask");
@@ -3884,7 +3949,10 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(made.saved[0]).toMatch(/^gemini-nano-banana-2\.1-\d+\.png$/);
     // No size for the model that takes none; nothing asked when nothing is chosen.
     expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-2.5-flash-image" }, () => json(answer))).requests[0]!.body).toMatchObject({ generationConfig: { responseModalities: ["TEXT", "IMAGE"] } });
-    expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image", aspectRatio: "8:1" }, () => json(answer))).failed).toBe("gemini-3-pro-image doesn't take 8:1; gemini-nano-banana-2.1 and gemini-3.1-flash-image do");
+    const nb3 = await sent("gemini", "image", { prompt: "a ship", model: "gemini-nano-banana-3", aspectRatio: "8:1", resolution: "2K" }, () => json(answer));
+    expect(nb3.failed).toBeUndefined();
+    expect(nb3.requests[0]).toMatchObject({ url: "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent", body: { generationConfig: { imageConfig: { aspectRatio: "8:1", imageSize: "2K" } } } });
+    expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image", aspectRatio: "8:1" }, () => json(answer))).failed).toBe("gemini-3-pro-image doesn't take 8:1; gemini-nano-banana-2.1, gemini-nano-banana-3 and gemini-3.1-flash-image do");
     expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image" }, () => json({ promptFeedback: { blockReason: "SAFETY" } }))).failed).toBe("Gemini made no picture (SAFETY)");
     expect((await sent("gemini", "image", { prompt: "a ship", model: "gemini-3-pro-image" }, () => new Response(JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key.", status: "INVALID_ARGUMENT" } }), { status: 400 }))).failed).toContain("Gemini turned the API key down");
   });
