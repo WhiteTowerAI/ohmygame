@@ -777,6 +777,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           style: Type.Optional(Type.Boolean({ description: "With --skill and --nodes: the Skill keeps the art style of the selected pictures" })),
           document: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "A project document file (such as docs/design.md) to send a copy of with the message" })),
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
+          now: Type.Optional(Type.Boolean({ description: "While the agent is busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next" })),
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: effortInput,
           speed: speedInput,
@@ -812,7 +813,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               const context = control
                 ? design + trailing
                 : (usesMcp: boolean) => design + mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp) + trailing;
-              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
+              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
               return outgoing;
             };
             sending = chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);

@@ -1669,8 +1669,8 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
   );
 }
 
-/** True when keyboard focus is inside a text input so card hotkeys never hijack typing. */
-function isEditableTarget(target: EventTarget | null): boolean {
+/** True when keyboard focus is inside a text input so card/pane hotkeys never hijack typing. */
+export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT";
 }

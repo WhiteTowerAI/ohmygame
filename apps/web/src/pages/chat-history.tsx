@@ -199,7 +199,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
                         aria-current={chat.id === state.current ? "true" : undefined}
                         onClick={() => {
                           close();
-                          if (chat.id !== state.current) state.open(chat.id);
+                          state.open(chat.id);
                         }}
                       >
                         <span className="conversation-option-title">{titleOf(chat)}</span>

@@ -1942,6 +1942,43 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(formatDuration(65)).toBe("1:05");
     expect(formatDuration(3661)).toBe("1:01:01");
     expect(formatDuration(Number.NaN)).toBe("0:00");
+
+    // Composer send vs send-now shortcuts: Alt/Option+Enter sends immediately in both Enter and Mod+Enter modes
+    // while ignoring Shift, Meta, Ctrl (AltGr), and IME composition.
+    type ComposerKeyEvent = { key: string; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean; isComposing?: boolean; keyCode?: number };
+    const { IS_MAC, sendNowShortcut, sendsMessage, sendsNow, setSendKey } = await loadTsx<{
+      IS_MAC: boolean;
+      sendNowShortcut: () => string;
+      sendsMessage: (event: ComposerKeyEvent) => boolean;
+      sendsNow: (event: ComposerKeyEvent) => boolean;
+      setSendKey: (value: "enter" | "mod-enter") => void;
+    }>("../apps/web/src/preferences.ts");
+    const keyEvent = (overrides: Partial<ComposerKeyEvent> = {}): ComposerKeyEvent => ({
+      key: "Enter",
+      shiftKey: false,
+      altKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      isComposing: false,
+      ...overrides,
+    });
+    expect(sendNowShortcut()).toBe(IS_MAC ? "⌥↵" : "Alt+↵");
+    expect(sendsNow(keyEvent({ altKey: true }))).toBe(true);
+    expect(sendsNow(keyEvent())).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, shiftKey: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, ctrlKey: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, metaKey: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, isComposing: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, keyCode: 229 }))).toBe(false);
+    setSendKey("enter");
+    expect(sendsMessage(keyEvent())).toBe(true);
+    expect(sendsMessage(keyEvent({ altKey: true }))).toBe(false);
+    setSendKey("mod-enter");
+    expect(sendsMessage(keyEvent())).toBe(false);
+    expect(sendsMessage(keyEvent(IS_MAC ? { metaKey: true } : { ctrlKey: true }))).toBe(true);
+    expect(sendsMessage(keyEvent({ altKey: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true }))).toBe(true);
+    setSendKey("enter");
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

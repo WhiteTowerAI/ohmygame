@@ -29,13 +29,23 @@ export const setRunNotifications = (on: boolean) => write(RUN_NOTIFICATIONS, on 
 export const runSound = () => readChoice(RUN_SOUND) === "on";
 export const setRunSound = (on: boolean) => write(RUN_SOUND, on ? "on" : undefined);
 
-export const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+export const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform ?? "");
+
+type ComposerKeyEvent = KeyEventLike & { key: string; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean };
 
 /** Whether a key press in a message box sends it: Enter (Shift+Enter breaks the line), or ⌘/Ctrl+Enter (Enter breaks it). */
-export function sendsMessage(event: KeyEventLike & { key: string; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean }): boolean {
+export function sendsMessage(event: ComposerKeyEvent): boolean {
   if (event.key !== "Enter" || event.shiftKey || event.altKey || isComposing(event)) return false;
   return sendKey() === "enter" || (IS_MAC ? event.metaKey : event.ctrlKey);
 }
+
+/** Whether a key press in a message box sends immediately (steer or stop & send): ⌥+Enter on macOS, Alt+Enter elsewhere. */
+export function sendsNow(event: ComposerKeyEvent): boolean {
+  return event.key === "Enter" && event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey && !isComposing(event);
+}
+
+/** Platform-appropriate shortcut label for immediate send (⌥↵ on macOS, Alt+↵ elsewhere). */
+export const sendNowShortcut = (): string => (IS_MAC ? "⌥↵" : "Alt+↵");
 
 /** The project opened last in this browser, by its name in the address. */
 export const rememberProject = (name: string) => write(LAST_PROJECT, name);

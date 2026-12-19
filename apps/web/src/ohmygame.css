@@ -8976,6 +8976,12 @@ summary.work-summary:hover {
 .message-queue-time.is-missed {
   color: var(--color-warning);
 }
+.message-queue-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
 /* Hidden actions collapse so queued text uses the full row while staying keyboard-focusable. */
 .message-queue-actions {
   display: flex;
@@ -8994,10 +9000,12 @@ summary.work-summary:hover {
   opacity: 1;
   pointer-events: auto;
 }
-.message-queue-actions button {
+.message-queue-actions button,
+.message-queue-send-now {
   display: inline-flex;
   min-width: 22px;
   height: 22px;
+  flex: none;
   align-items: center;
   justify-content: center;
   gap: 4px;
@@ -9008,13 +9016,24 @@ summary.work-summary:hover {
   color: var(--color-text-tertiary);
   font: inherit;
   font-size: var(--text-xs);
+  white-space: nowrap;
   cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
 }
-.message-queue-actions button:hover:not(:disabled) {
+.message-queue-send-now {
+  padding: 0 6px;
+}
+.message-queue-row:hover .message-queue-send-now,
+.message-queue-row:focus-within .message-queue-send-now {
+  color: var(--color-text-secondary);
+}
+.message-queue-actions button:hover:not(:disabled),
+.message-queue-send-now:hover:not(:disabled) {
   background: var(--color-selected);
   color: var(--color-text);
 }
-.message-queue-actions button:disabled {
+.message-queue-actions button:disabled,
+.message-queue-send-now:disabled {
   cursor: default;
   opacity: 0.4;
 }
