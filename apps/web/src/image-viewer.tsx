@@ -6,10 +6,12 @@
 import { type PointerEvent, type ReactNode, useState } from "react";
 import { canCopyImage, copyImageUrl } from "./clipboard.ts";
 import { download } from "./download.ts";
-import { fileUrl, projectClient } from "./engine.ts";
+import { fileUrl, isLocal, projectClient } from "./engine.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
-import { Copy, Download, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
+import { Copy, Download, FolderOpen, LayoutGrid, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
+import { within } from "./paths.ts";
+import { IS_MAC } from "./preferences.ts";
 import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, IconButton, Input, type MenuEntry, PIXEL_ART, Select, useToast } from "./ui/index.ts";
 
 type Area = { left: number; top: number; width: number; height: number };
@@ -36,6 +38,29 @@ const MAX_PIECES = 50;
 
 /** Whether the engine can crop the file: it reads PNG and JPEG. */
 export const croppable = (path: string) => /\.(png|jpe?g)$/i.test(path);
+
+/** Shows a project file in Finder or File Explorer on this computer; omitted on remote clients. */
+export function RevealFileButton({ root, path }: { root: string; path: string }) {
+  const toast = useToast();
+  if (!isLocal()) return null;
+  const label = IS_MAC ? t("assets.revealFinder") : t("assets.revealFolder");
+  const reveal = async () => {
+    try {
+      await projectClient(root).run("project_reveal", { file: within(root, path) ?? path });
+    } catch (cause) {
+      toast({
+        title: t("assets.revealFailed"),
+        description: (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause)),
+        tone: "danger",
+      });
+    }
+  };
+  return (
+    <IconButton label={label} onClick={() => void reveal()}>
+      <FolderOpen size="md" />
+    </IconButton>
+  );
+}
 
 /** `editable`: it can be cropped and cut here (not on a phone-sized screen, where the canvas only shows). `details` go under it. */
 export function ImageDialog({ root, path, editable = true, tools = [], details, nav, onClose, onSaved }: { root: string; path: string; editable?: boolean; tools?: MediaTool[]; details?: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
@@ -244,6 +269,7 @@ export function ImageDialog({ root, path, editable = true, tools = [], details, 
                   <Copy size="md" />
                 </IconButton>
               )}
+              <RevealFileButton root={root} path={path} />
               <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
                 <Download size="md" />
               </IconButton>
