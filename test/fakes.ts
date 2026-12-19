@@ -887,7 +887,7 @@ export interface FakePluginIndex {
   /** Publishes another version of ada/tint, as the index job would after a release. */
   release(version: string): void;
   /** Lists another plugin, with what the index says about it (`plugin`), released from `repository`. */
-  add(id: string, version: string, description: string, plugin: Record<string, unknown>, repository: string): void;
+  add(id: string, version: string, description: string, plugin: Record<string, unknown>, repository: string, entriesSource?: string): void;
   /** Sets the GitHub star count reported for `repository` in the index. */
   setStars(repository: string, stars: number): void;
   close(): Promise<void>;
@@ -916,14 +916,22 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
   const work = mkdtempSync(path.join(os.tmpdir(), "omg-fake-plugins-"));
   const versions: unknown[] = [];
   /** A release of `id` from `repository`, packed, kept on the mirror and GitHub, and signed (with another key when `forged`). */
-  const publish = (id: string, version: string, description: string, extra: Record<string, unknown> = {}, forged = false, repository = `${id.split("/")[0]}/${id.split("/")[1]}-plugin`) => {
+  const publish = (
+    id: string,
+    version: string,
+    description: string,
+    extra: Record<string, unknown> = {},
+    forged = false,
+    repository = `${id.split("/")[0]}/${id.split("/")[1]}-plugin`,
+    entriesSource?: string,
+  ) => {
     const name = id.split("/")[1]!;
     const folder = path.join(work, `${name}-${version}`, name);
     mkdirSync(folder, { recursive: true });
-    const secrets = { apiKey: { about: "Tint API key, from tint.test", hosts: ["api.tint.test"] } };
+    const secrets = (extra.secrets as Record<string, unknown> | undefined) ?? { apiKey: { about: "Tint API key, from tint.test", hosts: ["api.tint.test"] } };
     const needs = typeof extra.minAppVersion === "string" ? { minAppVersion: extra.minAppVersion } : {};
     writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, ...needs, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
-    writeFileSync(path.join(folder, "entries.mjs"), `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
+    writeFileSync(path.join(folder, "entries.mjs"), entriesSource ?? `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
     const archive = path.join(work, `${name}-${version}.tar.gz`);
     execFileSync(TAR, ["-czf", archive, "-C", path.dirname(folder), name]);
     const bytes = readFileSync(archive);
@@ -966,8 +974,8 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
       publish("ada/tint", version, "Tints sprites, now faster");
       write();
     },
-    add: (id, version, description, plugin, repository) => {
-      publish(id, version, description, plugin, false, repository);
+    add: (id, version, description, plugin, repository, entriesSource) => {
+      publish(id, version, description, plugin, false, repository, entriesSource);
       write();
     },
     setStars: (repository, stars) => {

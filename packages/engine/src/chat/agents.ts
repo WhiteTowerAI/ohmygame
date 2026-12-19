@@ -5,7 +5,7 @@ import { expandTilde } from "../core/relative.ts";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { type AgentSpec, iconOf, installedPlugins, installedState, MANIFEST, readAgents } from "../plugins/manifest.ts";
-import { bundledFolder, marketPlugins } from "../plugins/bundled.ts";
+import { bundledFolder, excludedFromBundle } from "../plugins/bundled.ts";
 import { EngineError } from "../core/errors.ts";
 import { programAt } from "../core/process.ts";
 import { parseJson, readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
@@ -49,8 +49,8 @@ export function knownPluginNames(home: string): Set<string> {
 export function pluginFolders(home: string): Map<string, string> {
   const folders = new Map<string, string>();
   const bundled = bundledFolder();
-  const released = new Set(bundled ? marketPlugins(bundled) : []);
-  if (bundled) for (const name of readdirSync(bundled).sort()) if (!released.has(name) && existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
+  const excluded = bundled ? excludedFromBundle(bundled) : new Set<string>();
+  if (bundled) for (const name of readdirSync(bundled).sort()) if (!excluded.has(name) && existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
   const map = installedState(home);
   for (const [name, value] of Object.entries(map)) if (value?.disabled) folders.delete(name);
   for (const name of installedPlugins(home)) folders.set(name, path.join(home, "plugins", name));

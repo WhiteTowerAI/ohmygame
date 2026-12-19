@@ -34,7 +34,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { MARKET_LIST, marketPlugins } from "../packages/engine/src/plugins/bundled.ts";
+import { excludedFromBundle, MARKET_LIST } from "../packages/engine/src/plugins/bundled.ts";
 import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
 import { macBundleVersion, signMac } from "./sign.ts";
 
@@ -106,7 +106,7 @@ async function main() {
   chmodSync(path.join(root, `lib/omg/node${exe}`), 0o755);
   cpSync(path.join(repo, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true, filter: noSourceMaps });
   cpSync(path.join(repo, "packages/engine/src/project/examples"), path.join(engine, "examples"), { recursive: true, filter: noSourceMaps });
-  const released = new Set(marketPlugins(path.join(repo, "plugins")));
+  const excluded = excludedFromBundle(path.join(repo, "plugins"));
   cpSync(path.join(repo, "plugins"), path.join(engine, "plugins"), {
     recursive: true,
     filter: (from) => {
@@ -115,7 +115,7 @@ async function main() {
       if (!rel) return true;
       const parts = rel.split(path.sep);
       const top = parts[0]!;
-      return top !== MARKET_LIST && !released.has(top) && !top.startsWith(".") && parts.at(-1) !== ".DS_Store";
+      return top !== MARKET_LIST && !excluded.has(top) && !top.startsWith(".") && parts.at(-1) !== ".DS_Store";
     },
   });
   for (const template of readdirSync(path.join(engine, "templates"))) {

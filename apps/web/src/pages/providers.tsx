@@ -17,6 +17,7 @@ import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.ts
 import { PluginTile } from "../plugin-tile.tsx";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
+import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import { money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
 import {
   ALL_CUSTOM_APIS,
@@ -818,12 +819,17 @@ interface PluginRow {
   name: string;
   displayName?: Words;
   version: string;
+  source?: string;
+  update?: string;
   icon?: string;
   builtIn?: true;
   keys: Record<string, boolean>;
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
 }
+
+const isOfficialPluginRow = (plugin: PluginRow) =>
+  Boolean(plugin.builtIn || plugin.source === plugin.name || plugin.source?.toLowerCase() === `market:ohmygame/${plugin.name}`);
 
 /** A model on a provider's page: `models` lists media models, `chat models` Pi's language models. */
 interface PageModel {
@@ -894,6 +900,7 @@ function ProviderDetail({ id }: { id: string }) {
     truncated?: boolean;
   }>();
   const [refreshing, setRefreshing] = useState(false);
+  const [updatingPlugin, setUpdatingPlugin] = useState(false);
   const [activeAuth, setActiveAuth] = useState<ProviderAuthMethodType>();
   const [switchingToKey, setSwitchingToKey] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
@@ -1359,9 +1366,31 @@ function ProviderDetail({ id }: { id: string }) {
           <Row
             icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
             title={pluginTitle(from)}
-            description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}
+            description={[`v${from.version}`, ...(isOfficialPluginRow(from) ? [t("settings.providerBuiltIn")] : [])].join(" · ")}
             onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
           >
+            {local && from.update && !from.builtIn ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={updatingPlugin}
+                icon={updatingPlugin ? <Spinner size={12} /> : undefined}
+                onClick={async (event) => {
+                  event.stopPropagation();
+                  setUpdatingPlugin(true);
+                  setFailed(undefined);
+                  try {
+                    if ((await runPluginUpdate(from, confirm)) === "updated") await load();
+                  } catch (cause) {
+                    setFailed(failure(cause));
+                  } finally {
+                    setUpdatingPlugin(false);
+                  }
+                }}
+              >
+                {t("plugins.updateTo", { version: from.update })}
+              </Button>
+            ) : null}
             <IconButton size="sm" tooltip={false} label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
               <ChevronRight size="md" />
             </IconButton>
