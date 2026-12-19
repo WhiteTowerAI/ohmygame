@@ -1275,6 +1275,63 @@ describe("on the canvas", () => {
     expect("result" in secondDone && secondDone.result.text).toBe("slow-primary-cancel: .ohmygame/media/plugins/counted/out-8.png");
     expect(usageCount()).toBe(8);
   });
+
+  test("gen_image preserves unmatched project reference images as library refs, shares reuse fingerprint with canvas_gen, and canvas_gen returns structured results and binds approved board/models", async () => {
+    await start();
+    mkdirSync(path.join(game, "refs"), { recursive: true });
+    await writePicture(path.join(game, "refs/custom-crop.png"), sprite());
+
+    // Direct gen_image with an unmatched project file keeps it as a `{ type: "library", assetId }` reference on the created canvas node.
+    const direct = await client().run("gen_image", { prompt: "hero portrait", model: "codex/codex-image", aspectRatio: "1:1", images: ["refs/custom-crop.png"] });
+    const createdNodeId = (direct.data as { node: string; board: string }).node;
+    const createdBoardId = (direct.data as { node: string; board: string }).board;
+    const afterDirect = (await client().run("canvas_board", { board: createdBoardId })).data as CanvasBoardData;
+    const createdNode = afterDirect.board!.nodes.find((node) => node.id === createdNodeId)!;
+    const refs = createdNode.data.images as { type: string; assetId: string }[];
+    expect(refs).toHaveLength(1);
+    expect(refs[0]!.type).toBe("library");
+    expect(afterDirect.assets[refs[0]!.assetId]?.path).toBe("refs/custom-crop.png");
+
+    // Subsequent canvas_gen on the same unchanged node reuses the direct gen_image result (even for paid models) and returns structured per-node results.
+    const paidDirect = await client().run("gen_image", { prompt: "paid hero", model: "pics/sketch", aspectRatio: "1:1", board: createdBoardId });
+    const paidNodeId = (paidDirect.data as { node: string }).node;
+    expect(await engine!.catalog.get("canvas_gen")!.cost!({ board: createdBoardId, nodes: [paidNodeId] }, context())).toEqual({ model: "pics/sketch", free: true });
+    const reused = await client().run("canvas_gen", { board: createdBoardId, nodes: [paidNodeId] });
+    expect(reused.data).toEqual({
+      board: createdBoardId,
+      results: [{ node: paidNodeId, status: "succeeded", file: ".ohmygame/media/plugins/pics/drawing.png" }],
+    });
+
+    // Approval-to-execution binding: reordering boards after `cost()` still executes on the approved board, and model drift skips the node.
+    const secondBoard = (await client().run("canvas_boards", { add: "Second" })).data as { board: string };
+    await client().run("canvas_edit", {
+      board: createdBoardId,
+      edits: [{ op: "add", id: "shared", type: "image", data: { prompt: "first board hero", model: { provider: "pics", id: "sketch" } } }],
+    });
+    await client().run("canvas_edit", {
+      board: secondBoard.board,
+      edits: [{ op: "add", id: "shared", type: "image", data: { prompt: "second board hero", model: { provider: "pics", id: "paint" } } }],
+    });
+    const entry = engine!.catalog.get("canvas_gen")!;
+    const approvedCtx = { ...context(), jobId: "bound-job-1" };
+    const quoted = await entry.cost!({ nodes: ["shared"] }, approvedCtx);
+    expect(quoted).toEqual({ model: "pics/sketch", free: false });
+    // Move secondBoard to index 0 before `run()` executes.
+    await client().run("canvas_boards", { board: secondBoard.board, move: "up" });
+    const ranBound = await entry.run({ nodes: ["shared"] }, approvedCtx);
+    expect((ranBound.data as { board: string }).board).toBe(createdBoardId);
+
+    // Changing the node's model after `cost()` skips execution instead of running the unapproved model.
+    const driftCtx = { ...context(), jobId: "bound-job-2" };
+    await entry.cost!({ board: secondBoard.board, nodes: ["shared"] }, driftCtx);
+    await client().run("canvas_edit", {
+      board: secondBoard.board,
+      edits: [{ op: "update", id: "shared", data: { model: { provider: "pics", id: "sketch" } } }],
+    });
+    await expect(entry.run({ board: secondBoard.board, nodes: ["shared"] }, driftCtx)).rejects.toMatchObject({
+      message: expect.stringContaining("its model changed while the batch ran"),
+    });
+  });
 });
 
 describe("Codex Image", () => {

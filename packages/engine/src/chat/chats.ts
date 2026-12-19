@@ -2451,8 +2451,9 @@ function generationResult(project: string, item: ToolChatItem, state: JobState):
 /** Only use the job id for correlation. The job itself, never the agent's output, supplies its status and error. */
 function generationReceipt(step: ChatStep | undefined, detail: string) {
   const media = step?.action === "command" && /^omg\s+gen\s+(\w+)\b/.exec(step.target ?? "")?.[1];
-  const entry = media ? `gen_${media}` : step?.action === "mcp" && step.server === "ohmygame" ? step.name : undefined;
-  if (!entry?.startsWith("gen_")) return;
+  const canvasGen = step?.action === "command" && /^omg\s+canvas\s+gen\b/.test(step.target ?? "");
+  const entry = media ? `gen_${media}` : canvasGen ? "canvas_gen" : step?.action === "mcp" && step.server === "ohmygame" ? step.name : undefined;
+  if (!entry || (!entry.startsWith("gen_") && entry !== "canvas_gen")) return;
   const ids = new Set(Array.from(detail.matchAll(/(?:\[job |[Rr]unning as job |omg job wait |"jobId":"|"job_id":")([\da-f-]{36})\b/g), (match) => match[1]!));
   if (ids.size === 1) return { entry, jobId: [...ids][0]! };
 }

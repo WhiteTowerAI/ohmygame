@@ -2,12 +2,13 @@
 // the asset registry .ohmygame/assets.json and a record per generation in .ohmygame/jobs/.
 // Each file is written beside and renamed into place; one change at a time per project, in this engine.
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { mapConcurrent } from "../core/files.ts";
-import { keyedLock, replaceFile } from "../core/stored.ts";
+import { keyedLock, writeStoredAsync } from "../core/stored.ts";
 import type { CanvasTable } from "@omg/protocol";
+import { assetKind } from "../project/contents.ts";
 import { defaults, mergePatch, nextPlace, sourceIds, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";
 
@@ -59,18 +60,10 @@ export async function readJson(file: string): Promise<unknown> {
 }
 
 /** Writes beside and renames into place; refuses to write through a link. */
-async function writeAtomic(file: string, text: string): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true });
+async function writeJson(file: string, value: unknown): Promise<void> {
   if ((await lstat(file).catch(() => undefined))?.isSymbolicLink()) throw new EngineError("conflict", `${file} is a link; the canvas doesn't write through links.`);
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, text, { flag: "wx" });
-    await replaceFile(temporary, file);
-  } finally {
-    await rm(temporary, { force: true });
-  }
+  await writeStoredAsync(file, value);
 }
-const writeJson = (file: string, value: unknown) => writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 
 /** Where a project's canvas is: OhMyGame's, beside its other files in .ohmygame, apart from the game's. */
 export const CANVAS_FOLDER = path.join(".ohmygame", "canvas");
@@ -89,16 +82,20 @@ export async function readIndex(root: string): Promise<CanvasIndex | undefined> 
   return value;
 }
 
-/** The canvas's index, making the canvas with one empty board when there is none. */
-export async function ensureIndex(root: string): Promise<CanvasIndex> {
-  const current = await readIndex(root);
-  if (current) return current;
-  if (await lstat(path.join(root, CANVAS_FOLDER)).catch(() => undefined)) throw new EngineError("conflict", "The canvas folder has no index.json. Restore it before changing the canvas.");
+/** Creates `.ohmygame/canvas` with a single empty board named `boardName` when no index exists yet. */
+async function createInitialIndex(root: string, boardName = "Untitled"): Promise<{ board: string; index: CanvasIndex }> {
+  if (await lstat(path.join(root, CANVAS_FOLDER)).catch(() => undefined))
+    throw new EngineError("conflict", "The canvas folder has no index.json. Restore it before changing the canvas.");
   const id = randomUUID();
   await writeJson(boardFile(root, id), emptyBoard(id));
-  const index: CanvasIndex = { version: 1, boards: [{ id, name: "Untitled" }] };
+  const index: CanvasIndex = { version: 1, boards: [{ id, name: boardName }] };
   await writeJson(indexFile(root), index);
-  return index;
+  return { board: id, index };
+}
+
+/** The canvas's index, making the canvas with one empty board when there is none. */
+export async function ensureIndex(root: string): Promise<CanvasIndex> {
+  return (await readIndex(root)) ?? (await createInitialIndex(root)).index;
 }
 
 const emptyBoard = (id: string): Board => ({ id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
@@ -111,12 +108,15 @@ export type BoardChange = { add: string } | { board: string; rename: string } | 
 /**
  * Adds, renames, moves or removes a board as OhMyGame's app does: an empty name is "Untitled", there are at most
  * MAX_BOARDS and always one, and a removed board's documents, tables and files stay. Call inside the canvas lock.
+ * On a project with no canvas yet, `add` creates that single named board (not an extra "Untitled" board), while
+ * rename/move/remove fail with `not_found` without creating an empty canvas.
  * Returns the board changed (or added) and the index after.
  */
 export async function changeBoards(root: string, change: BoardChange): Promise<{ board: string; index: CanvasIndex }> {
-  const index = await ensureIndex(root);
   const name = (value: string) => value.trim() || "Untitled";
+  const index = await readIndex(root);
   if ("add" in change) {
+    if (!index) return createInitialIndex(root, name(change.add));
     if (index.boards.length >= MAX_BOARDS) throw new EngineError("invalid_input", `The canvas holds up to ${MAX_BOARDS} boards.`);
     const id = randomUUID();
     await writeJson(boardFile(root, id), emptyBoard(id));
@@ -124,6 +124,7 @@ export async function changeBoards(root: string, change: BoardChange): Promise<{
     await writeJson(indexFile(root), index);
     return { board: id, index };
   }
+  if (!index) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
   const id = chooseBoard(index, change.board);
   const position = index.boards.findIndex((board) => board.id === id);
   if ("rename" in change) index.boards[position]!.name = name(change.rename);
@@ -178,6 +179,15 @@ export async function writeTables(root: string, index: CanvasIndex, tables: Canv
   const next = withTableTitles(index, tables);
   if (next !== index) await writeJson(indexFile(root), next);
 }
+
+/** Restores `.ohmygame/canvas/index.json` (used for best-effort rollback when a multi-file edit write fails). */
+export const writeIndex = (root: string, index: CanvasIndex) => writeJson(indexFile(root), index);
+
+/** Writes `.ohmygame/assets.json` whole (used for staged atomic asset commits and rollback). */
+export const writeAssets = (root: string, assets: Record<string, Asset>) => writeJson(assetsFile(root), { version: 2, assets });
+
+/** Removes a table file (used for best-effort rollback when a multi-file edit write fails). */
+export const removeTableFile = (root: string, id: string) => rm(tableFile(root, id), { force: true });
 
 const tableFile = (root: string, id: string) => path.join(root, CANVAS_FOLDER, "tables", `${id}.json`);
 
@@ -386,15 +396,29 @@ export interface NodeRun {
 export const NODE_TYPE = { image: "image", video: "video", audio: "audio", "3d": "model-3d" } as const;
 const TOOL_ID: Record<string, string> = { image: "generate-image", video: "generate-video", audio: "generate-audio", "model-3d": "image-to-3d" };
 
+type CanvasRef = { type: "node"; nodeId: string } | { type: "library"; assetId: string };
+
 /**
- * Matches reference image paths passed to `gen` against existing nodes on `board` so generated media links back to its
- * upstream canvas cards (including `--save-as` copies that share identical bytes with a generated asset). Read-only and
- * best-effort: invalid or non-canvas paths are quietly skipped so generation itself handles validation.
+ * Resolves reference paths passed to `gen` into canvas node links (matching existing board nodes by path or
+ * byte-identical content, including `--save-as` copies) and `{ type: "library", assetId }` entries for unmatched
+ * project files so generated cards always preserve every reference for subsequent UI/canvas runs. Read-only for
+ * unmatched invalid paths; registers valid unmatched project files in `.ohmygame/assets.json`.
  */
-async function resolveReferenceNodes(root: string, cwd: string, board: Board, type: string, images: string[] | undefined, excludeNodeId?: string): Promise<{ field: "images" | "references"; nodeIds: string[] } | undefined> {
-  if (!images?.length) return undefined;
+async function resolveReferenceEntries(
+  root: string,
+  cwd: string,
+  board: Board,
+  type: string,
+  refs: { images?: string[]; videos?: string[]; audios?: string[] },
+  excludeNodeId?: string,
+): Promise<{ field: "images" | "references"; entries: CanvasRef[] } | undefined> {
   const field = type === "video" ? "references" : type === "image" || type === "model-3d" ? "images" : undefined;
   if (!field) return undefined;
+  const rawList =
+    type === "video"
+      ? [...(refs.images ?? []), ...(refs.videos ?? []), ...(refs.audios ?? [])]
+      : [...(refs.images ?? [])];
+  if (!rawList.length) return undefined;
   const assets = await readAssets(root).catch(() => undefined);
   if (!assets) return undefined;
 
@@ -403,7 +427,10 @@ async function resolveReferenceNodes(root: string, cwd: string, board: Board, ty
   for (const node of board.nodes) {
     if (node.id === excludeNodeId) continue;
     const media = node.type === "asset" ? node.data?.mediaType : node.type;
-    if (media !== "image" && !(type === "video" && media === "video")) continue;
+    const compatible =
+      media === "image" ||
+      (type === "video" && (media === "video" || media === "audio"));
+    if (!compatible) continue;
     const assetId = typeof node.data?.assetId === "string" ? node.data.assetId : undefined;
     const assetPath = assetId ? assets[assetId]?.path : undefined;
     if (!assetPath) continue;
@@ -413,7 +440,6 @@ async function resolveReferenceNodes(root: string, cwd: string, board: Board, ty
     const inside = path.relative(root, full);
     if (!inside.startsWith("..") && !path.isAbsolute(inside)) candidates.push({ nodeId: String(node.id), full });
   }
-  if (!byPath.size) return undefined;
 
   let sized: { nodeId: string; full: string; size: number }[] | undefined;
   const loadSizes = async () => {
@@ -427,38 +453,54 @@ async function resolveReferenceNodes(root: string, cwd: string, board: Board, ty
     return loaded;
   };
 
-  const matched: string[] = [];
+  const entries: CanvasRef[] = [];
   const seen = new Set<string>();
-  const add = (nodeId: string | undefined) => {
-    if (!nodeId || nodeId === excludeNodeId || seen.has(nodeId)) return;
-    seen.add(nodeId);
-    matched.push(nodeId);
+  const pushNode = (nodeId: string | undefined) => {
+    if (!nodeId || nodeId === excludeNodeId) return false;
+    const key = `node:${nodeId}`;
+    if (seen.has(key)) return true;
+    seen.add(key);
+    entries.push({ type: "node", nodeId });
+    return true;
+  };
+  const pushLibrary = (assetId: string) => {
+    const key = `library:${assetId}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ type: "library", assetId });
   };
 
-  for (const raw of images) {
+  for (const raw of rawList) {
     const full = path.resolve(cwd, raw);
     const rel = path.relative(root, full).split(path.sep).join("/");
     if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) continue;
-    const direct = byPath.get(rel);
-    if (direct) {
-      add(direct);
-      continue;
-    }
+    if (pushNode(byPath.get(rel))) continue;
     const info = await lstat(full).catch(() => undefined);
     if (!info?.isFile()) continue;
-    const sameSize = (await loadSizes()).filter((entry) => entry.size === info.size);
-    if (!sameSize.length) continue;
-    const bytes = await readFile(full).catch(() => undefined);
-    if (!bytes) continue;
-    for (const entry of sameSize) {
-      const other = await readFile(entry.full).catch(() => undefined);
-      if (other && bytes.equals(other)) {
-        add(entry.nodeId);
-        break;
+    let matchedNode: string | undefined;
+    if (candidates.length) {
+      const sameSize = (await loadSizes()).filter((entry) => entry.size === info.size);
+      if (sameSize.length) {
+        const bytes = await readFile(full).catch(() => undefined);
+        if (bytes) {
+          for (const entry of sameSize) {
+            const other = await readFile(entry.full).catch(() => undefined);
+            if (other && bytes.equals(other)) {
+              matchedNode = entry.nodeId;
+              break;
+            }
+          }
+        }
       }
     }
+    if (pushNode(matchedNode)) continue;
+    const kind = assetKind(full);
+    const allowed = kind === "image" || (type === "video" && (kind === "video" || kind === "audio"));
+    if (!allowed) continue;
+    const assetId = await registerAsset(root, { name: path.basename(full), path: rel, origin: "workspace" }).catch(() => undefined);
+    if (assetId) pushLibrary(assetId);
   }
-  return matched.length ? { field, nodeIds: matched } : undefined;
+  return entries.length ? { field, entries } : undefined;
 }
 
 /**
@@ -468,7 +510,7 @@ async function resolveReferenceNodes(root: string, cwd: string, board: Board, ty
  */
 export async function startRun(
   root: string,
-  target: { board?: string; node?: string; title?: string; jobId?: string; images?: string[]; cwd?: string; upstream?: Record<string, string> },
+  target: { board?: string; node?: string; title?: string; jobId?: string; images?: string[]; videos?: string[]; audios?: string[]; cwd?: string; upstream?: Record<string, string> },
   type: string,
   data: Json,
   prompt: string,
@@ -483,8 +525,15 @@ export async function startRun(
     if (node && node.type !== type) throw new EngineError("invalid_input", `Node ${node.id} is a ${node.type} node; this makes ${type} nodes.`);
     if (node && (await readJobs(root)).some((job) => job.status === "running" && job.context.boardId === boardId && job.context.nodeId === node!.id))
       throw new EngineError("conflict", `Node ${node.id} is already generating.`);
-    const refs = await resolveReferenceNodes(root, target.cwd ?? root, board, type, target.images, node ? String(node.id) : undefined);
-    const refPatch = refs && data[refs.field] === undefined ? { [refs.field]: refs.nodeIds.map((nodeId) => ({ type: "node", nodeId })) } : {};
+    const refs = await resolveReferenceEntries(
+      root,
+      target.cwd ?? root,
+      board,
+      type,
+      { images: target.images, videos: target.videos, audios: target.audios },
+      node ? String(node.id) : undefined,
+    );
+    const refPatch = refs && data[refs.field] === undefined ? { [refs.field]: refs.entries } : {};
     if (node) {
       node.data = mergePatch(node.data, { ...data, ...refPatch });
       if (target.title?.trim()) node.title = target.title.trim();

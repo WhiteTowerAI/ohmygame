@@ -39,6 +39,7 @@ const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   models: { key: "mediaModels", icon: Cpu },
   canvas_read: { key: "canvasRead", icon: LayoutGrid },
   canvas_board: { key: "canvasRead", icon: LayoutGrid },
+  canvas_boards: { key: "canvasEdit", icon: LayoutGrid },
   canvas_edit: { key: "canvasEdit", icon: LayoutGrid },
   canvas_import: { key: "canvasEdit", icon: LayoutGrid },
   canvas_gen: { key: "canvasMedia", icon: WandSparkles },
@@ -72,6 +73,7 @@ const COMMANDS: Record<string, string> = {
   models: "models",
   "canvas read": "canvas_read",
   "canvas board": "canvas_board",
+  "canvas boards": "canvas_boards",
   "canvas edit": "canvas_edit",
   "canvas import": "canvas_import",
   "canvas gen": "canvas_gen",
@@ -150,7 +152,7 @@ export function stepLine(tool: Tool): StepDisplay {
   const entry = tool.generation?.entry ?? entryOf(step);
   if (entry && ENTRIES[entry]) {
     const { key, icon } = ENTRIES[entry]!;
-    if (tool.status === "failed" && (entry.startsWith("gen_") || entry === "codex_image" || entry === "antigravity_image")) {
+    if (tool.status === "failed" && (entry.startsWith("gen_") || entry === "canvas_gen" || entry === "codex_image" || entry === "antigravity_image")) {
       const error = tool.generation?.error;
       const status = error?.provider?.httpStatus;
       const label = error?.code === "cancelled" ? t("steps.generationCancelled") : t(`steps.tools.${key}.failed`);

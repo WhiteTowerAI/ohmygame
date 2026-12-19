@@ -248,7 +248,7 @@ function useDebouncedCommit({
   const lastCommittedRef = useRef(saved);
   const composingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const inFlightRef = useRef<Promise<unknown>>(undefined);
+  const inFlightRef = useRef<Promise<boolean>>(undefined);
   const commitRef = useRef(commit);
   const disabledRef = useRef(disabled);
   const isActiveRef = useRef(isActive);
@@ -270,19 +270,32 @@ function useDebouncedCommit({
     }
   };
 
-  const flush = (): Promise<void> => {
+  const flush = (): Promise<boolean> => {
     cancelTimer();
-    if (disabledRef.current) return Promise.resolve();
+    if (disabledRef.current) return Promise.resolve(true);
     const next = valueRef.current;
     if (next === lastCommittedRef.current) {
-      return inFlightRef.current ? inFlightRef.current.then(() => undefined) : Promise.resolve();
+      return inFlightRef.current ?? Promise.resolve(true);
     }
+    const previous = lastCommittedRef.current;
     lastCommittedRef.current = next;
-    const promise = Promise.resolve(commitRef.current(next)).finally(() => {
-      if (inFlightRef.current === promise) inFlightRef.current = undefined;
-    });
+    const promise = Promise.resolve(commitRef.current(next))
+      .then((outcome) => {
+        if (outcome === undefined) {
+          if (lastCommittedRef.current === next) lastCommittedRef.current = previous;
+          return false;
+        }
+        return true;
+      })
+      .catch(() => {
+        if (lastCommittedRef.current === next) lastCommittedRef.current = previous;
+        return false;
+      })
+      .finally(() => {
+        if (inFlightRef.current === promise) inFlightRef.current = undefined;
+      });
     inFlightRef.current = promise;
-    return promise.then(() => undefined);
+    return promise;
   };
   const flushRef = useRef(flush);
   flushRef.current = flush;
@@ -878,7 +891,8 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
     if (submitting.current || running || !canRun || isDefaultOff || Boolean(refIssue)) return;
     submitting.current = true;
     try {
-      await promptField.flush();
+      const savedOk = await promptField.flush();
+      if (!savedOk) return;
       setExpanded(false);
       await run(node.id);
     } finally {

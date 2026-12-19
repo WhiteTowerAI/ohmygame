@@ -1987,6 +1987,43 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(sendsMessage(keyEvent({ altKey: true }))).toBe(false);
     expect(sendsNow(keyEvent({ altKey: true }))).toBe(true);
     setSendKey("enter");
+
+    // Canvas timeline steps: canvas_boards maps to localized canvasEdit and failed canvas_gen reports failure instead of success.
+    const prevDoc = (globalThis as { document?: Record<string, unknown> }).document;
+    vi.stubGlobal("document", { ...prevDoc, documentElement: { lang: "en" } });
+    const i18n = await loadTsx<{ setLanguage: (lang: string) => Promise<void> }>("../apps/web/src/i18n.ts");
+    await i18n.setLanguage("en");
+    const { stepLine } = await loadTsx<{ stepLine: (tool: ChatItem & { kind: "tool" }) => { label: string } }>("../apps/web/src/pages/steps.ts");
+    expect(
+      stepLine({
+        id: "t-boards-mcp",
+        at: "2026-12-19T00:00:00Z",
+        kind: "tool",
+        title: "Used OhMyGame: canvas_boards",
+        status: "done",
+        step: { action: "mcp", server: "ohmygame", name: "canvas_boards" },
+      }).label,
+    ).toBe("Edited the canvas");
+    expect(
+      stepLine({
+        id: "t-boards-cli",
+        at: "2026-12-19T00:00:00Z",
+        kind: "tool",
+        title: "Ran omg canvas boards --rename Main",
+        status: "done",
+        step: { action: "command", target: "omg canvas boards --rename Main" },
+      }).label,
+    ).toBe("Edited the canvas");
+    expect(
+      stepLine({
+        id: "t-canvas-gen-fail",
+        at: "2026-12-19T00:00:00Z",
+        kind: "tool",
+        title: "Used OhMyGame: canvas_gen",
+        status: "failed",
+        step: { action: "mcp", server: "ohmygame", name: "canvas_gen" },
+      }).label,
+    ).toBe("Canvas generation failed");
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

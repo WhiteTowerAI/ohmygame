@@ -39,6 +39,34 @@ export interface Edit {
 const isObject = (value: unknown): value is Json => typeof value === "object" && value !== null && !Array.isArray(value);
 const fail = (message: string) => new EngineError("invalid_input", message);
 
+/** Validates `{ x, y }` coordinates with finite numbers. */
+function validatePosition(raw: unknown): { x: number; y: number } {
+  if (!isObject(raw) || typeof raw.x !== "number" || !Number.isFinite(raw.x) || typeof raw.y !== "number" || !Number.isFinite(raw.y)) {
+    throw fail("position needs finite numeric x and y coordinates");
+  }
+  return { x: raw.x, y: raw.y };
+}
+
+/**
+ * Reverts only the fields that changed between `before` and `expected` onto `current`, preserving concurrent
+ * edits to unrelated keys (such as `data.assetId` written by a generation after a title rename).
+ */
+function revertRecord(current: Json, expected: Json, before: Json): Json {
+  const next: Json = structuredClone(current);
+  const keys = new Set([...Object.keys(expected), ...Object.keys(before)]);
+  for (const key of keys) {
+    if (isDeepStrictEqual(before[key], expected[key])) continue;
+    if (isObject(before[key]) && isObject(expected[key]) && isObject(next[key])) {
+      next[key] = revertRecord(next[key], expected[key], before[key]);
+    } else if (Object.hasOwn(before, key)) {
+      next[key] = structuredClone(before[key]);
+    } else {
+      delete next[key];
+    }
+  }
+  return next;
+}
+
 /** Validates and normalizes a document node's project-relative file path. */
 function validateDocumentPath(raw: unknown): string {
   const trimmed = typeof raw === "string" ? raw.trim().replace(/\\/g, "/") : "";
@@ -195,30 +223,34 @@ function freeYInColumn(colX: number, idealY: number, size: { width: number; heig
 }
 
 /**
- * Where a new top-level node goes: right of its upstream sources (stacked cleanly in that column), or stacked into
- * root columns of up to three when it has no sources on the board.
+ * Where a new node goes: for top-level nodes, right of upstream sources (stacked cleanly in that column) or stacked
+ * into root columns of up to three; for children of a group (`parentId`), stacked into non-overlapping columns from `(40, 60)`.
  */
-export function nextPlace(nodes: Json[], options: { type?: string; sources?: string[]; width?: number; height?: number } = {}): { x: number; y: number } {
+export function nextPlace(nodes: Json[], options: { type?: string; sources?: string[]; width?: number; height?: number; parentId?: string } = {}): { x: number; y: number } {
   const size = nodeExtent({ type: options.type ?? "image", ...(options.width !== undefined ? { width: options.width } : {}), ...(options.height !== undefined ? { height: options.height } : {}) }, 320);
   const boxes = nodes
-    .filter((node) => !node.parentId)
+    .filter((node) => (options.parentId ? node.parentId === options.parentId : !node.parentId))
     .map((node) => ({ x: Number(node.position?.x) || 0, y: Number(node.position?.y) || 0, ...nodeExtent(node, 320) }));
 
-  const sourceList = [...new Set(options.sources ?? [])]
-    .map((id) => nodes.find((candidate) => candidate.id === id))
-    .filter((candidate): candidate is Json => Boolean(candidate));
+  if (!options.parentId) {
+    const sourceList = [...new Set(options.sources ?? [])]
+      .map((id) => nodes.find((candidate) => candidate.id === id))
+      .filter((candidate): candidate is Json => Boolean(candidate));
 
-  if (sourceList.length) {
-    const upstream = sourceList.map((source) => ({ ...absoluteOf(nodes, source), ...nodeExtent(source, 320) }));
-    const colX = Math.round(Math.max(...upstream.map((box) => Math.max(box.x + COL_STEP, box.x + box.width + 120))));
-    const idealY = Math.round(Math.min(...upstream.map((box) => box.y)));
-    return { x: colX, y: freeYInColumn(colX, idealY, size, boxes) };
+    if (sourceList.length) {
+      const upstream = sourceList.map((source) => ({ ...absoluteOf(nodes, source), ...nodeExtent(source, 320) }));
+      const colX = Math.round(Math.max(...upstream.map((box) => Math.max(box.x + COL_STEP, box.x + box.width + 120))));
+      const idealY = Math.round(Math.min(...upstream.map((box) => box.y)));
+      return { x: colX, y: freeYInColumn(colX, idealY, size, boxes) };
+    }
   }
 
+  const originX = options.parentId ? 40 : ORIGIN_X;
+  const originY = options.parentId ? 60 : ORIGIN_Y;
   for (let col = 0; ; col++) {
-    const colX = ORIGIN_X + col * COL_STEP;
+    const colX = originX + col * COL_STEP;
     const inColumn = boxes.filter((box) => Math.abs(box.x - colX) < COL_STEP / 2);
-    if (inColumn.length < MAX_ROOT_ROWS) return { x: colX, y: freeYInColumn(colX, ORIGIN_Y, size, boxes) };
+    if (inColumn.length < MAX_ROOT_ROWS) return { x: colX, y: freeYInColumn(colX, originY, size, boxes) };
   }
 }
 
@@ -322,8 +354,8 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
     const origin = parentId ? absolute(node(parentId)) : { x: 0, y: 0 };
     return { x: point.x - origin.x, y: point.y - origin.y };
   };
-  const newId = (type: string, wanted?: string) => {
-    if (wanted !== undefined && !/^[a-zA-Z0-9_-]{1,100}$/.test(wanted)) throw fail(`Node id ${wanted} must be letters, digits, _ and -`);
+  const newId = (type: string, wanted?: unknown) => {
+    if (wanted !== undefined && (typeof wanted !== "string" || !/^[a-zA-Z0-9_-]{1,100}$/.test(wanted))) throw fail(`Node id ${String(wanted)} must be letters, digits, _ and -`);
     if (wanted && nodes.some((candidate) => candidate.id === wanted)) throw fail(`The board already has a node ${wanted}`);
     return wanted ?? `${type}-${randomUUID().slice(0, 8)}`;
   };
@@ -355,6 +387,11 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
     if (edit.op === "add") {
       if (!NODE_TYPES.includes(edit.type)) throw fail(`A node's type is one of ${NODE_TYPES.join(", ")}`);
       const id = newId(edit.type, edit.id);
+      if (edit.data !== undefined && !isObject(edit.data)) throw fail("data must be an object");
+      if (edit.title !== undefined && typeof edit.title !== "string") throw fail("title must be text");
+      if (edit.description !== undefined && typeof edit.description !== "string") throw fail("description must be text");
+      if (edit.parentId !== undefined && typeof edit.parentId !== "string") throw fail("parentId must be a group id");
+      const explicitPos = edit.position !== undefined ? validatePosition(edit.position) : undefined;
       let data = await resolveReferences(edit.type, mergePatch(defaults(edit.type), isObject(edit.data) ? edit.data : {}));
       if (edit.path && edit.type === "asset") data = { ...data, ...(await media(edit.path)) };
       else if (edit.path && (edit.type === "file" || edit.type === "document")) data = { ...data, path: edit.path };
@@ -362,7 +399,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       if (edit.type === "document") {
         data = { ...data, path: validateDocumentPath(data.path) };
       }
-      if (edit.markdown !== undefined) throw fail("Document nodes reference project Markdown files; edit the file with `omg file write`");
+      if (edit.markdown !== undefined) throw fail("Document nodes reference project Markdown files; edit the Markdown file directly instead of passing markdown");
       if (edit.type === "table" && data.tableId === undefined) {
         const table = changeTable(newTable(randomUUID(), String(edit.title ?? "").trim().slice(0, 200) || "Untitled table"), { columns: edit.columns, rows: edit.rows });
         tables.set(table.id, table);
@@ -373,7 +410,14 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       const fresh: Json = {
         id,
         type: edit.type,
-        position: edit.position ?? (edit.parentId ? { x: 40, y: 60 } : nextPlace(nodes, { type: edit.type, sources: sourceIds({ type: edit.type, data }), ...(edit.width !== undefined ? { width: edit.width } : {}), ...(edit.height !== undefined ? { height: edit.height } : {}) })),
+        position:
+          explicitPos ??
+          nextPlace(nodes, {
+            type: edit.type,
+            ...(edit.parentId ? { parentId: edit.parentId } : { sources: sourceIds({ type: edit.type, data }) }),
+            ...(edit.width !== undefined ? { width: edit.width } : {}),
+            ...(edit.height !== undefined ? { height: edit.height } : {}),
+          }),
         ...(edit.type === "group" ? RESIZABLE.group : {}),
         ...(edit.width !== undefined ? { width: edit.width } : {}),
         ...(edit.height !== undefined ? { height: edit.height } : {}),
@@ -382,17 +426,23 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         ...(edit.description ? { description: edit.description } : {}),
         data,
       };
-      if (!edit.position && !edit.parentId) {
+      if (!explicitPos && !edit.parentId) {
         autoPlaced.add(id);
         if (sourceIds({ type: edit.type, data }).some((source) => !nodes.some((candidate) => candidate.id === source))) needsSettle = true;
       }
       nodes.push(fresh);
       added.push(id);
     } else if (edit.op === "update") {
+      if (typeof edit.id !== "string") throw fail("update needs a node id");
       const current = node(edit.id);
       const { op: _op, id: _id, ...fields } = edit;
       for (const key of Object.keys(fields)) if (!["title", "description", "data", "position", "width", "height", "parentId"].includes(key)) throw fail(`update doesn't change ${key}`);
+      if ("data" in fields && !isObject(fields.data)) throw fail("data must be an object");
+      if ("title" in fields && fields.title !== null && typeof fields.title !== "string") throw fail("title must be text or null");
+      if ("description" in fields && fields.description !== null && typeof fields.description !== "string") throw fail("description must be text or null");
+      if ("parentId" in fields && fields.parentId !== null && typeof fields.parentId !== "string") throw fail("parentId must be a group id or null");
       const patch: Json = { ...fields };
+      if ("position" in fields) patch.position = validatePosition(fields.position);
       if (isObject(patch.data)) {
         patch.data = await resolveReferences(current.type, patch.data);
         if (current.type === "document" && "path" in patch.data) {
@@ -409,6 +459,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       update(edit.id, patch);
       if (reparented && edit.parentId) ensureParentsFirst(nodes);
     } else if (edit.op === "remove") {
+      if (typeof edit.id !== "string") throw fail("remove needs a node id");
       const current = node(edit.id);
       autoPlaced.delete(edit.id);
       for (const reader of nodes) {
@@ -420,7 +471,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       for (const child of nodes.filter((candidate) => candidate.parentId === edit.id)) update(child.id, { parentId: current.parentId ?? null, position: within(absolute(child), current.parentId) });
       nodes.splice(nodes.indexOf(nodes.find((candidate) => candidate.id === edit.id)!), 1);
     } else if (edit.op === "group") {
-      if (!Array.isArray(edit.ids) || !edit.ids.length || typeof edit.name !== "string") throw fail("group takes ids and a name");
+      if (!Array.isArray(edit.ids) || !edit.ids.length || !edit.ids.every((id) => typeof id === "string") || typeof edit.name !== "string") throw fail("group takes ids and a name");
       if ((edit.ids as string[]).some((id) => autoPlaced.has(id))) settleAutoPlaced();
       const members = (edit.ids as string[]).map(node);
       const parentId = members[0]!.parentId;
@@ -440,6 +491,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       }
       added.push(groupId);
     } else if (edit.op === "connect" || edit.op === "disconnect") {
+      if (typeof edit.from !== "string" || typeof edit.to !== "string") throw fail(`${edit.op} takes from and to node ids`);
       const from = node(edit.from);
       const to = node(edit.to);
       if (edit.op === "disconnect") {
@@ -459,6 +511,7 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
         if (autoPlaced.has(to.id)) needsSettle = true;
       }
     } else if (edit.op === "table") {
+      if (typeof edit.id !== "string") throw fail("table needs a node id");
       const current = node(edit.id);
       const tableId = current.data?.tableId;
       if (current.type !== "table" || typeof tableId !== "string" || !/^[\w-]{1,100}$/.test(tableId)) throw fail(`Node ${String(edit.id)} isn't a table node`);
@@ -471,14 +524,31 @@ export async function applyEdits(board: Board, edits: Edit[], media: (file: stri
       tables.set(tableId, table);
       if (edit.title !== undefined) update(current.id, { title: table.title });
     } else if (edit.op === "restore") {
-      // As `reverseEdits` gives it: whole nodes, lines, documents and tables put back as they were, nothing worked out.
+      // As `reverseEdits` gives it: whole nodes, lines, documents and tables put back as they were.
+      // When `expected` is present and a node diverged concurrently (e.g. an agent generated `assetId` after a title edit),
+      // revert only the fields that this edit actually changed so concurrent work is preserved.
       const ids = (value: unknown) => Array.isArray(value) && value.every((id) => typeof id === "string");
-      if ((edit.remove !== undefined && !ids(edit.remove)) || (edit.order !== undefined && !ids(edit.order)) || !Array.isArray(edit.nodes ?? []) || (edit.edges !== undefined && !Array.isArray(edit.edges))) throw fail("restore takes what canvas edit gave back as undo");
+      if (
+        (edit.remove !== undefined && !ids(edit.remove)) ||
+        (edit.order !== undefined && !ids(edit.order)) ||
+        !Array.isArray(edit.nodes ?? []) ||
+        (edit.edges !== undefined && !Array.isArray(edit.edges)) ||
+        (edit.expected !== undefined && !isObject(edit.expected))
+      )
+        throw fail("restore takes what canvas edit gave back as undo");
+      const expectedMap = isObject(edit.expected) ? edit.expected : undefined;
       for (const id of (edit.remove ?? []) as string[]) nodes.splice(nodes.indexOf(node(id)), 1);
       for (const saved of (edit.nodes ?? []) as unknown[]) {
-        if (!isObject(saved) || typeof saved.id !== "string") throw fail("restore's nodes are whole nodes");
+        if (!isObject(saved) || typeof saved.id !== "string" || typeof saved.type !== "string" || !isObject(saved.data)) throw fail("restore's nodes are whole nodes");
+        validatePosition(saved.position);
         const at = nodes.findIndex((candidate) => candidate.id === saved.id);
-        nodes.splice(at < 0 ? nodes.length : at, at < 0 ? 0 : 1, structuredClone(saved));
+        if (at < 0) {
+          nodes.push(structuredClone(saved));
+        } else {
+          const expected = expectedMap && isObject(expectedMap[saved.id]) ? expectedMap[saved.id] : undefined;
+          const restored = expected && !isDeepStrictEqual(nodes[at], expected) ? revertRecord(nodes[at]!, expected, saved) : structuredClone(saved);
+          nodes.splice(at, 1, restored);
+        }
       }
       if (edit.edges) edges = structuredClone(edit.edges as Json[]);
       if (edit.order) {
@@ -518,10 +588,16 @@ export function reverseEdits(before: Board, after: Board, previous: Previous): E
   const reordered = !isDeepStrictEqual(order, after.nodes.map((node) => node.id));
   const lines = !isDeepStrictEqual(before.edges, after.edges);
   if (!nodes.length && !remove.length && !reordered && !lines && !previous.tables.length) return [];
+  const expected: Record<string, Json> = {};
+  for (const node of nodes) {
+    const afterNode = now.get(node.id);
+    if (afterNode) expected[node.id] = structuredClone(afterNode);
+  }
   return [
     {
       op: "restore",
       nodes,
+      ...(Object.keys(expected).length ? { expected } : {}),
       ...(remove.length ? { remove } : {}),
       ...(reordered ? { order } : {}),
       ...(lines ? { edges: before.edges } : {}),

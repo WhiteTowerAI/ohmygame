@@ -142,7 +142,7 @@ test("a board's document nodes read project Markdown files directly, follow rena
   await expect(edit([{ op: "add", type: "document", path: "OHMYGAME.JSON" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("OHMYGAME.JSON") } });
   await expect(edit([{ op: "add", type: "document", path: "C:/docs/design.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
   await expect(edit([{ op: "add", type: "document", path: "c:\\docs\\design.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
-  await expect(edit([{ op: "add", type: "document", path: "docs/plan.md", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("omg file write") } });
+  await expect(edit([{ op: "add", type: "document", path: "docs/plan.md", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("edit the Markdown file directly") } });
   // Updating a document node's data.path enforces the exact same guards and normalization as add.
   await expect(edit([{ op: "update", id: "d4", data: { path: ".OHMYGAME/secret.md" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".OHMYGAME") } });
   await expect(edit([{ op: "update", id: "d4", data: { path: ".Git/HEAD" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".Git") } });
@@ -440,12 +440,29 @@ test("canvas edit connects audio and video nodes and assets to a video node as r
 });
 
 test("canvas boards adds, renames, moves and removes boards as the app does", async () => {
-  seed();
   const boards = async (input: Record<string, unknown>) => client.run("canvas_boards", input);
+  // Fresh project with no canvas yet: invalid rename fails without creating an empty canvas, and first --add creates exactly one named board.
+  await expect(boards({ board: "nope", rename: "x" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  expect(existsSync(path.join(project, ".ohmygame/canvas"))).toBe(false);
+  const firstNamed = await boards({ add: "  Characters " });
+  const firstId = (firstNamed.data as { board: string }).board;
+  expect(firstNamed.text).toBe(`Added board ${firstId} "Characters".`);
+  expect(file(".ohmygame/canvas/index.json").boards).toEqual([{ id: firstId, name: "Characters" }]);
+  // With a single board, --rename may omit --board; --move and --remove still require --board.
+  expect((await boards({ rename: "Cast" })).text).toBe(`Renamed board ${firstId} "Cast".`);
+  expect(file(".ohmygame/canvas/index.json").boards).toEqual([{ id: firstId, name: "Cast" }]);
+  await expect(boards({ move: "up" })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
+  await expect(boards({ remove: true })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
+
+  // Multi-board operations.
+  rmSync(path.join(project, ".ohmygame/canvas"), { recursive: true, force: true });
+  seed();
   const added = await boards({ add: "  Bosses " });
   const id = (added.data as { board: string }).board;
   expect(added.text).toBe(`Added board ${id} "Bosses".`);
   expect(file(`.ohmygame/canvas/boards/${id}.json`)).toEqual({ id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
+  // With multiple boards, --rename requires --board.
+  await expect(boards({ rename: "x" })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
   expect((await boards({ board: id, move: "up" })).text).toBe(`Moved board ${id} "Bosses" to 2 of 3.`);
   expect((await boards({ board: id, rename: " " })).text).toBe(`Renamed board ${id} "Untitled".`);
   expect(file(".ohmygame/canvas/index.json").boards.map((option: { name: string }) => option.name)).toEqual(["Untitled", "Untitled", "Levels"]);
@@ -456,7 +473,6 @@ test("canvas boards adds, renames, moves and removes boards as the app does", as
   await boards({ board: id, remove: true });
   await expect(boards({ board: BOARD, remove: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "The canvas keeps at least one board." } });
   await expect(boards({ board: BOARD, rename: "x", remove: true })).rejects.toMatchObject({ body: { message: "Give one of --add, --rename, --move or --remove." } });
-  await expect(boards({ rename: "x" })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
   await expect(boards({ board: "nope", move: "down" })).rejects.toMatchObject({ body: { code: "not_found" } });
   // Up to a hundred, as the app allows.
   write(".ohmygame/canvas/index.json", { version: 1, boards: Array.from({ length: 100 }, (_, n) => ({ id: `b${n}`, name: `B${n}` })), documents: [] });
@@ -1086,4 +1102,41 @@ test("Asset Canvas projects fall back to the most recent existing canvas image a
   writeFileSync(explicitPath, makePng(32, 32));
   write("ohmygame.json", { cover: "art/cover.png" });
   expect(await listedCover()).toBe(explicitPath);
+});
+
+test("canvas edit stages asset writes atomically, rejects malformed edits, spreads group children, and preserves concurrent fields on undo", async () => {
+  writeFileSync(path.join(project, "sprite.png"), "png");
+  // Failed batch after an asset add must not leak entries into `.ohmygame/assets.json`.
+  await expect(
+    edit([
+      { op: "add", id: "pic", type: "asset", path: "sprite.png" },
+      { op: "update", id: "missing", title: "boom" },
+    ]),
+  ).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  expect(existsSync(path.join(project, ".ohmygame/assets.json"))).toBe(false);
+
+  // Malformed numeric id and null data are rejected cleanly.
+  await expect(edit([{ op: "add", id: 123, type: "text", data: { text: "bad" } }])).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  await edit([{ op: "add", id: "hero", type: "image", title: "Old title", data: { prompt: "knight" } }]);
+  await expect(edit([{ op: "update", id: "hero", data: null }])).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+  // Unpositioned children added inside the same group get distinct non-overlapping positions.
+  await edit([
+    { op: "add", id: "grp", type: "group", title: "Sprites", position: { x: 0, y: 0 }, width: 900, height: 800 },
+    { op: "add", id: "c1", type: "text", parentId: "grp", data: { text: "one" } },
+    { op: "add", id: "c2", type: "text", parentId: "grp", data: { text: "two" } },
+  ]);
+  const grpNodes = (await board()).data.board!.nodes;
+  const c1 = grpNodes.find((node) => node.id === "c1")!;
+  const c2 = grpNodes.find((node) => node.id === "c2")!;
+  expect(c1.position).toEqual({ x: 40, y: 60 });
+  expect(c2.position.y).toBeGreaterThan(c1.position.y + 180);
+
+  // Concurrent undo safety: renaming `hero`, then attaching a generated `assetId`, then undoing the rename preserves `assetId`.
+  const renamed = await edit([{ op: "update", id: "hero", title: "New title" }]);
+  await edit([{ op: "update", id: "hero", data: { assetId: "generated-asset-1" } }]);
+  await edit((renamed.data as { undo: unknown[] }).undo);
+  const afterUndo = (await board()).data.board!.nodes.find((node) => node.id === "hero")!;
+  expect(afterUndo.title).toBe("Old title");
+  expect(afterUndo.data.assetId).toBe("generated-asset-1");
 });

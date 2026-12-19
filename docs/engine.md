@@ -235,14 +235,15 @@ Pi's models, taking the models it lists when none are named; an image one
 ## Canvas
 
 The canvas keeps the old app's files in `.ohmygame/canvas/`, apart from the
-game's own. `omg canvas read` summarizes the canvas, `omg canvas
-edit` changes boards, `omg canvas boards` adds, renames, moves and removes
-them, `omg canvas gen` runs nodes, `omg canvas documents` and `omg canvas
-document` read and change its documents and the main design document agents
-follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gives a frontend one board whole
-(nodes, lines, the files they made, each node's latest run), and from then on
-`canvas.changed` says when the project's canvas files change, whoever changed
-them.
+game's own. `omg canvas read` summarizes the canvas, `omg canvas edit` changes
+boards, `omg canvas boards` adds, renames, moves and removes them, `omg canvas
+import` turns files into typed nodes, `omg canvas gen` runs media nodes in
+dependency order, `omg project design` sets the main Markdown design document
+agents follow (referenced directly by canvas `document` nodes), and `omg gen`
+puts what it makes on a board. `omg canvas board` gives a frontend one board
+whole (nodes, lines, the files they made, each node's latest run), and from
+then on `canvas.changed` says when the project's canvas files change, whoever
+changed them.
 
 ## Browser
 

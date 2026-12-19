@@ -493,16 +493,23 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
           if (oldest !== undefined) assetCacheRef.current.delete(oldest);
         }
       }
+      const prevBoardId = dataRef.current?.board?.id;
+      const sameBoard = Boolean(prevBoardId && result.board?.id === prevBoardId);
+      // Pin the resolved board ID after initial load so reordering boards never switches the user's open board.
+      if (!boardId && result.board?.id) {
+        boardIdRef.current = result.board.id;
+        setBoardId(result.board.id);
+      }
       dataRef.current = result;
       setData(result);
       const selectIds = pendingSelectionRef.current;
       const applyPending = Boolean(selectIds && result.board?.nodes.some((node) => selectIds.has(node.id)));
       if (applyPending) pendingSelectionRef.current = undefined;
       setNodes((before) => {
-        const next = toFlow(result, root, before);
+        const next = toFlow(result, root, sameBoard ? before : []);
         return applyPending && selectIds ? next.map((node) => ({ ...node, selected: selectIds.has(node.id) })) : next;
       });
-      setEdges((before) => lines(result.board, before));
+      setEdges((before) => lines(result.board, sameBoard ? before : []));
     } catch (cause) {
       if (req !== loadSeq.current || boardId !== boardIdRef.current || !mountedRef.current) return;
       // The board shown was removed (here or elsewhere): show the first.
@@ -731,7 +738,12 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         if (!edits) return;
         reloadAfterEdits.current.add(targetBoard);
         const result = await edit(edits, targetBoard);
-        if (result?.undo.length) log[from === "undo" ? "redo" : "undo"].push(result.undo);
+        if (!result) {
+          log[from].push(edits);
+          counted();
+          return;
+        }
+        if (result.undo.length) log[from === "undo" ? "redo" : "undo"].push(result.undo);
         counted();
       });
     },
@@ -873,6 +885,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       if (!current) return;
       setFailed(undefined);
       try {
+        // Ensure any queued prompt, model, or parameter edit finishes persisting before `canvas_gen` reads the board.
+        await queue.current;
         // A person's click is their yes; pass `force: true` so explicit UI runs always generate a fresh variant.
         const response = await client.call("canvas_gen", { board: current, nodes: nodeIds, force: true }, { wait: 0, yes: true });
         if ("error" in response) {
@@ -2078,10 +2092,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             />
           )}
         </ReactFlow>
-        {/* Always there, as OhMyGame's: it names the board even when there is one. */}
-        {data && board && current && (
+        {/* Always there, even on a brand-new blank canvas, so people can name or add boards right away. */}
+        {data && ((board && current) || (!data.boards.length && !data.issues.length)) && (
           <div className="canvas-board-picker">
-            <BoardMenu client={client} boards={data.boards} current={current} onPick={setBoardId} onFailed={say} />
+            <BoardMenu client={client} boards={data.boards} current={current} readOnly={phone} onPick={setBoardId} onFailed={say} />
           </div>
         )}
         {pickTarget && (

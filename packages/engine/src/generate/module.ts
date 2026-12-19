@@ -225,6 +225,8 @@ interface Placing {
   keep?: boolean;
   /** Deterministic input fingerprint recorded on `JobRecord.upstream` for deduplicating retries. */
   upstream?: Record<string, string>;
+  /** Fail the run if the output cannot be persisted onto its canvas node (used by `canvas_gen` so downstream nodes never read stale files). */
+  strictCanvas?: boolean;
 }
 
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
@@ -289,6 +291,12 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
   const root = await projectRoot(cwd);
   const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
+  const upstream =
+    placing.upstream ??
+    (await computeNodeFingerprint(root, media, choice, call, value).then(
+      (computed) => computed.upstream,
+      () => undefined,
+    ));
   let run: NodeRun | undefined;
   let note = "";
   try {
@@ -299,8 +307,10 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
         ...(value.node ? { node: value.node } : {}),
         ...(value.title ? { title: value.title } : {}),
         ...(context.jobId ? { jobId: context.jobId } : {}),
-        ...(placing.upstream ? { upstream: placing.upstream } : {}),
+        ...(upstream ? { upstream } : {}),
         ...(!placing.keep && value.images?.length ? { images: value.images, cwd } : {}),
+        ...(!placing.keep && value.videos?.length ? { videos: value.videos, cwd } : {}),
+        ...(!placing.keep && value.audios?.length ? { audios: value.audios, cwd } : {}),
       },
       NODE_TYPE[media],
       settings,
@@ -322,7 +332,20 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
   }
   recordMediaUsage(context.home, { project: root, media, model: choice.model, durationMs: Date.now() - startedAt });
   if (run) {
-    await finishRun(run, result.file ? { file: result.file, prompt: value.prompt ?? "" } : { error: "The model named no file" }).catch((cause: unknown) => (note = `\nNot put on the canvas: ${message(cause)}`));
+    if (!result.file) {
+      await finishRun(run, { error: "The model named no file" }).catch(() => {});
+      if (placing.strictCanvas) throw new EngineError("failed", "The model named no file");
+    } else {
+      try {
+        await finishRun(run, { file: result.file, prompt: value.prompt ?? "" });
+      } catch (cause) {
+        await finishRun(run, { error: `Generated ${relativePath(root, result.file)}, but could not attach it to canvas: ${message(cause)}` }).catch(() => {});
+        if (placing.strictCanvas) {
+          throw new EngineError("failed", `Generated ${relativePath(root, result.file)}, but could not attach it to canvas node ${run.nodeId}: ${message(cause)}`);
+        }
+        note = `\nNot put on the canvas: ${message(cause)}`;
+      }
+    }
   }
   const { file: _file, ...rest } = result;
   // What the picture is, so the agent needn't open it to check its size or background: each check is another request.
@@ -380,7 +403,13 @@ function runOrder(board: Board, ids: string[]): Map<string, string[]> {
 const AT_ONCE = 3;
 
 /** A node not run because one it reads failed. */
-class Skipped extends Error {}
+class Skipped extends Error {
+  readonly dependencies?: string[];
+  constructor(message: string, dependencies?: string[]) {
+    super(message);
+    this.dependencies = dependencies;
+  }
+}
 
 /** Stable JSON serialization with sorted object keys for deterministic input fingerprinting. */
 function canonicalJson(value: unknown): string {
@@ -635,6 +664,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     const running = new Set<Promise<unknown>>();
     // Active per-node runs keyed by `<root>\0<boardId>\0<nodeId>` so duplicate identical `canvas_gen` calls attach instead of double-billing.
     const activeNodeRuns = new Map<string, ActiveNodeRun>();
+    // Snapshot of the board and models approved during `canvas_gen.cost`, consumed by `canvas_gen.run` for the same `jobId` to prevent TOCTOU drift.
+    const approvedBatches = new Map<string, { boardId: string; models: Map<string, string>; free: boolean }>();
     const nodeRunKey = (root: string, boardId: string, nodeId: string) => `${root}\0${boardId}\0${nodeId}`;
     const onCanvas: typeof runOnCanvas = (...args) => {
       const work = runOnCanvas(...args);
@@ -736,6 +767,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             reusable.set(id, work);
             return work;
           };
+          const approvedModels = new Map<string, string>();
           const costs = await Promise.all(
             value.nodes.map(async (id) => {
               const node = board.nodes.find((candidate) => candidate.id === id);
@@ -744,6 +776,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               try {
                 const request = await nodeRequest(root, board, node, assets, true);
                 const choice = await chooseFor(media, request.model, context.cwd);
+                approvedModels.set(id, choice.model);
                 if (await checkReusable(id)) return { model: choice.model, free: true } satisfies Cost;
                 // As the run sends it: without the settings its model has no place for.
                 return await catalog.get(`gen_${media}`)?.cost?.(fitted(choice, request), context);
@@ -754,15 +787,22 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           );
           const known = costs.filter((cost): cost is Cost => !!cost);
           if (!known.length) return undefined;
+          const allFree = known.length === value.nodes.length && known.every((cost) => cost.free);
+          if (context.jobId) {
+            approvedBatches.set(context.jobId, { boardId, models: approvedModels, free: allFree });
+            context.signal.addEventListener("abort", () => approvedBatches.delete(context.jobId!), { once: true });
+          }
           if (value.nodes.length === 1) return known[0];
           const models = [...new Set(known.map((cost) => cost.model))];
-          return { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: known.length === value.nodes.length && known.every((cost) => cost.free) } satisfies Cost;
+          return { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: allFree } satisfies Cost;
         },
         async run(value, context) {
+          const approved = context.jobId ? approvedBatches.get(context.jobId) : undefined;
+          if (context.jobId) approvedBatches.delete(context.jobId);
           const root = await projectRoot(context.cwd ?? process.cwd());
           const index = await readIndex(root);
           if (!index) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
-          const boardId = chooseBoard(index, value.board);
+          const boardId = approved ? chooseBoard(index, approved.boardId) : chooseBoard(index, value.board);
           const board = await readBoard(root, boardId);
           for (const id of value.nodes) {
             const node = board.nodes.find((candidate) => candidate.id === id);
@@ -793,14 +833,14 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               const before = waits.get(id)!;
               const settled = await Promise.allSettled(before.map(runNode));
               const failed = before.filter((_, at) => settled[at]!.status === "rejected");
-              if (failed.length) throw new Skipped(`skipped: ${failed.join(", ")} failed`);
+              if (failed.length) throw new Skipped(`skipped: ${failed.join(", ")} failed`, failed);
               const outcome = await slot(async (): Promise<{ output: string } | { attach: Promise<CallResult> }> => {
                 if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
                 // Re-read the board inside the slot: earlier nodes or edits while queued may have changed or removed this node.
                 const now = await readBoard(root, boardId);
                 const node = now.nodes.find((candidate) => candidate.id === id);
                 if (!node) throw new Skipped("skipped: node was removed while the batch ran");
-                // The person said yes (or wasn't asked, it being free) to the models the nodes had when the batch began.
+                // The person said yes (or wasn't asked, it being free) to the models the nodes had when approved/started.
                 const was = board.nodes.find((candidate) => candidate.id === id)!;
                 if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");
                 const media = NODE_MEDIA[node.type]!;
@@ -811,10 +851,14 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 try {
                   const request = await nodeRequest(root, now, node, assets);
                   choice = await chooseFor(media, request.model, context.cwd);
+                  if (approved && approved.models.has(id) && choice.model !== approved.models.get(id)) {
+                    throw new Skipped("skipped: its model changed while the batch ran; run it again");
+                  }
                   asked = { ...fitted(choice, request), board: boardId, node: id };
                   call = entryInput(choice, asked);
                   catalog.validate(choice.entry, call);
                 } catch (cause) {
+                  if (cause instanceof Skipped) throw cause;
                   if (!context.signal.aborted) {
                     await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined).catch(() => {});
                     publish("canvas.changed", { project: root, board: boardId });
@@ -839,10 +883,17 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                     return { attach: attached };
                   }
                 }
+                // If approval was skipped because `cost()` expected a free/reusable run, never start a paid run without consent.
+                if (approved?.free) {
+                  const actualCost = await catalog.get(`gen_${media}`)?.cost?.(asked, context).catch(() => undefined);
+                  if (!actualCost?.free) {
+                    throw new EngineError("conflict", `Node ${id} changed after approval and now requires paid confirmation; run it again.`);
+                  }
+                }
                 if (activeNodeRuns.has(runKey)) throw new EngineError("conflict", `Node ${id} is already generating.`);
                 if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
                 const controller = new AbortController();
-                const activeWork = onCanvas(media, choice, call, asked, { ...context, cwd: root, signal: controller.signal }, { keep: true, upstream });
+                const activeWork = onCanvas(media, choice, call, asked, { ...context, cwd: root, signal: controller.signal }, { keep: true, upstream, strictCanvas: true });
                 const entry: ActiveNodeRun = { fingerprint, promise: activeWork, controller, waiters: 0 };
                 activeNodeRuns.set(runKey, entry);
                 void activeWork.catch(() => {}).finally(() => {
@@ -857,9 +908,28 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             return work;
           };
           const settled = await Promise.allSettled(value.nodes.map(runNode));
-          const lines = settled.map((outcome, at) => `${value.nodes[at]}: ${outcome.status === "fulfilled" ? outcome.value : outcome.reason instanceof Skipped ? outcome.reason.message : `failed: ${message(outcome.reason)}`}`);
+          const results = settled.map((outcome, at) => {
+            const node = value.nodes[at]!;
+            if (outcome.status === "fulfilled") return { node, status: "succeeded" as const, file: outcome.value };
+            if (outcome.reason instanceof Skipped) {
+              return {
+                node,
+                status: "skipped" as const,
+                reason: outcome.reason.message,
+                ...(outcome.reason.dependencies?.length ? { dependencies: outcome.reason.dependencies } : {}),
+              };
+            }
+            return { node, status: "failed" as const, error: message(outcome.reason) };
+          });
+          const lines = results.map((entry) =>
+            entry.status === "succeeded"
+              ? `${entry.node}: ${entry.file}`
+              : entry.status === "skipped"
+                ? `${entry.node}: ${entry.reason}`
+                : `${entry.node}: failed: ${entry.error}`,
+          );
           if (settled.every((outcome) => outcome.status === "rejected")) throw new EngineError("failed", lines.join("\n"));
-          return { text: lines.join("\n"), data: { board: boardId } };
+          return { text: lines.join("\n"), data: { board: boardId, results } };
         },
       }),
       defineEntry({
