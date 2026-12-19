@@ -791,6 +791,15 @@ export async function fakeModel(): Promise<FakeModel> {
     if (text.includes("run the cleanup") || text.includes("run it again")) return afterTool ? say(`Tool said: ${toolOutput}`) : call("bash", { command: "rm -rf build" });
     if (text.includes("write outside")) return afterTool ? say(`Tool said: ${toolOutput}`) : call("write", { path: "../outside.txt", content: "x\n" });
     if (text.includes("spend some money")) return afterTool ? say(`omg said: ${toolOutput.trim().split("\n").at(-1)}`) : call("bash", { command: "omg test slow 10" });
+    if (text.includes("ask choices"))
+      return afterTool
+        ? say(`Asked: ${toolOutput}`)
+        : call("ask_questions", {
+            questions: [
+              { question: "Which style?", header: "Style", options: [{ label: "Pixel art" }, { label: "Hand-drawn" }] },
+              { question: "Hero name?" },
+            ],
+          });
     if (text.includes("slow please")) {
       let line = 0;
       const timer = setInterval(() => {

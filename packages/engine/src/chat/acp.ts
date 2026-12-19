@@ -606,7 +606,7 @@ class AcpSession {
     if (record.method === "elicitation/create") {
       if (!this.#busy || this.#stopped) return reply({ action: "cancel" });
       const params: Message = record.params ?? {};
-      const parsed = params.mode === "form" || params.requestedSchema ? acpElicitationQuestions(params.requestedSchema) : undefined;
+      const parsed = params.mode !== "url" && (params.mode === "form" || params.requestedSchema) ? acpElicitationQuestions(params.requestedSchema) : undefined;
       if (!parsed) return reply({ action: "decline" });
       let answers: ChatQuestionAnswers | undefined;
       try {
@@ -697,7 +697,7 @@ class AcpSession {
         const known = this.#tools.get(id);
         const details = mergeTool(known, update);
         // Structured questions shown via `elicitation/create` are already rendered as a Questions card.
-        if (details.name === "ask_question") return;
+        if (isQuestionTool(details)) return;
         // Internal checklist tools duplicate ACP `plan` updates (which drive the TodoProgress bar).
         if (isTodoTool(details)) return;
         if (this.#planning && details.path && /\.md$/i.test(details.path)) this.#planFile = details.path;
@@ -753,13 +753,22 @@ function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
   };
 }
 
+const normalizeToolName = (value: string | undefined) => value?.trim().toLowerCase().replace(/[\s-]+/g, "_");
+
+const QUESTION_TOOL_NAMES = new Set(["ask_question", "ask_questions", "ask_user_question", "askuserquestion", "question"]);
+
+/** Question tools whose interactive card is already rendered via `elicitation/create`. */
+function isQuestionTool(call: ToolDetails): boolean {
+  if (call.kind && call.kind !== "other") return false;
+  return QUESTION_TOOL_NAMES.has(normalizeToolName(call.name) ?? "");
+}
+
 const TODO_TOOL_NAMES = new Set(["update_steps", "todo_write", "todowrite", "update_plan", "task_create", "task_update", "task_list", "task_get"]);
 
 /** Internal checklist/plan bookkeeping calls that duplicate ACP `plan` updates and shouldn't clutter the step list. */
 function isTodoTool(call: ToolDetails): boolean {
   if (call.kind && call.kind !== "other" && call.kind !== "plan") return false;
-  const normalize = (value: string | undefined) => value?.trim().toLowerCase().replace(/[\s-]+/g, "_");
-  return TODO_TOOL_NAMES.has(normalize(call.name) ?? "") || TODO_TOOL_NAMES.has(normalize(call.title) ?? "");
+  return TODO_TOOL_NAMES.has(normalizeToolName(call.name) ?? "") || TODO_TOOL_NAMES.has(normalizeToolName(call.title) ?? "");
 }
 
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
@@ -784,7 +793,7 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
     }
   }
   const rawAction: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
-  const normalizedTool = (nonEmpty(call.name) ?? suppliedTitle)?.toLowerCase().replace(/[\s-]+/g, "_");
+  const normalizedTool = normalizeToolName(nonEmpty(call.name) ?? suppliedTitle);
   const action: ChatStep["action"] =
     rawAction === "other" && where && normalizedTool && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)
       ? "read"
@@ -853,6 +862,36 @@ function resolveAcpPlanText(planned: string, touchedPlanFile: string | undefined
   return planned;
 }
 
+const isNullSchema = (value: unknown): boolean => Boolean(value && typeof value === "object" && (value as Message).type === "null");
+
+/** Resolves a JSON Schema `type` (including nullable `["string", "null"]` unions) to its single non-null type name. */
+function schemaType(raw: unknown): string | undefined {
+  if (typeof raw === "string") return raw === "null" ? undefined : raw;
+  if (!Array.isArray(raw)) return undefined;
+  const types = raw.filter((each): each is string => typeof each === "string" && each !== "null");
+  return types.length === 1 ? types[0] : undefined;
+}
+
+/** Unwraps a nullable `anyOf`/`oneOf` wrapper (e.g. `[{ type: "string", enum: [...] }, { type: "null" }]`) while keeping parent labels. */
+function unwrapNullableSchema(prop: Message): Message {
+  if (prop.type !== undefined) return prop;
+  const branches = Array.isArray(prop.anyOf) ? prop.anyOf : Array.isArray(prop.oneOf) ? prop.oneOf : undefined;
+  if (!branches || !branches.some(isNullSchema)) return prop;
+  const real = branches.filter((branch) => !isNullSchema(branch));
+  if (real.length !== 1 || !real[0] || typeof real[0] !== "object") return prop;
+  const inner = real[0] as Message;
+  if (inner.const !== undefined) return prop;
+  return {
+    ...inner,
+    ...(nonEmpty(prop.title) ? { title: prop.title } : {}),
+    ...(nonEmpty(prop.description) ? { description: prop.description } : {}),
+  };
+}
+
+const SCALAR_TYPES = new Set(["string", "number", "integer", "boolean"]);
+const isScalarChoice = (value: unknown): value is string | number | boolean =>
+  typeof value === "string" || (typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean";
+
 /**
  * Converts an ACP `elicitation/create` JSON Schema form (such as `agy`'s `ask_question` schema with `q1` + `q1_other`)
  * into OhMyGame's `ChatQuestion[]` and an encoder that maps selected labels back to schema values. Declines schemas
@@ -871,40 +910,53 @@ function acpElicitationQuestions(rawSchema: unknown): { questions: ChatQuestion[
   const questions: ChatQuestion[] = [];
   const encoders: Array<(answers: ChatQuestionAnswers, out: Record<string, unknown>) => void> = [];
   for (const key of primaryKeys) {
-    const prop = props[key];
-    if (!prop || typeof prop !== "object") return undefined;
-    if (prop.type !== "string" && prop.type !== "boolean" && prop.type !== "array") return undefined;
+    const rawProp = props[key];
+    if (!rawProp || typeof rawProp !== "object") return undefined;
+    const prop = unwrapNullableSchema(rawProp);
+    const propType = schemaType(prop.type);
+    if (prop.type !== undefined && propType === undefined) return undefined;
+    if (propType !== undefined && propType !== "array" && !SCALAR_TYPES.has(propType)) return undefined;
     const questionText = nonEmpty(prop.title) ?? nonEmpty(prop.description) ?? key;
     const otherKey = otherKeys.has(`${key}_other`) ? `${key}_other` : undefined;
-    const isArray = prop.type === "array";
-    const choiceSource = isArray && prop.items && typeof prop.items === "object" ? (prop.items as Message) : prop;
-    if (isArray && choiceSource.type && choiceSource.type !== "string") return undefined;
-    const oneOfList = Array.isArray(choiceSource.oneOf) ? choiceSource.oneOf : Array.isArray(choiceSource.anyOf) ? choiceSource.anyOf : undefined;
-    const enumList = Array.isArray(choiceSource.enum) ? choiceSource.enum : undefined;
+    const isArray = propType === "array";
+    const choiceSource = isArray && prop.items && typeof prop.items === "object" ? unwrapNullableSchema(prop.items as Message) : prop;
+    const choiceType = schemaType(choiceSource.type);
+    if (isArray && choiceSource.type !== undefined && (!choiceType || !SCALAR_TYPES.has(choiceType))) return undefined;
+    const rawOneOf = Array.isArray(choiceSource.oneOf) ? choiceSource.oneOf : Array.isArray(choiceSource.anyOf) ? choiceSource.anyOf : undefined;
+    const oneOfList = rawOneOf ? rawOneOf.filter((entry) => !isNullSchema(entry)) : undefined;
+    const rawEnum = Array.isArray(choiceSource.enum) ? (choiceSource.enum as unknown[]) : undefined;
+    const enumNames = Array.isArray(choiceSource.enumNames) && rawEnum && choiceSource.enumNames.length === rawEnum.length ? (choiceSource.enumNames as unknown[]) : undefined;
     const labelToValue = new Map<string, unknown>();
     const options: { label: string; description?: string }[] = [];
     if (oneOfList) {
+      if (!oneOfList.length) return undefined;
       for (const item of oneOfList as Message[]) {
-        if (!item || typeof item !== "object" || typeof item.const !== "string") return undefined;
-        const label = nonEmpty(item.title) ?? item.const;
+        if (!item || typeof item !== "object" || !isScalarChoice(item.const)) return undefined;
+        const label = nonEmpty(item.title) ?? String(item.const).trim();
+        if (!label || label.length > 2000) return undefined;
         if (labelToValue.has(label)) continue;
         labelToValue.set(label, item.const);
         options.push({ label, ...(nonEmpty(item.description) ? { description: nonEmpty(item.description) } : {}) });
       }
-    } else if (enumList) {
-      if (!enumList.every((value) => typeof value === "string")) return undefined;
-      for (const value of enumList as string[]) {
-        if (labelToValue.has(value)) continue;
-        labelToValue.set(value, value);
-        options.push({ label: value });
+    } else if (rawEnum) {
+      for (const [index, value] of rawEnum.entries()) {
+        if (value === null) continue;
+        if (!isScalarChoice(value)) return undefined;
+        const label = (enumNames ? nonEmpty(enumNames[index]) : undefined) ?? String(value).trim();
+        if (!label || label.length > 2000) return undefined;
+        if (labelToValue.has(label)) continue;
+        labelToValue.set(label, value);
+        options.push({ label });
       }
-    } else if (prop.type === "boolean") {
+      if (!options.length) return undefined;
+    } else if (propType === "boolean") {
       labelToValue.set("Yes", true);
       labelToValue.set("No", false);
       options.push({ label: "Yes" }, { label: "No" });
-    } else if (isArray) {
+    } else if (propType !== "string") {
       return undefined;
     }
+    if (options.length > 20) return undefined;
     const other = Boolean(otherKey) || options.length === 0;
     const header = nonEmpty(prop.description) && nonEmpty(prop.title) && prop.description.length <= 40 ? nonEmpty(prop.description) : undefined;
     questions.push({ id: key, question: questionText, ...(header ? { header } : {}), options, ...(isArray ? { multiple: true } : {}), other });

@@ -140,6 +140,48 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     writeFileSync(file, "notes\n");
     update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Write notes.txt", locations: [], status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
     say(id, "Wrote it.");
+  } else if (/questions url/.test(asked)) {
+    const answer = await ask("elicitation/create", {
+      sessionId: id,
+      mode: "url",
+      message: "Sign in via browser",
+      url: "https://example.com/auth",
+    });
+    say(id, `Elicited: ${JSON.stringify(answer)}`);
+  } else if (/questions rich/.test(asked)) {
+    update(id, { sessionUpdate: "tool_call", toolCallId: "q_tool", title: "Ask user", name: "question", kind: "other", status: "in_progress" });
+    const answer = await ask("elicitation/create", {
+      sessionId: id,
+      mode: "form",
+      message: "Clarify build options.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          env: {
+            type: ["string", "null"],
+            title: "Target environment?",
+            enum: ["staging", "prod"],
+            enumNames: ["Staging", "Production"],
+          },
+          count: {
+            title: "How many levels?",
+            anyOf: [
+              {
+                type: "integer",
+                oneOf: [
+                  { const: 1, title: "One" },
+                  { const: 3, title: "Three" },
+                ],
+              },
+              { type: "null" },
+            ],
+          },
+          note: { type: ["string", "null"], title: "Extra note?" },
+        },
+      },
+    });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "q_tool", status: "completed" });
+    say(id, `Elicited: ${JSON.stringify(answer)}`);
   } else if (/questions/.test(asked)) {
     const answer = await ask("elicitation/create", {
       sessionId: id,
