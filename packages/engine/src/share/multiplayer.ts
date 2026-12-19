@@ -25,7 +25,7 @@ type Rules = (typeof BUILT_IN)[number] | "custom" | "owner";
 const MIN_CLIENTS = 2;
 const MAX_CLIENTS = 8;
 const DEFAULT_CLIENTS = 4;
-const OWNER_TICK_MS = 100;
+const OWNER_TICK_MS = 50;
 /** The room client, and what a game's own rules and their tests import (with their types). */
 const ROOM_FILES: Record<string, string> = {
   "multiplayer.js": "@ohmygame/game-sdk/dist/browser/multiplayer.js",
@@ -120,7 +120,7 @@ export const multiplayerSetup = defineEntry({
     rules: Type.Union([...BUILT_IN, "custom", "owner"].map((name) => Type.Literal(name)), { description: "Who runs the game: gomoku, stones, arena, roam, custom (server/rules.ts) or owner" }),
     players: Type.Optional(Type.Integer({ minimum: MIN_CLIENTS, maximum: MAX_CLIENTS, description: "Seats in a room (default 4, or what the rules allow)" })),
     dropIn: Type.Optional(Type.Boolean({ description: "Players join a running round without an invitation (realtime only; roam's default)" })),
-    tick: Type.Optional(Type.Integer({ minimum: 20, maximum: 1000, description: "owner rooms: milliseconds between state updates (default 100)" })),
+    tick: Type.Optional(Type.Integer({ minimum: 20, maximum: 1000, description: "owner rooms: milliseconds between state updates (default 50)" })),
   }),
   async run(input, context) {
     const root = await projectRoot(context.cwd ?? process.cwd());
