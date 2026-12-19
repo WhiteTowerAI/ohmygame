@@ -1,13 +1,14 @@
 // The chat entries: what `omg chat …`, the web UI and agents call. The chats themselves are in chats.ts.
 import { createHash } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
-import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
 import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { imageExtension } from "../image/picture.ts";
 import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
@@ -247,6 +248,18 @@ function mentionContext(text: string, home: string, project: string, entries: En
   );
 }
 
+async function isDetectedPicture(file: string): Promise<boolean> {
+  const handle = await open(file, "r").catch(() => undefined);
+  if (!handle) return false;
+  try {
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(header, 0, 12, 0);
+    return Boolean(imageExtension(header.subarray(0, bytesRead)));
+  } finally {
+    await handle.close();
+  }
+}
+
 /**
  * Keeps the pictures sent with a message in the chat's folder, `.ohmygame/chats/<id>/files/`: a `data:` URL (from
  * a browser) or a file (from `omg chat send --images`, relative to `cwd`). Returns where they are now.
@@ -261,16 +274,21 @@ async function savePictures(project: string, chat: string, cwd: string, images: 
     const url = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/.exec(image);
     if (url) {
       bytes = Buffer.from(url[2]!, "base64");
-      extension = url[1] === "image/jpeg" ? ".jpg" : `.${url[1]!.slice(6)}`;
+      const detected = imageExtension(bytes);
+      if (!detected) throw new EngineError("invalid_input", "A picture must be PNG, JPEG, WebP or GIF.");
+      extension = detected;
     } else if (image.startsWith("data:")) throw new EngineError("invalid_input", "A picture must be PNG, JPEG, WebP or GIF.");
     else {
       const file = path.resolve(cwd, image);
-      extension = path.extname(file).toLowerCase();
-      if (!IMAGE_TYPES[extension]) throw new EngineError("invalid_input", `${image} isn't a PNG, JPEG, WebP or GIF picture.`);
+      const declared = path.extname(file).toLowerCase();
+      if (!IMAGE_TYPES[declared]) throw new EngineError("invalid_input", `${image} isn't a PNG, JPEG, WebP or GIF picture.`);
       const info = await stat(file).catch(() => undefined);
       if (!info?.isFile()) throw new EngineError("invalid_input", `There is no picture at ${image}.`);
       if (info.size > MAX_IMAGE_BYTES) throw new EngineError("invalid_input", `${image} is larger than 5 MB; send a smaller picture.`);
       bytes = await readFile(file);
+      const detected = imageExtension(bytes);
+      if (!detected) throw new EngineError("invalid_input", `${image} isn't a PNG, JPEG, WebP or GIF picture.`);
+      extension = detected;
     }
     if (bytes.length > MAX_IMAGE_BYTES) throw new EngineError("invalid_input", "A picture is larger than 5 MB; send a smaller one.");
     await mkdir(folder, { recursive: true });
@@ -312,7 +330,7 @@ async function saveFiles(project: string, chat: string, cwd: string, home: strin
     const saved: string[] = [];
     for (const file of found) {
       const extension = path.extname(file.name).toLowerCase();
-      if (IMAGE_TYPES[extension] && file.size <= MAX_IMAGE_BYTES && pictures.length < MAX_IMAGES) {
+      if (IMAGE_TYPES[extension] && file.size <= MAX_IMAGE_BYTES && pictures.length < MAX_IMAGES && (await isDetectedPicture(file.source))) {
         pictures.push(...(await savePictures(project, chat, cwd, [file.source])));
         if (file.uploaded) await rm(file.source, { force: true });
         continue;
@@ -845,6 +863,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           item: Type.String({ pattern: "^[0-9]+$", description: "Your message's number, as `omg chat show` lists it" }),
           text: Type.Optional(Type.String({ minLength: 1, description: "The message as it should be now; sent again as it was when absent" })),
           conflicts: Type.Optional(Type.Union([Type.Literal("keep"), Type.Literal("overwrite")], { description: "For files changed since a turn: keep them as they are, or overwrite them" })),
+          agent: agentInput,
           plan: Type.Optional(Type.Boolean({ description: "Run in plan mode (true) or normal mode (false); keeps the original message's mode when absent" })),
           model: modelInput,
           effort: effortInput,
@@ -853,13 +872,16 @@ export function chatModule(options: ChatOptions): EngineModule {
         }),
         async run(input, call) {
           const chat = await named(call.cwd, input.chat);
-          checkTurnOptions(chat.meta.agent, {
+          const switching = Boolean(input.agent && input.agent !== chat.meta.agent);
+          const targetAgent = input.agent ?? chat.meta.agent;
+          checkTurnOptions(targetAgent, {
             plan: input.plan,
-            model: input.model ?? chat.meta.model ?? undefined,
+            model: input.model ?? (switching ? undefined : chat.meta.model ?? undefined),
             effort: input.effort,
             speed: input.speed,
           });
           const turn = await chats.edit(chat, input.item, input.text, input.conflicts, (message) => call.progress(message), call.signal, {
+            ...(input.agent ? { agent: input.agent } : {}),
             ...(input.plan !== undefined ? { plan: input.plan } : {}),
             ...(input.model ? { model: input.model } : {}),
             ...(input.effort ? { effort: input.effort } : {}),

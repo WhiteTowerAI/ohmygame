@@ -50,7 +50,7 @@ pub async fn read_clipboard_files(webview: tauri::Webview) -> Result<serde_json:
     .map_err(|cause| cause.to_string())?
 }
 
-fn preview_mime(path: &Path) -> Option<&'static str> {
+fn extension_mime(path: &Path) -> Option<&'static str> {
     match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
@@ -58,6 +58,22 @@ fn preview_mime(path: &Path) -> Option<&'static str> {
         "gif" => Some("image/gif"),
         _ => None,
     }
+}
+
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
 }
 
 /// Iteratively counts regular files and sums their byte sizes inside `root` without following symlinks,
@@ -143,8 +159,9 @@ pub(crate) fn collect_dropped_entries(paths: &[PathBuf]) -> Vec<serde_json::Valu
         };
         let mut preview = None;
         if !dir && previews < MAX_DROP_PREVIEWS && size > 0 && size <= MAX_PREVIEW_BYTES {
-            if let Some(mime) = preview_mime(raw) {
+            if let Some(fallback) = extension_mime(raw) {
                 if let Some(bytes) = read_preview_bytes(raw) {
+                    let mime = sniff_image_mime(&bytes).unwrap_or(fallback);
                     preview = Some(format!("data:{mime};base64,{}", encode_base64(&bytes)));
                     previews += 1;
                 }
@@ -419,15 +436,17 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&folder).unwrap();
         let png = root.join("hero.png");
+        let misnamed_jpeg = root.join("wrong-ext.png");
         let txt = root.join("notes.txt");
         let video = root.join("gameplay.mp4");
         let missing = root.join("gone.mp4");
         fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(&misnamed_jpeg, b"\xff\xd8\xff\xe0\x00\x10JFIF").unwrap();
         fs::write(&txt, b"hello").unwrap();
         // Sparse 25 MB video: exceeds the old 20 MB base64 cap and must pass through as a disk path with zero reads.
         let video_file = File::create(&video).unwrap();
         video_file.set_len(25 * 1024 * 1024).unwrap();
-        let mut paths = vec![folder.clone(), folder.clone(), png.clone(), txt.clone(), video.clone(), missing];
+        let mut paths = vec![folder.clone(), folder.clone(), png.clone(), misnamed_jpeg.clone(), txt.clone(), video.clone(), missing];
         #[cfg(unix)]
         {
             let link = root.join("link.png");
@@ -437,9 +456,9 @@ mod tests {
 
         let entries = collect_dropped_entries(&paths);
         #[cfg(unix)]
-        assert_eq!(entries.len(), 5);
+        assert_eq!(entries.len(), 6);
         #[cfg(not(unix))]
-        assert_eq!(entries.len(), 4);
+        assert_eq!(entries.len(), 5);
         assert_eq!(entries[0]["name"], "机关纪元-web");
         assert_eq!(entries[0]["dir"], true);
         assert_eq!(entries[0]["count"], 0);
@@ -449,19 +468,21 @@ mod tests {
         assert_eq!(entries[1]["dir"], false);
         assert!(entries[1].get("count").is_none());
         assert!(entries[1]["preview"].as_str().unwrap().starts_with("data:image/png;base64,"));
-        assert_eq!(entries[2]["name"], "notes.txt");
-        assert_eq!(entries[2]["dir"], false);
-        assert_eq!(entries[2]["size"], 5);
-        assert!(entries[2].get("count").is_none());
-        assert!(entries[2].get("preview").is_none());
-        assert_eq!(entries[3]["name"], "gameplay.mp4");
+        assert_eq!(entries[2]["name"], "wrong-ext.png");
+        assert!(entries[2]["preview"].as_str().unwrap().starts_with("data:image/jpeg;base64,"));
+        assert_eq!(entries[3]["name"], "notes.txt");
         assert_eq!(entries[3]["dir"], false);
-        assert_eq!(entries[3]["size"], 25 * 1024 * 1024);
+        assert_eq!(entries[3]["size"], 5);
+        assert!(entries[3].get("count").is_none());
         assert!(entries[3].get("preview").is_none());
+        assert_eq!(entries[4]["name"], "gameplay.mp4");
+        assert_eq!(entries[4]["dir"], false);
+        assert_eq!(entries[4]["size"], 25 * 1024 * 1024);
+        assert!(entries[4].get("preview").is_none());
         #[cfg(unix)]
         {
-            assert_eq!(entries[4]["name"], "link.png");
-            assert!(entries[4].get("preview").is_none());
+            assert_eq!(entries[5]["name"], "link.png");
+            assert!(entries[5].get("preview").is_none());
         }
 
         let _ = fs::remove_dir_all(&root);

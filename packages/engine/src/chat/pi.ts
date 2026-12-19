@@ -352,7 +352,10 @@ const count = (value: unknown): number => (typeof value === "number" && Number.i
 
 /** The person's message as Pi's prompt: the text, a note on where the pictures are, and the pictures. */
 function promptOf(message: UserMessage, cwd: string): Message {
-  const images = message.images.map((file) => ({ type: "image", data: readFileSync(file).toString("base64"), mimeType: imageType(file) }));
+  const images = message.images.map((file) => {
+    const bytes = readFileSync(file);
+    return { type: "image", data: bytes.toString("base64"), mimeType: imageType(file, bytes) };
+  });
   return { message: message.text + attachedNote(message, cwd), ...(images.length ? { images } : {}) };
 }
 

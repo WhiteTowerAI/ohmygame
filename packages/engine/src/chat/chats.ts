@@ -1439,18 +1439,21 @@ export class Chats {
     conflicts: "keep" | "overwrite" | undefined,
     progress: (message: string) => void,
     signal: AbortSignal,
-    overrides: Pick<Outgoing, "plan" | "model" | "effort" | "speed"> = {},
+    overrides: Pick<Outgoing, "agent" | "plan" | "model" | "effort" | "speed"> = {},
   ): Promise<TurnResult> {
     const folded = foldedItems(chat.items.values());
     const item = chat.items.get(id);
     if (item?.kind !== "user" || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no message ${id} to go back to; \`omg chat show\` lists them.`);
     this.#mustBeFree(chat);
+    const switching = Boolean(overrides.agent && overrides.agent !== chat.meta.agent);
+    if (switching) this.#driver(overrides.agent);
     const visible = [...chat.items.values()].filter((each) => !folded.has(each.id));
     for (const changes of visible.filter((each) => Number(each.id) > Number(id) && each.kind === "changes" && !each.undone).reverse()) await this.undo(chat, changes.id, "undo", conflicts);
     await this.#closeAgent(chat);
     const earlier = visible.filter((each) => Number(each.id) < Number(id));
     // A message not noted as starting a turn (sent into one, or before turns were noted) has no point to fork at.
-    const from = chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) } : {};
+    // When switching agents at the rewind point, #switchAgent builds the fresh handoff for the new agent instead.
+    const from = switching ? {} : chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) } : {};
     chat.meta.session = null;
     chat.meta.fork = from.fork ?? null;
     chat.meta.handoff = from.handoff ?? null;
@@ -1464,7 +1467,8 @@ export class Chats {
     const images = (item.images ?? []).map((file) => path.join(chat.project, file));
     const files = (item.files ?? []).map((file) => path.join(chat.project, file));
     const folders = (item.folders ?? []).map((folder) => path.resolve(chat.project, folder));
-    const plan = overrides.plan !== undefined ? overrides.plan : Boolean(item.plan);
+    const targetPlans = Boolean(this.#drivers[overrides.agent ?? chat.meta.agent]?.plans);
+    const plan = overrides.plan !== undefined ? overrides.plan : Boolean(item.plan) && targetPlans;
     const result = await this.send(
       chat,
       {
@@ -1472,6 +1476,7 @@ export class Chats {
         images,
         ...(files.length ? { files } : {}),
         ...(folders.length ? { folders } : {}),
+        ...(switching ? { agent: overrides.agent } : {}),
         ...(plan ? { plan: true } : {}),
         ...(overrides.model ? { model: overrides.model } : {}),
         ...(overrides.effort ? { effort: overrides.effort } : {}),

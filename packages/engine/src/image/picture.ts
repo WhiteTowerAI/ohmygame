@@ -13,6 +13,7 @@ export interface Picture {
 }
 
 export type PictureType = "png" | "jpg" | "webp";
+export type ImageMime = "image/png" | "image/jpeg" | "image/webp" | "image/gif";
 
 /** The picture format of `bytes` from its magic bytes, or undefined when unrecognized. */
 export function pictureType(bytes: Uint8Array): PictureType | undefined {
@@ -45,6 +46,37 @@ export function pictureType(bytes: Uint8Array): PictureType | undefined {
   }
   return undefined;
 }
+
+/** Picture MIME type from its magic bytes (PNG, JPEG, WebP, or GIF), or undefined when unrecognized. */
+export function imageMime(bytes: Uint8Array): ImageMime | undefined {
+  const type = pictureType(bytes);
+  if (type) return type === "jpg" ? "image/jpeg" : `image/${type}`;
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return "image/gif";
+  }
+  return undefined;
+}
+
+const IMAGE_EXTENSIONS: Record<ImageMime, string> = {
+  "image/png": ".png",
+  "image/jpeg": ".jpg",
+  "image/webp": ".webp",
+  "image/gif": ".gif",
+};
+
+/** Canonical lowercase file extension (`.png`, `.jpg`, `.webp`, `.gif`) from `bytes`'s magic bytes. */
+export const imageExtension = (bytes: Uint8Array): string | undefined => {
+  const mime = imageMime(bytes);
+  return mime ? IMAGE_EXTENSIONS[mime] : undefined;
+};
 
 /** The orientation tag (0x0112) in a TIFF IFD0 block, if present and valid (1..8). */
 export function exifOrientation(tiff: Uint8Array): number | undefined {

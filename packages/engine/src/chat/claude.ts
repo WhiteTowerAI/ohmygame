@@ -614,7 +614,10 @@ class ClaudeSession {
       this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: flagSettings } });
     }
     const text = message.text + attachedNote(message, this.#cwd);
-    const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
+    const pictures = message.images.map((file) => {
+      const bytes = readFileSync(file);
+      return { type: "image", source: { type: "base64", media_type: imageType(file, bytes), data: bytes.toString("base64") } };
+    });
     const userRecord: Message = { type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } };
     if (this.#mode === "manual" && this.#modeReady) {
       const wait = this.#modeReady;

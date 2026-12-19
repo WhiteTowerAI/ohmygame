@@ -2970,6 +2970,42 @@ a.project-row-open {
   font-size: var(--text-xs);
 }
 
+/* Between-turn separator when the chat switches to another agent CLI. */
+.chat-switch-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: var(--space-3) 0 var(--space-4);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  user-select: none;
+}
+
+.chat-switch-divider::before,
+.chat-switch-divider::after {
+  content: "";
+  flex: 1 1 0;
+  height: 1px;
+  background: var(--color-border);
+}
+
+.chat-switch-divider-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chat-switch-divider-label svg {
+  flex: 0 0 auto;
+  opacity: 0.85;
+}
+
 /* What a chat went back from, folded where it went back; its messages read quieter than the conversation's. */
 .chat-show-earlier {
   display: flex;

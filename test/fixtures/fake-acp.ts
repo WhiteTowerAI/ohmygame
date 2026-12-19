@@ -233,7 +233,12 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     const outcome = answer.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
     update(id, { sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId, status: outcome === "reject" || outcome === "cancelled" ? "failed" : "completed" });
     say(id, `Told: ${outcome}`);
-  } else say(id, `You said: ${text}`);
+  } else {
+    const pictures = blocks
+      .filter((block) => block.type === "image")
+      .map((block) => `${String(block.mimeType)} ${Buffer.from(String(block.data ?? ""), "base64").length} B`);
+    say(id, `You said: ${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`);
+  }
   return { stopReason: "end_turn", usage };
 }
 
@@ -243,7 +248,7 @@ async function handle(record: Message): Promise<Message> {
     case "initialize":
       return {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: false, promptCapabilities: { image: false }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {}, delete: {} } },
+        agentCapabilities: { loadSession: false, promptCapabilities: { image: Boolean(process.env.FAKE_ACP_IMAGES) }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {}, delete: {} } },
         agentInfo: { name: "fake-acp", version: "1.2.3" },
         authMethods: [],
       };

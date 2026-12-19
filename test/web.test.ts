@@ -2030,6 +2030,51 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         step: { action: "mcp", server: "ohmygame", name: "canvas_gen" },
       }).label,
     ).toBe("Canvas generation failed");
+
+    // Agent-switch items sit between turns as their own divider instead of merging into the previous turn's entries
+    // (which would otherwise break splitTurn and collapse the previous turn's final reply into work-activity).
+    const { chatTurns, splitTurn } = await loadTsx<{
+      chatTurns: (items: Record<string, unknown>[], folded: Set<string>) => Array<{ user?: { id: string }; switched?: { id: string; agent: string; from: string }; rewound?: { id: string }; entries: unknown[] }>;
+      splitTurn: (entries: unknown[]) => { work: unknown[]; final: unknown[]; footer: unknown[] };
+    }>("../apps/web/src/pages/chat-thread.tsx");
+    const switchAt = "2026-12-19T10:00:00.000Z";
+    const switchedTurns = chatTurns(
+      [
+        { id: "1", at: switchAt, kind: "user", text: "first" },
+        { id: "2", at: switchAt, kind: "tool", title: "Read game.js", status: "done" },
+        { id: "3", at: switchAt, kind: "agent", text: "Done first." },
+        { id: "4", at: switchAt, kind: "usage", usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20 } },
+        { id: "5", at: switchAt, kind: "switched", agent: "codex", from: "claude" },
+        { id: "6", at: switchAt, kind: "user", text: "second" },
+        { id: "7", at: switchAt, kind: "agent", text: "Done second." },
+      ],
+      new Set(),
+    );
+    expect(switchedTurns).toHaveLength(3);
+    expect(switchedTurns[0]?.user?.id).toBe("1");
+    expect(switchedTurns[1]?.switched).toMatchObject({ id: "5", agent: "codex", from: "claude" });
+    expect(switchedTurns[2]?.user?.id).toBe("6");
+    const firstParts = splitTurn(switchedTurns[0]!.entries);
+    expect(firstParts.work).toHaveLength(1);
+    expect(firstParts.final).toHaveLength(1);
+    expect(firstParts.footer).toHaveLength(1);
+
+    // Consecutive switch dividers separated only by an empty failed retry (no assistant reply) collapse to the latest switch.
+    const collapsedTurns = chatTurns(
+      [
+        { id: "1", at: switchAt, kind: "user", text: "first" },
+        { id: "2", at: switchAt, kind: "agent", text: "Done first." },
+        { id: "3", at: switchAt, kind: "switched", agent: "antigravity", from: "claude" },
+        { id: "4", at: switchAt, kind: "user", text: "second" },
+        { id: "5", at: switchAt, kind: "note", about: "error", text: "Invalid image" },
+        { id: "6", at: switchAt, kind: "rewound", from: "4", edited: false },
+        { id: "7", at: switchAt, kind: "switched", agent: "codex", from: "antigravity" },
+        { id: "8", at: switchAt, kind: "user", text: "second" },
+        { id: "9", at: switchAt, kind: "agent", text: "Fixed." },
+      ],
+      new Set(["4", "5"]),
+    );
+    expect(collapsedTurns.filter((turn) => turn.switched).map((turn) => turn.switched?.id)).toEqual(["7"]);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

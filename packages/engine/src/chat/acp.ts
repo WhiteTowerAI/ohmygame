@@ -552,7 +552,12 @@ class AcpSession {
     const handoff = !control && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
     const images = this.#capabilities.promptCapabilities?.image === true;
     blocks.push({ type: "text", text: (planOnly ? PLAN_ONLY : "") + message.text + attachedNote(message, this.#start.cwd) + handoff });
-    if (images) for (const file of message.images) blocks.push({ type: "image", mimeType: imageType(file), data: (await readFile(file)).toString("base64") });
+    if (images) {
+      for (const file of message.images) {
+        const bytes = await readFile(file);
+        blocks.push({ type: "image", mimeType: imageType(file, bytes), data: bytes.toString("base64") });
+      }
+    }
     return blocks;
   }
 
