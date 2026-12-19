@@ -94,6 +94,7 @@ async function canvasContext(chat: Chat, board: string, selected: string[], fres
   const boardData = await readBoard(root, board).catch(() => undefined);
   const nodes = new Map(boardData?.nodes.map((node) => [String(node.id), node]) ?? []);
   const chosen = selected.filter((id) => nodes.has(id));
+  const boardTitle = oneLine(listed.name, 80);
   const canvas = { name: listed.name, selected: chosen.length };
   const revision = await boardRevision(root, index, board, boardData);
   const selectedKey = chosen.join("\0");
@@ -115,14 +116,14 @@ async function canvasContext(chat: Chat, board: string, selected: string[], fres
       ? `now has ${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. The selection shows what the message is about; it doesn't limit the work`
       : "cleared the node selection";
     return {
-      context: `\n\n(On canvas board "${listed.name}" (${board}), the person ${selectionNote}. The board itself is unchanged since you were last told.)`,
+      context: `\n\n(On canvas board "${boardTitle}" (${board}), the person ${selectionNote}. The board itself is unchanged since you were last told.)`,
       canvas,
       canvasStamp,
     };
   }
   const changed = before && before.board === board ? " The board changed since you were last told;" : "";
   return {
-    context: `\n\n(The person has canvas board "${listed.name}" (${board}) open${nodesNote}.${changed} canvas_read (\`omg canvas read --board ${board}\`) reads it.)`,
+    context: `\n\n(The person has canvas board "${boardTitle}" (${board}) open${nodesNote}.${changed} canvas_read (\`omg canvas read --board ${board}\`) reads it; pass \`--board ${board}\` on canvas reads, edits, imports and generations targeting this board.)`,
     canvas,
     canvasStamp,
   };
@@ -173,7 +174,7 @@ const MAX_ELEMENTS = 6;
  * writes it in the project; the Skills page or `omg skill move` makes it every project's.
  */
 /** With SAVE_SKILL when the Skill is the style of the selected canvas pictures, as OhMyGame's "Save as style Skill". */
-const SAVE_STYLE = `\n\n(This Skill is the art style of the pictures selected on the canvas, so agents can make new pictures in the same style: read the picture files (\`omg canvas read --nodes\` gives their paths) and describe the style exactly: the palette as hex values, line and outline, shading and lighting, proportions, texture, perspective, detail or pixel density, and what to avoid. Copy the pictures into the Skill's folder as style references and tell agents to pass them as reference pictures when generating. Add the prompts and models that made them if .ohmygame/assets.json records them.)`;
+const SAVE_STYLE = `\n\n(This Skill is the art style of the pictures selected on the canvas, so agents can make new pictures in the same style: read the picture files (\`omg canvas read --board <id> --nodes <ids>\` gives their paths) and describe the style exactly: the palette as hex values, line and outline, shading and lighting, proportions, texture, perspective, detail or pixel density, and what to avoid. Copy the pictures into the Skill's folder as style references and tell agents to pass them as reference pictures when generating. Add the prompts and models that made them if .ohmygame/assets.json records them.)`;
 const SAVE_SKILL = `\n\n(Save what this chat worked out as a Skill (in a new chat, the Skill its message describes), so an agent can do it the same way next time: a folder .agents/skills/<name>/ in the project, where <name> is lowercase letters, digits and hyphens, at most 64. It holds SKILL.md, starting with front matter: name: <name>, and description: one or two sentences, under 300 characters, on what it does and when to use it (agents read every Skill's description on every turn, the rest only when they use it); then the steps, rules and values that made it work, in plain Markdown, written for an agent. Put files it needs (palettes, reference pictures, scripts) beside SKILL.md in that folder and refer to them by relative path. No keys, secrets or absolute paths. If a Skill there is about the same thing, update it instead. When done, say the Skill's name.)`;
 
 /** What the agent is told about elements picked in the game, and how the chat names them (`<button> "Start"`). */

@@ -721,6 +721,12 @@ input.canvas-node-rename.canvas-group-name {
   left: var(--space-3);
 }
 
+.canvas-board-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .canvas-board-button {
   display: inline-flex;
   height: 28px;
@@ -734,6 +740,58 @@ input.canvas-node-rename.canvas-group-name {
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
+}
+
+.canvas-board-button.is-editing {
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: 0 0 0 1px var(--color-border-strong);
+  cursor: text;
+}
+
+.canvas-board-name {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-board-rename {
+  width: 168px;
+  min-width: 80px;
+  max-width: 240px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  user-select: text;
+}
+
+.canvas-board-edit {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  opacity: 0.45;
+  cursor: pointer;
+}
+
+.canvas-board-control:hover .canvas-board-edit,
+.canvas-board-control:focus-within .canvas-board-edit {
+  opacity: 1;
+}
+
+.canvas-board-edit:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
 }
 
 .canvas-board-button:hover,

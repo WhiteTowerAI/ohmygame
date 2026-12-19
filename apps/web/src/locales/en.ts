@@ -1566,7 +1566,7 @@ export default {
       mediaModels: { running: "Checking the models", done: "Checked the models", doneMany: "Checked the models" },
       canvasRead: { running: "Reading the canvas", done: "Read the canvas", doneMany: "Read the canvas" },
       canvasEdit: { running: "Editing the canvas", done: "Edited the canvas", doneMany: "Edited the canvas" },
-      canvasMedia: { running: "Generating on the canvas", done: "Generated on the canvas", doneMany: "Generated on the canvas" },
+      canvasMedia: { failed: "Canvas generation failed", running: "Generating on the canvas", done: "Generated on the canvas", doneMany: "Generated on the canvas" },
       webFetch: { running: "Reading a web page", done: "Read a web page", doneMany: "Read {{count}} web pages" },
       updatePlan: { running: "Updating the plan", done: "Updated the plan", doneMany: "Updated the plan" },
       installPlugin: { running: "Installing a plugin", done: "Installed a plugin", doneMany: "Installed {{count}} plugins" },

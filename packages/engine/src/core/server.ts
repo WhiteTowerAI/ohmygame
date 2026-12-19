@@ -309,7 +309,7 @@ export function createEngineServer(options: ServerOptions): Server {
     const value = first === undefined ? undefined : (input as Record<string, unknown>)[first];
     const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
     const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
-    const generation = chat && /^gen_(image|video|audio|3d)$/.test(name) ? { chat, linked: false } : undefined;
+    const generation = chat && (/^gen_(image|video|audio|3d)$/.test(name) || name === "canvas_gen") ? { chat, linked: false } : undefined;
     const surface: "cli" | "mcp" | "web" | "chat" = chat
       ? "chat"
       : typeof mcpHeader === "string" && mcpHeader
@@ -321,7 +321,7 @@ export function createEngineServer(options: ServerOptions): Server {
       name,
       async (signal, progress, jobId) => {
         const unchanged = inChat
-          ? await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {} }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress })
+          ? await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {}, jobId }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress })
           : undefined;
         if (unchanged) return unchanged;
         signal.throwIfAborted();
