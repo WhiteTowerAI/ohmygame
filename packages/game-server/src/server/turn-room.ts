@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/server/src/turn-room.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/turn-room.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { CloseCode, Room, type Client, type Deferred } from "@colyseus/core";
 import {
@@ -23,6 +23,7 @@ import {
   sameJson,
   stateChanges,
   type SnapshotDelta,
+  type StateChange,
   normalizeDisplayName,
   REALTIME_ACTIONS_PER_TICK,
   ROOM_MESSAGES_PER_SECOND,
@@ -185,6 +186,11 @@ export class GameRoom extends Room {
   private readonly superseded = new Set<string>();
   /** Dropped connections whose seat waits for them, by session. */
   private readonly reconnections = new Map<string, Deferred<Client>>();
+  /**
+   * Last state sent to each connection in a room with per-seat views, so realtime ticks
+   * send each seat only what changed in its own view instead of a full snapshot.
+   */
+  private readonly lastSentViews = new Map<string, { sequence: number; state: MultiplayerGameState }>();
   private readonly playerInputs = new Map<
     string,
     { input: RealtimeInput; at: number }
@@ -298,7 +304,7 @@ export class GameRoom extends Room {
     });
     // A page that missed a tick's changes, or has none to apply them to, asks for the whole room.
     this.onMessage("snapshot.request", (client) => {
-      client.send("snapshot", this.snapshotFor(this.controls.get(client.sessionId)));
+      this.sendFullSnapshot(client);
     });
     this.onMessage("host.reply", (client, value: unknown) => this.hostReply(client, value));
     this.onMessage("host.state", (client, value: unknown) => this.hostState(client, value));
@@ -374,6 +380,7 @@ export class GameRoom extends Room {
       // lost its saved room: it takes the seat the dropped connection was holding.
       this.controls.delete(held);
       this.reconnections.delete(held);
+      this.lastSentViews.delete(held);
       dropped.reject(new Error("The player joined again on another connection."));
     }
     const members = this.record.members.map((member) => ({ ...member }));
@@ -432,6 +439,7 @@ export class GameRoom extends Room {
     // would see a frozen game; release it now so the client learns it was closed. A
     // connection closed because its player is reconnecting keeps the seat for them.
     const reconnecting = this.superseded.delete(client.sessionId);
+    this.lastSentViews.delete(client.sessionId);
     if (code === CloseCode.WITH_ERROR && !reconnecting) {
       this.onLeave(client);
       return;
@@ -478,7 +486,7 @@ export class GameRoom extends Room {
           ? this.inviteCode || undefined
           : undefined,
     });
-    client.send("snapshot", this.snapshotFor(playerId));
+    this.sendFullSnapshot(client);
     // A host that reconnected stopped running the rules when it dropped.
     if (this.hosted && client.sessionId === this.hostSession)
       client.send("host", { active: true, state: this.record.snapshot.state, tickMs: this.services.adapter.tickMs });
@@ -486,6 +494,7 @@ export class GameRoom extends Room {
   onLeave(client: Client): void {
     const id = this.controls.get(client.sessionId);
     this.controls.delete(client.sessionId);
+    this.lastSentViews.delete(client.sessionId);
     if (!id || this.shuttingDown) return;
     const state = structuredClone(this.record.snapshot.state);
     const player = state.players.find((p) => p.playerId === id);
@@ -528,19 +537,33 @@ export class GameRoom extends Room {
   }
 
   /** Whether every seat and spectator sees the whole state, so one snapshot serves them all. */
+  private isSharedSnapshot(state = this.record.snapshot.state, views = this.record.views): boolean {
+    return !this.services.adapter.viewFor && !(this.hosted && views && state.game !== undefined);
+  }
   private get sharedSnapshot(): boolean {
-    return !this.services.adapter.viewFor && !(this.hosted && this.record.views && this.record.snapshot.state.game !== undefined);
+    return this.isSharedSnapshot();
+  }
+  /** What one seat may see; without a seat, what a spectator may see. */
+  private viewStateFor(playerId: string | undefined): MultiplayerGameState {
+    const state = this.record.snapshot.state;
+    const views = this.record.views;
+    if (this.hosted && views && state.game !== undefined) {
+      const game = views[playerId ?? ""] ?? views[""];
+      return { ...state, game: game ?? {} };
+    }
+    const { viewFor } = this.services.adapter;
+    return viewFor ? viewFor(structuredClone(state), playerId) : state;
+  }
+  /** Sends the full snapshot for this connection's seat and remembers it for later per-seat deltas. */
+  private sendFullSnapshot(client: Client, state = this.viewStateFor(this.controls.get(client.sessionId))): void {
+    const snapshot: MultiplayerSnapshot = { ...this.record.snapshot, state };
+    if (!this.sharedSnapshot)
+      this.lastSentViews.set(client.sessionId, { sequence: snapshot.sequence, state });
+    client.send("snapshot", snapshot);
   }
   /** What one seat may see; without a seat, what a spectator may see. */
   snapshotFor(playerId: string | undefined): MultiplayerSnapshot {
-    const snapshot = structuredClone(this.record.snapshot);
-    const views = this.record.views;
-    if (this.hosted && views && snapshot.state.game !== undefined) {
-      const game = views[playerId ?? ""] ?? views[""];
-      return { ...snapshot, state: { ...snapshot.state, game: structuredClone(game) ?? {} } };
-    }
-    const { viewFor } = this.services.adapter;
-    return viewFor ? { ...snapshot, state: viewFor(snapshot.state, playerId) } : snapshot;
+    return structuredClone({ ...this.record.snapshot, state: this.viewStateFor(playerId) });
   }
   authorizedSnapshot(userId: string): MultiplayerSnapshot {
     const member = this.record.members.find(
@@ -620,7 +643,7 @@ export class GameRoom extends Room {
     if (answered()) return;
     if (value.expectedSequence !== this.record.snapshot.sequence) {
       reject("sequence_conflict", "The room state changed. Try again.");
-      client.send("snapshot", this.snapshotFor(this.controls.get(client.sessionId)));
+      this.sendFullSnapshot(client);
       return;
     }
     // Only closing the room needs no rules; the hosting player applies every other command.
@@ -836,7 +859,13 @@ export class GameRoom extends Room {
     const acks = state.players.map((player) => this.lastInputId.get(player.playerId) ?? -1);
     // A snapshot from anything but a tick carries no acks; it counts as none read.
     const acked = this.record.snapshot.acks ?? this.record.snapshot.state.players.map(() => -1);
-    if (sameJson(state, this.record.snapshot.state) && sameJson(acks, acked)) return;
+    let changes: StateChange[] | undefined;
+    if (this.sharedSnapshot) {
+      changes = stateChanges(this.record.snapshot.state, state);
+      if (!changes.length && sameJson(acks, acked)) return;
+    } else if (sameJson(state, this.record.snapshot.state) && sameJson(acks, acked)) {
+      return;
+    }
     // Realtime games close on service restart, so only the terminal state needs a disk write.
     this.commit(
       state,
@@ -846,7 +875,7 @@ export class GameRoom extends Room {
       state.phase === "finished",
       true,
       this.record.members,
-      { tick: true, acks },
+      { tick: true, acks, ...(changes ? { changes } : {}) },
     );
   }
   /** Whether enough seats are connected for the rules to play a round. */
@@ -1264,9 +1293,10 @@ export class GameRoom extends Room {
     members = this.record.members,
     /**
      * views and fromHost: a hosting player's answer. tick: a realtime tick, which the snapshot
-     * alone reports; acks: the inputId each seat's tick read, in seat order.
+     * alone reports; acks: the inputId each seat's tick read, in seat order; changes: precomputed
+     * diff for shared snapshots so tick() does not diff the same state twice.
      */
-    host: { views?: HostViews; fromHost?: boolean; tick?: boolean; acks?: number[] } = {},
+    host: { views?: HostViews; fromHost?: boolean; tick?: boolean; acks?: number[]; changes?: StateChange[] } = {},
   ): void {
     const now = Date.now();
     const previous = this.record.snapshot;
@@ -1303,20 +1333,41 @@ export class GameRoom extends Room {
     if (state.phase === "closed" && !this.locked) void this.lock();
     // Without per-seat views every connection sees the same snapshot: encode it once. A
     // realtime tick sends only what changed since the snapshot before, which they all hold.
-    if (this.sharedSnapshot && host.tick) {
-      const delta: SnapshotDelta = {
-        roomId: record.snapshot.roomId,
-        sequence: record.snapshot.sequence,
-        base: previous.sequence,
-        serverTime: record.snapshot.serverTime,
-        changes: stateChanges(previous.state, record.snapshot.state),
-        ...(host.acks ? { acks: host.acks } : {}),
-      };
-      this.broadcast("snapshot.delta", delta);
-    } else if (this.sharedSnapshot) this.broadcast("snapshot", record.snapshot);
-    else
-      for (const client of this.clients)
-        client.send("snapshot", this.snapshotFor(this.controls.get(client.sessionId)));
+    if (this.sharedSnapshot) {
+      if (this.lastSentViews.size) this.lastSentViews.clear();
+      if (host.tick) {
+        const delta: SnapshotDelta = {
+          roomId: record.snapshot.roomId,
+          sequence: record.snapshot.sequence,
+          base: previous.sequence,
+          serverTime: record.snapshot.serverTime,
+          changes: host.changes ?? stateChanges(previous.state, record.snapshot.state),
+          ...(host.acks ? { acks: host.acks } : {}),
+        };
+        this.broadcast("snapshot.delta", delta);
+      } else this.broadcast("snapshot", record.snapshot);
+    } else if (host.tick) {
+      for (const client of this.clients) {
+        const nextState = this.viewStateFor(this.controls.get(client.sessionId));
+        const prev = this.lastSentViews.get(client.sessionId);
+        if (prev && prev.sequence === previous.sequence) {
+          const delta: SnapshotDelta = {
+            roomId: record.snapshot.roomId,
+            sequence: record.snapshot.sequence,
+            base: previous.sequence,
+            serverTime: record.snapshot.serverTime,
+            changes: stateChanges(prev.state, nextState),
+            ...(host.acks ? { acks: host.acks } : {}),
+          };
+          this.lastSentViews.set(client.sessionId, { sequence: record.snapshot.sequence, state: nextState });
+          client.send("snapshot.delta", delta);
+        } else {
+          this.sendFullSnapshot(client, nextState);
+        }
+      }
+    } else {
+      for (const client of this.clients) this.sendFullSnapshot(client);
+    }
     // A realtime tick changes the state many times a second; its snapshot says it all, and an
     // event beside each would add about a sixth to what every player receives.
     if (!(host.tick && type === "state.updated"))
@@ -1468,10 +1519,17 @@ export class GameRoom extends Room {
     )
       return;
     const state = mergeHostState(message.state, this.record.snapshot.state);
-    if (sameJson(state, this.record.snapshot.state)) return;
+    let changes: StateChange[] | undefined;
+    if (this.isSharedSnapshot(state, (message.views as HostViews | undefined) ?? this.record.views)) {
+      changes = stateChanges(this.record.snapshot.state, state);
+      if (!changes.length) return;
+    } else if (sameJson(state, this.record.snapshot.state)) {
+      return;
+    }
     // Like the service's own tick, only the end of a round needs a disk write.
     this.commit(state, state.phase === "finished" ? "room.finished" : "state.updated", {}, undefined, state.phase === "finished", true, this.record.members, {
       ...(message.views ? { views: message.views as HostViews } : {}),
+      ...(changes ? { changes } : {}),
       fromHost: true,
       tick: true,
     });

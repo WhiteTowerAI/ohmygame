@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/server/src/game-data-routes.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/game-data-routes.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
 import { timingSafeEqual } from "node:crypto";
 import express, { type Application, type Request, type Response } from "express";
 import {

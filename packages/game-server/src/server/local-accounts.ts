@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/server/src/local-accounts.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/local-accounts.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
 import { createHash, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import express, { type Application, type Request, type Response } from "express";
 import { exportJWK, SignJWT } from "jose";
