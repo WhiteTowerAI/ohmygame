@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/server/src/store.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/store.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
 import { DatabaseSync } from "node:sqlite";
 import type {
   MultiplayerManifestConfig,

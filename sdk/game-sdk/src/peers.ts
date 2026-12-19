@@ -46,6 +46,8 @@ export interface PeerHooks {
   state(from: string, packet: unknown): void;
   /** A message packet straight from a player. */
   message(from: string, packet: unknown): void;
+  /** @internal Called when direct peer connectivity changes (a peer opens, drops, or membership changes). */
+  onStatusChange?(): void;
 }
 
 interface Peer {
@@ -96,10 +98,18 @@ export class PeerMesh {
     return false;
   }
 
+  /** @internal Whether every other player in the room is currently reached directly. */
+  get allOpen(): boolean {
+    if (!this.wanted.size) return false;
+    for (const id of this.wanted) if (this.peers.get(id)?.status !== "open") return false;
+    return true;
+  }
+
   /** The players in the room now: connects to new ones, drops those gone. */
   update(players: readonly string[]): void {
     const me = this.hooks.playerId();
     if (!this.available || me === undefined) return;
+    const wasAllOpen = this.allOpen;
     const others = players.filter((id) => id !== me);
     this.wanted = new Set(others.length < P2P_MAX_PLAYERS ? others : []);
     for (const id of [...this.peers.keys()]) if (!this.wanted.has(id)) this.drop(id);
@@ -107,6 +117,7 @@ export class PeerMesh {
     const now = Date.now();
     for (const id of this.wanted)
       if (me < id && !this.peers.has(id) && (this.failed.get(id) ?? 0) <= now) void this.offer(id);
+    this.notifyAllOpen(wasAllOpen);
   }
 
   /** Connection setup another player sent through the service. */
@@ -211,8 +222,10 @@ export class PeerMesh {
     };
     const opened = () => {
       if (this.peers.get(id) !== peer || states.readyState !== "open" || messages.readyState !== "open") return;
+      const wasAllOpen = this.allOpen;
       peer.status = "open";
       clearTimeout(peer.timeout);
+      this.notifyAllOpen(wasAllOpen);
     };
     states.onopen = opened;
     messages.onopen = opened;
@@ -250,8 +263,15 @@ export class PeerMesh {
 
   /** Gives up a connection; the offering page tries again after P2P_RETRY_MS. */
   private fail(id: string): void {
+    const wasAllOpen = this.allOpen;
     this.drop(id);
     if (this.wanted.has(id)) this.failed.set(id, Date.now() + P2P_RETRY_MS);
+    this.notifyAllOpen(wasAllOpen);
+  }
+
+  /** @internal Notifies only when `allOpen` actually flips, avoiding spurious pacer resets. */
+  private notifyAllOpen(before: boolean): void {
+    if (this.allOpen !== before) this.hooks.onStatusChange?.();
   }
 
   private drop(id: string): void {

@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/server/src/index.ts (without dev.ts) at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/index.ts (without dev.ts) at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
 export { createMultiplayerServer, type MultiplayerServerOptions } from "./service.ts";
 export { compileGame } from "./define-game.ts";
 export { ConflictError, MemoryGameDataStore, QuotaError, type GuestMerge, type ServerStore } from "./game-data.ts";

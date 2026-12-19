@@ -4,7 +4,7 @@ import { init, isOhMyGameError, OhMyGameError, shareUrl } from "@ohmygame/game-s
 import { createMultiplayerClient, MultiplayerClient, Smoother } from "@ohmygame/game-sdk/multiplayer";
 import { ROOM_MESSAGES_PER_SECOND, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { TickClock, TickPacer } from "../game-sdk/src/pacing.js";
-import { OWNER_DIRECT_INTERVAL_MS, OwnerSession } from "../game-sdk/src/owner.js";
+import { OWNER_DIRECT_INTERVAL_MS, OWNER_P2P_KEEPALIVE_MS, OwnerSession } from "../game-sdk/src/owner.js";
 import { DEFAULT_ICE_SERVERS, P2P_CONNECT_TIMEOUT_MS, P2P_MAX_PLAYERS, P2P_RETRY_MS, PeerMesh } from "../game-sdk/src/peers.js";
 import { FakePeerConnection } from "./fake-peer-connection.js";
 
@@ -529,6 +529,24 @@ describe("smoothing other players between updates", () => {
     smoother.delete("b");
     expect(smoother.get("b", 0)).toBeUndefined();
   });
+
+  it("adapts interpolation delay to jittery arrivals unless delayMs is fixed", () => {
+    const adaptive = new Smoother({ intervalMs: 50 });
+    const fixed = new Smoother({ intervalMs: 50, delayMs: 50 });
+    // Feed jittery arrival gaps (alternating 20 ms and 80 ms around a 50 ms tick).
+    let at = 0;
+    for (let i = 0; i < 12; i++) {
+      const x = i * 5;
+      adaptive.push("p", { x }, at);
+      fixed.push("p", { x }, at);
+      at += i % 2 === 0 ? 20 : 80;
+    }
+    const lastAt = at - 80; // last pushed sample timestamp (i = 11 -> x = 55)
+    // 65 ms after the last sample (a 15 ms late packet): fixed delay (50 ms) runs dry and extrapolates past 55,
+    // while the adaptive smoother stays inside the buffered history without overshooting.
+    expect(fixed.get("p", lastAt + 65)!.x).toBeGreaterThan(55);
+    expect(adaptive.get("p", lastAt + 65)!.x).toBeLessThanOrEqual(55);
+  });
 });
 
 describe("timing sends to the service's tick", () => {
@@ -670,6 +688,54 @@ describe("owner rooms connected straight between pages", () => {
     }
   });
 
+  it("throttles server flushes to keepalive when all peers are open, wakes on drop, and skips stale frames", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    try {
+      vi.setSystemTime(0);
+      let allOpen = true;
+      let shows = 0;
+      const sent: unknown[] = [];
+      const direct: unknown[] = [];
+      const owner = new OwnerSession({
+        send: (type, value) => sent.push({ type, value }),
+        sendDirect: (packet) => direct.push(packet),
+        allPeersOpen: () => allOpen,
+        show: () => { shows++; },
+        playerId: () => "me",
+        tickMs: () => 50,
+        clock: new TickClock(() => 50),
+      });
+      owner.sync({ round: 1, players: { b: { x: 0 } }, shared: {}, seqs: { b: 1 } });
+      shows = 0;
+      // Direct update from b advances version to 5; an older server frame (seq 4) must not trigger show().
+      owner.direct("b", { round: 1, seq: 5, state: { x: 5 } });
+      expect(shows).toBe(1);
+      owner.frame({ round: 1, players: { b: { set: { x: 4 }, seq: 4 } } });
+      expect(shows).toBe(1);
+
+      // Continuously changing own state over 600 ms while all peers are open:
+      // direct WebRTC gets ~18 updates (every 33 ms), while server gets only the initial flush (throttled to 1000 ms keepalive).
+      for (let t = 0; t < 600; t += 20) {
+        owner.setState({ x: t });
+        vi.advanceTimersByTime(20);
+      }
+      expect(direct.length).toBeGreaterThanOrEqual(15);
+      expect(sent).toHaveLength(1);
+
+      // Once a peer drops, wakeServer() cancels the keepalive wait and immediately flushes to the server.
+      allOpen = false;
+      owner.wakeServer();
+      expect(sent).toHaveLength(2);
+      // After another keepalive window with allOpen=true, server gets a keepalive flush.
+      allOpen = true;
+      owner.setState({ x: 999 });
+      vi.advanceTimersByTime(OWNER_P2P_KEEPALIVE_MS + 50);
+      expect(sent).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("connects two pages, the lower ID offering, and passes packets both ways", async () => {
     FakePeerConnection.reset();
     const got: { to: string; channel: string; from: string; packet: unknown }[] = [];
@@ -690,6 +756,8 @@ describe("owner rooms connected straight between pages", () => {
     a.update(["a", "b"]);
     expect(a.status()).toEqual({ b: "connecting" });
     await vi.waitFor(() => expect([a.status(), b.status()]).toEqual([{ b: "open" }, { a: "open" }]));
+    expect(a.allOpen).toBe(true);
+    expect(b.allOpen).toBe(true);
     const [offer] = [...FakePeerConnection.all.values()];
     expect(offer!.configuration.iceServers).toEqual(DEFAULT_ICE_SERVERS);
     a.sendState({ round: 1, seq: 1, state: { x: 1 } });
@@ -701,7 +769,9 @@ describe("owner rooms connected straight between pages", () => {
     // forgets the player once its own room shows them gone.
     a.update(["a"]);
     expect(a.status()).toEqual({});
+    expect(a.allOpen).toBe(false);
     await vi.waitFor(() => expect(b.status()).toEqual({ a: "failed" }));
+    expect(b.allOpen).toBe(false);
     b.update(["b"]);
     expect(b.status()).toEqual({});
     // Rooms larger than P2P_MAX_PLAYERS connect none.

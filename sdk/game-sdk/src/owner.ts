@@ -12,6 +12,7 @@ import {
   isOwnerState,
   isOwnerSync,
   isRecord,
+  sameJson,
   type OwnerPatch,
   type OwnerSharedChange,
 } from "./multiplayer-protocol.js";
@@ -26,6 +27,11 @@ export const OWNER_SHARED_TIMEOUT_MS = 5000;
 const SEQ_RESUME_GAP = 100;
 /** States sent straight to other pages go out at most this often; the newest one wins. */
 export const OWNER_DIRECT_INTERVAL_MS = 33;
+/**
+ * When every other player in the room is reached directly over WebRTC, the service copy
+ * only needs a low-frequency keepalive for late joiners and reconnects.
+ */
+export const OWNER_P2P_KEEPALIVE_MS = 1000;
 
 /** A player's whole state sent straight from their page to another. */
 export interface OwnerDirectState {
@@ -38,6 +44,8 @@ export interface OwnerHooks {
   send(type: "owner.state" | "owner.shared", value: unknown): void;
   /** Sends this page's whole state straight to the players it reaches directly, if any. */
   sendDirect?(packet: OwnerDirectState): void;
+  /** Whether every other connected player is currently reached directly over WebRTC. */
+  allPeersOpen?(): boolean;
   /** The round changed: show it. */
   show(): void;
   playerId(): string | undefined;
@@ -73,7 +81,14 @@ export class OwnerSession {
   private directTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly hooks: OwnerHooks) {
-    this.pacer = new TickPacer(hooks.clock, hooks.tickMs, () => this.flush());
+    this.pacer = new TickPacer(hooks.clock, () => this.serverTickMs(), () => this.flush());
+  }
+
+  /** Resumes normal server-tick pacing right away when a direct peer connection drops or someone joins. */
+  wakeServer(): void {
+    if (!this.active || this.hooks.allPeersOpen?.()) return;
+    this.pacer.stop();
+    this.pacer.wake();
   }
 
   /** Whether a round is running and this page has it. */
@@ -114,6 +129,7 @@ export class OwnerSession {
   frame(value: unknown): void {
     if (!isOwnerFrame(value) || value.round !== this.round) return;
     const me = this.hooks.playerId();
+    let changed = false;
     for (const [id, patch] of Object.entries(value.players ?? {})) {
       if (id === me || !isRecord(patch)) continue;
       // A newer state already came straight from the player's page. A patch builds on the
@@ -125,16 +141,17 @@ export class OwnerSession {
       if (Array.isArray(patch.delete)) for (const key of patch.delete) if (typeof key === "string") delete next[key];
       this.others.set(id, next);
       if (seq !== undefined) this.versions.set(id, seq);
+      changed = true;
     }
     for (const id of value.left ?? [])
       if (typeof id === "string") {
-        this.others.delete(id);
+        if (this.others.delete(id)) changed = true;
         this.versions.delete(id);
         this.departed.add(id);
       }
     // The service sends frames on its tick.
     this.hooks.clock.arrived();
-    this.hooks.show();
+    if (changed) this.hooks.show();
   }
 
   /** A player's whole state straight from their page, shown if it is newer than what this page has. */
@@ -229,12 +246,17 @@ export class OwnerSession {
     else this.directTimer = setTimeout(send, wait);
   }
 
+  private serverTickMs(): number {
+    const tick = this.hooks.tickMs();
+    return this.hooks.allPeersOpen?.() ? Math.max(tick, OWNER_P2P_KEEPALIVE_MS) : tick;
+  }
+
   /** Sends the keys of this page's state that changed since the service last had it; whether there were any. */
   private flush(): boolean {
     if (!this.active) return false;
     const patch: OwnerPatch = {};
     for (const [key, value] of Object.entries(this.own))
-      if (JSON.stringify(value) !== JSON.stringify(this.sent[key])) (patch.set ??= {})[key] = value;
+      if (!sameJson(value, this.sent[key])) (patch.set ??= {})[key] = value;
     for (const key of Object.keys(this.sent)) if (!Object.hasOwn(this.own, key)) (patch.delete ??= []).push(key);
     if (!patch.set && !patch.delete) return false;
     patch.seq = this.seq;

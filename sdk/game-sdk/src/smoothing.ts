@@ -51,10 +51,16 @@ interface Track {
   samples: Sample[];
   shown?: Values;
   shownAt?: number;
+  /** EWMA arrival-interval jitter in milliseconds, for adapting interpolation delay on jittery links. */
+  jitter: number;
+  /** Effective interpolation delay in milliseconds for this track when delayMs was not fixed. */
+  delayMs: number;
 }
 
 /** The most updates kept per key: interpolation needs the two around its time. */
 const SAMPLES_KEPT = 8;
+/** Upper bound for automatic jitter-adapted interpolation delay when delayMs is omitted. */
+const MAX_ADAPTIVE_DELAY_MS = 250;
 
 const now = () => (typeof performance === "undefined" ? Date.now() : performance.now());
 
@@ -66,10 +72,13 @@ export class Smoother {
   private readonly maxExtrapolateMs: number;
   private readonly snapDistance: number;
   private readonly angles: ReadonlySet<string>;
+  /** @internal */
+  private readonly adaptiveDelay: boolean;
 
   constructor(options: SmoothingOptions = {}) {
     const interval = positive(options.intervalMs, 50);
     this.mode = options.mode ?? "interpolate";
+    this.adaptiveDelay = this.mode === "interpolate" && options.delayMs === undefined;
     this.delayMs = nonNegative(options.delayMs, interval);
     this.smoothMs = nonNegative(options.smoothMs, 50);
     this.maxExtrapolateMs = nonNegative(options.maxExtrapolateMs, interval);
@@ -86,10 +95,21 @@ export class Smoother {
     const fields: Values = {};
     for (const [field, value] of Object.entries(values)) if (Number.isFinite(value)) fields[field] = value;
     let track = this.tracks.get(key);
-    if (!track) this.tracks.set(key, (track = { samples: [] }));
+    if (!track) this.tracks.set(key, (track = { samples: [], jitter: 0, delayMs: this.delayMs }));
     const last = track.samples.at(-1);
     if (last) {
       if (at < last.at) at = last.at;
+      if (this.adaptiveDelay) {
+        const dt = at - last.at;
+        // Ignore duplicate timestamps and long pauses (e.g. backgrounded tab) when estimating link jitter.
+        if (dt > 0 && dt <= this.delayMs * 5) {
+          const deviation = Math.abs(dt - this.delayMs);
+          track.jitter += (deviation - track.jitter) * (deviation > track.jitter ? 0.25 : 0.05);
+          const maxDelay = Math.max(this.delayMs, Math.min(MAX_ADAPTIVE_DELAY_MS, this.delayMs * 3));
+          const targetDelay = Math.min(maxDelay, this.delayMs + track.jitter * 1.5);
+          track.delayMs += (targetDelay - track.delayMs) * (targetDelay > track.delayMs ? 0.25 : 0.05);
+        }
+      }
       for (const field of this.angles)
         if (field in fields && field in last.values) fields[field] = last.values[field]! + shortArc(fields[field]! - last.values[field]!);
       if (distance(last.values, fields, this.angles) > this.snapDistance) {
@@ -107,7 +127,7 @@ export class Smoother {
     const last = track?.samples.at(-1);
     if (!track || !last) return undefined;
     let values: Values;
-    if (this.mode === "interpolate") values = this.interpolate(track.samples, time - this.delayMs);
+    if (this.mode === "interpolate") values = this.interpolate(track.samples, time - track.delayMs);
     else {
       const target = this.mode === "extrapolate" ? this.ahead(track.samples, time) : last.values;
       values = this.ease(track, target, time);
