@@ -193,6 +193,8 @@ describe("before the engine runs", () => {
       expect(usageData.subscription).toMatchObject({ current: { plan_name: "Plus" }, quota: { total: 30, used: 4.5 } });
       // Subscription, plans, checkout, and billing portal entries end-to-end through the Rust CLI.
       expect(await runAsync({ home: other, env }, ["account", "subscription"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
+      expect(await runAsync({ home: other, env }, ["account", "subscription", "--reconcile"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
+      expect(cloud.reconcileCalls).toBeGreaterThanOrEqual(1);
       expect(await runAsync({ home: other, env }, ["account", "plans"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus") });
       expect(await runAsync({ home: other, env }, ["account", "checkout", "7", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://checkout.stripe.com/c/pay/cs_test_7" });
       expect(await runAsync({ home: other, env }, ["account", "billing", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://billing.stripe.com/p/session/bps_test_123" });

@@ -1595,7 +1595,7 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
   const urlMatch = /https:\/\/[^\s<>()]+/i.exec(item.text);
   const rawUrl = urlMatch?.[0].replace(/["'`}\]).,;:!?]+$/, "");
   const billingUrl =
-    rawUrl && /^https:\/\/[^/]+/.test(rawUrl) && (kind === "limit" || /\/(?:billing|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
+    rawUrl && /^https:\/\/[^/]+/.test(rawUrl) && (kind === "limit" || /\/(?:billing|plans|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
       ? rawUrl
       : undefined;
   const recovery: { label: string; to: string } | undefined =

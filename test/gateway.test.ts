@@ -629,4 +629,42 @@ describe("gateway races, caching, errors, and LAN locality", () => {
     expect(remoteCheckout.data).toMatchObject({ opened: false });
     expect(remoteBilling.data).toMatchObject({ opened: false });
   });
+
+  test("preserves structured 409 billing reasons, supports --reconcile with 404 fallback, and bypasses dedup on refresh", async () => {
+    signIn();
+    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
+
+    // Structured 409 reason propagates as EngineError("conflict") with reason (retryable for activating).
+    cloud.checkoutError = { status: 409, error: "subscription_activating", message: "Your payment was received and your subscription is being activated. Refresh in a moment." };
+    await expect(client().run("account_checkout", { plan: "7", browser: false })).rejects.toMatchObject({
+      body: { code: "conflict", reason: "subscription_activating", retryable: true },
+    });
+
+    // Legacy 400 English prose without a sub-code still maps to a structured reason.
+    cloud.checkoutError = { status: 400, error: "invalid_request", message: "Your payment was received and your subscription is being activated. Refresh in a moment." };
+    await expect(client().run("account_checkout", { plan: "7", browser: false })).rejects.toMatchObject({
+      body: { code: "invalid_input", reason: "subscription_activating", retryable: true },
+    });
+    cloud.checkoutError = undefined;
+
+    // Explicit reconcile calls POST /api/billing/reconcile, and gracefully falls back to GET on 404 clouds.
+    const reconciled = await client().run("account_subscription", { reconcile: true });
+    expect(cloud.reconcileCalls).toBe(1);
+    expect(reconciled.text).toContain("Plus");
+
+    cloud.reconcileUnsupported = true;
+    const readsBeforeFallback = cloud.subscriptionReads;
+    const fallback = await client().run("account_subscription", { reconcile: true });
+    expect(cloud.reconcileCalls).toBe(2);
+    expect(cloud.subscriptionReads).toBe(readsBeforeFallback + 1);
+    expect(fallback.text).toContain("Plus");
+    cloud.reconcileUnsupported = false;
+
+    // Explicit refresh bypasses an already in-flight subscription lookup instead of reusing its stale snapshot.
+    const readsBefore = cloud.subscriptionReads;
+    cloud.subscriptionDelayMs = 40;
+    await Promise.all([client().run("account_subscription", {}), client().run("account_subscription", { refresh: true })]);
+    cloud.subscriptionDelayMs = 0;
+    expect(cloud.subscriptionReads - readsBefore).toBe(2);
+  });
 });
