@@ -499,7 +499,8 @@ function Workspace({
     return () => removeEventListener("popstate", onPopState);
   }, []);
   // The project's browser tab opening, whoever opened it: the Browser panel comes in beside the game, so the person
-  // sees it. Only then, so a panel the person closed stays closed while the tab browses on.
+  // sees it. Only then, so a panel the person closed stays closed while the tab browses on; `show: true` brings it to
+  // the front explicitly (e.g. showing a page or asking the person to sign in).
   useEffect(() => {
     let open = false;
     let live = false;
@@ -508,9 +509,9 @@ function Workspace({
       if (event.type !== "browser.changed" || data.project !== project.root) return;
       const opened = data.open && !open;
       open = data.open;
-      if (live && !isHistoricalEvent(event) && opened)
+      if (live && !isHistoricalEvent(event) && (opened || data.show))
         setLayout((current) => {
-          const next = addPanel(current, "browser");
+          const next = data.show ? showPanel(current, "browser") : addPanel(current, "browser");
           if (next !== current) saveLayout(project.root, next);
           return next;
         });
@@ -1144,7 +1145,7 @@ function Workspace({
   const browse = useRef((_url: string) => {});
   browse.current = (url) => {
     show("browser");
-    client.run("browser_open", { url }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
+    client.run("browser_open", { url, snapshot: "none", ready: "dom", show: true }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
   };
   const openInBrowser = useCallback((url: string) => browse.current(url), []);
   const onSelectRailChat = useCallback((id: string) => {

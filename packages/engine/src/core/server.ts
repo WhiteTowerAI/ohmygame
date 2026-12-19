@@ -236,7 +236,23 @@ export function createEngineServer(options: ServerOptions): Server {
     }
     if (request.method === "GET" && parts.length === 2) {
       const handler = options.routes?.get(parts[1]!) ?? (options.lan ? undefined : options.localRoutes?.get(parts[1]!));
-      if (handler) return handler(url, response, request);
+      if (handler) {
+        if (!options.lan) return handler(url, response, request);
+        // Paired LAN devices can hold open streaming routes (such as /v1/browser-frames); drop them at once on revoke.
+        const stopRevoke = options.lan.devices.onRevoke(() => {
+          if (authorized(request)) return;
+          stopRevoke();
+          if (!response.destroyed && !response.writableEnded) response.end();
+        });
+        const cleanup = () => stopRevoke();
+        response.once("close", cleanup);
+        response.once("finish", cleanup);
+        try {
+          return await handler(url, response, request);
+        } finally {
+          if (response.writableEnded || response.destroyed) cleanup();
+        }
+      }
     }
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
   }

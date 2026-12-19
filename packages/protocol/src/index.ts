@@ -734,6 +734,11 @@ export interface BrowserChangedEvent {
   title?: string;
   canGoBack?: boolean;
   viewport?: { width: number; height: number };
+  viewportPinned?: boolean;
+  pageId?: string;
+  pages?: number;
+  /** When true, the caller asked to bring the Browser panel to the front so the person sees the page immediately. */
+  show?: boolean;
 }
 
 /**

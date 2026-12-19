@@ -6,6 +6,9 @@ import type { EventLog } from "./events.ts";
 const KEEP_FINISHED_MS = 6 * 60 * 60_000;
 /** Finished jobs kept at most, newest first: each holds its result, and reads like `chat show` return a whole chat. */
 export const KEEP_FINISHED = 200;
+/** High-frequency UI input entries get their own tiny cap so scrolling or typing in a panel cannot evict real jobs. */
+const EPHEMERAL_ENTRIES = new Set(["browser_input"]);
+const KEEP_EPHEMERAL_FINISHED = 10;
 
 interface Job {
   generation?: { chat: string; linked: boolean };
@@ -130,11 +133,17 @@ export class Jobs {
   #prune(): void {
     const cutoff = this.now() - KEEP_FINISHED_MS;
     const finished: [string, number][] = [];
+    const ephemeral: [string, number][] = [];
     for (const [id, job] of this.#jobs) {
       if (!job.state.finishedAt) continue;
       const at = Date.parse(job.state.finishedAt);
       if (at < cutoff) this.#jobs.delete(id);
+      else if (EPHEMERAL_ENTRIES.has(job.state.entry)) ephemeral.push([id, at]);
       else finished.push([id, at]);
+    }
+    if (ephemeral.length > KEEP_EPHEMERAL_FINISHED) {
+      ephemeral.sort((a, b) => b[1] - a[1]);
+      for (const [id] of ephemeral.slice(KEEP_EPHEMERAL_FINISHED)) this.#jobs.delete(id);
     }
     if (finished.length <= KEEP_FINISHED) return;
     finished.sort((a, b) => b[1] - a[1]);

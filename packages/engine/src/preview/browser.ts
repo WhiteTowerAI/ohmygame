@@ -183,15 +183,14 @@ function readBrowserProcess(internal: BrowserInternal): {
   return { browserProcess, proc: proc ?? browserProcess?.process };
 }
 
-/** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
-export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
-  const internal = browser as BrowserInternal;
+/** Closes a Playwright browser or persistent context with a bounded timeout and SIGKILL fallback if the process hangs. */
+async function closeWithFallback(close: () => Promise<void>, internal: BrowserInternal | undefined, timeoutMs = 5_000): Promise<void> {
   // Capture the child process handle before close() begins tearing down Playwright's connection map,
   // where `toImpl(browser)` or `browser.process()` can throw after a timeout.
-  const captured = readBrowserProcess(internal);
+  const captured = internal ? readBrowserProcess(internal) : {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   const closing = Promise.resolve()
-    .then(() => browser.close())
+    .then(close)
     .then(
       () => false,
       () => false,
@@ -205,7 +204,7 @@ export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise
   ]);
   clearTimeout(timer);
   if (!hung) return;
-  const current = readBrowserProcess(internal);
+  const current = internal ? readBrowserProcess(internal) : {};
   const browserProcess = captured.browserProcess ?? current.browserProcess;
   const proc = captured.proc ?? current.proc;
   if (proc?.pid) {
@@ -232,6 +231,32 @@ export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise
   }
 }
 
+/** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
+export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
+  await closeWithFallback(() => browser.close(), browser as BrowserInternal, timeoutMs);
+}
+
+/** Closes a persistent Playwright context with a bounded timeout and SIGKILL fallback if Chrome hangs. */
+export async function closeContext(context: BrowserContext, timeoutMs = 5_000): Promise<void> {
+  const internal = (context.browser() ?? undefined) as BrowserInternal | undefined;
+  await closeWithFallback(() => context.close(), internal, timeoutMs);
+}
+
+const LINUX_SANDBOX_ERROR = /no usable sandbox|suid sandbox|zygote|user namespace|setuid_sandbox/i;
+
+/** Runs a Chromium launch with `chromiumSandbox: true`, falling back only on Linux hosts whose kernel/AppArmor forbids userns sandboxes. */
+async function launchSandboxed<T>(start: (chromiumSandbox: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await start(true);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (process.platform === "linux" && LINUX_SANDBOX_ERROR.test(message)) {
+      return await start(false);
+    }
+    throw cause;
+  }
+}
+
 /** Starts the headless browser playtests use; fails as unavailable with how to get one. */
 export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Browser> {
   const proxy = playwrightProxy();
@@ -247,22 +272,25 @@ export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Br
     return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, WEBKIT_INSTALL));
   }
   const executablePath = needBrowser("playtesting");
-  return chromium.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] }).catch(couldNotStart(executablePath));
+  return launchSandboxed((chromiumSandbox) =>
+    chromium.launch({ executablePath, headless: true, chromiumSandbox, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] }),
+  ).catch(couldNotStart(executablePath));
 }
 
 /** Starts the browser the Browser panel shows and agents browse with, keeping its sign-ins and cookies in `profile`. */
 export async function launchProfile(profile: string, viewport: { width: number; height: number }, deviceScaleFactor = 2): Promise<BrowserContext> {
   const executablePath = needBrowser("browsing");
   const proxy = playwrightProxy();
-  return chromium
-    .launchPersistentContext(profile, {
+  return launchSandboxed((chromiumSandbox) =>
+    chromium.launchPersistentContext(profile, {
       executablePath,
       headless: true,
+      chromiumSandbox,
       viewport,
       deviceScaleFactor,
       acceptDownloads: true,
       ...(proxy ? { proxy } : {}),
       args: [`--force-device-scale-factor=${deviceScaleFactor}`, ...GPU_ARGS],
-    })
-    .catch(couldNotStart(executablePath));
+    }),
+  ).catch(couldNotStart(executablePath));
 }

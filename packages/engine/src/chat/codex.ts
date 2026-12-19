@@ -38,7 +38,7 @@ function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted
 }
 
 /** Told to Codex on top of its own instructions. Agents read English. */
-const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`); the \`omg\` command can't reach OhMyGame from your sandbox. Make images with its \`gen_image\` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. ${chatApprovalInstructions("mcp")}`;
+const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`); the \`omg\` command can't reach OhMyGame from your sandbox. Use \`browser_open\`, \`browser_look\`, and \`browser_act\` for real websites, visual references, signed-in pages (ask the person to sign in in the Browser panel, then continue), and showing a page to the person (\`show: true\`); pass \`screenshot: true\` or \`saveAs\` directly (\`snapshot: "none"\` when only visuals are needed). Make images with its \`gen_image\` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. ${chatApprovalInstructions("mcp")}`;
 
 export interface CodexOptions {
   /** The program and its first arguments; by default `codex` found as `codexPath()` does. */

@@ -179,8 +179,8 @@ Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
 mode (`auto` by default) with `omg` allowed, while publishing still asks in the
 chat whatever flags it passes. Codex (`--agent codex`, or at
 `OMG_CODEX`) runs as `codex app-server` with your own settings, in the
-`workspace-write` sandbox (`never` approvals by default in `auto`, or
-`on-request` / `untrusted` in `accept-edits` / `ask`); its sandbox can't reach
+`workspace-write` sandbox (`on-request` approvals in `auto` and `accept-edits`, or
+`untrusted` in `ask`, and `never` in `bypass`); its sandbox can't reach
 the engine, so it gets `omg mcp` for this chat, and the same questions come
 to the chat. An agent can't answer a chat's questions. Answering `always`
 holds for the rest of the chat, kept with it, whichever agent asks again: the
@@ -247,15 +247,24 @@ changed them.
 
 ## Browser
 
-The engine runs one headless Chrome (the one playtests find) with its sign-ins
-and cookies in `<home>/browser`, shared by every project, and one tab for each
-project. `omg browser open` opens a page or searches, `omg browser look` reads
-it as an accessibility snapshot whose refs `omg browser act` clicks and types
-into. Downloads go to the system's Downloads folder (`OMG_DOWNLOADS`), and
-the click that started one says where. The Browser panel shows the same tab
-through `/v1/browser-frames` and sends the person's input with `browser_input`;
-`browser.changed` says when the tab opens, goes somewhere or closes. `omg
-browser clear` forgets every sign-in. The tab closes after 10 minutes unused.
+The engine runs one headless Chrome (the one playtests find, with Chromium's
+sandbox enabled where the host supports it) with its sign-ins and cookies in
+`<home>/browser`, shared by every project, and one tab for each project.
+`omg browser open` opens a page (and can bring the Browser panel to the front
+with `--show`), `omg browser look` observes it (including bounded screenshots,
+crops, or multi-frame contact sheets), and `omg browser act` clicks, types,
+scrolls, and navigates by ref while refusing password fields. All three share
+`--snapshot full|compact|none`, `--screenshot`, `--save-as`, `--max-width`,
+`--clip video|x,y,w,h`, and `--ready auto|dom`; `omg mcp` returns verified
+screenshots inline as MCP image blocks alongside their file paths. Downloads go
+to the system's Downloads folder (`OMG_DOWNLOADS`) for human/CLI calls, and to
+`.ohmygame/browser/downloads/` inside an agent chat so sandboxed agents can
+read them (`.ohmygame/browser/` is excluded from project exports). The Browser
+panel shows an open tab through `/v1/browser-frames` (dropping immediately when
+a paired LAN device is revoked) and sends coalesced user input with
+`browser_input`; `browser.changed` reports tab state and `show` requests.
+`omg browser clear --yes` forgets every sign-in (previewing first without
+`--yes`). The browser closes after 10 idle minutes.
 
 ## Exit codes
 

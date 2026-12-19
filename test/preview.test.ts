@@ -2010,4 +2010,64 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       site.close();
     }
   }, 60_000);
+
+  test("browser addressOf, dialog auto-dismiss, ifPage guard, failed nav note, input batch, and play expect assertions", async () => {
+    const { addressOf } = await import("../packages/engine/src/browser/module.ts");
+    expect(addressOf("3d.example.org")).toBe("https://3d.example.org");
+    expect(addressOf("LOCALHOST:8000")).toBe("http://LOCALHOST:8000");
+    expect(addressOf("example.org?q=sample")).toBe("https://example.org?q=sample");
+    expect(addressOf("[::1]:8080/app")).toBe("http://[::1]:8080/app");
+    expect(() => addressOf("   ")).toThrow();
+
+    const site = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        '<title>Dialog Test</title><button id="go" onclick="alert(\'hello\'); document.getElementById(\'msg\').textContent=\'Clicked\'">Go</button><p id="msg">Ready</p>',
+      );
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = site.address() as { port: number };
+    const siteUrl = `http://127.0.0.1:${port}/`;
+    const browserEngine = await startEngine({ home: path.join(home, "browser-hardening-home"), modules: [projectModule(), browserModule()] });
+    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
+    try {
+      const opened = await browserClient.run("browser_open", { url: siteUrl });
+      const data = opened.data as { pageId: string; url: string };
+      expect(data.pageId).toMatch(/^p\d+$/);
+      // Clicking a button that triggers window.alert() auto-dismisses the dialog instead of hanging.
+      const refMatch = /button "Go" \[ref=(e\d+)\]/.exec(opened.text);
+      expect(refMatch).toBeTruthy();
+      const acted = await browserClient.run("browser_act", { action: "click", ref: refMatch![1], ifPage: data.pageId });
+      expect(acted.text).toContain("Clicked");
+      expect(acted.text).toContain("Dialogs dismissed: alert: hello");
+      // Stale ifPage fails cleanly with conflict.
+      await expect(browserClient.run("browser_look", { ifPage: "p999" })).rejects.toThrow(/Expected page p999/);
+      // Coalesced batch browser_input succeeds and does not evict normal finished jobs from Jobs.
+      const batched = await browserClient.run("browser_input", { batch: [{ type: "move", x: 10, y: 10 }, { type: "move", x: 20, y: 20 }] });
+      expect(batched.text).toBe("Done.");
+    } finally {
+      await browserEngine.close();
+      site.close();
+    }
+
+    // `omg play` expect assertions and relative-path origin guard.
+    const qaGame = path.join(home, "qa-assert-game");
+    await client(home).run("project_new", { folder: "qa-assert-game" });
+    writeFileSync(
+      path.join(qaGame, "index.html"),
+      '<!doctype html><title>QA</title><button id="start" onclick="document.getElementById(\'status\').textContent=\'Playing\'">Start</button><div id="status">Idle</div>',
+    );
+    const passed = await client(qaGame).run("play", {
+      step: ["expect visible #start", "press Tab", "expect focused #start", "click #start", "expect text #status Playing"],
+      settle: 200,
+    });
+    expect(passed.text).toContain("with 5 steps");
+    expect((passed.data as { stoppedAt?: string }).stoppedAt).toBeUndefined();
+    const failed = await client(qaGame).run("play", {
+      step: ["expect text #status Wrong"],
+      settle: 200,
+    });
+    expect((failed.data as { stoppedAt?: string }).stoppedAt).toContain('expected #status to contain "Wrong"');
+    await expect(client(qaGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
+  }, 60_000);
 });

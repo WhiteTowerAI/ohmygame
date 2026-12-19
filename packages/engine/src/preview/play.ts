@@ -9,7 +9,7 @@ import { closeBrowser, launchBrowser, type PlayEngine, withTimeout } from "./bro
 import { record, type RecordingAudio } from "./record.ts";
 
 export const STEP_HELP =
-  "Steps: `wait <ms>` or `wait <css selector>` (until it shows, up to 10 seconds), `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `shot`; `wait <ms>` and `hold` steps get 60 seconds in all. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
+  "Steps: `wait <ms>` or `wait <css selector>` (until it shows, up to 10 seconds), `press <key>`, `hold <key>[+<key>] <ms>`, `click <x> <y>` or `click <css selector>`, `type <text>`, `expect visible <selector>`, `expect focused <selector>`, `expect text <selector> <text>`, `shot`; `wait <ms>` and `hold` steps get 60 seconds in all. Keys are browser key names (Enter, Space, ArrowLeft, KeyA) or left, right, up, down, space, enter, esc.";
 export const PLAYERS_HELP =
   "With --players N, each player is a separate browser (a separate guest): `2: click text=Join` is one player's step, a step without a number is every player's at the same time, and `type {{1:#code}}` types the text of #code on player 1's page (an invite code).";
 /** As many as OhMyGame's playtests had. */
@@ -34,6 +34,9 @@ type Action =
   | { kind: "click"; x: number; y: number }
   | { kind: "clickSelector"; selector: string }
   | { kind: "type"; text: string }
+  | { kind: "expectVisible"; selector: string }
+  | { kind: "expectFocused"; selector: string }
+  | { kind: "expectText"; selector: string; text: string }
   | { kind: "shot" };
 
 const keyName = (key: string) => ALIASES[key.toLowerCase()] ?? key;
@@ -83,6 +86,26 @@ export function parseSteps(steps: string[], players = 1): Step[] {
         parsed.push({ kind: "type", text: text.slice(4).trimStart() });
         for (const [, from] of text.matchAll(/\{\{(\d+):[^}]+\}\}/g)) if (Number(from) < 1 || Number(from) > players) fail(step, `{{${from}:…}} names a player there isn't`);
         break;
+      case "expect": {
+        const sub = (rest[0] ?? "").toLowerCase();
+        if (sub === "visible") {
+          const selector = rest.slice(1).join(" ").trim();
+          if (!selector) fail(step, "expect visible needs a selector");
+          parsed.push({ kind: "expectVisible", selector });
+        } else if (sub === "focused") {
+          const selector = rest.slice(1).join(" ").trim();
+          if (!selector) fail(step, "expect focused needs a selector");
+          parsed.push({ kind: "expectFocused", selector });
+        } else if (sub === "text") {
+          const selector = rest[1]?.trim() ?? "";
+          const expected = rest.slice(2).join(" ").trim();
+          if (!selector || !expected) fail(step, "expect text needs a selector and expected text");
+          parsed.push({ kind: "expectText", selector, text: expected });
+        } else {
+          fail(step, `unknown expect check "${rest[0] ?? ""}" (use visible, focused, or text)`);
+        }
+        break;
+      }
       case "shot":
         parsed.push({ kind: "shot" });
         break;
@@ -474,6 +497,46 @@ async function runStep(pages: Page[], player: number, step: Step, shot: (player:
         text = text.replace(whole!, shown.trim());
       }
       return page.keyboard.type(text);
+    }
+    case "expectVisible": {
+      const visible = await page.locator(step.selector).first().isVisible().catch(() => false);
+      if (!visible) throw new StepError(`expected ${step.selector} to be visible`);
+      return;
+    }
+    case "expectFocused": {
+      const locator = page.locator(step.selector).first();
+      const count = await locator.count().catch(() => 0);
+      if (!count) throw new StepError(`expected ${step.selector} to be focused, but nothing matches it`);
+      const focused = await locator
+        .evaluate((el) => {
+          const doc = (globalThis as unknown as { document?: { activeElement?: unknown } }).document;
+          const active = doc?.activeElement;
+          const node = el as { contains?: (other: unknown) => boolean };
+          return active === el || Boolean(active && node.contains?.(active));
+        })
+        .catch(() => false);
+      if (!focused) {
+        const actual = await page
+          .evaluate<string>(`(() => {
+            const el = document.activeElement;
+            if (!el) return "none";
+            return el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\\s+/).join(".") : "");
+          })()`)
+          .catch(() => "unknown");
+        throw new StepError(`expected ${step.selector} to be focused (activeElement is ${actual})`);
+      }
+      return;
+    }
+    case "expectText": {
+      const locator = page.locator(step.selector).first();
+      const count = await locator.count().catch(() => 0);
+      if (!count) throw new StepError(`expected ${step.selector} to contain "${step.text}", but nothing matches it`);
+      const actual = ((await locator.innerText({ timeout: 3_000 }).catch(() => locator.textContent({ timeout: 3_000 }))) ?? "").trim();
+      if (!actual.includes(step.text)) {
+        const snippet = actual.length > 120 ? `${actual.slice(0, 120)}…` : actual;
+        throw new StepError(`expected ${step.selector} to contain "${step.text}", got "${snippet}"`);
+      }
+      return;
     }
     case "shot":
       return shot(player);
