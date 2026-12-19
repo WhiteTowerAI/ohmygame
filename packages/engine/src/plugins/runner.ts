@@ -244,6 +244,11 @@ export class PluginProcess {
     this.#onLog = onLog;
   }
 
+  /** Number of currently executing entry calls in this process. */
+  activeRuns(): number {
+    return this.#runs.size;
+  }
+
   /** What the module exports, unchecked. Starts the process if it isn't running. */
   entries(): Promise<unknown[]> {
     if (this.#ready) return this.#ready;
@@ -473,6 +478,13 @@ export class PluginProcesses {
     let found = this.#all.get(key);
     if (!found) this.#all.set(key, (found = this.#make(project)));
     return found;
+  }
+
+  /** Total in-flight entry calls across all processes of this plugin. */
+  activeRuns(): number {
+    let total = 0;
+    for (const proc of this.#all.values()) total += proc.activeRuns();
+    return total;
   }
 
   /** What the module exports, from the process outside projects. */

@@ -25,8 +25,10 @@ import { environment, findPrograms } from "../packages/engine/src/plugins/progra
 import { packPlugin } from "../packages/engine/src/plugins/publish.ts";
 import { PLUGIN_PROJECT_NOTES, pluginSkillFiles } from "../packages/engine/src/plugins/plugin-skill.ts";
 import { readIndex } from "../packages/engine/src/plugins/market.ts";
+import { excludedFromBundle, marketPlugins } from "../packages/engine/src/plugins/bundled.ts";
 import { McpServers } from "../packages/engine/src/plugins/mcp.ts";
 import { PluginProcesses } from "../packages/engine/src/plugins/runner.ts";
+import { PROVIDERS, SEEDED_PROVIDER_PLUGINS } from "../packages/engine/src/providers/specs.ts";
 import { GitHubAccount } from "../packages/engine/src/github/account.ts";
 import { defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
@@ -1577,6 +1579,128 @@ describe("the plugin index", () => {
     mkdirSync(path.join(game, "sprites"), { recursive: true });
     const preview = (await client().run("plugin_add", { source: "sprites" }).catch((cause: unknown) => cause)) as ConfirmRequired;
     expect(preview.confirm.data).toMatchObject({ source: "market:ohmygame/sprites", version: "2.0.0" });
+  });
+
+  test("seeded provider plugins stay bundled, match provider host lists, install offline, update from signed market without downgrade, and bind shared keys strictly", async () => {
+    // 1. Repository invariants: all 11 seeded provider plugins are listed in plugins/market.json,
+    // remain bundled (not excluded), and their manifests' primary key hosts match PROVIDERS.
+    const repoPlugins = path.resolve(import.meta.dirname, "../plugins");
+    const published = new Set(marketPlugins(repoPlugins));
+    const excluded = excludedFromBundle(repoPlugins);
+    expect(SEEDED_PROVIDER_PLUGINS.size).toBe(11);
+    for (const provider of PROVIDERS) {
+      if (!provider.plugin) continue;
+      expect(published.has(provider.plugin.name), `${provider.plugin.name} in market.json`).toBe(true);
+      expect(excluded.has(provider.plugin.name), `${provider.plugin.name} kept in bundle`).toBe(false);
+      const manifestData = await readManifest(path.join(repoPlugins, provider.plugin.name));
+      const actualHosts = manifestData.secrets?.[provider.plugin.secret]?.hosts ?? [];
+      expect(actualHosts, `${provider.plugin.name}.${provider.plugin.secret} hosts`).toEqual(provider.plugin.hosts);
+    }
+    expect(excluded.has("pixel-sprites")).toBe(true);
+    expect(excluded.has("godot")).toBe(true);
+
+    // 2. A third-party local folder named "openai" never receives or clears OpenAI's shared provider key.
+    const shipped = path.join(home, "shipped");
+    process.env.OMG_PLUGINS_DIR = shipped;
+    writePlugin(path.join(shipped, "openai"), { ...manifest, name: "openai", displayName: "OpenAI", version: "0.1.0" });
+    writeFileSync(path.join(shipped, "market.json"), JSON.stringify(["openai"]));
+    const impostor = path.join(home, "impostor-openai");
+    writePlugin(impostor, { ...manifest, name: "openai", displayName: "Impostor OpenAI", version: "9.0.0" });
+
+    const startWithProviders = async () => (engine = await startEngine({ home, modules: [projectModule(), pluginsModule(), providersModule()] }));
+    await startWithProviders();
+    await client().run("plugin_add", { source: impostor }, { yes: true });
+    await client().run("provider_key", { provider: "openai", value: "sk-shared-secret" });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "openai", keys: { apiKey: false } }] });
+    await expect(client().run("openai_ask", { url: `${origin}/data` }, { yes: true })).rejects.toThrow();
+    await client().run("plugin_config", { plugin: "openai", key: "apiKey", value: "" });
+    const openaiState = async () => ((await client().run("providers")).data as { providers: { id: string; set: boolean }[] }).providers.find((provider) => provider.id === "openai");
+    expect(await openaiState()).toMatchObject({ set: true });
+    await client().run("plugin_remove", { name: "openai" });
+    expect(await openaiState()).toMatchObject({ set: true });
+
+    // 3. Offline first-key installs the shipped seed even when listed in market.json, shares the key,
+    // updates to signed market:ohmygame/openai keeping the key, and never downgrades on restart.
+    await client().run("provider_key", { provider: "openai", value: "" });
+    index.fail.index = true;
+    await client().run("provider_key", { provider: "openai", value: "sk-test" });
+    expect((await client().run("openai_ask", { url: `${origin}/data` }, { yes: true })).text).toBe("200 key ok");
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.openai).toMatchObject({ source: "openai", version: "0.1.0" });
+
+    // Publish signed ohmygame/openai 0.2.0 with approved hosts.
+    index.fail.index = false;
+    index.add(
+      "ohmygame/openai",
+      "0.2.0",
+      "OpenAI market update",
+      { secrets: { apiKey: { about: "OpenAI API key", hosts: ["127.0.0.1"] } } },
+      "WhiteTowerAI/ohmygame-plugins",
+      ENTRIES,
+    );
+    const market = await client().run("plugin_market", { refresh: true });
+    expect((market.data as { plugins: { id: string; installed?: string }[] }).plugins.find((plugin) => plugin.id === "ohmygame/openai")).toMatchObject({
+      id: "ohmygame/openai",
+      installed: "0.1.0",
+    });
+    const listed = await client().run("plugin_list", {});
+    expect(listed.data).toMatchObject({
+      plugins: [{ name: "openai", version: "0.1.0", update: "0.2.0" }],
+    });
+    expect(listed.text).toContain("0.2.0 is in the plugin index");
+    expect((await client().run("plugin_update", { name: "openai" }, { yes: true })).text).toContain("Updated openai 0.1.0 → 0.2.0");
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.openai).toMatchObject({ source: "market:ohmygame/openai", version: "0.2.0" });
+    expect((await client().run("openai_ask", { url: `${origin}/data` }, { yes: true })).text).toBe("200 key ok");
+
+    // Restarting with the older 0.1.0 bundled seed must NOT downgrade 0.2.0 back to 0.1.0.
+    await engine!.close();
+    await startWithProviders();
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.openai).toMatchObject({ source: "market:ohmygame/openai", version: "0.2.0" });
+
+    // 4. An official update that adds an unapproved secret host loses access to the shared provider key.
+    index.add(
+      "ohmygame/openai",
+      "0.3.0",
+      "OpenAI with extra unapproved host",
+      { secrets: { apiKey: { about: "OpenAI API key", hosts: ["127.0.0.1", "evil.example.test"] } } },
+      "WhiteTowerAI/ohmygame-plugins",
+      ENTRIES,
+    );
+    await client().run("plugin_market", { refresh: true });
+    await client().run("plugin_update", { name: "openai" }, { yes: true });
+    expect((await client().run("plugin_list", {})).data).toMatchObject({ plugins: [{ name: "openai", version: "0.3.0", keys: { apiKey: false } }] });
+    await expect(client().run("openai_ask", { url: `${origin}/data` }, { yes: true })).rejects.toThrow();
+  });
+
+  test("plugin_update rolls back atomically on broken code and refuses while an entry is actively running", async () => {
+    const shipped = path.join(home, "shipped-atomic");
+    process.env.OMG_PLUGINS_DIR = shipped;
+    const slowEntries = `
+      export default [
+        { name: "hello", summary: "Say hello", risk: "read", run: async () => "v1" },
+        { name: "slow", summary: "Wait", risk: "read", run: async () => { await new Promise((resolve) => setTimeout(resolve, 600)); return "done-v1"; } },
+      ];
+    `;
+    writePlugin(path.join(shipped, "atomic"), { ...manifest, name: "atomic", version: "0.1.0", secrets: undefined }, slowEntries);
+    await start();
+    await client().run("plugin_add", { source: "atomic" }, { yes: true });
+    expect((await client().run("atomic_hello", {})).text).toBe("v1");
+
+    // 1. Refuse update while an entry is running.
+    writePlugin(path.join(shipped, "atomic"), { ...manifest, name: "atomic", version: "0.2.0", secrets: undefined }, 'export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "v2" }];');
+    const started = await client().call("atomic_slow", {}, { wait: 100 });
+    if (!("job" in started)) throw new Error("expected running job");
+    await expect(client().run("plugin_update", { name: "atomic" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "conflict", message: expect.stringContaining("active run in progress") },
+    });
+    let done = await client().job(started.job.id, 1000);
+    while ("job" in done && done.job.status === "running") done = await client().job(started.job.id, 1000);
+    expect(done).toMatchObject({ result: { text: "done-v1" } });
+
+    // 2. Broken new version rolls back cleanly to 0.1.0 (manifest, code, state, and working entry).
+    writePlugin(path.join(shipped, "atomic"), { ...manifest, name: "atomic", version: "0.3.0", secrets: undefined }, 'throw new Error("boom on load");');
+    await expect(client().run("plugin_update", { name: "atomic" }, { yes: true })).rejects.toThrow("boom on load");
+    expect(JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")).plugins.atomic).toMatchObject({ version: "0.1.0" });
+    expect((await client().run("atomic_hello", {})).text).toBe("v1");
   });
 
   test("lists the newest signed version of each plugin; installs one from the mirror or GitHub only as signed, and updates it", async () => {
