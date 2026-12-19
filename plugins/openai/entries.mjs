@@ -50,9 +50,10 @@ export default [
       type: "object",
       properties: {
         prompt: { type: "string", minLength: 1, maxLength: 32000, description: "What to draw" },
-        model: { enum: ["gpt-image-2.5-flare", "gpt-image-2"], default: "gpt-image-2.5-flare", description: "The OhMyGame app's default is gpt-image-2.5-flare" },
+        model: { enum: ["gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2"], default: "gpt-image-2.5-flare", description: "The OhMyGame app's default is gpt-image-2.5-flare" },
         aspectRatio: { enum: RATIOS, description: "Width to height; 1:1 when left out" },
         resolution: { enum: ["1K", "2K", "4K"], description: "1K when left out" },
+        quality: { enum: ["auto", "low", "medium", "high", "xhigh", "max"], default: "medium", description: "Detail and cost; medium when left out" },
         images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 16, description: "Reference pictures in the project" },
         mask: { type: "string", minLength: 1, description: "Path in the project to a PNG under 4 MB with an alpha channel. The first picture in --images must be a PNG of the same dimensions. Transparent areas mark where to redraw." },
       },
@@ -61,7 +62,7 @@ export default [
     examples: [{ input: { prompt: "Paint a red sail", images: ["ship.png"], mask: "sail-mask.png" }, about: "Redraw the transparent part of the mask on the ship" }],
     async run(input, host) {
       if (input.mask && !input.images?.length) throw new Error("--mask requires a PNG in --images");
-      const fields = { model: input.model, prompt: input.prompt, size: size(input), quality: "medium", n: 1 };
+      const fields = { model: input.model, prompt: input.prompt, size: size(input), quality: input.quality ?? "medium", n: 1 };
       host.progress("OpenAI is drawing");
       let response;
       if (input.images) {

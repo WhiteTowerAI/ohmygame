@@ -102,6 +102,59 @@ describe("with plugins", () => {
     expect(settings("pics/sketch")).toEqual({ aspectRatio: { enum: ["1:1", "16:9"] }, steps: { type: "integer", minimum: 1, maximum: 50 } });
     expect(settings("pics/paint")).toMatchObject({ steps: { maximum: 20 } });
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/paint", options: { steps: 30 } })).rejects.toMatchObject({ body: { message: expect.stringContaining("/steps must be") } });
+    // options.model cannot silently override the confirmed/recorded --model identity.
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", options: { model: "paint" } })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: "Pass --model instead of options.model." },
+    });
+
+    // Conditional `allOf` `else: { not: { required: [...] } }` omits forbidden properties from non-matching models' settings,
+    // and entries that support `other` report the effective `other` model in cost confirmation, usage, and returned data.
+    const routerDir = path.join(home, "router");
+    mkdirSync(routerDir);
+    await writePicture(path.join(routerDir, "sprite.png"), sprite());
+    writeFileSync(path.join(routerDir, "omg-plugin.json"), JSON.stringify({ name: "router", version: "1.0.0", description: "Router for tests", entries: "./entries.mjs" }));
+    writeFileSync(
+      path.join(routerDir, "entries.mjs"),
+      `import fs from "node:fs";
+const sprite = fs.readFileSync(new URL("./sprite.png", import.meta.url));
+export default [{
+  name: "image",
+  summary: "Route image",
+  risk: "paid",
+  scope: "project",
+  provides: "image",
+  input: {
+    type: "object",
+    properties: {
+      prompt: { type: "string" },
+      model: { enum: ["base", "pro"], default: "base" },
+      other: { type: "string" },
+      background: { enum: ["auto", "transparent"] },
+    },
+    required: ["prompt"],
+    allOf: [{ if: { properties: { model: { const: "pro" } }, required: ["model"] }, then: { properties: { background: { enum: ["auto", "transparent"] } } }, else: { not: { required: ["background"] } } }],
+  },
+  async run(input, host) {
+    const used = input.other ?? input.model ?? "base";
+    const file = await host.save("routed.png", sprite);
+    return { text: "Routed " + used, files: [file], data: { model: used } };
+  },
+}];\n`,
+    );
+    await client().run("plugin_add", { source: routerDir }, { yes: true });
+    const routerModels = (await client().run("models", { media: "image" })).data as { media: { models: { name: string; settings: Record<string, unknown> }[] }[] };
+    expect(routerModels.media[0]!.models.find((model) => model.name === "router/pro")!.settings).toHaveProperty("background");
+    expect(routerModels.media[0]!.models.find((model) => model.name === "router/base")!.settings).not.toHaveProperty("background");
+    await expect(client().run("gen_image", { prompt: "a ship", model: "router/base", options: { background: "transparent" } })).rejects.toThrow();
+    const routed = await client().run("gen_image", { prompt: "a ship", model: "router/base", options: { other: "vendor/custom-v2" } });
+    expect(routed.data).toMatchObject({ model: "router/vendor/custom-v2" });
+    expect(mediaUsageRows(home)).toContainEqual(expect.objectContaining({ project: game, media: "image", model: "router/vendor/custom-v2", count: 1 }));
+    // Cost confirmation names the effective `other` model rather than the placeholder `--model`.
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship", model: "router/base", options: { other: "vendor/custom-v3" } }, context())).toEqual({
+      model: "router/vendor/custom-v3",
+      free: false,
+    });
+    await client().run("plugin_remove", { name: "router" });
 
     // The setting picks the default.
     // A folder setting takes ~ as a shell would, for the web page's settings.
@@ -711,7 +764,7 @@ describe("with plugins", () => {
 
   test("bundled media plugins expose per-model conditional allOf schemas in models and enforce them pre-flight in gen", async () => {
     await start();
-    for (const name of ["fal", "gemini", "volcengine", "minimax", "meshy", "tripo", "hyper3d"]) {
+    for (const name of ["fal", "gemini", "openai", "volcengine", "minimax", "meshy", "tripo", "hyper3d"]) {
       await client().run("plugin_add", { source: path.resolve("plugins", name) }, { yes: true });
     }
     type ListedModel = { name: string; settings: Record<string, Record<string, unknown>>; maxImages?: number; maxVideos?: number; maxAudios?: number };
@@ -728,7 +781,12 @@ describe("with plugins", () => {
     expect(images.get("gemini/gemini-2.5-flash-image")!.settings.aspectRatio!.enum).not.toContain("8:1");
     expect(images.get("gemini/gemini-3.1-flash-image")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["1K", "2K", "4K"] } } });
     expect(images.get("gemini/gemini-3.1-flash-image")!.settings.aspectRatio!.enum).toContain("8:1");
+    expect(images.get("gemini/gemini-nano-banana-3")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["1K", "2K", "4K"] } } });
+    expect(images.get("gemini/gemini-nano-banana-3")!.settings.aspectRatio!.enum).toContain("8:1");
+    expect(images.get("openai/gpt-image-2.5-sunburst")).toMatchObject({ maxImages: 16, settings: { quality: { enum: ["auto", "low", "medium", "high", "xhigh", "max"] } } });
     expect(images.get("volcengine/doubao-seedream-5-0-pro-260628")).toMatchObject({ maxImages: 10, settings: { resolution: { enum: ["1K", "2K"] } } });
+    expect(images.get("volcengine/doubao-seedream-5-0-pro-260628")!.settings).not.toHaveProperty("background");
+    expect(images.get("volcengine/doubao-seedream-5-5-261028")).toMatchObject({ maxImages: 10, settings: { resolution: { enum: ["1K", "1.5K", "2K"] }, background: { enum: ["auto", "opaque", "transparent"] } } });
     expect(images.get("volcengine/doubao-seedream-5-0-260128")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["2K", "4K"] } } });
 
     const videos = await listed("video");
@@ -737,6 +795,12 @@ describe("with plugins", () => {
       maxVideos: 10,
       maxAudios: 10,
       settings: { seconds: { minimum: 4, maximum: 30 }, resolution: { enum: ["480p", "720p", "1080p"] } },
+    });
+    expect(videos.get("volcengine/doubao-seedance-2-5-flash-261115")).toMatchObject({
+      maxImages: 10,
+      maxVideos: 5,
+      maxAudios: 5,
+      settings: { seconds: { minimum: 4, maximum: 30 }, resolution: { enum: ["480p", "720p"] } },
     });
     expect(videos.get("volcengine/doubao-seedance-2-0-260128")).toMatchObject({
       maxImages: 9,
@@ -764,6 +828,8 @@ describe("with plugins", () => {
     await expect(client().run("gen_3d", { prompt: "a crate", model: "meshy/meshy-t2.5", options: { faces: 50_000 } })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/faces") } });
     await expect(client().run("gen_3d", { prompt: "a crate", model: "hyper3d/Regular", options: { faces: 300_000 } })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/faces") } });
     await expect(client().run("gen_video", { prompt: "waves", model: "volcengine/doubao-seedance-2-0-260128", seconds: 20 })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/seconds") } });
+    await expect(client().run("gen_video", { prompt: "waves", model: "volcengine/doubao-seedance-2-5-flash-261115", resolution: "1080p" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("480p, 720p, not 1080p") } });
+    await expect(client().run("gen_image", { prompt: "a castle", model: "volcengine/doubao-seedream-5-0-pro-260628", options: { background: "transparent" } })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 
   test("--save-as copies it into the game", async () => {

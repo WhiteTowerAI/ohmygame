@@ -5,13 +5,14 @@ const API = "https://generativelanguage.googleapis.com/v1beta/models/";
 const KEY = { "x-goog-api-key": "{{secret:apiKey}}" };
 
 const STANDARD_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
-// The very tall and wide ratios are Nano Banana 2 and 2.1's only.
+// The very tall and wide ratios are Nano Banana 2, 2.1 and 3's only.
 const NARROW_RATIOS = ["1:4", "4:1", "1:8", "8:1"];
 const RATIOS = [...STANDARD_RATIOS, ...NARROW_RATIOS];
 const RESOLUTIONS = ["1K", "2K", "4K"];
 // Gemini 2.5 Flash Image takes no size, and works best with three pictures; the others take up to 14.
 const MODELS = {
   "gemini-nano-banana-2.1": { ratios: RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
+  "gemini-nano-banana-3": { ratios: RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
   "gemini-3.1-flash-image": { ratios: RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
   "gemini-3.1-flash-lite-image": { ratios: STANDARD_RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
   "gemini-3-pro-image": { ratios: STANDARD_RATIOS, resolutions: RESOLUTIONS, maxImages: 14 },
@@ -32,7 +33,8 @@ function refusal(input) {
   if (!spec) return undefined;
   if (input.aspectRatio && !spec.ratios.includes(input.aspectRatio)) {
     const supporting = Object.entries(MODELS).filter(([, item]) => item.ratios.includes(input.aspectRatio)).map(([id]) => id);
-    return `${input.model} doesn't take ${input.aspectRatio}; ${supporting.join(" and ")} do`;
+    const list = supporting.length > 2 ? `${supporting.slice(0, -1).join(", ")} and ${supporting.at(-1)}` : supporting.join(" and ");
+    return `${input.model} doesn't take ${input.aspectRatio}; ${list} do`;
   }
   if (input.resolution && !spec.resolutions.includes(input.resolution)) return `${input.model} makes ${spec.resolutions.join(" or ")} pictures only`;
   if ((input.images?.length ?? 0) > spec.maxImages) return `${input.model} takes up to ${spec.maxImages} pictures`;
@@ -54,7 +56,7 @@ export default [
       properties: {
         prompt: { type: "string", minLength: 1, maxLength: 32000, description: "What to draw" },
         model: { enum: Object.keys(MODELS), default: "gemini-nano-banana-2.1", description: "Google's recommendation is gemini-nano-banana-2.1; gemini-3-pro-image for the most careful pictures" },
-        aspectRatio: { enum: RATIOS, description: "1:1 when left out, or a reference picture's shape; 1:4, 4:1, 1:8 and 8:1 on gemini-nano-banana-2.1 and gemini-3.1-flash-image only" },
+        aspectRatio: { enum: RATIOS, description: "1:1 when left out, or a reference picture's shape; 1:4, 4:1, 1:8 and 8:1 on gemini-nano-banana-2.1, gemini-nano-banana-3 and gemini-3.1-flash-image only" },
         resolution: { enum: RESOLUTIONS, description: "1K when left out; gemini-2.5-flash-image makes 1K only" },
         images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 14, description: "Reference pictures in the project" },
       },

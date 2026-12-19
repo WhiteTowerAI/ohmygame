@@ -1071,8 +1071,10 @@ describe("with the engine", () => {
     expect(omg("models", "image").stdout).toContain("volcengine/doubao-seedream-5-0-pro-260628");
     expect(omg("models", "video").stdout).toContain("volcengine/dreamina-seedance-2-5-260628");
     expect(here("gen", "image", "a castle", "--model", "volcengine/doubao-seedream-5-0-260128", "--resolution", "4K", "--yes").stderr).toContain("omg plugin config volcengine apiKey <value>");
-    // Its sound: Seed Audio in omg models audio and gen audio, on the speech key; voices listed without one.
+    // Its sound: Seed Audio 1.5 uses the Ark apiKey; legacy Seed Audio 1.0 uses the speech key; voices listed without one.
+    expect(omg("models", "audio").stdout).toContain("volcengine/doubao-seed-audio-1-5-261128");
     expect(omg("models", "audio").stdout).toContain("volcengine/seed-audio-1.0");
+    expect(here("gen", "audio", "rain on a tin roof", "--model", "volcengine/doubao-seed-audio-1-5-261128", "--seconds", "8", "--yes").stderr).toContain("omg plugin config volcengine apiKey <value>");
     expect(here("gen", "audio", "rain on a tin roof", "--model", "volcengine/seed-audio-1.0", "--seconds", "8", "--yes").stderr).toContain("omg plugin config volcengine speechKey <value>");
     expect(omg("volcengine", "voices", "--language", "en", "--search", "tim").stdout).toContain("en_male_tim_uranus_bigtts");
     expect(omg("plugin", "remove", "volcengine", "--yes").code).toBe(0);

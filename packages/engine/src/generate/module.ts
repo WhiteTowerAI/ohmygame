@@ -53,19 +53,25 @@ export interface Model {
 }
 
 type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
-type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: { properties?: Properties } }[] };
+type SchemaBranch = { properties?: Properties; not?: { required?: string[] } };
+type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
 /**
  * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
- * adds (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } } }`).
+ * adds or forbids (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } }, else: { not: { required: ["background"] } } }`).
  */
 function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
   const input = descriptor.input as Input;
   const properties = { ...input.properties };
+  const apply = (branch: SchemaBranch | undefined) => {
+    if (!branch) return;
+    for (const key of branch.not?.required ?? []) delete properties[key];
+    for (const [key, value] of Object.entries(branch.properties ?? {})) properties[key] = { ...properties[key], ...value };
+  };
   for (const part of input.allOf ?? []) {
     const when = part.if?.properties;
-    if (!when || Object.keys(when).join() !== "model" || !part.then?.properties || id === undefined) continue;
-    if (when.model!.const === undefined ? !when.model!.enum?.includes(id) : when.model!.const !== id) continue;
-    for (const [key, value] of Object.entries(part.then.properties)) properties[key] = { ...properties[key], ...value };
+    if (!when || Object.keys(when).join() !== "model" || id === undefined) continue;
+    const matches = when.model!.const === undefined ? Boolean(when.model!.enum?.includes(id)) : when.model!.const === id;
+    apply(matches ? part.then : part.else);
   }
   return properties;
 }
@@ -229,8 +235,20 @@ interface Placing {
   strictCanvas?: boolean;
 }
 
+/** The effective `<owner>/<model>` identity that will actually be billed and run. */
+function effectiveModel(choice: Choice, call: Record<string, unknown>): string {
+  const properties = inputsOf(choice.entry.descriptor, choice.id);
+  if ("other" in properties && typeof call.other === "string" && call.other.trim()) {
+    return `${choice.entry.descriptor.command[0]!}/${call.other.trim()}`;
+  }
+  return choice.model;
+}
+
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
 function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
+  if (value.options && "model" in value.options && value.options.model !== undefined) {
+    throw new EngineError("invalid_input", "Pass --model instead of options.model.");
+  }
   const properties = inputsOf(choice.entry.descriptor, choice.id);
   const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images, videos: value.videos, audios: value.audios };
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
@@ -245,7 +263,7 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
     if (allowed && typeof item === "string" && !allowed.includes(item)) throw new EngineError("invalid_input", `${choice.model} takes ${what} ${allowed.join(", ")}, not ${item}.`, next);
     result[key] = item;
   }
-  return { ...result, ...value.options };
+  return { ...value.options, ...result };
 }
 
 /** Copies `source` to `saveAs` in the project, keeping its real extension. */
@@ -330,7 +348,8 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
     if (run) await finishRun(run, { error: message(cause), cancelled: context.signal.aborted }).catch(() => {});
     throw cause;
   }
-  recordMediaUsage(context.home, { project: root, media, model: choice.model, durationMs: Date.now() - startedAt });
+  const billed = effectiveModel(choice, call);
+  recordMediaUsage(context.home, { project: root, media, model: billed, durationMs: Date.now() - startedAt });
   if (run) {
     if (!result.file) {
       await finishRun(run, { error: "The model named no file" }).catch(() => {});
@@ -350,7 +369,7 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
   const { file: _file, ...rest } = result;
   // What the picture is, so the agent needn't open it to check its size or background: each check is another request.
   if (media === "image") note = (await describePicture(rest.files?.at(-1), context.cwd ?? process.cwd())) + note;
-  return { ...rest, text: rest.text + note, data: { ...(rest.data as object | undefined), model: choice.model, ...(run ? { board: run.boardId, node: run.nodeId } : {}) } };
+  return { ...rest, text: rest.text + note, data: { ...(rest.data as object | undefined), model: billed, ...(run ? { board: run.boardId, node: run.nodeId } : {}) } };
 }
 
 /** "\nassets/ship.png: 1254 × 1254 PNG, transparent background", or nothing for a picture this can't read. */
@@ -443,7 +462,8 @@ async function computeNodeFingerprint(
   ];
   const uniquePaths = [...new Set(rawPaths.map((item) => item.replace(/\\/g, "/")))].sort();
   const fileHashes: Record<string, string> = {};
-  const upstream: Record<string, string> = { model: choice.model };
+  const billed = effectiveModel(choice, call);
+  const upstream: Record<string, string> = { model: billed };
   const digests = await mapConcurrent(uniquePaths, IO_CONCURRENCY, async (relPath) => {
     const full = path.resolve(root, relPath);
     const inside = path.relative(root, full);
@@ -456,7 +476,7 @@ async function computeNodeFingerprint(
     if (inside) upstream[`file:${relPath}`] = digest;
   }
   const fingerprint = createHash("sha256")
-    .update(canonicalJson({ media, model: choice.model, call, files: fileHashes }))
+    .update(canonicalJson({ media, model: billed, call, files: fileHashes }))
     .digest("hex");
   upstream.fingerprint = fingerprint;
   return { fingerprint, upstream };
@@ -612,7 +632,7 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
   // Intentionally keep `videos` and `audios` so `entryInput` rejects unsupported video/audio references explicitly instead of dropping them silently.
   for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
-  if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => fits(key, item)));
+  if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => key !== "model" && fits(key, item)));
   return kept as GenInput;
 }
 
@@ -702,7 +722,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             await inProject(context.cwd);
             const { choice, call } = await prepare(media, value as GenInput, context.cwd);
             if (choice.entry.cost) return choice.entry.cost(call, context);
-            return { model: choice.model, free: false } satisfies Cost;
+            return { model: effectiveModel(choice, call), free: false } satisfies Cost;
           },
           async run(value, context) {
             await inProject(context.cwd);
@@ -776,10 +796,12 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               try {
                 const request = await nodeRequest(root, board, node, assets, true);
                 const choice = await chooseFor(media, request.model, context.cwd);
-                approvedModels.set(id, choice.model);
-                if (await checkReusable(id)) return { model: choice.model, free: true } satisfies Cost;
+                const fit = fitted(choice, request);
+                const billed = effectiveModel(choice, entryInput(choice, fit));
+                approvedModels.set(id, billed);
+                if (await checkReusable(id)) return { model: billed, free: true } satisfies Cost;
                 // As the run sends it: without the settings its model has no place for.
-                return await catalog.get(`gen_${media}`)?.cost?.(fitted(choice, request), context);
+                return await catalog.get(`gen_${media}`)?.cost?.(fit, context);
               } catch {
                 return undefined;
               }
@@ -851,11 +873,11 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 try {
                   const request = await nodeRequest(root, now, node, assets);
                   choice = await chooseFor(media, request.model, context.cwd);
-                  if (approved && approved.models.has(id) && choice.model !== approved.models.get(id)) {
-                    throw new Skipped("skipped: its model changed while the batch ran; run it again");
-                  }
                   asked = { ...fitted(choice, request), board: boardId, node: id };
                   call = entryInput(choice, asked);
+                  if (approved && approved.models.has(id) && effectiveModel(choice, call) !== approved.models.get(id)) {
+                    throw new Skipped("skipped: its model changed while the batch ran; run it again");
+                  }
                   catalog.validate(choice.entry, call);
                 } catch (cause) {
                   if (cause instanceof Skipped) throw cause;

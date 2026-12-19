@@ -25,6 +25,11 @@ const PRO = {
   "1K": sizes("1024x1024", "1152x864", "864x1152", "1424x800", "800x1424", "1248x832", "832x1248", "1568x672"),
   "2K": sizes("2048x2048", "2368x1776", "1776x2368", "2816x1584", "1584x2816", "2496x1664", "1664x2496", "3136x1344"),
 };
+const S55 = {
+  "1K": PRO["1K"],
+  "1.5K": sizes("1536x1536", "1728x1296", "1296x1728", "2048x1152", "1152x2048", "1872x1248", "1248x1872", "2352x1008"),
+  "2K": PRO["2K"],
+};
 const STANDARD = {
   "2K": sizes("2048x2048", "2304x1728", "1728x2304", "2848x1600", "1600x2848", "2496x1664", "1664x2496", "3136x1344"),
   "4K": sizes("4096x4096", "4704x3520", "3520x4704", "5504x3040", "3040x5504", "4992x3328", "3328x4992", "6240x2656"),
@@ -33,17 +38,26 @@ const SEEDREAM = {
   "doubao-seedream-5-0-pro-260628": { title: "Doubao Seedream 5.0 Pro", sizes: PRO, references: 10 },
   "doubao-seedream-5-0-flash-260915": { title: "Doubao Seedream 5.0 Flash", sizes: PRO, references: 10 },
   "doubao-seedream-5-0-260128": { title: "Doubao Seedream 5.0", sizes: STANDARD, references: 14, single: true },
+  "doubao-seedream-5-5-261028": { title: "Doubao Seedream 5.5", sizes: S55, references: 10, background: true },
 };
+const SEEDREAM_BACKGROUND_IDS = Object.entries(SEEDREAM).filter(([, model]) => model.background).map(([id]) => id);
 
 const range = (first, last) => Array.from({ length: last - first + 1 }, (_, index) => first + index);
 const VIDEO_RATIOS = ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"];
 const V25 = { resolutions: ["480p", "720p", "1080p"], seconds: range(4, 30), references: 30, maxVideos: 10, maxAudios: 10, audioOnly: true, frameRatios: ["adaptive"] };
+const V25_FLASH = { resolutions: ["480p", "720p"], seconds: range(4, 30), references: 10, maxVideos: 5, maxAudios: 5, audioOnly: true, frameRatios: ["adaptive"] };
 const V20 = { resolutions: ["480p", "720p", "1080p", "4K"], seconds: range(4, 15), references: 9, maxVideos: 3, maxAudios: 3, audioOnly: false, frameRatios: VIDEO_RATIOS };
 const SEEDANCE = {
   "doubao-seedance-2-5-260628": { title: "Doubao Seedance 2.5", service: "ark", ...V25 },
+  "doubao-seedance-2-5-flash-261115": { title: "Doubao Seedance 2.5 Flash", service: "ark", ...V25_FLASH },
   "doubao-seedance-2-0-260128": { title: "Doubao Seedance 2.0", service: "ark", ...V20 },
   "dreamina-seedance-2-5-260628": { title: "Dreamina Seedance 2.5 (BytePlus)", service: "byteplus", ...V25 },
+  "dreamina-seedance-2-5-flash-261115": { title: "Dreamina Seedance 2.5 Flash (BytePlus)", service: "byteplus", ...V25_FLASH },
   "dreamina-seedance-2-0-260128": { title: "Dreamina Seedance 2.0 (BytePlus)", service: "byteplus", ...V20 },
+};
+const SEED_AUDIO_15 = {
+  "doubao-seed-audio-1-5-261128": { title: "Doubao Seed Audio 1.5", service: "ark" },
+  "dola-seed-audio-1-5-261128": { title: "Dola Seed Audio 1.5 (BytePlus)", service: "byteplus" },
 };
 
 const wait = (ms, signal) =>
@@ -207,7 +221,7 @@ export default [
   {
     name: "image",
     summary: "Make a picture with Doubao Seedream on Volcengine Ark",
-    description: "Seedream 5.0 Pro and Flash make 1K or 2K pictures and take up to 10 reference pictures; Seedream 5.0 makes 2K or 4K and takes up to 14. Your Volcengine account pays per picture; see the Ark console's pricing.",
+    description: "Seedream 5.5 makes 1K, 1.5K or 2K pictures (with optional transparent background) and takes up to 10 reference pictures; Seedream 5.0 Pro and Flash make 1K or 2K and take up to 10; Seedream 5.0 makes 2K or 4K and takes up to 14. Your Volcengine account pays per picture; see the Ark console's pricing.",
     risk: "paid",
     scope: "project",
     provides: "image",
@@ -218,20 +232,29 @@ export default [
         prompt: { type: "string", minLength: 1, description: "What to make" },
         model: { ...choice(SEEDREAM), default: "doubao-seedream-5-0-pro-260628" },
         aspectRatio: { enum: Object.keys(PRO["1K"]), default: "1:1" },
-        resolution: { enum: ["1K", "2K", "4K"], description: "Pro and Flash: 1K or 2K; Seedream 5.0: 2K or 4K. The smaller when not given" },
+        resolution: { enum: ["1K", "1.5K", "2K", "4K"], description: "5.5: 1K, 1.5K or 2K; 5.0 Pro/Flash: 1K or 2K; 5.0: 2K or 4K. The smaller when not given" },
+        background: { enum: ["auto", "opaque", "transparent"], description: "Seedream 5.5 only: transparent returns a PNG with alpha" },
         images: { type: "array", items: { type: "string", minLength: 1 }, minItems: 1, maxItems: 14, description: "Reference pictures in the project" },
       },
       required: ["prompt"],
-      allOf: Object.entries(SEEDREAM).map(([id, model]) => ({
-        if: { properties: { model: { const: id } }, required: ["model"] },
-        // oxlint-disable-next-line unicorn/no-thenable
-        then: {
-          properties: {
-            resolution: { enum: Object.keys(model.sizes) },
-            images: { maxItems: model.references },
+      allOf: [
+        ...Object.entries(SEEDREAM).map(([id, model]) => ({
+          if: { properties: { model: { const: id } }, required: ["model"] },
+          // oxlint-disable-next-line unicorn/no-thenable
+          then: {
+            properties: {
+              resolution: { enum: Object.keys(model.sizes) },
+              images: { maxItems: model.references },
+            },
           },
+        })),
+        {
+          if: { properties: { model: SEEDREAM_BACKGROUND_IDS.length === 1 ? { const: SEEDREAM_BACKGROUND_IDS[0] } : { enum: SEEDREAM_BACKGROUND_IDS } }, required: ["model"] },
+          // oxlint-disable-next-line unicorn/no-thenable
+          then: { properties: { background: { enum: ["auto", "opaque", "transparent"] } } },
+          else: { not: { required: ["background"] } },
         },
-      })),
+      ],
     },
     async run(input, host) {
       const id = input.model ?? "doubao-seedream-5-0-pro-260628";
@@ -242,6 +265,7 @@ export default [
       if (!model.sizes[resolution]) throw new Error(`${model.title} makes ${resolutions.join(" or ")}`);
       const size = model.sizes[resolution][input.aspectRatio ?? "1:1"];
       if (!size) throw new Error(`${model.title} takes ${Object.keys(model.sizes[resolution]).join(", ")}`);
+      if (input.background !== undefined && !model.background) throw new Error(`${model.title} doesn't take background`);
       const images = input.images ?? [];
       if (images.length > model.references) throw new Error(`${model.title} takes up to ${model.references} reference pictures`);
       const service = SERVICES.ark;
@@ -257,6 +281,7 @@ export default [
           output_format: "png",
           response_format: "b64_json",
           watermark: false,
+          ...(model.background && input.background ? { background: input.background } : {}),
           ...(model.single ? { sequential_image_generation: "disabled" } : {}),
         }),
       });
@@ -482,6 +507,71 @@ export default [
       if (!chunks.length) throw new Error("Doubao Speech returned no audio");
       await host.save(`speech-${Date.now()}.${format === "ogg_opus" ? "ogg" : "mp3"}`, Buffer.concat(chunks));
       return { text: `Spoken by ${preset?.name ?? voice}:`, data: { voice } };
+    },
+  },
+  {
+    name: "seed_audio",
+    command: ["seed-audio"],
+    summary: "Make sound effects, music or speech with Doubao Seed Audio 1.5 on Volcengine Ark or BytePlus",
+    description:
+      "Seed Audio 1.5 runs on your Volcengine Ark key (apiKey) — no separate Doubao Speech key needed. Dola Seed Audio 1.5 runs on BytePlus ModelArk (byteplusKey). Makes up to 6 minutes of speech, sound effects and music from one description.",
+    risk: "paid",
+    scope: "project",
+    provides: "audio",
+    positional: ["prompt"],
+    input: {
+      type: "object",
+      properties: {
+        prompt: { type: "string", minLength: 1, maxLength: 10_000, description: "What to make: speech, sound effects, music, or all together" },
+        model: { ...choice(SEED_AUDIO_15), default: "doubao-seed-audio-1-5-261128" },
+        seconds: { type: "number", exclusiveMinimum: 0, maximum: 360, description: "About how long (up to 360 seconds)" },
+        format: { enum: ["wav", "mp3", "ogg_opus"], default: "wav" },
+        sampleRate: { enum: [44100, 48000], description: "Sample rate in Hz (44100 or 48000; ogg_opus uses 48000)" },
+      },
+      required: ["prompt"],
+    },
+    async run(input, host) {
+      const id = input.model ?? "doubao-seed-audio-1-5-261128";
+      const model = SEED_AUDIO_15[id];
+      if (!model) throw new Error(`Seed Audio 1.5 has no model ${id}; it has ${Object.keys(SEED_AUDIO_15).join(", ")}`);
+      const format = input.format ?? "wav";
+      if (format === "ogg_opus" && input.sampleRate === 44100) throw new Error("ogg_opus requires a 48000 Hz sample rate");
+      const sampleRate = input.sampleRate ?? (format === "ogg_opus" ? 48000 : undefined);
+      const prompt = [
+        input.seconds !== undefined ? `Create audio approximately ${input.seconds} seconds long.` : "",
+        input.prompt.trim(),
+      ].filter(Boolean).join(" ");
+      const service = SERVICES[model.service];
+      host.progress(`Sending to ${service.name}`);
+      const body = await call(host, service, "/contents/generations", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: id,
+          content: [{ type: "text", text: prompt }],
+          output_format: format,
+          ...(sampleRate ? { audio_config: { sample_rate: sampleRate } } : {}),
+        }),
+      });
+      const result = body.content?.audios?.[0];
+      let bytes;
+      if (typeof result?.url === "string" && result.url.startsWith("https://")) {
+        host.progress("Downloading");
+        const file = await host.fetch(result.url, { ...POLL_FETCH, signal: host.signal });
+        if (!file.ok) throw new Error(`Could not download ${service.name}'s audio (HTTP ${file.status})`);
+        bytes = await file.arrayBuffer();
+      } else if (typeof result?.b64_json === "string" && result.b64_json) {
+        bytes = Buffer.from(result.b64_json.replace(/^data:[^,]*,/, ""), "base64");
+      } else {
+        throw new Error(`${service.name} returned no audio`);
+      }
+      const ext = format === "ogg_opus" ? "ogg" : format;
+      await host.save(`seed-audio-${Date.now()}.${ext}`, bytes);
+      const durationMs = typeof result.duration_ms === "number" ? result.duration_ms : typeof body.usage?.duration_ms === "number" ? body.usage.duration_ms : undefined;
+      return {
+        text: `Made it with ${model.title}${durationMs !== undefined ? ` (${Math.round(durationMs / 100) / 10} s)` : ""}:`,
+        data: { model: id },
+      };
     },
   },
   {
