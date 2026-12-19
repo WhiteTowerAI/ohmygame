@@ -59,6 +59,9 @@ const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   doctor: { key: "status", icon: Cpu },
   jobs_list: { key: "waitJob", icon: Cpu },
   job_wait: { key: "waitJob", icon: Cpu },
+  browser_open: { key: "browserOpen", icon: Globe2 },
+  browser_look: { key: "browserLook", icon: Globe2 },
+  browser_act: { key: "browserAct", icon: Globe2 },
   share: { key: "share", icon: Share2 },
 };
 
@@ -87,6 +90,9 @@ const COMMANDS: Record<string, string> = {
   status: "status",
   doctor: "doctor",
   jobs: "jobs_list",
+  "browser open": "browser_open",
+  "browser look": "browser_look",
+  "browser act": "browser_act",
   "share publish": "share",
 };
 
@@ -201,16 +207,17 @@ export function coalesceSteps(steps: Tool[]): { step: Tool; count: number }[] {
     const prev = out.at(-1);
     const kind = step.step?.action;
     const prevKind = prev?.step.step?.action;
-    const mergeable =
-      prev &&
-      step.status === "done" &&
-      prev.step.status === "done" &&
+    const entry = step.step ? entryOf(step.step) : undefined;
+    const prevEntry = prev?.step.step ? entryOf(prev.step.step) : undefined;
+    const mergeFile =
       (kind === "edit" || kind === "write" || kind === "read") &&
       (prevKind === kind || ((prevKind === "edit" || prevKind === "write") && (kind === "edit" || kind === "write"))) &&
       Boolean(step.step?.target) &&
-      step.step?.target === prev.step.step?.target &&
+      step.step?.target === prev?.step.step?.target &&
       !step.detail &&
-      !prev.step.detail;
+      !prev?.step.detail;
+    const mergeBrowserLook = entry === "browser_look" && prevEntry === "browser_look";
+    const mergeable = prev && step.status === "done" && prev.step.status === "done" && (mergeFile || mergeBrowserLook);
     if (mergeable) {
       const files = [...new Set([...(prev.step.files ?? []), ...(step.files ?? [])])];
       prev.step = { ...step, ...(files.length ? { files } : {}) };

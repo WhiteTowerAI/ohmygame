@@ -33,38 +33,77 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   const [editing, setEditing] = useState(false);
   const [opening, setOpening] = useState(false);
   const [size, setSize] = useState<{ width: number; height: number }>();
+  const [hasFrame, setHasFrame] = useState(false);
   const [streamKey, setStreamKey] = useState(0);
   const view = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLImageElement>(null);
   const typing = useRef<HTMLTextAreaElement>(null);
-  const queue = useRef(Promise.resolve());
+  const pendingInputs = useRef<Input[]>([]);
+  const flushing = useRef(false);
+  const lastErrorAt = useRef(0);
+  const lastSize = useRef<{ width: number; height: number } | undefined>(undefined);
+  const liveEventSeen = useRef(false);
   const toast = useToast();
   const [confirm, confirmDialog] = useConfirm();
 
-  // Inputs go one after another, so a press arrives before its release.
+  // Inputs go one after another (coalesced into a batch when queued) so a press arrives before its release.
+  const flushInputs = () => {
+    if (flushing.current || !pendingInputs.current.length) return;
+    flushing.current = true;
+    const batch = pendingInputs.current.splice(0, 32);
+    const payload = batch.length === 1 ? batch[0]! : { batch };
+    void client
+      .run("browser_input", payload)
+      .catch((cause: unknown) => {
+        const now = Date.now();
+        if (now - lastErrorAt.current > 4_000) {
+          lastErrorAt.current = now;
+          toast({ title: t("panels.browser"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+        }
+      })
+      .finally(() => {
+        flushing.current = false;
+        if (pendingInputs.current.length) flushInputs();
+      });
+  };
   const send = (input: Input) => {
-    queue.current = queue.current.then(() => client.run("browser_input", input).then(() => {}, () => {}));
+    // Collapse consecutive move or resize events already waiting in the queue.
+    const prev = pendingInputs.current.at(-1);
+    if (prev && prev.type === input.type && (input.type === "move" || input.type === "resize")) {
+      pendingInputs.current[pendingInputs.current.length - 1] = input;
+    } else {
+      pendingInputs.current.push(input);
+    }
+    flushInputs();
   };
 
   useEffect(() => {
     let alive = true;
+    liveEventSeen.current = false;
     const loadState = () =>
       void client.run("browser_state").then(
-        (result) => alive && setState(result.data as State),
+        (result) => {
+          if (alive && !liveEventSeen.current) setState(result.data as State);
+        },
         () => {},
       );
     loadState();
     const stop = onEvents((event) => {
       if (event.type !== "browser.changed") return;
       const { project, ...changed } = event.data as BrowserChangedEvent;
-      if (project === root) setState(changed);
+      if (project === root) {
+        liveEventSeen.current = true;
+        setState(changed);
+      }
     });
     const stopResync = onResync(() => {
+      liveEventSeen.current = false;
       loadState();
       setStreamKey((count) => count + 1);
     });
     return () => {
       alive = false;
+      pendingInputs.current.length = 0;
       stop();
       stopResync();
     };
@@ -74,6 +113,7 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   // new src or goes, and six held at once leave the page no connection for anything else. Aborting closes it.
   useEffect(() => {
     const image = frame.current;
+    setHasFrame(false);
     if (!streaming || !image) return;
     const stop = new AbortController();
     let shown: string | undefined;
@@ -82,6 +122,7 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       const previous = shown;
       shown = URL.createObjectURL(new Blob([jpeg], { type: "image/jpeg" }));
       image.src = shown;
+      setHasFrame(true);
       if (previous) URL.revokeObjectURL(previous);
     };
     void (async () => {
@@ -145,17 +186,21 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       sizes.disconnect();
     };
   }, []);
-  // Sized again when the tab opens: a tab opened by an agent starts at the engine's default size.
+  // Resize the tab to the panel unless an agent pinned a specific viewport; user panel resizes still take effect.
   useEffect(() => {
-    if (size && state.open) send({ type: "resize", ...size });
-  }, [size?.width, size?.height, state.open]);
+    if (!size || !state.open) return;
+    const changed = lastSize.current && (lastSize.current.width !== size.width || lastSize.current.height !== size.height);
+    lastSize.current = size;
+    if (state.viewportPinned && !changed) return;
+    send({ type: "resize", ...size });
+  }, [size?.width, size?.height, state.open, state.viewportPinned]);
 
   const go = async (typed: string) => {
     if (!typed.trim()) return;
     setOpening(true);
     setEditing(false);
     try {
-      await client.run("browser_open", { url: typed.trim(), ...(size ? { width: size.width, height: size.height } : {}) });
+      await client.run("browser_open", { url: typed.trim(), snapshot: "none", ready: "dom", ...(size ? { width: size.width, height: size.height } : {}) });
     } catch (cause) {
       toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
     } finally {
@@ -187,6 +232,7 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   const touch = useRef<{ startX: number; startY: number; lastX: number; lastY: number; far: boolean } | undefined>(undefined);
 
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (!hasFrame) return;
     event.preventDefault();
     typing.current?.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -218,6 +264,13 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
     touch.current = undefined;
     if (finger) return void (!finger.far && send({ type: "click", ...pointAt(event) }));
     send({ type: "up", ...pointAt(event), button: button(event) });
+  };
+  const onPointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (!pressed.current) return;
+    pressed.current = false;
+    const finger = touch.current;
+    touch.current = undefined;
+    if (!finger) send({ type: "up", ...pointAt(event), button: button(event) });
   };
   // Wheel turns and finger drags gather for a moment and go as one scroll.
   const wheel = useRef<{ dx: number; dy: number; x: number; y: number; timer?: ReturnType<typeof setTimeout> }>({ dx: 0, dy: 0, x: 0, y: 0 });
@@ -306,7 +359,7 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
               icon: <Trash2 size="md" />,
               onSelect: () =>
                 void confirm({ title: t("browser.clearTitle"), description: t("browser.clearHint"), confirmLabel: t("browser.clearConfirm"), danger: true }).then(
-                  (yes) => yes && void client.run("browser_clear").then(() => toast({ title: t("browser.cleared") })),
+                  (yes) => yes && void client.run("browser_clear", {}, { yes: true }).then(() => toast({ title: t("browser.cleared") })),
                 ),
             },
           ]}
@@ -320,10 +373,10 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       <div
         ref={view}
         className="browser-view"
-        onPointerDown={state.open ? onPointerDown : undefined}
+        onPointerDown={state.open && hasFrame ? onPointerDown : undefined}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={onPointerUp}
+        onPointerCancel={onPointerCancel}
         onContextMenu={(event) => event.preventDefault()}
       >
         {state.open && size ? (

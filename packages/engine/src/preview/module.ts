@@ -437,8 +437,17 @@ export function previewModule(): EngineModule {
           const build = await ensurePlayable(home, catalog, root, context);
           const servedFolder = await servedFolderOf(root, build);
           const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
+          const base = new URL(preview.url);
+          const trimmed = input.path.trim();
+          if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//")) {
+            throw new EngineError("invalid_input", "path must be relative to the project preview, not an external URL.");
+          }
+          const target = new URL(trimmed.replace(/^\/*/, ""), base);
+          if (target.origin !== base.origin) {
+            throw new EngineError("invalid_input", "path must stay on the project preview origin.");
+          }
           const report = await play({
-            url: new URL(input.path.replace(/^\/*/, ""), preview.url).href,
+            url: target.href,
             root,
             steps,
             width: input.width,
@@ -453,10 +462,10 @@ export function previewModule(): EngineModule {
           });
           const text = [
             // The first line says whether it got through, and with page errors: a chat shows it as the step's result.
-            `Played ${report.title ? `"${report.title}"` : preview.url}${report.engine === "webkit" ? " in WebKit" : ""}${input.players > 1 ? ` as ${input.players} players` : ""} ${report.stoppedAt ? `but stopped at ${/^step \d+ of \d+/.exec(report.stoppedAt)?.[0]}` : `with ${steps.length} step${steps.length === 1 ? "" : "s"}`}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}${report.errors.length ? `, ${report.errors.length} page error${report.errors.length === 1 ? "" : "s"}` : ""}.`,
+            `Played ${report.title ? `"${report.title}"` : target.href}${report.engine === "webkit" ? " in WebKit" : ""}${input.players > 1 ? ` as ${input.players} players` : ""} ${report.stoppedAt ? `but stopped at ${/^step \d+ of \d+/.exec(report.stoppedAt)?.[0]}` : `with ${steps.length} step${steps.length === 1 ? "" : "s"}`}; ${report.screenshots.length} screenshot${report.screenshots.length === 1 ? "" : "s"}${report.errors.length ? `, ${report.errors.length} page error${report.errors.length === 1 ? "" : "s"}` : ""}.`,
             ...describeReport(report),
           ].join("\n");
-          return { text, data: { url: preview.url, ...report }, files: [...report.screenshots, ...(report.video ? [report.video] : [])] };
+          return { text, data: { url: target.href, ...report }, files: [...report.screenshots, ...(report.video ? [report.video] : [])] };
         },
       }),
     );
