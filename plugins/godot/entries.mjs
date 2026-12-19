@@ -231,7 +231,7 @@ export default [
   {
     name: "run",
     summary: "Run the game headless for some frames and report Godot's errors",
-    description: "Runs the main scene (or --scene) without a window for --frames frames (60 by default, about a second), then reports script, parse and resource errors and the end of Godot's output. Run it after editing scripts or scenes. --args go to the game (OS.get_cmdline_user_args()). --window shows the game in a window instead, for the person to watch.",
+    description: "Runs the main scene (or --scene) without a window for --frames frames (60 by default, about a second), then reports script, parse and resource errors and the end of Godot's output. Run it after editing scripts or scenes. --args go to the game (OS.get_cmdline_user_args()). Use --input to pass env overrides for this run only. --window shows the game in a window instead, for the person to watch.",
     risk: "write",
     scope: "project",
     input: {
@@ -240,12 +240,13 @@ export default [
         scene: { type: "string", description: "A scene to run instead of the main one, as res://path.tscn" },
         frames: { type: "integer", minimum: 1, maximum: 36000, default: 60, description: "Frames to run before quitting" },
         args: { type: "array", items: { type: "string" }, maxItems: 50, description: "Arguments for the game" },
+        env: { type: "object", additionalProperties: { type: "string" }, description: "Game environment variables for this run only. Names starting with OMG_ are reserved." },
         window: { type: "boolean", default: false, description: "Show a window instead of running headless" },
       },
     },
     async run(input, host) {
       const args = [...(input.window ? [] : ["--headless"]), "--path", ".", "--quit-after", String(input.frames), ...(input.scene ? [input.scene] : []), ...(input.args?.length ? ["--", ...input.args] : [])];
-      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000 });
+      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000, env: input.env });
       const errors = errorLines(output);
       const tail = output.trim().split("\n").slice(-20).join("\n");
       const head = errors.length ? `${errors.length} error${errors.length === 1 ? "" : "s"} in ${input.frames} frames (exit ${exitCode}):\n${errors.join("\n")}` : `Ran ${input.frames} frames with no errors (exit ${exitCode}).`;
