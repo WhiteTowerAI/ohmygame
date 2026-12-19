@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, within } from "../apps/web/src/paths.ts";
+import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
@@ -449,6 +449,14 @@ describe("web UI", () => {
     expect(formatTargetPath("C:\\Users\\pat\\project\\src\\game.js")).toEqual({ name: "game.js", dir: "…/src" });
     expect(formatTargetPath("a/one.js, b/two.js")).toEqual({ name: "one.js, two.js" });
     expect(formatTargetPath("AGENTS.md")).toEqual({ name: "AGENTS.md" });
+    expect(stepProjectFile({ action: "read", target: ".tmp/order/app.jpg" })).toBe(".tmp/order/app.jpg");
+    expect(stepProjectFile({ action: "read", target: "./assets/hero.PNG" })).toBe("assets/hero.PNG");
+    expect(stepProjectFile({ action: "read", target: "assets\\icon.svg" })).toBe("assets/icon.svg");
+    expect(stepProjectFile({ action: "edit", target: "./src/main.ts" })).toBe("src/main.ts");
+    expect(stepProjectFile({ action: "command", target: "cat assets/hero.png" })).toBeUndefined();
+    for (const outside of ["/tmp/a.png", "../outside.png", "a/../../outside.png", "~/Desktop/a.png", "C:\\tmp\\a.png", "\\\\server\\share\\a.png", "https://example.com/a.png", "a.png, b.png", "."]) {
+      expect(stepProjectFile({ action: "read", target: outside })).toBeUndefined();
+    }
   });
 
   test("markdown projectFile resolves baseDir relative links, preserves .ohmygame paths, and blocks escapes", () => {

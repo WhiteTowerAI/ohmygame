@@ -165,3 +165,22 @@ export function previewErrorFile(where: string | undefined, files: readonly { pa
   const lower = candidate.toLowerCase();
   return files.find((file) => file.path.toLowerCase() === lower)?.path;
 }
+
+/** A single in-project file path targeted by a `read`, `write`, or `edit` step, normalized for opening and previewing. */
+export function stepProjectFile(step: { action?: string; target?: string } | undefined): string | undefined {
+  const { action, target } = step ?? {};
+  if (!target || (action !== "read" && action !== "write" && action !== "edit")) return undefined;
+  const trimmed = target.trim();
+  if (
+    !trimmed ||
+    trimmed.includes(", ") ||
+    trimmed.startsWith("/") ||
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    windowsPath(trimmed) ||
+    /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+  )
+    return undefined;
+  return normalizeRelative(trimmed.replaceAll("\\", "/"));
+}
