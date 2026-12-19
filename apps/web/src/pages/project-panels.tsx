@@ -122,7 +122,7 @@ export function GamePanel({
         <div className="viewer-stage viewer-stage-fit">
           {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
           <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>
-            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad; clipboard-write" />)}
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} />)}
           </div>
         </div>
         {picking ? (
@@ -266,6 +266,29 @@ function GameError({
         <X size="sm" />
       </IconButton>
     </div>
+  );
+}
+
+/** Browser game preview iframe: hides the unstyled document until `load` so project switches and reloads never flash white. */
+function IframeGamePreview({ frame, url, reload, title }: { frame: RefObject<HTMLIFrameElement | null>; url: string; reload: number; title: string }) {
+  const loadKey = `${url}#${reload}`;
+  const [loadedKey, setLoadedKey] = useState<string>();
+  const ready = loadedKey === loadKey;
+  useEffect(() => {
+    if (ready) return;
+    const timer = setTimeout(() => setLoadedKey(loadKey), 1500);
+    return () => clearTimeout(timer);
+  }, [loadKey, ready]);
+  return (
+    <iframe
+      ref={frame}
+      key={loadKey}
+      className={`preview-frame${ready ? "" : " is-loading"}`}
+      src={url}
+      title={title}
+      allow="autoplay; fullscreen; gamepad; clipboard-write"
+      onLoad={() => setLoadedKey(loadKey)}
+    />
   );
 }
 

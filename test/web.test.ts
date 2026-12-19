@@ -25,7 +25,7 @@ import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
-import { splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
@@ -664,6 +664,12 @@ describe("web UI", () => {
       "/g/beta",
       "/g/alpha",
     ]);
+    // Scroll reveal leaves already-visible items (including padding) untouched and scrolls minimally for off-screen items.
+    expect(revealScrollTop(300, 90, 484, 288, 320, 4, 4)).toBe(300);
+    expect(revealScrollTop(406, 90, 484, 448, 480, 4, 4)).toBe(406);
+    expect(revealScrollTop(0, 90, 484, 854, 886, 4, 4)).toBe(406);
+    expect(revealScrollTop(300, 90, 484, 50, 82, 4, 4)).toBe(256);
+    expect(revealScrollTop(20, 90, 484, 50, 82, 4, 4)).toBe(0);
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
