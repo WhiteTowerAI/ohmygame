@@ -44,6 +44,17 @@ const NODE_ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 `;
 
+/** Media-capture entitlements for the hardened macOS desktop bundle, separate from Node's V8 entitlements. */
+const APP_ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.camera</key><true/>
+  <key>com.apple.security.device.audio-input</key><true/>
+</dict>
+</plist>
+`;
+
 /** Signs a macOS `.app` (nested code first, ad hoc when no Developer ID is given) or `.dmg`, notarizing when configured. */
 export function signMac(artifact: string, options: { env?: NodeJS.ProcessEnv; run?: Run; nativeModules?: string[] } = {}): string[] {
   const env = options.env ?? process.env;
@@ -80,7 +91,13 @@ export function signMac(artifact: string, options: { env?: NodeJS.ProcessEnv; ru
       for (const file of modules) must("codesign", [...sign, file]);
       must("codesign", [...sign, path.join(macos, "omg")]);
     }
-    must("codesign", [...sign, artifact]);
+    const appArgs: string[] = [];
+    if (app && identity) {
+      const appEntitlements = path.join(temp, "app.entitlements");
+      writeFileSync(appEntitlements, APP_ENTITLEMENTS);
+      appArgs.push("--entitlements", appEntitlements);
+    }
+    must("codesign", [...sign, ...appArgs, artifact]);
     must("codesign", ["--verify", "--strict", ...(app ? ["--deep"] : []), artifact]);
     did.push(`signed ${path.basename(artifact)}`);
 

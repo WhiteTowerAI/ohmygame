@@ -258,6 +258,8 @@ async function main() {
       CFBundleShortVersionString: shortVersion,
       CFBundleVersion: bundleVersion,
       LSMinimumSystemVersion: "11.0",
+      NSCameraUsageDescription: "Allow games you approve to use your camera.",
+      NSMicrophoneUsageDescription: "Allow games you approve to use your microphone.",
     };
     const entries = Object.entries(plist).map(([key, value]) => `  <key>${key}</key><string>${value}</string>`);
     writeFileSync(

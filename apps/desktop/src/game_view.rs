@@ -90,8 +90,10 @@ pub fn game_place(webview: Webview, url: String, reload: u32, x: f64, y: f64, wi
     crate::require_page(&webview)?;
     let label = label_for(&webview);
     let address: Url = url.parse().map_err(|_| format!("Not an address: {url}"))?;
-    if !matches!(address.scheme(), "http" | "https") {
-        return Err(format!("Not a web address: {url}"));
+    let engine_origin = crate::current_engine_origin();
+    let page_origin = webview.url().ok();
+    if !crate::playable_game(&address, engine_origin.as_ref(), page_origin.as_ref()) {
+        return Err(format!("Not a playable game address: {url}"));
     }
     let scale = zoom();
     let position = LogicalPosition::new(x * scale, y * scale);
@@ -184,11 +186,7 @@ fn is_loopback_or_unspecified(url: &Url) -> bool {
 }
 
 fn is_engine_origin(url: &Url) -> bool {
-    crate::ENGINE_ORIGIN
-        .lock()
-        .ok()
-        .and_then(|guard| guard.clone())
-        .is_some_and(|engine| crate::same_origin(url, &engine))
+    crate::current_engine_origin().is_some_and(|engine| crate::same_origin(url, &engine))
 }
 
 /// Only non-loopback HTTPS URLs (never the engine's own origin) may stay inside an in-app sign-in popup.

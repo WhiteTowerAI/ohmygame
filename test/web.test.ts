@@ -2080,3 +2080,22 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     vi.unstubAllGlobals();
   }
 });
+
+test("game-frame iframe policy blocks sensitive permissions on embedded frames and builds standalone URLs", async () => {
+  const { COMMUNITY_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, previewIframeAllow, standalonePlayUrl } = await import(
+    "../apps/web/src/game-frame.ts"
+  );
+
+  for (const policy of [COMMUNITY_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW, previewIframeAllow(false)]) {
+    expect(policy).not.toMatch(/\b(?:camera|microphone|geolocation|display-capture|clipboard-read)\b/i);
+  }
+  expect(previewIframeAllow(true)).toContain("camera");
+  expect(previewIframeAllow(true)).toContain("microphone");
+  expect(GAME_IFRAME_SANDBOX).toContain("allow-orientation-lock");
+  expect(GAME_IFRAME_SANDBOX).toContain("allow-scripts");
+  expect(GAME_IFRAME_SANDBOX).toContain("allow-same-origin");
+
+  expect(standalonePlayUrl("https://abcdefgh.ohmygame.zone/")).toBe("https://abcdefgh.ohmygame.zone/?__omg_mode=standalone");
+  expect(standalonePlayUrl("https://abcdefgh.ohmygame.zone/?room=42")).toBe("https://abcdefgh.ohmygame.zone/?room=42&__omg_mode=standalone");
+  expect(standalonePlayUrl("http://localhost:51234/")).toBe("http://localhost:51234/");
+});

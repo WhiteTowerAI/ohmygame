@@ -9,7 +9,7 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { browserModule } from "../packages/engine/src/browser/module.ts";
-import { streamFile } from "../packages/engine/src/core/files.ts";
+import { serveFile, streamFile } from "../packages/engine/src/core/files.ts";
 import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
 import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
 import { listPlaytests, parseSteps, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
@@ -2070,4 +2070,39 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     expect((failed.data as { stoppedAt?: string }).stoppedAt).toContain('expected #status to contain "Wrong"');
     await expect(client(qaGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
   }, 60_000);
+
+  test("serveFile preserves custom response headers on injected HTML and rewritten manifest responses", async () => {
+    const dir = path.join(home, "serve-headers");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "index.html"), "<!doctype html><head><title>H</title></head><body>ok</body>");
+    writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ name: "demo" }));
+
+    const server = createServer((req, res) => {
+      void serveFile(dir, req.url ?? "/", res, {
+        inject: "<script>/*bridge*/</script>",
+        manifest: async (text) => JSON.stringify({ ...JSON.parse(text), rewritten: true }),
+        headers: { "Content-Length": "7", "x-custom-policy": "enforced", "Referrer-Policy": "no-referrer" },
+        request: req,
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("x-custom-policy")).toBe("enforced");
+      expect(htmlRes.headers.get("referrer-policy")).toBe("no-referrer");
+      const htmlBody = await htmlRes.text();
+      expect(htmlBody).toContain("<script>/*bridge*/</script>");
+      expect(htmlRes.headers.get("content-length")).toBe(String(Buffer.byteLength(htmlBody)));
+
+      const manifestRes = await fetch(`http://127.0.0.1:${port}/manifest.json`);
+      expect(manifestRes.status).toBe(200);
+      expect(manifestRes.headers.get("x-custom-policy")).toBe("enforced");
+      expect(manifestRes.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(await manifestRes.json()).toEqual({ name: "demo", rewritten: true });
+    } finally {
+      server.close();
+    }
+  });
 });

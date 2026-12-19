@@ -187,13 +187,16 @@ export async function serveFile(
     response.end();
     return;
   }
+  const extraHeaders = options.headers
+    ? Object.fromEntries(Object.entries(options.headers).map(([key, value]) => [key.toLowerCase(), value]))
+    : undefined;
   if (options.inject && /\.html?$/i.test(file)) {
     const page = await readFile(file, "utf8").catch(() => undefined);
     if (page === undefined) return fail(404, "Not found");
     const head = /<head\b[^>]*>/i.exec(page);
     const at = head ? head.index + head[0].length : (/<!doctype[^>]*>/i.exec(page)?.[0].length ?? 0);
     const body = Buffer.from(page.slice(0, at) + options.inject + page.slice(at));
-    response.writeHead(200, { "content-type": TYPES[".html"]!, "content-length": body.length, "cache-control": "no-store" });
+    response.writeHead(200, { ...extraHeaders, "content-type": TYPES[".html"]!, "content-length": body.length, "cache-control": "no-store" });
     response.end(headOnly ? undefined : body);
     return;
   }
@@ -202,7 +205,7 @@ export async function serveFile(
     const changed = text === undefined ? undefined : await options.manifest(text).catch(() => undefined);
     if (changed !== undefined) {
       const body = Buffer.from(changed);
-      response.writeHead(200, { "content-type": TYPES[".json"]!, "content-length": body.length, "cache-control": "no-store" });
+      response.writeHead(200, { ...extraHeaders, "content-type": TYPES[".json"]!, "content-length": body.length, "cache-control": "no-store" });
       response.end(headOnly ? undefined : body);
       return;
     }
