@@ -1964,6 +1964,7 @@ describe("the Godot plugin", () => {
   afterEach(() => {
     process.env.PATH = PATH;
     delete process.env.FAKE_GODOT_LOG;
+    delete process.env.FAKE_GODOT_IMPORT_FAILURE;
     delete process.env.FAKE_GODOT_NO_TEMPLATES;
     delete process.env.FAKE_GODOT_VERSION;
     delete process.env.OMG_SOMETHING;
@@ -1999,6 +2000,11 @@ describe("the Godot plugin", () => {
     const folder = path.join(home, "space");
     await client(home).run("project_new", { folder, template: "godot/2d" });
     const exports = () => calls().filter((call) => call.includes("--export-release")).length;
+
+    process.env.FAKE_GODOT_IMPORT_FAILURE = "1";
+    await expect(client(folder).run("godot_export", {})).rejects.toMatchObject({ body: { message: expect.stringContaining("Asset import failed (exit 1):\nERROR: Could not import player.png") } });
+    expect(exports()).toBe(0);
+    delete process.env.FAKE_GODOT_IMPORT_FAILURE;
 
     const served = (await client(folder).run("preview", {})).data as { url: string };
     expect(await (await fetch(served.url)).text()).toContain("<title>Godot game</title>");
