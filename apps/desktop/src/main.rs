@@ -327,7 +327,7 @@ fn is_page_label(label: &str) -> bool {
     label == MAIN || label.starts_with("page-")
 }
 
-fn current_engine_origin() -> Option<Url> {
+pub(crate) fn current_engine_origin() -> Option<Url> {
     ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone())
 }
 
@@ -1603,15 +1603,37 @@ fn community_game(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(|host| host.ends_with(".ohmygame.zone"))
 }
 
-/// A game allowed in a standalone Play window: a community game (`https://*.ohmygame.zone`) or a local project preview
-/// on loopback (`http://localhost:<port>` / `http://127.0.0.1:<port>`, never the engine's or page's own origin).
-fn playable_game(url: &Url, engine_origin: Option<&Url>, page_origin: Option<&Url>) -> bool {
+/// A game allowed in a game view or standalone Play window: a community game (`https://*.ohmygame.zone`) or a local
+/// project preview on loopback (`http://localhost:<port>` / `http://127.0.0.1:<port>`, never the engine's or page's own origin).
+pub(crate) fn playable_game(url: &Url, engine_origin: Option<&Url>, page_origin: Option<&Url>) -> bool {
     community_game(url)
         || (url.scheme() == "http"
             && loopback(url)
             && url.port().is_some()
             && engine_origin.is_none_or(|engine| !same_origin(url, engine))
             && page_origin.is_none_or(|page| !same_origin(url, page)))
+}
+
+/// Decides native WebView permission requests by view role: only the engine's own page receives automatic
+/// Notifications; sign-in popups (`popup-*`) are denied sensitive device/privacy permissions; game views and
+/// user-opted-in previews fall through to the platform prompt (`Default`).
+fn decide_permission(label: &str, on_engine_page: bool, kind: PermissionKind) -> PermissionResponse {
+    match kind {
+        PermissionKind::Notifications if on_engine_page => PermissionResponse::Allow,
+        PermissionKind::Notifications => PermissionResponse::Deny,
+        PermissionKind::Camera
+        | PermissionKind::Microphone
+        | PermissionKind::DisplayCapture
+        | PermissionKind::Geolocation
+        | PermissionKind::ClipboardRead
+        | PermissionKind::Midi
+        | PermissionKind::FileSystemAccess
+            if label.starts_with("popup-") =>
+        {
+            PermissionResponse::Deny
+        }
+        _ => PermissionResponse::Default,
+    }
 }
 
 fn game_window_label(url: &Url) -> String {
@@ -2656,10 +2678,7 @@ fn main() {
                 forward_file_drop(webview, drop);
             }
         })
-        .on_permission_request(|webview, kind| match kind {
-            PermissionKind::Notifications if require_page(&webview).is_ok() => PermissionResponse::Allow,
-            _ => PermissionResponse::Default,
-        });
+        .on_permission_request(|webview, kind| decide_permission(webview.label(), require_page(&webview).is_ok(), kind));
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         schedule_webview_recovery(
@@ -3060,6 +3079,27 @@ mod tests {
                 "open failed: No application knows how to open URL"
             );
             assert_eq!(format_opener_exit_error("open", None, ""), "open terminated unexpectedly.");
+        }
+    }
+
+    #[test]
+    fn permission_policy_scopes_notifications_and_denies_sensitive_popup_requests() {
+        assert!(matches!(decide_permission(MAIN, true, PermissionKind::Notifications), PermissionResponse::Allow));
+        assert!(matches!(decide_permission("game-main", false, PermissionKind::Notifications), PermissionResponse::Deny));
+        assert!(matches!(decide_permission("popup-1", false, PermissionKind::Notifications), PermissionResponse::Deny));
+
+        for kind in [
+            PermissionKind::Camera,
+            PermissionKind::Microphone,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Geolocation,
+            PermissionKind::ClipboardRead,
+            PermissionKind::Midi,
+            PermissionKind::FileSystemAccess,
+        ] {
+            assert!(matches!(decide_permission("popup-1", false, kind), PermissionResponse::Deny));
+            assert!(matches!(decide_permission("game-main", false, kind), PermissionResponse::Default));
+            assert!(matches!(decide_permission("play-abcd1234", false, kind), PermissionResponse::Default));
         }
     }
 }

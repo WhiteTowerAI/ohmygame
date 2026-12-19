@@ -1825,6 +1825,7 @@ const zhCN: typeof en = {
     size: "尺寸",
     sizes: { fit: "适应面板", tablet: "平板 · 768 × 1024", mobile: "手机 · 375 × 667", landscape: "手机横屏 · 667 × 375" },
     openInBrowser: "在浏览器中打开",
+    allowMedia: "允许摄像头与麦克风",
     playInWindow: "在独立窗口试玩",
     returnToWindow: "切回试玩窗口",
     playOnPhone: "在手机上试玩（二维码）",

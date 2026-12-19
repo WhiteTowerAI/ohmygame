@@ -202,17 +202,51 @@ mod mac {
         }
     }
 
-    extern "C" fn alert(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, _frame: *mut AnyObject, done: &Block<dyn Fn()>) {
+    /// Formats a `WKFrameInfo`'s security origin so native alert/confirm/prompt dialogs clearly identify which site asked.
+    unsafe fn frame_origin(frame: *mut AnyObject) -> Option<String> {
+        if frame.is_null() {
+            return None;
+        }
+        let origin: *mut AnyObject = msg_send![frame, securityOrigin];
+        if origin.is_null() {
+            return None;
+        }
+        let host_obj: *mut AnyObject = msg_send![origin, host];
+        let host_ptr: *const c_char = if host_obj.is_null() { std::ptr::null() } else { msg_send![host_obj, UTF8String] };
+        if host_ptr.is_null() {
+            return None;
+        }
+        let host = std::ffi::CStr::from_ptr(host_ptr).to_string_lossy();
+        if host.is_empty() {
+            return None;
+        }
+        let port: isize = msg_send![origin, port];
+        Some(if port > 0 { format!("{host}:{port}") } else { host.into_owned() })
+    }
+
+    unsafe fn dialog_panel(frame: *mut AnyObject, message: *mut AnyObject) -> *mut AnyObject {
+        match frame_origin(frame) {
+            Some(origin) => {
+                let heading = if crate::chinese() { format!("{origin} 提示") } else { format!("{origin} says") };
+                let alert = panel(text(&heading));
+                let _: () = msg_send![alert, setInformativeText: if message.is_null() { text("") } else { message }];
+                alert
+            }
+            None => panel(message),
+        }
+    }
+
+    extern "C" fn alert(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, frame: *mut AnyObject, done: &Block<dyn Fn()>) {
         unsafe {
-            let panel = panel(message);
+            let panel = dialog_panel(frame, message);
             let _: isize = msg_send![panel, runModal];
         }
         done.call(());
     }
 
-    extern "C" fn confirm(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, _frame: *mut AnyObject, done: &Block<dyn Fn(Bool)>) {
+    extern "C" fn confirm(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, frame: *mut AnyObject, done: &Block<dyn Fn(Bool)>) {
         let ok = unsafe {
-            let panel = panel(message);
+            let panel = dialog_panel(frame, message);
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("OK", "好"))];
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("Cancel", "取消"))];
             let answer: isize = msg_send![panel, runModal];
@@ -227,11 +261,11 @@ mod mac {
         _view: *mut AnyObject,
         message: *mut AnyObject,
         default_text: *mut AnyObject,
-        _frame: *mut AnyObject,
+        frame: *mut AnyObject,
         done: &Block<dyn Fn(*mut AnyObject)>,
     ) {
         let answer = unsafe {
-            let panel = panel(message);
+            let panel = dialog_panel(frame, message);
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("OK", "好"))];
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("Cancel", "取消"))];
             let empty = text("");

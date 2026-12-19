@@ -5,6 +5,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { engine, isGameProject, isLocal, type Project } from "../engine.ts";
+import { EXAMPLE_IFRAME_ALLOW, EXAMPLE_IFRAME_SANDBOX } from "../game-frame.ts";
 import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
@@ -325,8 +326,9 @@ function ExamplePlayer({
             <iframe
               src={url}
               title={example.name}
-              sandbox="allow-forms allow-modals allow-pointer-lock allow-same-origin allow-scripts"
-              allow="autoplay; fullscreen; gamepad"
+              sandbox={EXAMPLE_IFRAME_SANDBOX}
+              allow={EXAMPLE_IFRAME_ALLOW}
+              referrerPolicy="no-referrer"
             />
           ) : loadError ? (
             <div className="example-player-status">

@@ -7,7 +7,7 @@ import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
-import { gameLink, useGameWindow } from "../native-game.tsx";
+import { gameLink, nativeGame, useGameWindow } from "../native-game.tsx";
 import { engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
 import { formatDuration } from "../format.ts";
 import { previewErrorFile } from "../paths.ts";
@@ -734,6 +734,11 @@ function Workspace({
   }, [picking]);
   // The size the game is tried at (More › Size), while the page is open.
   const [gameSize, setGameSize] = useState<GameSize>("fit");
+  // Explicit per-project opt-in for camera & microphone inside browser preview iframes; resets on project switch.
+  const [allowMedia, setAllowMedia] = useState(false);
+  useEffect(() => {
+    setAllowMedia(false);
+  }, [project.root]);
   // Up to 5 runtime errors since the game loaded, under the game; a page loading anew starts clean.
   const [gameErrors, setGameErrors] = useState<{ text: string; where?: string }[]>([]);
   const resolvedGameErrors = useMemo(
@@ -879,6 +884,7 @@ function Workspace({
         onOpenFile={openCodeFile}
         onFix={askToFix}
         frame={gameFrame}
+        allowMedia={allowMedia}
         picking={picking}
         away={playWindowOpen}
         onPlayHere={() => openPlayWindow(true)}
@@ -993,6 +999,16 @@ function Workspace({
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+            ...(preview && !noPage && !nativeGame() ? [{
+              label: t("game.allowMedia"),
+              checked: allowMedia,
+              onSelect: () => {
+                setPicking(false);
+                setPickable(false);
+                setGameErrors([]);
+                setAllowMedia((now) => !now);
+              },
+            }] : []),
             ...(preview && !noPage && previewLan ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },

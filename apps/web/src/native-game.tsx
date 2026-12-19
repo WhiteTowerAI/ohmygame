@@ -315,15 +315,31 @@ function fromShell(data: unknown): unknown {
   return { ...data, data: new Blob([bytes], typeof type === "string" ? { type } : {}) };
 }
 
+function frameOrigin(frame: HTMLIFrameElement | null): string | undefined {
+  if (!frame) return undefined;
+  const raw = frame.getAttribute("src") ?? frame.src;
+  if (!raw) return undefined;
+  try {
+    const origin = new URL(raw, location.href).origin;
+    return origin === "null" ? undefined : origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export function gameLink(frame: RefObject<HTMLIFrameElement | null>): GameLink {
   return {
     post: (message) => {
       if (nativeGame()) void invoke("game_post", { message }).catch(() => {});
-      else frame.current?.contentWindow?.postMessage(message, "*");
+      else {
+        const target = frameOrigin(frame.current);
+        if (target) frame.current?.contentWindow?.postMessage(message, target);
+      }
     },
     listen: (heard) => {
       const fromFrame = (event: MessageEvent) => {
-        if (frame.current?.contentWindow && event.source === frame.current.contentWindow) heard(event.data);
+        const expected = frameOrigin(frame.current);
+        if (frame.current?.contentWindow && event.source === frame.current.contentWindow && (!expected || event.origin === expected)) heard(event.data);
       };
       const fromView = (event: Event) => heard(fromShell((event as CustomEvent).detail));
       window.addEventListener("message", fromFrame);
