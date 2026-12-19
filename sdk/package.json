@@ -26,7 +26,7 @@
     "@ohmygame/games": "workspace:*",
     "@ohmygame/server": "workspace:*",
     "@types/express": "^5.0.6",
-    "@types/node": "^24.3.0",
+    "@types/node": "^26.6.12",
     "esbuild": "0.28.2",
     "jose": "^6.3.1",
     "typescript": "^5.9.2",
