@@ -1714,7 +1714,7 @@ describe("with the engine", () => {
     expect(usage).toMatchObject({ rows: [{ project: realpathSync(game), input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340, turns: 1 }], today: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
     expect(usage.rows[0].date).toBe(new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai" }).format(new Date()));
     expect(run({ home }, ["chat", "usage", "--time-zone", "Mars/Olympus"])).toMatchObject({ code: 2, stderr: expect.stringContaining("Mars/Olympus isn't a time zone.") });
-    // While the agent works, a message waits in the queue; send-now stops the turn for it.
+    // While the agent works, a message waits in the queue; send-now and `chat send --now` stop the turn for it.
     const slow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
     for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) pause(50);
     const waiting = runAsync({ home, cwd: game }, ["chat", "send", "after that"]);
@@ -1723,6 +1723,11 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send-now", "q1"])).toMatchObject({ code: 0, stdout: "Stopping the turn; q1 goes next." });
     expect((await slow).stdout).toMatch(/— Stopped\.$/);
     expect(await waiting).toMatchObject({ code: 0, stdout: "Fake agent: You said: after that\n\n[Note: The previous turn was stopped by the user before finishing.]" });
+    const slowNow = runAsync({ home, cwd: game }, ["chat", "send", "slow please"]);
+    for (let tries = 0; tries < 100 && !run({ home, cwd: game }, ["chat", "show"]).stdout.includes("(working)"); tries++) pause(50);
+    const urgent = runAsync({ home, cwd: game }, ["chat", "send", "urgent now", "--now"]);
+    expect((await slowNow).stdout).toMatch(/— Stopped\.$/);
+    expect(await urgent).toMatchObject({ code: 0, stdout: "Fake agent: You said: urgent now\n\n[Note: The previous turn was stopped by the user before finishing.]" });
     // Going back to the first message, changed: the rest is folded and its files put back; a branch is a new chat.
     expect(run({ home, cwd: game }, ["chat", "edit", "1", "recall this", "--conflicts", "overwrite"])).toMatchObject({ code: 0, stdout: "↺ Went back to before [1] and sent the message changed; what came after is folded above\nFake agent: I remember: recall this" });
     expect(existsSync(path.join(game, "notes.txt"))).toBe(false);

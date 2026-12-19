@@ -135,6 +135,8 @@ export interface Outgoing {
   document?: string;
   /** A turn in plan mode: the agent plans and changes nothing. */
   plan?: boolean;
+  /** While busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next. */
+  now?: boolean;
 }
 
 interface Waiting extends ChatQueued {
@@ -864,12 +866,30 @@ export class Chats {
     // A message to an archived chat brings it back.
     if (chat.meta.archived) await this.archive(chat, false);
     if (chat.turn || chat.settling || chat.handoff || chat.queue.length) {
-      // Sent now into the turn running (`sendNow`): it ends with that turn.
-      const sent = await this.#wait(chat, message, progress, signal, placed);
-      if (sent) {
+      let into: Promise<TurnResult> | undefined;
+      if (message.now) {
+        const steered = await this.#trySteer(chat, message);
+        if (steered) {
+          this.onClearLimit?.(chat);
+          placed?.();
+          progress("Sent into the turn: the agent reads it after its current step.");
+          into = steered.into;
+        } else if (signal.aborted) {
+          throw new EngineError("failed", "Cancelled before it was sent.");
+        }
+      }
+      if (!into && (chat.turn || chat.settling || chat.handoff || chat.queue.length)) {
+        // Sent now into the turn running (`sendNow`): it ends with that turn.
+        into = (await this.#wait(chat, message, progress, signal, placed, { front: Boolean(message.now) }))?.into;
+      }
+      if (into) {
+        if (signal.aborted) {
+          this.stop(chat);
+          return into;
+        }
         const stop = () => this.stop(chat);
         signal.addEventListener("abort", stop, { once: true });
-        return sent.into.finally(() => signal.removeEventListener("abort", stop));
+        return into.finally(() => signal.removeEventListener("abort", stop));
       }
     }
     try {
@@ -1032,10 +1052,16 @@ export class Chats {
 
   /**
    * Waits in the queue until the turns before end; throws when taken out or cancelled first. Resolves with the
-   * result of the turn it was sent into instead, when it was (`sendNow`).
+   * result of the turn it was sent into instead, when it was (`sendNow`). With `front`, jumps to the head of the queue
+   * and stops the active turn so it goes next.
    */
-  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<{ into: Promise<TurnResult> } | undefined> {
+  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void, options?: { front?: boolean }): Promise<{ into: Promise<TurnResult> } | undefined> {
     return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        placed?.();
+        reject(new EngineError("failed", "Cancelled before it was sent."));
+        return;
+      }
       const waiting: Waiting = {
         id: `q${++chat.queued}`,
         text: message.text,
@@ -1058,11 +1084,18 @@ export class Chats {
         reject(new EngineError("failed", "Cancelled before it was sent."));
       };
       signal.addEventListener("abort", cancel, { once: true });
-      chat.queue.push(waiting);
+      if (options?.front) chat.queue.unshift(waiting);
+      else chat.queue.push(waiting);
       this.onClearLimit?.(chat);
       placed?.();
       this.#publishQueue(chat);
-      progress(`Queued as ${waiting.id}: it goes when ${chat.queue.length === 1 ? "the agent's turn ends" : "the messages before it are done"} (omg chat unqueue ${waiting.id} --chat ${chat.meta.id} takes it out).`);
+      if (options?.front) {
+        progress(`Stopping the turn; ${waiting.id} goes next.`);
+        if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
+        else this.stop(chat);
+      } else {
+        progress(`Queued as ${waiting.id}: it goes when ${chat.queue.length === 1 ? "the agent's turn ends" : "the messages before it are done"} (omg chat unqueue ${waiting.id} --chat ${chat.meta.id} takes it out).`);
+      }
     });
   }
 
@@ -1095,18 +1128,13 @@ export class Chats {
   }
 
   /**
-   * Sends a queued message now. An agent that reads messages between its steps (`steer`) gets it in the turn
-   * running; otherwise it moves to the front and the turn stops, so it goes as soon as the agent stops.
+   * Attempts to inject `message` into the active turn via the driver's `steer` hook.
+   * Returns `{ into }` (wrapped so `async` does not unwrap `turn.whole`) when accepted, or `undefined` when it must run as its own turn.
    */
-  async sendNow(chat: Chat, id: string): Promise<{ queued: ChatQueued; steered: boolean }> {
-    const index = chat.queue.findIndex((waiting) => waiting.id === id);
-    if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
-    const [waiting] = chat.queue.splice(index, 1);
-    this.#publishQueue(chat);
+  async #trySteer(chat: Chat, message: Outgoing): Promise<{ into: Promise<TurnResult> } | undefined> {
     const turn = chat.turn;
     const session = chat.agent?.session;
     // A slash command, a message in plan mode, or one that switches agent/model/effort/speed or saves a Skill, makes a turn of its own.
-    const { message } = waiting!;
     const canSteer = Boolean(
       turn &&
         !turn.stopWanted &&
@@ -1119,23 +1147,62 @@ export class Chats {
         !message.speed &&
         !(message.agent && message.agent !== chat.meta.agent),
     );
-    if (canSteer && turn && session?.steer) {
-      const images = message.images ?? [];
-      let recorded = false;
-      const record = () => {
-        if (recorded || chat.turn !== turn) return;
-        recorded = true;
-        this.#flush(chat);
-        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(waiting!.folders ? { folders: waiting!.folders } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}), steered: true });
-      };
-      // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
-      const steered = await session.steer({ text: message.text + this.#resolveContext(chat, message), images, ...(message.files?.length ? { files: message.files } : {}), ...(message.folders?.length ? { folders: message.folders } : {}) }, record).catch(() => false);
-      if (recorded || (steered && chat.turn === turn)) {
-        if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
-        record();
-        waiting!.release(turn.whole);
-        return { queued: queuedOf(waiting!), steered: true };
-      }
+    if (!canSteer || !turn || !session?.steer) return undefined;
+    const images = message.images ?? [];
+    const files = message.files ?? [];
+    const folders = message.folders ?? [];
+    const shownImages = images.length ? images.map((file) => relativeTo(chat.project, file)) : undefined;
+    const shownFiles = files.length ? files.map((file) => relativeTo(chat.project, file)) : undefined;
+    const shownFolders = folders.length ? folders.map((folder) => shownPath(chat.project, folder)) : undefined;
+    let recorded = false;
+    const record = () => {
+      if (recorded || chat.turn !== turn) return;
+      recorded = true;
+      this.#flush(chat);
+      this.#add(chat, {
+        kind: "user",
+        text: message.text,
+        ...(shownImages ? { images: shownImages } : {}),
+        ...(shownFiles ? { files: shownFiles } : {}),
+        ...(shownFolders ? { folders: shownFolders } : {}),
+        ...(message.canvas ? { canvas: message.canvas } : {}),
+        ...(message.elements ? { elements: message.elements } : {}),
+        ...(message.document ? { document: message.document } : {}),
+        steered: true,
+      });
+    };
+    // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
+    const steered = await session
+      .steer(
+        {
+          text: message.text + this.#resolveContext(chat, message),
+          images,
+          ...(files.length ? { files } : {}),
+          ...(folders.length ? { folders } : {}),
+        },
+        record,
+      )
+      .catch(() => false);
+    if (!recorded && !(steered && chat.turn === turn)) return undefined;
+    if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
+    record();
+    // Wrapped: resolving an async function directly with `turn.whole` would wait for the turn to finish.
+    return { into: turn.whole };
+  }
+
+  /**
+   * Sends a queued message now. An agent that reads messages between its steps (`steer`) gets it in the turn
+   * running; otherwise it moves to the front and the turn stops, so it goes as soon as the agent stops.
+   */
+  async sendNow(chat: Chat, id: string): Promise<{ queued: ChatQueued; steered: boolean }> {
+    const index = chat.queue.findIndex((waiting) => waiting.id === id);
+    if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
+    const [waiting] = chat.queue.splice(index, 1);
+    this.#publishQueue(chat);
+    const steered = await this.#trySteer(chat, waiting!.message);
+    if (steered) {
+      waiting!.release(steered.into);
+      return { queued: queuedOf(waiting!), steered: true };
     }
     if (waiting!.cancelled) {
       if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);

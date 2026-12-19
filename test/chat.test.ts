@@ -478,8 +478,13 @@ describe("chats", () => {
     await client.cancel(dropped.id);
     expect((await finished(dropped)).status).toBe("cancelled");
     expect(await queued()).toBeUndefined();
-    await client.run("chat_stop");
-    await finished(thirdSlow);
+    // Sending with `now: true` on a non-steering driver cuts ahead of queued items and stops the running turn.
+    const waitedBehind = await sendLater("behind cut");
+    for (let tries = 0; tries < 500 && (await queued())?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const cutIn = await sendLater("cut in now", { now: true });
+    expect((await finished(thirdSlow)).text).toMatch(/— Stopped\.$/);
+    expect((await finished(cutIn)).text).toBe(`Fake agent: You said: cut in now\n\n${INTERRUPTED_NOTICE}`);
+    expect((await finished(waitedBehind)).text).toBe("Fake agent: You said: behind cut");
   });
 
   test("a project can't be renamed while its agent works; after, its chats go with it", async () => {
@@ -1258,6 +1263,12 @@ describe("chats", () => {
           async steer(message, accepted) {
             steered.push(message.text);
             accepted?.();
+            if (message.text === "steer now" && timer) {
+              clearTimeout(timer);
+              timer = undefined;
+              sink.text("t", `Steered(${name}): ${message.text}`);
+              sink.ended({});
+            }
             return true;
           },
           stop() {
@@ -1298,6 +1309,23 @@ describe("chats", () => {
     await finished(compactJob);
     expect(steered).toEqual([]);
     expect(sent).toContain("/compact keep rules");
+
+    // 1b. Direct `chat_send --now` steers mid-turn when supported (without stopping) and still stops for slash commands.
+    const heldSteer = await sendLater("hold steer");
+    for (let tries = 0; tries < 100 && !sent.includes("hold steer"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const steeredJob = await sendLater("steer now", { now: true });
+    expect((await finished(heldSteer)).text).toContain("Steered(alpha): steer now");
+    expect((await finished(steeredJob)).text).toContain("Steered(alpha): steer now");
+    expect(steered).toEqual(["steer now"]);
+    const afterSteer = ((await client.run("chat_show")).data as Turn).items;
+    expect(afterSteer).toContainEqual(expect.objectContaining({ kind: "user", text: "steer now", steered: true }));
+    const heldSlash = await sendLater("hold slash");
+    for (let tries = 0; tries < 100 && !sent.includes("hold slash"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const directCompact = await sendLater("/compact direct", { now: true });
+    await finished(heldSlash);
+    await finished(directCompact);
+    expect(steered).toEqual(["steer now"]);
+    expect(sent).toContain("/compact direct");
 
     // 2. Failed limits poll preserves live turn-reported limits instead of wiping them.
     const limits = (await client.run("chat_limits", { agent: "alpha" })).data as { agents: { limits: { id: string; usedPercent: number }[] }[] };

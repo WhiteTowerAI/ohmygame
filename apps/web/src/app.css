@@ -2404,13 +2404,6 @@ button.project-name > svg {
   background: var(--color-stage);
 }
 
-.message-queue-actions.is-shown {
-  width: auto;
-  overflow: visible;
-  opacity: 1;
-  pointer-events: auto;
-}
-
 /* A phone has no hover: the queue's actions stay shown. */
 @media (hover: none) {
   .message-queue-actions {
@@ -4217,14 +4210,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 .conversation-status-dot.is-waiting {
   background: var(--color-warning);
-}
-.queue-send-button {
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
-  color: var(--color-text);
-}
-.queue-send-button:hover:not(:disabled) {
-  background: var(--color-hover);
 }
 .approval-card footer .ui-kbd {
   margin-left: 2px;
