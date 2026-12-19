@@ -14,7 +14,7 @@ import { changeSettings, chosenSkill, claimStudioFolder, findProject, PROJECT_FI
 import { ProjectRegistry } from "../project/registry.ts";
 import { DEFAULT_GITIGNORE } from "../project/templates.ts";
 import { EngineError } from "../core/errors.ts";
-import { pictureType } from "../image/picture.ts";
+import { imageMime, pictureType } from "../image/picture.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
 import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
@@ -59,15 +59,6 @@ const readdirSafe = (folder: string) => {
 
 /** Where each chat's agent gets its Skills copied: one folder per chat, made again each time its agent starts. */
 export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
-
-/** A picture's MIME subtype from its magic bytes (PNG, JPEG, WebP, or GIF). */
-const imageMime = (bytes: Buffer): string | undefined => {
-  const type = pictureType(bytes);
-  if (type) return type === "jpg" ? "image/jpeg" : `image/${type}`;
-  return bytes.subarray(0, 6).toString("latin1") === "GIF87a" || bytes.subarray(0, 6).toString("latin1") === "GIF89a"
-    ? "image/gif"
-    : undefined;
-};
 
 const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with OhMyGame", plugin: "comes with a plugin", global: "every project", project: "this project" };
 const LAB_FILE = "skill-lab.json";

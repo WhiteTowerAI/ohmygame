@@ -1739,6 +1739,10 @@ describe("with the engine", () => {
     const branchOut = run({ home, cwd: game }, ["chat", "branch"]);
     expect(branchOut).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Started chat [a-z0-9]+: use a tool \(branch\)$/) });
     const branchId = /Started chat ([a-z0-9]+):/.exec(branchOut.stdout)![1]!;
+    expect(run({ home, cwd: game }, ["chat", "edit", "1", "bad agent", "--chat", branchId, "--agent", "no-such-agent"])).toMatchObject({
+      code: 2,
+      stderr: expect.stringContaining("no-such-agent"),
+    });
     expect(run({ home, cwd: game }, ["chat", "edit", "1", "plan it", "--chat", branchId, "--plan", "--model", "fake-large", "--effort", "high"])).toMatchObject({
       code: 0,
       stdout: expect.stringContaining("Fake agent's plan:"),

@@ -2112,6 +2112,43 @@ describe("ACP agent", () => {
     await client.run("chat_send", { chat: first.id, agent: "fake", text: "told?" });
     expect(prompts().at(-1)).toContain("Another agent had this chat until now");
     expect(requests("session/new").length).toBe(4);
+
+    // Editing a turn with another agent switches CLI in place and hands off only turns before the rewind point.
+    const currentItems = ((await client.run("chat_show", {})).data as { items: ChatItem[] }).items;
+    const lastUser = currentItems.findLast((item) => item.kind === "user")!;
+    const editedSwitch = (await client.run("chat_edit", { chat: first.id, item: lastUser.id, text: "switched on edit", agent: "other", model: "fake-fast" })).data as Turn;
+    expect(editedSwitch.chat).toMatchObject({ agent: "other", model: "fake-fast" });
+    expect(editedSwitch.items[0]).toMatchObject({ kind: "rewound", from: lastUser.id, edited: true });
+    expect(editedSwitch.items[1]).toMatchObject({ kind: "switched", agent: "other", from: "fake" });
+    expect(prompts().at(-1)).toContain("switched on edit");
+    expect(prompts().at(-1)).toContain("Another agent had this chat until now");
+  });
+
+  test("ACP image prompts use the file's real magic-byte MIME type even when misnamed as .png", async () => {
+    process.env.FAKE_ACP_IMAGES = "1";
+    try {
+      const jpeg = Buffer.from("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==", "base64");
+      const wrongExt = path.join(temp, "actually-jpeg.png");
+      writeFileSync(wrongExt, jpeg);
+      const sent = (await client.run("chat_send", { text: "inspect this", images: [wrongExt] })).data as Turn;
+      const user = sent.items.find((item) => item.kind === "user")!;
+      expect(user.kind === "user" && user.images).toEqual([expect.stringMatching(/\.jpg$/)]);
+      expect(texts(sent.items).at(-1)).toContain(`(pictures: image/jpeg ${jpeg.length} B)`);
+
+      // Also verify an already-stored misnamed .png file on disk (e.g. from an older chat retried via chat_edit)
+      // still sends image/jpeg rather than trusting its .png extension.
+      const savedRel = user.kind === "user" ? user.images![0]! : "";
+      const fakePngRel = savedRel.replace(/\.jpg$/, ".png");
+      writeFileSync(path.join(project, fakePngRel), jpeg);
+      const recordPath = path.join(project, ".ohmygame/chats", `${sent.chat.id}.jsonl`);
+      writeFileSync(recordPath, readFileSync(recordPath, "utf8").replace(savedRel, fakePngRel));
+      await engine.close();
+      await start();
+      const retried = (await client.run("chat_edit", { chat: sent.chat.id, item: user.id })).data as Turn;
+      expect(texts(retried.items).at(-1)).toContain(`(pictures: image/jpeg ${jpeg.length} B)`);
+    } finally {
+      delete process.env.FAKE_ACP_IMAGES;
+    }
   });
 
   test("filters thought_level per model via availableModels variants and clears incompatible persisted effort on model switch (#1249)", async () => {

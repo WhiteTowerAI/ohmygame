@@ -27,7 +27,7 @@ import { type OpenFile } from "./project.tsx";
 import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
-function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
+export function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
   const turns = turnsOf(group(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item))));
   for (const turn of turns) {
     if (!turn.rewound) continue;
@@ -38,7 +38,18 @@ function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
         Number(item.id) >= fromId && Number(item.id) < toId && (item.kind === "user" || item.kind === "agent") && Boolean(item.text.trim()),
     );
   }
-  return turns;
+  // Collapse consecutive agent-switch dividers when only empty failed retries (`Earlier` returns null) sit between them.
+  const collapsed: ChatTurn[] = [];
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i]!;
+    if (turn.switched) {
+      let next = i + 1;
+      while (next < turns.length && turns[next]!.rewound && !turns[next]!.rewoundSaid?.some((item) => item.kind === "agent")) next++;
+      if (next < turns.length && turns[next]!.switched) continue;
+    }
+    collapsed.push(turn);
+  }
+  return collapsed;
 }
 
 function sameArray<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): boolean {
@@ -54,14 +65,15 @@ function sameEntry(a: Entry, b: Entry): boolean {
 }
 
 function sameTurn(a: ChatTurn, b: ChatTurn): boolean {
-  if (a.user !== b.user || a.rewound !== b.rewound) return false;
+  if (a.user !== b.user || a.rewound !== b.rewound || a.switched !== b.switched) return false;
   if (!sameArray(a.rewoundSaid, b.rewoundSaid)) return false;
   if (a.entries.length !== b.entries.length) return false;
   for (let i = 0; i < a.entries.length; i++) if (!sameEntry(a.entries[i]!, b.entries[i]!)) return false;
   return true;
 }
 
-const turnStabilityKey = (turn: ChatTurn, index: number) => (turn.rewound ? `r:${turn.rewound.id}` : turn.user?.id ?? `i:${index}`);
+const turnStabilityKey = (turn: ChatTurn, index: number) =>
+  turn.rewound ? `r:${turn.rewound.id}` : turn.switched ? `s:${turn.switched.id}` : turn.user?.id ?? `i:${index}`;
 
 /** Defers mounting collapsed `<details>` children until toggled open so folded tool outputs/diffs stay out of the DOM. */
 function LazyDetails({ className, summary, children }: { className?: string; summary: ReactNode; children: () => ReactNode }) {
@@ -147,7 +159,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     const seen = new Set<string>();
     const paths: { path: string }[] = [];
     for (const turn of turns) {
-      if (turn.rewound) continue;
+      if (turn.rewound || turn.switched) continue;
       for (const each of turn.entries) {
         if (!Array.isArray(each)) continue;
         for (const step of each) {
@@ -188,10 +200,11 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
   }, [showing]);
   const waiting = items.some(waitsForAnswer);
   // The latest message the person sent: a turn after it that ended on an error can send it again.
-  const latestUser = turns.at(-1)?.user?.id;
+  const lastTurn = turns.at(-1);
+  const latestUser = lastTurn?.user?.id;
   // The running turn goes quiet: no step running and no reply being written (a reply still for a second). The agent is
   // thinking, as OhMyGame says under its last step.
-  const running = busy ? turns.at(-1) : undefined;
+  const running = busy && lastTurn && !lastTurn.rewound && !lastTurn.switched ? lastTurn : undefined;
   const lastEntry = running?.entries.at(-1);
   // Wait a full second after any new prose or finished tool before flipping to "Thinking", so fast tools (e.g. 30ms reads/edits) stay visible as they tick past.
   const activityKey = !lastEntry
@@ -203,7 +216,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
         : `item:${lastEntry.id}`;
   const settled = useSettled(activityKey, 1000);
   // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
-  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && splitTurn(turn.entries).final.length > 0);
+  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && !turn.switched && splitTurn(turn.entries).final.length > 0);
   const retryPending = !Array.isArray(lastEntry) && lastEntry?.kind === "note" && lastEntry.about === "retrying";
   const quiet = Boolean(running && lastEntry && !retryPending && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && settled);
   // The chat's latest plan, while nothing the person said came after it.
@@ -305,6 +318,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
       {turns.slice(from).map((turn, index) => {
         const turnIndex = from + index;
         if (turn.rewound) return <Earlier key={turn.rewound.id} said={turn.rewoundSaid ?? []} root={state.root} />;
+        if (turn.switched) return <SwitchedDivider key={turn.switched.id} item={turn.switched} agents={state.agents} />;
         const key = turn.user?.id ?? `turn-${turnIndex}`;
         const active = busy && turnIndex === turns.length - 1;
         const userId = turn.user?.id;
@@ -325,7 +339,6 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
             activePlanId={activePlanId}
             afterLimitScheduled={afterLimitScheduled}
             agent={state.agent}
-            agents={state.agents}
             mentions={state.mentions}
             editingDraft={userId && editing?.id === userId ? editing.draft : undefined}
             isRetrying={Boolean(userId && retrying === userId)}
@@ -355,7 +368,6 @@ interface TurnProps {
   activePlanId: string | undefined;
   afterLimitScheduled: boolean;
   agent: string | undefined;
-  agents: ChatState["agents"];
   mentions: ChatState["mentions"];
   editingDraft: string | undefined;
   isRetrying: boolean;
@@ -381,7 +393,6 @@ const Turn = memo(function Turn({
   activePlanId,
   afterLimitScheduled,
   agent,
-  agents,
   mentions,
   editingDraft,
   isRetrying,
@@ -585,8 +596,6 @@ const Turn = memo(function Turn({
       ) : (
         <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
       )
-    ) : item.kind === "switched" ? (
-      <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
     ) : item.kind === "changes" ? (
       <TurnChanges key={item.id} item={item} root={root} busy={busy} onUndo={actions.undo} onDiff={actions.diff} onOpenFile={onOpenFile} />
     ) : item.kind === "skill" ? (
@@ -676,6 +685,23 @@ const Turn = memo(function Turn({
   );
 });
 
+/** Between-turn divider marking where the chat switched to another agent CLI. */
+const SwitchedDivider = memo(function SwitchedDivider({ item, agents }: { item: ChatItem & { kind: "switched" }; agents: ChatState["agents"] }) {
+  const titleOf = (name: string) => agents.find((each) => each.name === name)?.title ?? name;
+  const to = titleOf(item.agent);
+  const from = titleOf(item.from);
+  const label = t("chat.switched", { agent: to });
+  const detail = `${from} → ${to} · ${formatMessageTime(item.at)}`;
+  return (
+    <div className="chat-switch-divider" role="separator" aria-label={label} title={detail}>
+      <span className="chat-switch-divider-label">
+        <ArrowLeftRight size="xs" aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    </div>
+  );
+});
+
 /** What a chat went back from (`chat_edit`), folded where it went back: the messages and replies it had. */
 const Earlier = memo(function Earlier({ said, root }: { said: (ChatItem & { kind: "user" | "agent" })[]; root: string }) {
   // Omit failed/stopped attempts that never produced an assistant reply so retrying a quota or network error stays clean.
@@ -759,14 +785,16 @@ type ChatTurn = {
   entries: Entry[];
   rewound?: ChatItem & { kind: "rewound" };
   rewoundSaid?: (ChatItem & { kind: "user" | "agent" })[];
+  switched?: ChatItem & { kind: "switched" };
 };
 
-/** The chat by turns: each message the person sent, with what came after it; where the chat went back, a turn of its own. */
+/** The chat by turns: each message the person sent, with what came after it; rewinds and agent switches sit between turns. */
 function turnsOf(entries: Entry[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const item of entries) {
     if (!Array.isArray(item) && item.kind === "user") turns.push({ user: item, entries: [] });
     else if (!Array.isArray(item) && item.kind === "rewound") turns.push({ rewound: item, entries: [] });
+    else if (!Array.isArray(item) && item.kind === "switched") turns.push({ switched: item, entries: [] });
     else if (turns.length) turns.at(-1)!.entries.push(item);
     else turns.push({ entries: [item] });
   }
@@ -774,7 +802,7 @@ function turnsOf(entries: Entry[]): ChatTurn[] {
 }
 
 /** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with (and its plan), then its changes, saved skills, and usage. */
-function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
+export function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
   let end = entries.length;
   while (end > 0 && !Array.isArray(entries[end - 1]) && ["changes", "usage", "skill"].includes((entries[end - 1] as ChatItem).kind)) end--;
   let start = end;

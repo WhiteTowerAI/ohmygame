@@ -766,7 +766,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         pendingStart.current.stop = false;
         void client.run("chat_stop", { chat: id }).catch(() => {});
       }
-      if (change || level || tier || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }), ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }) } : candidate)));
+      if (change || level || tier || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : moving ? { model: undefined } : {}), ...(effort ? { effort } : { effort: undefined }), ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }) } : candidate)));
       setPicked(undefined);
       setSentCount((count) => count + 1);
     } catch (cause) {
@@ -946,11 +946,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
      */
     edit: async (item: string, text?: string, conflicts?: "keep" | "overwrite") => {
       setFailed(undefined);
-      const sameAgent = !moving;
-      const chatPlans = sameAgent ? plans : Boolean(agents.find((candidate) => candidate.name === chat?.agent)?.plans);
-      const change = sameAgent && model && model !== chat?.model ? model : undefined;
-      const level = sameAgent ? mine?.effort : undefined;
-      const tier = sameAgent ? (mine?.speed === "default" ? "default" : validSpeed(shownModel, mine?.speed)) : undefined;
+      const change = model && (moving || model !== chat?.model) ? model : undefined;
+      const level = mine?.effort;
+      const tier = mine?.speed === "default" ? "default" : validSpeed(shownModel, mine?.speed);
       // Held a moment, so what stops it before the turn starts comes back here.
       const response = await client.call(
         "chat_edit",
@@ -959,7 +957,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           chat: current,
           ...(text !== undefined ? { text } : {}),
           ...(conflicts ? { conflicts } : {}),
-          ...(chatPlans ? { plan: planning } : {}),
+          ...(moving ? { agent: moving } : {}),
+          ...(plans ? { plan: planning } : {}),
           ...(change ? { model: change } : {}),
           ...(level ? { effort: level } : {}),
           ...(tier ? { speed: tier } : {}),
@@ -967,13 +966,14 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         { wait: 2000 },
       );
       if ("error" in response) throw new EngineCallError(response.error);
-      if (change || level || tier) {
+      if (change || level || tier || moving) {
         setChats((list) =>
           list?.map((candidate) =>
             candidate.id === current
               ? {
                   ...candidate,
-                  ...(change ? { model: change } : {}),
+                  ...(moving ? { agent: moving } : {}),
+                  ...(change ? { model: change } : moving ? { model: undefined } : {}),
                   ...(effort ? { effort } : { effort: undefined }),
                   ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }),
                 }

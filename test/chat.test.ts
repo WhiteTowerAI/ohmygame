@@ -1153,7 +1153,7 @@ describe("chats", () => {
     expect((await client.run("chats")).text).toBe('No chats yet. Start one with omg chat send "<message>".');
 
     const turn = await send("secret");
-    const pictured = (await client.run("chat_send", { text: "a picture", images: [`data:image/png;base64,${Buffer.from("png").toString("base64")}`] })).data as { items: ChatItem[] };
+    const pictured = (await client.run("chat_send", { text: "a picture", images: [`data:image/png;base64,${Buffer.from("89504e470d0a1a0a", "hex").toString("base64")}`] })).data as { items: ChatItem[] };
     const picture = pictured.items.find((item) => item.kind === "user");
     const { data } = await client.run("preview");
     const url = (data as { url: string }).url;
@@ -1978,6 +1978,94 @@ describe("chats", () => {
     expect(received.at(-1)?.plan).toBeUndefined();
     const normalUser = toNormal.items.find((item) => item.kind === "user")!;
     expect(normalUser.kind === "user" && normalUser.plan).toBeUndefined();
+  });
+
+  test("chat_send sniffs image magic bytes so misnamed pictures save with their real format and bogus ones are rejected", async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const misnamedFile = path.join(temp, "screenshot.png");
+    writeFileSync(misnamedFile, jpeg);
+    const bogusFile = path.join(temp, "fake.png");
+    writeFileSync(bogusFile, "not actually an image");
+
+    // Both a misnamed file path and a mislabeled data:image/png URL carrying JPEG bytes save as .jpg.
+    const sent = (await client.run("chat_send", {
+      text: "check these",
+      images: [misnamedFile, `data:image/png;base64,${jpeg.toString("base64")}`],
+    })).data as Turn;
+    const user = sent.items.find((item) => item.kind === "user");
+    expect(user?.kind === "user" && user.images).toEqual([
+      expect.stringMatching(/-1\.jpg$/),
+      expect.stringMatching(/-2\.jpg$/),
+    ]);
+
+    // Non-image bytes disguised with a .png extension or data:image/png URL are rejected for --images,
+    // while --files keeps them as ordinary file attachments rather than failing the turn.
+    expect(await failure(client.run("chat_send", { text: "bad file", images: [bogusFile] }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("isn't a PNG, JPEG, WebP or GIF picture"),
+    });
+    expect(await failure(client.run("chat_send", { text: "bad data", images: [`data:image/png;base64,${Buffer.from("hello").toString("base64")}`] }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("PNG, JPEG, WebP or GIF"),
+    });
+    const asFile = (await client.run("chat_send", { text: "attach bogus", files: [bogusFile] })).data as Turn;
+    const asFileUser = asFile.items.find((item) => item.kind === "user");
+    expect(asFileUser?.kind === "user" && asFileUser.images).toBeUndefined();
+    expect(asFileUser?.kind === "user" && asFileUser.files).toEqual([expect.stringMatching(/\/fake\.png$/)]);
+  });
+
+  test("chat_edit can switch agents on rewind, validates the target agent before undoing, and hands off earlier turns", async () => {
+    await engine.close();
+    const seen: Array<{ agent: string; text: string; model?: string; plan?: boolean }> = [];
+    const makeDriver = (id: string, title: string, plans: boolean): AgentDriver => ({
+      title,
+      plans,
+      models: async () => [{ id: `${id}-m1`, title: `${title} M1`, default: true }],
+      start(_options, sink) {
+        return {
+          send(message) {
+            seen.push({ agent: id, text: message.text, model: message.model, plan: message.plan });
+            if (message.text.startsWith("write note")) writeFileSync(path.join(project, "note.txt"), `${id}\n`);
+            sink.text(`${id}-${seen.length}`, `${title} replied`);
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    });
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { alpha: makeDriver("alpha", "Alpha", true), beta: makeDriver("beta", "Beta", false) }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const first = (await client.run("chat_send", { agent: "alpha", text: "first turn", model: "alpha-m1" })).data as Turn;
+    const second = (await client.run("chat_send", { chat: first.chat.id, text: "write note", plan: true })).data as Turn;
+    const secondUser = second.items.find((item) => item.kind === "user")!;
+    expect(existsSync(path.join(project, "note.txt"))).toBe(true);
+
+    // Unknown target agent fails BEFORE rolling back files or writing a rewound item.
+    expect(await failure(client.run("chat_edit", { chat: first.chat.id, item: secondUser.id, text: "nope", agent: "ghost" }))).toMatchObject({
+      code: "invalid_input",
+    });
+    expect(existsSync(path.join(project, "note.txt"))).toBe(true);
+
+    // Switching to beta (which lacks plan mode) on edit rolls back note.txt, drops inherited plan, emits switched, and hands off turn 1.
+    const edited = (await client.run("chat_edit", {
+      chat: first.chat.id,
+      item: secondUser.id,
+      text: "try beta",
+      agent: "beta",
+      model: "beta-m1",
+    })).data as Turn;
+    expect(existsSync(path.join(project, "note.txt"))).toBe(false);
+    expect(edited.chat).toMatchObject({ agent: "beta", model: "beta-m1" });
+    expect(edited.items[0]).toMatchObject({ kind: "rewound", from: secondUser.id, edited: true });
+    expect(edited.items[1]).toMatchObject({ kind: "switched", agent: "beta", from: "alpha" });
+    expect(seen.at(-1)).toMatchObject({ agent: "beta", model: "beta-m1", plan: undefined });
+    expect(seen.at(-1)?.text).toContain("try beta");
+    expect(seen.at(-1)?.text).toContain("Person: first turn\n\nAlpha: Alpha replied");
   });
 
   test("handoffOf drops oldest whole messages without mid-message slicing and preserves structured context", () => {

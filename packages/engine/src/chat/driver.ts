@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { envValue, execProgram, killProcessTree, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatErrorDiagnostics, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
+import { imageMime } from "../image/picture.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
 
 /** What a driver reports while a chat's agent runs. */
@@ -405,7 +406,8 @@ export function findProgram(
 
 /** Picture types a chat takes, by extension; what agents' image inputs accept. */
 export const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
-export const imageType = (file: string): string => IMAGE_TYPES[path.extname(file).toLowerCase()] ?? "image/png";
+/** Picture MIME type: prefers the file's real magic bytes when given, falling back to its extension. */
+export const imageType = (file: string, bytes?: Uint8Array): string => (bytes ? imageMime(bytes) : undefined) ?? IMAGE_TYPES[path.extname(file).toLowerCase()] ?? "image/png";
 
 /** Built-in slash control commands whose text must stay clean of implicit appended context (design doc, canvas, handoff). */
 const SLASH_CONTROL_COMMANDS = new Set(["compact", "review", "context", "usage", "init"]);
