@@ -17,6 +17,10 @@ const after = (flag: string) => args[args.indexOf(flag) + 1]!;
 if (args.includes("--version")) {
   console.log(process.env.FAKE_GODOT_VERSION ?? "4.6.1.stable.official.fake");
 } else if (args.includes("--import")) {
+  if (process.env.FAKE_GODOT_IMPORT_FAILURE) {
+    console.error("ERROR: Could not import player.png");
+    process.exit(1);
+  }
   console.log("Godot Engine v4.6.1.stable.official.fake - https://godotengine.org");
 } else if (args.includes("--export-release")) {
   if (process.env.FAKE_GODOT_NO_TEMPLATES) {
