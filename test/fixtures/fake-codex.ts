@@ -309,17 +309,23 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     say(threadId, turnId, "Drew it inline.");
     return done();
   }
+  if (text.includes("async note")) {
+    const item = { type: "agentMessage", id: `async_${++items}`, delivery: "async", text: "Working locally first.", questions: null };
+    notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+    notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: item.text });
+    notify("item/completed", { threadId, turnId, item });
+    return done();
+  }
   if (text.includes("async ask")) {
+    const late = text.includes("late");
     const item = {
       type: "agentMessage",
       id: `async_${++items}`,
       delivery: "async",
       text: "Which genre should we make? Action or Puzzle?",
-      questions: [
-        { id: "genre", header: "Genre", question: "Which genre?", isOther: true, isSecret: false, options: [{ label: "Action (Recommended)" }, { label: "Puzzle" }] },
-      ],
+      questions: [{ title: "Which genre?", options: ["Action (Recommended)", "Puzzle"] }],
     };
-    notify("item/started", { threadId, turnId, item: { ...item, text: "" } });
+    notify("item/started", { threadId, turnId, item: { ...item, text: "", ...(late ? { questions: null } : {}) } });
     notify("item/agentMessage/delta", { threadId, turnId, itemId: item.id, delta: item.text });
     notify("item/completed", { threadId, turnId, item });
     const waitMs = text.includes("quick") ? 60 : 4_000;

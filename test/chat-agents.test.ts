@@ -766,7 +766,7 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(imgTool?.files?.[0]).toMatch(/^\.ohmygame\/media\/codex\/codex-\d{4}-\d\d-\d\d-[0-9a-f]{10}\.png$/);
     expect(existsSync(path.join(project, imgTool!.files![0]!))).toBe(true);
 
-    // 3a. Async requestUserInput (`delivery === "async"`): answering steers the active turn via turn/steer (no auto-answer timer).
+    // 3a. Async requestUserInput (`delivery === "async"`, `AsyncUserInputQuestion[]`): answering steers the active turn via turn/steer (no auto-answer timer).
     const seenQuestions: ChatItem[] = [];
     const controller = new AbortController();
     const watching = (async () => {
@@ -780,14 +780,33 @@ describe.each(AGENTS)("$title", (agent) => {
     const pendingSteer = client.run("chat_send", { text: "async ask" });
     await vi.waitFor(() => expect(seenQuestions.length).toBeGreaterThan(0));
     const asyncCard = seenQuestions[0] as Extract<ChatItem, { kind: "questions" }>;
+    expect(asyncCard).toMatchObject({
+      kind: "questions",
+      questions: [{ id: "0", question: "Which genre?", other: true, options: [{ label: "Action (Recommended)" }, { label: "Puzzle" }] }],
+    });
     expect(asyncCard.answerAt).toBeUndefined();
-    await client.run("chat_answer", { question: asyncCard.id, answers: { genre: ["Puzzle"] } });
+    await client.run("chat_answer", { question: asyncCard.id, answers: { "0": ["Puzzle"] } });
     const steeredTurn = (await pendingSteer).data as Turn;
     expect(texts(steeredTurn.items).at(-1)).toContain('Async steered: [{"question":"Which genre?","answer":"Puzzle"}]');
     // Answered async question does not duplicate the raw fallback message text.
     expect(steeredTurn.items.filter((item) => item.kind === "agent" && item.text.includes("Which genre should we make?"))).toEqual([]);
 
-    // 3b. Async question unanswered when the turn ends leaves the message Codex sent readable in the chat.
+    // 3b. Async question whose `questions` only arrive on `item/completed` buffers deltas until completion without duplicating text.
+    const beforeLate = seenQuestions.length;
+    const pendingLate = client.run("chat_send", { text: "async ask late" });
+    await vi.waitFor(() => expect(seenQuestions.length).toBeGreaterThan(beforeLate));
+    const lateCard = seenQuestions[beforeLate] as Extract<ChatItem, { kind: "questions" }>;
+    await client.run("chat_answer", { question: lateCard.id, answers: { "0": ["Action (Recommended)"] } });
+    const lateTurn = (await pendingLate).data as Turn;
+    expect(texts(lateTurn.items).at(-1)).toContain('Async steered: [{"question":"Which genre?","answer":"Action (Recommended)"}]');
+    expect(lateTurn.items.filter((item) => item.kind === "agent" && item.text.includes("Which genre should we make?"))).toEqual([]);
+
+    // 3c. Plain async update without questions renders normally once completed.
+    const asyncNote = await send("async note");
+    expect(asyncNote.items.some((item) => item.kind === "agent" && item.text === "Working locally first.")).toBe(true);
+    expect(asyncNote.items.filter((item) => item.kind === "questions")).toEqual([]);
+
+    // 3d. Async question unanswered when the turn ends leaves the message Codex sent readable in the chat.
     const unanswered = await send("async ask quick");
     expect(unanswered.items.some((item) => item.kind === "agent" && item.text.includes("Which genre should we make?"))).toBe(true);
 
@@ -1413,6 +1432,24 @@ describe("Pi", () => {
     expect(existsSync(path.join(temp, "outside.txt"))).toBe(false);
     // The extension is in Pi's folder, as OhMyGame wrote it.
     expect(readFileSync(path.join(temp, "home/pi/ohmygame-confirm.mjs"), "utf8")).toMatch(/^\/\/ Written by OhMyGame.*\nexport default function confirmExtension\(pi\)/s);
+
+    // Its `ask_questions` extension tool turns both multiple-choice and free-text (no `options`) questions into a card.
+    const askedQuestions = await sendAndAsk("ask choices", "questions");
+    expect(askedQuestions.question).toMatchObject({
+      kind: "questions",
+      questions: [
+        { id: "0", header: "Style", question: "Which style?", other: true, options: [{ label: "Pixel art" }, { label: "Hand-drawn" }] },
+        { id: "1", question: "Hero name?", other: true, options: [] },
+      ],
+    });
+    await client.run("chat_answer", { question: askedQuestions.question.id, answers: { "0": ["Pixel art"], "1": ["Ada"] } });
+    const answered = await askedQuestions.finish();
+    expect(answered).toContain('Asked: {"Which style?":"Pixel art","Hero name?":"Ada"}');
+    expect(answered).not.toContain("ask_questions");
+
+    const skippedQuestions = await sendAndAsk("ask choices again", "questions");
+    await client.run("chat_answer", { question: skippedQuestions.question.id, skip: true });
+    expect(await skippedQuestions.finish()).toContain("Asked: The person skipped these questions.");
   });
 
   test("gets the person's MCP servers in its own folder's mcp.json, values as variables, and connects to them", async () => {
@@ -1960,6 +1997,26 @@ describe("ACP agent", () => {
     const skipped = await sendAndAsk("ask questions once more", "questions");
     await client.run("chat_answer", { question: skipped.question.id, skip: true });
     expect(await skipped.finish()).toContain('Elicited: {"action":"cancel"}');
+
+    // Nullable unions, `enumNames`, scalar numeric choices, and free-text nullable strings map cleanly; `question` tool row is suppressed.
+    const rich = await sendAndAsk("ask questions rich", "questions");
+    expect(rich.question).toMatchObject({
+      kind: "questions",
+      questions: [
+        { id: "env", question: "Target environment?", other: false, options: [{ label: "Staging" }, { label: "Production" }] },
+        { id: "count", question: "How many levels?", other: false, options: [{ label: "One" }, { label: "Three" }] },
+        { id: "note", question: "Extra note?", other: true, options: [] },
+      ],
+    });
+    await client.run("chat_answer", { question: rich.question.id, answers: { env: ["Production"], count: ["Three"], note: ["Boss rush"] } });
+    const richReply = await rich.finish();
+    expect(richReply).toContain('Elicited: {"action":"accept","content":{"env":"prod","count":3,"note":"Boss rush"}}');
+    expect(richReply).not.toContain("Ask user");
+
+    // URL-mode elicitations are declined cleanly without showing a form card.
+    const urlTurn = await send("ask questions url");
+    expect(texts(urlTurn.items).at(-1)).toBe('agent:Elicited: {"action":"decline"}');
+    expect(urlTurn.items.filter((item) => item.kind === "questions")).toEqual([]);
   });
 
   test("stopping cancels the turn; a crash is told in the chat and the next message starts it again", async () => {

@@ -159,7 +159,7 @@ export function confirmExtension(pi: any): void {
       name: "ask_questions",
       label: "Ask questions",
       description: "Ask the person 1 to 4 concise multiple-choice or free-text questions in an interactive card and wait for their answers.",
-      promptSnippet: "ask_questions: ask the person structured multiple-choice questions when clarifying requirements.",
+      promptSnippet: "ask_questions: ask the person structured multiple-choice or free-text questions when clarifying requirements.",
       parameters: {
         type: "object",
         properties: {
@@ -182,14 +182,14 @@ export function confirmExtension(pi: any): void {
                   },
                 },
               },
-              required: ["question", "options"],
+              required: ["question"],
             },
           },
         },
         required: ["questions"],
       },
-      async execute(_toolCallId: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
-        const raw = await ctx.ui.input("ask_questions", JSON.stringify(params?.questions ?? []));
+      async execute(_toolCallId: string, params: any, signal: any, _onUpdate: any, ctx: any) {
+        const raw = await ctx.ui.input("ask_questions", JSON.stringify(params?.questions ?? []), signal ? { signal } : undefined);
         if (typeof raw !== "string" || !raw) {
           return { content: [{ type: "text", text: "The person skipped these questions. No answer was given." }], details: { skipped: true } };
         }

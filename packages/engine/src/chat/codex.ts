@@ -14,7 +14,7 @@ import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
-import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath } from "../core/relative.ts";
@@ -573,7 +573,7 @@ class CodexSession {
   #turnSeq = 0;
   #finishing = false;
   readonly #pendingImages = new Map<string, Promise<void>>();
-  readonly #asyncQuestions = new Map<string, { item: Message; text: string; answered: boolean; delivery?: Promise<void> }>();
+  readonly #asyncQuestions = new Map<string, { item: Message; text: string; state: "pending" | "open" | "answered" | "fallback"; delivery?: Promise<void> }>();
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
   #total: ChatUsage | undefined;
   #base: ChatUsage | undefined;
@@ -909,7 +909,7 @@ class CodexSession {
     switch (message.method) {
       case "item/agentMessage/delta": {
         const asyncEntry = this.#asyncQuestions.get(params.itemId);
-        if (asyncEntry) {
+        if (asyncEntry && asyncEntry.state !== "fallback") {
           asyncEntry.text += String(params.delta ?? "");
           return;
         }
@@ -981,8 +981,8 @@ class CodexSession {
   #finishTurn(turn: Message): void {
     // Open async questions close with the turn; leave their message text readable in the chat.
     for (const [id, entry] of this.#asyncQuestions) {
-      if (entry.answered) continue;
-      entry.answered = true;
+      if (entry.state === "answered" || entry.state === "fallback") continue;
+      entry.state = "fallback";
       const fallback = entry.text || (typeof entry.item.text === "string" ? entry.item.text : "");
       if (fallback.trim()) this.#sink.text(id, fallback);
     }
@@ -1010,33 +1010,59 @@ class CodexSession {
   }
 
   /**
-   * Async questions arrive as an `agentMessage` with `delivery: "async"` and `questions`.
+   * Async questions arrive as an `agentMessage` with `delivery: "async"` and `questions` (`AsyncUserInputQuestion[]`).
    * Answering steers the active turn via `turn/steer`; skipping or turn completion leaves the message text readable.
    */
   #showAsyncQuestion(item: Message, completed: boolean): boolean {
     const id = typeof item.id === "string" ? item.id : undefined;
     if (!id) return false;
     const existing = this.#asyncQuestions.get(id);
-    if (existing) {
+    if (existing?.state === "fallback") {
+      if (completed && typeof item.text === "string" && item.text && !this.#streamed.has(id)) {
+        this.#sink.text(id, item.text);
+      }
+      return true;
+    }
+    if (existing && existing.state !== "pending") {
       existing.item = item;
       if (completed && typeof item.text === "string" && item.text) existing.text = item.text;
       return true;
     }
-    if (item.delivery !== "async" || !item.questions) return false;
-    const questions = agentQuestions(item.questions, "codex");
-    if (!questions) return false;
+    if (!existing && item.delivery !== "async") return false;
+    const questions = item.questions ? codexAsyncQuestions(item.questions) : undefined;
+    if (!questions) {
+      // Hold `delivery: "async"` items until `item/completed` in case `questions` only arrive on completion.
+      if (!completed) {
+        if (existing) {
+          existing.item = item;
+          if (typeof item.text === "string" && item.text) existing.text = item.text;
+        } else {
+          this.#asyncQuestions.set(id, { item, text: typeof item.text === "string" ? item.text : "", state: "pending" });
+        }
+        return true;
+      }
+      if (existing) {
+        this.#asyncQuestions.delete(id);
+        const text = (typeof item.text === "string" && item.text) || existing.text;
+        if (text) this.#sink.text(id, text);
+        return true;
+      }
+      return false;
+    }
     const seq = this.#turnSeq;
-    const entry: { item: Message; text: string; answered: boolean; delivery?: Promise<void> } = {
-      item,
-      text: typeof item.text === "string" ? item.text : "",
-      answered: false,
-    };
+    const entry = existing ?? { item, text: "", state: "pending" as const };
+    entry.item = item;
+    if (typeof item.text === "string" && item.text) entry.text = item.text;
+    entry.state = "open";
     this.#asyncQuestions.set(id, entry);
     const showFallback = () => {
-      if (entry.answered || this.#turnSeq !== seq) return;
-      entry.answered = true;
+      if (entry.state === "answered" || entry.state === "fallback" || this.#turnSeq !== seq) return;
+      entry.state = "fallback";
       const fallback = entry.text || (typeof entry.item.text === "string" ? entry.item.text : "");
-      if (fallback.trim()) this.#sink.text(id, fallback);
+      if (fallback.trim()) {
+        this.#streamed.add(id);
+        this.#sink.text(id, fallback);
+      }
     };
     void this.#sink.questions(questions, { async: true }).then(
       (answers) => {
@@ -1062,7 +1088,7 @@ class CodexSession {
           input: [{ type: "text", text: payload, text_elements: [] }],
         }).then(
           (response) => {
-            if (response.turnId === expectedTurnId) entry.answered = true;
+            if (response.turnId === expectedTurnId) entry.state = "answered";
             else showFallback();
           },
           () => showFallback(),
@@ -1208,6 +1234,35 @@ class CodexSession {
         this.#process.write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
     }
   }
+}
+
+/**
+ * Parses Codex's `AgentMessageThreadItem.questions` (`AsyncUserInputQuestion[]`: `{ title, options?: string[] | null }`)
+ * into OhMyGame's `ChatQuestion[]`. Always allows free-text answers because responses steer the active turn.
+ */
+function codexAsyncQuestions(value: unknown): ChatQuestion[] | undefined {
+  if (!Array.isArray(value) || value.length < 1 || value.length > 4) return undefined;
+  const questions: ChatQuestion[] = [];
+  for (const [index, raw] of value.entries()) {
+    const question = raw as Record<string, unknown> | null;
+    if (!question || typeof question !== "object") return undefined;
+    const title = typeof question.title === "string" ? question.title.trim() : "";
+    if (!title) return undefined;
+    const rawOptions = question.options ?? [];
+    if (!Array.isArray(rawOptions) || rawOptions.length > 20) return undefined;
+    const seen = new Set<string>();
+    const options: ChatQuestion["options"] = [];
+    for (const rawOption of rawOptions) {
+      if (typeof rawOption !== "string") return undefined;
+      const label = rawOption.trim();
+      if (!label || label.length > 2000) return undefined;
+      if (seen.has(label)) continue;
+      seen.add(label);
+      options.push({ label });
+    }
+    questions.push({ id: String(index), question: title, options, other: true });
+  }
+  return questions;
 }
 
 /** Formats a Codex `FileSystemPath` entry for user disclosure; returns undefined if it cannot be described accurately. */
