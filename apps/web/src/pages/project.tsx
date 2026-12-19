@@ -46,7 +46,7 @@ import { useFileActions } from "./code-actions.tsx";
 import { Button, CategoryMark, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { useCopied } from "../clipboard.ts";
 import { download } from "../download.ts";
-import { ImageDialog } from "../image-viewer.tsx";
+import { ImageDialog, RevealFileButton } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
@@ -1451,7 +1451,7 @@ export function useOpenFile(
     editable ? (
       <ModelWithToolsDialog root={root} path={path} version={version} name={name} details={details} nav={nav} onClose={close} onSaved={made} />
     ) : (
-      <ModelDialog url={fileUrl(root, path, version)} name={name} editable={false} details={details} nav={nav} onClose={close} />
+      <ModelDialog url={fileUrl(root, path, version)} name={name} root={root} path={path} editable={false} details={details} nav={nav} onClose={close} />
     )
   ) : kind === "video" ? (
     <VideoDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={(saved) => made([saved])} />
@@ -1508,6 +1508,7 @@ function AudioDialog({ root, path, version, details, nav, onClose }: { root: str
         </div>
         <div className="image-viewer-footer">
           <span className="image-viewer-size">{meta}</span>
+          <RevealFileButton root={root} path={path} />
           <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
             <Download size="md" />
           </IconButton>

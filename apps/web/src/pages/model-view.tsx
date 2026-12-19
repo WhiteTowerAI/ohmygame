@@ -3,6 +3,7 @@
 // persist in CacheStorage so reloading a project shows 3D tiles with zero WebGL work.
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { download } from "../download.ts";
+import { RevealFileButton } from "../image-viewer.tsx";
 import { fileUrl } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, Download, MoreHorizontal, Pause, Play, TriangleAlert, WandSparkles } from "../icons.ts";
@@ -261,6 +262,7 @@ export function ModelDialog({
           </p>
         )}
         <div className="image-viewer-footer">
+          {root && path && <RevealFileButton root={root} path={path} />}
           <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
             <Download size="md" />
           </IconButton>

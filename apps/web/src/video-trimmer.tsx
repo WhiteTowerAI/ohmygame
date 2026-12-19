@@ -2,10 +2,12 @@
 // footer saying what is kept, Reset and Save, which encodes in the page (video-trim.ts) and hands the file to its
 // caller. Without WebCodecs (a browser without them, or plain http on the network) it says so in place of Save.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { download } from "./download.ts";
 import { fileUrl, projectClient, upload } from "./engine.ts";
-import { Spinner, Scissors } from "./icons.ts";
+import { Download, Scissors, Spinner } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { Button, Dialog, type DialogNav } from "./ui/index.ts";
+import { RevealFileButton } from "./image-viewer.tsx";
+import { Button, Dialog, type DialogNav, IconButton } from "./ui/index.ts";
 import { canTrim, trimVideo, trimmedVideoType, type VideoTrim } from "./video-trim.ts";
 import { formatTime, VideoTrimEditor } from "./video-trim-editor.tsx";
 
@@ -16,12 +18,14 @@ export function VideoTrimmer({
   loadSource,
   onSave,
   onCancel,
+  footerActions,
 }: {
   url: string;
   label: string;
   loadSource: () => Promise<Blob>;
   onSave: (video: Blob, trim: VideoTrim) => Promise<void>;
   onCancel?: () => void;
+  footerActions?: ReactNode;
 }) {
   const { file, trim, setTrim, saving, error, save } = useVideoTrimSave(
     loadSource,
@@ -47,7 +51,10 @@ export function VideoTrimmer({
             </span>
           ) : null}
           {!canTrim() ? (
-            <span className="video-trimmer-summary">{t("videoTrim.noWebCodecs")}</span>
+            <>
+              <span className="video-trimmer-summary">{t("videoTrim.noWebCodecs")}</span>
+              {footerActions}
+            </>
           ) : saving ? (
             <>
               <TrimProgress progress={saving.progress} />
@@ -60,6 +67,7 @@ export function VideoTrimmer({
             </>
           ) : (
             <>
+              {footerActions}
               {changed ? (
                 <Button variant="ghost" onClick={reset}>
                   {t("videoTrim.reset")}
@@ -214,7 +222,21 @@ export function VideoDialog({ root, path, details, nav, onClose, onSaved }: { ro
   const load = useCallback(() => videoFile(url, path), [url, path]);
   return (
     <Dialog open size="lg" title={name} nav={nav} onClose={onClose} backdropClassName="ui-backdrop-viewer">
-      <VideoTrimmer key={url} url={url} label={name} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />
+      <VideoTrimmer
+        key={url}
+        url={url}
+        label={name}
+        loadSource={load}
+        onSave={async (video) => onSaved(await saveTrimmed(root, path, video))}
+        footerActions={
+          <>
+            <RevealFileButton root={root} path={path} />
+            <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
+              <Download size="md" />
+            </IconButton>
+          </>
+        }
+      />
       {details}
     </Dialog>
   );
