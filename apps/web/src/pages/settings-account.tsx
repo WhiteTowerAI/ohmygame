@@ -1,8 +1,9 @@
 // Settings › Account: signed-in identity (avatar + inline display-name edit), sign-in methods link, OhMyGame
 // subscription (plan, monthly included quota, Stripe Checkout / Portal), and GitHub publishing account status.
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
-import { engine, isLocal } from "../engine.ts";
+import { inShell } from "../appearance.ts";
+import { engine, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
@@ -12,11 +13,14 @@ import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./accou
 import { failure, Group, Row } from "./settings-shared.tsx";
 
 const DEFAULT_ACCOUNT_URL = "https://account.ohmygame.ai";
-const FOCUS_COOLDOWN_MS = 30_000;
-const BILLING_RETURN_MIN_MS = 2_000;
-const ACTIVATION_POLL_DELAYS_MS = [4_000, 8_000, 15_000, 30_000] as const;
-const ACTIVATION_MAX_ATTEMPTS = 12;
-const ACTIVATION_MAX_DURATION_MS = 120_000;
+/** Cached subscription stays fresh across tab switches so navigating Settings never flashes loading spinners. */
+const SUBSCRIPTION_STALE_MS = 2 * 60_000;
+/** Passive window focus revalidates quietly at most every 5 minutes unless returning from Checkout/Portal. */
+const PASSIVE_FOCUS_COOLDOWN_MS = 5 * 60_000;
+const PLANS_CACHE_TTL_MS = 5 * 60_000;
+const BILLING_RETURN_MIN_MS = 1_500;
+const ACTIVATION_POLL_DELAYS_MS = [3_000, 5_000, 8_000, 12_000, 15_000] as const;
+const ACTIVATION_MAX_DURATION_MS = 90_000;
 
 interface AccountPlan {
   key: string;
@@ -52,6 +56,8 @@ export interface AccountSubscription {
   } | null;
   payment_issue?: { status: "past_due" | "unpaid" | "incomplete"; plan_key: string; plan_name: string } | null;
   activation?: { plan_key: string; plan_name: string; since?: string } | null;
+  paused?: { plan_key: string; plan_name: string } | null;
+  has_billing_portal?: boolean;
   quota?: { total: number; used: number; resets_at?: string } | null;
   /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `wallet_credits` instead of `quota`. */
   wallet_credits?: number;
@@ -67,6 +73,200 @@ export const money = (amount: number) => `$${amount !== 0 && Math.abs(amount) < 
 const wholeMoney = (amount: number) => money(amount).replace(/\.00$/, "");
 
 const errorCode = (cause: unknown) => (cause as { body?: { code?: string } } | undefined)?.body?.code;
+const errorReason = (cause: unknown) => (cause as { body?: { reason?: string } } | undefined)?.body?.reason;
+
+/** Localized label for Stripe `payment_issue.status` values (never interpolate raw English enums). */
+export function paymentIssueStatusLabel(status: "past_due" | "unpaid" | "incomplete"): string {
+  if (status === "past_due") return t("settings.account.paymentIssueStatusPastDue");
+  if (status === "unpaid") return t("settings.account.paymentIssueStatusUnpaid");
+  return t("settings.account.paymentIssueStatusIncomplete");
+}
+
+// Shared client-side subscription cache so Account, Providers, and OhMyGame Detail share one live snapshot
+// without flashing loading states or spinning the refresh button on every tab switch.
+interface SubscriptionStoreState {
+  userId?: string;
+  subscription?: AccountSubscription;
+  fetchedAt: number;
+  error?: string;
+  unsupported: boolean;
+  loading: boolean;
+}
+
+const EMPTY_SUB_STATE: SubscriptionStoreState = { fetchedAt: 0, unsupported: false, loading: false };
+const LOADING_SUB_STATE: SubscriptionStoreState = { fetchedAt: 0, unsupported: false, loading: true };
+let subState: SubscriptionStoreState = { ...EMPTY_SUB_STATE };
+let subSeq = 0;
+let subInFlight: { userId: string; promise: Promise<AccountSubscription | undefined> } | undefined;
+const subListeners = new Set<() => void>();
+let stopSubAccountEvents: (() => void) | undefined;
+let stopSubResync: (() => void) | undefined;
+
+let cachedPlans: { plans: AccountPlan[]; fetchedAt: number } | undefined;
+
+function emitSubState(): void {
+  for (const listener of subListeners) listener();
+}
+
+function resetSubStore(nextUserId?: string): void {
+  subSeq += 1;
+  subInFlight = undefined;
+  subState = { ...EMPTY_SUB_STATE, userId: nextUserId };
+  emitSubState();
+}
+
+/** Fetches or revalidates the signed-in account's subscription and broadcasts it to all Settings pages. */
+export function refreshAccountSubscription(
+  userId: string,
+  options: { refresh?: boolean; reconcile?: boolean; silent?: boolean; throwOnError?: boolean } = {},
+): Promise<AccountSubscription | undefined> {
+  if (subState.userId !== userId) {
+    subSeq += 1;
+    subInFlight = undefined;
+    subState = { ...EMPTY_SUB_STATE, userId };
+  }
+  const force = Boolean(options.refresh || options.reconcile);
+  if (!force && subInFlight?.userId === userId) return subInFlight.promise;
+
+  const requestId = ++subSeq;
+  if (!options.silent || !subState.subscription) {
+    subState = { ...subState, userId, loading: true, ...(force ? { error: undefined } : {}) };
+    emitSubState();
+  }
+  const input: { refresh?: boolean; reconcile?: boolean } = {};
+  if (options.refresh) input.refresh = true;
+  if (options.reconcile) input.reconcile = true;
+
+  const promise = engine
+    .run("account_subscription", input)
+    .then((result) => {
+      if (requestId !== subSeq || subState.userId !== userId) return undefined;
+      const data = result.data as AccountSubscription;
+      subState = { userId, subscription: data, fetchedAt: Date.now(), error: undefined, unsupported: false, loading: false };
+      emitSubState();
+      return data;
+    })
+    .catch((cause) => {
+      if (requestId !== subSeq || subState.userId !== userId) {
+        if (options.throwOnError) throw cause;
+        return undefined;
+      }
+      if (errorCode(cause) === "not_found") {
+        subState = { userId, subscription: undefined, fetchedAt: Date.now(), error: undefined, unsupported: true, loading: false };
+      } else {
+        // Keep the last known snapshot during silent background errors; surface the error otherwise.
+        subState = {
+          ...subState,
+          userId,
+          error: options.silent && subState.subscription ? subState.error : failure(cause),
+          loading: false,
+        };
+      }
+      emitSubState();
+      if (options.throwOnError) throw cause;
+      return undefined;
+    })
+    .finally(() => {
+      if (subInFlight?.promise === promise) subInFlight = undefined;
+    });
+
+  subInFlight = { userId, promise };
+  return promise;
+}
+
+function subscribeSubStore(listener: () => void): () => void {
+  subListeners.add(listener);
+  if (subListeners.size === 1) {
+    stopSubAccountEvents = onNewEvents((event) => {
+      if (event.type !== "account.changed") return;
+      const data = event.data as { signedIn?: boolean; user?: { id?: string } } | undefined;
+      if (data?.signedIn === false) {
+        resetSubStore(undefined);
+        return;
+      }
+      const nextId = data?.user?.id;
+      if (nextId && nextId !== subState.userId) {
+        resetSubStore(nextId);
+      } else if (subState.userId) {
+        void refreshAccountSubscription(subState.userId, { silent: true });
+      }
+    });
+    stopSubResync = onResync(() => {
+      if (subState.userId) void refreshAccountSubscription(subState.userId, { silent: true });
+    });
+  }
+  return () => {
+    subListeners.delete(listener);
+    if (subListeners.size === 0) {
+      stopSubAccountEvents?.();
+      stopSubAccountEvents = undefined;
+      stopSubResync?.();
+      stopSubResync = undefined;
+    }
+  };
+}
+
+/** Shared React hook for the signed-in account's subscription snapshot across Settings pages. */
+export function useAccountSubscription(userId?: string): SubscriptionStoreState {
+  const snapshot = useSyncExternalStore(
+    subscribeSubStore,
+    () => (!userId ? EMPTY_SUB_STATE : subState.userId === userId ? subState : LOADING_SUB_STATE),
+  );
+
+  useEffect(() => {
+    if (!userId) return;
+    if (subState.userId !== userId) {
+      void refreshAccountSubscription(userId, { silent: false });
+      return;
+    }
+    if (!subState.subscription && !subState.unsupported && !subState.loading && !subState.error) {
+      void refreshAccountSubscription(userId, { silent: false });
+      return;
+    }
+    // Revalidate quietly in the background only when cached data is stale (never spin/flash).
+    if (subState.subscription && Date.now() - subState.fetchedAt >= SUBSCRIPTION_STALE_MS) {
+      void refreshAccountSubscription(userId, { silent: true });
+    }
+  }, [userId]);
+
+  return snapshot;
+}
+
+interface BillingNotice {
+  tone: "info" | "success" | "danger";
+  text: string;
+  action?: "sync" | "portal";
+  shouldRefresh?: boolean;
+  startPolling?: boolean;
+}
+
+const BILLING_REASON_MAP: Record<string, { tone: BillingNotice["tone"]; key: string; action?: BillingNotice["action"]; shouldRefresh?: boolean; startPolling?: boolean }> = {
+  subscription_activating: { tone: "info", key: "settings.account.billingErrorActivating", action: "sync", shouldRefresh: true, startPolling: true },
+  subscription_payment_processing: { tone: "info", key: "settings.account.billingErrorProcessing", action: "sync", shouldRefresh: true, startPolling: true },
+  subscription_already_active: { tone: "success", key: "settings.account.billingErrorAlreadyActive", shouldRefresh: true },
+  subscription_payment_issue: { tone: "danger", key: "settings.account.billingErrorPaymentIssue", action: "portal", shouldRefresh: true },
+  subscription_paused: { tone: "info", key: "settings.account.billingErrorPaused", action: "portal", shouldRefresh: true },
+  checkout_in_progress: { tone: "info", key: "settings.account.billingErrorCheckoutInProgress", shouldRefresh: true },
+  checkout_conflict: { tone: "info", key: "settings.account.billingErrorCheckoutConflict", shouldRefresh: true },
+  plan_unavailable: { tone: "danger", key: "settings.account.billingErrorPlanUnavailable" },
+  no_billing_account: { tone: "danger", key: "settings.account.billingErrorNoBillingAccount" },
+  billing_unavailable: { tone: "danger", key: "settings.account.billingErrorUnavailable" },
+};
+
+function classifyBillingError(cause: unknown): BillingNotice {
+  const reason = errorReason(cause);
+  const matched = reason ? BILLING_REASON_MAP[reason] : undefined;
+  if (matched) {
+    return {
+      tone: matched.tone,
+      text: t(matched.key),
+      ...(matched.action ? { action: matched.action } : {}),
+      ...(matched.shouldRefresh ? { shouldRefresh: true } : {}),
+      ...(matched.startPolling ? { startPolling: true } : {}),
+    };
+  }
+  return { tone: "danger", text: failure(cause) };
+}
 
 function formatInterval(unit?: string, value?: number): string {
   const label =
@@ -103,7 +303,9 @@ function formatReset(resetsAt?: string): string | undefined {
 /** Opens `url` in a new tab unless the engine already opened it; returns false when the browser blocked the popup. */
 function openExternal(url: string, openedByEngine: boolean): boolean {
   if (openedByEngine) return true;
-  return window.open(url, "_blank", "noopener,noreferrer") !== null;
+  const handle = window.open(url, "_blank", "noopener,noreferrer");
+  // Tauri's on_new_window handler launches the system browser and returns Deny (making window.open return null).
+  return inShell() || handle !== null;
 }
 
 /** Inline display-name editor (pencil → input; Enter/Save submits `omg account rename`, Escape cancels). */
@@ -211,32 +413,76 @@ function PlansDialog({
   onClose,
   subscription,
   checking,
+  syncing,
+  activationTimedOut,
   subscriptionError,
   onRefreshSubscription,
+  onSyncPayment,
   plansUrl,
   onOpenPortal,
   portalBusy,
   portalError,
   portalLink,
   onCheckoutStarted,
+  onActivationDetected,
 }: {
   open: boolean;
   onClose: () => void;
   subscription?: AccountSubscription;
   checking: boolean;
+  syncing: boolean;
+  activationTimedOut: boolean;
   subscriptionError?: string;
   onRefreshSubscription: () => void;
+  onSyncPayment: () => void;
   plansUrl: string;
   onOpenPortal: () => void;
   portalBusy: boolean;
   portalError?: string;
   portalLink?: string;
   onCheckoutStarted: () => void;
+  onActivationDetected: () => void;
 }) {
-  const [plans, setPlans] = useState<AccountPlan[]>();
-  const [error, setError] = useState<string>();
+  const [plans, setPlans] = useState<AccountPlan[] | undefined>(() => cachedPlans?.plans);
+  const [plansError, setPlansError] = useState<string>();
+  const [checkoutNotice, setCheckoutNotice] = useState<BillingNotice>();
   const [checkingOut, setCheckingOut] = useState<string>();
   const [checkoutLink, setCheckoutLink] = useState<string>();
+  const plansSeqRef = useRef(0);
+  const dialogAliveRef = useRef(true);
+
+  useEffect(() => {
+    dialogAliveRef.current = true;
+    return () => {
+      dialogAliveRef.current = false;
+      plansSeqRef.current += 1;
+    };
+  }, []);
+
+  const loadPlans = useCallback(async (force = false) => {
+    if (!force && cachedPlans && Date.now() - cachedPlans.fetchedAt < PLANS_CACHE_TTL_MS) {
+      setPlans(cachedPlans.plans);
+      setPlansError(undefined);
+      return;
+    }
+    const requestId = ++plansSeqRef.current;
+    setPlansError(undefined);
+    try {
+      const result = await engine.run("account_plans", {});
+      const list = (result.data as { plans: AccountPlan[] }).plans;
+      cachedPlans = { plans: list, fetchedAt: Date.now() };
+      if (dialogAliveRef.current && requestId === plansSeqRef.current) setPlans(list);
+    } catch (cause) {
+      if (!dialogAliveRef.current || requestId !== plansSeqRef.current) return;
+      if (errorCode(cause) === "not_found") {
+        cachedPlans = { plans: [], fetchedAt: Date.now() };
+        setPlans([]);
+        setPlansError(undefined);
+      } else {
+        setPlansError(failure(cause));
+      }
+    }
+  }, []);
 
   const refreshRef = useRef(onRefreshSubscription);
   refreshRef.current = onRefreshSubscription;
@@ -246,54 +492,53 @@ function PlansDialog({
   useEffect(() => {
     if (!open) {
       setCheckoutLink(undefined);
+      setCheckoutNotice(undefined);
       return;
     }
-    let active = true;
-    setError(undefined);
     setCheckoutLink(undefined);
+    setCheckoutNotice(undefined);
     if (subStateRef.current.subscriptionError && !subStateRef.current.checking) refreshRef.current();
-    void engine
-      .run("account_plans", {})
-      .then((result) => {
-        if (active) setPlans((result.data as { plans: AccountPlan[] }).plans);
-      })
-      .catch((cause) => {
-        if (!active) return;
-        if (errorCode(cause) === "not_found") {
-          setPlans([]);
-          setError(undefined);
-        } else {
-          setError(failure(cause));
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [open]);
+    void loadPlans(false);
+  }, [open, loadPlans]);
+
+  // Clear stale checkout alerts once subscription state settles to an active/pending/issue state.
+  useEffect(() => {
+    if (subscription?.current || subscription?.activation || subscription?.payment_issue || subscription?.paused) {
+      setCheckoutNotice(undefined);
+    }
+  }, [subscription?.current, subscription?.activation, subscription?.payment_issue, subscription?.paused]);
 
   const startCheckout = async (planKey: string) => {
     setCheckingOut(planKey);
-    setError(undefined);
+    setCheckoutNotice(undefined);
     setCheckoutLink(undefined);
     try {
       const data = (await engine.run("account_checkout", { plan: planKey, browser: isLocal() })).data as { url: string; opened: boolean };
       onCheckoutStarted();
       if (!openExternal(data.url, data.opened)) setCheckoutLink(data.url);
     } catch (cause) {
-      setError(failure(cause));
-      // Sync subscription status immediately in case checkout failed because a subscription already exists or is activating.
-      onRefreshSubscription();
+      const classified = classifyBillingError(cause);
+      setCheckoutNotice(classified);
+      if (classified.startPolling) onActivationDetected();
+      // Refresh local snapshot only for state-conflict errors (Cloud's 409 already reconciled Stripe).
+      if (classified.shouldRefresh) onRefreshSubscription();
     } finally {
       setCheckingOut(undefined);
     }
   };
 
-  const currentPlanKey = subscription?.current?.plan_key ?? subscription?.payment_issue?.plan_key ?? subscription?.activation?.plan_key;
+  // Allow re-subscribing when payment_issue is `incomplete` so Checkout can auto-cancel an abandoned attempt.
+  const blockingIssueKey = subscription?.payment_issue && subscription.payment_issue.status !== "incomplete"
+    ? subscription.payment_issue.plan_key
+    : undefined;
+  const currentPlanKey = subscription?.current?.plan_key ?? blockingIssueKey ?? subscription?.activation?.plan_key ?? subscription?.paused?.plan_key;
   const subscribed = currentPlanKey !== undefined;
   const granted = subscription?.current?.managed_by === "admin";
   const activating = Boolean(subscription?.activation && !subscription.current);
+  const paused = Boolean(subscription?.paused && !subscription.current);
   const freeCurrent = !checking && !subscriptionError && Boolean(subscription) && !subscribed;
   const tiers = plans ? [...plans].sort((left, right) => left.price - right.price) : [];
+  const paymentIssue = subscription?.payment_issue;
   return (
     <Dialog
       open={open}
@@ -312,7 +557,7 @@ function PlansDialog({
           tone="danger"
           title={t("settings.subscriptionFailed")}
           action={
-            <Button size="sm" variant="secondary" disabled={checking} onClick={onRefreshSubscription}>
+            <Button size="sm" variant="secondary" disabled={checking || syncing} onClick={onRefreshSubscription}>
               {t("common.retry")}
             </Button>
           }
@@ -320,7 +565,73 @@ function PlansDialog({
           {subscriptionError}
         </Alert>
       ) : null}
-      {error ? <Alert tone="danger" title={error} /> : null}
+      {plansError ? (
+        <Alert
+          tone="danger"
+          title={plansError}
+          action={
+            <Button size="sm" variant="secondary" onClick={() => void loadPlans(true)}>
+              {t("common.retry")}
+            </Button>
+          }
+        />
+      ) : null}
+      {paymentIssue ? (
+        <Alert
+          tone="danger"
+          title={t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(paymentIssue.status) })}
+          action={
+            <Button size="sm" variant="secondary" disabled={portalBusy} onClick={onOpenPortal}>
+              {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+            </Button>
+          }
+        >
+          {paymentIssue.status === "incomplete" ? t("settings.account.paymentIssueHintIncomplete") : t("settings.account.paymentIssueHint")}
+        </Alert>
+      ) : null}
+      {activating && subscription?.activation && !checkoutNotice ? (
+        <Alert
+          tone="info"
+          title={t("settings.account.activating", { plan: subscription.activation.plan_name })}
+          action={
+            <Button size="sm" variant="secondary" disabled={syncing} onClick={onSyncPayment}>
+              {syncing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
+            </Button>
+          }
+        >
+          {activationTimedOut ? t("settings.account.activationDelayedHint") : t("settings.account.activatingHint")}
+        </Alert>
+      ) : null}
+      {paused && subscription?.paused ? (
+        <Alert
+          tone="info"
+          title={t("settings.account.paused", { plan: subscription.paused.plan_name })}
+          action={
+            <Button size="sm" variant="secondary" disabled={portalBusy} onClick={onOpenPortal}>
+              {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+            </Button>
+          }
+        >
+          {t("settings.account.pausedHint")}
+        </Alert>
+      ) : null}
+      {checkoutNotice ? (
+        <Alert
+          tone={checkoutNotice.tone}
+          title={checkoutNotice.text}
+          action={
+            checkoutNotice.action === "sync" ? (
+              <Button size="sm" variant="secondary" disabled={syncing} onClick={onSyncPayment}>
+                {syncing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
+              </Button>
+            ) : checkoutNotice.action === "portal" ? (
+              <Button size="sm" variant="secondary" disabled={portalBusy} onClick={onOpenPortal}>
+                {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
       {portalError ? <Alert tone="danger" title={portalError} /> : null}
       {checkoutLink ? (
         <Alert
@@ -347,7 +658,7 @@ function PlansDialog({
         />
       ) : null}
       {!plans ? (
-        error ? null : <Loading />
+        plansError ? null : <Loading />
       ) : (
         <>
           <div className="settings-plans-grid">
@@ -377,17 +688,16 @@ function PlansDialog({
                 </Button>
               </div>
             </article>
-            {plans.map((plan) => {
+            {tiers.map((plan, tier) => {
               const isCurrent = plan.key === currentPlanKey;
               const busy = checkingOut === plan.key;
-              const tier = tiers.indexOf(plan);
               const includedQuota = plan.quota ?? plan.monthly_credits;
               const interval = formatInterval(plan.duration_unit, plan.duration_value);
               return (
                 <article key={plan.key} className={`settings-plan-card${isCurrent ? " is-current" : ""}`} aria-current={isCurrent || undefined}>
                   <header className="settings-plan-head">
                     <strong className="settings-plan-name">{plan.name}</strong>
-                    {isCurrent ? <Badge tone="neutral">{t("settings.account.planCurrent")}</Badge> : null}
+                    {isCurrent && subscription?.current ? <Badge tone="neutral">{t("settings.account.planCurrent")}</Badge> : null}
                     <p className="settings-plan-tagline">{tierTagline(tier, tiers.length)}</p>
                   </header>
                   <p className="settings-plan-price">
@@ -404,10 +714,16 @@ function PlansDialog({
                     {isCurrent && granted ? (
                       <p className="settings-plan-status">{t("settings.account.grantedByOhMyGame")}</p>
                     ) : isCurrent && activating ? (
-                      <p className="settings-plan-status">
-                        <Spinner size="xs" />
-                        {t("settings.account.activating", { plan: plan.name })}
-                      </p>
+                      activationTimedOut ? (
+                        <Button size="sm" variant="secondary" disabled={syncing} onClick={onSyncPayment}>
+                          {syncing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
+                        </Button>
+                      ) : (
+                        <p className="settings-plan-status">
+                          <Spinner size="xs" />
+                          {t("settings.account.activating", { plan: plan.name })}
+                        </p>
+                      )
                     ) : isCurrent ? (
                       <Button size="sm" variant="secondary" disabled={portalBusy || Boolean(checkingOut)} onClick={onOpenPortal}>
                         {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
@@ -418,7 +734,7 @@ function PlansDialog({
                       <Button
                         size="sm"
                         variant="primary"
-                        disabled={checking || Boolean(subscriptionError) || !plan.available || Boolean(checkingOut)}
+                        disabled={checking || syncing || Boolean(subscriptionError) || !plan.available || Boolean(checkingOut)}
                         icon={busy ? <Spinner size="xs" /> : undefined}
                         onClick={() => void startCheckout(plan.key)}
                       >
@@ -436,8 +752,8 @@ function PlansDialog({
               );
             })}
           </div>
-          {!plans.length ? <p className="settings-plans-note">{t("settings.account.plansEmpty")}</p> : null}
-          {plans.length && !subscribed ? <p className="settings-plans-note">{t("settings.account.planCancelAnytime")}</p> : null}
+          {!tiers.length ? <p className="settings-plans-note">{t("settings.account.plansEmpty")}</p> : null}
+          {tiers.length && !subscribed ? <p className="settings-plans-note">{t("settings.account.planCancelAnytime")}</p> : null}
         </>
       )}
     </Dialog>
@@ -445,21 +761,19 @@ function PlansDialog({
 }
 
 /** Subscription plan and included monthly usage meter. */
-function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string) => void }) {
-  const [subscription, setSubscription] = useState<AccountSubscription>();
-  const [subLoading, setSubLoading] = useState(true);
-  const [subError, setSubError] = useState<string>();
-  const [subUnsupported, setSubUnsupported] = useState(false);
+function SubscriptionSection({ userId, onDashboardUrl }: { userId: string; onDashboardUrl: (url: string) => void }) {
+  const { subscription, loading: storeLoading, error: subError, unsupported: subUnsupported, fetchedAt } = useAccountSubscription(userId);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState<string>();
   const [portalLink, setPortalLink] = useState<string>();
   const [plansOpen, setPlansOpen] = useState(false);
+  const [pendingMode, setPendingMode] = useState<"checkout" | "activating" | null>(null);
   const [activationTimedOut, setActivationTimedOut] = useState(false);
   const alive = useRef(true);
-  const subSeq = useRef(0);
-  const loadingRef = useRef(false);
-  const lastLoadAtRef = useRef(0);
   const billingOpenedAtRef = useRef(0);
+  const fetchedAtRef = useRef(fetchedAt);
+  fetchedAtRef.current = fetchedAt;
 
   useEffect(() => {
     alive.current = true;
@@ -468,68 +782,61 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
     };
   }, []);
 
-  const loadSubscription = useCallback(
-    async (refreshModels = false) => {
-      const requestId = ++subSeq.current;
-      loadingRef.current = true;
-      lastLoadAtRef.current = Date.now();
-      setSubLoading(true);
-      setSubError(undefined);
+  useEffect(() => {
+    if (subscription?.dashboardUrl) onDashboardUrl(subscription.dashboardUrl);
+    if (subscription?.current || subscription?.payment_issue || subscription?.paused) {
+      setPendingMode(null);
+      setActivationTimedOut(false);
+    }
+  }, [subscription, onDashboardUrl]);
+
+  const runManualSync = useCallback(
+    async (reconcile: boolean) => {
+      setManualRefreshing(true);
+      setActivationTimedOut(false);
+      setPortalError(undefined);
+      setPortalLink(undefined);
       try {
-        const result = await engine.run("account_subscription", refreshModels ? { refresh: true } : {});
-        if (!alive.current || requestId !== subSeq.current) return;
-        const data = result.data as AccountSubscription;
-        if (data.dashboardUrl) onDashboardUrl(data.dashboardUrl);
-        setSubscription(data);
-        setSubUnsupported(false);
-      } catch (cause) {
-        if (!alive.current || requestId !== subSeq.current) return;
-        if (errorCode(cause) === "not_found") {
-          setSubscription(undefined);
-          setSubUnsupported(true);
-          setSubError(undefined);
-        } else {
-          setSubError(failure(cause));
-        }
+        await refreshAccountSubscription(userId, { refresh: true, reconcile });
       } finally {
-        if (alive.current && requestId === subSeq.current) {
-          loadingRef.current = false;
-          setSubLoading(false);
-        }
+        if (alive.current) setManualRefreshing(false);
       }
     },
-    [onDashboardUrl],
+    [userId],
   );
 
   const refreshSubscription = useCallback(() => {
-    setActivationTimedOut(false);
-    void loadSubscription(true);
-  }, [loadSubscription]);
+    void runManualSync(false);
+  }, [runManualSync]);
 
-  useEffect(() => {
-    void loadSubscription(false);
-  }, [loadSubscription]);
+  const syncPayment = useCallback(() => {
+    void runManualSync(true);
+  }, [runManualSync]);
 
-  // Refresh subscription on window focus with a cooldown, skipping hidden/in-flight states.
+  // Passive focus refreshes quietly only after 5 minutes (no spinner); returning from Checkout/Portal reconciles right away.
   useEffect(() => {
     const onFocus = () => {
-      if (document.hidden || loadingRef.current) return;
+      if (document.hidden) return;
       const now = Date.now();
       const returnedFromBilling = billingOpenedAtRef.current > 0 && now - billingOpenedAtRef.current >= BILLING_RETURN_MIN_MS;
-      if (!returnedFromBilling && now - lastLoadAtRef.current < FOCUS_COOLDOWN_MS) return;
-      if (returnedFromBilling) billingOpenedAtRef.current = 0;
-      setActivationTimedOut(false);
-      void loadSubscription(returnedFromBilling);
+      if (returnedFromBilling) {
+        billingOpenedAtRef.current = 0;
+        setActivationTimedOut(false);
+        void refreshAccountSubscription(userId, { refresh: true, reconcile: true, silent: true });
+        return;
+      }
+      if (now - fetchedAtRef.current < PASSIVE_FOCUS_COOLDOWN_MS) return;
+      void refreshAccountSubscription(userId, { silent: true });
     };
     addEventListener("focus", onFocus);
     return () => removeEventListener("focus", onFocus);
-  }, [loadSubscription]);
+  }, [userId]);
 
-  // Poll with bounded exponential backoff while a newly paid Stripe subscription is activating, paused while hidden.
-  const activating = Boolean(subscription?.activation && !subscription.current);
+  // Poll silently via GET /api/billing/subscription (Cloud's self-healing reconcileIfNeeded runs within cooldown).
+  const pollingActive = Boolean((subscription?.activation || pendingMode !== null) && !subscription?.current && !subscription?.payment_issue);
 
   useEffect(() => {
-    if (!activating) {
+    if (!pollingActive) {
       setActivationTimedOut(false);
       return;
     }
@@ -542,8 +849,9 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
 
     const schedule = () => {
       if (cancelled || document.hidden || inFlight || timer !== undefined) return;
-      if (attempts >= ACTIVATION_MAX_ATTEMPTS || Date.now() - startedAt >= ACTIVATION_MAX_DURATION_MS) {
+      if (Date.now() - startedAt >= ACTIVATION_MAX_DURATION_MS) {
         setActivationTimedOut(true);
+        setPendingMode(null);
         return;
       }
       const delay = ACTIVATION_POLL_DELAYS_MS[Math.min(attempts, ACTIVATION_POLL_DELAYS_MS.length - 1)]!;
@@ -553,7 +861,7 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
         attempts += 1;
         inFlight = true;
         try {
-          await loadSubscription(false);
+          await refreshAccountSubscription(userId, { silent: true });
         } finally {
           inFlight = false;
         }
@@ -579,10 +887,17 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
       if (timer !== undefined) clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [activating, activationTimedOut, loadSubscription]);
+  }, [pollingActive, activationTimedOut, userId]);
 
-  const markBillingOpened = useCallback(() => {
+  const markCheckoutOpened = useCallback(() => {
     billingOpenedAtRef.current = Date.now();
+    setActivationTimedOut(false);
+    setPendingMode("checkout");
+  }, []);
+
+  const markActivationDetected = useCallback(() => {
+    setActivationTimedOut(false);
+    setPendingMode("activating");
   }, []);
 
   const openPortal = async () => {
@@ -591,10 +906,10 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
     setPortalLink(undefined);
     try {
       const data = (await engine.run("account_billing", { browser: isLocal() })).data as { url: string; opened: boolean };
-      markBillingOpened();
+      billingOpenedAtRef.current = Date.now();
       if (!openExternal(data.url, data.opened)) setPortalLink(data.url);
     } catch (cause) {
-      setPortalError(failure(cause));
+      setPortalError(classifyBillingError(cause).text);
     } finally {
       setPortalBusy(false);
     }
@@ -605,7 +920,7 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
   const current = subscription?.current;
   const currentPrice = current?.price ?? current?.monthly_credits;
   const granted = current?.managed_by === "admin";
-  const canPortal = Boolean((current && !granted) || subscription?.payment_issue);
+  const canPortal = Boolean((current && !granted) || subscription?.payment_issue || subscription?.paused || subscription?.activation || (!granted && subscription?.has_billing_portal));
   const subQuota = current ? subscription?.quota : null;
   const usedPct = subQuota && subQuota.total > 0 ? Math.max(0, Math.min(100, (subQuota.used / subQuota.total) * 100)) : 0;
   const exhausted = Boolean(subQuota && subQuota.used >= subQuota.total);
@@ -623,36 +938,48 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
           ? t("settings.account.endsOn", { date: renewalDate })
           : t("settings.account.renewsOn", { date: renewalDate });
 
+  const initialLoading = storeLoading && !subscription && !subError;
+  const hasPendingOrIssue = Boolean(current || subscription?.activation || subscription?.payment_issue || subscription?.paused || pendingMode !== null);
+  const headerRefreshShouldReconcile = !current || Boolean(subscription?.payment_issue || pendingMode !== null);
+
   return (
     <>
       <PlansDialog
         open={plansOpen}
-        onClose={() => setPlansOpen(false)}
+        onClose={() => {
+          setPlansOpen(false);
+          setPortalError(undefined);
+          setPortalLink(undefined);
+        }}
         subscription={subscription}
-        checking={subLoading && !subscription}
+        checking={initialLoading}
+        syncing={manualRefreshing}
+        activationTimedOut={activationTimedOut}
         subscriptionError={subError}
         onRefreshSubscription={refreshSubscription}
+        onSyncPayment={syncPayment}
         plansUrl={plansUrl}
         onOpenPortal={() => void openPortal()}
         portalBusy={portalBusy}
         portalError={portalError}
         portalLink={portalLink}
-        onCheckoutStarted={markBillingOpened}
+        onCheckoutStarted={markCheckoutOpened}
+        onActivationDetected={markActivationDetected}
       />
       {!subUnsupported ? (
         <Group
           title={t("settings.subscription")}
           actions={
             <div className="settings-account-group-actions">
-              <IconButton size="sm" label={t("common.refresh")} disabled={subLoading} onClick={refreshSubscription}>
-                <RefreshCw size="sm" className={subLoading ? "spin" : undefined} />
+              <IconButton size="sm" label={t("common.refresh")} disabled={manualRefreshing} onClick={() => void runManualSync(headerRefreshShouldReconcile)}>
+                <RefreshCw size="sm" className={manualRefreshing ? "spin" : undefined} />
               </IconButton>
               {canPortal ? (
                 <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
                   {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
                 </Button>
               ) : null}
-              <Button size="sm" variant={current ? "ghost" : "primary"} onClick={() => setPlansOpen(true)}>
+              <Button size="sm" variant={hasPendingOrIssue ? "ghost" : "primary"} onClick={() => setPlansOpen(true)}>
                 {t("settings.account.viewPlans")}
               </Button>
             </div>
@@ -660,7 +987,7 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
         >
           {subError ? (
             <Row title={t("settings.subscriptionFailed")} description={subError}>
-              <Button size="sm" variant="secondary" disabled={subLoading} onClick={refreshSubscription}>
+              <Button size="sm" variant="secondary" disabled={manualRefreshing} onClick={refreshSubscription}>
                 {t("common.retry")}
               </Button>
             </Row>
@@ -674,7 +1001,7 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
               </a>
             </Row>
           ) : null}
-          {subLoading && !subscription && !subError ? (
+          {initialLoading ? (
             <div className="settings-row">
               <span className="settings-row-text">
                 <span>{t("common.loading")}</span>
@@ -696,19 +1023,35 @@ function SubscriptionSection({ onDashboardUrl }: { onDashboardUrl: (url: string)
                   title={t("settings.account.activating", { plan: subscription.activation.plan_name })}
                   description={activationTimedOut ? t("settings.account.activationDelayedHint") : t("settings.account.activatingHint")}
                 >
-                  {activationTimedOut ? (
-                    <Button size="sm" variant="secondary" disabled={subLoading} onClick={refreshSubscription}>
-                      {t("common.refresh")}
-                    </Button>
-                  ) : (
-                    <Spinner size="sm" />
-                  )}
+                  <Button size="sm" variant="secondary" disabled={manualRefreshing} onClick={syncPayment}>
+                    {manualRefreshing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
+                  </Button>
                 </Row>
+              ) : pendingMode === "activating" ? (
+                <Row
+                  title={t("settings.account.activatingGeneric")}
+                  description={activationTimedOut ? t("settings.account.activationDelayedHint") : t("settings.account.activatingHint")}
+                >
+                  <Button size="sm" variant="secondary" disabled={manualRefreshing} onClick={syncPayment}>
+                    {manualRefreshing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
+                  </Button>
+                </Row>
+              ) : pendingMode === "checkout" ? (
+                <Row title={t("settings.account.awaitingCheckout")} description={t("settings.account.awaitingCheckoutHint")}>
+                  <Button size="sm" variant="secondary" disabled={manualRefreshing} onClick={syncPayment}>
+                    {manualRefreshing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
+                  </Button>
+                </Row>
+              ) : subscription.paused ? (
+                <Row title={t("settings.account.paused", { plan: subscription.paused.plan_name })} description={t("settings.account.pausedHint")} />
               ) : subscription.payment_issue ? null : (
                 <Row title={t("settings.account.notSubscribed")} description={t("settings.account.notSubscribedHint")} />
               )}
               {subscription.payment_issue ? (
-                <Row title={t("settings.account.paymentIssue", { status: subscription.payment_issue.status })} description={t("settings.account.paymentIssueHint")} />
+                <Row
+                  title={t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(subscription.payment_issue.status) })}
+                  description={subscription.payment_issue.status === "incomplete" ? t("settings.account.paymentIssueHintIncomplete") : t("settings.account.paymentIssueHint")}
+                />
               ) : null}
               {subQuota ? (
                 <Row
@@ -776,7 +1119,7 @@ function GitHubPublishing() {
   useEffect(() => {
     const onFocus = () => {
       if (document.hidden) return;
-      if (!pendingSignIn && Date.now() - lastReadAt.current < FOCUS_COOLDOWN_MS) return;
+      if (!pendingSignIn && Date.now() - lastReadAt.current < PASSIVE_FOCUS_COOLDOWN_MS) return;
       read();
     };
     addEventListener("focus", onFocus);
@@ -904,7 +1247,7 @@ export function Account() {
           </Row>
         </Group>
       ) : null}
-      {user ? <SubscriptionSection key={user.id} onDashboardUrl={setDashboardUrl} /> : null}
+      {user ? <SubscriptionSection key={user.id} userId={user.id} onDashboardUrl={setDashboardUrl} /> : null}
       <GitHubPublishing />
     </>
   );

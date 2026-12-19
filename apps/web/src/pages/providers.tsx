@@ -17,7 +17,7 @@ import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.ts
 import { PluginTile } from "../plugin-tile.tsx";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
-import { type AccountSubscription, money } from "./settings-account.tsx";
+import { money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
 import {
   ALL_CUSTOM_APIS,
   AddCustomModelDialog,
@@ -420,33 +420,32 @@ interface OwnModels {
 }
 
 function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: string; onToggle?: (enabled: boolean) => void }) {
-  // The account's subscription plan and remaining included usage, when the cloud reports it.
-  const [sub, setSub] = useState<AccountSubscription>();
-  useEffect(() => {
-    setSub(undefined);
-    if (!own.signedIn || !userId) return;
-    let live = true;
-    engine.run("account_subscription", {}).then(
-      (result) => live && setSub(result.data as AccountSubscription),
-      () => live && setSub(undefined),
-    );
-    return () => {
-      live = false;
-    };
-  }, [own.signedIn, userId]);
+  // Share the cached subscription snapshot so navigating Settings never refetches or flashes "Not subscribed".
+  const { subscription: sub, loading: subLoading, error: subError } = useAccountSubscription(own.signedIn ? userId : undefined);
   const enabled = own.enabled !== false;
   const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : typeof sub?.wallet_credits === "number" ? sub.wallet_credits : undefined;
   const baseMeta = !own.signedIn
     ? t("settings.ownSignIn")
     : sub?.current
-      ? [sub.current.plan_name, ...(own.models.length ? [t("settings.ownModels", { count: own.models.length })] : []), ...(remaining !== undefined ? [t("settings.ownBalance", { amount: money(remaining) })] : [])].join(" · ")
-      : sub?.activation
-        ? t("settings.account.activating", { plan: sub.activation.plan_name })
-        : sub?.payment_issue
-          ? t("settings.account.paymentIssue", { status: sub.payment_issue.status })
-          : own.models.length
-            ? t("settings.ownModels", { count: own.models.length })
-            : t("settings.ownModelsNone");
+      ? [
+          sub.current.plan_name,
+          ...(own.models.length ? [t("settings.ownModels", { count: own.models.length })] : []),
+          ...(remaining !== undefined ? [t("settings.ownBalance", { amount: money(remaining) })] : []),
+          ...(sub.payment_issue ? [t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(sub.payment_issue.status) })] : []),
+        ].join(" · ")
+      : sub?.payment_issue
+        ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(sub.payment_issue.status) })
+        : sub?.activation
+          ? t("settings.account.activating", { plan: sub.activation.plan_name })
+          : sub?.paused
+            ? t("settings.account.paused", { plan: sub.paused.plan_name })
+            : own.models.length
+              ? t("settings.ownModels", { count: own.models.length })
+              : subLoading && !sub
+                ? t("common.loading")
+                : subError
+                  ? t("settings.subscriptionFailed")
+                  : t("settings.ownModelsNone");
   const meta = own.signedIn && !enabled ? [baseMeta, t("settings.providerDisabled")].join(" · ") : baseMeta;
   const open = () => navigate("/settings/providers/ohmygame");
   return (
@@ -488,7 +487,7 @@ function OhMyGameProviderDetail() {
   const [own, setOwn] = useState<OwnModels>();
   const [hiddenModels, setHiddenModels] = useState<Set<string>>(new Set());
   const [media, setMedia] = useState<Record<string, PageModel[]>>({});
-  const [sub, setSub] = useState<AccountSubscription>();
+  const { subscription: sub, loading: subLoading, error: subError } = useAccountSubscription(own?.signedIn === false ? undefined : user?.id);
   const [failed, setFailed] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
   const seq = useRef(0);
@@ -507,14 +506,6 @@ function OhMyGameProviderDetail() {
       setHiddenModels(new Set(offeredData.hiddenModels ?? []));
       setMedia(nextMedia);
       setFailed(undefined);
-      if (ownData.signedIn && user?.id) {
-        engine.run("account_subscription", {}).then(
-          (result) => id === seq.current && setSub(result.data as AccountSubscription),
-          () => id === seq.current && setSub(undefined),
-        );
-      } else {
-        setSub(undefined);
-      }
       return [...ownData.models.map((model) => `ohmygame/${model}`), ...Object.values(nextMedia).flat().map((model) => model.name)];
     } catch (cause) {
       if (id === seq.current) setFailed(failure(cause));
@@ -535,7 +526,8 @@ function OhMyGameProviderDetail() {
     setFailed(undefined);
     const before = new Set([...(own?.models ?? []).map((id) => `ohmygame/${id}`), ...Object.values(media).flat().map((model) => model.name)]);
     try {
-      await engine.run("account_subscription", { refresh: true });
+      if (user?.id) await refreshAccountSubscription(user.id, { refresh: true, reconcile: true, throwOnError: true });
+      else await engine.run("account_subscription", { refresh: true, reconcile: true });
       const after = await load();
       const added = after.filter((name) => !before.has(name)).length;
       toast({ title: added ? t("settings.providerNewModels", { count: added }) : t("settings.providerNoNewModels") });
@@ -565,19 +557,39 @@ function OhMyGameProviderDetail() {
   const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : typeof sub?.wallet_credits === "number" ? sub.wallet_credits : undefined;
   const subTitle = sub?.current
     ? sub.current.plan_name
-    : sub?.activation
-      ? t("settings.account.activating", { plan: sub.activation.plan_name })
-      : sub?.payment_issue
-        ? t("settings.account.paymentIssue", { status: sub.payment_issue.status })
-        : t("settings.account.notSubscribed");
+    : sub?.payment_issue
+      ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(sub.payment_issue.status) })
+      : sub?.activation
+        ? t("settings.account.activating", { plan: sub.activation.plan_name })
+        : sub?.paused
+          ? t("settings.account.paused", { plan: sub.paused.plan_name })
+          : subLoading && !sub
+            ? t("common.loading")
+            : subError
+              ? t("settings.subscriptionFailed")
+              : t("settings.account.notSubscribed");
   const subDescription = sub?.current
-    ? [remaining !== undefined ? t("settings.ownBalance", { amount: money(remaining) }) : undefined, totalModels ? t("settings.ownModels", { count: totalModels }) : undefined].filter(Boolean).join(" · ")
-    : sub?.activation
-      ? t("settings.account.activatingHint")
-      : sub?.payment_issue
-        ? t("settings.account.paymentIssueHint")
-        : t("settings.account.notSubscribedHint");
-  const hasSubscription = Boolean(sub?.current || sub?.activation || sub?.payment_issue);
+    ? [
+        remaining !== undefined ? t("settings.ownBalance", { amount: money(remaining) }) : undefined,
+        totalModels ? t("settings.ownModels", { count: totalModels }) : undefined,
+        sub.payment_issue ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(sub.payment_issue.status) }) : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : sub?.payment_issue
+      ? sub.payment_issue.status === "incomplete"
+        ? t("settings.account.paymentIssueHintIncomplete")
+        : t("settings.account.paymentIssueHint")
+      : sub?.activation
+        ? t("settings.account.activatingHint")
+        : sub?.paused
+          ? t("settings.account.pausedHint")
+          : subLoading && !sub
+            ? undefined
+            : subError
+              ? subError
+              : t("settings.account.notSubscribedHint");
+  const hasSubscription = Boolean(sub?.current || sub?.activation || sub?.payment_issue || sub?.paused);
 
   return (
     <div className="settings-provider-detail">
@@ -622,9 +634,15 @@ function OhMyGameProviderDetail() {
           </Row>
         ) : (
           <Row title={subTitle} description={subDescription}>
-            <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => navigate("/settings/account")}>
-              {hasSubscription ? t("settings.account.manage") : t("settings.account.viewPlans")}
-            </Button>
+            {subError && !sub ? (
+              <Button size="sm" variant="secondary" disabled={subLoading} onClick={() => user?.id && void refreshAccountSubscription(user.id, { refresh: true })}>
+                {t("common.retry")}
+              </Button>
+            ) : (
+              <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => navigate("/settings/account")}>
+                {hasSubscription ? t("settings.account.manage") : t("settings.account.viewPlans")}
+              </Button>
+            )}
           </Row>
         )}
       </Group>

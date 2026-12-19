@@ -175,6 +175,12 @@ export interface FakeCloud {
   dashboardUrl: string;
   /** Number of upstream `GET /api/billing/subscription` hits served. */
   subscriptionReads: number;
+  /** Number of upstream `POST /api/billing/reconcile` hits served. */
+  reconcileCalls: number;
+  /** Optional override to simulate an older cloud without `POST /api/billing/reconcile`. */
+  reconcileUnsupported?: boolean;
+  /** Optional error returned by `POST /api/billing/checkout` (for testing structured 409/400 reasons). */
+  checkoutError?: { status: number; error: string; message: string };
   /** Optional delay in ms on `GET /api/billing/subscription`, for testing in-flight deduplication. */
   subscriptionDelayMs: number;
   /** The account's subscription state as `GET /api/billing/subscription` reports it. */
@@ -423,10 +429,16 @@ export async function fakeCloud(): Promise<FakeCloud> {
       if (fake.subscriptionDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, fake.subscriptionDelayMs));
       return json(200, { data: { ...fake.subscription, dashboard_url: fake.dashboardUrl } });
     }
+    if (request.method === "POST" && url.pathname === "/api/billing/reconcile") {
+      fake.reconcileCalls += 1;
+      if (fake.reconcileUnsupported) return json(404, { error: "not_found", message: "Not found" });
+      return json(200, { data: { ...fake.subscription, dashboard_url: fake.dashboardUrl } });
+    }
     if (request.method === "POST" && url.pathname === "/api/billing/checkout") {
+      if (fake.checkoutError) return json(fake.checkoutError.status, { error: fake.checkoutError.error, message: fake.checkoutError.message });
       const parsed = JSON.parse(received.toString("utf8") || "{}") as { plan?: string };
       const plan = fake.plans.find((candidate) => candidate.key === parsed.plan && candidate.available);
-      if (!plan) return json(400, { error: "invalid_request", message: "Unknown or unavailable billing plan" });
+      if (!plan) return json(400, { error: "plan_unavailable", message: "Unknown or unavailable billing plan" });
       return json(200, { data: { url: `https://checkout.stripe.com/c/pay/cs_test_${plan.key}` } });
     }
     if (request.method === "POST" && url.pathname === "/api/billing/portal") {
@@ -548,6 +560,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     url: await listen(server),
     dashboardUrl: "https://account.ohmygame.ai",
     subscriptionReads: 0,
+    reconcileCalls: 0,
     subscriptionDelayMs: 0,
     seen: [],
     games: new Map(),

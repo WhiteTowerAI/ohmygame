@@ -111,6 +111,8 @@ export interface AccountSubscription {
   } | null;
   payment_issue?: { status: "past_due" | "unpaid" | "incomplete"; plan_key: string; plan_name: string } | null;
   activation?: { plan_key: string; plan_name: string; since?: string } | null;
+  paused?: { plan_key: string; plan_name: string } | null;
+  has_billing_portal?: boolean;
   quota?: { total: number; used: number; resets_at?: string } | null;
   /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `wallet_credits` instead of `quota`. */
   wallet_credits?: number;
@@ -239,6 +241,43 @@ function stripePaymentUrl(value: unknown): string {
 
 function cloudErrorMessage(body: { error?: { message?: string } | string; message?: string } | undefined): string | undefined {
   return (typeof body?.error === "object" ? body.error?.message : undefined) ?? body?.message;
+}
+
+const KNOWN_BILLING_REASONS = new Set([
+  "subscription_already_active",
+  "subscription_activating",
+  "subscription_payment_processing",
+  "subscription_payment_issue",
+  "subscription_paused",
+  "checkout_in_progress",
+  "checkout_conflict",
+  "plan_unavailable",
+  "no_billing_account",
+  "billing_unavailable",
+]);
+
+/** Maps a Cloud billing error code (or older Cloud English message) to a stable machine-readable reason for frontends. */
+function billingErrorReason(body: { error?: { code?: string; message?: string } | string; message?: string } | undefined): string | undefined {
+  const rawCode = typeof body?.error === "string" ? body.error : body?.error?.code;
+  if (rawCode && KNOWN_BILLING_REASONS.has(rawCode)) return rawCode;
+  // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud returns HTTP 400 with raw English messages and error "invalid_request".
+  const msg = cloudErrorMessage(body);
+  if (!msg) return undefined;
+  if (/subscription is being activated/i.test(msg)) return "subscription_activating";
+  if (/payment is still being processed/i.test(msg)) return "subscription_payment_processing";
+  if (/already active|another subscription is active/i.test(msg)) return "subscription_already_active";
+  if (/requires payment|needs payment/i.test(msg)) return "subscription_payment_issue";
+  if (/subscription is paused/i.test(msg)) return "subscription_paused";
+  if (/checkout in progress for another plan/i.test(msg)) return "checkout_in_progress";
+  if (/checkout changed while it was opening/i.test(msg)) return "checkout_conflict";
+  if (/unknown or unavailable billing plan/i.test(msg)) return "plan_unavailable";
+  if (/no stripe customer/i.test(msg)) return "no_billing_account";
+  return undefined;
+}
+
+function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
+  const timeout = AbortSignal.timeout(ms);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
 
 /** Parses an HTTP `Retry-After` header (delta-seconds or HTTP-date) into milliseconds. */
@@ -527,11 +566,11 @@ export class Gateway {
   }
 
   /** Fetches the signed-in account's subscription status from `GET /api/billing/subscription`. */
-  async subscription(signal?: AbortSignal): Promise<AccountSubscription> {
+  async subscription(signal?: AbortSignal, options: { fresh?: boolean } = {}): Promise<AccountSubscription> {
     const { cloud, user } = this.#signedIn();
     const generation = this.#generation;
     const key = `${cloud}\0${user}`;
-    if (this.#readingSubscription?.for !== key || this.#readingSubscription.generation !== generation) {
+    if (options.fresh || this.#readingSubscription?.for !== key || this.#readingSubscription.generation !== generation) {
       // Share one in-flight lookup across concurrent callers (`account_subscription` + `account_usage`), decoupled from one caller's abort.
       const promise = this.#fetchSubscription(cloud, user, generation).finally(() => {
         if (this.#readingSubscription?.promise === promise) this.#readingSubscription = undefined;
@@ -541,15 +580,33 @@ export class Gateway {
     return withAbort(this.#readingSubscription.promise, signal);
   }
 
+  /** Triggers server-side Stripe reconciliation via `POST /api/billing/reconcile`, falling back to a fresh read on older clouds. */
+  async reconcile(signal?: AbortSignal): Promise<AccountSubscription> {
+    const { cloud, user } = this.#signedIn();
+    const generation = this.#generation;
+    const response = await this.cloud(
+      "/api/billing/reconcile",
+      { method: "POST", headers: { "content-type": "application/json" }, body: "{}" },
+      withTimeout(signal, CREDENTIAL_TIMEOUT_MS),
+    );
+    // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud does not expose POST /api/billing/reconcile.
+    if (response.status === 404) return this.subscription(signal, { fresh: true });
+    return this.#parseSubscriptionResponse(response, cloud, user, generation, "sync");
+  }
+
   async #fetchSubscription(cloud: string, user: string, generation: number): Promise<AccountSubscription> {
     const response = await this.cloud("/api/billing/subscription", {}, AbortSignal.timeout(CREDENTIAL_TIMEOUT_MS));
+    if (response.status === 404) throw new EngineError("not_found", "This OhMyGame cloud does not expose subscription status.");
+    return this.#parseSubscriptionResponse(response, cloud, user, generation, "read");
+  }
+
+  async #parseSubscriptionResponse(response: Response, cloud: string, user: string, generation: number, verb: "read" | "sync"): Promise<AccountSubscription> {
     const body = (await response.json().catch(() => undefined)) as { data?: AccountSubscription; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
-    if (response.status === 404) throw new EngineError("not_found", "This OhMyGame cloud does not expose subscription status.");
     if (response.status === 429) throw rateLimitError(response, body);
     if (!response.ok || !body?.data) {
       const msg = cloudErrorMessage(body);
-      throw new EngineError("unavailable", `OhMyGame's cloud couldn't read subscription status (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
+      throw new EngineError("unavailable", `OhMyGame's cloud couldn't ${verb} subscription status (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
     }
     if (this.#isCurrent(cloud, user, generation)) this.rememberDashboardUrl(body.data.dashboard_url);
     return body.data;
@@ -557,7 +614,7 @@ export class Gateway {
 
   /** Fetches public subscription plans from `GET /api/billing/plans`. */
   async plans(signal?: AbortSignal): Promise<AccountPlan[]> {
-    const response = await this.cloudPublic("/api/billing/plans", {}, signal);
+    const response = await this.cloudPublic("/api/billing/plans", {}, withTimeout(signal, CREDENTIAL_TIMEOUT_MS));
     const body = (await response.json().catch(() => undefined)) as { data?: AccountPlan[]; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 404) throw new EngineError("not_found", "This OhMyGame cloud does not expose subscription plans.");
     if (response.status === 429) throw rateLimitError(response, body);
@@ -569,13 +626,17 @@ export class Gateway {
   }
 
   async #billingLink(pathname: string, init: RequestInit, copy: { badRequest: string; unavailable: string; fallback: string }, signal?: AbortSignal): Promise<string> {
-    const response = await this.cloud(pathname, init, signal);
-    const body = (await response.json().catch(() => undefined)) as { data?: { url?: unknown }; error?: { message?: string } | string; message?: string } | undefined;
+    const response = await this.cloud(pathname, init, withTimeout(signal, CREDENTIAL_TIMEOUT_MS));
+    const body = (await response.json().catch(() => undefined)) as { data?: { url?: unknown }; error?: { code?: string; message?: string } | string; message?: string } | undefined;
     const msg = cloudErrorMessage(body);
+    const reason = billingErrorReason(body);
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
-    if (response.status === 400) throw new EngineError("invalid_input", msg ?? copy.badRequest);
+    if (response.status === 400 || response.status === 409) {
+      const retryable = reason === "checkout_conflict" || reason === "subscription_activating" || reason === "subscription_payment_processing";
+      throw new EngineError(response.status === 409 ? "conflict" : "invalid_input", msg ?? copy.badRequest, { ...(reason ? { reason } : {}), retryable });
+    }
     if (response.status === 429) throw rateLimitError(response, body);
-    if (response.status === 503) throw new EngineError("unavailable", msg ?? copy.unavailable, { retryable: true });
+    if (response.status === 503) throw new EngineError("unavailable", msg ?? copy.unavailable, { reason: reason ?? "billing_unavailable", retryable: true });
     if (!response.ok) throw new EngineError("unavailable", `OhMyGame's cloud couldn't ${copy.fallback} (${response.status}${msg ? `: ${msg}` : ""}).`, { retryable: true });
     return stripePaymentUrl(body?.data?.url);
   }
@@ -600,9 +661,10 @@ export class Gateway {
     );
   }
 
-  /** Drops the cached model list so the next sync asks the relay again (e.g. after subscribing). */
+  /** Drops the cached model list and any stale in-flight listing so the next sync asks the relay again (e.g. after subscribing). */
   clearModels(): void {
     this.#models = undefined;
+    this.#listing = undefined;
     this.#modelsStale = true;
   }
 
@@ -837,7 +899,7 @@ function formatIsoDate(iso: string | undefined): string | undefined {
 }
 
 function describeSubscription(subscription: AccountSubscription, dashboardUrl: string): string {
-  const { current, quota, activation, payment_issue: paymentIssue } = subscription;
+  const { current, quota, activation, payment_issue: paymentIssue, paused } = subscription;
   if (current) {
     const parts = [current.plan_name];
     if (quota) {
@@ -849,10 +911,12 @@ function describeSubscription(subscription: AccountSubscription, dashboardUrl: s
     const when = formatIsoDate(current.renews_at ?? quota?.resets_at);
     if (when) parts.push(current.managed_by === "admin" || current.cancel_at_period_end ? `ends ${when}` : `renews ${when}`);
     if (paymentIssue) parts.push(`payment ${paymentIssue.status}`);
+    if (current.managed_by === "admin") return `${parts.join(" · ")}.`;
     return `${parts.join(" · ")}. Manage at ${dashboardUrl}/billing.`;
   }
   if (activation) return `Activating ${activation.plan_name}. Refresh in a moment.`;
   if (paymentIssue) return `${paymentIssue.plan_name} needs payment (${paymentIssue.status}). Manage at ${dashboardUrl}/billing.`;
+  if (paused) return `${paused.plan_name} is paused. Manage at ${dashboardUrl}/billing.`;
   return `Not subscribed. View plans at ${dashboardUrl}/plans.`;
 }
 
@@ -876,22 +940,25 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       lastFingerprint = undefined;
     }
     let changed = false;
+    let next: string | undefined;
+    const activeSub = Boolean(subscription && subscription.account_status === "active" && subscription.current);
+    const hasLegacyBalance = Boolean(subscription && typeof subscription.wallet_credits === "number" && subscription.wallet_credits > 0);
+    const modelsDisagree = () => {
+      const hasModels = gateway.hasSyncedModels();
+      return (activeSub && !hasModels) || (!activeSub && !hasLegacyBalance && hasModels);
+    };
     if (subscription) {
-      const next = subscriptionFingerprint(gateway.userId(), subscription);
-      if (lastFingerprint === undefined) {
-        // Initial read after startup or account change: sync if local model snapshot disagrees with subscription state.
-        const hasModels = gateway.hasSyncedModels();
-        const activeSub = subscription.account_status === "active" && Boolean(subscription.current);
-        const hasLegacyBalance = typeof subscription.wallet_credits === "number" && subscription.wallet_credits > 0;
-        changed = (activeSub && !hasModels) || (!activeSub && !hasLegacyBalance && hasModels);
-      } else {
-        changed = lastFingerprint !== next;
-      }
-      lastFingerprint = next;
+      next = subscriptionFingerprint(gateway.userId(), subscription);
+      const disagrees = modelsDisagree();
+      changed = lastFingerprint === undefined ? disagrees : lastFingerprint !== next || disagrees;
     }
     if (force || changed) {
       gateway.clearModels();
       await options.refreshModels();
+    }
+    // Commit fingerprint only when the local model snapshot matches the subscription state, so transient relay errors retry on next read.
+    if (next !== undefined && gateway.generation() === generation) {
+      lastFingerprint = modelsDisagree() ? undefined : next;
     }
   };
   return [
@@ -904,9 +971,12 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       scope: "global",
       input: Type.Object({
         refresh: Type.Optional(Type.Boolean({ description: "Refresh available OhMyGame models from the relay too" })),
+        reconcile: Type.Optional(Type.Boolean({ description: "Ask OhMyGame's cloud to reconcile Stripe payment status before reading" })),
       }),
       async run(input, context) {
-        const subscription = await gateway.subscription(context.signal);
+        const subscription = input.reconcile
+          ? await gateway.reconcile(context.signal)
+          : await gateway.subscription(context.signal, { fresh: Boolean(input.refresh) });
         await maybeSyncFor(subscription, Boolean(input.refresh));
         const dashboardUrl = gateway.accountUrl();
         return {
