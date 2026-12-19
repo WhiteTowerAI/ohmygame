@@ -586,9 +586,10 @@ export function ProjectNavList({
               },
             ]
           : []),
-        isLocal()
-          ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder(menu.project) }
-          : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath(menu.project) },
+        ...(isLocal()
+          ? [{ label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder(menu.project) }]
+          : []),
+        { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath(menu.project) },
         "separator",
         {
           label: t("projectMenu.forget"),
