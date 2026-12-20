@@ -15,8 +15,8 @@ const LEGACY_THUMB_CACHE = "omg-thumbnails-v1";
 const DURATION_HEADER = "x-omg-duration";
 const MAX_CACHE_ENTRIES = 300;
 const PRUNE_EVERY = 25;
-const MAX_MEM_ENTRIES = 96;
-const MAX_MEM_BYTES = 4 * 1024 * 1024;
+const MAX_MEM_ENTRIES = 128;
+const MAX_MEM_BYTES = 8 * 1024 * 1024;
 const MAX_BYPASS_ENTRIES = 512;
 const FRAME_GRID = 16;
 const UNIFORM_SPREAD = 12;
@@ -290,7 +290,7 @@ function evictMem(): void {
   }
 }
 
-function acquireExistingMem(key: string): { objectUrl: string; duration?: number } | undefined {
+export function acquireExistingMem(key: string): { objectUrl: string; duration?: number } | undefined {
   const entry = memCache.get(key);
   if (!entry) return undefined;
   // Touch to MRU position.
@@ -300,7 +300,7 @@ function acquireExistingMem(key: string): { objectUrl: string; duration?: number
   return { objectUrl: entry.objectUrl, duration: entry.duration };
 }
 
-function acquireMem(key: string, blob: Blob, duration?: number): { objectUrl: string; duration?: number } {
+export function acquireMem(key: string, blob: Blob, duration?: number): { objectUrl: string; duration?: number } {
   const existing = acquireExistingMem(key);
   if (existing) return existing;
   const objectUrl = URL.createObjectURL(blob);
@@ -311,7 +311,7 @@ function acquireMem(key: string, blob: Blob, duration?: number): { objectUrl: st
   return { objectUrl, duration };
 }
 
-function releaseMem(key: string): void {
+export function releaseMem(key: string): void {
   const entry = memCache.get(key);
   if (!entry) return;
   entry.refs = Math.max(0, entry.refs - 1);
@@ -531,10 +531,10 @@ export function videoPosterTimestamps(duration: number): number[] {
 
 let supportsWebpEncode: boolean | undefined;
 
-/** Encodes a video frame canvas as WebP where supported, falling back to JPEG (opaque) or PNG (alpha) on WebKit. */
-async function encodeVideoCanvas(canvas: HTMLCanvasElement, hasAlpha: boolean): Promise<Blob> {
+/** Encodes a canvas as WebP where supported, falling back to JPEG (opaque) or PNG (alpha) on WebKit. */
+export async function encodeCanvasBlob(canvas: HTMLCanvasElement, hasAlpha: boolean, quality = 0.8): Promise<Blob> {
   if (supportsWebpEncode !== false) {
-    const webp = await canvasToBlob(canvas, "image/webp", 0.8);
+    const webp = await canvasToBlob(canvas, "image/webp", quality);
     if (webp && webp.type === "image/webp") {
       supportsWebpEncode = true;
       return webp;
@@ -547,7 +547,7 @@ async function encodeVideoCanvas(canvas: HTMLCanvasElement, hasAlpha: boolean): 
   }
   const png = await canvasToBlob(canvas, "image/png");
   if (png) return png;
-  throw new Error("Video thumbnail encoding failed");
+  throw new Error("Thumbnail encoding failed");
 }
 
 function createFrameSampler(width: number, height: number) {
@@ -566,7 +566,7 @@ function createFrameSampler(width: number, height: number) {
       context.drawImage(source, 0, 0, width, height);
       return classifyFramePixels(context.getImageData(0, 0, width, height).data, width, height);
     },
-    encode: (hasAlpha: boolean) => encodeVideoCanvas(canvas, hasAlpha),
+    encode: (hasAlpha: boolean) => encodeCanvasBlob(canvas, hasAlpha),
     dispose() {
       canvas.width = 0;
       canvas.height = 0;

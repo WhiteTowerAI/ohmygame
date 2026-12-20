@@ -7,7 +7,7 @@ import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
-import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, Scissors, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
@@ -610,6 +610,57 @@ function CanvasVideoStage({ file, label, onDimensions }: { file: string; label: 
   );
 }
 
+/** Canvas 3D model stage: stays a lightweight cached still while idle/selected/dragging; activates live WebGL on demand. */
+function CanvasModelStage({
+  file,
+  version,
+  label,
+  active,
+  autoLive,
+  onOpen,
+}: {
+  file: string;
+  version: string;
+  label: string;
+  active: boolean;
+  autoLive?: boolean;
+  onOpen: () => void;
+}) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
+  const [liveFile, setLiveFile] = useState<string | undefined>(() => (autoLive ? file : undefined));
+  const wasActive = useRef(active);
+  const live = liveFile === file && active && near;
+
+  useEffect(() => {
+    const deselected = wasActive.current && !active;
+    wasActive.current = active;
+    if ((deselected || !near) && liveFile) setLiveFile(undefined);
+  }, [active, near, liveFile]);
+
+  return (
+    <div ref={stageRef} className="canvas-model-stage" onDoubleClick={!live ? onOpen : undefined}>
+      {live ? (
+        <ModelView url={file} label={label} interactive controls posterVersion={version} />
+      ) : (
+        <>
+          <ModelStill url={file} version={version} />
+          <button
+            type="button"
+            className="canvas-model-interact nodrag"
+            aria-label={t("modelView.interact")}
+            title={t("modelView.interact")}
+            onClick={() => setLiveFile(file)}
+          >
+            <RotateCcw size="xs" aria-hidden="true" />
+            <span>{t("modelView.interact")}</span>
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** Reference chip thumbnail for video inputs in the selected node composer without holding a live `<video>` decoder. */
 function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
   const boxRef = useRef<HTMLSpanElement>(null);
@@ -641,10 +692,10 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
   const label = node.title || t(`canvas.kind.${kind}`);
   const running = run?.status === "running";
   const byAgent = shownVersion?.by === "agent" || (running && run?.by === "agent");
-  // A model turns once its node alone is selected; unselected or multi-selected nodes show a lightweight still.
+  // Selecting or dragging a 3D node keeps its lightweight still; live WebGL mounts on explicit interaction.
   const turnable = Boolean(filePath && viewable(filePath));
   const largeModelGate = Boolean(file && kind === "model" && turnable && (fileBytes ?? 0) > LARGE_MODEL_BYTES && loadedLargeFile !== file);
-  const liveModel = Boolean(file && kind === "model" && turnable && !largeModelGate && selected && !multiSelected);
+  const modelActive = Boolean(file && kind === "model" && turnable && !largeModelGate && selected && !multiSelected);
   const pixelDims = kind === "image" || kind === "video" ? (dimensions ?? (intrinsic && intrinsic.file === file ? { width: intrinsic.width, height: intrinsic.height } : undefined)) : undefined;
   const params = (node.data.params ?? {}) as Record<string, unknown>;
   const stageSize = mediaNodeSize(kind, pixelDims, params.aspectRatio);
@@ -730,16 +781,22 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
               size="sm"
               variant="secondary"
               className="nodrag"
-              onClick={(event) => {
-                event.stopPropagation();
-                setLoadedLargeFile(file);
-              }}
+              onClick={() => setLoadedLargeFile(file)}
             >
               {t("modelView.loadPreview")}
             </Button>
           </div>
         )}
-        {file && kind === "model" && turnable && !largeModelGate && (liveModel ? <ModelView url={file} label={label} interactive controls /> : <ModelStill url={file} version={version ?? file} />)}
+        {file && kind === "model" && turnable && !largeModelGate && (
+          <CanvasModelStage
+            file={file}
+            version={version ?? file}
+            label={label}
+            active={modelActive}
+            autoLive={loadedLargeFile === file}
+            onOpen={() => setViewing(true)}
+          />
+        )}
         {file && kind === "model" && !turnable && <span className="canvas-media-file">{filePath ? pathName(filePath) : ""}</span>}
         {missing && !running && (
           <div className="canvas-media-empty" title={missing}>

@@ -2365,6 +2365,7 @@ const zhCN: typeof en = {
   modelView: {
     failed: "这个模型显示不出来。",
     loadPreview: "加载 3D 预览",
+    interact: "3D 交互",
     play: "播放",
     pause: "暂停",
     clip: "动画",
