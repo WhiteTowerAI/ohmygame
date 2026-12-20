@@ -32,6 +32,8 @@ export const OWNER_DIRECT_INTERVAL_MS = 33;
  * only needs a low-frequency keepalive for late joiners and reconnects.
  */
 export const OWNER_P2P_KEEPALIVE_MS = 1000;
+/** The most deleted keys one OwnerPatch may carry (`isOwnerPatch` enforces `<= 64`). */
+const OWNER_PATCH_MAX_DELETES = 64;
 
 /** A player's whole state sent straight from their page to another. */
 export interface OwnerDirectState {
@@ -81,6 +83,8 @@ export class OwnerSession {
   private directAhead = false;
   /** Extra top-level keys (not in `sent`) sent directly since the last server flush. */
   private readonly directExtraKeys = new Set<string>();
+  /** True when a flush chunked > 64 deletes and still has another chunk to send next tick. */
+  private pendingDeleteChunk = false;
   /** The newest version of each other player's state this page shows. */
   private readonly versions = new Map<string, number>();
   /** Players who left this round, whose late direct states are dropped. */
@@ -122,6 +126,7 @@ export class OwnerSession {
     this.departed.clear();
     this.directAhead = false;
     this.directExtraKeys.clear();
+    this.pendingDeleteChunk = false;
     for (const [id, state] of Object.entries(value.players)) if (id !== me && isRecord(state)) this.others.set(id, state);
     for (const [id, seq] of Object.entries(value.seqs ?? {})) if (id !== me && isSequence(seq)) this.versions.set(id, seq);
     this.shared = new Map(Object.entries(value.shared));
@@ -230,6 +235,7 @@ export class OwnerSession {
     this.sentSeq = 0;
     this.directAhead = false;
     this.directExtraKeys.clear();
+    this.pendingDeleteChunk = false;
     this.versions.clear();
     this.departed.clear();
     clearTimeout(this.directTimer);
@@ -269,26 +275,44 @@ export class OwnerSession {
 
   private serverTickMs(): number {
     const tick = this.hooks.tickMs();
-    return this.hooks.allPeersOpen?.() ? Math.max(tick, OWNER_P2P_KEEPALIVE_MS) : tick;
+    return this.hooks.allPeersOpen?.() && !this.pendingDeleteChunk ? Math.max(tick, OWNER_P2P_KEEPALIVE_MS) : tick;
   }
 
   /** Sends the keys of this page's state that changed since the service last had it; whether there were any. */
   private flush(): boolean {
     if (!this.active) return false;
     const patch: OwnerPatch = {};
+    const deletedFromSent: string[] = [];
+    const deletedExtra: string[] = [];
     for (const [key, value] of Object.entries(this.own))
       if (this.directAhead || !sameJson(value, this.sent[key])) (patch.set ??= {})[key] = value;
-    for (const key of Object.keys(this.sent)) if (!Object.hasOwn(this.own, key)) (patch.delete ??= []).push(key);
+    for (const key of Object.keys(this.sent)) if (!Object.hasOwn(this.own, key)) deletedFromSent.push(key);
     for (const key of this.directExtraKeys)
-      if (!Object.hasOwn(this.own, key) && !Object.hasOwn(this.sent, key)) (patch.delete ??= []).push(key);
-    this.directAhead = false;
-    this.directExtraKeys.clear();
-    if (!patch.set && !patch.delete) return false;
+      if (!Object.hasOwn(this.own, key) && !Object.hasOwn(this.sent, key)) deletedExtra.push(key);
+    const allDeletes = [...deletedFromSent, ...deletedExtra];
+    const batchDeletes = allDeletes.slice(0, OWNER_PATCH_MAX_DELETES);
+    if (batchDeletes.length) patch.delete = batchDeletes;
+    const remaining = allDeletes.length > OWNER_PATCH_MAX_DELETES;
+    if (!patch.set && !patch.delete) {
+      this.directAhead = false;
+      this.directExtraKeys.clear();
+      this.pendingDeleteChunk = false;
+      return false;
+    }
     patch.seq = this.seq;
     this.hooks.send("owner.state", patch);
-    this.sent = structuredClone(this.own);
+    const sentDeletes = new Set(batchDeletes);
+    const nextSent = structuredClone(this.own);
+    for (const key of deletedFromSent) if (!sentDeletes.has(key)) nextSent[key] = this.sent[key];
+    this.sent = nextSent;
     this.sentSeq = this.seq;
+    this.directAhead = false;
+    for (const key of sentDeletes) this.directExtraKeys.delete(key);
+    for (const key of Object.keys(this.own)) this.directExtraKeys.delete(key);
+    this.pendingDeleteChunk = remaining;
+    if (remaining) this.seq++;
     this.pacer.sent();
+    if (remaining) this.pacer.wake();
     return true;
   }
 }

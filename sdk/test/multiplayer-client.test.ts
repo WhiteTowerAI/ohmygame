@@ -789,6 +789,29 @@ describe("owner rooms connected straight between pages", () => {
       peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
       expect(peer.game().players.me).toEqual({ x: 101 });
 
+      // 64 server-held keys + 1 direct-only key cleared to {} chunks deletes <= 64 across consecutive ticks.
+      allOpen = true;
+      const base64 = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`s${i}`, i]));
+      owner.setState(base64);
+      vi.advanceTimersByTime(OWNER_P2P_KEEPALIVE_MS + 50);
+      peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
+      const beforeChunk = sent.length;
+      owner.setState({ extra: true });
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      peer.direct("me", direct.at(-1));
+      owner.setState({}); // 65 total deletes (64 from sent + 1 from directExtraKeys)
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      allOpen = false;
+      owner.wakeServer();
+      vi.advanceTimersByTime(150);
+      const chunkPatches = sent.slice(beforeChunk) as { value: { delete?: string[]; seq: number } }[];
+      expect(chunkPatches.length).toBeGreaterThanOrEqual(2);
+      for (const entry of chunkPatches) {
+        expect(entry.value.delete?.length ?? 0).toBeLessThanOrEqual(64);
+        peer.frame({ round: 1, players: { me: entry.value } });
+      }
+      expect(peer.game().players.me).toEqual({});
+
       // Many transient keys across a keepalive window flush before exceeding the 64-key OwnerPatch delete cap.
       allOpen = true;
       const beforeBurst = sent.length;
