@@ -268,6 +268,7 @@ export class MultiplayerClient<Game = unknown> {
         ...(this.mesh
           ? {
               sendDirect: (packet) => this.mesh!.sendState(packet),
+              hasOpenPeers: () => this.mesh!.open,
               allPeersOpen: () => this.mesh!.allOpen,
             }
           : {}),

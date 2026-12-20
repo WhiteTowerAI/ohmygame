@@ -772,6 +772,52 @@ describe("owner rooms connected straight between pages", () => {
       expect(sent).toHaveLength(baseCount + 1);
       peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
       expect(peer.game().players.me).toEqual({ x: 100 });
+
+      // Empty-intermediate revert ({x:100} -> {} -> {x:100}) with final direct lost also reconciles peer back to {x:100}.
+      allOpen = true;
+      owner.setState({ x: 101 }); // fresh keepalive window
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
+      owner.setState({});
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      peer.direct("me", direct.at(-1));
+      expect(peer.game().players.me).toEqual({});
+      owner.setState({ x: 101 }); // reverts back to sent, direct dropped
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      allOpen = false;
+      owner.wakeServer();
+      peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
+      expect(peer.game().players.me).toEqual({ x: 101 });
+
+      // Many transient keys across a keepalive window flush before exceeding the 64-key OwnerPatch delete cap.
+      allOpen = true;
+      const beforeBurst = sent.length;
+      for (let i = 0; i < 70; i++) {
+        owner.setState({ [`k${i}`]: i });
+        vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      }
+      owner.setState({ done: true });
+      vi.advanceTimersByTime(OWNER_P2P_KEEPALIVE_MS + 50);
+      for (const entry of sent.slice(beforeBurst) as { value: { delete?: string[] } }[]) {
+        expect(entry.value.delete?.length ?? 0).toBeLessThanOrEqual(64);
+      }
+
+      // A single update with no open peers sends to the server exactly once (no duplicate resend).
+      const noPeerSent: unknown[] = [];
+      const solo = new OwnerSession({
+        send: (type, value) => noPeerSent.push({ type, value }),
+        sendDirect: () => {},
+        hasOpenPeers: () => false,
+        allPeersOpen: () => false,
+        show: () => {},
+        playerId: () => "me",
+        tickMs: () => 50,
+        clock: new TickClock(() => 50),
+      });
+      solo.sync({ round: 1, players: {}, shared: {} });
+      solo.setState({ x: 1 });
+      vi.advanceTimersByTime(250);
+      expect(noPeerSent).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
