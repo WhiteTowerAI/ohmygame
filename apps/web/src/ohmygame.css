@@ -8072,6 +8072,7 @@ summary.work-summary:hover {
 .markdown-content a {
   color: var(--color-link);
   text-decoration: none;
+  overflow-wrap: anywhere;
 }
 .markdown-content a:hover {
   text-decoration: underline;
