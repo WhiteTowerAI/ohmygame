@@ -2075,6 +2075,85 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       new Set(["4", "5"]),
     );
     expect(collapsedTurns.filter((turn) => turn.switched).map((turn) => turn.switched?.id)).toEqual(["7"]);
+
+    // 3D frame scheduler: synchronous re-entrant wake() inside onFrame (e.g. OrbitControls "change") must never
+    // double-schedule rAF callbacks; delta clamps at 0.1s; pause and dispose cancel pending frames.
+    const { createFrameScheduler } = await loadTsx<{
+      createFrameScheduler: (options: {
+        onFrame(deltaSeconds: number): boolean;
+        requestFrame?: (cb: (now: number) => void) => number;
+        cancelFrame?: (id: number) => void;
+        now?: () => number;
+      }) => { wake(): void; setPaused(paused: boolean): void; dispose(): void };
+    }>("../apps/web/src/pages/model-scene.ts");
+    let nextRafId = 1;
+    let clockMs = 1000;
+    const pendingRafs = new Map<number, (now: number) => void>();
+    const deltas: number[] = [];
+    let keepRunning = true;
+    const scheduler = createFrameScheduler({
+      onFrame(delta) {
+        deltas.push(delta);
+        // Simulate OrbitControls.update() synchronously firing "change" -> wake() while returning true.
+        scheduler.wake();
+        scheduler.wake();
+        return keepRunning;
+      },
+      requestFrame(cb) {
+        const id = nextRafId++;
+        pendingRafs.set(id, cb);
+        return id;
+      },
+      cancelFrame(id) {
+        pendingRafs.delete(id);
+      },
+      now: () => clockMs,
+    });
+    scheduler.wake();
+    expect(pendingRafs.size).toBe(1);
+    for (let tick = 0; tick < 10; tick++) {
+      clockMs += 16;
+      const batch = [...pendingRafs.entries()];
+      pendingRafs.clear();
+      for (const [, cb] of batch) cb(clockMs);
+      expect(pendingRafs.size).toBe(1);
+    }
+    expect(deltas).toHaveLength(10);
+    expect(deltas[0]).toBeCloseTo(0.016, 4);
+    // Long stall clamps delta to 0.1s.
+    clockMs += 500;
+    const [stalledId, stalledCb] = [...pendingRafs.entries()][0]!;
+    pendingRafs.delete(stalledId);
+    stalledCb(clockMs);
+    expect(deltas.at(-1)).toBe(0.1);
+    // Pause cancels pending rAF and ignores wake() until resumed.
+    scheduler.setPaused(true);
+    expect(pendingRafs.size).toBe(0);
+    scheduler.wake();
+    expect(pendingRafs.size).toBe(0);
+    // Resume schedules one frame; returning false stops the loop.
+    keepRunning = false;
+    scheduler.setPaused(false);
+    expect(pendingRafs.size).toBe(1);
+    clockMs += 16;
+    const [, finalCb] = [...pendingRafs.entries()][0]!;
+    pendingRafs.clear();
+    finalCb(clockMs);
+    expect(pendingRafs.size).toBe(0);
+    scheduler.dispose();
+    scheduler.wake();
+    expect(pendingRafs.size).toBe(0);
+
+    // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers.
+    const { stillCacheKey } = await loadTsx<{
+      stillCacheKey: (url: string, version: string) => string;
+    }>("../apps/web/src/pages/model-view.tsx");
+    const versionedModelUrl = "/v1/files?root=%2Fproj&path=hero.glb&v=1700000000-4096";
+    const keyFromAssets = stillCacheKey(versionedModelUrl, "1700000000-4096");
+    const keyFromChat = stillCacheKey(versionedModelUrl, "2026-12-20T00:00:00.000Z");
+    expect(keyFromAssets).toBe(keyFromChat);
+    expect(keyFromAssets).not.toContain("still_theme");
+    expect(stillCacheKey("/v1/files?root=%2Fproj&path=hero.glb", "fallback-v1")).toContain("v=fallback-v1");
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

@@ -541,6 +541,12 @@ textarea.prompt-editor {
   min-height: 0;
 }
 
+.model-view-poster {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .model-view-stage > canvas {
   display: block;
   width: 100%;
@@ -655,6 +661,56 @@ textarea.prompt-editor {
 
 .canvas-model-gate {
   padding: var(--space-4);
+}
+
+.canvas-model-stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.canvas-model-interact {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--color-border-strong) 80%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-surface) 84%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--color-text);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  box-shadow: var(--shadow-surface);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--duration-fast) var(--ease-out),
+    background-color var(--duration-fast) var(--ease-out);
+}
+
+.canvas-node.is-selected .canvas-model-interact,
+.canvas-model-stage:hover .canvas-model-interact,
+.canvas-model-interact:focus-visible {
+  opacity: 1;
+}
+
+.canvas-model-interact:hover {
+  background: var(--color-surface);
+}
+
+.canvas-model-interact:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
 }
 
 .canvas-media-reference-thumb {

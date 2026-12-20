@@ -2364,6 +2364,7 @@ export default {
   modelView: {
     failed: "This model couldn't be shown.",
     loadPreview: "Load 3D preview",
+    interact: "Interactive 3D",
     play: "Play",
     pause: "Pause",
     clip: "Animation",

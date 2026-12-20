@@ -1,16 +1,16 @@
 // A .glb or .gltf to turn and play, as OhMyGame's model preview: drag to turn, the wheel to zoom, and under it Play
 // and the clip when the model has animations. three.js loads only when a model is on screen (model-scene.ts); stills
-// persist in CacheStorage so reloading a project shows 3D tiles with zero WebGL work.
-import { type ReactNode, useEffect, useRef, useState } from "react";
+// persist in CacheStorage and share the ref-counted Object URL LRU so reloading or scrolling shows 3D tiles with zero WebGL work.
+import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { download } from "../download.ts";
 import { RevealFileButton } from "../image-viewer.tsx";
 import { fileUrl } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, Download, MoreHorizontal, Pause, Play, TriangleAlert, WandSparkles } from "../icons.ts";
-import { readCachedBlob, useNearViewport, writeCachedBlob } from "../media-thumbnails.ts";
+import { acquireExistingMem, acquireMem, readCachedBlob, releaseMem, useNearViewport, writeCachedBlob } from "../media-thumbnails.ts";
 import { type MediaTool, runTool } from "../media-tools.ts";
 import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, IconButton, type MenuEntry, Select, Spinner } from "../ui/index.ts";
-import type { ModelScene } from "./model-scene.ts";
+import type { ModelPayload, ModelScene } from "./model-scene.ts";
 
 /** Models larger than this require explicit opt-in on the canvas rather than auto-downloading/parsing. */
 export const LARGE_MODEL_BYTES = 32 * 1024 * 1024;
@@ -19,8 +19,8 @@ export const LARGE_MODEL_BYTES = 32 * 1024 * 1024;
 export const viewable = (path: string) => /\.(glb|gltf)$/i.test(path);
 
 /** The file at `url` (`fileUrl`), the folder it is in and how its own files (a .gltf's) are found. */
-async function source(url: string) {
-  const response = await fetch(url);
+async function source(url: string, signal?: AbortSignal): Promise<ModelPayload> {
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`${response.status}`);
   const query = new URL(url, location.href).searchParams;
   const root = query.get("root") ?? "";
@@ -28,86 +28,113 @@ async function source(url: string) {
   return { bytes: await response.arrayBuffer(), folder: path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "", resolve: (relative: string) => fileUrl(root, relative) };
 }
 
-/** Stills drawn this session as WebP/PNG blobs, by cache key; persisted in CacheStorage across reloads. */
-const MAX_STILLS = 64;
-const STILL_CACHE = "omg-3d-stills-v1";
+/** Stills persisted in CacheStorage across reloads; theme-independent because stills render on alpha with RoomEnvironment. */
+const STILL_CACHE = "omg-3d-stills-v2";
+const LEGACY_STILL_CACHE = "omg-3d-stills-v1";
 const MAX_STILL_CACHE_ENTRIES = 160;
-const stills = new Map<string, Promise<Blob>>();
+let legacyStillCachePruned = false;
 
-function currentTheme(): string {
-  return typeof document !== "undefined" ? (document.documentElement.dataset.appearance || "dark") : "dark";
+function pruneLegacyStillCache(): void {
+  if (legacyStillCachePruned || typeof caches === "undefined") return;
+  legacyStillCachePruned = true;
+  void caches.delete(LEGACY_STILL_CACHE).catch(() => {});
 }
 
-function stillCacheKey(url: string, version: string, theme: string): string {
+/** Canonical theme-independent cache key shared across Assets, Canvas, MediaPicker, and Chat tiles. */
+export function stillCacheKey(url: string, version: string): string {
   const parsed = new URL(url, typeof location === "undefined" ? "http://engine" : location.href);
-  parsed.searchParams.set("still_v", version);
-  parsed.searchParams.set("still_theme", theme);
+  const revision = parsed.searchParams.get("v") || version;
+  if (revision) parsed.searchParams.set("v", revision);
   return parsed.toString();
 }
 
-function rememberStill(key: string, promise: Promise<Blob>): void {
-  stills.delete(key);
-  stills.set(key, promise);
-  while (stills.size > MAX_STILLS) {
-    const oldest = stills.keys().next().value;
-    if (oldest === undefined) break;
-    stills.delete(oldest);
-  }
+interface InFlightStill {
+  promise: Promise<Blob>;
+  controller: AbortController;
+  waiters: number;
 }
 
-function loadStillBlob(url: string, version: string): Promise<Blob> {
-  const key = stillCacheKey(url, version, currentTheme());
-  const cached = stills.get(key);
-  if (cached) {
-    stills.delete(key);
-    stills.set(key, cached);
-    return cached;
+const inFlightStills = new Map<string, InFlightStill>();
+
+function requestStill(key: string, url: string): { promise: Promise<Blob>; cancel: () => void } {
+  let entry = inFlightStills.get(key);
+  if (!entry) {
+    const controller = new AbortController();
+    const promise = (async () => {
+      pruneLegacyStillCache();
+      const stored = await readCachedBlob(STILL_CACHE, key);
+      if (stored) return stored;
+      if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const { renderModelStill } = await import("./model-scene.ts");
+      if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+      const blob = await renderModelStill((signal) => source(url, signal), 320, controller.signal);
+      void writeCachedBlob(STILL_CACHE, key, blob, MAX_STILL_CACHE_ENTRIES);
+      return blob;
+    })().finally(() => {
+      if (inFlightStills.get(key) === entry) inFlightStills.delete(key);
+    });
+    entry = { promise, controller, waiters: 0 };
+    inFlightStills.set(key, entry);
   }
-  const pending = (async () => {
-    const stored = await readCachedBlob(STILL_CACHE, key);
-    if (stored) return stored;
-    const [{ modelStill }, { bytes, folder, resolve }] = await Promise.all([import("./model-scene.ts"), source(url)]);
-    const blob = await modelStill(bytes, folder, resolve, 320);
-    void writeCachedBlob(STILL_CACHE, key, blob, MAX_STILL_CACHE_ENTRIES);
-    return blob;
-  })();
-  rememberStill(key, pending);
-  void pending.catch(() => {
-    if (stills.get(key) === pending) stills.delete(key);
-  });
-  return pending;
+  entry.waiters += 1;
+  let cancelled = false;
+  const current = entry;
+  return {
+    promise: current.promise,
+    cancel: () => {
+      if (cancelled) return;
+      cancelled = true;
+      current.waiters -= 1;
+      if (current.waiters === 0 && inFlightStills.get(key) === current) {
+        current.controller.abort();
+        inFlightStills.delete(key);
+      }
+    },
+  };
 }
 
-/** A model as a picture for a tile, drawn once it's near the viewport and released offscreen; `version` busts cache on edit. */
-export const ModelStill = ({ url, version }: { url: string; version: string }) => <Still key={`${url}#${version}`} url={url} version={version} />;
-
-function Still({ url, version }: { url: string; version: string }) {
+/** A model as a picture for a tile, drawn once it's near the viewport and kept warm in the ref-counted LRU; `version` busts cache on edit. */
+export const ModelStill = memo(function ModelStill({ url, version }: { url: string; version: string }) {
   const holder = useRef<HTMLSpanElement>(null);
   const near = useNearViewport(holder, { rootMargin: "160px", trackExit: true });
-  const [src, setSrc] = useState<string>();
+  const key = stillCacheKey(url, version);
+  const memKey = `model:${key}`;
+  const [loaded, setLoaded] = useState<{ memKey: string; src: string }>();
 
   useEffect(() => {
     if (!near) {
-      setSrc(undefined);
+      setLoaded(undefined);
       return;
     }
-    let live = true;
-    let ownedUrl: string | undefined;
-    loadStillBlob(url, version).then(
+    const existing = acquireExistingMem(memKey);
+    if (existing) {
+      setLoaded({ memKey, src: existing.objectUrl });
+      return () => releaseMem(memKey);
+    }
+
+    let cancelled = false;
+    let heldKey: string | undefined;
+    const { promise, cancel } = requestStill(key, url);
+    promise.then(
       (blob) => {
-        if (!live) return;
-        ownedUrl = URL.createObjectURL(blob);
-        setSrc(ownedUrl);
+        if (cancelled) return;
+        heldKey = memKey;
+        const acquired = acquireMem(memKey, blob);
+        setLoaded({ memKey, src: acquired.objectUrl });
       },
-      (cause: unknown) => console.error("3D still failed", cause),
+      (cause: unknown) => {
+        if (cancelled || (cause instanceof DOMException && cause.name === "AbortError")) return;
+        console.error("3D still failed", cause);
+      },
     );
     return () => {
-      live = false;
-      if (ownedUrl) URL.revokeObjectURL(ownedUrl);
+      cancelled = true;
+      cancel();
+      if (heldKey) releaseMem(heldKey);
     };
-  }, [url, version, near]);
+  }, [url, key, memKey, near]);
 
-  const shownSrc = near ? src : undefined;
+  const shownSrc = near && loaded?.memKey === memKey ? loaded.src : undefined;
   return (
     <span ref={holder} className="model-still">
       {shownSrc ? (
@@ -119,19 +146,42 @@ function Still({ url, version }: { url: string; version: string }) {
       )}
     </span>
   );
-}
+});
 
 /**
  * `url` is the file's address (`fileUrl`); a .gltf's own files are fetched next to it. `interactive` off leaves the
- * pointer to the page; `controls` off hides Play; `autoPlay` starts the first clip. Pauses rAF when offscreen or hidden.
+ * pointer to the page; `controls` off hides Play; `autoPlay` starts the first clip. Reuses its WebGLRenderer + PMREM
+ * environment across `url` switches and pauses rAF when offscreen or hidden.
  */
-export function ModelView({ url, label, interactive = true, controls = true, autoPlay = false }: { url: string; label: string; interactive?: boolean; controls?: boolean; autoPlay?: boolean }) {
+export function ModelView({
+  url,
+  label,
+  interactive = true,
+  controls = true,
+  autoPlay = false,
+  posterVersion,
+}: {
+  url: string;
+  label: string;
+  interactive?: boolean;
+  controls?: boolean;
+  autoPlay?: boolean;
+  /** Optional version token to keep the cached 3D still visible underneath while the live WebGL model loads. */
+  posterVersion?: string;
+}) {
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const shown = useRef<ModelScene>(undefined);
+  const shown = useRef<ModelScene | undefined>(undefined);
+  const scenePromise = useRef<Promise<ModelScene> | undefined>(undefined);
+  const interactiveRef = useRef(interactive);
+  interactiveRef.current = interactive;
   const visible = useNearViewport(stage, { rootMargin: "100px", trackExit: true });
   const [seen, setSeen] = useState(visible);
   const [hidden, setHidden] = useState(() => (typeof document !== "undefined" ? document.hidden : false));
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
   const [state, setState] = useState<"waiting" | "loading" | "ready" | "failed">("waiting");
   const [clips, setClips] = useState<string[]>([]);
   const [clip, setClip] = useState<string>();
@@ -148,36 +198,59 @@ export function ModelView({ url, label, interactive = true, controls = true, aut
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
 
-  // Loads once it's on screen; a canvas of models doesn't start them all at once.
+  // Dispose the shared WebGLRenderer + PMREM only on unmount so switching models in ModelDialog/Code reuses it.
+  useEffect(() => {
+    return () => {
+      scenePromise.current = undefined;
+      shown.current?.dispose();
+      shown.current = undefined;
+    };
+  }, []);
+
+  // Loads once it's on screen; switching `url` replaces the mesh in place without tearing down the WebGL context.
   useEffect(() => {
     const element = canvas.current;
     if (!element || !seen) return;
-    let done = false;
-    let scene: ModelScene | undefined;
+    const controller = new AbortController();
+    let active = true;
     setState("loading");
     setClips([]);
     setClip(undefined);
+    setPlaying(autoPlay);
     void (async () => {
       try {
-        const [{ showModel }, { bytes, folder, resolve }] = await Promise.all([import("./model-scene.ts"), source(url)]);
-        if (done) return;
-        scene = await showModel(element, bytes, folder, resolve, interactive);
-        if (done) return scene.dispose();
-        shown.current = scene;
-        setClips(scene.clips);
+        const ensureScene = async (): Promise<ModelScene> => {
+          if (shown.current) return shown.current;
+          if (!scenePromise.current) {
+            const pending = import("./model-scene.ts").then(({ createModelScene }) => {
+              if (scenePromise.current !== pending) throw new DOMException("Aborted", "AbortError");
+              const created = createModelScene(element, interactiveRef.current);
+              created.setPaused(!visibleRef.current || hiddenRef.current);
+              shown.current = created;
+              return created;
+            });
+            scenePromise.current = pending;
+          }
+          return scenePromise.current;
+        };
+        const [scene, payload] = await Promise.all([ensureScene(), source(url, controller.signal)]);
+        if (!active || controller.signal.aborted) return;
+        const loaded = await scene.load(payload, controller.signal);
+        if (!active || controller.signal.aborted) return;
+        setClips(loaded.clips);
         setState("ready");
       } catch (cause) {
+        if (!active || controller.signal.aborted || (cause instanceof DOMException && cause.name === "AbortError")) return;
         console.error("3D preview failed", cause);
-        if (!done) setState("failed");
+        shown.current?.clear();
+        setState("failed");
       }
     })();
     return () => {
-      done = true;
-      scene?.dispose();
-      shown.current = undefined;
+      active = false;
+      controller.abort();
     };
-    // `interactive` is set below without loading again.
-  }, [url, seen]);
+  }, [url, seen, autoPlay]);
 
   useEffect(() => shown.current?.setInteractive(interactive), [interactive, state]);
   useEffect(() => shown.current?.setPaused(!visible || hidden), [visible, hidden, state]);
@@ -186,6 +259,11 @@ export function ModelView({ url, label, interactive = true, controls = true, aut
   return (
     <div className={`model-view${interactive ? " nodrag nowheel" : ""}`} role="img" aria-label={label}>
       <div ref={stage} className="model-view-stage">
+        {posterVersion && state !== "ready" && state !== "failed" && (
+          <span className="model-view-poster" aria-hidden="true">
+            <ModelStill url={url} version={posterVersion} />
+          </span>
+        )}
         <canvas ref={canvas} />
         {state !== "ready" && (
           <span className={`model-view-state${state === "failed" ? " is-failed" : ""}`} role={state === "failed" ? "alert" : undefined}>
@@ -255,7 +333,7 @@ export function ModelDialog({
   return (
     <Dialog open onClose={() => !busy && onClose()} size="lg" title={name} nav={!busy ? nav : undefined} className="model-dialog" backdropClassName="ui-backdrop-viewer">
       <div className="image-viewer">
-        <ModelView key={url} url={url} label={name} autoPlay />
+        <ModelView url={url} label={name} autoPlay />
         {error && (
           <p className="image-viewer-error" role="alert">
             {error}
