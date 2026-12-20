@@ -257,6 +257,7 @@ export class MultiplayerClient<Game = unknown> {
           message: (from, packet) => {
             if (isOwnerEmit(packet)) this.deliverMessage(from, packet.id, packet.message);
           },
+          onStatusChange: () => this.owner?.wakeServer(),
         },
         p2p === true ? {} : p2p,
       );
@@ -264,7 +265,13 @@ export class MultiplayerClient<Game = unknown> {
     if (options.manifest.adapterId === OWNER_ADAPTER_ID)
       this.owner = new OwnerSession({
         send: (type, value) => this.room?.send(type, value),
-        ...(this.mesh ? { sendDirect: (packet) => this.mesh!.sendState(packet) } : {}),
+        ...(this.mesh
+          ? {
+              sendDirect: (packet) => this.mesh!.sendState(packet),
+              hasOpenPeers: () => this.mesh!.open,
+              allPeersOpen: () => this.mesh!.allOpen,
+            }
+          : {}),
         show: () => this.showOwner(),
         playerId: () => this.saved?.playerId,
         tickMs: () => this.tickMs,
@@ -615,7 +622,6 @@ export class MultiplayerClient<Game = unknown> {
   }
   /** Shows an owner round: the room's seats and phase, with every player's state and the shared data. */
   private showOwner(): void {
-    this.updatePeers();
     const base = this.fromService;
     if (!this.owner?.active || !base || base.state.phase !== "playing") return;
     this.current = { ...base, state: { ...base.state, game: this.owner.game() } };
@@ -919,6 +925,8 @@ export class MultiplayerClient<Game = unknown> {
     this.stopHosting();
     this.stopInput();
     this.stopMerge();
+    this.lockstep?.runner.reset();
+    this.owner?.reset();
     this.mesh?.close();
     this.disposed = true;
     this.generation++;

@@ -12,6 +12,7 @@ import {
   isOwnerState,
   isOwnerSync,
   isRecord,
+  sameJson,
   type OwnerPatch,
   type OwnerSharedChange,
 } from "./multiplayer-protocol.js";
@@ -26,6 +27,13 @@ export const OWNER_SHARED_TIMEOUT_MS = 5000;
 const SEQ_RESUME_GAP = 100;
 /** States sent straight to other pages go out at most this often; the newest one wins. */
 export const OWNER_DIRECT_INTERVAL_MS = 33;
+/**
+ * When every other player in the room is reached directly over WebRTC, the service copy
+ * only needs a low-frequency keepalive for late joiners and reconnects.
+ */
+export const OWNER_P2P_KEEPALIVE_MS = 1000;
+/** The most deleted keys one OwnerPatch may carry (`isOwnerPatch` enforces `<= 64`). */
+const OWNER_PATCH_MAX_DELETES = 64;
 
 /** A player's whole state sent straight from their page to another. */
 export interface OwnerDirectState {
@@ -38,6 +46,10 @@ export interface OwnerHooks {
   send(type: "owner.state" | "owner.shared", value: unknown): void;
   /** Sends this page's whole state straight to the players it reaches directly, if any. */
   sendDirect?(packet: OwnerDirectState): void;
+  /** Whether at least one peer is currently reached directly over WebRTC. */
+  hasOpenPeers?(): boolean;
+  /** Whether every other connected player is currently reached directly over WebRTC. */
+  allPeersOpen?(): boolean;
   /** The round changed: show it. */
   show(): void;
   playerId(): string | undefined;
@@ -65,6 +77,14 @@ export class OwnerSession {
   private requests = 0;
   /** This page's state version: each setState counts one. */
   private seq = 0;
+  /** The newest state version flushed to the service. */
+  private sentSeq = 0;
+  /** Whether a direct packet newer than `sentSeq` reached peers since the last server flush. */
+  private directAhead = false;
+  /** Extra top-level keys (not in `sent`) sent directly since the last server flush. */
+  private readonly directExtraKeys = new Set<string>();
+  /** True when a flush chunked > 64 deletes and still has another chunk to send next tick. */
+  private pendingDeleteChunk = false;
   /** The newest version of each other player's state this page shows. */
   private readonly versions = new Map<string, number>();
   /** Players who left this round, whose late direct states are dropped. */
@@ -73,7 +93,14 @@ export class OwnerSession {
   private directTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly hooks: OwnerHooks) {
-    this.pacer = new TickPacer(hooks.clock, hooks.tickMs, () => this.flush());
+    this.pacer = new TickPacer(hooks.clock, () => this.serverTickMs(), () => this.flush());
+  }
+
+  /** Resumes normal server-tick pacing right away when a direct peer connection drops or someone joins. */
+  wakeServer(): void {
+    if (!this.active || this.hooks.allPeersOpen?.()) return;
+    this.pacer.stop();
+    this.pacer.wake();
   }
 
   /** Whether a round is running and this page has it. */
@@ -97,12 +124,16 @@ export class OwnerSession {
     this.others.clear();
     this.versions.clear();
     this.departed.clear();
+    this.directAhead = false;
+    this.directExtraKeys.clear();
+    this.pendingDeleteChunk = false;
     for (const [id, state] of Object.entries(value.players)) if (id !== me && isRecord(state)) this.others.set(id, state);
     for (const [id, seq] of Object.entries(value.seqs ?? {})) if (id !== me && isSequence(seq)) this.versions.set(id, seq);
     this.shared = new Map(Object.entries(value.shared));
     const held = me === undefined ? undefined : value.players[me];
     this.sent = isRecord(held) ? { ...held } : {};
     const heldSeq = me === undefined ? undefined : value.seqs?.[me];
+    this.sentSeq = heldSeq ?? 0;
     if (heldSeq !== undefined) this.seq = Math.max(this.seq, heldSeq + SEQ_RESUME_GAP);
     // A new round starts empty; back in the same round, the page carries on with its own state.
     if (newRound) this.own = { ...this.sent };
@@ -114,6 +145,7 @@ export class OwnerSession {
   frame(value: unknown): void {
     if (!isOwnerFrame(value) || value.round !== this.round) return;
     const me = this.hooks.playerId();
+    let changed = false;
     for (const [id, patch] of Object.entries(value.players ?? {})) {
       if (id === me || !isRecord(patch)) continue;
       // A newer state already came straight from the player's page. A patch builds on the
@@ -125,16 +157,17 @@ export class OwnerSession {
       if (Array.isArray(patch.delete)) for (const key of patch.delete) if (typeof key === "string") delete next[key];
       this.others.set(id, next);
       if (seq !== undefined) this.versions.set(id, seq);
+      changed = true;
     }
     for (const id of value.left ?? [])
       if (typeof id === "string") {
-        this.others.delete(id);
+        if (this.others.delete(id)) changed = true;
         this.versions.delete(id);
         this.departed.add(id);
       }
     // The service sends frames on its tick.
     this.hooks.clock.arrived();
-    this.hooks.show();
+    if (changed) this.hooks.show();
   }
 
   /** A player's whole state straight from their page, shown if it is newer than what this page has. */
@@ -199,6 +232,10 @@ export class OwnerSession {
     this.shared.clear();
     this.own = {};
     this.sent = {};
+    this.sentSeq = 0;
+    this.directAhead = false;
+    this.directExtraKeys.clear();
+    this.pendingDeleteChunk = false;
     this.versions.clear();
     this.departed.clear();
     clearTimeout(this.directTimer);
@@ -223,24 +260,59 @@ export class OwnerSession {
       this.directTimer = undefined;
       if (!this.active) return;
       this.directAt = Date.now();
+      if (this.hooks.hasOpenPeers && !this.hooks.hasOpenPeers()) return;
       this.hooks.sendDirect?.({ round: this.round!, seq: this.seq, state: this.own });
+      if (this.seq > this.sentSeq) {
+        this.directAhead = true;
+        for (const key of Object.keys(this.own)) if (!Object.hasOwn(this.sent, key)) this.directExtraKeys.add(key);
+        // Keep pending direct-only deletes well within the protocol's 64-key OwnerPatch limit.
+        if (this.directExtraKeys.size >= 24) this.flush();
+      }
     };
     if (wait <= 0) send();
     else this.directTimer = setTimeout(send, wait);
+  }
+
+  private serverTickMs(): number {
+    const tick = this.hooks.tickMs();
+    return this.hooks.allPeersOpen?.() && !this.pendingDeleteChunk ? Math.max(tick, OWNER_P2P_KEEPALIVE_MS) : tick;
   }
 
   /** Sends the keys of this page's state that changed since the service last had it; whether there were any. */
   private flush(): boolean {
     if (!this.active) return false;
     const patch: OwnerPatch = {};
+    const deletedFromSent: string[] = [];
+    const deletedExtra: string[] = [];
     for (const [key, value] of Object.entries(this.own))
-      if (JSON.stringify(value) !== JSON.stringify(this.sent[key])) (patch.set ??= {})[key] = value;
-    for (const key of Object.keys(this.sent)) if (!Object.hasOwn(this.own, key)) (patch.delete ??= []).push(key);
-    if (!patch.set && !patch.delete) return false;
+      if (this.directAhead || !sameJson(value, this.sent[key])) (patch.set ??= {})[key] = value;
+    for (const key of Object.keys(this.sent)) if (!Object.hasOwn(this.own, key)) deletedFromSent.push(key);
+    for (const key of this.directExtraKeys)
+      if (!Object.hasOwn(this.own, key) && !Object.hasOwn(this.sent, key)) deletedExtra.push(key);
+    const allDeletes = [...deletedFromSent, ...deletedExtra];
+    const batchDeletes = allDeletes.slice(0, OWNER_PATCH_MAX_DELETES);
+    if (batchDeletes.length) patch.delete = batchDeletes;
+    const remaining = allDeletes.length > OWNER_PATCH_MAX_DELETES;
+    if (!patch.set && !patch.delete) {
+      this.directAhead = false;
+      this.directExtraKeys.clear();
+      this.pendingDeleteChunk = false;
+      return false;
+    }
     patch.seq = this.seq;
     this.hooks.send("owner.state", patch);
-    this.sent = structuredClone(this.own);
+    const sentDeletes = new Set(batchDeletes);
+    const nextSent = structuredClone(this.own);
+    for (const key of deletedFromSent) if (!sentDeletes.has(key)) nextSent[key] = this.sent[key];
+    this.sent = nextSent;
+    this.sentSeq = this.seq;
+    this.directAhead = false;
+    for (const key of sentDeletes) this.directExtraKeys.delete(key);
+    for (const key of Object.keys(this.own)) this.directExtraKeys.delete(key);
+    this.pendingDeleteChunk = remaining;
+    if (remaining) this.seq++;
     this.pacer.sent();
+    if (remaining) this.pacer.wake();
     return true;
   }
 }

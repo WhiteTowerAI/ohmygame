@@ -7,6 +7,7 @@
  */
 import {
   isRecord,
+  sameJson,
   type MultiplayerGameState,
   type RealtimeAction,
   type RealtimeInput,
@@ -257,7 +258,7 @@ export class HostLoop {
       ticks++;
     }
     if (now >= this.due) this.due = now + this.tickMs;
-    if (JSON.stringify(state) === JSON.stringify(start)) return;
+    if (sameJson(state, start)) return;
     this.state = state;
     this.show?.(state);
     this.send(state, this.playerView ? hostViews(this.adapter, state) : undefined);

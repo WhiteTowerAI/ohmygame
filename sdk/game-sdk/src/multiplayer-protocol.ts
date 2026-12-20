@@ -902,11 +902,47 @@ function collectChanges(before: unknown, after: unknown, path: StatePath, change
       path.pop();
     }
     // Whichever is smaller: the items' changes, or the array whole.
-    if (items.length > 1 && JSON.stringify(after).length < JSON.stringify(items).length) changes.push([[...path], after]);
+    if (items.length > 1 && jsonSize(after) < jsonSize(items)) changes.push([[...path], after]);
     else for (const item of items) changes.push(item);
     return;
   }
   if (!sameJson(before, after)) changes.push([[...path], after]);
+}
+
+/** Approximate JSON character length without allocating strings, for choosing array vs item deltas. */
+function jsonSize(value: unknown): number {
+  if (value === null) return 4;
+  switch (typeof value) {
+    case "string":
+      return value.length + 2;
+    case "number": {
+      if (!Number.isFinite(value)) return 4;
+      const abs = Math.abs(value);
+      const digits = abs === 0 ? 1 : abs < 1 ? 5 : Math.floor(Math.log10(abs)) + 1 + (Number.isInteger(value) ? 0 : 4);
+      return digits + (value < 0 ? 1 : 0);
+    }
+    case "boolean":
+      return value ? 4 : 5;
+    case "object": {
+      if (Array.isArray(value)) {
+        let size = 2;
+        for (let index = 0; index < value.length; index++)
+          size += (index > 0 ? 1 : 0) + jsonSize(value[index]);
+        return size;
+      }
+      let size = 2;
+      let first = true;
+      for (const key in value as Record<string, unknown>) {
+        const entry = (value as Record<string, unknown>)[key];
+        if (entry === undefined) continue;
+        size += (first ? 0 : 1) + key.length + 3 + jsonSize(entry);
+        first = false;
+      }
+      return size;
+    }
+    default:
+      return 4;
+  }
 }
 
 /**

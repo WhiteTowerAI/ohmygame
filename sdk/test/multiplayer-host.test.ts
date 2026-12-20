@@ -1,7 +1,12 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { Client } from "@colyseus/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { HostLoop, mergeHostState, runHostRequest } from "@ohmygame/game-sdk/host";
-import { compileGame, defineGame, defineRealtimeGame } from "@ohmygame/server";
-import type { LockstepFrame, MultiplayerGameState } from "@ohmygame/game-sdk/protocol";
+import { HOST_ADAPTER_ID, HostLoop, mergeHostState, runHostRequest } from "@ohmygame/game-sdk/host";
+import { MultiplayerClient } from "@ohmygame/game-sdk/multiplayer";
+import { compileGame, createMultiplayerServer, defineGame, defineRealtimeGame } from "@ohmygame/server";
+import type { LockstepFrame, MultiplayerGameState, MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { LockstepRunner } from "../game-sdk/src/lockstep.js";
 import { OwnPrediction } from "../game-sdk/src/prediction.js";
 import { createBuiltInAdapter } from "@ohmygame/games";
@@ -173,6 +178,261 @@ describe("lockstep rules", () => {
     frame(7, { a: { dx: 1 }, b: { dx: 1 } }, { a: 2 });
     expect(runner.current!.game).toEqual({ x: { a: 3, b: 4 } });
     expect(x()).toEqual({ a: 4, b: 5 });
+  });
+
+  it("caches predicted frames incrementally and coalesces bursts of early inputs", async () => {
+    const baseAdapter = compileGame(defineRealtimeGame({
+      players: { min: 1, max: 3 },
+      tickMs: 100,
+      setup: (ctx) => ({ x: Object.fromEntries(ctx.players.map((id) => [id, 0])) as Record<string, number> }),
+      input: (value) => ({ dx: Number(value.dx) }),
+      tick(G: { x: Record<string, number> }, ctx, inputs) {
+        for (const id of ctx.players) G.x[id]! += inputs[id]?.dx ?? 0;
+      },
+    }));
+    let steps = 0;
+    const adapter = {
+      ...baseAdapter,
+      step: (...args: Parameters<NonNullable<typeof baseAdapter.step>>) => {
+        steps++;
+        return baseAdapter.step!(...args);
+      },
+    };
+    let now = 0;
+    let shows = 0;
+    const runner = new LockstepRunner(adapter, {
+      show: () => { shows++; },
+      finish: () => {},
+      checkpoint: () => {},
+      reporter: () => false,
+      resync: () => {},
+      ping: () => {},
+      playerId: () => "c",
+      every: () => () => {},
+    }, () => now);
+    const start: MultiplayerGameState = {
+      ...room("playing"),
+      players: [
+        { playerId: "a", displayName: "A", connected: true, x: 0, y: 0 },
+        { playerId: "b", displayName: "B", connected: true, x: 0, y: 0 },
+        { playerId: "c", displayName: "C", connected: true, x: 0, y: 0 },
+      ],
+      seed: 9,
+    };
+    runner.sync({ round: 1, tickMs: 100, start: { state: start, startedAt: 0 }, frames: [] });
+    now = 150;
+    runner.receive({ round: 1, frame: 1, inputs: { a: { dx: 1 } }, acks: { a: 0 } });
+    runner.pong(now - 300); // 300 ms RTT -> 4 frames ahead
+    steps = 0;
+    // First read computes frames 2..4 (3 steps); repeated reads at same time hit cache (0 steps) without aliasing.
+    const first = runner.shown!;
+    expect(steps).toBe(3);
+    expect(runner.shown).toEqual(first);
+    expect(steps).toBe(3);
+    (first.game as { x: Record<string, number> }).x.a = 9999;
+    expect((runner.shown!.game as { x: Record<string, number> }).x.a).toBe(4);
+    expect(steps).toBe(3);
+    // Advancing one tick computes only 1 additional frame (frame 5), not all 4 from scratch.
+    now = 250;
+    const next = runner.shown!;
+    expect(steps).toBe(4);
+    expect((next.game as { x: Record<string, number> }).x.a).toBe(5);
+    // Burst of early inputs from multiple players in the same turn triggers one coalesced show(),
+    // while runner.shown reflects both immediately.
+    shows = 0;
+    runner.receiveEarly({ round: 1, playerId: "a", inputId: 1, frame: 4, input: { dx: -1 } });
+    runner.receiveEarly({ round: 1, playerId: "b", inputId: 1, frame: 4, input: { dx: 2 } });
+    expect((runner.shown!.game as { x: Record<string, number> }).x).toEqual({ a: 1, b: 4, c: 0 });
+    expect(shows).toBe(0);
+    await Promise.resolve();
+    expect(shows).toBe(1);
+
+    // An early input arriving at the exact predicted round-end frame (keep === predicted.length) clears predictedEnded.
+    let endAt = 3;
+    const endingAdapter: typeof adapter = {
+      ...adapter,
+      onRoundStart: (state) => ({ ...state, game: { n: 0 } }),
+      step(state, inputs) {
+        const cur = (state.game as { n: number }).n;
+        const dx = (inputs.get("a")?.input.dx as number | undefined) ?? 0;
+        const nextN = cur + 1 + dx;
+        return { ...state, phase: nextN >= endAt ? "finished" : "playing", game: { n: nextN } };
+      },
+    };
+    let endNow = 150;
+    const endRunner = new LockstepRunner(endingAdapter, {
+      show: () => {},
+      finish: () => {},
+      checkpoint: () => {},
+      reporter: () => false,
+      resync: () => {},
+      ping: () => {},
+      playerId: () => "c",
+      every: () => () => {},
+    }, () => endNow);
+    endRunner.sync({ round: 1, tickMs: 100, start: { state: { ...start, game: { n: 0 } }, startedAt: 0 }, frames: [] });
+    endRunner.receive({ round: 1, frame: 1, inputs: {}, acks: {} }); // n = 1
+    endRunner.pong(endNow - 300); // target frame = 4
+    // Frame 2 -> n=2 (cached, length 1), frame 3 -> n=3 (finished -> predictedEnded = true).
+    expect((endRunner.shown!.game as { n: number }).n).toBe(2);
+    // Early input at frame 3 (keep = 3 - 2 = 1 === predicted.length) prevents finishing (dx = -0.5 -> frame 3: 2.5, frame 4: 3).
+    endAt = 3.5;
+    endRunner.receiveEarly({ round: 1, playerId: "a", inputId: 1, frame: 3, input: { dx: -0.5 } });
+    expect((endRunner.shown!.game as { n: number }).n).toBe(3);
+  });
+});
+
+describe("per-seat snapshot.delta for playerView realtime rooms", () => {
+  it("streams per-seat deltas while isolating private views on both server-run and hosted realtime rooms", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "ohmygame-seat-delta-"));
+    const rules = defineRealtimeGame({
+      players: { min: 2, max: 2 },
+      tickMs: 40,
+      setup: (ctx) => ({
+        tick: 0,
+        secrets: Object.fromEntries(ctx.players.map((id, index) => [id, `secret-${index}`])),
+        pos: Object.fromEntries(ctx.players.map((id) => [id, 0])),
+      }),
+      input: (value) => ({ dx: Number(value.dx ?? 0) }),
+      tick(G: { tick: number; secrets: Record<string, string>; pos: Record<string, number> }, ctx, inputs) {
+        G.tick++;
+        for (const id of ctx.players) G.pos[id] = (G.pos[id] ?? 0) + (inputs[id]?.dx ?? 0);
+      },
+      join(G, _ctx, id) {
+        G.secrets[id] = `secret-${Object.keys(G.secrets).length}`;
+        G.pos[id] = 0;
+      },
+      playerView: (G, _ctx, playerId) => ({
+        tick: G.tick,
+        pos: G.pos,
+        mySecret: playerId ? G.secrets[playerId] : undefined,
+      }),
+    });
+    const service = createMultiplayerServer({
+      deployments: [
+        {
+          enabled: true,
+          mode: "realtime",
+          gameId: "fog-game",
+          deploymentId: "fog-v1",
+          protocolVersion: 1,
+          serverUrl: "http://127.0.0.1:1",
+          authPolicy: "anonymous",
+          roomPolicy: "drop-in",
+          maxClients: 2,
+          reconnectSeconds: 5,
+          adapterId: "fog",
+        },
+        {
+          enabled: true,
+          mode: "realtime",
+          gameId: "fog-host",
+          deploymentId: "fog-host-v1",
+          protocolVersion: 1,
+          serverUrl: "http://127.0.0.1:1",
+          authPolicy: "anonymous",
+          roomPolicy: "drop-in",
+          maxClients: 2,
+          reconnectSeconds: 5,
+          adapterId: HOST_ADAPTER_ID,
+        },
+      ],
+      adapters: { fog: compileGame(rules) },
+      auth: { guestSecret: "b".repeat(32) },
+      databasePath: path.join(directory, "rooms.sqlite"),
+      host: "127.0.0.1",
+      port: 0,
+      allowLocalhost: true,
+      logger: false,
+    });
+    await service.start();
+    const serverUrl = `http://127.0.0.1:${service.port}`;
+    const clients: MultiplayerClient[] = [];
+    try {
+      // 1. Server-run realtime playerView room: wrap transport to count raw snapshot vs snapshot.delta frames.
+      const counts = new Map<string, { full: number; delta: number }>();
+      const makeClient = (label: string, manifest: MultiplayerManifestConfig, withRules?: typeof rules) => {
+        const transport = new Client(serverUrl);
+        const origJoinOrCreate = transport.joinOrCreate.bind(transport);
+        const origJoinById = transport.joinById.bind(transport);
+        counts.set(label, { full: 0, delta: 0 });
+        const wrap = async <T extends { onMessage: (type: string, cb: (v: unknown) => void) => unknown }>(promise: Promise<T>): Promise<T> => {
+          const r = await promise;
+          r.onMessage("snapshot", () => { counts.get(label)!.full++; });
+          r.onMessage("snapshot.delta", () => { counts.get(label)!.delta++; });
+          return r;
+        };
+        transport.joinOrCreate = ((...args: Parameters<typeof origJoinOrCreate>) => wrap(origJoinOrCreate(...args))) as typeof transport.joinOrCreate;
+        transport.joinById = ((...args: Parameters<typeof origJoinById>) => wrap(origJoinById(...args))) as typeof transport.joinById;
+        const client = new MultiplayerClient({
+          manifest,
+          transport,
+          allowLocalhost: true,
+          ...(withRules ? { rules: withRules } : {}),
+        });
+        clients.push(client);
+        return client;
+      };
+
+      const serverManifest: MultiplayerManifestConfig = {
+        enabled: true,
+        mode: "realtime",
+        gameId: "fog-game",
+        deploymentId: "fog-v1",
+        protocolVersion: 1,
+        serverUrl,
+        authPolicy: "anonymous",
+        roomPolicy: "drop-in",
+        maxClients: 2,
+        reconnectSeconds: 5,
+        adapterId: "fog",
+      };
+      const p1 = makeClient("p1", serverManifest);
+      const p2 = makeClient("p2", serverManifest);
+      await p1.quickPlay({ displayName: "P1" });
+      await p2.quickPlay({ displayName: "P2" });
+      await vi.waitFor(() => expect(p1.snapshot?.state.phase).toBe("playing"));
+      await vi.waitFor(() => expect(p2.snapshot?.state.phase).toBe("playing"));
+      p1.sendInput({ dx: 2 });
+      p2.sendInput({ dx: 5 });
+      await vi.waitFor(() => expect((p1.snapshot?.state.game as { tick?: number })?.tick ?? 0).toBeGreaterThanOrEqual(4));
+      await vi.waitFor(() => expect((p2.snapshot?.state.game as { tick?: number })?.tick ?? 0).toBeGreaterThanOrEqual(4));
+
+      // Both clients received per-seat snapshot.delta frames, not full snapshots per tick.
+      expect(counts.get("p1")!.delta).toBeGreaterThanOrEqual(3);
+      expect(counts.get("p2")!.delta).toBeGreaterThanOrEqual(3);
+      expect(counts.get("p1")!.full).toBeLessThanOrEqual(3);
+      expect(counts.get("p2")!.full).toBeLessThanOrEqual(3);
+      // Each seat sees only its own secret and never the other seat's secret.
+      const g1 = p1.snapshot!.state.game as { mySecret: string; secrets?: unknown; pos: Record<string, number> };
+      const g2 = p2.snapshot!.state.game as { mySecret: string; secrets?: unknown; pos: Record<string, number> };
+      expect(g1.mySecret).toBe("secret-0");
+      expect(g2.mySecret).toBe("secret-1");
+      expect(g1.secrets).toBeUndefined();
+      expect(g2.secrets).toBeUndefined();
+      expect(g1.pos[p1.playerId!]).toBeGreaterThan(0);
+      expect(g2.pos[p2.playerId!]).toBeGreaterThan(0);
+
+      // 2. Hosted realtime playerView room: guest receives per-seat snapshot.delta frames with isolated view.
+      const hostManifest: MultiplayerManifestConfig = {
+        ...serverManifest,
+        gameId: "fog-host",
+        deploymentId: "fog-host-v1",
+        adapterId: HOST_ADAPTER_ID,
+      };
+      const h1 = makeClient("h1", hostManifest, rules);
+      const h2 = makeClient("h2", hostManifest, rules);
+      await h1.quickPlay({ displayName: "H1" });
+      await h2.quickPlay({ displayName: "H2" });
+      await vi.waitFor(() => expect((h2.snapshot?.state.game as { tick?: number })?.tick ?? 0).toBeGreaterThanOrEqual(4), { timeout: 3000 });
+      expect(counts.get("h2")!.delta).toBeGreaterThanOrEqual(3);
+      expect((h2.snapshot!.state.game as { mySecret: string; secrets?: unknown }).mySecret).toBe("secret-1");
+      expect((h2.snapshot!.state.game as { secrets?: unknown }).secrets).toBeUndefined();
+    } finally {
+      for (const client of clients) client.dispose();
+      await service.stop();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
 
