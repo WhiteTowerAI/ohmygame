@@ -322,6 +322,8 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
         const key = turn.user?.id ?? `turn-${turnIndex}`;
         const active = busy && turnIndex === turns.length - 1;
         const userId = turn.user?.id;
+        const hasUserId = (target: string | undefined) =>
+          Boolean(target && (userId === target || turn.entries.some((each) => !Array.isArray(each) && each.kind === "user" && each.id === target)));
         const activePlanId = lastPlan && turn.entries.some((each) => !Array.isArray(each) && each.kind === "plan" && each.id === lastPlan) ? lastPlan : undefined;
         return (
           <Turn
@@ -334,16 +336,16 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
             waiting={active && waiting}
             quiet={active && quiet}
             isLatestAnswered={turnIndex === answered}
-            isLatestUserTurn={Boolean(userId && userId === latestUser)}
-            hasChangesAfter={Boolean(userId && latestChangesId > Number(userId))}
+            isLatestUserTurn={Boolean(hasUserId(latestUser))}
+            latestChangesId={latestChangesId}
             activePlanId={activePlanId}
             afterLimitScheduled={afterLimitScheduled}
             agent={state.agent}
             mentions={state.mentions}
-            editingDraft={userId && editing?.id === userId ? editing.draft : undefined}
-            isRetrying={Boolean(userId && retrying === userId)}
-            conflict={userId && conflict?.id === userId ? conflict : undefined}
-            isUserCopied={Boolean(userId && copied === userId)}
+            editing={hasUserId(editing?.id) ? editing : undefined}
+            retryingId={hasUserId(retrying) ? retrying : undefined}
+            conflict={hasUserId(conflict?.id) ? conflict : undefined}
+            copiedId={hasUserId(copied) ? copied : undefined}
             onOpenFile={stableOpenFile}
             onOpenMedia={stableOpenMedia}
             actions={actions}
@@ -364,15 +366,15 @@ interface TurnProps {
   quiet: boolean;
   isLatestAnswered: boolean;
   isLatestUserTurn: boolean;
-  hasChangesAfter: boolean;
+  latestChangesId: number;
   activePlanId: string | undefined;
   afterLimitScheduled: boolean;
   agent: string | undefined;
   mentions: ChatState["mentions"];
-  editingDraft: string | undefined;
-  isRetrying: boolean;
+  editing: { id: string; draft: string } | undefined;
+  retryingId: string | undefined;
   conflict: { id: string; text?: string; message: string } | undefined;
-  isUserCopied: boolean;
+  copiedId: string | undefined;
   onOpenFile?: OpenFile;
   onOpenMedia?: (file: string) => void;
   actions: TurnActions;
@@ -389,162 +391,169 @@ const Turn = memo(function Turn({
   quiet,
   isLatestAnswered,
   isLatestUserTurn,
-  hasChangesAfter,
+  latestChangesId,
   activePlanId,
   afterLimitScheduled,
   agent,
   mentions,
-  editingDraft,
-  isRetrying,
+  editing,
+  retryingId,
   conflict,
-  isUserCopied,
+  copiedId,
   onOpenFile,
   onOpenMedia,
   actions,
 }: TurnProps) {
-  const userMessage = (item: ChatItem & { kind: "user" }) => (
-    <div key={item.id} className="user-input">
-      {item.images?.length ? (
-        <div className="user-message-images">
-          {item.images.map((file, number) => (
-            <ChatUserImage
-              key={file}
-              url={fileUrl(root, file, fileVersions?.get(file))}
-              name={file.split("/").at(-1) ?? file}
-              label={t("chat.picture", { number: number + 1 })}
-              onOpen={onOpenFile ? () => onOpenFile(file, undefined, item.images!.map((path) => ({ path }))) : undefined}
-            />
-          ))}
-        </div>
-      ) : null}
-      {item.files?.length || item.folders?.length ? (
-        <div className="user-message-attachments" aria-label={t("chat.files")}>
-          {[...(item.files ?? []).map((file) => ({ path: file, Icon: FileText })), ...(item.folders ?? []).map((folder) => ({ path: folder, Icon: Folder }))].map(({ path, Icon }) => (
-            <div key={path} className="user-message-attachment" title={path}>
-              <Icon size="sm" />
-              <span>{path.split(/[\\/]/).at(-1)}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {editingDraft !== undefined ? (
-        <div className="user-message-editor">
-          <textarea
-            autoFocus
-            value={editingDraft}
-            aria-label={t("chat.editMessage")}
-            onChange={(event) => actions.changeEdit(item.id, event.target.value)}
-            onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
-            onKeyDown={(event) => {
-              if (isComposing(event)) return;
-              if (event.key === "Escape") actions.cancelEdit();
-              if (!sendsMessage(event)) return;
-              event.preventDefault();
-              if (editingDraft.trim() && !busy) actions.goBack(item.id, editingDraft.trim());
-            }}
-          />
-          {hasChangesAfter && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
-          <div className="user-message-editor-actions">
-            <button type="button" onClick={actions.cancelEdit}>
-              {t("common.cancel")}
-            </button>
-            <button className="primary" type="button" disabled={busy || !editingDraft.trim()} onClick={() => actions.goBack(item.id, editingDraft.trim())}>
-              {t("chat.send")}
-            </button>
+  const userMessage = (item: ChatItem & { kind: "user" }) => {
+    const itemEditingDraft = editing?.id === item.id ? editing.draft : undefined;
+    const itemConflict = conflict?.id === item.id ? conflict : undefined;
+    const itemCopied = copiedId === item.id;
+    const itemRetrying = retryingId === item.id;
+    const itemHasChangesAfter = latestChangesId > Number(item.id);
+    return (
+      <div key={item.id} className="user-input">
+        {item.images?.length ? (
+          <div className="user-message-images">
+            {item.images.map((file, number) => (
+              <ChatUserImage
+                key={file}
+                url={fileUrl(root, file, fileVersions?.get(file))}
+                name={file.split("/").at(-1) ?? file}
+                label={t("chat.picture", { number: number + 1 })}
+                onOpen={onOpenFile ? () => onOpenFile(file, undefined, item.images!.map((path) => ({ path }))) : undefined}
+              />
+            ))}
           </div>
-        </div>
-      ) : (
-        <div className="user-message">{renderMentions(item.text, mentions, "message")}</div>
-      )}
-      {conflict && (
-        <div className="chat-edit-conflict" role="alert">
-          <span>{conflict.message}</span>
-          <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, conflict.text, "keep")}>
-            {t("chat.keepMine")}
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, conflict.text, "overwrite")}>
-            {t("chat.overwrite")}
-          </Button>
-        </div>
-      )}
-      {item.plan || item.canvas || item.elements?.length || item.skill || item.document ? (
-        <div className="user-message-contexts" aria-label={t("chat.context")}>
-          {item.plan ? (
-            <div className="user-message-context">
-              <ClipboardList size={12} />
-              <span>{t("permissionMode.plan")}</span>
+        ) : null}
+        {item.files?.length || item.folders?.length ? (
+          <div className="user-message-attachments" aria-label={t("chat.files")}>
+            {[...(item.files ?? []).map((file) => ({ path: file, Icon: FileText })), ...(item.folders ?? []).map((folder) => ({ path: folder, Icon: Folder }))].map(({ path, Icon }) => (
+              <div key={path} className="user-message-attachment" title={path}>
+                <Icon size="sm" />
+                <span>{path.split(/[\\/]/).at(-1)}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {itemEditingDraft !== undefined ? (
+          <div className="user-message-editor">
+            <textarea
+              autoFocus
+              value={itemEditingDraft}
+              aria-label={t("chat.editMessage")}
+              onChange={(event) => actions.changeEdit(item.id, event.target.value)}
+              onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
+              onKeyDown={(event) => {
+                if (isComposing(event)) return;
+                if (event.key === "Escape") actions.cancelEdit();
+                if (!sendsMessage(event)) return;
+                event.preventDefault();
+                if (itemEditingDraft.trim() && !busy) actions.goBack(item.id, itemEditingDraft.trim());
+              }}
+            />
+            {itemHasChangesAfter && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
+            <div className="user-message-editor-actions">
+              <button type="button" onClick={actions.cancelEdit}>
+                {t("common.cancel")}
+              </button>
+              <button className="primary" type="button" disabled={busy || !itemEditingDraft.trim()} onClick={() => actions.goBack(item.id, itemEditingDraft.trim())}>
+                {t("chat.send")}
+              </button>
             </div>
-          ) : null}
-          {item.skill ? (
-            <div className="user-message-context">
-              <SkillMark size={12} />
-              <span>{t(item.style ? "chat.saveStyleSkill" : "chat.saveSkill")}</span>
-            </div>
-          ) : null}
-          {item.document ? (
-            <div className="user-message-context" title={item.document}>
-              <FileText size={12} />
-              <span>{item.document}</span>
-            </div>
-          ) : null}
-          {item.canvas ? (
-            <div className="user-message-context" title={boardName(item.canvas.name)}>
-              <Layers3 size={12} />
-              <span>{focusLabel(boardName(item.canvas.name), item.canvas.selected)}</span>
-            </div>
-          ) : null}
-          {item.elements?.map((label, index) => (
-            <div key={index} className="user-message-context" title={label}>
-              <MousePointer2 size={12} />
-              <span>{label}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {editingDraft === undefined && (
-        <div className="user-message-actions">
-          <button
-            type="button"
-            className={isUserCopied ? "is-copied" : undefined}
-            aria-label={isUserCopied ? t("common.copied") : t("chat.copyMessage")}
-            title={isUserCopied ? t("common.copied") : t("common.copy")}
-            onClick={() => actions.copyUser(item.text, item.id)}
-          >
-            {isUserCopied ? <Check size="sm" /> : <Copy size="sm" />}
-          </button>
-          {!busy && (
+          </div>
+        ) : (
+          <div className="user-message">{renderMentions(item.text, mentions, "message")}</div>
+        )}
+        {itemConflict && (
+          <div className="chat-edit-conflict" role="alert">
+            <span>{itemConflict.message}</span>
+            <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, itemConflict.text, "keep")}>
+              {t("chat.keepMine")}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, itemConflict.text, "overwrite")}>
+              {t("chat.overwrite")}
+            </Button>
+          </div>
+        )}
+        {item.plan || item.canvas || item.elements?.length || item.skill || item.document ? (
+          <div className="user-message-contexts" aria-label={t("chat.context")}>
+            {item.plan ? (
+              <div className="user-message-context">
+                <ClipboardList size={12} />
+                <span>{t("permissionMode.plan")}</span>
+              </div>
+            ) : null}
+            {item.skill ? (
+              <div className="user-message-context">
+                <SkillMark size={12} />
+                <span>{t(item.style ? "chat.saveStyleSkill" : "chat.saveSkill")}</span>
+              </div>
+            ) : null}
+            {item.document ? (
+              <div className="user-message-context" title={item.document}>
+                <FileText size={12} />
+                <span>{item.document}</span>
+              </div>
+            ) : null}
+            {item.canvas ? (
+              <div className="user-message-context" title={boardName(item.canvas.name)}>
+                <Layers3 size={12} />
+                <span>{focusLabel(boardName(item.canvas.name), item.canvas.selected)}</span>
+              </div>
+            ) : null}
+            {item.elements?.map((label, index) => (
+              <div key={index} className="user-message-context" title={label}>
+                <MousePointer2 size={12} />
+                <span>{label}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {itemEditingDraft === undefined && (
+          <div className="user-message-actions">
             <button
               type="button"
-              aria-label={t("chat.editMessage")}
-              title={t("chat.edit")}
-              onClick={() => actions.startEdit(item.id, item.text)}
+              className={itemCopied ? "is-copied" : undefined}
+              aria-label={itemCopied ? t("common.copied") : t("chat.copyMessage")}
+              title={itemCopied ? t("common.copied") : t("common.copy")}
+              onClick={() => actions.copyUser(item.text, item.id)}
             >
-              <Pencil size="sm" />
+              {itemCopied ? <Check size="sm" /> : <Copy size="sm" />}
             </button>
-          )}
-        </div>
-      )}
-      {isRetrying && (
-        <div className="chat-edit-conflict" role="alert">
-          <span>{t("chat.editUndoes")}</span>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={busy}
-            onClick={() => {
-              actions.cancelRetry();
-              actions.goBack(item.id);
-            }}
-          >
-            {t("common.retry")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={actions.cancelRetry}>
-            {t("common.cancel")}
-          </Button>
-        </div>
-      )}
-    </div>
-  );
+            {!busy && (
+              <button
+                type="button"
+                aria-label={t("chat.editMessage")}
+                title={t("chat.edit")}
+                onClick={() => actions.startEdit(item.id, item.text)}
+              >
+                <Pencil size="sm" />
+              </button>
+            )}
+          </div>
+        )}
+        {itemRetrying && (
+          <div className="chat-edit-conflict" role="alert">
+            <span>{t("chat.editUndoes")}</span>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onClick={() => {
+                actions.cancelRetry();
+                actions.goBack(item.id);
+              }}
+            >
+              {t("common.retry")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={actions.cancelRetry}>
+              {t("common.cancel")}
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // `live`: in the running turn, steps show what they made under them and keep a stable single-line slot; `latest`: the
   // frontier tool group shows the latest single step while ticking and morphs into "Thinking" once `thinking` (`quiet`)
@@ -583,7 +592,11 @@ const Turn = memo(function Turn({
         <TurnError
           key={item.id}
           item={item}
-          retry={isLatestUserTurn && turn.user && Number(item.id) > Number(turn.user.id) && !busy ? () => (hasChangesAfter ? actions.startRetry(turn.user!.id) : actions.goBack(turn.user!.id)) : undefined}
+          retry={
+            isLatestUserTurn && turn.user && Number(item.id) > Number(turn.user.id) && !busy
+              ? () => (latestChangesId > Number(turn.user!.id) ? actions.startRetry(turn.user!.id) : actions.goBack(turn.user!.id))
+              : undefined
+          }
           agent={agent}
           afterLimitScheduled={afterLimitScheduled}
           onScheduleLimit={actions.scheduleLimit}
@@ -596,6 +609,8 @@ const Turn = memo(function Turn({
       ) : (
         <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
       )
+    ) : item.kind === "user" ? (
+      userMessage(item)
     ) : item.kind === "changes" ? (
       <TurnChanges key={item.id} item={item} root={root} busy={busy} onUndo={actions.undo} onDiff={actions.diff} onOpenFile={onOpenFile} />
     ) : item.kind === "skill" ? (
@@ -637,13 +652,22 @@ const Turn = memo(function Turn({
   const took = duration(since, lastAt(turn.entries));
   const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
   const { files: made, times: madeTimes } = collectStepFiles(workTools);
+  // Keep terminal error/limit outcomes visible below folded work when a long interrupted turn is collapsed.
+  const isTerminalNote = (each: Entry) => !Array.isArray(each) && each.kind === "note" && Boolean(each.about) && each.about !== "stopped" && each.about !== "retrying";
+  const foldLongInterrupted = work.length > 0 && !final.length && workTools.length > 40;
+  let splitErrorAt = work.length;
+  if (foldLongInterrupted) {
+    while (splitErrorAt > 0 && isTerminalNote(work[splitErrorAt - 1]!)) splitErrorAt -= 1;
+  }
+  const foldedWork = foldLongInterrupted ? work.slice(0, splitErrorAt) : work;
+  const trailingErrors = foldLongInterrupted ? work.slice(splitErrorAt) : [];
   return (
     <article className="agent-turn">
       {turn.user && userMessage(turn.user)}
-      {/* No answer at the end (stopped, failed): the work is what there is, open, as OhMyGame's. */}
+      {/* No answer at the end (stopped, failed): keep short work open, but fold huge interrupted turns so thousands of steps don't flood the DOM while preserving terminal errors. */}
       {stopped && work.every((each) => !Array.isArray(each) && each.kind === "note") ? (
         <div className="stopped-work-note">{t("chat.stoppedBefore")}</div>
-      ) : work.length > 0 && !final.length ? (
+      ) : work.length > 0 && !final.length && workTools.length <= 40 ? (
         <section className="work-activity work-activity-stopped">
           <div className="work-summary work-summary-stopped">
             <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
@@ -651,7 +675,7 @@ const Turn = memo(function Turn({
           <div className="work-items">{work.map((each) => entry(each, false))}</div>
         </section>
       ) : (
-        work.length > 0 && (
+        foldedWork.length > 0 && (
           <LazyDetails
             className="work-activity"
             summary={
@@ -661,10 +685,11 @@ const Turn = memo(function Turn({
               </summary>
             }
           >
-            {() => <div className="work-items">{work.map((each) => entry(each, false))}</div>}
+            {() => <div className="work-items">{foldedWork.map((each) => entry(each, false))}</div>}
           </LazyDetails>
         )
       )}
+      {trailingErrors.length > 0 && <div className="work-items">{trailingErrors.map((each) => entry(each, false))}</div>}
       {made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia} />}
       {final.length > 0 ? (
         <FinalResponse
@@ -788,11 +813,11 @@ type ChatTurn = {
   switched?: ChatItem & { kind: "switched" };
 };
 
-/** The chat by turns: each message the person sent, with what came after it; rewinds and agent switches sit between turns. */
+/** The chat by turns: each message the person sent, with what came after it; mid-turn steered messages stay inside their active turn, while rewinds and agent switches sit between turns. */
 function turnsOf(entries: Entry[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const item of entries) {
-    if (!Array.isArray(item) && item.kind === "user") turns.push({ user: item, entries: [] });
+    if (!Array.isArray(item) && item.kind === "user" && !item.steered) turns.push({ user: item, entries: [] });
     else if (!Array.isArray(item) && item.kind === "rewound") turns.push({ rewound: item, entries: [] });
     else if (!Array.isArray(item) && item.kind === "switched") turns.push({ switched: item, entries: [] });
     else if (turns.length) turns.at(-1)!.entries.push(item);

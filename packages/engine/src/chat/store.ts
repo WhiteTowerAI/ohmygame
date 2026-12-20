@@ -179,6 +179,53 @@ function cloneMeta(meta: ChatMeta): ChatMeta {
   };
 }
 
+export interface ChatMetaSummary {
+  meta: ChatMeta;
+  updatedAt: string;
+}
+
+export interface ChatUsageItem {
+  id: string;
+  at: string;
+  kind: ChatItem["kind"];
+  steered?: boolean;
+  agent?: string;
+  model?: string;
+  usage?: Extract<ChatItem, { kind: "usage" }>["usage"];
+}
+
+export interface ChatUsageView {
+  agent: string;
+  model?: string;
+  updatedAt: string;
+  items: ChatUsageItem[];
+}
+
+function toMetaSummary(id: string, state: ParsedChatState): ChatMetaSummary | undefined {
+  if (!isValidMeta(id, state.meta)) return undefined;
+  return { meta: cloneMeta(state.meta), updatedAt: state.updatedAt };
+}
+
+function toUsageView(id: string, state: ParsedChatState): ChatUsageView | undefined {
+  if (!isValidMeta(id, state.meta)) return undefined;
+  const items: ChatUsageItem[] = [];
+  for (const item of state.items.values()) {
+    items.push({
+      id: item.id,
+      at: item.at,
+      kind: item.kind,
+      ...(item.kind === "user" && item.steered ? { steered: true } : {}),
+      ...(item.kind === "usage" ? { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), usage: { ...item.usage } } : {}),
+    });
+  }
+  return {
+    agent: state.meta.agent,
+    ...(state.meta.model ? { model: state.meta.model } : {}),
+    updatedAt: state.updatedAt,
+    items,
+  };
+}
+
 function toStoredChat(id: string, state: ParsedChatState): StoredChat | undefined {
   if (!isValidMeta(id, state.meta)) return undefined;
   return {
@@ -198,7 +245,7 @@ function tailOf(buf: Buffer, end: number, appendNewline = false): Buffer {
   return Buffer.from(buf.subarray(start, end));
 }
 
-function foldChunk(
+function foldChunkState(
   target: string,
   cacheKey: string,
   id: string,
@@ -208,7 +255,7 @@ function foldChunk(
   baseOffset: number,
   state: ParsedChatState,
   cacheable: boolean,
-): StoredChat | undefined {
+): ParsedChatState | undefined {
   const rawChunk = checkLen > 0 ? buf.subarray(checkLen) : buf;
   const totalSize = baseOffset + rawChunk.length;
   // A crash mid-write can leave an unterminated trailing line; close it so the next append starts cleanly.
@@ -221,8 +268,8 @@ function foldChunk(
     } catch {}
     if (repaired) {
       applyLines(rawChunk.toString("utf8"), state);
-      const result = toStoredChat(id, state);
-      if (result && cacheable) {
+      const valid = isValidMeta(id, state.meta);
+      if (valid && cacheable) {
         chatFileCache.set(cacheKey, {
           ...state,
           sig: statSig(repaired),
@@ -233,7 +280,7 @@ function foldChunk(
       } else {
         chatFileCache.delete(cacheKey);
       }
-      return result;
+      return valid ? state : undefined;
     }
     // Could not repair trailing newline (e.g. read-only file): cache only complete `\n`-terminated lines and keep sig empty
     // so subsequent reads re-inspect the unterminated tail instead of skipping it.
@@ -248,9 +295,9 @@ function foldChunk(
       updatedAt: state.updatedAt,
     };
     applyLines(rawChunk.subarray(completeLen).toString("utf8"), snapshot);
-    const result = toStoredChat(id, snapshot);
+    const valid = isValidMeta(id, snapshot.meta);
     const completeOffset = baseOffset + completeLen;
-    if (result && cacheable && completeOffset > 0 && isValidMeta(id, state.meta)) {
+    if (valid && cacheable && completeOffset > 0 && isValidMeta(id, state.meta)) {
       chatFileCache.set(cacheKey, {
         ...state,
         sig: "",
@@ -261,12 +308,12 @@ function foldChunk(
     } else {
       chatFileCache.delete(cacheKey);
     }
-    return result;
+    return valid ? snapshot : undefined;
   }
 
   if (rawChunk.length > 0) applyLines(rawChunk.toString("utf8"), state);
-  const result = toStoredChat(id, state);
-  if (result && cacheable) {
+  const valid = isValidMeta(id, state.meta);
+  if (valid && cacheable) {
     chatFileCache.set(cacheKey, {
       ...state,
       sig: statSig(stat),
@@ -277,7 +324,7 @@ function foldChunk(
   } else {
     chatFileCache.delete(cacheKey);
   }
-  return result;
+  return valid ? state : undefined;
 }
 
 const file = (project: string, id: string) => path.join(project, CHATS_FOLDER, `${id}.jsonl`);
@@ -307,8 +354,7 @@ export function appendTurn(project: string, id: string, turn: TurnPoint): void {
   appendFileSync(file(project, id), `${JSON.stringify({ turn })}\n`);
 }
 
-/** Reads a chat back. A line that isn't JSON (a write cut short) is skipped; a newer format is refused. */
-export function readChat(project: string, id: string): StoredChat | undefined {
+function readChatState(project: string, id: string): ParsedChatState | undefined {
   const target = file(project, id);
   const cacheKey = path.resolve(target);
   let stat: BigIntStats;
@@ -325,7 +371,7 @@ export function readChat(project: string, id: string): StoredChat | undefined {
   // Fast cache hit: file stat unchanged -> 0 file reads and 0 JSON.parse.
   if (cached && cached.sig === sig) {
     chatFileCache.touch(cacheKey, cached);
-    return toStoredChat(id, cached);
+    return cached;
   }
 
   // Incremental append hit: same inode, file grew past our last complete `\n` offset, and prefix tail matches.
@@ -357,7 +403,7 @@ export function readChat(project: string, id: string): StoredChat | undefined {
       return undefined;
     }
     if (matched && fdStat) {
-      return foldChunk(target, cacheKey, id, fdStat, buf, checkLen, cached.offset, cached, true);
+      return foldChunkState(target, cacheKey, id, fdStat, buf, checkLen, cached.offset, cached, true);
     }
   }
 
@@ -377,7 +423,13 @@ export function readChat(project: string, id: string): StoredChat | undefined {
     return undefined;
   }
   const state: ParsedChatState = { meta: {}, items: new Map(), turns: new Map(), updatedAt: "" };
-  return foldChunk(target, cacheKey, id, fdStat, buf, 0, 0, state, buf.length === Number(fdStat.size));
+  return foldChunkState(target, cacheKey, id, fdStat, buf, 0, 0, state, buf.length === Number(fdStat.size));
+}
+
+/** Reads a chat back. A line that isn't JSON (a write cut short) is skipped; a newer format is refused. */
+export function readChat(project: string, id: string): StoredChat | undefined {
+  const state = readChatState(project, id);
+  return state ? toStoredChat(id, state) : undefined;
 }
 
 /** Removes a chat's record and its attached files folder when no surviving branch still references it. */
@@ -407,8 +459,7 @@ export function deleteChat(project: string, id: string): void {
   if (!referenced) rmSync(path.join(folder, id), { recursive: true, force: true });
 }
 
-/** Every chat in the project, newest activity first. */
-export function listChats(project: string): StoredChat[] {
+function listProjectChats<T extends { updatedAt: string }>(project: string, projectEntry: (id: string, state: ParsedChatState) => T | undefined): T[] {
   let names: string[];
   try {
     names = readdirSync(path.join(project, CHATS_FOLDER));
@@ -417,9 +468,28 @@ export function listChats(project: string): StoredChat[] {
   }
   return names
     .filter((name) => name.endsWith(".jsonl"))
-    .map((name) => readChat(project, name.slice(0, -".jsonl".length)))
-    .filter((chat): chat is StoredChat => chat !== undefined)
+    .map((name) => {
+      const id = name.slice(0, -".jsonl".length);
+      const state = readChatState(project, id);
+      return state ? projectEntry(id, state) : undefined;
+    })
+    .filter((chat): chat is T => chat !== undefined)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** Every chat's metadata in the project, newest activity first, without cloning transcript items. */
+export function listChatSummaries(project: string): ChatMetaSummary[] {
+  return listProjectChats(project, toMetaSummary);
+}
+
+/** Lightweight copied projection of chat timing/usage items, without cloning full transcript payloads or exposing cache internals. */
+export function listChatUsageViews(project: string): ChatUsageView[] {
+  return listProjectChats(project, toUsageView);
+}
+
+/** Every chat in the project, newest activity first. */
+export function listChats(project: string): StoredChat[] {
+  return listProjectChats(project, toStoredChat);
 }
 
 /** How much of the conversation a new session is told when it can't carry on in the agent's own. */

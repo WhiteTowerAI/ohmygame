@@ -13,11 +13,11 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { PROJECT_SKILLS, stageSkills } from "../skills/library.ts";
+import { PROJECT_SKILLS, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
-import { relativePath } from "../core/relative.ts";
+import { relativePath, shownPath } from "../core/relative.ts";
 import { readCodexPicture, saveCodexPicture } from "../generate/codex-image.ts";
 
 /**
@@ -618,11 +618,31 @@ class CodexSession {
     await this.#request("initialize", { clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" }, capabilities: { experimentalApi: true } });
     this.#notify("initialized");
     // OhMyGame's Skills and the ones for every project, copied to a folder Codex is told to look in too; a project's
-    // .agents/skills it reads itself. A Codex without `skills/extraRoots/set` goes on without them.
+    // .agents/skills it reads itself, and an identical user-level copy (`omg setup`) already enabled in Codex is skipped
+    // so Codex does not load two `ohmygame` Skills. A Codex without `skills/extraRoots/set` goes on without them.
     const skills = this.#skills;
     if (skills) {
+      const effectiveEnv = { ...process.env, ...this.#start.env };
       const own = path.join(this.#cwd, PROJECT_SKILLS);
-      if (stageSkills(skills.folders.filter((folder) => path.dirname(folder) !== own), skills.staging).length) await this.#request("skills/extraRoots/set", { extraRoots: [skills.staging] }).catch(() => {});
+      const candidates = skills.folders.filter((folder) => path.dirname(folder) !== own);
+      const nativeRoots = [
+        path.join(homeDir(effectiveEnv), PROJECT_SKILLS),
+        path.join(effectiveEnv.CODEX_HOME ?? path.join(homeDir(effectiveEnv), ".codex"), "skills"),
+      ];
+      const possibleDuplicates = candidates.filter((folder) => {
+        const name = path.basename(folder);
+        return nativeRoots.some((root) => sameSkillFolder(folder, path.join(root, name)));
+      });
+      let nativeSkills: Message[] | undefined;
+      if (possibleDuplicates.length) {
+        nativeSkills = await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => undefined);
+      }
+      const toStage = candidates.filter((folder) => {
+        if (!nativeSkills) return true;
+        const name = path.basename(folder);
+        return !nativeSkills.some((skill) => skill.name === name && sameSkillFolder(folder, path.dirname(String(skill.path))));
+      });
+      if (stageSkills(toStage, skills.staging).length) await this.#request("skills/extraRoots/set", { extraRoots: [skills.staging] }).catch(() => {});
     }
   }
 
@@ -1148,11 +1168,11 @@ class CodexSession {
         return this.#imageGeneration(item, completed);
       case "imageView": {
         const rawPath = typeof item.path === "string" ? item.path : undefined;
-        const rel = rawPath ? (path.isAbsolute(rawPath) ? relativePath(this.#cwd, rawPath) || "." : rawPath) : undefined;
-        const step: ChatStep = rel ? { action: "read", target: rel } : { action: "read" };
+        const shown = rawPath ? (path.isAbsolute(rawPath) ? shownPath(this.#cwd, rawPath) || "." : rawPath) : undefined;
+        const step: ChatStep = shown ? { action: "read", target: shown } : { action: "read" };
         // Codex's `imageView` item carries no `status` field (only `id` and `path`); fall back to completion state.
         const viewStatus = item.status == null ? (completed ? "done" : "running") : status(item.status);
-        return this.#sink.tool(item.id, rel ? `Read ${rel}` : "Read an image", viewStatus, undefined, step);
+        return this.#sink.tool(item.id, shown ? `Read ${shown}` : "Read an image", viewStatus, undefined, step);
       }
       // What a review found.
       case "exitedReviewMode":
