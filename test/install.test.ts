@@ -435,7 +435,7 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
       `codesign -dvv ${app}/Contents/Resources/omg/node`,
       `codesign ${sign} ${module}`,
       `codesign ${sign} ${app}/Contents/MacOS/omg`,
-      `codesign ${sign} ${app}`,
+      `codesign ${sign} --entitlements app.entitlements ${app}`,
       `codesign --verify --strict --deep ${app}`,
       `ditto -c -k --keepParent ${app} OhMyGame.zip`,
       "xcrun notarytool submit OhMyGame.zip --keychain-profile omg-notary --wait --output-format json",

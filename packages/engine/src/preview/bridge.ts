@@ -11,7 +11,28 @@ export const BRIDGE = `(() => {
   const host = window.__omgHost;
   if (window.__omgBridge || window.__omgPlaytest || (window.parent === window && !host)) return;
   window.__omgBridge = true;
-  const tell = (message) => (host ? host.post({ ohmygame: message.type, ...message }) : window.parent.postMessage({ ohmygame: message.type, ...message }, "*"));
+  const isAllowedHostOrigin = (origin) => {
+    if (!origin || origin === "null") return false;
+    try {
+      const parsed = new URL(origin);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      const h = parsed.hostname.toLowerCase();
+      return h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1" || h === location.hostname.toLowerCase();
+    } catch {
+      return false;
+    }
+  };
+  let hostOrigin;
+  try {
+    const refOrigin = document.referrer ? new URL(document.referrer).origin : "";
+    if (isAllowedHostOrigin(refOrigin)) hostOrigin = refOrigin;
+  } catch {}
+  const tell = (message) => {
+    const payload = { ohmygame: message.type, ...message };
+    if (host) return host.post(payload);
+    if (hostOrigin) return window.parent.postMessage(payload, hostOrigin);
+    if (message.type === "bridge") window.parent.postMessage(payload, "*");
+  };
   ${AUDIO_TAP_HELPER}
   // Recording what the person plays, when the page asks: the largest canvas, and the sound the game sends to any Web
   // Audio destination or same-origin/CORS <audio>/<video> (including sources created after recording starts), mixed
@@ -197,7 +218,12 @@ export const BRIDGE = `(() => {
   window.addEventListener("error", (event) => failed((event.error && event.error.stack) || event.message, event.filename ? event.filename.replace(location.origin, "") + ":" + event.lineno : undefined));
   window.addEventListener("unhandledrejection", (event) => failed(event.reason && typeof event.reason === "object" ? event.reason.stack || event.reason.message || event.reason : event.reason));
   if (host) window.addEventListener("omg-host", (event) => asked(event.detail));
-  else window.addEventListener("message", (event) => event.source === window.parent && asked(event.data));
+  else window.addEventListener("message", (event) => {
+    if (event.source !== window.parent || !isAllowedHostOrigin(event.origin)) return;
+    if (hostOrigin && event.origin !== hostOrigin) return;
+    hostOrigin = event.origin;
+    asked(event.data);
+  });
   tell({ type: "bridge" });
 })();
 `;
