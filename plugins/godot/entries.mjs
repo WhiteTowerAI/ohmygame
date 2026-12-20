@@ -199,7 +199,8 @@ async function exportWeb(host) {
   const run = async (own) => {
     const env = own ? homeEnvironment(host) : undefined;
     host.progress("Importing assets");
-    await host.run("godot", ["--headless", "--path", ".", "--import"], { timeoutMs: 300_000, ...(env ? { env } : {}) });
+    const imported = await host.run("godot", ["--headless", "--path", ".", "--import"], { timeoutMs: 300_000, ...(env ? { env } : {}) });
+    if (imported.exitCode !== 0) throw new Error(`Asset import failed (exit ${imported.exitCode}):\n${errorLines(imported.output).join("\n") || imported.output.slice(-3000)}`);
     host.progress("Exporting the web build");
     return host.run("godot", ["--headless", "--path", ".", "--export-release", PRESET, `${WEB_FOLDER}/index.html`], { timeoutMs: 600_000, ...(env ? { env } : {}) });
   };
