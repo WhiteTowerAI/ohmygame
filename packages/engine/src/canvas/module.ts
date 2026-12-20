@@ -4,7 +4,7 @@
 // Running nodes is `canvas gen`, in the generate module.
 import { randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { cp, copyFile, lstat, mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { cp, copyFile, lstat, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasEdge, CanvasNode } from "@omg/protocol";
@@ -22,7 +22,7 @@ import { chosenDesign } from "../project/paths.ts";
 import { projectRoot } from "../project/module.ts";
 import { UPLOADS } from "../core/server.ts";
 import { unzipFile } from "../core/zip.ts";
-import { relativePath } from "../core/relative.ts";
+import { isWithinPath, relativePath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
 
 const SETTLE_MS = 100;
@@ -735,21 +735,25 @@ export function canvasModule(): EngineModule {
               const uploaded = path.dirname(source) === uploads;
               const name = path.basename(uploaded ? input.names?.[index] || source : source);
               const info = await stat(source).catch(() => undefined);
+              const realSource = info ? await realpath(source).catch(() => undefined) : undefined;
+              const inProject = !uploaded && Boolean(realSource) && isWithinPath(root, realSource!);
               // A page's folder comes packed, its name ending in /.
               const packed = uploaded && (input.names?.[index] ?? "").endsWith("/");
               if (info?.isDirectory() && !uploaded) {
-                const { files, bytes } = await folderSize(source);
-                if (files > MAX_FOLDER_FILES) throw new EngineError("invalid_input", `${name} has more than ${MAX_FOLDER_FILES} files; put fewer on the canvas at once.`);
-                if (bytes > MAX_IMPORT_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_IMPORT_BYTES / 1024 ** 2} MB.`);
-                return { source, uploaded, name, type: "folder", packed: false };
+                if (!inProject) {
+                  const { files, bytes } = await folderSize(source);
+                  if (files > MAX_FOLDER_FILES) throw new EngineError("invalid_input", `${name} has more than ${MAX_FOLDER_FILES} files; put fewer on the canvas at once.`);
+                  if (bytes > MAX_IMPORT_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_IMPORT_BYTES / 1024 ** 2} MB.`);
+                }
+                return { source, realSource, inProject, uploaded, name, type: "folder", packed: false };
               }
               if (!info?.isFile()) throw new EngineError("invalid_input", `There is no file ${uploaded ? name : given}.`);
-              if (packed) return { source, uploaded, name: name.replace(/\/+$/, "") || "folder", type: "folder", packed: true };
+              if (packed) return { source, realSource, inProject: false, uploaded, name: name.replace(/\/+$/, "") || "folder", type: "folder", packed: true };
               const extension = path.extname(name).toLowerCase();
               const type = IMPORT_TYPES[assetKind(name) ?? ""] ?? (TEXT_FILES.has(extension) ? "document" : TABLE_FILES[extension] ? "table" : "file");
               if ((type === "document" || type === "table") && info.size > MAX_DOCUMENT_BYTES) throw new EngineError("invalid_input", `${name} is larger than 1 MB, too large for a ${type}.`);
-              if (info.size > MAX_IMPORT_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_IMPORT_BYTES / 1024 ** 2} MB.`);
-              return { source, uploaded, name, type, packed: false };
+              if (!inProject && info.size > MAX_IMPORT_BYTES) throw new EngineError("invalid_input", `${name} is larger than ${MAX_IMPORT_BYTES / 1024 ** 2} MB.`);
+              return { source, realSource, inProject, uploaded, name, type, packed: false };
             }),
           );
           const placed = (index: number) =>
@@ -761,8 +765,7 @@ export function canvasModule(): EngineModule {
               const pendingAssets: { editIndex: number; name: string; path: string }[] = [];
               for (const [index, file] of files.entries()) {
                 const title = file.name.replace(/\.[^.]+$/, "").slice(0, 200) || file.name;
-                const inside = path.relative(root, file.source);
-                let relative = !file.uploaded && !inside.startsWith("..") && !path.isAbsolute(inside) ? inside : undefined;
+                let relative = file.inProject && file.realSource ? path.relative(root, file.realSource) : undefined;
                 if (file.type === "document") {
                   const valid = relative ? await insideProjectFile(root, relative, false).catch(() => undefined) : undefined;
                   const direct = valid && (await lstat(valid.full).catch(() => undefined))?.isFile() ? valid.relative : undefined;
@@ -790,7 +793,7 @@ export function canvasModule(): EngineModule {
                   continue;
                 }
                 if (file.type === "file" || file.type === "folder") {
-                  if (!relative || !inside) {
+                  if (!relative) {
                     const target = await freeName(path.join(root, IMPORTED_FILES), file.name, file.type === "folder");
                     await mkdir(path.dirname(target), { recursive: true });
                     copied.push(target);

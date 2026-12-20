@@ -1,7 +1,7 @@
 // When a call waits for the person to say yes, and what they are asked: the rules, apart from how calls arrive (an
 // agent through the engine's address, a plugin through `host.call`).
 import type { CallResult, ConfirmBody, EntryDescriptor } from "@omg/protocol";
-import { isUnchangedPreview, type CallContext, type Entry } from "./entry.ts";
+import { isUnchangedPreview, type CallContext, type Cost, type Entry } from "./entry.ts";
 import { EngineError } from "./errors.ts";
 
 /**
@@ -31,15 +31,21 @@ export interface AskFirst {
   progress(message: string): void;
 }
 
+export interface AskFirstResult {
+  unchanged?: CallResult;
+  approved?: Cost;
+}
+
 /**
  * Asks the person in `chat` before `entry` runs, and throws when they say no. What it runs on goes on the card when the
  * entry can tell; a call that can't run (a model that isn't there) fails here, as nobody should say yes to it.
- * Returns a ready `CallResult` when `entry.preview` found nothing to change and no extra approval is needed.
+ * Returns `unchanged` when `entry.preview` found nothing to change and no extra approval is needed, or `approved` with
+ * the resolved `Cost` so the entry can verify nothing drifted before spending.
  */
-export async function askFirst(entry: Entry, input: unknown, context: CallContext & { chat: string }, options: AskFirst): Promise<CallResult | undefined> {
+export async function askFirst(entry: Entry, input: unknown, context: CallContext & { chat: string }, options: AskFirst): Promise<AskFirstResult | undefined> {
   const quiet = { ...context, progress: () => {} };
   const outcome = entry.preview ? await entry.preview(input, quiet) : undefined;
-  if (isUnchangedPreview(outcome) && !options.always) return outcome.unchanged;
+  if (isUnchangedPreview(outcome) && !options.always) return { unchanged: outcome.unchanged };
   const preview = outcome && !isUnchangedPreview(outcome) ? outcome : undefined;
   if (!preview && !options.always) return undefined;
   const cost = entry.cost
@@ -48,8 +54,8 @@ export async function askFirst(entry: Entry, input: unknown, context: CallContex
         return undefined;
       })
     : undefined;
-  // Nothing to spend and nothing to show: it just runs.
-  if (cost?.free && !preview) return undefined;
+  // Nothing to spend and nothing to show: it just runs, still carrying the free cost so run() catches free->paid drift.
+  if (cost?.free && !preview) return { approved: cost };
   const { risk, command } = entry.descriptor;
   const verb = risk === "public" ? "Make public" : risk !== "paid" ? "Allow" : "Spend credits";
   const shown = `omg ${command.join(" ")}`;
@@ -65,5 +71,5 @@ export async function askFirst(entry: Entry, input: unknown, context: CallContex
     signal: context.signal,
   });
   if (!yes) throw new EngineError("failed", `The person said no to ${shown} in the chat. Don't try this again unless they ask for it.`);
-  return undefined;
+  return cost ? { approved: cost } : undefined;
 }

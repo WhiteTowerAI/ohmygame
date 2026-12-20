@@ -752,16 +752,25 @@ export async function checkpointDiff(root: string, id: string, only?: { path: st
     changes = diff(stored.before, stored.after).filter((change) => !only || change.path === only.path);
   }
   if (only && !changes.length) throw new EngineError("not_found", `This turn didn't change ${only.path}.`);
+  const sizeOf = async (sha: string | undefined) => (sha ? (await lstat(objectFile(root, sha)).catch(() => undefined))?.size : undefined);
   const read = async (sha: string | undefined) => (sha ? await readFile(objectFile(root, sha)) : undefined);
   const result: FileDiff[] = [];
   for (const change of changes) {
     if (change.change === "renamed") {
-      const sha = stored.after[change.path];
-      const size = sha ? (await lstat(objectFile(root, sha)).catch(() => undefined))?.size : undefined;
+      const size = await sizeOf(stored.after[change.path]);
       result.push({ ...change, added: 0, removed: 0, bytes: size !== undefined ? { before: size, after: size } : {} });
       continue;
     }
-    const [before, after] = await Promise.all([read(stored.before[change.path]), read(stored.after[change.path])]);
+    const beforeSha = stored.before[change.path];
+    const afterSha = stored.after[change.path];
+    // Stat before reading so large media/binary artifacts (>1 MB) never load into RAM just to return `{ large: true }`.
+    const [beforeSize, afterSize] = await Promise.all([sizeOf(beforeSha), sizeOf(afterSha)]);
+    if ((beforeSize ?? 0) > MAX_DIFF_BYTES || (afterSize ?? 0) > MAX_DIFF_BYTES) {
+      const bytes = { ...(beforeSize !== undefined ? { before: beforeSize } : {}), ...(afterSize !== undefined ? { after: afterSize } : {}) };
+      result.push({ ...change, added: 0, removed: 0, large: true, bytes });
+      continue;
+    }
+    const [before, after] = await Promise.all([read(beforeSha), read(afterSha)]);
     result.push(compareBytes(change, before, after));
   }
   return result;

@@ -61,15 +61,78 @@ export const LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 export const MAX_DISPLAY_NAME = 120;
 export const MAX_SUMMARY = 500;
 
-/** The `name`, `description`, and optional UI metadata of a SKILL.md's front matter; undefined when it has none or no name. */
+/** The `name`, `description`, and optional UI metadata of a SKILL.md's front matter; undefined when it has none, no name, or SKILL.md is an unsupported interior symlink. */
 export function readSkill(folder: string): SkillMeta | undefined {
   let text: string;
   try {
-    text = readFileSync(path.join(folder, "SKILL.md"), "utf8");
+    const root = realpathSync(folder);
+    const skillPath = path.join(root, "SKILL.md");
+    const info = lstatSync(skillPath);
+    if (info.isSymbolicLink() || !info.isFile()) return undefined;
+    text = readFileSync(skillPath, "utf8");
   } catch {
     return undefined;
   }
   return readSkillText(text);
+}
+
+/** Recursively collects regular non-symlink files inside `root`, returning undefined if any interior symlink or unreadable entry is encountered. */
+function collectSkillFiles(root: string): { rel: string; size: number; full: string }[] | undefined {
+  const files: { rel: string; size: number; full: string }[] = [];
+  const walk = (dir: string, prefix: string): boolean => {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir).sort();
+    } catch {
+      return false;
+    }
+    for (const name of entries) {
+      if (name === ".DS_Store") continue;
+      const full = path.join(dir, name);
+      const rel = prefix ? `${prefix}/${name}` : name;
+      let info;
+      try {
+        info = lstatSync(full);
+      } catch {
+        return false;
+      }
+      if (info.isSymbolicLink()) return false;
+      if (info.isDirectory()) {
+        if (!walk(full, rel)) return false;
+      } else if (info.isFile()) {
+        files.push({ rel, size: info.size, full });
+      }
+    }
+    return true;
+  };
+  return walk(root, "") ? files : undefined;
+}
+
+/** True when both Skill folders have identical non-symlink regular file trees and byte-identical contents (including scripts and references). */
+export function sameSkillFolder(folderA: string, folderB: string): boolean {
+  try {
+    const rootA = realpathSync(folderA);
+    const rootB = realpathSync(folderB);
+    const skillA = path.join(rootA, "SKILL.md");
+    const skillB = path.join(rootB, "SKILL.md");
+    const aInfo = lstatSync(skillA);
+    const bInfo = lstatSync(skillB);
+    if (aInfo.isSymbolicLink() || !aInfo.isFile() || bInfo.isSymbolicLink() || !bInfo.isFile()) return false;
+    if (aInfo.size !== bInfo.size || !readFileSync(skillA).equals(readFileSync(skillB))) return false;
+    const filesA = collectSkillFiles(rootA);
+    const filesB = collectSkillFiles(rootB);
+    if (!filesA || !filesB || filesA.length !== filesB.length) return false;
+    for (let i = 0; i < filesA.length; i++) {
+      const a = filesA[i]!;
+      const b = filesB[i]!;
+      if (a.rel !== b.rel || a.size !== b.size) return false;
+      if (a.rel === "SKILL.md") continue;
+      if (!readFileSync(a.full).equals(readFileSync(b.full))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Parses leading YAML front matter (`--- ... ---`) into top-level fields, `metadata`, and the remaining Markdown body. */
@@ -422,9 +485,16 @@ export function stageSkills(folders: readonly string[], target: string): string[
   const staged: string[] = [];
   for (const folder of folders) {
     const name = path.basename(folder);
-    if (staged.includes(name) || !existsSync(path.join(folder, "SKILL.md"))) continue;
+    if (staged.includes(name)) continue;
     // The folder itself may be a link (a Skill linked in by hand); what's inside may not.
-    const root = realpathSync(folder);
+    let root: string;
+    try {
+      root = realpathSync(folder);
+      const skillInfo = lstatSync(path.join(root, "SKILL.md"));
+      if (skillInfo.isSymbolicLink() || !skillInfo.isFile()) continue;
+    } catch {
+      continue;
+    }
     cpSync(root, path.join(target, name), {
       recursive: true,
       filter: (source) => {

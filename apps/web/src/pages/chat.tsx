@@ -141,11 +141,15 @@ export interface ChatItemsStore {
   getStructureSnapshot(): ChatItem[];
 }
 
-class ChatItemsStoreImpl implements ChatItemsStore {
+export class ChatItemsStoreImpl implements ChatItemsStore {
   #raw: ChatItem[] = [];
   #standIn: ChatItem[] | undefined;
   #snapshot: ChatItem[];
   #structural: ChatItem[];
+  #epoch = 0;
+  #touched = new Map<string, number>();
+  #removed = new Map<string, number>();
+  #clearedRetryingEpoch = 0;
   #listeners = new Set<() => void>();
   #structureListeners = new Set<() => void>();
 
@@ -181,12 +185,30 @@ class ChatItemsStoreImpl implements ChatItemsStore {
   reset(standIn?: ChatItem[]): void {
     this.#raw = [];
     this.#standIn = standIn;
+    this.#touched.clear();
+    this.#removed.clear();
+    this.#clearedRetryingEpoch = 0;
+    this.#epoch += 1;
     this.#commit(true);
   }
 
-  mergeFromServer(serverItems: ChatItem[]): void {
+  /** Marks the start of a `chat_show` fetch so only SSE updates arriving after this boundary layer onto the snapshot. */
+  beginSync(): number {
+    this.#epoch += 1;
+    return this.#epoch;
+  }
+
+  mergeFromServer(serverItems: ChatItem[], sinceEpoch?: number): void {
     this.#standIn = undefined;
-    this.#raw = merge(serverItems, this.#raw);
+    const filteredServer =
+      sinceEpoch !== undefined
+        ? serverItems.filter((item) => {
+            if ((this.#removed.get(item.id) ?? 0) >= sinceEpoch) return false;
+            if (item.kind === "note" && item.about === "retrying" && this.#clearedRetryingEpoch >= sinceEpoch) return false;
+            return true;
+          })
+        : serverItems;
+    this.#raw = merge(filteredServer, this.#raw, sinceEpoch !== undefined ? (id) => (this.#touched.get(id) ?? 0) >= sinceEpoch : undefined);
     this.#commit(true);
   }
 
@@ -197,11 +219,16 @@ class ChatItemsStoreImpl implements ChatItemsStore {
   }
 
   upsert(item: ChatItem): void {
+    const isClearRetry = item.kind === "note" && item.about === "retrying" && !item.text;
+    if (isClearRetry) {
+      this.#removed.set(item.id, this.#epoch);
+      this.#touched.delete(item.id);
+    } else {
+      this.#removed.delete(item.id);
+      this.#touched.set(item.id, this.#epoch);
+    }
     const nextRaw = upsert(this.#raw, item);
-    const nextStandIn =
-      this.#standIn && item.kind === "note" && item.about === "retrying" && !item.text
-        ? upsert(this.#standIn, item)
-        : this.#standIn;
+    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, item) : this.#standIn;
     if (nextRaw === this.#raw && nextStandIn === this.#standIn) return;
     this.#raw = nextRaw;
     this.#standIn = nextStandIn;
@@ -209,6 +236,7 @@ class ChatItemsStoreImpl implements ChatItemsStore {
   }
 
   clearRetryingNotes(): void {
+    this.#clearedRetryingEpoch = this.#epoch;
     const isRetrying = (item: ChatItem) => item.kind === "note" && item.about === "retrying";
     let changed = false;
     if (this.#raw.some(isRetrying)) {
@@ -226,7 +254,13 @@ class ChatItemsStoreImpl implements ChatItemsStore {
     let next = this.#raw;
     for (const delta of batch) {
       if (delta.chat !== activeChat) continue;
-      const index = next.findIndex((item) => item.id === delta.item && item.kind === "agent");
+      let index = -1;
+      for (let i = next.length - 1; i >= 0; i--) {
+        if (next[i]!.id === delta.item && next[i]!.kind === "agent") {
+          index = i;
+          break;
+        }
+      }
       if (index === -1) {
         onMissing(delta.chat);
         continue;
@@ -237,6 +271,7 @@ class ChatItemsStoreImpl implements ChatItemsStore {
         continue;
       }
       if (next === this.#raw) next = [...this.#raw];
+      this.#touched.set(delta.item, this.#epoch);
       next[index] = { ...item, text: item.text.slice(0, delta.offset) + delta.text };
     }
     if (next === this.#raw) return;
@@ -393,24 +428,36 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     },
     [client, fail],
   );
+  const syncSeq = useRef(0);
+  const statusEpoch = useRef(0);
+  const queuedEpoch = useRef(0);
+  const laterEpoch = useRef(0);
   const resyncChat = useCallback(
     (chatId: string) => {
+      const seq = ++syncSeq.current;
+      const since = itemsStore.beginSync();
+      const s0 = statusEpoch.current;
+      const q0 = queuedEpoch.current;
+      const l0 = laterEpoch.current;
       void client
         .run("chat_show", { chat: chatId })
         .then((result) => {
-          if (currentRef.current !== chatId) return;
+          if (currentRef.current !== chatId || seq !== syncSeq.current) return;
           const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
-          itemsStore.mergeFromServer(data.items);
-          if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
-          setStatus(data.chat.status);
-          setQueued(data.chat.queued ?? []);
-          setLater(data.later ?? []);
+          itemsStore.mergeFromServer(data.items, since);
+          if (statusEpoch.current === s0) {
+            if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
+            setStatus(data.chat.status);
+          }
+          if (queuedEpoch.current === q0) setQueued(data.chat.queued ?? []);
+          if (laterEpoch.current === l0) setLater(data.later ?? []);
         })
         .catch(() => {});
     },
     [client, itemsStore],
   );
   useEffect(() => {
+    const seq = ++syncSeq.current;
     const useStandIn = standIn.current && current !== undefined && current === shownBefore?.chat;
     const createdBySend = Boolean(current && pendingStart.current?.chat === current);
     itemsStore.reset(useStandIn ? shownBefore!.items : undefined);
@@ -428,24 +475,30 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     let stopped = false;
     read.current = undefined;
     setLoadingChat(true);
+    const since = itemsStore.beginSync();
+    const s0 = statusEpoch.current;
+    const q0 = queuedEpoch.current;
+    const l0 = laterEpoch.current;
     void client
       .run("chat_show", { chat: current })
       .then((result) => {
-        if (stopped) return;
+        if (stopped || seq !== syncSeq.current) return;
         const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
-        // Events seen before (or while) reading may repeat what it says; items replace by id, text by offset.
-        itemsStore.mergeFromServer(data.items);
-        if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
-        setStatus(data.chat.status);
-        if (data.chat.status === "working" || data.chat.status === "waiting") clearStarting();
-        setQueued(data.chat.queued ?? []);
-        setLater(data.later ?? []);
+        // Events seen while reading may carry newer items or streaming text; server snapshot wins for older entries.
+        itemsStore.mergeFromServer(data.items, since);
+        if (statusEpoch.current === s0) {
+          if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
+          setStatus(data.chat.status);
+          if (data.chat.status === "working" || data.chat.status === "waiting") clearStarting();
+        }
+        if (queuedEpoch.current === q0) setQueued(data.chat.queued ?? []);
+        if (laterEpoch.current === l0) setLater(data.later ?? []);
         read.current = current;
         setLoadingChat(false);
         standIn.current = false;
       })
       .catch((cause: unknown) => {
-        if (!stopped) {
+        if (!stopped && seq === syncSeq.current) {
           itemsStore.clearStandIn();
           setLoadingChat(false);
         }
@@ -547,12 +600,18 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       }
       if (event.type === "chat.later") {
         flushDeltas();
-        if (data.chat === currentRef.current) setLater((data as ChatLaterEvent).later);
+        if (data.chat === currentRef.current) {
+          laterEpoch.current += 1;
+          setLater((data as ChatLaterEvent).later);
+        }
         return;
       }
       if (event.type === "chat.queue") {
         flushDeltas();
-        if (data.chat === currentRef.current) setQueued((data as ChatQueueEvent).queued);
+        if (data.chat === currentRef.current) {
+          queuedEpoch.current += 1;
+          setQueued((data as ChatQueueEvent).queued);
+        }
         return;
       }
       if (event.type === "chat.status") {
@@ -570,6 +629,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           return changed ? updated : list;
         });
         if (data.chat === currentRef.current) {
+          statusEpoch.current += 1;
           clearStarting();
           setStatus(next);
           if (next === "idle" || next === "off") itemsStore.clearRetryingNotes();
@@ -1345,25 +1405,76 @@ function InstallRow({ title, install }: { title: string; install: NonNullable<Ag
   );
 }
 
+function mergeOne(before: ChatItem, incoming: ChatItem): ChatItem {
+  // Never let a stale `running` client event overwrite a terminal tool state from the server snapshot.
+  if (before.kind === "tool" && incoming.kind === "tool" && before.status !== "running" && incoming.status === "running") return before;
+  // Never regress an answered confirmation or question back to unanswered.
+  if (before.kind === "confirm" && incoming.kind === "confirm" && before.answer !== undefined && incoming.answer === undefined) return before;
+  if (before.kind === "questions" && incoming.kind === "questions" && (before.answers !== undefined || before.skipped) && incoming.answers === undefined && !incoming.skipped) return before;
+  // A reply still streaming keeps the longer text when its item is resent shorter or empty.
+  if (incoming.kind === "agent" && before.kind === "agent" && before.text.length > incoming.text.length && before.text.startsWith(incoming.text)) {
+    return { ...incoming, text: before.text };
+  }
+  return incoming;
+}
+
 function upsert(list: ChatItem[], item: ChatItem): ChatItem[] {
   // Empty transient retry note signals that the retry recovered or ended (#977/#952).
   if (item.kind === "note" && item.about === "retrying" && !item.text) {
     return list.some((candidate) => candidate.id === item.id) ? list.filter((candidate) => candidate.id !== item.id) : list;
   }
-  const index = list.findIndex((candidate) => candidate.id === item.id);
+  const incomingNum = Number(item.id);
+  const last = list.length > 0 ? list[list.length - 1]! : undefined;
+  // O(1) append fast-path for monotonically increasing item IDs.
+  if (!last || (Number.isFinite(incomingNum) && incomingNum > Number(last.id))) {
+    return [...list, item];
+  }
+  let index = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]!.id === item.id) {
+      index = i;
+      break;
+    }
+  }
   if (index < 0) return [...list, item].sort(byId);
   const next = [...list];
-  // A reply still streaming keeps the text it has when its item is resent empty.
-  const before = list[index]!;
-  next[index] = item.kind === "agent" && before.kind === "agent" && before.text.length > item.text.length && before.text.startsWith(item.text) ? { ...item, text: before.text } : item;
+  next[index] = mergeOne(list[index]!, item);
   return next;
 }
 
-/** What the chat said when read, with anything newer the events already brought. */
-function merge(read: ChatItem[], seen: ChatItem[]): ChatItem[] {
-  let list = read;
-  for (const item of seen) list = upsert(list, item);
-  return list;
+/**
+ * Linear-time merge of an authoritative server snapshot (`read`) with newer SSE updates (`seen`).
+ * When `keepSeen` is supplied, only items touched after the snapshot request began are replayed on top of `read`.
+ */
+function merge(read: ChatItem[], seen: ChatItem[], keepSeen?: (id: string) => boolean): ChatItem[] {
+  if (seen.length === 0) return read;
+  const map = new Map<string, ChatItem>();
+  let lastId = -Infinity;
+  let needsSort = false;
+  for (const item of read) {
+    const n = Number(item.id);
+    if (n < lastId) needsSort = true;
+    lastId = n;
+    map.set(item.id, item);
+  }
+  for (const item of seen) {
+    if (keepSeen && !keepSeen(item.id)) continue;
+    if (item.kind === "note" && item.about === "retrying" && !item.text) {
+      map.delete(item.id);
+      continue;
+    }
+    const existing = map.get(item.id);
+    if (existing) {
+      map.set(item.id, mergeOne(existing, item));
+    } else {
+      const n = Number(item.id);
+      if (n < lastId) needsSort = true;
+      else lastId = n;
+      map.set(item.id, item);
+    }
+  }
+  const merged = Array.from(map.values());
+  return needsSort ? merged.sort(byId) : merged;
 }
 
 const byId = (a: ChatItem, b: ChatItem) => Number(a.id) - Number(b.id);

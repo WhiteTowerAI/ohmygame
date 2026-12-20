@@ -91,7 +91,7 @@ export default [
       const answer = await response.json().catch(() => ({}));
       if (!response.ok) {
         if (response.status === 401 || response.status === 403 || answer.error?.status === "PERMISSION_DENIED" || /API key not valid/i.test(answer.error?.message ?? ""))
-          throw new Error("Gemini turned the API key down: check it with omg plugin config gemini apiKey");
+          throw new Error("Gemini turned the API key down. Check Gemini in Settings → Providers.");
         if (response.status === 429) throw new Error("Gemini is limiting requests on this key for now; try again in a minute");
         throw new Error(`Gemini HTTP ${response.status}: ${String(answer.error?.message ?? "request failed").slice(0, 500)}`);
       }

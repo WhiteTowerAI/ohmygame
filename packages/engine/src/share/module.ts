@@ -212,7 +212,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const { url: cloudUrl, user } = cloud.ready();
       const before = await earlier(root, user.id, cloudUrl);
       const target = gameId ? await existingGame(gameId, context.signal) : undefined;
-      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true });
+      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true, install: false });
       const contents = await gameContents(root, built?.web);
       if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
       const temporary = await createArchiveTempDir(home, "share-");

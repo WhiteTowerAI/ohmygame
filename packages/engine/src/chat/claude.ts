@@ -9,7 +9,7 @@ import type { ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { stageSkills } from "../skills/library.ts";
+import { readSkill, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
@@ -201,12 +201,21 @@ const SKILLS_PLUGIN = "ohmygame";
  * of the chat's own (`--plugin-dir`), whose folder is a working directory too, so reading a Skill's files is no
  * request to reach outside the project. A Skill the project's .claude/skills has of the same name stays out.
  */
-function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills">): string[] {
+function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills" | "env">): string[] {
   const skills = start.skills;
   if (!skills?.folders.length) return [];
+  const effectiveEnv = { ...process.env, ...start.env };
   const own = path.join(start.cwd, ".claude", "skills");
+  const claudeHome = effectiveEnv.CLAUDE_CONFIG_DIR || path.join(homeDir(effectiveEnv), ".claude");
+  const userSkills = path.join(claudeHome, "skills");
   const staged = stageSkills(
-    skills.folders.filter((folder) => !existsSync(path.join(own, path.basename(folder), "SKILL.md"))),
+    skills.folders.filter((folder) => {
+      const name = path.basename(folder);
+      if (readSkill(path.join(own, name)) !== undefined) return false;
+      // Skip staging an exact duplicate of an up-to-date user-level Skill (e.g. `omg setup claude`).
+      if (sameSkillFolder(folder, path.join(userSkills, name))) return false;
+      return true;
+    }),
     path.join(skills.staging, "skills"),
   );
   if (!staged.length) return [];

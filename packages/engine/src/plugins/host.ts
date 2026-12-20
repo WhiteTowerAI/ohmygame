@@ -242,7 +242,6 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
   };
 
   const MAX_CALL_DEPTH = 8;
-  const callDepth = new WeakMap<CallContext, number>();
 
   /**
    * `host.call` from a plugin's entry (mayCall). What runs in a project runs in the one the plugin's entry runs in.
@@ -250,7 +249,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
    * came from, and outside a chat is refused.
    */
   const hostCall = async (name: string, manifest: Manifest, caller: Risk, wanted: string, given: unknown, context: CallContext, project: string | undefined, untrusted = false): Promise<CallResult> => {
-    const depth = callDepth.get(context) ?? 0;
+    const depth = context.callDepth ?? 0;
     if (depth >= MAX_CALL_DEPTH) throw new EngineError("invalid_input", `host.call: call depth exceeded (${MAX_CALL_DEPTH}); check for recursive plugin calls`);
     const { entry, ask: why } = mayCall(name, manifest, wanted, () => caller, "host.call", untrusted);
     const { scope, command } = entry.descriptor;
@@ -259,20 +258,21 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     if (scope === "project" && !project) throw new Error(`host.call: ${wanted} works on a project, and this call isn't in one`);
     const input = Default(entry.schema, given ?? {});
     catalog.validate(entry, input);
-    const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress };
-    callDepth.set(inner, depth + 1);
+    const inner: CallContext = { home, ...(project ? { cwd: project } : context.cwd ? { cwd: context.cwd } : {}), ...(context.chat ? { chat: context.chat } : {}), signal: context.signal, progress: context.progress, callDepth: depth + 1 };
     if (why === "ai" && !context.chat)
       throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which has your agent answer or work; let ${name} use your AI first (omg plugin ai ${name} --allow, or on its page in Plugins).`, { next: `omg plugin ai ${name} --allow` });
+    let approved: CallContext["approved"];
     if (context.chat) {
-      const unchanged = await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: why !== undefined, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
-      if (unchanged) return unchanged;
+      const approval = await askFirst(entry, input, { ...inner, chat: context.chat }, { ask, always: why !== undefined, asker: manifest.displayName ? wordsIn(manifest.displayName) : name, progress: context.progress });
+      if (approval?.unchanged) return approval.unchanged;
+      approved = approval?.approved;
     } else {
       const outcome = !why && entry.preview ? await entry.preview(input, inner) : undefined;
       if (isUnchangedPreview(outcome)) return outcome.unchanged;
       if (why || outcome)
         throw new EngineError("invalid_input", `${name} wanted to run omg ${command.join(" ")}, which needs someone to say yes first; plugins ask only in a chat. Run it yourself, or ask for it in a chat.`);
     }
-    return entry.run(input, inner);
+    return entry.run(input, approved ? { ...inner, approved } : inner);
   };
 
   /** A plugin's own folder for downloads and caches (`host.data`). */
@@ -347,7 +347,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             try {
               const value = await runner.for(realProject).run(spec.name, withDefaults(spec.input, input), {
                 signal: context.signal,
-                ...(project ? { project } : {}),
+                ...(realProject ? { project: realProject } : {}),
                 progress: context.progress,
                 fetch: (request, signal) => pluginFetch(name, manifest, request, signal, untrusted),
                 save: async (file, body, credit) => {

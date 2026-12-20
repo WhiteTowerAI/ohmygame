@@ -2707,8 +2707,8 @@ describe("generating", () => {
     expect(withCodex("init")).toMatchObject({ code: 0, stdout: "Made game a project." });
     expect(withCodex("gen", "image", "--help").stdout).toContain("Risk: paid");
     const models = withCodex("models", "image");
-    expect(models.stdout).toMatch(/^  codex\/codex-image  Codex Image  \(default\)$/m);
-    expect(models.stdout).toMatch(/^  antigravity\/antigravity-image  Antigravity Image$/m);
+    expect(models.stdout).toMatch(/^  codex\/codex-image  Codex Image  \(default\)  \[ratios: .+?; images: <=8\]$/m);
+    expect(models.stdout).toMatch(/^  antigravity\/antigravity-image  Antigravity Image  \[ratios: .+?; images: <=8\]$/m);
     expect(models.stdout).not.toContain("codex-cli/");
     expect(withCodex("gen", "image", "a ship", "--model", "codex/codex-image")).toMatchObject({ stderr: "", stdout: expect.stringMatching(/^Drew it with Codex Image:\n\.ohmygame\/media\/codex\/codex-.+\.png: 1 × 1 PNG, transparent background\.$/) });
     expect(withCodex("gen", "image", "a sunset", "--model", "antigravity/antigravity-image", "--aspect-ratio", "16:9")).toMatchObject({ stderr: "", stdout: expect.stringMatching(/^Drew it with Antigravity Image:\n\.ohmygame\/media\/antigravity\/antigravity-.+\.png: 64 × 36 PNG, no transparency\.$/) });
@@ -3066,4 +3066,45 @@ describe("omg mcp", () => {
       await new Promise((resolve) => each.once("exit", resolve));
     }
   }, 30_000);
+
+  test("Rust CLI and MCP stream >10 MiB JSON replies cleanly and do not duplicate validation issues", async () => {
+    const bigHome = path.join(home, "big-reply-home");
+    const bigPlugin = path.join(bigHome, "big-plugin");
+    mkdirSync(bigPlugin, { recursive: true });
+    writeFileSync(path.join(bigPlugin, "omg-plugin.json"), JSON.stringify({ name: "bigreply", version: "1.0.0", description: "Large response test plugin", entries: "./entries.mjs" }));
+    writeFileSync(
+      path.join(bigPlugin, "entries.mjs"),
+      `export default [{
+        name: "blob", summary: "Return an 11 MiB JSON payload", risk: "read", scope: "global",
+        input: { type: "object", properties: {}, additionalProperties: false },
+        run: async () => ({ text: "big", data: { blob: "x".repeat(11 * 1024 * 1024) } }),
+      }];`,
+    );
+    try {
+      expect(run({ home: bigHome, cwd: bigHome }, ["plugin", "add", bigPlugin, "--yes"]).code).toBe(0);
+      // 1. CLI --json parses an >10 MiB response without ureq's into_string 10 MiB failure.
+      const cliBig = await runAsync({ home: bigHome, cwd: bigHome }, ["bigreply", "blob", "--json"]);
+      expect(cliBig.code).toBe(0);
+      expect(JSON.parse(cliBig.stdout).result.data.blob.length).toBe(11 * 1024 * 1024);
+
+      // 2. MCP tools/call handles the same >10 MiB payload and does not duplicate validation issues.
+      const mcp = await session({ OMG_HOME: bigHome });
+      try {
+        await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "big-test", version: "1" } });
+        const mcpBig = await mcp.callTool("bigreply_blob", {});
+        expect(mcpBig.isError).toBeUndefined();
+        expect(mcpBig.structuredContent.blob.length).toBe(11 * 1024 * 1024);
+
+        const invalid = await mcp.callTool("jobs", { limit: 201 });
+        expect(invalid.isError).toBe(true);
+        const text = invalid.content[0].text as string;
+        expect(text.match(/limit/g)?.length).toBe(1);
+      } finally {
+        mcp.child.stdin!.end();
+        await new Promise((resolve) => mcp.child.once("exit", resolve));
+      }
+    } finally {
+      run({ home: bigHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
 });

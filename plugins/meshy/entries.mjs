@@ -162,7 +162,7 @@ async function call(host, url, init = {}) {
   const body = parsed && typeof parsed === "object" ? parsed : {};
   if (response.ok) return body;
   const message = typeof body.message === "string" ? body.message : "request failed";
-  if (response.status === 401) throw Object.assign(new Error("Meshy turned the API key down. Check it with `omg plugin config meshy apiKey <value>`."), { status: 401 });
+  if (response.status === 401) throw Object.assign(new Error("Meshy turned the API key down. Check Meshy in Settings → Providers."), { status: 401 });
   // 403 is moderation, an IP allowlist or the plan; Meshy's message says which.
   if (response.status === 402 || response.status === 403) throw Object.assign(new Error(`Meshy: ${message}`), { status: response.status });
   if (response.status === 429) throw Object.assign(new Error("Meshy is limiting requests; try again in a minute."), { status: 429 });

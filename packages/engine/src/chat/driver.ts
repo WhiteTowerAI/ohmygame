@@ -416,14 +416,19 @@ export function isSlashControlCommand(text: string): boolean {
   return Boolean(match && SLASH_CONTROL_COMMANDS.has(match[1]!.toLowerCase()));
 }
 
+const VIDEO_ATTACHMENT = /\.(?:mp4|mov|webm|mkv|avi|m4v)$/i;
+
 /** Said after the person's text, so the agent knows where what came with it is and can use it as files. */
 export function attachedNote(message: Pick<UserMessage, "images" | "files" | "folders">, cwd: string): string {
   const where = (files: string[]) => files.map((file) => relativePath(cwd, file)).join(", ");
   const files = message.files ?? [];
   const folders = message.folders ?? [];
+  const hasVideo = files.some((file) => VIDEO_ATTACHMENT.test(file));
   return (
     (message.images.length ? `\n\n(${message.images.length === 1 ? "A picture is" : `${message.images.length} pictures are`} attached, saved in the project at ${where(message.images)}.)` : "") +
-    (files.length ? `\n\n(${files.length === 1 ? "A file is" : `${files.length} files are`} attached, saved in the project at ${where(files)}. Read them as you need.)` : "") +
+    (files.length
+      ? `\n\n(${files.length === 1 ? "A file is" : `${files.length} files are`} attached, saved in the project at ${where(files)}. Read them as you need.${hasVideo ? " Keep any temporary extracted video frames in .tmp/ and never print raw base64 media to stdout." : ""})`
+      : "") +
     (folders.length ? `\n\n(${folders.length === 1 ? "A folder is" : `${folders.length} folders are`} attached, not copied: ${folders.map((folder) => shownPath(cwd, folder)).join(", ")}. Read what you need from ${folders.length === 1 ? "it" : "them"}.)` : "")
   );
 }

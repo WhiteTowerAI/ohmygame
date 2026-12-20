@@ -20,6 +20,10 @@ export interface CallContext {
   jobId?: string;
   /** True when the call came through the local network listener (a paired phone or tablet). */
   lan?: boolean;
+  /** Paid-entry cost approved in chat before running, used to prevent model/billing drift before dispatch. */
+  approved?: Cost;
+  /** Internal recursion depth across nested plugin `host.call` invocations; preserved across context copies. */
+  callDepth?: number;
 }
 
 /** Refuses a call from a paired LAN device for mutations that must run on this computer. */

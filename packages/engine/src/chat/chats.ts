@@ -23,7 +23,7 @@ import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
-import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChatSummaries, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { addProjectPermission, clearProjectPermissions, mcpToolName, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
@@ -159,6 +159,8 @@ interface Turn {
   pendingFiles: string[];
   /** Per-turn sha256 cache (`relPath\0size\0mtimeMs` -> hex), populated only on same-size collisions. */
   fileHashes: Map<string, string>;
+  /** Tool item IDs in this turn that currently hold media files, avoiding O(N) scans across thousands of steps. */
+  mediaItems: Set<string>;
   /** The person's message that started it, once added; and the agent's last mark for it. */
   user?: string;
   mark?: string;
@@ -495,14 +497,14 @@ export class Chats {
 
   /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
   list(project: string, archived = false, panel?: string): ChatSummary[] {
-    const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
+    const stored = listChatSummaries(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
     return stored.filter((chat) => !!chat.archivedAt === archived && chat.panel === panel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */
   find(project: string, id?: string): Chat | undefined {
     if (id === undefined) {
-      const latest = listChats(project).find((chat) => !chat.meta.archived && !chat.meta.panel);
+      const latest = listChatSummaries(project).find((chat) => !chat.meta.archived && !chat.meta.panel);
       return latest && this.find(project, latest.meta.id);
     }
     const known = this.#chats.get(key(project, id));
@@ -949,6 +951,7 @@ export class Chats {
         toolStarted: new Map(),
         pendingFiles: [],
         fileHashes: new Map(),
+        mediaItems: new Set(),
         retries: 0,
         progress,
         done: (error) => {
@@ -1776,9 +1779,10 @@ export class Chats {
 
   #hasVanishedTurnMedia(chat: Chat): boolean {
     const turn = chat.turn;
-    if (!turn) return false;
-    for (const item of turn.items.values()) {
-      if (item.kind !== "tool" || !item.files?.length) continue;
+    if (!turn || turn.mediaItems.size === 0) return false;
+    for (const id of turn.mediaItems) {
+      const item = turn.items.get(id);
+      if (!item || item.kind !== "tool" || !item.files?.length) continue;
       for (const file of item.files) {
         if (!statSync(path.join(chat.project, file), { throwIfNoEntry: false })?.isFile()) return true;
       }
@@ -1788,26 +1792,25 @@ export class Chats {
 
   /**
    * Prunes vanished media files and deduplicates identical copies (e.g. `--save-as` or `cp` from `.ohmygame/media/`
-   * into `assets/`) across the active turn's tool items. Saves any earlier items whose `files` changed and returns
-   * the reconciled `draft` (if given) so the caller saves `draft` once.
+   * into `assets/`) across the active turn's media-bearing tool items. Saves any earlier items whose `files` changed
+   * and returns the reconciled `draft` (if given) so the caller saves `draft` once.
    */
   #reconcileTurnMedia(chat: Chat, draft?: ToolChatItem): ToolChatItem | undefined {
     const turn = chat.turn;
     if (!turn) return draft;
+    if (turn.mediaItems.size === 0 && !draft?.files?.length) return draft;
     const tools: ToolChatItem[] = [];
     let sawDraft = false;
-    let anyFiles = false;
-    for (const item of turn.items.values()) {
-      if (item.kind !== "tool") continue;
+    for (const id of turn.mediaItems) {
+      const item = turn.items.get(id);
+      if (!item || item.kind !== "tool") continue;
       const current = draft && item.id === draft.id ? ((sawDraft = true), draft) : item;
-      if (current.files?.length) anyFiles = true;
       tools.push(current);
     }
-    if (draft && !sawDraft) {
-      if (draft.files?.length) anyFiles = true;
+    if (draft && !sawDraft && draft.files?.length) {
       tools.push(draft);
     }
-    if (!anyFiles) return draft;
+    if (!tools.length) return draft;
     const kept = reconcileMediaFiles(
       chat.project,
       tools.map((item) => ({ id: item.id, files: item.files ?? [] })),
@@ -1816,9 +1819,15 @@ export class Chats {
     for (const item of tools) {
       if (draft && item.id === draft.id) continue;
       const nextFiles = kept.get(item.id) ?? [];
+      if (nextFiles.length) turn.mediaItems.add(item.id);
+      else turn.mediaItems.delete(item.id);
       if (!sameStringList(item.files, nextFiles)) this.#save(chat, withFiles(item, nextFiles));
     }
-    return draft ? withFiles(draft, kept.get(draft.id) ?? []) : undefined;
+    if (!draft) return undefined;
+    const draftFiles = kept.get(draft.id) ?? [];
+    if (draftFiles.length) turn.mediaItems.add(draft.id);
+    else turn.mediaItems.delete(draft.id);
+    return withFiles(draft, draftFiles);
   }
 
   /** Non-empty when a chat in `project` is actively running and blocks folder rename/forget. */
@@ -1997,16 +2006,37 @@ export class Chats {
         const started = chat.turn?.toolStarted.get(id);
         if (status !== "running") chat.turn?.toolStarted.delete(id);
         const existing = chat.items.get(id);
-        const receipt = status !== "running" && detail && generationReceipt(step, detail);
+        const cleanDetail = detail ? stripEncodedMedia(detail) : undefined;
+        const receipt = status !== "running" && cleanDetail && generationReceipt(step, cleanDetail);
         const job = receipt && this.#generationJob(chat, receipt);
         const prevFiles = !job && existing?.kind === "tool" ? (existing.files ?? []) : [];
         const pending = !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
-        const produced = !job && status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started, this.#hasVanishedTurnMedia(chat)) : [];
+        const canMutateFiles = !step?.action || !READ_ONLY_STEP_ACTIONS.has(step.action);
+        const produced =
+          !job && status === "done"
+            ? producedMediaFiles(chat.project, step, cleanDetail, chat.turn?.startedAt, started, canMutateFiles && this.#hasVanishedTurnMedia(chat))
+            : [];
         const viewed = !job && status === "done" ? readImageFiles(chat.project, step) : [];
         const merged = uniqueLimited([...prevFiles, ...pending, ...produced, ...viewed], MAX_STEP_MEDIA);
-        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
+        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(cleanDetail ? { detail: shortened(cleanDetail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
         const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
-        const changed = this.#reconcileTurnMedia(chat, tool) ?? tool;
+        const shouldReconcile = tool.files?.length || (status !== "running" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0);
+        const changed = shouldReconcile ? (this.#reconcileTurnMedia(chat, tool) ?? tool) : tool;
+        if (changed.files?.length) chat.turn?.mediaItems.add(changed.id);
+        // Skip redundant identical running writes so noisy status ticks don't amplify `.jsonl` transcripts.
+        if (
+          existing?.kind === "tool" &&
+          existing.status === "running" &&
+          changed.status === "running" &&
+          existing.title === changed.title &&
+          existing.detail === changed.detail &&
+          sameStringList(existing.files, changed.files) &&
+          JSON.stringify(existing.step) === JSON.stringify(changed.step) &&
+          JSON.stringify(existing.generation) === JSON.stringify(changed.generation)
+        ) {
+          chat.turn?.progress(title);
+          return;
+        }
         this.#save(chat, changed);
         chat.turn?.progress(title);
       },
@@ -2025,10 +2055,8 @@ export class Chats {
         }
         // At a usage limit only on the agent's own subscription (never OhMyGame relay models) and when the turn itself
         // hit a limit (or reported a limit-related error), so stale cached 100% windows never misclassify network/403 errors.
-        const limitResets =
-          outcome.error && !outcome.signedOut && !isOwnModel(chat.meta.model ?? undefined) && (chat.turn?.limitHit || LIMIT_ERROR.test(outcome.error))
-            ? this.limitAt(chat.meta.agent)
-            : undefined;
+        const isLimitError = Boolean(outcome.error && !outcome.signedOut && !isOwnModel(chat.meta.model ?? undefined) && (chat.turn?.limitHit || LIMIT_ERROR.test(outcome.error)));
+        const limitResets = isLimitError ? this.limitAt(chat.meta.agent) : undefined;
         let reportedError = outcome.error;
         if (outcome.error) {
           const { text, diagnostics } = this.#failurePayload(chat, outcome.error, chat.turn?.retries ?? 0, outcome.diagnostics);
@@ -2036,7 +2064,7 @@ export class Chats {
           this.#add(chat, {
             kind: "note",
             text,
-            about: outcome.signedOut ? "signedOut" : limitResets ? "limit" : "error",
+            about: outcome.signedOut ? "signedOut" : isLimitError ? "limit" : "error",
             ...(limitResets ? { resets: new Date(limitResets).toISOString() } : {}),
             ...(diagnostics ? { diagnostics } : {}),
           });
@@ -2185,25 +2213,28 @@ export class Chats {
     clearTimeout(chat.idle);
     const agent = chat.agent;
     const turn = chat.turn;
+    const userStopped = Boolean(turn?.stopWanted);
     if (agent) {
       if (turn) {
-        const userStopped = Boolean(turn.stopWanted);
         clearTimeout(turn.stopTimer);
         turn.stopTimer = undefined;
         turn.stopWanted = true;
-        if (userStopped && !chat.closing) this.#markInterrupted(chat);
         agent.session.stop();
       }
       this.#clearRetrying(chat);
       this.#flush(chat);
       this.#closeQuestions(chat);
       this.#finishRunningTools(chat, "failed");
+      if (turn && userStopped && !chat.closing) {
+        this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
+        this.#markInterrupted(chat);
+      }
       chat.agent = undefined;
       this.#status(chat, "off");
       this.#endAgent(chat, agent.session);
     }
     await Promise.all(chat.endingAgents);
-    if (agent) turn?.done("The agent was stopped.");
+    if (agent) turn?.done(userStopped ? undefined : "The agent was stopped.");
     // Its copies of the Skills go with it; the next start makes them again. Not when a message has started the next
     // process meanwhile (a restart for changed settings): the folder is that one's now.
     if (agent && !chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
@@ -2358,6 +2389,13 @@ const key = (project: string, id: string) => `${project}\0${id}`;
 const now = () => new Date().toISOString();
 /** What a step returned, as long as a chat keeps it. */
 const DETAIL_LENGTH = 2_000;
+/** Collapses recognized inline base64 media payloads (data URIs or JSON `"type":"image"|"audio"` `"data"` blobs) before truncation. */
+function stripEncodedMedia(text: string): string {
+  if (!text.includes("base64,") && !text.includes('"data"')) return text;
+  return text
+    .replace(/data:(image|audio|video)\/([a-z0-9.+-]+);base64,[A-Za-z0-9+/=\s]{200,}/gi, (_m, kind, subtype) => `[${kind}/${subtype} data omitted]`)
+    .replace(/("type"\s*:\s*"(?:image|audio|video)"[^{}]{0,120}"data"\s*:\s*")([A-Za-z0-9+/=]{200,})(")/g, (_m, head, payload, tail) => `${head}[omitted ${payload.length} base64 chars]${tail}`);
+}
 const shortened = (text: string) => (text.length > DETAIL_LENGTH ? `${text.slice(0, DETAIL_LENGTH - 1)}…` : text);
 
 type ToolChatItem = ChatItem & { kind: "tool" };

@@ -336,12 +336,12 @@ export function createEngineServer(options: ServerOptions): Server {
     const state = options.jobs.start(
       name,
       async (signal, progress, jobId) => {
-        const unchanged = inChat
+        const approval = inChat
           ? await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {}, jobId }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress })
           : undefined;
-        if (unchanged) return unchanged;
+        if (approval?.unchanged) return approval.unchanged;
         signal.throwIfAborted();
-        const result = await entry.run(input, { ...base, signal, progress, jobId });
+        const result = await entry.run(input, { ...base, signal, progress, jobId, ...(approval?.approved ? { approved: approval.approved } : {}) });
         // Linked steps receive the files with the final job state. Keep live delivery for agents that omit the id.
         if (chat && !generation?.linked && result.files?.length) options.onChatFiles?.(chat, cwd, result.files);
         return result;

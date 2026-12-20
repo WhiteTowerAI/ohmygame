@@ -12,7 +12,7 @@ import { browserModule } from "../packages/engine/src/browser/module.ts";
 import { serveFile, streamFile } from "../packages/engine/src/core/files.ts";
 import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
 import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
-import { listPlaytests, parseSteps, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
+import { isConsoleError, listPlaytests, parseSteps, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
 import { checkDocs } from "../scripts/check-docs.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
@@ -2161,4 +2161,81 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       server.close();
     }
   });
+
+  test("play detects multiplayer console errors, allows portrait 4K within pixel budget, validates path before building, and spills oversized state", async () => {
+    expect(isConsoleError("error: boom")).toBe(true);
+    expect(isConsoleError("player 2: error: boom")).toBe(true);
+    expect(isConsoleError("player 2: warning: slow")).toBe(false);
+
+    // 1. Invalid external path fails BEFORE running package.json build.
+    const buildGuardGame = path.join(home, "build-guard-game");
+    mkdirSync(buildGuardGame, { recursive: true });
+    const marker = path.join(buildGuardGame, "built.marker");
+    writeFileSync(path.join(buildGuardGame, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(buildGuardGame, "package.json"),
+      JSON.stringify({
+        name: "build-guard",
+        scripts: { build: `node -e "require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')"` },
+      }),
+    );
+    await expect(client(buildGuardGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
+    expect(existsSync(marker)).toBe(false);
+
+    // 2. Viewport pixel budget: 3840x3840 exceeds 4K pixel budget; tall portrait height > 2160 within budget succeeds.
+    await expect(client(game).run("play", { width: 3840, height: 3840 })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("exceeds the 4K pixel budget") },
+    });
+    const portrait = await client(game).run("play", { width: 1080, height: 2200, settle: 50 });
+    expect(portrait.text).toContain("No errors.");
+
+    // 3. Oversized state spills to state.json while playtest_list loads it back, warning floods cannot hide console errors,
+    //    and a symlinked `.ohmygame/playtest` directory escaping the project is refused.
+    const bigGame = path.join(home, "big-state-game");
+    mkdirSync(bigGame, { recursive: true });
+    writeFileSync(path.join(bigGame, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(bigGame, "index.html"),
+      `<!doctype html><title>Big</title><script>
+        const params = new URLSearchParams(location.search);
+        if (params.get("flood") === "1") {
+          for (let i = 0; i < 55; i++) console.warn("noisy warning " + i);
+          console.error("real error after flood");
+        }
+        if (params.get("p") === "2") console.error("p2 failed to join");
+        window.__OHMYGAME_PLAYTEST__ = () => ({ blob: "x".repeat(600000) });
+      </script>`,
+    );
+    const single = await client(bigGame).run("play", { settle: 100 });
+    const singleData = single.data as { state?: { truncated?: boolean; bytes?: number; file?: string } };
+    expect(singleData.state).toMatchObject({ truncated: true, file: expect.stringMatching(/state\.json$/) });
+    expect(existsSync(singleData.state!.file!)).toBe(true);
+    expect((JSON.parse(readFileSync(singleData.state!.file!, "utf8")) as { blob?: string }).blob?.length).toBe(600_000);
+    const listed = await listPlaytests(bigGame, 1);
+    expect(listed[0]?.state).toEqual(singleData.state);
+
+    // 55 warnings followed by 1 error must evict a warning rather than dropping the error.
+    const flooded = await client(bigGame).run("play", { path: "/?flood=1", settle: 100 });
+    expect(flooded.text).not.toContain("No errors.");
+    expect(flooded.text).toContain("error: real error after flood");
+
+    // Multiplayer: player 2 emits console.error -> must NOT say "No errors."
+    const multi = await client(bigGame).run("play", { players: 2, path: "/?p=2", settle: 100 });
+    expect(multi.text).not.toContain("No errors.");
+    expect(multi.text).toContain("player 2: error: p2 failed to join");
+
+    // Symlinked `.ohmygame/playtest` escaping the project is rejected before writing or pruning.
+    const escapedGame = path.join(home, "escaped-playtest-game");
+    const outsidePlaytest = path.join(home, "outside-playtest");
+    mkdirSync(path.join(escapedGame, ".ohmygame"), { recursive: true });
+    mkdirSync(outsidePlaytest, { recursive: true });
+    writeFileSync(path.join(escapedGame, "ohmygame.json"), "{}");
+    writeFileSync(path.join(escapedGame, "index.html"), "<h1>hi</h1>");
+    if (linkIfAllowed(outsidePlaytest, path.join(escapedGame, ".ohmygame", "playtest"))) {
+      await expect(client(escapedGame).run("play", { settle: 50 })).rejects.toMatchObject({
+        body: { code: "invalid_input", message: expect.stringContaining(".ohmygame/playtest") },
+      });
+      expect(readdirSync(outsidePlaytest)).toEqual([]);
+    }
+  }, 60_000);
 });

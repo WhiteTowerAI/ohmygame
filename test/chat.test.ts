@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { discoverAgentCommands, INTERRUPTED_NOTICE, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
-import { clearHistory, forgetProjectHashes, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
+import { checkpointDiff, clearHistory, forgetProjectHashes, saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
-import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost } from "../packages/engine/src/chat/store.ts";
+import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, listChatSummaries, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost } from "../packages/engine/src/chat/store.ts";
 import { MAX_THINK_BUFFER, stripThinking, ThinkingStripper } from "../packages/engine/src/chat/thinking.ts";
 import { describeUsageRows, usageRows } from "../packages/engine/src/chat/usage.ts";
 import { mediaUsageRows, recordMediaUsage } from "../packages/engine/src/generate/usage.ts";
@@ -2617,5 +2617,42 @@ describe("chats", () => {
 
     finishTurn!();
     await planTurn;
+  });
+
+  test("listChatSummaries omits items, usageRows preserves turn duration across steered messages, and checkpointDiff skips reading >1 MB files", async () => {
+    const id = "fastsum1";
+    createChat(project, { id, agent: "fake", title: "Fast summary", createdAt: "2026-12-20T10:00:00.000Z" });
+    appendItem(project, id, { id: "u1", at: "2026-12-20T10:00:00.000Z", kind: "user", text: "build" });
+    appendItem(project, id, { id: "u2", at: "2026-12-20T10:00:10.000Z", kind: "user", text: "also polish", steered: true });
+    appendItem(project, id, { id: "a1", at: "2026-12-20T10:00:30.000Z", kind: "agent", text: "done" });
+    appendItem(project, id, {
+      id: "usage1",
+      at: "2026-12-20T10:00:30.000Z",
+      kind: "usage",
+      agent: "fake",
+      model: "fake-1",
+      usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, costUsd: 0.01 },
+    });
+
+    const summaries = listChatSummaries(project);
+    expect(summaries.find((entry) => entry.meta.id === id)?.meta).toMatchObject({ id, title: "Fast summary", agent: "fake" });
+    expect("items" in summaries[0]!).toBe(false);
+
+    // Turn duration measures from initial user prompt (10:00:00) to turn end (10:00:30) = 30s, not reset by steered u2 (10:00:10).
+    const rows = usageRows([project]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.durationMs).toBe(30_000);
+
+    // checkpointDiff guards >1 MB files with lstat() before reading contents.
+    const bigFile = path.join(project, "big.txt");
+    writeFileSync(bigFile, "a".repeat(1_100_000));
+    const before = await snapshot(project);
+    writeFileSync(bigFile, "b".repeat(1_200_000));
+    const after = await snapshot(project);
+    const cpId = await saveCheckpoint(project, before.files, after.files);
+    const diffs = await checkpointDiff(project, cpId, { path: "big.txt" });
+    expect(diffs).toEqual([
+      { path: "big.txt", change: "modified", added: 0, removed: 0, large: true, bytes: { before: 1_100_000, after: 1_200_000 } },
+    ]);
   });
 });

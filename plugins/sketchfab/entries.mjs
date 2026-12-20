@@ -98,7 +98,7 @@ async function call(host, url, token = false) {
     throw new Error(message.startsWith("Couldn't reach ") ? message : `Could not reach Sketchfab (${message})`);
   }
   if (response.status === 429) throw new Error("Sketchfab is limiting requests. Try again later.");
-  if (token && (response.status === 401 || response.status === 403)) throw new Error("Sketchfab didn't accept the API token. Copy it again from sketchfab.com/settings/password and run omg plugin config sketchfab apiToken <token>.");
+  if (token && (response.status === 401 || response.status === 403)) throw new Error("Sketchfab didn't accept the API token. Copy it again from sketchfab.com/settings/password and update it in Plugins → Sketchfab.");
   if (!response.ok) {
     const body = await response.json().catch(() => undefined);
     const said = text(body?.detail ?? body?.error, 300);

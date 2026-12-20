@@ -166,6 +166,8 @@ export function browserModule(): EngineModule {
               await browser.resize(project, tab, input.width, input.height, Boolean(call.chat));
             }
             let httpStatus: number | undefined;
+            tab.dialogs.length = 0;
+            tab.errors.length = 0;
             try {
               const response = await page.goto(target, { waitUntil: "domcontentloaded", timeout: 30_000 });
               httpStatus = response?.status();

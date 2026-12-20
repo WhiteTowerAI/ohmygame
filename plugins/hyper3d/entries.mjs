@@ -124,7 +124,7 @@ async function call(host, endpoint, init = {}) {
   const refused = body.error && !(Array.isArray(body.error) && !body.error.length);
   if (response.ok && !refused) return body;
   if (response.status === 401 || response.status === 403)
-    throw Object.assign(new Error("Hyper3D turned the API key down. Check it with `omg plugin config hyper3d apiKey <value>`."), { status: response.status });
+    throw Object.assign(new Error("Hyper3D turned the API key down. Check Hyper3D in Settings → Providers."), { status: response.status });
   if (response.status === 429 || body.error === "API_PARALLELISM_LIMIT_REACHED") {
     const retry = response.headers.get("retry-after");
     const ms = retry ? (/^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now()) : POLL_MS;

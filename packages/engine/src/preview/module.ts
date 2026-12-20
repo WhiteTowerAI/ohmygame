@@ -21,7 +21,7 @@ import { projectRoot } from "../project/module.ts";
 import { chosenSkill } from "../project/paths.ts";
 import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
 import { ensurePlayable } from "../project/web.ts";
-import { listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
+import { isConsoleError, listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
 import { BRIDGE, BRIDGE_PATH, BRIDGE_TAG } from "./bridge.ts";
 
 /** Resolves the folder served for `preview` and `playtest`: plugin build, else a Skill Studio's `sandbox/` when playable, else the project root. */
@@ -423,8 +423,8 @@ export function previewModule(): EngineModule {
         input: Type.Object({
           step: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 100, description: 'One step, e.g. "press Enter" or "hold Space+ArrowLeft 1500"; repeat in order' })),
           path: Type.String({ default: "/", description: "The page to open, relative to the project" }),
-          width: Type.Integer({ minimum: 200, maximum: 3840, default: 960, description: "Viewport width in pixels" }),
-          height: Type.Integer({ minimum: 200, maximum: 2160, default: 640, description: "Viewport height in pixels" }),
+          width: Type.Integer({ minimum: 150, maximum: 3840, default: 960, description: "Viewport width in pixels" }),
+          height: Type.Integer({ minimum: 150, maximum: 3840, default: 640, description: "Viewport height in pixels" }),
           settle: Type.Integer({ minimum: 0, maximum: 30_000, default: 1000, description: "Milliseconds to let the game start before the first step" }),
           engine: Type.Union([Type.Literal("chromium"), Type.Literal("webkit")], { default: "chromium", description: "Browser engine: chromium (default) or webkit (for Safari/iOS/macOS desktop checks)" }),
           record: Type.Boolean({ default: false, description: "Also record the playtest as a WebM video (with game audio by default; the first minute)" }),
@@ -432,16 +432,19 @@ export function previewModule(): EngineModule {
           players: Type.Integer({ minimum: 1, maximum: MAX_PLAYERS, default: 1, description: "Players, each in a browser of their own, for multiplayer games" }),
         }),
         async run(input, context) {
+          if (input.width * input.height > 3840 * 2160) {
+            throw new EngineError("invalid_input", `Viewport ${input.width}×${input.height} exceeds the 4K pixel budget (3840×2160).`);
+          }
+          const trimmed = input.path.trim();
+          if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//")) {
+            throw new EngineError("invalid_input", "path must be relative to the project preview, not an external URL.");
+          }
           const steps = parseSteps(input.step ?? [], input.players);
           const root = await projectRoot(context.cwd ?? process.cwd());
           const build = await ensurePlayable(home, catalog, root, context);
           const servedFolder = await servedFolderOf(root, build);
           const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
           const base = new URL(preview.url);
-          const trimmed = input.path.trim();
-          if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) || trimmed.startsWith("//")) {
-            throw new EngineError("invalid_input", "path must be relative to the project preview, not an external URL.");
-          }
           const target = new URL(trimmed.replace(/^\/*/, ""), base);
           if (target.origin !== base.origin) {
             throw new EngineError("invalid_input", "path must stay on the project preview origin.");
@@ -513,7 +516,7 @@ const clip = (text: string) => (text.length > 1000 ? `${text.slice(0, 1000)}… 
 /** Errors, where it stopped and the game's state, as lines. */
 function describeReport(report: PlayReport): string[] {
   const section = (title: string, lines: string[]) => (lines.length ? [`${title} (${lines.length}):`, ...lines.map((line) => `  ${line}`)] : []);
-  const clean = !report.stoppedAt && !report.errors.length && !report.failedRequests.length && !report.console.some((line) => line.startsWith("error"));
+  const clean = !report.stoppedAt && !report.errors.length && !report.failedRequests.length && !report.console.some(isConsoleError);
   return [
     ...(clean ? ["No errors."] : []),
     ...(report.stoppedAt ? [`Stopped at ${report.stoppedAt}. The last screenshot shows where.`] : []),
@@ -521,7 +524,11 @@ function describeReport(report: PlayReport): string[] {
     ...section("Failed loads", report.failedRequests),
     ...section("Console", report.console),
     ...(report.rooms ? [`Rooms: ${report.rooms}`] : []),
-    ...(report.state === undefined ? [] : report.players ? (report.state as unknown[]).map((state, at) => `Player ${at + 1}'s state: ${clip(JSON.stringify(state) ?? "none")}`) : [`Game state: ${JSON.stringify(report.state)}`]),
+    ...(report.state === undefined
+      ? []
+      : report.players && Array.isArray(report.state)
+        ? (report.state as unknown[]).map((state, at) => `Player ${at + 1}'s state: ${clip(JSON.stringify(state) ?? "none")}`)
+        : [`Game state: ${clip(JSON.stringify(report.state) ?? "none")}`]),
     ...describeDiagnostics(report),
     ...(report.video ? [describeRecording(report)] : report.noVideo ? [`No recording: ${report.noVideo}.`] : []),
   ];

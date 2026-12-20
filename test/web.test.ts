@@ -2154,6 +2154,62 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(keyFromAssets).toBe(keyFromChat);
     expect(keyFromAssets).not.toContain("still_theme");
     expect(stillCacheKey("/v1/files?root=%2Fproj&path=hero.glb", "fallback-v1")).toContain("v=fallback-v1");
+
+    // ChatItemsStoreImpl merges 5,000 items linearly, prevents stale running tools / unanswered confirms from overwriting terminal server states,
+    // and chatTurns keeps steered user messages inside their active turn instead of splitting into a synthetic turn.
+    const { ChatItemsStoreImpl } = await loadTsx<{
+      ChatItemsStoreImpl: new (standIn?: ChatItem[]) => {
+        upsert(item: ChatItem): void;
+        beginSync(): number;
+        mergeFromServer(serverItems: ChatItem[], sinceEpoch?: number): void;
+        getSnapshot(): ChatItem[];
+      };
+    }>("../apps/web/src/pages/chat.tsx");
+    const store = new ChatItemsStoreImpl();
+    store.upsert({ id: "t1", at: "2026-12-20T00:00:01Z", kind: "tool", title: "Build", status: "running" });
+    store.upsert({ id: "c1", at: "2026-12-20T00:00:02Z", kind: "confirm", title: "Publish?", always: false });
+    const epoch = store.beginSync();
+    store.upsert({ id: "live-after", at: "2026-12-20T00:00:10Z", kind: "agent", text: "streaming live" });
+
+    const serverItems: ChatItem[] = [
+      { id: "t1", at: "2026-12-20T00:00:01Z", kind: "tool", title: "Build", status: "done", detail: "ok" },
+      { id: "c1", at: "2026-12-20T00:00:02Z", kind: "confirm", title: "Publish?", always: false, answer: "yes" },
+    ];
+    for (let i = 0; i < 5000; i++) {
+      serverItems.push({ id: `bulk-${i}`, at: "2026-12-20T00:00:03Z", kind: "tool", title: `Step ${i}`, status: "done" });
+    }
+    store.mergeFromServer(serverItems, epoch);
+    const merged = store.getSnapshot();
+    expect(merged).toHaveLength(5003);
+    expect(merged.find((item) => item.id === "t1")).toMatchObject({ status: "done", detail: "ok" });
+    expect(merged.find((item) => item.id === "c1")).toMatchObject({ answer: "yes" });
+    expect(merged.find((item) => item.id === "live-after")).toMatchObject({ text: "streaming live" });
+
+    store.upsert({ id: "t1", at: "2026-12-20T00:00:01Z", kind: "tool", title: "Build", status: "running" });
+    store.mergeFromServer(serverItems);
+    expect(store.getSnapshot().find((item) => item.id === "t1")).toMatchObject({ status: "done" });
+
+    // A retrying note cleared via SSE while a snapshot fetch is in flight must not be resurrected by the delayed snapshot.
+    const retryEpoch = store.beginSync();
+    store.upsert({ id: "retry-1", at: "2026-12-20T00:00:11Z", kind: "note", about: "retrying", text: "" });
+    store.mergeFromServer(
+      [...serverItems, { id: "retry-1", at: "2026-12-20T00:00:11Z", kind: "note", about: "retrying", text: "Retrying (1/3)" }],
+      retryEpoch,
+    );
+    expect(store.getSnapshot().some((item) => item.id === "retry-1")).toBe(false);
+
+    const steeredTurns = chatTurns(
+      [
+        { id: "u1", at: switchAt, kind: "user", text: "make game" },
+        { id: "s1", at: switchAt, kind: "tool", title: "Edit", status: "done" },
+        { id: "u2", at: switchAt, kind: "user", text: "also add sound", steered: true },
+        { id: "a1", at: switchAt, kind: "agent", text: "Done." },
+      ],
+      new Set(),
+    );
+    expect(steeredTurns).toHaveLength(1);
+    expect(steeredTurns[0]?.user?.id).toBe("u1");
+    expect(steeredTurns[0]?.entries).toHaveLength(3);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

@@ -108,7 +108,7 @@ async function call(host, url, init = {}) {
   if (response.ok) return response;
   const parsed = await response.json().catch(() => null);
   const body = parsed && typeof parsed === "object" ? parsed : {};
-  if (response.status === 401 || response.status === 403) throw httpError(response.status, "OpenRouter turned the API key down. Check it with `omg plugin config openrouter apiKey <value>`.");
+  if (response.status === 401 || response.status === 403) throw httpError(response.status, "OpenRouter turned the API key down. Check OpenRouter in Settings → Providers.");
   if (response.status === 402) throw httpError(response.status, "OpenRouter says the account has no credits left.");
   if (response.status === 429) throw httpError(response.status, "OpenRouter is limiting requests; try again in a minute.");
   const message = body.error?.message ?? body.message;
