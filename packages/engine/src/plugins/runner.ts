@@ -44,6 +44,18 @@ const encode = async (init) => {
   headers["content-type"] = request.headers.get("content-type");
   return { headers, body: new Uint8Array(await request.arrayBuffer()) };
 };
+const describeError = (cause, phase) => {
+  const base = cause instanceof Error ? cause.message : String(cause);
+  if (cause && typeof cause === "object" && cause.code === "ERR_ACCESS_DENIED") {
+    const target = typeof cause.resource === "string" && cause.resource ? " (" + cause.resource + ")" : "";
+    const perm = typeof cause.permission === "string" && cause.permission ? cause.permission : "fs";
+    const detail = phase === "load"
+      ? "only files inside the plugin folder are readable; runtime imports must not rely on unbundled node_modules"
+      : perm + " is limited to the plugin folder, host.data, and host.project; use host.read/host.list for project files and bundle runtime dependencies";
+    return base + target + " [plugin sandbox " + phase + ": " + detail + "]";
+  }
+  return base;
+};
 let byName = new Map();
 process.on("message", async (message) => {
   if (message.type === "answer") {
@@ -98,15 +110,6 @@ process.on("message", async (message) => {
     },
     call: (entry, input = {}) => ask({ type: "call", run, entry: String(entry), input }),
   };
-  const describeError = (cause, phase) => {
-    const base = cause instanceof Error ? cause.message : String(cause);
-    if (cause && typeof cause === "object" && cause.code === "ERR_ACCESS_DENIED") {
-      const target = typeof cause.resource === "string" && cause.resource ? " (" + cause.resource + ")" : "";
-      const perm = typeof cause.permission === "string" && cause.permission ? cause.permission : "fs";
-      return base + target + " [plugin sandbox " + phase + ": " + perm + " is limited to the plugin folder, host.data, and host.project; use host.read/host.list for project files and bundle runtime dependencies]";
-    }
-    return base;
-  };
   try {
     const entry = byName.get(message.entry);
     if (!entry) throw new Error("No entry " + message.entry);
@@ -127,11 +130,7 @@ try {
     return typeof run === "function" ? rest : { ...rest, run: "missing" };
   }) });
 } catch (cause) {
-  const base = cause instanceof Error ? cause.message : String(cause);
-  const msg = cause && typeof cause === "object" && cause.code === "ERR_ACCESS_DENIED"
-    ? base + (typeof cause.resource === "string" && cause.resource ? " (" + cause.resource + ")" : "") + " [plugin sandbox load: only files inside the plugin folder are readable; runtime imports must not rely on unbundled node_modules]"
-    : base;
-  process.send({ type: "broken", message: msg }, () => process.exit(1));
+  process.send({ type: "broken", message: describeError(cause, "load") }, () => process.exit(1));
 }
 `;
 

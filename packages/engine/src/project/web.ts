@@ -160,10 +160,16 @@ export async function ensurePlayable(
   if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
   const key = await realpath(root).catch(() => path.resolve(root));
   const wantInstall = options.install ?? true;
+  let installing = false;
   while (true) {
     if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
     const existing = building.get(key);
-    if (!existing) break;
+    if (!existing) {
+      installing = wantInstall && (await needsBuildInstall(root));
+      if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
+      if (building.has(key)) continue;
+      break;
+    }
     if (!wantInstall && existing.installing) {
       // Never let a no-install caller join or keep alive an active dependency installation.
       await waitForSettlement(existing.promise, context.signal);
@@ -181,10 +187,6 @@ export async function ensurePlayable(
       throw cause;
     }
   }
-  const installing = wantInstall && (await needsBuildInstall(root));
-  if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
-  // Re-check after awaiting `needsBuildInstall`: another caller may have started while we checked.
-  if (building.has(key)) return ensurePlayable(home, catalog, root, context, options);
   const controller = new AbortController();
   const entry: InFlightBuild = {
     promise: undefined!,

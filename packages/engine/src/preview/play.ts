@@ -647,17 +647,14 @@ async function safePlaytestDir(root: string, create: boolean): Promise<string> {
   const runsInfo = await lstat(runs).catch(() => undefined);
   if (runsInfo) {
     if (runsInfo.isSymbolicLink() || !runsInfo.isDirectory()) throw new EngineError("invalid_input", ".ohmygame/playtest must be a folder inside the project.");
-    const runsReal = await realpath(runs);
-    if (!isWithinPath(rootReal, runsReal)) throw new EngineError("invalid_input", ".ohmygame/playtest must stay inside the project.");
-    return runsReal;
-  }
-  if (create) {
+  } else if (create) {
     await mkdir(runs);
-    const runsReal = await realpath(runs);
-    if (!isWithinPath(rootReal, runsReal)) throw new EngineError("invalid_input", ".ohmygame/playtest must stay inside the project.");
-    return runsReal;
+  } else {
+    return runs;
   }
-  return runs;
+  const runsReal = await realpath(runs);
+  if (!isWithinPath(rootReal, runsReal)) throw new EngineError("invalid_input", ".ohmygame/playtest must stay inside the project.");
+  return runsReal;
 }
 
 /** Keeps the latest completed runs' screenshots only, never counting or deleting active runs or symlinks. */

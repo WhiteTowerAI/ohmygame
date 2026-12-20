@@ -81,12 +81,14 @@ const maxOf = (property: Properties[string] | undefined): number | undefined => 
   const limit = property as { maxItems?: number } | undefined;
   return limit ? (typeof limit.maxItems === "number" ? limit.maxItems : undefined) : 0;
 };
+const literalValues = (property: Properties[string] | undefined): unknown[] | undefined =>
+  property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
 const choices = (property: Properties[string] | undefined): string[] | undefined => {
-  const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
+  const values = literalValues(property);
   return values?.length && values.every((value) => typeof value === "string") ? (values as string[]) : undefined;
 };
 const numericChoices = (property: Properties[string] | undefined): number[] | undefined => {
-  const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
+  const values = literalValues(property);
   return values?.length && values.every((value) => typeof value === "number") ? (values as number[]) : undefined;
 };
 

@@ -441,6 +441,33 @@ function uniqueStrings(values: readonly string[], fallback: readonly string[]): 
   return set.length ? set : [...fallback];
 }
 
+function modelConstraints<T extends { id: string }>(
+  models: readonly T[],
+  specOf: (item: T) => { properties: Record<string, unknown>; forbidden: string[] },
+): Record<string, unknown>[] | undefined {
+  if (models.length <= 1) return undefined;
+  return models.flatMap((item, index) => {
+    const { properties, forbidden } = specOf(item);
+    const when = index === 0 ? { properties: { model: { const: item.id } } } : { properties: { model: { const: item.id } }, required: ["model"] };
+    return [
+      ...(Object.keys(properties).length
+        ? [
+            {
+              if: when,
+              // oxlint-disable-next-line unicorn/no-thenable
+              then: { properties },
+            },
+          ]
+        : []),
+      ...forbidden.map((key) => ({
+        if: when,
+        // oxlint-disable-next-line unicorn/no-thenable
+        then: { not: { required: [key] } },
+      })),
+    ];
+  });
+}
+
 /** `<id> image`: image generation for all models on a custom provider configured with `image` usage. */
 export function customImageEntry(provider: CustomProvider, models: CustomImageModelSpec[], key: () => string | undefined): Entry {
   const byId = new Map(models.map((item) => [item.id, item]));
@@ -454,36 +481,17 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
   );
   const maxImages = Math.max(...models.map((item) => item.usage.maxReferenceImages ?? 8));
   const supportsMask = maxImages > 0 && models.some((item) => item.usage.protocol === "openai-images");
-  const allOf =
-    models.length > 1
-      ? models.flatMap((item, index) => {
-          const refLimit = item.usage.maxReferenceImages ?? 8;
-          const forbidden: string[] = [];
-          if (maxImages > 0 && refLimit === 0) forbidden.push("images");
-          if (supportsMask && (refLimit === 0 || item.usage.protocol !== "openai-images")) forbidden.push("mask");
-          const properties: Record<string, unknown> = {};
-          if (item.usage.aspectRatios?.length) properties.aspectRatio = { enum: item.usage.aspectRatios };
-          if (item.usage.resolutions?.length) properties.resolution = { enum: item.usage.resolutions };
-          if (refLimit > 0) properties.images = { maxItems: refLimit };
-          const when = index === 0 ? { properties: { model: { const: item.id } } } : { properties: { model: { const: item.id } }, required: ["model"] };
-          return [
-            ...(Object.keys(properties).length
-              ? [
-                  {
-                    if: when,
-                    // oxlint-disable-next-line unicorn/no-thenable
-                    then: { properties },
-                  },
-                ]
-              : []),
-            ...forbidden.map((key) => ({
-              if: when,
-              // oxlint-disable-next-line unicorn/no-thenable
-              then: { not: { required: [key] } },
-            })),
-          ];
-        })
-      : undefined;
+  const allOf = modelConstraints(models, (item) => {
+    const refLimit = item.usage.maxReferenceImages ?? 8;
+    const forbidden: string[] = [];
+    if (maxImages > 0 && refLimit === 0) forbidden.push("images");
+    if (supportsMask && (refLimit === 0 || item.usage.protocol !== "openai-images")) forbidden.push("mask");
+    const properties: Record<string, unknown> = {};
+    if (item.usage.aspectRatios?.length) properties.aspectRatio = { enum: item.usage.aspectRatios };
+    if (item.usage.resolutions?.length) properties.resolution = { enum: item.usage.resolutions };
+    if (refLimit > 0) properties.images = { maxItems: refLimit };
+    return { properties, forbidden };
+  });
   return defineEntry({
     name: `${provider.id.replaceAll("-", "_")}_image`,
     command: [provider.id, "image"],
@@ -726,36 +734,16 @@ export function customVideoEntry(provider: CustomProvider, models: CustomVideoMo
   );
   const durations = [...new Set(models.flatMap((item) => item.usage.durations ?? DEFAULT_VIDEO_DURATIONS))].sort((a, b) => a - b);
   const maxImages = Math.max(...models.map((item) => item.usage.maxReferenceImages ?? 4));
-  const allOf =
-    models.length > 1
-      ? models.flatMap((item, index) => {
-          const refLimit = item.usage.maxReferenceImages ?? 4;
-          const forbidden: string[] = [];
-          if (maxImages > 0 && refLimit === 0) forbidden.push("images", "imagesAs");
-          const properties: Record<string, unknown> = {};
-          if (item.usage.aspectRatios?.length) properties.aspectRatio = { enum: item.usage.aspectRatios };
-          if (item.usage.resolutions?.length) properties.resolution = { enum: item.usage.resolutions };
-          if (item.usage.durations?.length) properties.seconds = { enum: item.usage.durations };
-          if (refLimit > 0) properties.images = { maxItems: refLimit };
-          const when = index === 0 ? { properties: { model: { const: item.id } } } : { properties: { model: { const: item.id } }, required: ["model"] };
-          return [
-            ...(Object.keys(properties).length
-              ? [
-                  {
-                    if: when,
-                    // oxlint-disable-next-line unicorn/no-thenable
-                    then: { properties },
-                  },
-                ]
-              : []),
-            ...forbidden.map((key) => ({
-              if: when,
-              // oxlint-disable-next-line unicorn/no-thenable
-              then: { not: { required: [key] } },
-            })),
-          ];
-        })
-      : undefined;
+  const allOf = modelConstraints(models, (item) => {
+    const refLimit = item.usage.maxReferenceImages ?? 4;
+    const forbidden = maxImages > 0 && refLimit === 0 ? ["images", "imagesAs"] : [];
+    const properties: Record<string, unknown> = {};
+    if (item.usage.aspectRatios?.length) properties.aspectRatio = { enum: item.usage.aspectRatios };
+    if (item.usage.resolutions?.length) properties.resolution = { enum: item.usage.resolutions };
+    if (item.usage.durations?.length) properties.seconds = { enum: item.usage.durations };
+    if (refLimit > 0) properties.images = { maxItems: refLimit };
+    return { properties, forbidden };
+  });
   return defineEntry({
     name: `${provider.id.replaceAll("-", "_")}_video`,
     command: [provider.id, "video"],
