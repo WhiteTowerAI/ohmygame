@@ -2149,9 +2149,15 @@ describe("the Godot plugin", () => {
     delete process.env.FAKE_GODOT_VERSION;
     // A project without the Web preset gets one; the others stay.
     delete process.env.FAKE_GODOT_NO_TEMPLATES;
-    writeFileSync(path.join(folder, "export_presets.cfg"), '[preset.0]\n\nname="Linux"\nplatform="Linux"\n');
+    const presets = path.join(folder, "export_presets.cfg");
+    writeFileSync(presets, '[preset.0] ; existing preset\n\nname="Linux"\nplatform="Linux"\n\n[preset.0.options]\nname="Web"\n');
     await client(folder).run("godot_export", {});
-    expect(readFileSync(path.join(folder, "export_presets.cfg"), "utf8")).toMatch(/name="Linux"[\s\S]*\[preset\.1\]\n\nname="Web"/);
+    expect(readFileSync(presets, "utf8")).toMatch(/name="Linux"[\s\S]*\[preset\.1\]\n\nname="Web"/);
+
+    const existing = '[preset.0]\r\n\r\nname = "Web" ; custom preset\r\nplatform="Web"\r\nexport_path="dist/index.html"\r\n';
+    writeFileSync(presets, existing);
+    await client(folder).run("godot_export", {});
+    expect(readFileSync(presets, "utf8")).toBe(existing);
   });
   test("an export without web templates downloads them from Godot's release and exports again", async () => {
     const module = (await import(path.resolve("plugins/godot/entries.mjs"))) as { default: { name: string; run(input: unknown, host: unknown): Promise<unknown> }[] };

@@ -73,8 +73,16 @@ function templatesProblem(build) {
 /** Adds the Web preset the build needs when the project has none; other presets stay. */
 async function ensurePreset(host) {
   const text = await host.read("export_presets.cfg").then((bytes) => new TextDecoder().decode(bytes), () => "");
-  if (/^name="Web"$/m.test(text)) return;
-  const next = Math.max(-1, ...[...text.matchAll(/^\[preset\.(\d+)\]$/gm)].map((match) => Number(match[1]))) + 1;
+  let next = 0;
+  let inPreset = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("[")) {
+      const section = /^\[preset\.(\d+)\]\s*(?:;.*)?$/.exec(line);
+      inPreset = section !== null;
+      if (section) next = Math.max(next, Number(section[1]) + 1);
+    } else if (inPreset && /^name\s*=\s*"Web"\s*(?:;.*)?$/.test(line)) return;
+  }
   const preset = [`[preset.${next}]`, "", `name="${PRESET}"`, 'platform="Web"', "runnable=true", 'export_filter="all_resources"', 'exclude_filter=".ohmygame/*"', `export_path="${WEB_FOLDER}/index.html"`, "", `[preset.${next}.options]`, "", "variant/thread_support=false", ""].join("\n");
   await host.write("export_presets.cfg", `${text.trimEnd()}${text ? "\n\n" : ""}${preset}`);
 }
