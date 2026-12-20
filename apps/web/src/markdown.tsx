@@ -9,6 +9,7 @@ import { t } from "./i18n.ts";
 import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
 import { fileUrl } from "./engine.ts";
 import { blocks, type ListBlock } from "./markdown-blocks.ts";
+import { type InlineNode, parseInline } from "./markdown-inline.ts";
 import { projectFile } from "./paths.ts";
 import { ContextMenu, useToast } from "./ui/index.ts";
 
@@ -117,86 +118,35 @@ function MarkdownImage({ root, file, alt, onOpen }: { root: string; file: string
 
 type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void };
 
-/** Finds the closing `**` for a bold span starting at `from`, skipping inline `code` spans. */
-function findBoldEnd(text: string, from: number): number {
-  for (let i = from; i < text.length; i++) {
-    if (text[i] === "`") {
-      const close = text.indexOf("`", i + 1);
-      if (close > i + 1) {
-        i = close;
-        continue;
+function renderInlineNodes(nodes: InlineNode[], files: Files, inLink = false): ReactNode[] {
+  return nodes.map((node, index) => {
+    switch (node.kind) {
+      case "text":
+        return node.text;
+      case "code":
+        return <code key={index}>{node.text}</code>;
+      case "strong":
+        return <strong key={index}>{renderInlineNodes(node.children, files, inLink)}</strong>;
+      case "em":
+        return <em key={index}>{renderInlineNodes(node.children, files, inLink)}</em>;
+      case "del":
+        return <del key={index}>{renderInlineNodes(node.children, files, inLink)}</del>;
+      case "webLink":
+        return (
+          <WebLink key={index} href={node.href}>
+            {renderInlineNodes(node.children, files, true)}
+          </WebLink>
+        );
+      case "image": {
+        // Only the project's own pictures: one from the web would tell its site the page was read.
+        const file = files.root ? projectFile(node.target, files.root, files.baseDir, files.knownFiles) : undefined;
+        return file ? <MarkdownImage key={index} root={files.root!} file={file} alt={node.alt} onOpen={inLink ? undefined : files.open} /> : node.raw;
       }
-    }
-    if (text[i] === "*" && text[i + 1] === "*" && i > from) return i;
-  }
-  return -1;
-}
-
-/** `code`, **bold**, *italic*, ~~strike~~, [text](https://… or a project file) and ![a project picture](its path) in one line. */
-function inline(text: string, files: Files, inStrong = false): ReactNode[] {
-  const parts: ReactNode[] = [];
-  const pattern = inStrong
-    ? /`([^`]+)`|~~([^~\n]+)~~|\*([^*\n]+)\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g
-    : /`([^`]+)`|\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g;
-  let at = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    const key = match.index;
-    if (!inStrong && match[0] === "**") {
-      const end = findBoldEnd(text, key + 2);
-      if (end < 0) continue;
-      if (key > at) parts.push(text.slice(at, key));
-      parts.push(
-        <strong key={key}>
-          {inline(text.slice(key + 2, end), files, true)}
-        </strong>,
-      );
-      at = end + 2;
-      pattern.lastIndex = at;
-      continue;
-    }
-    if (key > at) parts.push(text.slice(at, key));
-    const code = match[1];
-    const strike = match[2];
-    const em = match[3];
-    const bang = match[4];
-    const label = match[5];
-    const href = match[6];
-    if (code !== undefined)
-      parts.push(
-        <code key={key}>
-          {code}
-        </code>,
-      );
-    else if (strike !== undefined)
-      parts.push(
-        <del key={key}>
-          {inline(strike, files, inStrong)}
-        </del>,
-      );
-    else if (em !== undefined)
-      parts.push(
-        <em key={key}>
-          {inline(em, files, inStrong)}
-        </em>,
-      );
-    else if (bang) {
-      // Only the project's own pictures: one from the web would tell its site the page was read.
-      const file = files.root ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
-      parts.push(file ? <MarkdownImage key={key} root={files.root!} file={file} alt={label ?? ""} onOpen={files.open} /> : match[0]);
-    } else if (!label) parts.push(match[0]);
-    else if (/^https?:\/\//.test(href!))
-      parts.push(
-        <WebLink key={key} href={href!}>
-          {label}
-        </WebLink>,
-      );
-    else {
-      const file = files.open ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
-      parts.push(
-        file ? (
+      case "link": {
+        const file = files.open ? projectFile(node.target, files.root, files.baseDir, files.knownFiles) : undefined;
+        return file ? (
           <a
-            key={key}
+            key={index}
             href={`#${file}`}
             title={file}
             onClick={(event) => {
@@ -204,17 +154,19 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
               files.open!(file);
             }}
           >
-            {label}
+            {renderInlineNodes(node.children, files, true)}
           </a>
         ) : (
-          match[0]
-        ),
-      );
+          node.raw
+        );
+      }
     }
-    at = key + match[0].length;
-  }
-  if (at < text.length) parts.push(text.slice(at));
-  return parts;
+  });
+}
+
+/** `code`, **bold**, *italic*, ~~strike~~, links (including `<https://…>` and bare URLs), and project images in one line. */
+function inline(text: string, files: Files): ReactNode[] {
+  return renderInlineNodes(parseInline(text), files);
 }
 
 function CodeBlock({ text, lang }: { text: string; lang?: string }) {

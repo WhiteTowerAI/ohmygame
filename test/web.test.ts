@@ -1,5 +1,6 @@
 // The engine as a web server: the app, browser sign-in, and GET /v1/files.
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
@@ -12,6 +13,7 @@ import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks } from "../apps/web/src/markdown-blocks.ts";
+import { parseHttpUrl, parseInline } from "../apps/web/src/markdown-inline.ts";
 import { highlightCode } from "../apps/web/src/code-highlight.worker.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
 import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
@@ -471,6 +473,173 @@ describe("web UI", () => {
     expect(projectFile("/game/src/main.js", "/game", "docs/")).toBe("src/main.js");
     expect(projectFile("file:///C:/Users/Pat/game/assets/hero.png", "C:\\Users\\Pat\\game", "docs/")).toBe("assets/hero.png");
     expect(projectFile("https://example.com/a.png", "/game", "docs/")).toBeUndefined();
+  });
+
+  test("markdown inline parses angle-bracket links, bare URLs, balanced parens, and keeps code/streaming/unsafe inputs safe", () => {
+    const authUrl = "https://example.test/creator?_withType=true&tab_name=ai_workshop&space=%22ai_ext_personal%22&cli_auth=TOKEN-1#done";
+
+    // Angle-bracketed Markdown links, bare URLs, and <url> autolinks all produce validated webLinks preserving encoding.
+    expect(parseInline(`打开[链接](<${authUrl}>)，或者直接访问：`)).toEqual([
+      { kind: "text", text: "打开" },
+      { kind: "webLink", href: authUrl, children: [{ kind: "text", text: "链接" }] },
+      { kind: "text", text: "，或者直接访问：" },
+    ]);
+    expect(parseInline(authUrl)).toEqual([
+      { kind: "webLink", href: authUrl, children: [{ kind: "text", text: authUrl }] },
+    ]);
+    expect(parseInline(`See <${authUrl}> now.`)).toEqual([
+      { kind: "text", text: "See " },
+      { kind: "webLink", href: authUrl, children: [{ kind: "text", text: authUrl }] },
+      { kind: "text", text: " now." },
+    ]);
+
+    // Bare URLs stop at CJK/English punctuation and unmatched closing brackets while keeping balanced parentheses inside the URL.
+    expect(parseInline("请打开https://example.test/a，然后确认（https://example.test/b）。")).toEqual([
+      { kind: "text", text: "请打开" },
+      { kind: "webLink", href: "https://example.test/a", children: [{ kind: "text", text: "https://example.test/a" }] },
+      { kind: "text", text: "，然后确认（" },
+      { kind: "webLink", href: "https://example.test/b", children: [{ kind: "text", text: "https://example.test/b" }] },
+      { kind: "text", text: "）。" },
+    ]);
+    expect(parseInline("请看(https://example.test/a)后再试")).toEqual([
+      { kind: "text", text: "请看(" },
+      { kind: "webLink", href: "https://example.test/a", children: [{ kind: "text", text: "https://example.test/a" }] },
+      { kind: "text", text: ")后再试" },
+    ]);
+    expect(parseInline("See (https://en.wikipedia.org/wiki/Rust_(programming_language)).")).toEqual([
+      { kind: "text", text: "See (" },
+      {
+        kind: "webLink",
+        href: "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+        children: [{ kind: "text", text: "https://en.wikipedia.org/wiki/Rust_(programming_language)" }],
+      },
+      { kind: "text", text: ")." },
+    ]);
+
+    // Explicit Markdown links support balanced parens, escaped parens, optional titles, uppercase schemes, and formatted labels.
+    expect(parseInline('[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language) "Wiki")')).toEqual([
+      {
+        kind: "webLink",
+        href: "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+        children: [{ kind: "text", text: "Rust" }],
+      },
+    ]);
+    expect(parseInline("[fn](https://example.test/a\\(b\\))")).toEqual([
+      { kind: "webLink", href: "https://example.test/a(b)", children: [{ kind: "text", text: "fn" }] },
+    ]);
+    expect(parseInline("[`API`](HTTPS://Example.Test/Path)")).toEqual([
+      { kind: "webLink", href: "https://Example.Test/Path", children: [{ kind: "code", text: "API" }] },
+    ]);
+    expect(parseInline("**[bold link](<https://example.test/x>)**")).toEqual([
+      { kind: "strong", children: [{ kind: "webLink", href: "https://example.test/x", children: [{ kind: "text", text: "bold link" }] }] },
+    ]);
+    // Unmatched parens before a link title are rejected instead of producing a broken link destination.
+    expect(parseInline('[bad](https://example.test/a(b "title")')).toEqual([
+      { kind: "text", text: '[bad](https://example.test/a(b "title")' },
+    ]);
+
+    // Local file links (including angle-bracket paths with spaces and Windows backslashes/parens) stay `link` tokens intact.
+    expect(parseInline("[ship](<assets/my ship.png>) and [hero](C:\\game\\assets\\(draft)\\hero.png)")).toEqual([
+      { kind: "link", target: "assets/my ship.png", raw: "[ship](<assets/my ship.png>)", children: [{ kind: "text", text: "ship" }] },
+      { kind: "text", text: " and " },
+      {
+        kind: "link",
+        target: "C:\\game\\assets\\(draft)\\hero.png",
+        raw: "[hero](C:\\game\\assets\\(draft)\\hero.png)",
+        children: [{ kind: "text", text: "hero" }],
+      },
+    ]);
+
+    // Formatting delimiters skip links/titles/escapes and handle combined strong+emphasis cleanly.
+    expect(parseInline("*[docs](https://example.test/a*b)*")).toEqual([
+      { kind: "em", children: [{ kind: "webLink", href: "https://example.test/a*b", children: [{ kind: "text", text: "docs" }] }] },
+    ]);
+    expect(parseInline('**[docs](https://example.test "a**b")**')).toEqual([
+      { kind: "strong", children: [{ kind: "webLink", href: "https://example.test", children: [{ kind: "text", text: "docs" }] }] },
+    ]);
+    expect(parseInline("***abc*** **bold *em*** **bold***italic* \\*literal\\*")).toEqual([
+      { kind: "strong", children: [{ kind: "em", children: [{ kind: "text", text: "abc" }] }] },
+      { kind: "text", text: " " },
+      { kind: "strong", children: [{ kind: "text", text: "bold " }, { kind: "em", children: [{ kind: "text", text: "em" }] }] },
+      { kind: "text", text: " " },
+      { kind: "strong", children: [{ kind: "text", text: "bold" }] },
+      { kind: "em", children: [{ kind: "text", text: "italic" }] },
+      { kind: "text", text: " *literal*" },
+    ]);
+    // Trailing backslashes inside code spans and Windows UNC paths in plain text stay intact.
+    expect(parseInline("`C:\\temp\\` and `curl https://x.test` on \\\\server\\share\\folder")).toEqual([
+      { kind: "code", text: "C:\\temp\\" },
+      { kind: "text", text: " and " },
+      { kind: "code", text: "curl https://x.test" },
+      { kind: "text", text: " on \\\\server\\share\\folder" },
+    ]);
+
+    // Security, privacy, and code-span invariants: unsafe schemes, empty/blank labels, remote images, code spans, and nested links stay safe.
+    for (const invalid of ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "https://", "https://.", "https://..", "http://:8080", "https://example.test/a b"]) {
+      expect(parseHttpUrl(invalid)).toBeUndefined();
+    }
+    expect(parseInline("[xss](javascript:alert(1))")).toEqual([
+      { kind: "link", target: "javascript:alert(1)", raw: "[xss](javascript:alert(1))", children: [{ kind: "text", text: "xss" }] },
+    ]);
+    expect(parseInline("![tracker](https://example.test/pixel.png)")).toEqual([
+      { kind: "image", target: "https://example.test/pixel.png", alt: "tracker", raw: "![tracker](https://example.test/pixel.png)" },
+    ]);
+    expect(parseInline("[](https://example.test/a) [   ](https://example.test/b)")).toEqual([
+      { kind: "text", text: "[](https://example.test/a) [   ](https://example.test/b)" },
+    ]);
+    expect(parseInline("`https://example.test/code` and `` `https://example.test/nested` ``")).toEqual([
+      { kind: "code", text: "https://example.test/code" },
+      { kind: "text", text: " and " },
+      { kind: "code", text: "`https://example.test/nested`" },
+    ]);
+    expect(parseInline("[see https://a.test](https://b.test)")).toEqual([
+      { kind: "webLink", href: "https://b.test", children: [{ kind: "text", text: "see https://a.test" }] },
+    ]);
+
+    // Every incomplete streaming prefix of links, images, and code spans avoids premature active links.
+    const hasInteractiveNode = (nodes: ReturnType<typeof parseInline>): boolean =>
+      nodes.some((node) => node.kind === "webLink" || node.kind === "link" || node.kind === "image" || ("children" in node && hasInteractiveNode(node.children)));
+    for (const streaming of [
+      '[link](<https://example.test/p> "title")',
+      "![alt](<https://example.test/p>)",
+      "![alt](https://example.test/p)",
+      "`curl **https://example.test/**`",
+      "`[link](https://example.test/p)`",
+      "`https://example.test/code`",
+    ]) {
+      for (let len = 1; len < streaming.length; len++) {
+        expect(hasInteractiveNode(parseInline(streaming.slice(0, len)))).toBe(false);
+      }
+    }
+    for (const partial of [
+      "[链接](<https://example.test/auth",
+      "[链接](https://example.test/auth",
+      "[链接]( https://example.test/auth",
+      "[go](https://a.test/?next=https://b.test",
+      "[https://shown.test](https://actual.test",
+      "<https://example.test/auth",
+      "`curl https://example.test/auth",
+      "foohttps://example.test/auth",
+    ]) {
+      expect(parseInline(partial)).toEqual([{ kind: "text", text: partial }]);
+    }
+
+    // Existing emphasis and math spacing remain intact, and adversarial unmatched delimiters stay linear-time.
+    expect(parseInline("**bold `a*b` text** *em* ~~old~~ 2 * 3 * 4")).toEqual([
+      { kind: "strong", children: [{ kind: "text", text: "bold " }, { kind: "code", text: "a*b" }, { kind: "text", text: " text" }] },
+      { kind: "text", text: " " },
+      { kind: "em", children: [{ kind: "text", text: "em" }] },
+      { kind: "text", text: " " },
+      { kind: "del", children: [{ kind: "text", text: "old" }] },
+      { kind: "text", text: " 2 * 3 * 4" },
+    ]);
+    const startedAt = performance.now();
+    parseInline("[".repeat(1200) + "`".repeat(1200));
+    parseInline("[x](".repeat(4000));
+    parseInline("[x](".repeat(4000) + ")");
+    parseInline("https://example.test/a" + ")".repeat(2000));
+    parseInline("*a ".repeat(1500));
+    expect(performance.now() - startedAt).toBeLessThan(100);
   });
 
   test("previewErrorFile maps bridge locations back to project files", () => {
@@ -1669,7 +1838,10 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
   try {
     const loadTsx = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
     const { decodeTextPreview } = await loadTsx<{ decodeTextPreview: (bytes: Uint8Array, truncated: boolean, limit?: number) => { content: string; truncated: boolean; binary: boolean } }>("../apps/web/src/pages/project-code.tsx");
-    const { codeLanguageLabel } = await loadTsx<{ codeLanguageLabel: (lang: string) => string }>("../apps/web/src/markdown.tsx");
+    const { codeLanguageLabel, Markdown } = await loadTsx<{
+      codeLanguageLabel: (lang: string) => string;
+      Markdown: (props: { text: string; root?: string; onFile?: (file: string) => void }) => unknown;
+    }>("../apps/web/src/markdown.tsx");
     const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
     const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
     const { publisherHandle, skillRepoLink } = await loadTsx<{
@@ -1702,6 +1874,31 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(codeLanguageLabel("zsh")).toBe("Shell");
     expect(codeLanguageLabel("wgsl")).toBe("WGSL");
     expect(codeLanguageLabel("customlang")).toBe("customlang");
+
+    // Rendered Markdown preserves link/privacy invariants and avoids nesting <button> inside <a> for linked images.
+    const webRequire = createRequire(path.join(import.meta.dirname, "../apps/web/package.json"));
+    const { createElement } = webRequire("react") as { createElement: (component: unknown, props: Record<string, unknown>) => unknown };
+    const { renderToStaticMarkup } = webRequire("react-dom/server") as { renderToStaticMarkup: (element: unknown) => string };
+    const rendered = renderToStaticMarkup(
+      createElement(Markdown, {
+        text: [
+          "打开[链接](<https://example.test/a?space=%22x%22&k=1>)或 https://example.test/b",
+          "![tracker](https://example.test/pixel.png) [xss](javascript:alert(1))",
+          "[![ship](assets/ship.png)](docs/design.md)",
+        ].join("\n\n"),
+        root: "/game",
+        onFile: () => {},
+      }),
+    );
+    expect(rendered).toContain('href="https://example.test/a?space=%22x%22&amp;k=1"');
+    expect(rendered).toContain('href="https://example.test/b"');
+    expect(rendered).toContain('target="_blank" rel="noreferrer"');
+    expect(rendered).not.toContain("<img src=\"https://example.test/pixel.png\"");
+    expect(rendered).toContain("![tracker](https://example.test/pixel.png)");
+    expect(rendered).not.toContain('href="javascript:');
+    expect(rendered).toContain("[xss](javascript:alert(1))");
+    expect(rendered).toContain('<a href="#docs/design.md" title="docs/design.md"><img src="/v1/files?');
+    expect(rendered).not.toContain("<button");
 
     // Provider query parameter parsing.
     expect(parseProviderKind("?kind=video")).toBe("video");
