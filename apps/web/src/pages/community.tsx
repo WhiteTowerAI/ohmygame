@@ -16,7 +16,7 @@ import { language, t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { useListPage } from "../list-window.tsx";
-import { COMMUNITY_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, standalonePlayUrl } from "../game-frame.ts";
+import { COMMUNITY_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
 import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
@@ -925,8 +925,9 @@ export function CommunityGame({ id }: { id: string }) {
     account === undefined ? [] : (kept<Game[]>(`community:${account}`) ?? []).filter((each) => each.id !== id).slice(0, RELATED_GAMES_LIMIT),
   );
   const player = useRef<HTMLDivElement>(null);
+  const useNative = Boolean(game && nativeGame() && isNativeCommunityUrl(game.playUrl));
   const standaloneUrl = game ? standalonePlayUrl(game.playUrl) : undefined;
-  const activeUrl = nativeGame() ? standaloneUrl : game?.playUrl;
+  const activeUrl = useNative ? standaloneUrl : game?.playUrl;
   const gameWindow = useGameWindow(standaloneUrl);
   const away = gameWindow.open;
   const [windowFailed, setWindowFailed] = useState<string>();
@@ -979,7 +980,7 @@ export function CommunityGame({ id }: { id: string }) {
     };
   }, [filling]);
   const toggleFullscreen = useCallback(() => {
-    if (!nativeGame()) {
+    if (!useNative) {
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
       else void player.current?.requestFullscreen().catch(() => {});
       return;
@@ -987,7 +988,7 @@ export function CommunityGame({ id }: { id: string }) {
     const next = !filling;
     setFilling(next);
     void shellInvoke("game_fullscreen", { on: next }).catch(() => setFilling(false));
-  }, [filling]);
+  }, [filling, useNative]);
 
   // F toggles fullscreen while the page (not an input or dialog) has focus.
   useEffect(() => {
@@ -1057,7 +1058,7 @@ export function CommunityGame({ id }: { id: string }) {
                       ) : null}
                     </div>
                   </div>
-                ) : game && nativeGame() && standaloneUrl ? (
+                ) : game && useNative && standaloneUrl ? (
                   <NativePlayer url={standaloneUrl} title={game.title} />
                 ) : game ? (
                   <iframe

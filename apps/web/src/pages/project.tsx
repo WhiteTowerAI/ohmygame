@@ -697,6 +697,7 @@ function Workspace({
         if (!data || typeof data !== "object") return;
         // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
         if (data.ohmygame === "bridge") {
+          game.post({ ohmygame: "hello" });
           setPickable(true);
           setGameErrors([]);
         }
@@ -734,11 +735,8 @@ function Workspace({
   }, [picking]);
   // The size the game is tried at (More › Size), while the page is open.
   const [gameSize, setGameSize] = useState<GameSize>("fit");
-  // Explicit per-project opt-in for camera & microphone inside browser preview iframes; resets on project switch.
+  // Explicit per-project opt-in for camera & microphone inside browser preview iframes; resets via Workspace's key={project.root}.
   const [allowMedia, setAllowMedia] = useState(false);
-  useEffect(() => {
-    setAllowMedia(false);
-  }, [project.root]);
   // Up to 5 runtime errors since the game loaded, under the game; a page loading anew starts clean.
   const [gameErrors, setGameErrors] = useState<{ text: string; where?: string }[]>([]);
   const resolvedGameErrors = useMemo(
@@ -999,7 +997,7 @@ function Workspace({
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
-            ...(preview && !noPage && !nativeGame() ? [{
+            ...(preview && !noPage && !nativeGame() && !playWindowOpen && window.isSecureContext ? [{
               label: t("game.allowMedia"),
               checked: allowMedia,
               onSelect: () => {

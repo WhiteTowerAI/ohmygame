@@ -20,19 +20,23 @@ export function previewIframeAllow(allowMedia: boolean): string {
   return allowMedia ? `${COMMUNITY_IFRAME_ALLOW}; camera; microphone` : COMMUNITY_IFRAME_ALLOW;
 }
 
+/** Whether a published community play URL belongs to an isolated `*.ohmygame.zone` origin (allowed in native game WebViews). */
+export function isNativeCommunityUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && parsed.hostname.toLowerCase().endsWith(".ohmygame.zone");
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Marks a published community play URL for standalone top-level execution so the Cloud play host
  * stays on the game's isolated origin instead of redirecting back to the embedding site.
  */
 export function standalonePlayUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol === "https:" && parsed.hostname.toLowerCase().endsWith(".ohmygame.zone")) {
-      parsed.searchParams.set(PLAY_MODE_PARAM, PLAY_STANDALONE_MODE);
-      return parsed.href;
-    }
-  } catch {
-    // Non-URL test strings fall through unchanged.
-  }
-  return url;
+  if (!isNativeCommunityUrl(url)) return url;
+  const parsed = new URL(url);
+  parsed.searchParams.set(PLAY_MODE_PARAM, PLAY_STANDALONE_MODE);
+  return parsed.href;
 }

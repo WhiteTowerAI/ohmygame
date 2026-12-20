@@ -2082,7 +2082,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 });
 
 test("game-frame iframe policy blocks sensitive permissions on embedded frames and builds standalone URLs", async () => {
-  const { COMMUNITY_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, previewIframeAllow, standalonePlayUrl } = await import(
+  const { COMMUNITY_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, previewIframeAllow, standalonePlayUrl } = await import(
     "../apps/web/src/game-frame.ts"
   );
 
@@ -2095,7 +2095,12 @@ test("game-frame iframe policy blocks sensitive permissions on embedded frames a
   expect(GAME_IFRAME_SANDBOX).toContain("allow-scripts");
   expect(GAME_IFRAME_SANDBOX).toContain("allow-same-origin");
 
+  expect(isNativeCommunityUrl("https://abcdefgh.ohmygame.zone/")).toBe(true);
+  expect(isNativeCommunityUrl("https://play.custom-cloud.example/game/1")).toBe(false);
+  expect(isNativeCommunityUrl("http://abcdefgh.ohmygame.zone/")).toBe(false);
+
   expect(standalonePlayUrl("https://abcdefgh.ohmygame.zone/")).toBe("https://abcdefgh.ohmygame.zone/?__omg_mode=standalone");
   expect(standalonePlayUrl("https://abcdefgh.ohmygame.zone/?room=42")).toBe("https://abcdefgh.ohmygame.zone/?room=42&__omg_mode=standalone");
+  expect(standalonePlayUrl("https://play.custom-cloud.example/game/1")).toBe("https://play.custom-cloud.example/game/1");
   expect(standalonePlayUrl("http://localhost:51234/")).toBe("http://localhost:51234/");
 });

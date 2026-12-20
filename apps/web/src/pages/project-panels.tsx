@@ -292,7 +292,7 @@ function IframeGamePreview({ frame, url, reload, title, allowMedia }: { frame: R
       title={title}
       sandbox={GAME_IFRAME_SANDBOX}
       allow={previewIframeAllow(allowMedia)}
-      referrerPolicy="no-referrer"
+      referrerPolicy="origin"
       onLoad={() => setLoadedKey(loadKey)}
     />
   );

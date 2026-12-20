@@ -31,7 +31,7 @@ export const BRIDGE = `(() => {
     const payload = { ohmygame: message.type, ...message };
     if (host) return host.post(payload);
     if (hostOrigin) return window.parent.postMessage(payload, hostOrigin);
-    if (message.type === "bridge" || message.type === "game-error") window.parent.postMessage(payload, "*");
+    if (message.type === "bridge") window.parent.postMessage(payload, "*");
   };
   ${AUDIO_TAP_HELPER}
   // Recording what the person plays, when the page asks: the largest canvas, and the sound the game sends to any Web
@@ -220,6 +220,7 @@ export const BRIDGE = `(() => {
   if (host) window.addEventListener("omg-host", (event) => asked(event.detail));
   else window.addEventListener("message", (event) => {
     if (event.source !== window.parent || !isAllowedHostOrigin(event.origin)) return;
+    if (hostOrigin && event.origin !== hostOrigin) return;
     hostOrigin = event.origin;
     asked(event.data);
   });
