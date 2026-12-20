@@ -3657,7 +3657,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(await refused({ videos: ["1.mp4", "2.mp4", "3.mp4", "4.mp4"] })).toBe("MiniMax H3 takes up to 3 reference videos");
     expect(await refused({ images: ["a.png"], audios: ["1.mp3", "2.mp3", "3.mp3", "4.mp3"] })).toBe("MiniMax H3 takes up to 3 reference audio clips");
     expect(await refused({ images: Array.from({ length: 9 }, (_, i) => `${i}.png`), videos: ["1.mp4", "2.mp4", "3.mp4"], audios: ["1.mp3"] })).toBe("MiniMax H3 takes up to 12 reference files in total");
-    expect((await sent("minimax", "video", { prompt: "waves" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config minimax apiKey <value>");
+    expect((await sent("minimax", "video", { prompt: "waves" }, () => new Response("{}", { status: 401 }))).failed).toContain("Settings → Providers");
   });
 
   test("Volcengine: Seedream answers with the picture; Seedance is a task with sound, on Ark or BytePlus", async () => {
@@ -3736,7 +3736,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(await refused({ model: "doubao-seedance-2-5-flash-261115", videos: ["1.mp4", "2.mp4", "3.mp4", "4.mp4", "5.mp4", "6.mp4"] })).toBe("Doubao Seedance 2.5 Flash takes up to 5 reference videos");
     expect(await refused({ model: "doubao-seedance-2-5-flash-261115", audios: ["1.mp3", "2.mp3", "3.mp3", "4.mp3", "5.mp3", "6.mp3"] })).toBe("Doubao Seedance 2.5 Flash takes up to 5 reference audio clips");
     expect((await sent("volcengine", "video", { prompt: "waves" }, (url) => (url.endsWith("/tasks") ? json({ id: "t" }) : json({ status: "expired" })))).failed).toBe("Volcengine Ark: the video expired");
-    expect((await sent("volcengine", "image", { prompt: "a castle" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine apiKey <value>");
+    expect((await sent("volcengine", "image", { prompt: "a castle" }, () => new Response("{}", { status: 401 }))).failed).toContain("Settings → Providers");
   });
 
   test("Volcengine's Doubao Speech: speech comes in chunks, Seed Audio in one answer, both on the speech key", async () => {
@@ -3765,7 +3765,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(cloned.saved[0]).toMatch(/\.ogg$/);
     expect((await sent("volcengine", "speak", { text: "Hi" }, () => new Response(JSON.stringify({ code: 45000000, message: "requested grant not found" })))).failed).toContain("can't use Speech synthesis 2.0");
     expect((await sent("volcengine", "speak", { text: "Hi", voice: "en_male_tim_uranus_bigtts", dialect: "sichuan" }, () => json({}))).failed).toMatch(/^Tim speaks no dialect; Vivi/);
-    expect((await sent("volcengine", "speak", { text: "Hi" }, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config volcengine speechKey <value>");
+    expect((await sent("volcengine", "speak", { text: "Hi" }, () => new Response("{}", { status: 401 }))).failed).toContain("Settings → Providers");
     expect((await sent("volcengine", "speak", { text: "Hi" }, () => new Response(""))).failed).toBe("Doubao Speech returned no audio");
 
     const made = await sent("volcengine", "audio", { prompt: "rain on a tin roof", seconds: 8, format: "wav" }, () => json({ code: 0, audio: Buffer.from([1, 2, 3]).toString("base64"), duration: 8.04 }));
@@ -3904,7 +3904,7 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
 
     const listed = await sent("openrouter", "models", { kind: "video" }, () => json(catalog));
     expect((listed.result as { text: string }).text).toBe("bytedance/seedance-2.0-mini  Seedance 2.0 Mini  5/10 s, 480p, pictures as frames\ngoogle/veo-3.1  Veo 3.1  4/6/8 s, 720p/1080p, pictures as references");
-    expect((await sent("openrouter", "models", {}, () => new Response("{}", { status: 401 }))).failed).toContain("omg plugin config openrouter apiKey <value>");
+    expect((await sent("openrouter", "models", {}, () => new Response("{}", { status: 401 }))).failed).toContain("Settings → Providers");
   });
 
   test("OpenAI generates with a size for the ratio, and edits with pictures", async () => {

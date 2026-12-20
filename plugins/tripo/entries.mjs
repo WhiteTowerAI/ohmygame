@@ -151,7 +151,7 @@ async function call(host, endpoint, init = {}) {
   const body = parsed && typeof parsed === "object" ? parsed : {};
   if (response.ok && body.code === 0 && body.data && typeof body.data === "object") return body.data;
   const meta = { status: response.status, code: body.code };
-  if (response.status === 401 || body.code === 1000 || body.code === 1001) throw Object.assign(new Error("Tripo turned the API key down. Check it with `omg plugin config tripo apiKey <value>`."), meta);
+  if (response.status === 401 || body.code === 1000 || body.code === 1001) throw Object.assign(new Error("Tripo turned the API key down. Check Tripo in Settings → Providers."), meta);
   if (response.status === 429 || body.code === 2000) throw Object.assign(new Error("Tripo is limiting requests; try again in a minute."), meta);
   if (body.code === 2010) throw Object.assign(new Error("Tripo says the account has no credits left."), meta);
   throw Object.assign(new Error(`Tripo: ${typeof body.message === "string" ? body.message : `HTTP ${response.status}`}`), meta);

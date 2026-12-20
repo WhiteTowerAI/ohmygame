@@ -88,7 +88,7 @@ export default [
       }
       const body = await response.json().catch(() => ({}));
       if (!response.ok) {
-        if (response.status === 401) throw new Error("OpenAI turned the API key down: check it with omg plugin config openai apiKey");
+        if (response.status === 401) throw new Error("OpenAI turned the API key down. Check OpenAI in Settings → Providers.");
         if (body.error?.code === "moderation_blocked") throw new Error("OpenAI's safety check refused this prompt");
         throw new Error(`OpenAI HTTP ${response.status}: ${String(body.error?.message ?? "request failed").slice(0, 500)}`);
       }

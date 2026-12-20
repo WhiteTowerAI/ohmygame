@@ -83,7 +83,11 @@ const maxOf = (property: Properties[string] | undefined): number | undefined => 
 };
 const choices = (property: Properties[string] | undefined): string[] | undefined => {
   const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
-  return values?.every((value) => typeof value === "string") ? (values as string[]) : undefined;
+  return values?.length && values.every((value) => typeof value === "string") ? (values as string[]) : undefined;
+};
+const numericChoices = (property: Properties[string] | undefined): number[] | undefined => {
+  const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
+  return values?.length && values.every((value) => typeof value === "number") ? (values as number[]) : undefined;
 };
 
 /**
@@ -684,8 +688,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     const running = new Set<Promise<unknown>>();
     // Active per-node runs keyed by `<root>\0<boardId>\0<nodeId>` so duplicate identical `canvas_gen` calls attach instead of double-billing.
     const activeNodeRuns = new Map<string, ActiveNodeRun>();
-    // Snapshot of the board and models approved during `canvas_gen.cost`, consumed by `canvas_gen.run` for the same `jobId` to prevent TOCTOU drift.
-    const approvedBatches = new Map<string, { boardId: string; models: Map<string, string>; free: boolean }>();
+    // Snapshot of the board and per-node resolved model/billing eligibility approved during `canvas_gen.cost`, keyed by the returned `Cost` object (GC-safe).
+    const approvedBatches = new WeakMap<Cost, { boardId: string; nodes: Map<string, { model: string; free: boolean }>; free: boolean }>();
     const nodeRunKey = (root: string, boardId: string, nodeId: string) => `${root}\0${boardId}\0${nodeId}`;
     const onCanvas: typeof runOnCanvas = (...args) => {
       const work = runOnCanvas(...args);
@@ -727,6 +731,17 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           async run(value, context) {
             await inProject(context.cwd);
             const { choice, call } = await prepare(media, value as GenInput, context.cwd);
+            if (context.approved) {
+              const actual = choice.entry.cost
+                ? await choice.entry.cost(call, context)
+                : ({ model: effectiveModel(choice, call), free: false } satisfies Cost);
+              if (!actual || actual.model !== context.approved.model || (context.approved.free && !actual.free)) {
+                throw new EngineError(
+                  "conflict",
+                  `The ${media} model changed from ${context.approved.model}${context.approved.free ? " (free)" : ""} to ${actual?.model ?? effectiveModel(choice, call)} after approval; run it again.`,
+                );
+              }
+            }
             return onCanvas(media, choice, call, value as GenInput, context);
           },
         }),
@@ -787,7 +802,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             reusable.set(id, work);
             return work;
           };
-          const approvedModels = new Map<string, string>();
+          const approvedNodes = new Map<string, { model: string; free: boolean }>();
           const costs = await Promise.all(
             value.nodes.map(async (id) => {
               const node = board.nodes.find((candidate) => candidate.id === id);
@@ -798,10 +813,14 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 const choice = await chooseFor(media, request.model, context.cwd);
                 const fit = fitted(choice, request);
                 const billed = effectiveModel(choice, entryInput(choice, fit));
-                approvedModels.set(id, billed);
-                if (await checkReusable(id)) return { model: billed, free: true } satisfies Cost;
+                if (await checkReusable(id)) {
+                  approvedNodes.set(id, { model: billed, free: true });
+                  return { model: billed, free: true } satisfies Cost;
+                }
                 // As the run sends it: without the settings its model has no place for.
-                return await catalog.get(`gen_${media}`)?.cost?.(fit, context);
+                const nodeCost = await catalog.get(`gen_${media}`)?.cost?.(fit, context);
+                if (nodeCost) approvedNodes.set(id, { model: billed, free: Boolean(nodeCost.free) });
+                return nodeCost;
               } catch {
                 return undefined;
               }
@@ -810,17 +829,13 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           const known = costs.filter((cost): cost is Cost => !!cost);
           if (!known.length) return undefined;
           const allFree = known.length === value.nodes.length && known.every((cost) => cost.free);
-          if (context.jobId) {
-            approvedBatches.set(context.jobId, { boardId, models: approvedModels, free: allFree });
-            context.signal.addEventListener("abort", () => approvedBatches.delete(context.jobId!), { once: true });
-          }
-          if (value.nodes.length === 1) return known[0];
           const models = [...new Set(known.map((cost) => cost.model))];
-          return { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: allFree } satisfies Cost;
+          const cost: Cost = value.nodes.length === 1 ? { ...known[0]! } : { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: allFree };
+          approvedBatches.set(cost, { boardId, nodes: approvedNodes, free: allFree });
+          return cost;
         },
         async run(value, context) {
-          const approved = context.jobId ? approvedBatches.get(context.jobId) : undefined;
-          if (context.jobId) approvedBatches.delete(context.jobId);
+          const approved = context.approved ? approvedBatches.get(context.approved) : undefined;
           const root = await projectRoot(context.cwd ?? process.cwd());
           const index = await readIndex(root);
           if (!index) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
@@ -875,7 +890,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                   choice = await chooseFor(media, request.model, context.cwd);
                   asked = { ...fitted(choice, request), board: boardId, node: id };
                   call = entryInput(choice, asked);
-                  if (approved && approved.models.has(id) && effectiveModel(choice, call) !== approved.models.get(id)) {
+                  const approvedNode = approved?.nodes.get(id);
+                  if (approved && approvedNode && effectiveModel(choice, call) !== approvedNode.model) {
                     throw new Skipped("skipped: its model changed while the batch ran; run it again");
                   }
                   catalog.validate(choice.entry, call);
@@ -905,11 +921,18 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                     return { attach: attached };
                   }
                 }
-                // If approval was skipped because `cost()` expected a free/reusable run, never start a paid run without consent.
-                if (approved?.free) {
-                  const actualCost = await catalog.get(`gen_${media}`)?.cost?.(asked, context).catch(() => undefined);
-                  if (!actualCost?.free) {
-                    throw new EngineError("conflict", `Node ${id} changed after approval and now requires paid confirmation; run it again.`);
+                // Never run a paid node that wasn't resolved at approval time, or whose per-node/batch approval expected a free/reusable run.
+                if (approved) {
+                  const approvedNode = approved.nodes.get(id);
+                  if (!approvedNode || approvedNode.free || approved.free) {
+                    const actualCost = await catalog.get(`gen_${media}`)?.cost?.(asked, context).catch(() => undefined);
+                    if (!actualCost?.free) {
+                      throw new Skipped(
+                        approvedNode
+                          ? "skipped: node changed after approval and now requires paid confirmation; run it again"
+                          : "skipped: node was not approved for paid generation; run it again",
+                      );
+                    }
                   }
                 }
                 if (activeNodeRuns.has(runKey)) throw new EngineError("conflict", `Node ${id} is already generating.`);
@@ -986,9 +1009,31 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               ...(computer ? { computer: computer === MEDIA_OFF ? MEDIA_OFF : own(computer) } : {}),
             });
           }
+          const describeModel = (model: Model & { default?: boolean }, project?: string) => {
+            const parts: string[] = [];
+            const ratios = choices(model.settings.aspectRatio);
+            if (ratios?.length) parts.push(`ratios: ${ratios.join(", ")}`);
+            const res = choices(model.settings.resolution);
+            if (res?.length) parts.push(`res: ${res.join(", ")}`);
+            const secs = numericChoices(model.settings.seconds) ?? choices(model.settings.seconds);
+            if (secs?.length) {
+              parts.push(`seconds: ${secs.join(", ")}`);
+            } else {
+              const secSchema = model.settings.seconds as { minimum?: number; maximum?: number } | undefined;
+              if (secSchema && (secSchema.minimum !== undefined || secSchema.maximum !== undefined)) {
+                parts.push(`seconds: ${secSchema.minimum ?? 1}-${secSchema.maximum ?? "?"}`);
+              }
+            }
+            if (model.maxImages === 0) parts.push("images: none");
+            else if (typeof model.maxImages === "number") parts.push(`images: <=${model.maxImages}`);
+            if (typeof model.maxVideos === "number" && model.maxVideos > 0) parts.push(`videos: <=${model.maxVideos}`);
+            if (typeof model.maxAudios === "number" && model.maxAudios > 0) parts.push(`audios: <=${model.maxAudios}`);
+            const caps = parts.length ? `  [${parts.join("; ")}]` : "";
+            return `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}${caps}`;
+          };
           const text = lists
             .map(({ media, models, project, off }) =>
-              [`${media}:${off ? ` (${project ? "off for this project" : "off"})` : ""}`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}`) : ["  none"])].join("\n"),
+              [`${media}:${off ? ` (${project ? "off for this project" : "off"})` : ""}`, ...(models.length ? models.map((model) => describeModel(model, project)) : ["  none"])].join("\n"),
             )
             .join("\n");
           return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}), ...(antigravity() ? { antigravityImage: antigravityOn() } : {}) } };

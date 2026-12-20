@@ -169,8 +169,18 @@ function errorMessage(body: unknown, fallback: string): string {
   return fallback;
 }
 
+function safeErrorCode(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const obj = body as { error?: unknown; code?: unknown };
+  const raw = obj.error && typeof obj.error === "object" ? (obj.error as { code?: unknown }).code : obj.code;
+  return typeof raw === "string" && /^[a-zA-Z0-9._-]{1,64}$/.test(raw) ? raw : undefined;
+}
+
 function throwProviderHttpError(provider: CustomProvider, status: number, body: unknown): never {
-  if (status === 401) throw new EngineError("auth_required", `${provider.name} turned the key down`, { next: `omg provider key ${provider.id} <key>` });
+  if (status === 401) {
+    const code = safeErrorCode(body);
+    throw new EngineError("auth_required", `${provider.name} rejected the configured key${code ? ` (${code})` : ""}. Check ${provider.name} in Settings → Providers.`, { next: `omg provider key ${provider.id} <key>` });
+  }
   throw new EngineError("failed", `${provider.name} HTTP ${status}: ${errorMessage(body, "request failed")}`);
 }
 
@@ -444,6 +454,36 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
   );
   const maxImages = Math.max(...models.map((item) => item.usage.maxReferenceImages ?? 8));
   const supportsMask = maxImages > 0 && models.some((item) => item.usage.protocol === "openai-images");
+  const allOf =
+    models.length > 1
+      ? models.flatMap((item, index) => {
+          const refLimit = item.usage.maxReferenceImages ?? 8;
+          const forbidden: string[] = [];
+          if (maxImages > 0 && refLimit === 0) forbidden.push("images");
+          if (supportsMask && (refLimit === 0 || item.usage.protocol !== "openai-images")) forbidden.push("mask");
+          const properties: Record<string, unknown> = {};
+          if (item.usage.aspectRatios?.length) properties.aspectRatio = { enum: item.usage.aspectRatios };
+          if (item.usage.resolutions?.length) properties.resolution = { enum: item.usage.resolutions };
+          if (refLimit > 0) properties.images = { maxItems: refLimit };
+          const when = index === 0 ? { properties: { model: { const: item.id } } } : { properties: { model: { const: item.id } }, required: ["model"] };
+          return [
+            ...(Object.keys(properties).length
+              ? [
+                  {
+                    if: when,
+                    // oxlint-disable-next-line unicorn/no-thenable
+                    then: { properties },
+                  },
+                ]
+              : []),
+            ...forbidden.map((key) => ({
+              if: when,
+              // oxlint-disable-next-line unicorn/no-thenable
+              then: { not: { required: [key] } },
+            })),
+          ];
+        })
+      : undefined;
   return defineEntry({
     name: `${provider.id.replaceAll("-", "_")}_image`,
     command: [provider.id, "image"],
@@ -453,14 +493,17 @@ export function customImageEntry(provider: CustomProvider, models: CustomImageMo
     scope: "project",
     provides: "image",
     positional: ["prompt"],
-    input: Type.Object({
-      prompt: Type.String({ minLength: 1, description: "What to draw" }),
-      model: modelChoiceSchema(models),
-      aspectRatio: Type.Optional(Type.Union(ratios.map((ratio) => Type.Literal(ratio)), { description: "1:1 when left out" })),
-      resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)), { description: "1K when left out" })),
-      ...(maxImages > 0 ? { images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxImages, description: "Reference pictures in the project" })) } : {}),
-      ...(supportsMask ? { mask: Type.Optional(Type.String({ minLength: 1, description: "PNG mask in the project whose transparent area gets redrawn (with images)" })) } : {}),
-    }),
+    input: Type.Object(
+      {
+        prompt: Type.String({ minLength: 1, description: "What to draw" }),
+        model: modelChoiceSchema(models),
+        aspectRatio: Type.Optional(Type.Union(ratios.map((ratio) => Type.Literal(ratio)), { description: "1:1 when left out" })),
+        resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)), { description: "1K when left out" })),
+        ...(maxImages > 0 ? { images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxImages, description: "Reference pictures in the project" })) } : {}),
+        ...(supportsMask ? { mask: Type.Optional(Type.String({ minLength: 1, description: "PNG mask in the project whose transparent area gets redrawn (with images)" })) } : {}),
+      },
+      ...(allOf ? [{ allOf }] : []),
+    ),
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
@@ -683,6 +726,36 @@ export function customVideoEntry(provider: CustomProvider, models: CustomVideoMo
   );
   const durations = [...new Set(models.flatMap((item) => item.usage.durations ?? DEFAULT_VIDEO_DURATIONS))].sort((a, b) => a - b);
   const maxImages = Math.max(...models.map((item) => item.usage.maxReferenceImages ?? 4));
+  const allOf =
+    models.length > 1
+      ? models.flatMap((item, index) => {
+          const refLimit = item.usage.maxReferenceImages ?? 4;
+          const forbidden: string[] = [];
+          if (maxImages > 0 && refLimit === 0) forbidden.push("images", "imagesAs");
+          const properties: Record<string, unknown> = {};
+          if (item.usage.aspectRatios?.length) properties.aspectRatio = { enum: item.usage.aspectRatios };
+          if (item.usage.resolutions?.length) properties.resolution = { enum: item.usage.resolutions };
+          if (item.usage.durations?.length) properties.seconds = { enum: item.usage.durations };
+          if (refLimit > 0) properties.images = { maxItems: refLimit };
+          const when = index === 0 ? { properties: { model: { const: item.id } } } : { properties: { model: { const: item.id } }, required: ["model"] };
+          return [
+            ...(Object.keys(properties).length
+              ? [
+                  {
+                    if: when,
+                    // oxlint-disable-next-line unicorn/no-thenable
+                    then: { properties },
+                  },
+                ]
+              : []),
+            ...forbidden.map((key) => ({
+              if: when,
+              // oxlint-disable-next-line unicorn/no-thenable
+              then: { not: { required: [key] } },
+            })),
+          ];
+        })
+      : undefined;
   return defineEntry({
     name: `${provider.id.replaceAll("-", "_")}_video`,
     command: [provider.id, "video"],
@@ -692,19 +765,22 @@ export function customVideoEntry(provider: CustomProvider, models: CustomVideoMo
     scope: "project",
     provides: "video",
     positional: ["prompt"],
-    input: Type.Object({
-      prompt: Type.String({ minLength: 1, description: "What happens in the video" }),
-      model: modelChoiceSchema(models),
-      aspectRatio: Type.Optional(Type.Union(ratios.map((ratio) => Type.Literal(ratio)), { description: "Width to height, e.g. 16:9" })),
-      resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)), { description: "e.g. 720p" })),
-      seconds: Type.Optional(Type.Integer({ minimum: durations[0] ?? 1, maximum: durations.at(-1) ?? 30, description: "Duration in seconds" })),
-      ...(maxImages > 0
-        ? {
-            images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxImages, description: "Reference pictures or first/last frames in the project" })),
-            imagesAs: Type.Optional(Type.Union([Type.Literal("frame"), Type.Literal("reference")], { description: "frame: first/last frames; reference: style/subject references" })),
-          }
-        : {}),
-    }),
+    input: Type.Object(
+      {
+        prompt: Type.String({ minLength: 1, description: "What happens in the video" }),
+        model: modelChoiceSchema(models),
+        aspectRatio: Type.Optional(Type.Union(ratios.map((ratio) => Type.Literal(ratio)), { description: "Width to height, e.g. 16:9" })),
+        resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)), { description: "e.g. 720p" })),
+        seconds: Type.Optional(Type.Integer({ enum: durations, description: "Duration in seconds" })),
+        ...(maxImages > 0
+          ? {
+              images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxImages, description: "Reference pictures or first/last frames in the project" })),
+              imagesAs: Type.Optional(Type.Union([Type.Literal("frame"), Type.Literal("reference")], { description: "frame: first/last frames; reference: style/subject references" })),
+            }
+          : {}),
+      },
+      ...(allOf ? [{ allOf }] : []),
+    ),
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);

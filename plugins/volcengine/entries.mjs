@@ -144,8 +144,10 @@ async function call(host, service, endpoint, init = {}) {
   if (response.ok && !body.error) return body;
   const code = typeof body.error?.code === "string" ? body.error.code : undefined;
   const meta = { status: response.status, ...(code ? { code } : {}) };
-  if (response.status === 401 || response.status === 403)
-    throw Object.assign(new Error(`${service.name} turned the API key down. Check it with \`omg plugin config volcengine ${service.secret} <value>\`.`), meta);
+  if (response.status === 401 || response.status === 403) {
+    const safeCode = code && /^[a-zA-Z0-9._-]{1,64}$/.test(code) ? code : undefined;
+    throw Object.assign(new Error(`${service.name} turned the API key down${safeCode ? ` (${safeCode})` : ""}. Check Volcengine in Settings → Providers.`), meta);
+  }
   if (response.status === 429) throw Object.assign(new Error(`${service.name} is limiting requests; try again in a minute.`), meta);
   throw Object.assign(new Error(`${service.name}: ${detail(body.error) ?? detail(body.message) ?? `HTTP ${response.status}`}`), meta);
 }
@@ -200,7 +202,7 @@ async function speech(host, endpoint, resource, body) {
     throw new Error(`Could not reach Doubao Speech (${cause instanceof Error ? cause.message : String(cause)})`);
   }
   if (response.ok) return response;
-  if (response.status === 401 || response.status === 403) throw new Error("Doubao Speech turned the key down. Check it with `omg plugin config volcengine speechKey <value>`.");
+  if (response.status === 401 || response.status === 403) throw new Error("Doubao Speech turned the key down. Check Volcengine in Settings → Providers.");
   if (response.status === 429) throw new Error("Doubao Speech is limiting requests; try again in a minute.");
   const answer = await response.json().catch(() => ({}));
   failed({ code: answer.code ?? response.status, message: answer.message ?? `HTTP ${response.status}` }, endpoint === "tts/create" ? "Seed Audio" : "Speech synthesis 2.0");
