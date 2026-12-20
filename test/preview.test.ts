@@ -1903,6 +1903,33 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await page.addInitScript(`
         window.__messages = [];
         window.__chunks = [];
+        window.__nextAudioContextMode = null;
+        const NativeAudioContext = window.AudioContext;
+        if (NativeAudioContext) {
+          window.AudioContext = class extends NativeAudioContext {
+            constructor(...args) {
+              super(...args);
+              const mode = window.__nextAudioContextMode;
+              if (mode) {
+                window.__nextAudioContextMode = null;
+                let ready = false;
+                Object.defineProperty(this, "state", {
+                  configurable: true,
+                  get: () => (ready ? "running" : "suspended"),
+                });
+                const rawResume = super.resume.bind(this);
+                this.resume =
+                  mode === "blocked"
+                    ? () => new Promise(() => {})
+                    : async () => {
+                        await new Promise((resolve) => setTimeout(resolve, 25));
+                        await rawResume();
+                        ready = true;
+                      };
+              }
+            }
+          };
+        }
         window.__omgHost = {
           post(msg) {
             if (msg.ohmygame === "record-data" && msg.data instanceof Blob) window.__chunks.push(msg.data);
@@ -1929,7 +1956,8 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
           }
         })()`);
       await page.goto(preview.url, { waitUntil: "load" });
-      // Video-only recording (no AudioContext taps yet) records cleanly without stalling.
+      // Video-only recording when autoplay keeps the mixer AudioContext permanently suspended: records cleanly without stalling.
+      await page.evaluate(`window.__nextAudioContextMode = "blocked"`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.waitForTimeout(300);
@@ -1939,8 +1967,9 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       expect(videoOnly.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
       expect(videoOnly.some((m) => m.type === "record-failed")).toBe(false);
 
-      // Zero AudioContexts before start, then first AudioContexts created AFTER recording starts (0 -> 2): audio is still captured.
-      await page.evaluate(`(() => { window.__messages.length = 0; window.__chunks.length = 0; })()`);
+      // Zero AudioContexts before start, with a fresh mixer AudioContext starting momentarily "suspended" (as on Windows)
+      // until resume() resolves asynchronously, then late AudioContexts created AFTER recording starts (0 -> 2): audio is still captured.
+      await page.evaluate(`(() => { window.__messages.length = 0; window.__chunks.length = 0; window.__nextAudioContextMode = "delayed"; })()`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.evaluate(`window.__stopLate = window.startLateAudio()`);
