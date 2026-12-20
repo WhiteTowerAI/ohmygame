@@ -8,7 +8,7 @@ import type { EntryCatalog } from "../core/catalog.ts";
 import type { CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { entryPrefix, installedPlugins, readManifest } from "../plugins/manifest.ts";
-import { builtFolder, buildGame, hasPendingInstall } from "../share/pack.ts";
+import { builtFolder, buildGame, hasPendingInstall, needsBuildInstall } from "../share/pack.ts";
 import { projectFiles } from "./contents.ts";
 import { relativePath } from "../core/relative.ts";
 
@@ -62,20 +62,61 @@ async function ensureWebBuild(home: string, catalog: EntryCatalog, root: string,
 
 type PlayableBuild = { folder: string; plugin?: true; web?: WebBuild } | undefined;
 
-const building = new Map<string, { promise: Promise<PlayableBuild>; rebuild: boolean }>();
+interface InFlightBuild {
+  promise: Promise<PlayableBuild>;
+  rebuild: boolean;
+  install: boolean;
+  installing: boolean;
+  controller: AbortController;
+  waiters: Set<(message: string, fraction?: number) => void>;
+  lastProgress?: string;
+}
 
-function waitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+const building = new Map<string, InFlightBuild>();
+
+function waitForSettlement(promise: Promise<unknown>, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(new EngineError("cancelled", "Build cancelled"));
-  return new Promise<T>((resolve, reject) => {
+  return new Promise<void>((resolve, reject) => {
     const onAbort = () => reject(new EngineError("cancelled", "Build cancelled"));
     signal.addEventListener("abort", onAbort, { once: true });
     promise.then(
-      (value) => {
+      () => {
         signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+    );
+  });
+}
+
+function attachBuild(entry: InFlightBuild, context: CallContext): Promise<PlayableBuild> {
+  if (context.signal.aborted) return Promise.reject(new EngineError("cancelled", "Build cancelled"));
+  if (entry.lastProgress) context.progress(entry.lastProgress);
+  const report = (message: string, fraction?: number) => context.progress(message, fraction);
+  entry.waiters.add(report);
+  return new Promise<PlayableBuild>((resolve, reject) => {
+    const leave = () => {
+      entry.waiters.delete(report);
+      // Only abort the shared underlying build once every caller waiting on it has left.
+      if (entry.waiters.size === 0) entry.controller.abort();
+    };
+    const onAbort = () => {
+      leave();
+      reject(new EngineError("cancelled", "Build cancelled"));
+    };
+    context.signal.addEventListener("abort", onAbort, { once: true });
+    entry.promise.then(
+      (value) => {
+        context.signal.removeEventListener("abort", onAbort);
+        entry.waiters.delete(report);
         resolve(value);
       },
       (cause) => {
-        signal.removeEventListener("abort", onAbort);
+        context.signal.removeEventListener("abort", onAbort);
+        entry.waiters.delete(report);
         reject(cause);
       },
     );
@@ -87,15 +128,15 @@ async function ensurePlayableOnce(
   catalog: EntryCatalog,
   root: string,
   context: CallContext,
-  rebuild = false,
+  options: { rebuild?: boolean; install?: boolean },
   onBuild?: () => void,
 ): Promise<PlayableBuild> {
   const plugin = await ensureWebBuild(home, catalog, root, context);
   if (plugin) return { folder: plugin.folder, plugin: true, web: plugin };
   const built = await builtFolder(root);
-  if (!built || (!rebuild && !hasPendingInstall(root) && (await webBuildFresh(root, built)))) return built;
+  if (!built || (!options.rebuild && !hasPendingInstall(root) && (await webBuildFresh(root, built)))) return built;
   onBuild?.();
-  await buildGame(root, context.signal, { install: true, progress: context.progress });
+  await buildGame(root, context.signal, { install: options.install ?? true, progress: context.progress });
   const after = await builtFolder(root);
   if (!after || !existsSync(path.join(after.folder, "index.html"))) throw new EngineError("failed", `${built.build} finished without an index.html in dist/, build/ or out/.`);
   return after;
@@ -104,40 +145,70 @@ async function ensurePlayableOnce(
 /**
  * What the preview, `omg play`, web export and `omg share publish` serve: a plugin's build (as above), else, for a
  * game with a package.json build script (Vite and the like), what that build makes in dist/, build/ or out/, built
- * again (dependencies installed first when they aren't) when a project file changed since (or always when `rebuild` is
- * set); else undefined, for a game that plays from its folder.
- * Concurrent calls for the same project share a single in-flight build so preview, export and share never race-write dist/.
+ * again (dependencies installed first when `install` is enabled) when a project file changed since (or always when
+ * `rebuild` is set); else undefined, for a game that plays from its folder.
+ * Concurrent calls with matching installation policy share a single in-flight build; calls with incompatible
+ * installation policies serialize cleanly without inheriting each other's install authority or failures.
  */
 export async function ensurePlayable(
   home: string,
   catalog: EntryCatalog,
   root: string,
   context: CallContext,
-  options: { rebuild?: boolean } = {},
+  options: { rebuild?: boolean; install?: boolean } = {},
 ): Promise<PlayableBuild> {
+  if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
   const key = await realpath(root).catch(() => path.resolve(root));
+  const wantInstall = options.install ?? true;
   while (true) {
+    if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
     const existing = building.get(key);
     if (!existing) break;
+    if (!wantInstall && existing.installing) {
+      // Never let a no-install caller join or keep alive an active dependency installation.
+      await waitForSettlement(existing.promise, context.signal);
+      continue;
+    }
     try {
-      const result = await waitWithSignal(existing.promise, context.signal);
+      const result = await attachBuild(existing, context);
       if (options.rebuild && !existing.rebuild) continue;
       return result;
     } catch (cause) {
       if (context.signal.aborted) throw cause;
+      // If a no-install build failed because dependencies are missing, a caller that allows installing retries cleanly.
+      if (wantInstall && !existing.install && cause instanceof EngineError && cause.code === "invalid_input") continue;
       if (cause instanceof EngineError && cause.code === "cancelled") continue;
       throw cause;
     }
   }
-  const entry: { promise: Promise<PlayableBuild>; rebuild: boolean } = {
+  const installing = wantInstall && (await needsBuildInstall(root));
+  if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
+  // Re-check after awaiting `needsBuildInstall`: another caller may have started while we checked.
+  if (building.has(key)) return ensurePlayable(home, catalog, root, context, options);
+  const controller = new AbortController();
+  const entry: InFlightBuild = {
     promise: undefined!,
     rebuild: Boolean(options.rebuild),
+    install: wantInstall,
+    installing,
+    controller,
+    waiters: new Set(),
   };
-  entry.promise = ensurePlayableOnce(home, catalog, root, context, options.rebuild, () => {
+  const sharedContext: CallContext = {
+    ...context,
+    signal: controller.signal,
+    progress(message, fraction) {
+      entry.lastProgress = message;
+      for (const report of entry.waiters) report(message, fraction);
+    },
+  };
+  entry.promise = ensurePlayableOnce(home, catalog, root, sharedContext, { ...options, install: wantInstall }, () => {
     entry.rebuild = true;
   }).finally(() => {
     if (building.get(key) === entry) building.delete(key);
   });
+  // Suppress unhandled rejection if all waiters leave before settlement.
+  entry.promise.catch(() => {});
   building.set(key, entry);
-  return entry.promise;
+  return attachBuild(entry, context);
 }
