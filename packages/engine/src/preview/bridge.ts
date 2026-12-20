@@ -39,15 +39,22 @@ export const BRIDGE = `(() => {
     activeMixer = undefined;
     if (active) active.stop();
   };
-  const startRecording = () => {
-    if (recorder) return;
+  let starting = false;
+  let cancelStart = false;
+  const startRecording = async () => {
+    if (recorder || starting) return;
     const canvas = largestCanvas();
     if (!canvas) return tell({ type: "record-failed", reason: "no-canvas" });
     if (!canvas.captureStream || !window.MediaRecorder) return tell({ type: "record-failed", reason: "unsupported" });
+    starting = true;
+    cancelStart = false;
     let own;
     let stream;
+    let pendingMixer;
     let ended = false;
     const cleanup = () => {
+      starting = false;
+      cancelStart = false;
       if (recorder === own) {
         recorder = undefined;
         abortRecording = undefined;
@@ -56,32 +63,53 @@ export const BRIDGE = `(() => {
       if (stream) {
         for (const track of stream.getVideoTracks()) track.stop();
       }
+      if (pendingMixer) {
+        pendingMixer.stop();
+        pendingMixer = undefined;
+      }
       stopMixer();
     };
     try {
       stream = canvas.captureStream(30);
       audioTap.enableMediaTap();
       let addedAudio = false;
-      const mixer = audioTap.createMixer({ keepAlive: true });
-      // Attach the mixer track when the mixer is running (so silent keepalive pumps frames even before the first game
-      // sound) or when the game already has tapped audio sources; skip an idle suspended mixer on un-interacted
-      // video-only games so MediaRecorder never stalls waiting for a first audio frame.
-      if (mixer && (mixer.context.state === "running" || audioTap.hasTaps())) {
-        const audioTrack = mixer.stream && mixer.stream.getAudioTracks()[0];
+      pendingMixer = audioTap.createMixer({ keepAlive: true });
+      // A fresh AudioContext can start momentarily "suspended" (especially on Windows) before its audio thread
+      // reaches "running". Probe resume briefly so late AudioContexts are captured without stalling un-interacted
+      // video-only tabs where autoplay policy keeps the context suspended.
+      let mixerBlocked = false;
+      if (pendingMixer && pendingMixer.context.state === "suspended") {
+        let probeTimer;
+        await Promise.race([
+          pendingMixer.context.resume().catch(() => {}),
+          new Promise((resolve) => { probeTimer = setTimeout(resolve, 200); }),
+        ]);
+        clearTimeout(probeTimer);
+        if (cancelStart) {
+          cleanup();
+          return tell({ type: "record-stopped", mimeType: "" });
+        }
+        mixerBlocked = pendingMixer.context.state !== "running";
+      }
+      if (pendingMixer && pendingMixer.context.state === "running") {
+        const audioTrack = pendingMixer.stream && pendingMixer.stream.getAudioTracks()[0];
         if (audioTrack) {
-          activeMixer = mixer;
+          activeMixer = pendingMixer;
+          pendingMixer = undefined;
           stream.addTrack(audioTrack);
           addedAudio = true;
           window.addEventListener("pointerdown", wakeMixer, true);
           window.addEventListener("keydown", wakeMixer, true);
           wakeMixer();
         } else {
-          mixer.stop();
+          pendingMixer.stop();
+          pendingMixer = undefined;
         }
-      } else if (mixer) {
-        mixer.stop();
+      } else if (pendingMixer) {
+        pendingMixer.stop();
+        pendingMixer = undefined;
       }
-      if (!addedAudio && audioTap.hasTaps()) {
+      if (!addedAudio && !mixerBlocked && audioTap.hasTaps()) {
         const track = audioTap.firstTrack();
         if (track) stream.addTrack(track);
       }
@@ -105,6 +133,7 @@ export const BRIDGE = `(() => {
         tell({ type: "record-stopped", mimeType: own.mimeType });
       };
       own.start(1000);
+      starting = false;
     } catch (error) {
       ended = true;
       cleanup();
@@ -176,7 +205,8 @@ export const BRIDGE = `(() => {
     if (!data) return;
     if (data.ohmygame === "pick") setPicking(data.active === true);
     if (data.ohmygame === "record") {
-      if (data.action === "start") startRecording();
+      if (data.action === "start") void startRecording();
+      else if (starting && !recorder) cancelStart = true;
       else if (recorder && recorder.state !== "inactive") {
         try {
           recorder.stop();
