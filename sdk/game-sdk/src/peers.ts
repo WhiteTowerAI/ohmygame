@@ -66,7 +66,7 @@ interface Peer {
 export class PeerMesh {
   private readonly peers = new Map<string, Peer>();
   /** Players whose connection was given up, and when the offering page may try again. */
-  private readonly failed = new Map<string, number>();
+  private readonly failed = new Map<string, { until: number; retry?: ReturnType<typeof setTimeout> }>();
   private wanted = new Set<string>();
   private readonly factory?: new (configuration: RTCConfiguration) => RTCPeerConnection;
   private readonly iceServers: RTCIceServer[];
@@ -113,10 +113,18 @@ export class PeerMesh {
     const others = players.filter((id) => id !== me);
     this.wanted = new Set(others.length < P2P_MAX_PLAYERS ? others : []);
     for (const id of [...this.peers.keys()]) if (!this.wanted.has(id)) this.drop(id);
-    for (const id of [...this.failed.keys()]) if (!this.wanted.has(id)) this.failed.delete(id);
+    for (const [id, entry] of [...this.failed])
+      if (!this.wanted.has(id)) {
+        clearTimeout(entry.retry);
+        this.failed.delete(id);
+      }
     const now = Date.now();
     for (const id of this.wanted)
-      if (me < id && !this.peers.has(id) && (this.failed.get(id) ?? 0) <= now) void this.offer(id);
+      if (me < id && !this.peers.has(id) && (this.failed.get(id)?.until ?? 0) <= now) {
+        clearTimeout(this.failed.get(id)?.retry);
+        this.failed.delete(id);
+        void this.offer(id);
+      }
     this.notifyAllOpen(wasAllOpen);
   }
 
@@ -131,6 +139,7 @@ export class PeerMesh {
         if (me < from || (!this.wanted.has(from) && this.peers.size >= P2P_MAX_PLAYERS - 1)) return;
         // A new offer replaces the connection before it, as when the other page tries again.
         this.drop(from);
+        clearTimeout(this.failed.get(from)?.retry);
         this.failed.delete(from);
         const peer = this.create(from);
         await peer.pc.setRemoteDescription({ type: "offer", sdp: description.sdp });
@@ -167,6 +176,7 @@ export class PeerMesh {
 
   close(): void {
     for (const id of [...this.peers.keys()]) this.drop(id);
+    for (const entry of this.failed.values()) clearTimeout(entry.retry);
     this.failed.clear();
     this.wanted.clear();
   }
@@ -265,7 +275,20 @@ export class PeerMesh {
   private fail(id: string): void {
     const wasAllOpen = this.allOpen;
     this.drop(id);
-    if (this.wanted.has(id)) this.failed.set(id, Date.now() + P2P_RETRY_MS);
+    clearTimeout(this.failed.get(id)?.retry);
+    this.failed.delete(id);
+    if (this.wanted.has(id)) {
+      const me = this.hooks.playerId();
+      const retry =
+        me !== undefined && me < id
+          ? setTimeout(() => {
+              if (!this.wanted.has(id) || this.peers.has(id)) return;
+              this.failed.delete(id);
+              void this.offer(id);
+            }, P2P_RETRY_MS)
+          : undefined;
+      this.failed.set(id, { until: Date.now() + P2P_RETRY_MS, ...(retry ? { retry } : {}) });
+    }
     this.notifyAllOpen(wasAllOpen);
   }
 

@@ -924,6 +924,8 @@ export class MultiplayerClient<Game = unknown> {
     this.stopHosting();
     this.stopInput();
     this.stopMerge();
+    this.lockstep?.runner.reset();
+    this.owner?.reset();
     this.mesh?.close();
     this.disposed = true;
     this.generation++;
@@ -1212,10 +1214,6 @@ export class MultiplayerClient<Game = unknown> {
       }
       return;
     }
-    this.applySnapshot(value);
-  }
-  /** @internal Applies an already-validated snapshot (full or reconstructed from a delta). */
-  private applySnapshot(value: MultiplayerSnapshot): void {
     if (value.sequence < (this.fromService?.sequence ?? -1)) return;
     this.awaitingSnapshot = false;
     // A realtime room the service runs sends its snapshots on its tick.
@@ -1261,9 +1259,9 @@ export class MultiplayerClient<Game = unknown> {
       } catch {
         state = undefined;
       }
-      if (state && isRecord(state) && Array.isArray(state.players) && typeof state.phase === "string") {
+      if (state) {
         const { acks: _acks, ...rest } = base;
-        this.applySnapshot({ ...rest, sequence: value.sequence, serverTime: value.serverTime, state, ...(value.acks ? { acks: value.acks } : {}) });
+        this.receiveSnapshot({ ...rest, sequence: value.sequence, serverTime: value.serverTime, state, ...(value.acks ? { acks: value.acks } : {}) });
         return;
       }
     }

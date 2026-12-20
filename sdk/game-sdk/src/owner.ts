@@ -77,6 +77,8 @@ export class OwnerSession {
   private readonly versions = new Map<string, number>();
   /** Players who left this round, whose late direct states are dropped. */
   private readonly departed = new Set<string>();
+  /** Top-level keys sent directly over WebRTC since the last server flush, so lost direct packets always reconcile. */
+  private readonly directKeys = new Set<string>();
   private directAt = 0;
   private directTimer?: ReturnType<typeof setTimeout>;
 
@@ -112,6 +114,7 @@ export class OwnerSession {
     this.others.clear();
     this.versions.clear();
     this.departed.clear();
+    this.directKeys.clear();
     for (const [id, state] of Object.entries(value.players)) if (id !== me && isRecord(state)) this.others.set(id, state);
     for (const [id, seq] of Object.entries(value.seqs ?? {})) if (id !== me && isSequence(seq)) this.versions.set(id, seq);
     this.shared = new Map(Object.entries(value.shared));
@@ -218,6 +221,7 @@ export class OwnerSession {
     this.sent = {};
     this.versions.clear();
     this.departed.clear();
+    this.directKeys.clear();
     clearTimeout(this.directTimer);
     this.directTimer = undefined;
     this.pacer.stop();
@@ -240,6 +244,7 @@ export class OwnerSession {
       this.directTimer = undefined;
       if (!this.active) return;
       this.directAt = Date.now();
+      for (const key of Object.keys(this.own)) this.directKeys.add(key);
       this.hooks.sendDirect?.({ round: this.round!, seq: this.seq, state: this.own });
     };
     if (wait <= 0) send();
@@ -256,8 +261,11 @@ export class OwnerSession {
     if (!this.active) return false;
     const patch: OwnerPatch = {};
     for (const [key, value] of Object.entries(this.own))
-      if (!sameJson(value, this.sent[key])) (patch.set ??= {})[key] = value;
+      if (!sameJson(value, this.sent[key]) || this.directKeys.has(key)) (patch.set ??= {})[key] = value;
     for (const key of Object.keys(this.sent)) if (!Object.hasOwn(this.own, key)) (patch.delete ??= []).push(key);
+    for (const key of this.directKeys)
+      if (!Object.hasOwn(this.own, key) && !Object.hasOwn(this.sent, key)) (patch.delete ??= []).push(key);
+    this.directKeys.clear();
     if (!patch.set && !patch.delete) return false;
     patch.seq = this.seq;
     this.hooks.send("owner.state", patch);

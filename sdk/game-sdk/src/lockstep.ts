@@ -104,7 +104,7 @@ export class LockstepRunner {
   }
   /** The state to show now: a guess ahead of the newest frame once the round trip is known. */
   get shown(): MultiplayerGameState | undefined {
-    return this.state && this.predict(this.clock());
+    return this.state && structuredClone(this.predict(this.clock()));
   }
   /** The measured round trip in milliseconds, once there is one. */
   get roundTrip(): number | undefined {
@@ -248,7 +248,7 @@ export class LockstepRunner {
     if (keep <= 0) {
       this.predicted.length = 0;
       this.predictedEnded = false;
-    } else if (keep < this.predicted.length) {
+    } else if (keep <= this.predicted.length) {
       this.predicted.length = keep;
       this.predictedEnded = false;
     }
@@ -263,7 +263,7 @@ export class LockstepRunner {
     const state = this.predict(now);
     if (!changed && sameJson(state, this.lastShown)) return;
     this.lastShown = state;
-    this.hooks.show(state);
+    this.hooks.show(structuredClone(state));
   }
 
   /**

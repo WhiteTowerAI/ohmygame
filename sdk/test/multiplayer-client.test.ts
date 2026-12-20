@@ -546,6 +546,21 @@ describe("smoothing other players between updates", () => {
     // while the adaptive smoother stays inside the buffered history without overshooting.
     expect(fixed.get("p", lastAt + 65)!.x).toBeGreaterThan(55);
     expect(adaptive.get("p", lastAt + 65)!.x).toBeLessThanOrEqual(55);
+
+    // Increasing adaptive delay must never move forward-frame interpolation time backwards.
+    const mono = new Smoother({ intervalMs: 50 });
+    const arrivals = [0, 50, 100, 150, 200, 215, 310, 325, 420, 435, 530, 545, 640];
+    let nextArrival = 0;
+    let prev = -Infinity;
+    for (let frame = 0; frame <= 650; frame += 16) {
+      while (nextArrival < arrivals.length && arrivals[nextArrival]! <= frame) {
+        const at = arrivals[nextArrival++]!;
+        mono.push("m", { x: at }, at);
+      }
+      const value = mono.get("m", frame)!.x;
+      expect(value).toBeGreaterThanOrEqual(prev);
+      prev = value;
+    }
   });
 });
 
@@ -731,6 +746,32 @@ describe("owner rooms connected straight between pages", () => {
       owner.setState({ x: 999 });
       vi.advanceTimersByTime(OWNER_P2P_KEEPALIVE_MS + 50);
       expect(sent).toHaveLength(3);
+
+      // Start a fresh keepalive window at x=100, then revert (100 -> 1 -> 100, plus transient key) within the
+      // keepalive window with the final direct packet lost: wakeServer must still reconcile peers.
+      owner.setState({ x: 100 });
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      const baseCount = sent.length;
+      const peer = new OwnerSession({
+        send: () => {},
+        show: () => {},
+        playerId: () => "b",
+        tickMs: () => 50,
+        clock: new TickClock(() => 50),
+      });
+      peer.sync({ round: 1, players: { me: { x: 100 } }, shared: {}, seqs: { me: (sent.at(-1) as { value: { seq: number } }).value.seq } });
+      owner.setState({ x: 1, tmp: true });
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      expect(sent).toHaveLength(baseCount); // still throttled inside keepalive window
+      peer.direct("me", direct.at(-1));
+      expect(peer.game().players.me).toEqual({ x: 1, tmp: true });
+      owner.setState({ x: 100 }); // reverts to `sent`, direct packet intentionally dropped
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      allOpen = false;
+      owner.wakeServer();
+      expect(sent).toHaveLength(baseCount + 1);
+      peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
+      expect(peer.game().players.me).toEqual({ x: 100 });
     } finally {
       vi.useRealTimers();
     }
@@ -800,13 +841,11 @@ describe("owner rooms connected straight between pages", () => {
       b.update(["a", "b"]);
       await vi.advanceTimersByTimeAsync(P2P_CONNECT_TIMEOUT_MS + 10);
       expect([a.status(), b.status()]).toEqual([{ b: "failed" }, { a: "failed" }]);
-      // Not before the retry time; then the offering page tries again.
+      // Not before the retry time; then the offering page retries automatically without extra update() polling.
       a.update(["a", "b"]);
       expect(a.status()).toEqual({ b: "failed" });
       FakePeerConnection.reachable = true;
-      await vi.advanceTimersByTimeAsync(P2P_RETRY_MS);
-      a.update(["a", "b"]);
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(P2P_RETRY_MS + 500);
       expect([a.status(), b.status()]).toEqual([{ b: "open" }, { a: "open" }]);
     } finally {
       vi.useRealTimers();

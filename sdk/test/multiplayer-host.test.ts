@@ -224,10 +224,13 @@ describe("lockstep rules", () => {
     runner.receive({ round: 1, frame: 1, inputs: { a: { dx: 1 } }, acks: { a: 0 } });
     runner.pong(now - 300); // 300 ms RTT -> 4 frames ahead
     steps = 0;
-    // First read computes frames 2..4 (3 steps); repeated reads at same time hit cache (0 steps).
+    // First read computes frames 2..4 (3 steps); repeated reads at same time hit cache (0 steps) without aliasing.
     const first = runner.shown!;
     expect(steps).toBe(3);
-    expect(runner.shown).toBe(first);
+    expect(runner.shown).toEqual(first);
+    expect(steps).toBe(3);
+    (first.game as { x: Record<string, number> }).x.a = 9999;
+    expect((runner.shown!.game as { x: Record<string, number> }).x.a).toBe(4);
     expect(steps).toBe(3);
     // Advancing one tick computes only 1 additional frame (frame 5), not all 4 from scratch.
     now = 250;
@@ -243,6 +246,39 @@ describe("lockstep rules", () => {
     expect(shows).toBe(0);
     await Promise.resolve();
     expect(shows).toBe(1);
+
+    // An early input arriving at the exact predicted round-end frame (keep === predicted.length) clears predictedEnded.
+    let endAt = 3;
+    const endingAdapter: typeof adapter = {
+      ...adapter,
+      onRoundStart: (state) => ({ ...state, game: { n: 0 } }),
+      step(state, inputs) {
+        const cur = (state.game as { n: number }).n;
+        const dx = (inputs.get("a")?.input.dx as number | undefined) ?? 0;
+        const nextN = cur + 1 + dx;
+        return { ...state, phase: nextN >= endAt ? "finished" : "playing", game: { n: nextN } };
+      },
+    };
+    let endNow = 150;
+    const endRunner = new LockstepRunner(endingAdapter, {
+      show: () => {},
+      finish: () => {},
+      checkpoint: () => {},
+      reporter: () => false,
+      resync: () => {},
+      ping: () => {},
+      playerId: () => "c",
+      every: () => () => {},
+    }, () => endNow);
+    endRunner.sync({ round: 1, tickMs: 100, start: { state: { ...start, game: { n: 0 } }, startedAt: 0 }, frames: [] });
+    endRunner.receive({ round: 1, frame: 1, inputs: {}, acks: {} }); // n = 1
+    endRunner.pong(endNow - 300); // target frame = 4
+    // Frame 2 -> n=2 (cached, length 1), frame 3 -> n=3 (finished -> predictedEnded = true).
+    expect((endRunner.shown!.game as { n: number }).n).toBe(2);
+    // Early input at frame 3 (keep = 3 - 2 = 1 === predicted.length) prevents finishing (dx = -0.5 -> frame 3: 2.5, frame 4: 3).
+    endAt = 3.5;
+    endRunner.receiveEarly({ round: 1, playerId: "a", inputId: 1, frame: 3, input: { dx: -0.5 } });
+    expect((endRunner.shown!.game as { n: number }).n).toBe(3);
   });
 });
 

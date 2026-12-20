@@ -55,6 +55,9 @@ interface Track {
   jitter: number;
   /** Effective interpolation delay in milliseconds for this track when delayMs was not fixed. */
   delayMs: number;
+  /** Last query and render timestamps for keeping adaptive interpolation time monotonic across forward frames. */
+  lastQueryTime?: number;
+  lastRenderTime?: number;
 }
 
 /** The most updates kept per key: interpolation needs the two around its time. */
@@ -115,6 +118,8 @@ export class Smoother {
       if (distance(last.values, fields, this.angles) > this.snapDistance) {
         track.samples = [];
         track.shown = undefined;
+        track.lastQueryTime = undefined;
+        track.lastRenderTime = undefined;
       }
     }
     track.samples.push({ at, values: fields });
@@ -127,7 +132,15 @@ export class Smoother {
     const last = track?.samples.at(-1);
     if (!track || !last) return undefined;
     let values: Values;
-    if (this.mode === "interpolate") values = this.interpolate(track.samples, time - track.delayMs);
+    if (this.mode === "interpolate") {
+      let renderTime = time - track.delayMs;
+      if (this.adaptiveDelay && track.lastQueryTime !== undefined && time >= track.lastQueryTime && track.lastRenderTime !== undefined) {
+        renderTime = Math.max(track.lastRenderTime, renderTime);
+      }
+      track.lastQueryTime = time;
+      track.lastRenderTime = renderTime;
+      values = this.interpolate(track.samples, renderTime);
+    }
     else {
       const target = this.mode === "extrapolate" ? this.ahead(track.samples, time) : last.values;
       values = this.ease(track, target, time);
