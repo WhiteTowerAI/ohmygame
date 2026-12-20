@@ -1,4 +1,4 @@
-// Copied from sdk/server/src/deployment-registration.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/deployment-registration.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { createHash } from "node:crypto";
 import { isRecord, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 

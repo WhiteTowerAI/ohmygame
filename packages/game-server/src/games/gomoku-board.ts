@@ -1,4 +1,4 @@
-// Copied from sdk/games/src/gomoku-board.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/games/src/gomoku-board.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { isRecord } from "@ohmygame/game-sdk/protocol";
 
 export const GOMOKU_SIZE = 15;

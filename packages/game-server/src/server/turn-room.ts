@@ -1,4 +1,4 @@
-// Copied from sdk/server/src/turn-room.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/turn-room.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { CloseCode, Room, type Client, type Deferred } from "@colyseus/core";
 import {
@@ -558,7 +558,10 @@ export class GameRoom extends Room {
   private sendFullSnapshot(client: Client, state = this.viewStateFor(this.controls.get(client.sessionId))): void {
     const snapshot: MultiplayerSnapshot = { ...this.record.snapshot, state };
     if (!this.sharedSnapshot)
-      this.lastSentViews.set(client.sessionId, { sequence: snapshot.sequence, state });
+      this.lastSentViews.set(client.sessionId, {
+        sequence: snapshot.sequence,
+        state: this.services.adapter.viewFor ? structuredClone(state) : state,
+      });
     client.send("snapshot", snapshot);
   }
   /** What one seat may see; without a seat, what a spectator may see. */
@@ -1359,7 +1362,10 @@ export class GameRoom extends Room {
             changes: stateChanges(prev.state, nextState),
             ...(host.acks ? { acks: host.acks } : {}),
           };
-          this.lastSentViews.set(client.sessionId, { sequence: record.snapshot.sequence, state: nextState });
+          this.lastSentViews.set(client.sessionId, {
+            sequence: record.snapshot.sequence,
+            state: this.services.adapter.viewFor ? structuredClone(nextState) : nextState,
+          });
           client.send("snapshot.delta", delta);
         } else {
           this.sendFullSnapshot(client, nextState);

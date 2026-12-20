@@ -1,4 +1,4 @@
-// Copied from sdk/games/src/arena.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/games/src/arena.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { MATCH_WINS } from "./match-board.ts";
 import type { MultiplayerGameState, RealtimeInput } from "@ohmygame/game-sdk/protocol";
 import { createRoomAdapter, finishMatch, type GameAdapter } from "../server/adapters.ts";

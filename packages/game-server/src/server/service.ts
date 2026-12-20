@@ -1,4 +1,4 @@
-// Copied from sdk/server/src/service.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/service.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { randomUUID } from "node:crypto";
 import express from "express";
 import { matchMaker, Server } from "@colyseus/core";

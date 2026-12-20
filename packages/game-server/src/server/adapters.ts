@@ -1,4 +1,4 @@
-// Copied from sdk/server/src/adapters.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/adapters.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { LOCKSTEP_ADAPTER_ID, MULTIPLAYER_MAX_CLIENTS, OWNER_ADAPTER_ID, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { HOST_ADAPTER_ID } from "@ohmygame/game-sdk/host";
 import { checkTickMs, createRoomAdapter, tickMsOf, type GameAdapter } from "@ohmygame/game-sdk/rules";

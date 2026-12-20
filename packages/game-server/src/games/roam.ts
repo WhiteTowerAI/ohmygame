@@ -1,4 +1,4 @@
-// Copied from sdk/games/src/roam.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/games/src/roam.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { MULTIPLAYER_MAX_CLIENTS, type MultiplayerGameState, type RealtimeInput } from "@ohmygame/game-sdk/protocol";
 import { createRoomAdapter, type GameAdapter } from "../server/adapters.ts";
 import { GOLDEN_ANGLE } from "./arena.ts";

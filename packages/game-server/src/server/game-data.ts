@@ -1,4 +1,4 @@
-// Copied from sdk/server/src/game-data.ts at 682c6ba40 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/game-data.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { MATCH_BOARD_PREFIX, type LeaderboardEntry, type LeaderboardOrder, type PlayerScore, type SaveRecord, type SaveSummary } from "@ohmygame/game-sdk/cloud-protocol";
 
 /**
