@@ -1,9 +1,11 @@
 // `omg play`: open a project's preview in a headless browser (Chromium by default, or opt-in WebKit), act like a
 // player, and report what happened: screenshots, errors, failed loads, the game's state.
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { lstat, mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page, Request } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
+import { isWithinPath } from "../core/relative.ts";
 import { sortPlaytestShots } from "../project/registry.ts";
 import { closeBrowser, launchBrowser, type PlayEngine, withTimeout } from "./browser.ts";
 import { record, type RecordingAudio } from "./record.ts";
@@ -17,9 +19,21 @@ export const MAX_PLAYERS = 4;
 const MAX_STEP_WAIT_MS = 60_000;
 const READ_TIMEOUT_MS = 5_000;
 const KEEP_RUNS = 10;
+const MAX_REPORT_LINES = 50;
+const MAX_LINE_CHARS = 1_000;
+const MAX_STATE_BYTES = 512 * 1024;
 const SHOT_JPEG_QUALITY = 82;
 const REPORT = "report.json";
+const STATE_FILE = "state.json";
 const VIDEO = "recording.webm";
+
+/** True when a playtest console line is an error (single-player `"error: ..."` or multiplayer `"player N: error: ..."`). */
+export const isConsoleError = (line: string): boolean => /^(?:player \d+:\s*)?error(?::|\b)/i.test(line);
+
+const clipLine = (text: string): string => (text.length > MAX_LINE_CHARS ? `${text.slice(0, MAX_LINE_CHARS)}…` : text);
+
+// Active run folders (canonicalized) so concurrent `prune()` calls never delete an in-flight playtest or recording.
+const activeRuns = new Set<string>();
 const ALIASES: Record<string, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", space: "Space", enter: "Enter", esc: "Escape", escape: "Escape", tab: "Tab" };
 
 type Step = Action & {
@@ -252,10 +266,10 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
   if (players > 1 && options.record) throw new EngineError("invalid_input", "--record films one player; leave it out with --players.");
   if (engine === "webkit" && options.record) throw new EngineError("invalid_input", "--record uses Chromium; leave it out with --engine webkit.");
   if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
-  const runs = path.join(options.root, ".ohmygame", "playtest");
-  const folder = path.join(runs, new Date().toISOString().replace(/[:.]/g, "-"));
-  await mkdir(folder, { recursive: true });
-  await prune(runs);
+  const runs = await safePlaytestDir(options.root, true);
+  const folder = await allocateRunFolder(runs);
+  const activeKey = path.resolve(folder);
+  activeRuns.add(activeKey);
 
   const report: PlayReport = {
     title: "",
@@ -266,28 +280,35 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
     failedRequests: [],
     ...(players > 1 ? { players } : {}),
   };
-  const browser = await launchBrowser(engine);
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
   let closingBrowser: Promise<void> | undefined;
-  const stopBrowser = () => (closingBrowser ??= closeBrowser(browser));
-  if (options.signal.aborted) {
-    await stopBrowser();
-    throw new EngineError("cancelled", "Playtest cancelled");
-  }
+  const stopBrowser = () => (browser ? (closingBrowser ??= closeBrowser(browser)) : Promise.resolve());
   let disconnected = false;
-  browser.on("disconnected", () => {
-    if (!closingBrowser && !options.signal.aborted) {
-      disconnected = true;
-      if (report.errors.length < 50) report.errors.push("browser disconnected unexpectedly");
-    }
-  });
   const abort = () => void stopBrowser();
-  options.signal.addEventListener("abort", abort, { once: true });
   try {
+    await prune(runs);
+    browser = await launchBrowser(engine);
+    if (options.signal.aborted) {
+      await stopBrowser();
+      throw new EngineError("cancelled", "Playtest cancelled");
+    }
+    browser.on("disconnected", () => {
+      if (!closingBrowser && !options.signal.aborted) {
+        disconnected = true;
+        if (report.errors.length < MAX_REPORT_LINES) report.errors.push("browser disconnected unexpectedly");
+      }
+    });
+    options.signal.addEventListener("abort", abort, { once: true });
     // With several players, the SDK's room client reports each page's room to the playtest (snapshot()).
     const url = new URL(options.url);
     if (players > 1) url.searchParams.set("ohmygamePlaytest", "1");
     const origin = url.origin;
     const local = (address: string) => (address.startsWith(origin) ? address.slice(origin.length) : address);
+    let omittedFailedRequests = 0;
+    const pushFailedRequest = (entry: string) => {
+      if (report.failedRequests.length < MAX_REPORT_LINES) report.failedRequests.push(clipLine(entry));
+      else omittedFailedRequests += 1;
+    };
     const pages: Page[] = [];
     for (let player = 1; player <= players; player++) {
       // Each player a browser of their own: own storage, so own guest, as on two computers.
@@ -297,14 +318,26 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       // A playtest plays the game alone, without the bridge to the page that shows it (bridge.ts).
       await page.addInitScript("window.__omgPlaytest = true");
       if (engine === "webkit" && player === 1) await page.addInitScript(WEBKIT_PROBE);
-      page.on("pageerror", (error) => report.errors.length < 50 && report.errors.push(who + error.message));
-      page.on("crash", () => report.errors.length < 50 && report.errors.push(`${who}page crashed`));
+      page.on("pageerror", (error) => report.errors.length < MAX_REPORT_LINES && report.errors.push(clipLine(who + error.message)));
+      page.on("crash", () => report.errors.length < MAX_REPORT_LINES && report.errors.push(`${who}page crashed`));
       page.on("console", (message) => {
         // Already reported, with the path, under failed loads.
         if (message.text().startsWith("Failed to load resource")) return;
         // Chromium's note that a screenshot read the GPU's pixels: caused by playtesting, not the game.
         if (message.text().includes("GL Driver Message") && message.text().includes("ReadPixels")) return;
-        if ((message.type() === "error" || message.type() === "warning") && report.console.length < 50) report.console.push(`${who}${message.type()}: ${message.text()}`);
+        if (message.type() === "error" || message.type() === "warning") {
+          const entry = clipLine(`${who}${message.type()}: ${message.text()}`);
+          if (report.console.length < MAX_REPORT_LINES) {
+            report.console.push(entry);
+          } else if (message.type() === "error") {
+            // Never let a warning flood drop a console error.
+            const warnAt = report.console.findIndex((line) => !isConsoleError(line));
+            if (warnAt >= 0) {
+              report.console.splice(warnAt, 1);
+              report.console.push(entry);
+            }
+          }
+        }
       });
       const isNavCancelled = trackPageNavigations(page);
       page.on("requestfailed", (request) => {
@@ -313,11 +346,11 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
         if (isNavCancelled(request, reason)) return;
         // The page itself cancelled it (Godot's loader drops its first read of the .wasm, for one): not a failed load.
         if (reason === "net::ERR_ABORTED" || reason === "cancelled" || reason === "Load request cancelled") return;
-        report.failedRequests.push(`${who}${request.method()} ${local(request.url())}: ${reason}`);
+        pushFailedRequest(`${who}${request.method()} ${local(request.url())}: ${reason}`);
       });
       page.on("response", (response) => {
         // Browsers ask for a favicon on their own; a game needn't have one.
-        if (response.status() >= 400 && new URL(response.url()).pathname !== "/favicon.ico") report.failedRequests.push(`${who}${response.request().method()} ${local(response.url())}: HTTP ${response.status()}`);
+        if (response.status() >= 400 && new URL(response.url()).pathname !== "/favicon.ico") pushFailedRequest(`${who}${response.request().method()} ${local(response.url())}: HTTP ${response.status()}`);
       });
       pages.push(page);
     }
@@ -345,7 +378,7 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
       }
     }
     for (let player = 1; player <= players; player++) await shot(player);
-    report.title = await withTimeout(pages[0]!.title(), READ_TIMEOUT_MS, "reading page title").catch(() => "");
+    report.title = clipLine(await withTimeout(pages[0]!.title(), READ_TIMEOUT_MS, "reading page title").catch(() => ""));
     const states = await Promise.all(
       pages.map((page, at) =>
         withTimeout(
@@ -359,7 +392,9 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
           READ_TIMEOUT_MS,
           "reading __OHMYGAME_PLAYTEST__",
         ).catch((cause: unknown) => {
-          report.errors.push(`${players > 1 ? `player ${at + 1}: ` : ""}__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`);
+          if (report.errors.length < MAX_REPORT_LINES) {
+            report.errors.push(clipLine(`${players > 1 ? `player ${at + 1}: ` : ""}__OHMYGAME_PLAYTEST__ could not be read: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`));
+          }
           return undefined;
         }),
       ),
@@ -367,8 +402,19 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
     if (players > 1) {
       if (states.some((state) => state !== undefined)) report.state = states;
       const rooms = compareRooms(states);
-      if (rooms) report.rooms = rooms;
+      if (rooms) report.rooms = clipLine(rooms);
     } else if (states[0] !== undefined) report.state = states[0];
+    let savedState: unknown = report.state;
+    if (report.state !== undefined) {
+      const serialized = JSON.stringify(report.state);
+      const bytes = serialized ? Buffer.byteLength(serialized, "utf8") : 0;
+      if (bytes > MAX_STATE_BYTES) {
+        const statePath = path.join(folder, STATE_FILE);
+        await writeFile(statePath, `${serialized}\n`);
+        report.state = { truncated: true, bytes, file: statePath };
+        savedState = { truncated: true, bytes, file: STATE_FILE };
+      }
+    }
     if (engine === "webkit") {
       const diagnostics = await readDiagnostics(pages[0]!);
       if (diagnostics) report.diagnostics = diagnostics;
@@ -382,7 +428,13 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
         if (saved.audio) report.audio = saved.audio;
       } else report.noVideo = saved.why;
     }
-    await writeFile(path.join(folder, REPORT), `${JSON.stringify({ version: 1, ...report, screenshots: report.screenshots.map((file) => path.basename(file)), ...(report.video ? { video: VIDEO } : {}) }, null, 2)}\n`);
+    if (omittedFailedRequests > 0) {
+      report.failedRequests.push(`… (${omittedFailedRequests} more failed ${omittedFailedRequests === 1 ? "request" : "requests"} omitted)`);
+    }
+    await writeFile(
+      path.join(folder, REPORT),
+      `${JSON.stringify({ version: 1, ...report, ...(savedState !== undefined ? { state: savedState } : {}), screenshots: report.screenshots.map((file) => path.basename(file)), ...(report.video ? { video: VIDEO } : {}) }, null, 2)}\n`,
+    );
     return report;
   } catch (cause) {
     if (options.signal.aborted) throw new EngineError("cancelled", "Playtest cancelled");
@@ -392,6 +444,9 @@ export async function play(options: PlayOptions): Promise<PlayReport> {
   } finally {
     options.signal.removeEventListener("abort", abort);
     await stopBrowser();
+    // Keep `activeKey` protected while pruning so a finishing run never deletes its own folder before returning.
+    await prune(runs).catch(() => {});
+    activeRuns.delete(activeKey);
   }
 }
 
@@ -559,10 +614,64 @@ function whyNotClickable(cause: unknown): string {
   return "it did not become clickable within 5 seconds";
 }
 
-/** Keeps the latest runs' screenshots only. */
+/** Allocates a unique run folder, appending a short suffix if another run started in the same millisecond. */
+async function allocateRunFolder(runs: string): Promise<string> {
+  const base = new Date().toISOString().replace(/[:.]/g, "-");
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const name = attempt === 0 ? base : `${base}-${randomBytes(3).toString("hex")}`;
+    const folder = path.join(runs, name);
+    try {
+      await mkdir(folder);
+      return folder;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException)?.code === "EEXIST") continue;
+      throw cause;
+    }
+  }
+  const fallback = path.join(runs, `${base}-${randomBytes(6).toString("hex")}`);
+  await mkdir(fallback);
+  return fallback;
+}
+
+/** Validates that `.ohmygame/playtest` stays inside the canonical project root and never traverses symlinks. */
+async function safePlaytestDir(root: string, create: boolean): Promise<string> {
+  const rootReal = await realpath(root).catch(() => path.resolve(root));
+  const omgDir = path.join(rootReal, ".ohmygame");
+  const omgInfo = await lstat(omgDir).catch(() => undefined);
+  if (omgInfo) {
+    if (omgInfo.isSymbolicLink() || !omgInfo.isDirectory()) throw new EngineError("invalid_input", ".ohmygame must be a folder inside the project.");
+  } else if (create) {
+    await mkdir(omgDir);
+  }
+  const runs = path.join(omgDir, "playtest");
+  const runsInfo = await lstat(runs).catch(() => undefined);
+  if (runsInfo) {
+    if (runsInfo.isSymbolicLink() || !runsInfo.isDirectory()) throw new EngineError("invalid_input", ".ohmygame/playtest must be a folder inside the project.");
+    const runsReal = await realpath(runs);
+    if (!isWithinPath(rootReal, runsReal)) throw new EngineError("invalid_input", ".ohmygame/playtest must stay inside the project.");
+    return runsReal;
+  }
+  if (create) {
+    await mkdir(runs);
+    const runsReal = await realpath(runs);
+    if (!isWithinPath(rootReal, runsReal)) throw new EngineError("invalid_input", ".ohmygame/playtest must stay inside the project.");
+    return runsReal;
+  }
+  return runs;
+}
+
+/** Keeps the latest completed runs' screenshots only, never counting or deleting active runs or symlinks. */
 async function prune(runs: string): Promise<void> {
-  const names = (await readdir(runs).catch(() => [] as string[])).sort();
-  for (const name of names.slice(0, Math.max(0, names.length - KEEP_RUNS))) await rm(path.join(runs, name), { recursive: true, force: true });
+  const names = (await readdir(runs).catch(() => [] as string[])).filter((name) => FOLDER.test(name)).sort();
+  const inactive = names.filter((name) => !activeRuns.has(path.resolve(runs, name)));
+  const excess = inactive.length - KEEP_RUNS;
+  if (excess <= 0) return;
+  for (const name of inactive.slice(0, excess)) {
+    const target = path.resolve(runs, name);
+    const info = await lstat(target).catch(() => undefined);
+    if (!info || info.isSymbolicLink() || !info.isDirectory()) continue;
+    await rm(target, { recursive: true, force: true });
+  }
 }
 
 export interface Playtest extends Partial<PlayReport> {
@@ -576,7 +685,8 @@ export interface Playtest extends Partial<PlayReport> {
 
 /** The kept playtests of a project, newest first. */
 export async function listPlaytests(root: string, limit = KEEP_RUNS): Promise<Playtest[]> {
-  const runs = path.join(root, ".ohmygame", "playtest");
+  const runs = await safePlaytestDir(root, false).catch(() => undefined);
+  if (!runs) return [];
   const names = (await readdir(runs).catch(() => [] as string[])).filter((name) => FOLDER.test(name)).sort().reverse().slice(0, limit);
   return Promise.all(
     names.map(async (name): Promise<Playtest> => {
@@ -587,7 +697,19 @@ export async function listPlaytests(root: string, limit = KEEP_RUNS): Promise<Pl
         .catch(() => undefined);
       if (saved?.version === 1) {
         const { version: _version, ...report } = saved;
-        return { ...report, at, folder, screenshots: report.screenshots.map((file) => path.join(folder, file)), ...(report.video ? { video: path.join(folder, report.video) } : {}) };
+        const rawState = report.state as { truncated?: boolean; file?: string; bytes?: number } | undefined;
+        const resolvedState =
+          rawState && typeof rawState === "object" && rawState.truncated === true && rawState.file === STATE_FILE
+            ? { ...rawState, file: path.join(folder, STATE_FILE) }
+            : report.state;
+        return {
+          ...report,
+          ...(resolvedState !== undefined ? { state: resolvedState } : {}),
+          at,
+          folder,
+          screenshots: report.screenshots.map((file) => path.join(folder, file)),
+          ...(report.video ? { video: path.join(folder, report.video) } : {}),
+        };
       }
       const shots = sortPlaytestShots(await readdir(folder).catch(() => [] as string[]));
       return { at, folder, screenshots: shots.map((file) => path.join(folder, file)), incomplete: true };
@@ -655,5 +777,5 @@ export function trackPageNavigations(page: Pick<Page, "mainFrame" | "on">): (req
   };
 }
 
-/** Run folders are named by their start time, with the time's colons and dot made dashes. */
-const FOLDER = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/;
+/** Run folders are named by their start time, with the time's colons and dot made dashes (and an optional uniqueness suffix). */
+const FOLDER = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z(?:-[a-z0-9]+)?$/;

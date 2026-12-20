@@ -85,6 +85,7 @@ const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canva
 
 export interface Playtest {
   at: string;
+  folder?: string;
   screenshots: string[];
   title?: string;
   errors?: string[];
@@ -283,14 +284,16 @@ function Workspace({
   });
   const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill || freshNew, initialChat });
 
-  const loadPlaytest = useCallback(
-    () =>
-      client
-        .run("playtest_list", {})
-        .then((result) => setPlaytests((result.data as { playtests: Playtest[] }).playtests))
-        .catch(fail),
-    [client, fail],
-  );
+  const playtestSeq = useRef(0);
+  const loadPlaytest = useCallback(() => {
+    const seq = ++playtestSeq.current;
+    return client
+      .run("playtest_list", {})
+      .then((result) => {
+        if (seq === playtestSeq.current) setPlaytests((result.data as { playtests: Playtest[] }).playtests);
+      })
+      .catch(fail);
+  }, [client, fail]);
   // Request sequence guards so an older response finishing late never overwrites fresher assets/files/git state.
   const assetsSeq = useRef(0);
   const filesSeq = useRef(0);

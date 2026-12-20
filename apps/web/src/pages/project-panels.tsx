@@ -311,7 +311,7 @@ function NativeGamePreview({ url, reload, title }: { url: string; reload: number
 
 /** A playtest's outcome in a few words, and how it reads. */
 function outcome(playtest: Playtest): { text: string; tone: string; problems: string[] } {
-  const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => line.startsWith("error"))];
+  const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => /^(?:player \d+:\s*)?error(?::|\b)/i.test(line))];
   if (playtest.incomplete) return { text: t("playtest.incomplete"), tone: "", problems };
   if (playtest.stoppedAt) return { text: t("playtest.stopped"), tone: "is-danger", problems };
   if (problems.length) return { text: t(problems.length === 1 ? "playtest.oneError" : "playtest.errors", { count: problems.length }), tone: "is-danger", problems };
@@ -320,16 +320,10 @@ function outcome(playtest: Playtest): { text: string; tone: string; problems: st
 
 /**
  * The playtests kept, newest first: the one chosen with all its screenshots and its recording. An AI playtest is often
- * several runs of `omg play`, so each can be looked at; a new one is shown as it comes.
+ * several runs of `omg play`, so each can be looked at; a new one is shown unless the person explicitly selected an older run.
  */
 export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onAsk }: { root: string; playtests: Playtest[] | undefined; error?: string; playing: boolean; onPlaytest: () => void; onAsk: () => void }) {
   const [chosen, setChosen] = useState<string>();
-  const newest = playtests?.[0]?.at;
-  const [seen, setSeen] = useState(newest);
-  if (newest !== seen) {
-    setSeen(newest);
-    setChosen(undefined);
-  }
   if (playtests === undefined) return null;
   // AI playtest: the chat's agent plays it, as the game toolbar's button asks; the quick check needs no agent.
   const ask = (
@@ -342,7 +336,8 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
       {t("playtest.quick")}
     </Button>
   );
-  const playtest = playtests.find((each) => each.at === chosen) ?? playtests[0];
+  const keyOf = (each: Playtest) => each.folder ?? each.at;
+  const playtest = (chosen ? playtests.find((each) => keyOf(each) === chosen || each.at === chosen) : undefined) ?? playtests[0];
   if (!playtest)
     return (
       <Empty
@@ -368,9 +363,9 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
           <Select
             size="sm"
             label={t("playtest.runs")}
-            value={playtest.at}
-            onChange={setChosen}
-            options={playtests.map((each) => ({ value: each.at, label: t(each.screenshots.length === 1 ? "playtest.runOne" : "playtest.run", { time: ago(each.at), count: each.screenshots.length, outcome: outcome(each).text }) }))}
+            value={keyOf(playtest)}
+            onChange={(value) => setChosen(value === (playtests[0] ? keyOf(playtests[0]) : undefined) ? undefined : value)}
+            options={playtests.map((each) => ({ value: keyOf(each), label: t(each.screenshots.length === 1 ? "playtest.runOne" : "playtest.run", { time: ago(each.at), count: each.screenshots.length, outcome: outcome(each).text }) }))}
           />
         ) : (
           <strong>{t("playtest.last")}</strong>
