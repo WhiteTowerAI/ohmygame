@@ -38,7 +38,7 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
                 None => error,
             });
         }
-        Reply::NotSent(message) | Reply::Lost(message) => return Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
+        Reply::NotSent(message) | Reply::TooLarge(message) | Reply::Lost(message) => return Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
     };
     // Claude Code speaks Anthropic's Messages API, Codex OpenAI's Responses: prefer endpoint-typed lists when present.
     let typed_key = if agent == "claude" { "anthropic" } else { "openai" };

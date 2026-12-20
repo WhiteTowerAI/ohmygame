@@ -374,6 +374,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
+        Reply::TooLarge(_) => false,
         Reply::Lost(_) => entry.risk == "read",
         Reply::Answer(..) => false,
     };
@@ -463,14 +464,37 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
                 value
             } else {
                 let error = &body["error"];
-                let mut message = crate::output::error_message(error);
-                for issue in error["issues"].as_array().into_iter().flatten() {
-                    message.push_str(&format!("\n  {} {}", issue["path"].as_str().unwrap_or("/"), issue["message"].as_str().unwrap_or("")));
-                }
+                let issues = error["issues"].as_array().filter(|list| !list.is_empty());
+                let message = if let Some(issues) = issues {
+                    let raw = crate::output::error_message(error);
+                    let mut out = if issues.iter().all(|issue| {
+                        let part = format!("{} {}", issue["path"].as_str().unwrap_or("/"), issue["message"].as_str().unwrap_or(""));
+                        raw.contains(&part)
+                    }) {
+                        raw
+                    } else {
+                        let mut combined = raw;
+                        for issue in issues {
+                            combined.push_str(&format!("\n  {} {}", issue["path"].as_str().unwrap_or("/"), issue["message"].as_str().unwrap_or("")));
+                        }
+                        combined
+                    };
+                    if out.is_empty() {
+                        out = "Invalid input".to_owned();
+                    }
+                    out
+                } else {
+                    crate::output::error_message(error)
+                };
                 failure(&message, error["next"].as_str().map(|next| next_step(next, state)))
             }
         }
         Reply::NotSent(message) => failure(&format!("Could not reach the engine: {message}"), None),
+        Reply::TooLarge(message) if risk == "read" => failure(&format!("The engine's answer was too large ({message})."), None),
+        Reply::TooLarge(message) => failure(
+            &format!("The engine's answer was too large ({message}). It may have run; check with the jobs tool before calling it again."),
+            None,
+        ),
         Reply::Lost(message) if risk == "read" => failure(&format!("Lost the engine's answer: {message}"), None),
         Reply::Lost(message) => failure(
             &format!("Lost the engine's answer ({message}). It may have run; check with the jobs tool before calling it again."),
@@ -540,6 +564,44 @@ mod tests {
         let inside = answer(reply(), "public", &state(true));
         assert!(inside["content"][0]["text"].as_str().unwrap().contains("Call again with yes: true when ready to execute"));
         assert_eq!(inside["structuredContent"], json!({ "files": [{ "path": "index.html", "bytes": 12 }] }));
+    }
+
+    #[test]
+    fn validation_error_issues_are_not_duplicated_and_too_large_returns_clean_error() {
+        let state = State {
+            home: PathBuf::from("/tmp"),
+            all: false,
+            in_chat: true,
+            wait: WAIT,
+            client: Mutex::new(None),
+            catalog: Mutex::new(None),
+            last_tools: Mutex::new(None),
+            out: Mutex::new(std::io::stdout()),
+        };
+        let reply = Reply::Answer(
+            400,
+            json!({
+                "ok": false,
+                "error": {
+                    "code": "invalid_input",
+                    "message": "Invalid input for play: /step must not have more than 100 items",
+                    "issues": [{ "path": "/step", "message": "must not have more than 100 items" }],
+                    "next": "omg play --help"
+                }
+            }),
+        );
+        let out = answer(reply, "write", &state);
+        let text = out["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("/step must not have more than 100 items").count(), 1, "got: {text}");
+        assert!(text.contains("Next: check the tool's input schema"));
+
+        let oversized = answer(Reply::TooLarge("engine response exceeded 64 MiB".to_owned()), "read", &state);
+        assert_eq!(oversized["isError"], true);
+        assert!(oversized["content"][0]["text"].as_str().unwrap().contains("too large"));
+
+        let oversized_paid = answer(Reply::TooLarge("response exceeded 64 MiB limit".into()), "paid", &state);
+        assert_eq!(oversized_paid["isError"], true);
+        assert!(oversized_paid["content"][0]["text"].as_str().unwrap().contains("check with the jobs tool before calling it again"));
     }
 
     #[test]
