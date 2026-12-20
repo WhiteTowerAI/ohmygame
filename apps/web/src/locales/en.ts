@@ -1970,6 +1970,7 @@ export default {
     fileName: "{{name}} (trimmed)",
     noWebCodecs: "Trimming needs WebCodecs, which this browser doesn't offer here. Open OhMyGame in Chrome, Edge or Safari on this computer.",
     trim: "Trim video",
+    tools: "Video tools",
   },
   usage: {
     title: "Token usage",

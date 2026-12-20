@@ -1,36 +1,45 @@
-// Trimming a video and saving the kept part as a new one, as OhMyGame's (video-trimmer.tsx): the editor with a
-// footer saying what is kept, Reset and Save, which encodes in the page (video-trim.ts) and hands the file to its
-// caller. Without WebCodecs (a browser without them, or plain http on the network) it says so in place of Save.
+// Video viewer and trimmer, matching ImageDialog's viewer frame: opens in lightweight view mode (native controls,
+// metadata, reveal, download, optional trim and plugin tools) and switches into VideoTrimmer on demand so merely
+// watching a video never fetches the whole blob for filmstrip decoding. Without WebCodecs, trimming stays disabled.
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { download } from "./download.ts";
 import { fileUrl, projectClient, upload } from "./engine.ts";
-import { Download, Scissors, Spinner } from "./icons.ts";
+import { formatDuration } from "./format.ts";
+import { Download, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { RevealFileButton } from "./image-viewer.tsx";
-import { Button, Dialog, type DialogNav, IconButton } from "./ui/index.ts";
+import { type MediaTool, runTool } from "./media-tools.ts";
+import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, IconButton, type MenuEntry } from "./ui/index.ts";
 import { canTrim, trimVideo, trimmedVideoType, type VideoTrim } from "./video-trim.ts";
 import { formatTime, VideoTrimEditor } from "./video-trim-editor.tsx";
 
-/** The editor with its save: encoding and saving never run in the editor. With `onCancel`, an unchanged trim offers Cancel beside Save. */
+/** The editor with its save: encoding and saving never run in the editor. With `onCancel`, offers Cancel to leave trim mode. */
 export function VideoTrimmer({
   url,
   label,
   loadSource,
   onSave,
   onCancel,
-  footerActions,
+  onBusyChange,
 }: {
   url: string;
   label: string;
   loadSource: () => Promise<Blob>;
   onSave: (video: Blob, trim: VideoTrim) => Promise<void>;
   onCancel?: () => void;
-  footerActions?: ReactNode;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const { file, trim, setTrim, saving, error, save } = useVideoTrimSave(
     loadSource,
     onSave,
   );
+  const isSaving = Boolean(saving);
+
+  useEffect(() => {
+    if (!isSaving) return;
+    onBusyChange?.(true);
+    return () => onBusyChange?.(false);
+  }, [isSaving, onBusyChange]);
 
   return (
     <VideoTrimEditor
@@ -39,7 +48,7 @@ export function VideoTrimmer({
       loadSource={file}
       trim={trim}
       onTrimChange={setTrim}
-      disabled={Boolean(saving)}
+      disabled={isSaving}
       renderFooter={({ trim: selected, changed, reset, pause }) => (
         <div className="video-trimmer-footer">
           <span className="video-trimmer-summary" aria-live="polite">
@@ -53,7 +62,11 @@ export function VideoTrimmer({
           {!canTrim() ? (
             <>
               <span className="video-trimmer-summary">{t("videoTrim.noWebCodecs")}</span>
-              {footerActions}
+              {onCancel ? (
+                <Button variant="ghost" onClick={onCancel}>
+                  {t("common.cancel")}
+                </Button>
+              ) : null}
             </>
           ) : saving ? (
             <>
@@ -67,12 +80,12 @@ export function VideoTrimmer({
             </>
           ) : (
             <>
-              {footerActions}
               {changed ? (
                 <Button variant="ghost" onClick={reset}>
                   {t("videoTrim.reset")}
                 </Button>
-              ) : onCancel ? (
+              ) : null}
+              {onCancel ? (
                 <Button variant="ghost" onClick={onCancel}>
                   {t("common.cancel")}
                 </Button>
@@ -215,29 +228,157 @@ export async function videoFile(url: string, path: string): Promise<Blob> {
   return new Blob([await response.blob()], { type: /\.webm$/i.test(path) ? "video/webm" : "video/mp4" });
 }
 
-/** A project's video in a dialog, to watch and trim; `onSaved` gets the new video's path. */
-export function VideoDialog({ root, path, details, nav, onClose, onSaved }: { root: string; path: string; details?: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (path: string) => void }) {
-  const url = fileUrl(root, path);
+/** A project's video in a dialog: opens in view mode (like ImageDialog) and switches to VideoTrimmer on demand. */
+export function VideoDialog({
+  root,
+  path,
+  version,
+  editable = true,
+  tools = [],
+  details,
+  nav,
+  onClose,
+  onSaved,
+}: {
+  root: string;
+  path: string;
+  version?: string;
+  editable?: boolean;
+  tools?: MediaTool[];
+  details?: ReactNode;
+  nav?: DialogNav;
+  onClose: () => void;
+  onSaved?: (paths: string[]) => void;
+}) {
+  const url = fileUrl(root, path, version);
   const name = path.slice(path.lastIndexOf("/") + 1);
   const load = useCallback(() => videoFile(url, path), [url, path]);
+  const [trimmingUrl, setTrimmingUrl] = useState<string>();
+  const [loaded, setLoaded] = useState<{ url: string; width: number; height: number; duration?: number }>();
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const [busy, setBusy] = useState(false);
+  const [errorState, setErrorState] = useState<{ url: string; text: string }>();
+  const canEdit = editable && Boolean(onSaved);
+  const trimming = canEdit && trimmingUrl === url;
+  const broken = failedUrl === url;
+  const info = loaded?.url === url ? loaded : undefined;
+  const error = errorState?.url === url ? errorState.text : undefined;
+  const trimSupported = canTrim();
+  const meta = [
+    info && info.width > 0 && info.height > 0 ? `${info.width} × ${info.height}` : undefined,
+    info?.duration !== undefined ? formatDuration(info.duration) : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const toolItems: MenuEntry[] = canEdit
+    ? tools.map((tool) => ({
+        label: tool.title,
+        icon: <WandSparkles size="sm" />,
+        onSelect: () => {
+          setBusy(true);
+          setErrorState(undefined);
+          void runTool(root, tool.name, path).then(
+            (paths) => {
+              setBusy(false);
+              onSaved?.(paths);
+            },
+            (cause: unknown) => {
+              setErrorState({ url, text: t("imageViewer.failed", { error: cause instanceof Error ? cause.message : String(cause) }) });
+              setBusy(false);
+            },
+          );
+        },
+      }))
+    : [];
+
   return (
-    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} backdropClassName="ui-backdrop-viewer">
-      <VideoTrimmer
-        key={url}
-        url={url}
-        label={name}
-        loadSource={load}
-        onSave={async (video) => onSaved(await saveTrimmed(root, path, video))}
-        footerActions={
-          <>
+    <Dialog
+      open
+      size="lg"
+      title={name}
+      nav={!trimming && !busy ? nav : undefined}
+      onClose={() => !busy && onClose()}
+      className="image-viewer-dialog"
+      backdropClassName="ui-backdrop-viewer"
+    >
+      {trimming ? (
+        <VideoTrimmer
+          key={url}
+          url={url}
+          label={name}
+          loadSource={load}
+          onCancel={() => setTrimmingUrl(undefined)}
+          onBusyChange={setBusy}
+          onSave={async (video) => onSaved?.([await saveTrimmed(root, path, video)])}
+        />
+      ) : (
+        <div className="image-viewer">
+          <div className={`video-viewer-stage${broken ? " is-broken" : ""}`}>
+            {broken ? (
+              <div className="video-viewer-broken">
+                <CategoryMark category="video" size={32} />
+                <span>{t("videoTrim.unavailable")}</span>
+              </div>
+            ) : (
+              <video
+                key={url}
+                src={url}
+                controls
+                autoPlay
+                playsInline
+                preload="metadata"
+                aria-label={name}
+                onLoadedMetadata={(event) => {
+                  const element = event.currentTarget;
+                  setLoaded({
+                    url,
+                    width: element.videoWidth,
+                    height: element.videoHeight,
+                    duration: Number.isFinite(element.duration) && element.duration >= 0 ? element.duration : undefined,
+                  });
+                }}
+                onError={() => setFailedUrl(url)}
+              />
+            )}
+          </div>
+          {error && (
+            <p className="image-viewer-error" role="alert">
+              {error}
+            </p>
+          )}
+          <div className="image-viewer-footer">
+            <span className="image-viewer-size">{meta}</span>
             <RevealFileButton root={root} path={path} />
             <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
               <Download size="md" />
             </IconButton>
-          </>
-        }
-      />
-      {details}
+            {canEdit && (
+              <IconButton
+                label={trimSupported ? t("videoTrim.trim") : t("videoTrim.noWebCodecs")}
+                disabled={busy || broken || !trimSupported}
+                onClick={() => {
+                  setErrorState(undefined);
+                  setTrimmingUrl(url);
+                }}
+              >
+                <Scissors size="md" />
+              </IconButton>
+            )}
+            {toolItems.length > 0 && (
+              <DropdownMenu
+                placement="bottom-end"
+                items={toolItems}
+                trigger={(props) => (
+                  <IconButton {...props} label={t("videoTrim.tools")} disabled={busy || broken}>
+                    {busy ? <Spinner size="sm" /> : <MoreHorizontal size="md" />}
+                  </IconButton>
+                )}
+              />
+            )}
+          </div>
+          {details}
+        </div>
+      )}
     </Dialog>
   );
 }

@@ -7,7 +7,7 @@ import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
-import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, Scissors, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
@@ -561,19 +561,42 @@ export const handles = (
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
 /** Canvas video stage: shows a bounded WebP poster when idle and only mounts a live `<video>` while playing. */
-function CanvasVideoStage({ file, label, onDimensions }: { file: string; label: string; onDimensions?: (width: number, height: number) => void }) {
+function CanvasVideoStage({
+  file,
+  label,
+  suspended = false,
+  onDimensions,
+  onOpen,
+}: {
+  file: string;
+  label: string;
+  suspended?: boolean;
+  onDimensions?: (width: number, height: number) => void;
+  onOpen?: () => void;
+}) {
   const stageRef = useRef<HTMLDivElement>(null);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [playingFile, setPlayingFile] = useState<string>();
-  const playing = playingFile === file && near;
+  const playing = playingFile === file && near && !suspended;
   const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing });
 
   useEffect(() => {
-    if (!near && playingFile) setPlayingFile(undefined);
-  }, [near, playingFile]);
+    if ((!near || suspended) && playingFile) setPlayingFile(undefined);
+  }, [near, suspended, playingFile]);
 
   return (
-    <div ref={stageRef} className="canvas-video-stage">
+    <div
+      ref={stageRef}
+      className="canvas-video-stage"
+      onDoubleClick={
+        !playing && onOpen
+          ? (event) => {
+              event.stopPropagation();
+              onOpen();
+            }
+          : undefined
+      }
+    >
       {playing ? (
         <video
           className="nodrag"
@@ -601,6 +624,7 @@ function CanvasVideoStage({ file, label, onDimensions }: { file: string; label: 
               event.stopPropagation();
               setPlayingFile(file);
             }}
+            onDoubleClick={(event) => event.stopPropagation()}
           >
             <Play size="md" aria-hidden="true" />
           </button>
@@ -624,7 +648,7 @@ function CanvasModelStage({
   label: string;
   active: boolean;
   autoLive?: boolean;
-  onOpen: () => void;
+  onOpen?: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
@@ -675,7 +699,6 @@ function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
 /** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
 export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, canPickOnCanvas, altCopying }, selected }: NodeProps<Shown>) {
   const { readOnly, multiSelected, renamingId, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
-  const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
   const [loadedLargeFile, setLoadedLargeFile] = useState<string>();
   const [intrinsic, setIntrinsic] = useState<{ file?: string; width: number; height: number }>();
@@ -740,7 +763,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             </button>
           </div>
         )}
-        {kind === "image" && filePath && (
+        {(kind === "image" || kind === "video") && filePath && (
           <button type="button" className="canvas-node-open nodrag" aria-label={t("imageViewer.open", { name: label })} title={t("imageViewer.open", { name: label })} onClick={() => setViewing(true)}>
             <Maximize size="xs" />
           </button>
@@ -750,13 +773,8 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             <Maximize size="xs" />
           </button>
         )}
-        {kind === "video" && filePath && !readOnly && (
-          <button type="button" className="canvas-node-trim nodrag" aria-label={t("videoTrim.trim")} title={t("videoTrim.trim")} onClick={() => setTrimming(true)}>
-            <Scissors size="xs" />
-          </button>
-        )}
       </header>
-      {trimming && kind === "video" && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
+      {viewing && kind === "video" && filePath && <VideoDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("video"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("3d"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
@@ -768,10 +786,10 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             decoding="async"
             draggable={false}
             onLoad={(event) => rememberDims(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)}
-            onDoubleClick={filePath ? () => setViewing(true) : undefined}
+            onDoubleClick={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined}
           />
         )}
-        {file && kind === "video" && <CanvasVideoStage file={file} label={label} onDimensions={rememberDims} />}
+        {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined} />}
         {file && kind === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
         {file && kind === "model" && turnable && largeModelGate && (
           <div className="canvas-media-empty canvas-model-gate">
@@ -794,7 +812,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             label={label}
             active={modelActive}
             autoLive={loadedLargeFile === file}
-            onOpen={() => setViewing(true)}
+            onOpen={!pickingOnCanvas ? () => setViewing(true) : undefined}
           />
         )}
         {file && kind === "model" && !turnable && <span className="canvas-media-file">{filePath ? pathName(filePath) : ""}</span>}

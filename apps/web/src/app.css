@@ -3257,8 +3257,7 @@ a.project-row-open {
   font-size: var(--text-xs);
 }
 
-/* A video node's trim button and a picture's open button, beside its versions, as small as their arrows. */
-.canvas-node-trim,
+/* A media or text node's open button, beside its versions, as small as their arrows. */
 .canvas-node-open {
   display: grid;
   flex: 0 0 auto;
@@ -3273,7 +3272,6 @@ a.project-row-open {
   cursor: pointer;
 }
 
-.canvas-node-trim:hover,
 .canvas-node-open:hover { background: var(--color-hover); color: var(--color-text); }
 
 .canvas-generation-timer {
@@ -3641,6 +3639,38 @@ a.project-row-open {
 }
 .image-crop-handle:is(.is-e, .is-w) {
   cursor: ew-resize;
+}
+.video-viewer-stage {
+  display: grid;
+  place-items: center;
+  min-height: min(36dvh, 280px);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: #000;
+  overflow: hidden;
+}
+.video-viewer-stage.is-broken {
+  background: var(--color-surface-raised);
+}
+.video-viewer-stage > video {
+  display: block;
+  width: 100%;
+  max-height: min(56dvh, 560px);
+  object-fit: contain;
+  background: #000;
+}
+.video-viewer-broken {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-5);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+.image-viewer-dialog .video-trimmer > video {
+  border-radius: var(--radius-md);
 }
 .image-viewer-footer {
   display: flex;
