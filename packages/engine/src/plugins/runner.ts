@@ -98,13 +98,22 @@ process.on("message", async (message) => {
     },
     call: (entry, input = {}) => ask({ type: "call", run, entry: String(entry), input }),
   };
+  const describeError = (cause, phase) => {
+    const base = cause instanceof Error ? cause.message : String(cause);
+    if (cause && typeof cause === "object" && cause.code === "ERR_ACCESS_DENIED") {
+      const target = typeof cause.resource === "string" && cause.resource ? " (" + cause.resource + ")" : "";
+      const perm = typeof cause.permission === "string" && cause.permission ? cause.permission : "fs";
+      return base + target + " [plugin sandbox " + phase + ": " + perm + " is limited to the plugin folder, host.data, and host.project; use host.read/host.list for project files and bundle runtime dependencies]";
+    }
+    return base;
+  };
   try {
     const entry = byName.get(message.entry);
     if (!entry) throw new Error("No entry " + message.entry);
     const value = await entry.run(message.input, host);
     process.send({ type: "result", run, result: typeof value === "string" ? { text: value } : value });
   } catch (cause) {
-    process.send({ type: "failed", run, message: cause instanceof Error ? cause.message : String(cause) });
+    process.send({ type: "failed", run, message: describeError(cause, "run") });
   } finally {
     runs.delete(run);
   }
@@ -118,7 +127,11 @@ try {
     return typeof run === "function" ? rest : { ...rest, run: "missing" };
   }) });
 } catch (cause) {
-  process.send({ type: "broken", message: cause instanceof Error ? cause.message : String(cause) }, () => process.exit(1));
+  const base = cause instanceof Error ? cause.message : String(cause);
+  const msg = cause && typeof cause === "object" && cause.code === "ERR_ACCESS_DENIED"
+    ? base + (typeof cause.resource === "string" && cause.resource ? " (" + cause.resource + ")" : "") + " [plugin sandbox load: only files inside the plugin folder are readable; runtime imports must not rely on unbundled node_modules]"
+    : base;
+  process.send({ type: "broken", message: msg }, () => process.exit(1));
 }
 `;
 

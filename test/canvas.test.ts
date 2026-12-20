@@ -1,6 +1,6 @@
 // The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
 // `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -1139,4 +1139,15 @@ test("canvas edit stages asset writes atomically, rejects malformed edits, sprea
   const afterUndo = (await board()).data.board!.nodes.find((node) => node.id === "hero")!;
   expect(afterUndo.title).toBe("Old title");
   expect(afterUndo.data.assetId).toBe("generated-asset-1");
+});
+
+test("canvas_import references large in-project files without hitting the 200 MB copy cap", async () => {
+  const big = path.join(project, "assets/huge.bin");
+  mkdirSync(path.dirname(big), { recursive: true });
+  writeFileSync(big, "");
+  truncateSync(big, 205 * 1024 * 1024);
+  const imported = await client.run("canvas_import", { files: ["assets/huge.bin"] });
+  expect(imported.text).toContain('(file "huge.bin")');
+  const nodes = (await board()).data.board!.nodes;
+  expect(nodes.some((node) => node.type === "file" && node.data.path === "assets/huge.bin")).toBe(true);
 });

@@ -1460,7 +1460,7 @@ export function pluginsModule(): EngineModule {
         localOnly: true,
         summary: "Make a new plugin to work on: a folder with its manifest and one entry, and a page or a Skill when asked",
         description:
-          "The folder must not exist yet, or be empty; its name is the plugin's unless --name says otherwise (lowercase words joined by -). It gets omg-plugin.json, entries.mjs with one entry that only reads and an example, a README.md, and with --page a project panel built from OhMyGame's page components, with --skill a Skill. Then: omg plugin check <folder>, and omg plugin dev <folder> to use it while working on it. docs/plugins.md has the rest.",
+          "The folder must not exist yet, or be empty; its name is the plugin's unless --name says otherwise (lowercase words joined by -). It gets omg-plugin.json, entries.mjs with one entry that only reads and an example, a README.md, and with --page a project panel built from OhMyGame's page components, with --skill a Skill. Then: omg plugin check <folder>, and omg plugin dev <folder> to use it while working on it. Use omg new --kind plugin (or omg plugin studio) for a standalone Plugin Studio with the ohmygame-plugin authoring Skill.",
         risk: "write",
         scope: "global",
         positional: ["folder"],
