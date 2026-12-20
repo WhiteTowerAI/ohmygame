@@ -28,6 +28,7 @@ const NAMES = new Set([
   "ohmygame:pinned-projects",
   "ohmygame:project-order",
   "ohmygame:project-rail-hidden",
+  "ohmygame:code-show-hidden",
   "ohmygame:layout",
   "ohmygame:model-recents",
   "ohmygame:chat-permission",

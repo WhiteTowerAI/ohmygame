@@ -1441,6 +1441,24 @@ describe("with the engine", () => {
       for (let wait = 0; !last()?.includes(opened) && wait < 50; wait++) pause(100);
       expect(last()).toBe(process.platform === "darwin" ? `open -a Visual Studio Code ${opened}` : `code ${opened}`);
       expect(there(game, "file", "open", "away")).toMatchObject({ code: 2, stderr: expect.stringContaining("away leads outside the project.") });
+      // Hidden folders are reported on `project files`, browsable lazily via `--dir`, and openable read-only (except `.ohmygame/chats`).
+      mkdirSync(path.join(game, "dist"), { recursive: true });
+      writeFileSync(path.join(game, "dist", "bundle.js"), "console.log(1);\n");
+      mkdirSync(path.join(game, ".ohmygame", "chats"), { recursive: true });
+      writeFileSync(path.join(game, ".ohmygame", "chats", "secret.jsonl"), "{}\n");
+      writeFileSync(path.join(game, ".ohmygame", "state.json"), "{}\n");
+      const listedFiles = JSON.parse(there(game, "project", "files", "--json").stdout).result.data as { hidden: { path: string; folder: boolean }[] };
+      expect(listedFiles.hidden).toEqual(expect.arrayContaining([{ path: ".ohmygame", folder: true }, { path: "dist", folder: true }]));
+      const distFiles = JSON.parse(there(game, "project", "files", "--dir", "dist", "--json").stdout).result.data as { dir: string; files: { path: string }[] };
+      expect(distFiles.dir).toBe("dist");
+      expect(distFiles.files.map((file) => file.path)).toEqual(["dist/bundle.js"]);
+      const omgFiles = JSON.parse(there(game, "project", "files", "--dir", ".ohmygame", "--json").stdout).result.data as { folders: string[]; files: { path: string }[] };
+      expect(omgFiles.files.map((file) => file.path)).toContain(".ohmygame/state.json");
+      expect(omgFiles.folders).not.toContain(".ohmygame/chats");
+      expect(there(game, "project", "files", "--dir", ".ohmygame/chats")).toMatchObject({ code: 2, stderr: expect.stringContaining(".ohmygame/chats") });
+      expect(there(game, "file", "open", "ohmygame.json", "--with", "code")).toMatchObject({ code: 0, stdout: "Opened ohmygame.json in VS Code." });
+      expect(there(game, "file", "open", ".ohmygame/state.json", "--with", "code")).toMatchObject({ code: 0, stdout: "Opened .ohmygame/state.json in VS Code." });
+      expect(there(game, "file", "open", ".ohmygame/chats/secret.jsonl", "--with", "code")).toMatchObject({ code: 2, stderr: expect.stringContaining(".ohmygame/chats") });
     } finally {
       run({ home: filesHome }, ["stop", "--no-start"]);
     }

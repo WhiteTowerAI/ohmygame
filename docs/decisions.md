@@ -419,6 +419,10 @@ First local launch opens `/welcome`: Step 1 picks language, theme (preview tiles
 
 The left project rail and Quick access sidebar (`project-order.ts`, `project-list.tsx`) order projects by pinned slots first, then unpinned projects sorted by creation/registration time (`addedAt` descending) and user drag order—never reshuffling on `lastUsedAt` when switching, inspecting, or editing projects—so icon-only rail muscle memory stays intact and dragging never silently flips between dynamic and static modes. Recency (`lastUsedAt`) remains on retrieval surfaces: Home's Recent projects, `/projects`, and the `⌘K` command menu. Navigating to a project further down a scrollable rail scrolls it into view once (`block: "nearest"`), and Quick access keeps out-of-limit projects with active `working`, `waiting`, or `unread` badges visible at the bottom without shifting earlier slots.
 
+### Code panel keeps the default tree clean while making hidden and ignored files inspectable on demand (2026-12-20)
+
+`project_files` keeps its default scan lean for agents, assets, checkpoints, and build freshness (omitting `.git`, `node_modules`, `.ohmygame`, `.vite`, `.godot`, `.tmp`, root `dist`, and editor caches, while keeping nested `dist/` folders visible and reporting non-OS-junk `hidden` entries plus visible Git-ignored paths). Expanding hidden folders uses `project_files --dir <path>` to load direct children lazily one level at a time—never blowing past the 5,000-file cap or following symlinks, and keeping `.ohmygame/chats` private. The Code panel dims Git-ignored and hidden entries, surfaces a compact footer strip (and `…` menu toggle, persisted in `/v1/ui`) to reveal or hide omitted items and warn when the 5,000-file cap truncates the list, restricts write/delete actions on protected `.git`/`.ohmygame`/`ohmygame.json` paths while allowing read-only inspection and `file_open`, and directly loads selected paths outside the default list rather than falling back to an empty state.
+
 ## Desktop and mobile
 
 ### Custom-drawn UI controls on macOS WebKit; game DOM stays untouched (2026-12-09, updated 12-10)

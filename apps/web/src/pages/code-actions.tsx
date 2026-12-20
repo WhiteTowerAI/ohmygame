@@ -26,6 +26,17 @@ const IS_MAC = /Mac/.test(navigator.platform);
 const IS_WINDOWS = /Win/.test(navigator.platform);
 const parentOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+/** Engine/Git paths whose write operations are restricted in `edit.ts`. */
+export function fileProtection(path: string): "own" | "project-file" | "media" | false {
+  const cleaned = path.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+  const segments = cleaned.toLowerCase().split("/");
+  const top = segments[0] ?? "";
+  if (top === ".git") return "own";
+  if (top === ".ohmygame") return segments.length > 2 && segments[1] === "media" ? "media" : "own";
+  if (cleaned.toLowerCase() === "ohmygame.json") return "project-file";
+  return false;
+}
+
 /** `path` once `from` is called `to` (or gone, for undefined), when it is `from` or inside it. */
 const moved = (path: string, from: string, to: string | undefined) => (path === from || path.startsWith(`${from}/`) ? to && to + path.slice(from.length) : path);
 
@@ -102,29 +113,46 @@ export function useFileActions(root: string, { selected, onSelect, onChanged, on
         ]
       : [];
 
+  const copyPathItem = (target: FileTarget): MenuEntry => ({
+    label: t("files.copyPath"),
+    icon: <Copy size="sm" />,
+    onSelect: () => void copyText(target.path).then((done) => toast(done ? { title: t("common.copied") } : { title: t("common.copyFailed"), tone: "danger" })),
+  });
   /** Renaming and copying the path of a file or folder, for any list of them. */
   const fileItems = (target: FileTarget): MenuEntry[] => [
     { label: t("files.rename"), icon: <Pencil size="sm" />, onSelect: () => setNaming({ kind: "rename", target }) },
-    {
-      label: t("files.copyPath"),
-      icon: <Copy size="sm" />,
-      onSelect: () => void copyText(target.path).then((done) => toast(done ? { title: t("common.copied") } : { title: t("common.copyFailed"), tone: "danger" })),
-    },
+    copyPathItem(target),
   ];
   const deleteItem = (target: FileTarget): MenuEntry => ({ label: t("files.delete"), icon: <Trash2 size="sm" />, danger: true, onSelect: () => void remove(target) });
 
   /** A right-clicked file or folder's actions; the tree's empty space (or the More button) has the first ones. */
-  const menu = (target?: FileTarget): MenuEntry[] => {
+  const menu = (target?: FileTarget, extra?: MenuEntry[]): MenuEntry[] => {
     const at = target ? (target.folder ? target.path : parentOf(target.path)) : "";
     const opens = target ? openItems(target) : [];
-    return [
-      { label: t("files.newFile"), icon: <FilePlus size="sm" />, onSelect: () => setNaming({ kind: "file", at }) },
-      { label: t("files.newFolder"), icon: <FolderPlus size="sm" />, onSelect: () => setNaming({ kind: "folder", at }) },
-      "separator",
-      ...(target ? fileItems(target) : [{ label: t("files.recentlyDeleted"), icon: <RotateCcw size="sm" />, onSelect: () => setShowDeleted(true) }]),
-      ...(opens.length ? ["separator" as const, ...opens] : []),
-      ...(target ? ["separator" as const, deleteItem(target)] : []),
-    ];
+    const protection = target ? fileProtection(target.path) : false;
+    if (target && protection === "own") {
+      return [copyPathItem(target), ...(opens.length ? ["separator" as const, ...opens] : [])];
+    }
+    const canCreate = !target || protection !== "media";
+    const canModify = Boolean(target && protection !== "project-file");
+    const items: MenuEntry[] = [];
+    if (canCreate) {
+      items.push(
+        { label: t("files.newFile"), icon: <FilePlus size="sm" />, onSelect: () => setNaming({ kind: "file", at }) },
+        { label: t("files.newFolder"), icon: <FolderPlus size="sm" />, onSelect: () => setNaming({ kind: "folder", at }) },
+      );
+    }
+    if (target) {
+      if (items.length) items.push("separator");
+      items.push(...(canModify ? fileItems(target) : [copyPathItem(target)]));
+    } else {
+      if (items.length) items.push("separator");
+      items.push({ label: t("files.recentlyDeleted"), icon: <RotateCcw size="sm" />, onSelect: () => setShowDeleted(true) });
+      if (extra?.length) items.push("separator", ...extra);
+    }
+    if (opens.length) items.push("separator", ...opens);
+    if (target && canModify) items.push("separator", deleteItem(target));
+    return items;
   };
 
   const dialogs = (

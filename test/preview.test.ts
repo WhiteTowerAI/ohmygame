@@ -1131,7 +1131,9 @@ describe("projects", () => {
       writeFileSync(path.join(root, name, "nested", "leaf.ts"), `export const l = ${dir};\n`);
     }
     mkdirSync(path.join(root, "empty-folder"), { recursive: true });
-    for (const skipped of ["node_modules/pkg/index.js", ".git/HEAD", ".ohmygame/state.json", "dist/out.js", ".tmp/scratch.txt", ".DS_Store"]) {
+    mkdirSync(path.join(root, "plugin", "dist"), { recursive: true });
+    writeFileSync(path.join(root, "plugin", "dist", "bundle.js"), "export {};\n");
+    for (const skipped of ["node_modules/pkg/index.js", ".git/HEAD", ".ohmygame/state.json", ".ohmygame/chats/c1.jsonl", "dist/out.js", ".tmp/scratch.txt", ".DS_Store"]) {
       mkdirSync(path.dirname(path.join(root, skipped)), { recursive: true });
       writeFileSync(path.join(root, skipped), "skip");
     }
@@ -1147,11 +1149,14 @@ describe("projects", () => {
       "root-b.txt",
       ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/alpha.ts`),
       ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/nested/leaf.ts`),
+      "plugin/dist/bundle.js",
     ];
     const expectedFolders = [
       ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}`),
       "empty-folder",
+      "plugin",
       ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/nested`),
+      "plugin/dist",
     ];
 
     const first = await projectFiles(root);
@@ -1159,6 +1164,13 @@ describe("projects", () => {
     expect(first.truncated).toBe(false);
     expect(first.files.map((f) => f.path)).toEqual(expectedFiles);
     expect(first.folders).toEqual(expectedFolders);
+    expect(first.hidden).toEqual([
+      { path: ".git", folder: true },
+      { path: ".ohmygame", folder: true },
+      { path: ".tmp", folder: true },
+      { path: "dist", folder: true },
+      { path: "node_modules", folder: true },
+    ]);
     expect(second.files.map((f) => f.path)).toEqual(expectedFiles);
     expect(second.folders).toEqual(expectedFolders);
 
@@ -1166,10 +1178,25 @@ describe("projects", () => {
     expect(skippedRes.files.map((f) => f.path)).not.toContain("root-b.txt");
     expect(skippedRes.files.map((f) => f.path)).not.toContain("dir-00/alpha.ts");
     expect(skippedRes.files.map((f) => f.path)).not.toContain("dir-00/nested/leaf.ts");
+    // Caller-supplied skipPaths (used by checkpoints for .gitignore) do not leak into structural `hidden`.
+    expect(skippedRes.hidden.map((h) => h.path)).not.toContain("dir-00");
 
     const capped = await projectFiles(root, 20);
     expect(capped.truncated).toBe(true);
     expect(capped.files.map((f) => f.path)).toEqual(expectedFiles.slice(0, 20));
+
+    // Lazy single-directory listing exposes hidden folders on demand while keeping .ohmygame/chats and symlinks out.
+    const distListing = (await client(root).run("project_files", { dir: "dist" })).data as { dir: string; files: { path: string }[]; folders: string[]; truncated: boolean };
+    expect(distListing).toMatchObject({ dir: "dist", folders: [], truncated: false });
+    expect(distListing.files.map((f) => f.path)).toEqual(["dist/out.js"]);
+    const omgListing = (await client(root).run("project_files", { dir: ".ohmygame" })).data as { files: { path: string }[]; folders: string[] };
+    expect(omgListing.files.map((f) => f.path)).toEqual([".ohmygame/state.json"]);
+    expect(omgListing.folders).not.toContain(".ohmygame/chats");
+    await expect(client(root).run("project_files", { dir: ".ohmygame/chats" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client(root).run("project_files", { dir: "../outside-scan" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    if (existsSync(path.join(root, "linked-dir"))) {
+      await expect(client(root).run("project_files", { dir: "linked-dir" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
   });
 
   test("gitChanges and gitDiff handle git rm --cached, filemode, symlinks, special paths, renames, and parallel untracked reads", async () => {

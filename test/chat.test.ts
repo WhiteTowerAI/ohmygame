@@ -627,7 +627,11 @@ describe("chats", () => {
     expect((await send("write scratch/new.txt nope")).items.some((item) => item.kind === "changes")).toBe(false);
     expect((await send("delete scratch/old.txt")).items.some((item) => item.kind === "changes")).toBe(false);
     expect((await send("write debug.log noisy")).items.some((item) => item.kind === "changes")).toBe(false);
-    expect(((await client.run("project_files", {})).data as { files: { path: string }[] }).files.map((file) => file.path)).toContain("debug.log");
+    const listed = (await client.run("project_files", {})).data as { files: { path: string }[]; hidden: { path: string }[]; ignored?: string[] };
+    expect(listed.files.map((file) => file.path)).toContain("debug.log");
+    expect(listed.ignored).toEqual(expect.arrayContaining(["debug.log", "scratch"]));
+    expect(listed.ignored).not.toContain(".ohmygame");
+    expect(listed.hidden.map((entry) => entry.path)).toEqual(expect.arrayContaining([".git", ".ohmygame"]));
     expect((await send("write mixed/drop.txt noisy")).items.some((item) => item.kind === "changes")).toBe(false);
 
     // Negated paths, tracked files matching .gitignore, and OhMyGame's own canvas files stay checkpointed.

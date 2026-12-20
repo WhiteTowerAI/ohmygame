@@ -1,6 +1,7 @@
 // The project page's Code panel: the file tree, a file's view and its Git changes.
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { HighlightedCode } from "../highlighted-code.tsx";
+import { keepChoice, useChoice } from "../choices.ts";
 import { fileUrl, fileVersion, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { useVirtualRows } from "../list-window.tsx";
@@ -22,13 +23,24 @@ import {
   RefreshCw,
   type IconComponent,
 } from "../icons.ts";
-import { type FileTarget, useFileActions } from "./code-actions.tsx";
+import { fileProtection, type FileTarget, useFileActions } from "./code-actions.tsx";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
-import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, useToast } from "../ui/index.ts";
+import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "../ui/index.ts";
 import { ModelView, viewable } from "./model-view.tsx";
 import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
+
+export interface HiddenEntry {
+  path: string;
+  folder: boolean;
+}
+
+interface LoadedDir {
+  files: ProjectFile[];
+  folders: string[];
+  truncated: boolean;
+}
 
 interface FolderNode {
   path: string;
@@ -36,7 +48,23 @@ interface FolderNode {
   files: ProjectFile[];
 }
 
+const SHOW_HIDDEN_KEY = "ohmygame:code-show-hidden";
+const EMPTY_HIDDEN: HiddenEntry[] = [];
+const EMPTY_IGNORED: string[] = [];
+
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+
+/** Whether `target` itself or any ancestor directory is contained in `prefixes`. */
+function hasPathPrefix(target: string, prefixes: ReadonlySet<string>): boolean {
+  if (!prefixes.size) return false;
+  if (prefixes.has(target)) return true;
+  let slash = target.indexOf("/");
+  while (slash !== -1) {
+    if (prefixes.has(target.slice(0, slash))) return true;
+    slash = target.indexOf("/", slash + 1);
+  }
+  return false;
+}
 
 export const extensionOf = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
 
@@ -85,6 +113,9 @@ export function CodePanel({
   files,
   knownFiles,
   folders,
+  hidden = EMPTY_HIDDEN,
+  ignored = EMPTY_IGNORED,
+  truncated = false,
   git,
   actions,
   selected,
@@ -100,6 +131,9 @@ export function CodePanel({
   files: ProjectFile[] | undefined;
   knownFiles?: ReadonlySet<string>;
   folders: string[];
+  hidden?: HiddenEntry[];
+  ignored?: string[];
+  truncated?: boolean;
   git: GitState | undefined;
   actions: ReturnType<typeof useFileActions>;
   selected: string | undefined;
@@ -111,7 +145,10 @@ export function CodePanel({
   onQuote?: (text: string) => void;
   onOpenInDesign?: (path: string) => void;
 }) {
+  const client = useMemo(() => projectClient(root), [root]);
   const ownKnownFiles = useMemo(() => (knownFiles || !files ? undefined : new Set(files.map((item) => item.path))), [knownFiles, files]);
+  const showHidden = useChoice(SHOW_HIDDEN_KEY) === "1";
+  const toggleShowHidden = useCallback(() => keepChoice(SHOW_HIDDEN_KEY, showHidden ? null : "1"), [showHidden]);
   const [filter, setFilter] = useState("");
   // As OhMyGame's: in a Git repository, the files or what changed since the last commit.
   const [view, setView] = useState<"files" | "changes">("files");
@@ -122,8 +159,85 @@ export function CodePanel({
   const [menuAt, setMenuAt] = useState<{ x: number; y: number; target?: FileTarget }>();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [activePath, setActivePath] = useState<string | undefined>(selected);
+  const [loadedDirs, setLoadedDirs] = useState<Map<string, LoadedDir>>(() => new Map());
+  const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set());
+  const dirSeq = useRef(0);
+  const failedDirs = useRef<Set<string>>(new Set());
   const treeId = useId();
   const pendingScroll = useRef<string | undefined>(undefined);
+  const hiddenSet = useMemo(() => new Set(hidden.map((entry) => entry.path)), [hidden]);
+  const ignoredSet = useMemo(() => new Set(ignored), [ignored]);
+  // Hidden folders and every subfolder discovered beneath them load one level at a time on expand.
+  const lazyFolders = useMemo(() => {
+    const set = new Set<string>();
+    for (const entry of hidden) if (entry.folder) set.add(entry.path);
+    for (const [dir, data] of loadedDirs) {
+      if (!hasPathPrefix(dir, hiddenSet)) continue;
+      for (const folder of data.folders) set.add(folder);
+    }
+    return set;
+  }, [hidden, hiddenSet, loadedDirs]);
+  const loadDir = useCallback(
+    (dir: string) => {
+      const seq = dirSeq.current;
+      failedDirs.current.delete(dir);
+      setLoadingDirs((current) => (current.has(dir) ? current : new Set([...current, dir])));
+      void client
+        .run("project_files", { dir })
+        .then(
+          (result) => {
+            if (seq !== dirSeq.current) return;
+            const data = result.data as { files?: ProjectFile[]; folders?: string[]; truncated?: boolean };
+            setLoadedDirs((current) => {
+              const next = new Map(current);
+              next.set(dir, { files: data.files ?? [], folders: data.folders ?? [], truncated: Boolean(data.truncated) });
+              return next;
+            });
+          },
+          () => {
+            if (seq !== dirSeq.current) return;
+            failedDirs.current.add(dir);
+          },
+        )
+        .finally(() => {
+          if (seq !== dirSeq.current) return;
+          setLoadingDirs((current) => {
+            if (!current.has(dir)) return current;
+            const next = new Set(current);
+            next.delete(dir);
+            return next;
+          });
+        });
+    },
+    [client],
+  );
+  useEffect(() => () => {
+    dirSeq.current++;
+  }, []);
+  useEffect(() => {
+    if (!showHidden) return;
+    for (const dir of open) {
+      if (lazyFolders.has(dir) && !loadedDirs.has(dir) && !loadingDirs.has(dir) && !failedDirs.current.has(dir)) {
+        loadDir(dir);
+      }
+    }
+  }, [showHidden, open, lazyFolders, loadedDirs, loadingDirs, loadDir]);
+  // Keep already-expanded lazy directories in sync when project files reload (manual refresh, file ops, or external edits).
+  const prevFiles = useRef(files);
+  useEffect(() => {
+    if (prevFiles.current === files) return;
+    prevFiles.current = files;
+    if (!showHidden) return;
+    for (const dir of open) {
+      if (lazyFolders.has(dir)) loadDir(dir);
+    }
+  }, [files, showHidden, open, lazyFolders, loadDir]);
+  const handleRefresh = useCallback(() => {
+    dirSeq.current++;
+    failedDirs.current.clear();
+    setLoadingDirs(new Set());
+    onRefresh();
+  }, [onRefresh]);
   // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
   useEffect(() => {
     if (!selected) return;
@@ -163,6 +277,14 @@ export function CodePanel({
       observer.disconnect();
     };
   }, [Boolean(files)]);
+  const loadedFileMap = useMemo(() => {
+    const map = new Map<string, ProjectFile>();
+    for (const [dir, data] of loadedDirs) {
+      if (!hasPathPrefix(dir, hiddenSet)) continue;
+      for (const item of data.files) map.set(item.path, item);
+    }
+    return map;
+  }, [loadedDirs, hiddenSet]);
   const tree = useMemo(() => {
     const top: FolderNode = { path: "", folders: new Map(), files: [] };
     const folderOf = (parts: string[]) => {
@@ -173,13 +295,38 @@ export function CodePanel({
       }
       return folder;
     };
+    const seenFiles = new Set<string>();
+    const addFile = (item: ProjectFile) => {
+      if (seenFiles.has(item.path)) return;
+      seenFiles.add(item.path);
+      folderOf(item.path.split("/").slice(0, -1)).files.push(item);
+    };
     // Empty folders show too, so a new one has somewhere to be.
     for (const path of folders) folderOf(path.split("/"));
-    for (const file of files ?? []) folderOf(file.path.split("/").slice(0, -1)).files.push(file);
+    for (const item of files ?? []) addFile(item);
+    if (showHidden) {
+      for (const entry of hidden) {
+        if (entry.folder) folderOf(entry.path.split("/"));
+        else addFile({ path: entry.path, size: 0 });
+      }
+      for (const [dir, data] of loadedDirs) {
+        if (!hasPathPrefix(dir, hiddenSet)) continue;
+        for (const folder of data.folders) folderOf(folder.split("/"));
+        for (const item of data.files) addFile(item);
+      }
+    }
     return top;
-  }, [files, folders]);
+  }, [files, folders, showHidden, hidden, hiddenSet, loadedDirs]);
+  const truncatedDirs = useMemo(() => {
+    const set = new Set<string>();
+    for (const [dir, data] of loadedDirs) if (data.truncated) set.add(dir);
+    return set;
+  }, [loadedDirs]);
   const term = filter.trim().toLocaleLowerCase();
-  const rows = useMemo(() => treeRows(tree, term, open), [tree, term, open]);
+  const rows = useMemo(
+    () => treeRows(tree, term, open, hiddenSet, ignoredSet, loadingDirs, truncatedDirs),
+    [tree, term, open, hiddenSet, ignoredSet, loadingDirs, truncatedDirs],
+  );
   const treeVirtual = useVirtualRows({ count: rows.length, rowHeight: TREE_ROW_HEIGHT, overscan: 12 });
   const resetTreeScroll = treeVirtual.reset;
   const scrollTreeTo = treeVirtual.scrollToIndex;
@@ -189,12 +336,14 @@ export function CodePanel({
   useEffect(() => {
     const target = pendingScroll.current;
     if (!target || changing) return;
-    const index = rows.findIndex((row) => row.path === target);
+    const index = rows.findIndex((row) => !row.status && row.path === target);
     if (index < 0) return;
     pendingScroll.current = undefined;
     scrollTreeTo(index);
   }, [rows, selected, changing, scrollTreeTo]);
-  const file = files?.find((each) => each.path === selected);
+  const matchedFile = selected ? (files?.find((each) => each.path === selected) ?? loadedFileMap.get(selected)) : undefined;
+  const directOpen = Boolean(selected && !matchedFile);
+  const file = matchedFile ?? (selected ? { path: selected, size: 0 } : undefined);
   const toggle = (path: string) =>
     setOpen((current) => {
       const next = new Set(current);
@@ -206,12 +355,16 @@ export function CodePanel({
   const showFile = compact && (changing ? !!changePath : !!file);
   const shownChanges = (changes ?? []).filter((item) => item.path.toLocaleLowerCase().includes(term));
   const visibleRows = rows.slice(treeVirtual.start, treeVirtual.end);
-  const activeIndex = activePath ? rows.findIndex((row) => row.path === activePath) : -1;
+  const activeIndex = activePath ? rows.findIndex((row) => !row.status && row.path === activePath) : -1;
   const focusRow = (index: number) => {
     const target = rows[index];
-    if (!target) return;
+    if (!target || target.status) return;
     setActivePath(target.path);
     scrollTreeTo(index);
+  };
+  const nextSelectableIndex = (from: number, step: 1 | -1) => {
+    for (let i = from + step; i >= 0 && i < rows.length; i += step) if (!rows[i]!.status) return i;
+    return -1;
   };
   const finishResize = () => {
     const drag = resizing.current;
@@ -220,6 +373,20 @@ export function CodePanel({
     box.current?.style.removeProperty("--drag-file-explorer-width");
     if (drag.width !== width) setWidth(drag.width);
   };
+  const extraMenu: MenuEntry[] =
+    hidden.length || showHidden
+      ? [{ label: t("files.showHidden"), checked: showHidden, onSelect: toggleShowHidden }]
+      : [];
+  const hiddenPreview =
+    hidden.length <= 3
+      ? hidden.map((entry) => nameOf(entry.path)).join(", ")
+      : `${hidden
+          .slice(0, 3)
+          .map((entry) => nameOf(entry.path))
+          .join(", ")}…`;
+  const isSelectedReadOnly = Boolean(file && fileProtection(file.path) === "own");
+  const isSelectedHidden = Boolean(file && (directOpen || hasPathPrefix(file.path, hiddenSet)));
+  const showDesktopHeader = Boolean(file && !compact && (directOpen || isSelectedReadOnly));
   return (
     <div className="code-view" ref={box} style={{ "--file-explorer-width": `var(--drag-file-explorer-width, ${width}px)` } as CSSProperties}>
       <div className="file-explorer" hidden={showFile}>
@@ -239,7 +406,7 @@ export function CodePanel({
                   aria-pressed={changing}
                   onClick={() => {
                     setView("changes");
-                    onRefresh();
+                    handleRefresh();
                   }}
                 >
                   {t("files.viewChanges")}
@@ -254,13 +421,13 @@ export function CodePanel({
             <Search size="sm" aria-hidden="true" />
             <input type="search" value={filter} onChange={(event) => setFilter(event.target.value)} placeholder={t("files.filter")} aria-label={t("files.filterLabel")} />
           </label>
-          <IconButton size="sm" label={t("files.refresh")} onClick={onRefresh}>
+          <IconButton size="sm" label={t("files.refresh")} onClick={handleRefresh}>
             <RefreshCw size="xs" />
           </IconButton>
           {/* Right-click has these too; a phone has no right-click (a picked file's header has its own). */}
           <DropdownMenu
             placement="bottom-end"
-            items={actions.menu()}
+            items={actions.menu(undefined, extraMenu)}
             trigger={(props) => (
               <IconButton {...props} size="sm" label={t("files.more")}>
                 <MoreHorizontal size="xs" />
@@ -298,22 +465,29 @@ export function CodePanel({
             if (!rows.length || event.metaKey || event.ctrlKey || event.altKey) return;
             if (event.key === "ArrowDown") {
               event.preventDefault();
-              focusRow(Math.min(rows.length - 1, activeIndex + 1));
+              const next = nextSelectableIndex(activeIndex, 1);
+              if (next >= 0) focusRow(next);
             } else if (event.key === "ArrowUp") {
               event.preventDefault();
-              focusRow(activeIndex <= 0 ? 0 : activeIndex - 1);
+              const prev = activeIndex <= 0 ? nextSelectableIndex(-1, 1) : nextSelectableIndex(activeIndex, -1);
+              if (prev >= 0) focusRow(prev);
             } else if (event.key === "Home") {
               event.preventDefault();
-              focusRow(0);
+              const first = nextSelectableIndex(-1, 1);
+              if (first >= 0) focusRow(first);
             } else if (event.key === "End") {
               event.preventDefault();
-              focusRow(rows.length - 1);
+              const last = nextSelectableIndex(rows.length, -1);
+              if (last >= 0) focusRow(last);
             } else if (event.key === "ArrowRight" && activeIndex >= 0) {
               const row = rows[activeIndex]!;
               if (row.folder) {
                 event.preventDefault();
                 if (!term && !open.has(row.path)) toggle(row.path);
-                else if (rows[activeIndex + 1] && rows[activeIndex + 1]!.depth > row.depth) focusRow(activeIndex + 1);
+                else {
+                  const child = nextSelectableIndex(activeIndex, 1);
+                  if (child >= 0 && rows[child]!.depth > row.depth) focusRow(child);
+                }
               }
             } else if (event.key === "ArrowLeft" && activeIndex >= 0) {
               const row = rows[activeIndex]!;
@@ -322,7 +496,7 @@ export function CodePanel({
                 toggle(row.path);
               } else if (row.depth > 0) {
                 const parent = row.path.slice(0, row.path.lastIndexOf("/"));
-                const parentIndex = rows.findIndex((candidate) => candidate.path === parent);
+                const parentIndex = rows.findIndex((candidate) => !candidate.status && candidate.path === parent);
                 if (parentIndex >= 0) {
                   event.preventDefault();
                   focusRow(parentIndex);
@@ -342,8 +516,17 @@ export function CodePanel({
           }}
         >
           {treeVirtual.top > 0 ? <div aria-hidden="true" style={{ height: treeVirtual.top }} /> : null}
-          {visibleRows.map(({ depth, folder, path, name }, offset) => {
+          {visibleRows.map(({ depth, folder, path, name, dimmed, status }, offset) => {
             const index = treeVirtual.start + offset;
+            if (status) {
+              return (
+                <div key={path} className="file-tree-row">
+                  <div className="file-tree-status-row" style={{ paddingLeft: depth * 12 + 20 }}>
+                    <span>{name}</span>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div
                 key={path}
@@ -356,7 +539,7 @@ export function CodePanel({
                 aria-selected={!folder && path === selected}
               >
                 <div
-                  className={`file-tree-node${!folder && path === selected ? " file-tree-node-selected" : ""}${path === activePath ? " file-tree-node-active" : ""}`}
+                  className={`file-tree-node${dimmed ? " file-tree-node-dimmed" : ""}${!folder && path === selected ? " file-tree-node-selected" : ""}${path === activePath ? " file-tree-node-active" : ""}`}
                   style={{ paddingLeft: depth * 12 }}
                   title={path}
                   onClick={() => {
@@ -401,7 +584,26 @@ export function CodePanel({
           })}
           {treeVirtual.bottom > 0 ? <div aria-hidden="true" style={{ height: treeVirtual.bottom }} /> : null}
         </div>
-        <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target) : []} onClose={() => setMenuAt(undefined)} />
+        {!changing && truncated ? (
+          <div className="file-explorer-footer file-explorer-truncated">
+            <span className="file-explorer-footer-text" title={t("files.truncatedList", { count: files.length.toLocaleString() })}>
+              {t("files.truncatedList", { count: files.length.toLocaleString() })}
+            </span>
+          </div>
+        ) : null}
+        {!changing && hidden.length > 0 ? (
+          <div className="file-explorer-footer">
+            <span className="file-explorer-footer-text" title={hidden.map((entry) => entry.path).join(", ")}>
+              {showHidden
+                ? t("files.hiddenShowing", { count: hidden.length })
+                : t("files.hiddenSummary", { count: hidden.length, names: hiddenPreview })}
+            </span>
+            <button type="button" className="file-explorer-footer-action" onClick={toggleShowHidden}>
+              {t(showHidden ? "files.hide" : "files.show")}
+            </button>
+          </div>
+        ) : null}
+        <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target, menuAt.target ? undefined : extraMenu) : []} onClose={() => setMenuAt(undefined)} />
       </div>
       {!compact && (
         <div
@@ -439,22 +641,33 @@ export function CodePanel({
           )
         ) : file ? (
           <>
-            {compact && (
+            {(compact || showDesktopHeader) && (
               <div className="file-content-header">
-                <button type="button" className="file-content-back" onClick={() => onSelect(undefined)} aria-label={t("files.back")}>
-                  <ChevronLeft size="sm" aria-hidden="true" />
-                </button>
-                <span className="file-content-path">{file.path}</span>
-                {/* What right-click has in the tree: a phone has no right-click. */}
-                <DropdownMenu
-                  placement="bottom-end"
-                  items={actions.menu({ path: file.path, folder: false })}
-                  trigger={(props) => (
-                    <IconButton {...props} size="sm" label={t("files.fileActions", { name: file.path.slice(file.path.lastIndexOf("/") + 1) })}>
-                      <MoreHorizontal size="xs" />
-                    </IconButton>
-                  )}
-                />
+                {compact && (
+                  <button type="button" className="file-content-back" onClick={() => onSelect(undefined)} aria-label={t("files.back")}>
+                    <ChevronLeft size="sm" aria-hidden="true" />
+                  </button>
+                )}
+                <span className="file-content-path" title={file.path}>
+                  {file.path}
+                </span>
+                {isSelectedReadOnly ? (
+                  <span className="file-content-badge">{t("files.readOnly")}</span>
+                ) : isSelectedHidden ? (
+                  <span className="file-content-badge">{t("files.hiddenFile")}</span>
+                ) : null}
+                {compact && (
+                  /* What right-click has in the tree: a phone has no right-click. */
+                  <DropdownMenu
+                    placement="bottom-end"
+                    items={actions.menu({ path: file.path, folder: false })}
+                    trigger={(props) => (
+                      <IconButton {...props} size="sm" label={t("files.fileActions", { name: file.path.slice(file.path.lastIndexOf("/") + 1) })}>
+                        <MoreHorizontal size="xs" />
+                      </IconButton>
+                    )}
+                  />
+                )}
               </div>
             )}
             <FileView
@@ -470,31 +683,55 @@ export function CodePanel({
             />
           </>
         ) : (
-          <Empty fill icon={<FolderOpen size="md" />} title={files.length ? t("files.pick") : t("files.none")} />
+          <Empty fill icon={<FolderOpen size="md" />} title={files.length || (showHidden && hidden.length) ? t("files.pick") : t("files.none")} />
         )}
       </div>
     </div>
   );
 }
 
+interface TreeRow {
+  depth: number;
+  folder: boolean;
+  path: string;
+  name: string;
+  dimmed: boolean;
+  status?: "loading" | "truncated";
+}
+
 /** The tree as the rows on screen: open folders' insides, or while filtering what matches and the folders it is in. */
-function treeRows(top: FolderNode, term: string, open: Set<string>): { depth: number; folder: boolean; path: string; name: string }[] {
-  const rows: { depth: number; folder: boolean; path: string; name: string }[] = [];
+function treeRows(
+  top: FolderNode,
+  term: string,
+  open: Set<string>,
+  hiddenSet: ReadonlySet<string>,
+  ignoredSet: ReadonlySet<string>,
+  loadingDirs: ReadonlySet<string>,
+  truncatedDirs: ReadonlySet<string>,
+): TreeRow[] {
+  const rows: TreeRow[] = [];
   const matches = (name: string) => name.toLocaleLowerCase().includes(term);
+  const isDimmed = (path: string) => hasPathPrefix(path, hiddenSet) || hasPathPrefix(path, ignoredSet);
   const walk = (folder: FolderNode, depth: number, inMatch: boolean): boolean => {
     let any = false;
     for (const [name, inner] of [...folder.folders].sort(([left], [right]) => left.localeCompare(right))) {
       const at = rows.length;
-      rows.push({ depth, folder: true, path: inner.path, name });
+      rows.push({ depth, folder: true, path: inner.path, name, dimmed: isDimmed(inner.path) });
       const self = !term || inMatch || matches(name);
-      const inside = term ? walk(inner, depth + 1, self) : open.has(inner.path) && walk(inner, depth + 1, true);
+      const isOpen = !term && open.has(inner.path);
+      const inside = term ? walk(inner, depth + 1, self) : isOpen && walk(inner, depth + 1, true);
+      if (isOpen && loadingDirs.has(inner.path) && inner.folders.size === 0 && inner.files.length === 0) {
+        rows.push({ depth: depth + 1, folder: false, path: `${inner.path}::loading`, name: t("files.loadingFolder"), dimmed: true, status: "loading" });
+      } else if (isOpen && truncatedDirs.has(inner.path)) {
+        rows.push({ depth: depth + 1, folder: false, path: `${inner.path}::truncated`, name: t("files.dirTruncated"), dimmed: true, status: "truncated" });
+      }
       if (term && !self && !inside) rows.splice(at);
       else any = true;
     }
     for (const file of [...folder.files].sort((left, right) => left.path.localeCompare(right.path))) {
       const name = nameOf(file.path);
       if (term && !inMatch && !matches(name)) continue;
-      rows.push({ depth, folder: false, path: file.path, name });
+      rows.push({ depth, folder: false, path: file.path, name, dimmed: isDimmed(file.path) });
       any = true;
     }
     return any;
