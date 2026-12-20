@@ -1468,7 +1468,11 @@ export function useOpenFile(
       <ModelDialog url={fileUrl(root, path, version)} name={name} root={root} path={path} editable={false} details={details} nav={nav} onClose={close} />
     )
   ) : kind === "video" ? (
-    <VideoDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={(saved) => made([saved])} />
+    editable ? (
+      <VideoWithToolsDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} onSaved={made} />
+    ) : (
+      <VideoDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
+    )
   ) : kind === "image" ? (
     editable ? (
       <PictureDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={made} />
@@ -1485,6 +1489,12 @@ export function useOpenFile(
 function PictureDialog(props: { root: string; path: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
+}
+
+/** A project video in the viewer, with the tools there are for videos. */
+function VideoWithToolsDialog(props: { root: string; path: string; version?: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
+  const tools = useMediaTools(props.root);
+  return <VideoDialog {...props} tools={tools.filter((tool) => tool.media.includes("video"))} />;
 }
 
 /** A project 3D model in the viewer, with the tools there are for 3D models. */

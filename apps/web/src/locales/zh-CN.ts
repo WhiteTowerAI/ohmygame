@@ -1971,6 +1971,7 @@ const zhCN: typeof en = {
     fileName: "{{name}}（剪辑）",
     noWebCodecs: "剪辑需要 WebCodecs，这个浏览器在这里用不了。请在这台电脑上用 Chrome、Edge 或 Safari 打开 OhMyGame。",
     trim: "剪辑视频",
+    tools: "视频工具",
   },
   usage: {
     title: "Token 用量",
