@@ -2109,6 +2109,8 @@ describe("the Godot plugin", () => {
     expect((await client(folder).run("godot_status", {})).text).toBe(`Godot 4.6.1.stable: ${programFile(path.join(home, "bin", "godot"))}\nWeb templates: Godot's own if it has them; the export downloads them otherwise.`);
     const ran = await client(folder).run("godot_run", { args: ["--level", "2"] });
     expect(ran.text).toBe("Ran 60 frames with no errors (exit 0).\nOutput:\nGame started\nargs: --level 2\nframes: 60, OMG_ variables: 0");
+    writeFileSync(path.join(folder, "main.gd"), "extends Node2D\n\nfunc _ready():\n    get_tree().quit(7)\n");
+    expect(await client(folder).run("godot_run", {})).toMatchObject({ text: "Godot run failed (exit 7).", data: { exitCode: 7, errors: [] } });
     writeFileSync(path.join(folder, "main.gd"), "extends Node2D\n\nBUG\n");
     expect((await client(folder).run("godot_run", { frames: 5 })).text).toMatch(/^1 error in 5 frames \(exit 1\):\nSCRIPT ERROR: Parse Error: Unexpected identifier "BUG" in class body\. \(at: GDScript::reload \(res:\/\/main\.gd:3\)\)\n/);
 

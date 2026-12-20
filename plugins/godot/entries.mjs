@@ -248,7 +248,11 @@ export default [
       const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000 });
       const errors = errorLines(output);
       const tail = output.trim().split("\n").slice(-20).join("\n");
-      const head = errors.length ? `${errors.length} error${errors.length === 1 ? "" : "s"} in ${input.frames} frames (exit ${exitCode}):\n${errors.join("\n")}` : `Ran ${input.frames} frames with no errors (exit ${exitCode}).`;
+      const head = errors.length
+        ? `${errors.length} error${errors.length === 1 ? "" : "s"} in ${input.frames} frames (exit ${exitCode}):\n${errors.join("\n")}`
+        : exitCode !== 0
+          ? `Godot run failed (exit ${exitCode}).`
+          : `Ran ${input.frames} frames with no errors (exit ${exitCode}).`;
       return { text: `${head}${tail ? `\nOutput:\n${tail}` : ""}`, data: { exitCode, errors, output: output.slice(-8000) } };
     },
   },

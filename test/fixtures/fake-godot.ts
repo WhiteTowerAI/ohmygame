@@ -27,7 +27,9 @@ if (args.includes("--version")) {
   mkdirSync(path.dirname(target), { recursive: true });
   writeFileSync(target, `<!doctype html><title>Godot game</title><canvas width="320" height="200"></canvas><script>window.__OHMYGAME_PLAYTEST__ = { home: ${JSON.stringify(process.env.HOME?.endsWith("godot-home") ? "plugin" : "own")} };</script>\n`);
 } else if (args.includes("--quit-after")) {
-  if (existsSync("main.gd") && readFileSync("main.gd", "utf8").includes("BUG")) {
+  const script = existsSync("main.gd") ? readFileSync("main.gd", "utf8") : "";
+  if (script.includes("get_tree().quit(7)")) process.exit(7);
+  if (script.includes("BUG")) {
     console.log("Godot Engine v4.6.1.stable.official.fake - https://godotengine.org");
     console.error("SCRIPT ERROR: Parse Error: Unexpected identifier \"BUG\" in class body.\n   at: GDScript::reload (res://main.gd:3)");
     process.exit(1);
