@@ -1428,15 +1428,20 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
       }),
     );
     writeFileSync(path.join(appA, ".ohmygame", PENDING_INSTALL_MARKER), "2026-12-20T00:00:00.000Z\n");
-    // Fake npm on PATH: `install` succeeds without network, `run build` writes dist/index.html.
+    // Fake npm on PATH: `install` succeeds without network, `run build` writes dist/index.html via Node (portable across POSIX and Windows).
     const fakeBin = path.join(home, "fake-npm-bin");
     mkdirSync(fakeBin, { recursive: true });
+    const fakeNpmScript = path.join(fakeBin, "fake-npm.mjs");
+    writeFileSync(
+      fakeNpmScript,
+      'import { mkdirSync, writeFileSync } from "node:fs";\nif (process.argv[2] === "run") { mkdirSync("dist", { recursive: true }); writeFileSync("dist/index.html", "<h1>ok</h1>"); }\n',
+    );
     const npmBin = path.join(fakeBin, process.platform === "win32" ? "npm.cmd" : "npm");
     writeFileSync(
       npmBin,
       process.platform === "win32"
-        ? '@echo off\r\nif "%1"=="run" (mkdir dist 2>nul & echo ^<h1^>ok^</h1^> > dist\\index.html)\r\nexit /b 0\r\n'
-        : '#!/bin/sh\nif [ "$1" = "run" ]; then mkdir -p dist && printf "<h1>ok</h1>" > dist/index.html; fi\nexit 0\n',
+        ? `@echo off\r\n"${process.execPath}" "${fakeNpmScript}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${fakeNpmScript}" "$@"\n`,
     );
     if (process.platform !== "win32") chmodSync(npmBin, 0o755);
     const oldPath = process.env.PATH;
@@ -1455,8 +1460,12 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
     mkdirSync(hung, { recursive: true });
     const abortedMarker = path.join(hung, "should-not-run");
     writeFileSync(
+      path.join(hung, "hang.mjs"),
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(abortedMarker)}, "x");\nsetTimeout(() => {}, 10000);\n`,
+    );
+    writeFileSync(
       path.join(hung, "package.json"),
-      JSON.stringify({ name: "hung", scripts: { build: `node -e "require('fs').writeFileSync(${JSON.stringify(abortedMarker)},'x'); setTimeout(() => {}, 10000)"` } }),
+      JSON.stringify({ name: "hung", scripts: { build: "node hang.mjs" } }),
     );
     const alreadyAborted = new AbortController();
     alreadyAborted.abort();
