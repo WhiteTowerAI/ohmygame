@@ -269,6 +269,85 @@
   height: 24px;
 }
 
+.file-tree-node-dimmed {
+  color: var(--color-text-tertiary);
+}
+
+.file-tree-node-dimmed .file-tree-file-icon,
+.file-tree-node-dimmed .file-tree-folder-icon {
+  opacity: 0.65;
+}
+
+.file-tree-node-dimmed:hover,
+.file-tree-node-dimmed.file-tree-node-selected {
+  color: var(--color-text-secondary);
+}
+
+.file-tree-status-row {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  padding-right: var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  user-select: none;
+}
+
+.file-tree-status-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-explorer-footer {
+  display: flex;
+  flex: none;
+  min-height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 4px var(--space-2);
+  border-top: 1px solid var(--color-border);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.file-explorer-footer-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-explorer-footer-action {
+  flex: none;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+  user-select: none;
+}
+
+.file-explorer-footer-action:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.file-content-badge {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  user-select: none;
+}
+
 .file-content-note {
   margin: 0;
   padding: var(--space-2) var(--space-3);

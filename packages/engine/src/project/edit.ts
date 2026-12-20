@@ -18,7 +18,7 @@ import { keyedLock, replaceFile } from "../core/stored.ts";
 import { assertProjectPathNames, changeSettings, chosenSkillSync, PROJECT_FILE, projectRoot } from "./paths.ts";
 import { moveAssets, registerAsset, withCanvasLock } from "../canvas/store.ts";
 import { UPLOADS } from "../core/server.ts";
-import { assetKind, IMPORTED_MEDIA } from "./contents.ts";
+import { assetKind, IMPORTED_MEDIA, isChatInternalPath } from "./contents.ts";
 
 const TRASH = path.join(".ohmygame", "trash");
 const KEEP_MS = 7 * 24 * 60 * 60 * 1000;
@@ -427,12 +427,18 @@ export function fileEntries(publish?: (type: EventType, data: unknown) => void):
           const editors = installedEditors();
           return { text: editors.length ? `Editors found: ${editors.map((editor) => `${editor.name} (--with ${editor.id})`).join(", ")}.` : "No editor OhMyGame knows was found; files open in their default app.", data: { root, editors } };
         }
-        // The project's own folder opens too, as `omg project reveal .`.
-        const full = input.path.trim() === "." ? root : await inside(root, input.path);
-        const relative = relativeOf(root, full) || ".";
+        // Read-only open/reveal works on any project entry (including ohmygame.json, dist/, and .ohmygame/),
+        // except `.ohmygame/chats` and symlinks leading outside the project.
+        const realRoot = await realpath(root).catch(() => path.resolve(root));
+        const trimmed = input.path.trim();
+        const cleaned = trimmed.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+        const full = trimmed === "." ? realRoot : path.resolve(realRoot, cleaned);
+        if (!cleaned || !isWithinPath(realRoot, full)) throw new EngineError("invalid_input", `${input.path} isn't in the project.`);
         const real = await realpath(full).catch(() => undefined);
-        if (!real) throw new EngineError("not_found", `There is no ${relative} in the project.`);
-        if (!isWithinPath(root, real)) throw new EngineError("invalid_input", `${relative} leads outside the project.`);
+        if (!real) throw new EngineError("not_found", `There is no ${trimmed === "." ? "." : cleaned} in the project.`);
+        if (!isWithinPath(realRoot, real)) throw new EngineError("invalid_input", `${trimmed === "." ? "." : cleaned} leads outside the project.`);
+        const relative = relativeOf(realRoot, real) || ".";
+        if (relative !== "." && isChatInternalPath(relative)) throw new EngineError("invalid_input", ".ohmygame/chats is kept private by OhMyGame.");
         const info = await lstat(real);
         const way = input.with as Way;
         const editor = EDITORS.find((each) => each.id === way);

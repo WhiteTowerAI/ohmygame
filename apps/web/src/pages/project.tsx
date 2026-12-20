@@ -65,7 +65,7 @@ import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
 import { SkillBuilder, useProjectSkill } from "./skill-builder.tsx";
 import { SkillLab } from "./skill-lab.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
-import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
+import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
@@ -255,6 +255,9 @@ function Workspace({
   const [files, setFiles] = useState<ProjectFile[]>();
   const knownFiles = useMemo(() => (files ? new Set(files.map((file) => file.path)) : undefined), [files]);
   const [folders, setFolders] = useState<string[]>([]);
+  const [hiddenFiles, setHiddenFiles] = useState<HiddenEntry[]>([]);
+  const [ignoredFiles, setIgnoredFiles] = useState<string[]>([]);
+  const [filesTruncated, setFilesTruncated] = useState(false);
   const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
   const [failed, setFailed] = useState<string>();
@@ -312,9 +315,12 @@ function Workspace({
       .run("project_files", {})
       .then((result) => {
         if (seq !== filesSeq.current) return;
-        const data = result.data as { files: ProjectFile[]; folders?: string[] };
+        const data = result.data as { files: ProjectFile[]; folders?: string[]; hidden?: HiddenEntry[]; ignored?: string[]; truncated?: boolean };
         setFiles(data.files);
         setFolders(data.folders ?? []);
+        setHiddenFiles(data.hidden ?? []);
+        setIgnoredFiles(data.ignored ?? []);
+        setFilesTruncated(Boolean(data.truncated));
       })
       .catch(fail);
   }, [client, fail]);
@@ -931,6 +937,9 @@ function Workspace({
         files={files}
         knownFiles={knownFiles}
         folders={folders}
+        hidden={hiddenFiles}
+        ignored={ignoredFiles}
+        truncated={filesTruncated}
         git={git}
         actions={fileActions}
         selected={codeFile}
@@ -960,7 +969,7 @@ function Workspace({
     ),
     // As OhMyGame's code panel: the file opens in its default app, an editor or its folder on this computer; a page
     // anywhere can open it in a tab of its own.
-    ...(codeFile && files?.some((file) => file.path === codeFile)
+    ...(codeFile
       ? {
           files: fileActions.local ? (
             <DropdownMenu
