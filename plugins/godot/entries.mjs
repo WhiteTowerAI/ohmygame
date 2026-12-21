@@ -214,6 +214,52 @@ async function exportWeb(host) {
   return build;
 }
 
+const RESERVED_RUN_ENV = new Set([
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SYSTEMROOT",
+  "WINDIR",
+  "NODE_OPTIONS",
+  "ELECTRON_RUN_AS_NODE",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "PERL5OPT",
+  "RUBYOPT",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "IFS",
+  "GCONV_PATH",
+  "CDPATH",
+  "VK_DRIVER_FILES",
+  "VK_ADD_DRIVER_FILES",
+  "VK_ICD_FILENAMES",
+  "VK_LAYER_PATH",
+  "VK_ADD_LAYER_PATH",
+  "VK_IMPLICIT_LAYER_PATH",
+  "VK_ADD_IMPLICIT_LAYER_PATH",
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_CONFIG_DIRS",
+  "XDG_DATA_HOME",
+  "XDG_DATA_DIRS",
+]);
+
+/** Validates caller-supplied per-run env overrides, including on older engines that only block OMG_*. */
+function checkRunEnv(env) {
+  if (!env) return undefined;
+  for (const [name, value] of Object.entries(env)) {
+    const upper = name.toUpperCase();
+    if (!name || /[=\0]/.test(name) || upper.startsWith("OMG_") || upper.startsWith("LD_") || upper.startsWith("DYLD_") || RESERVED_RUN_ENV.has(upper)) {
+      throw new Error(`godot run: ${name} can't be set`);
+    }
+    if (typeof value !== "string" || value.includes("\0")) throw new Error(`godot run: ${name} has an invalid value`);
+  }
+  return env;
+}
+
 export default [
   {
     name: "status",
@@ -240,13 +286,14 @@ export default [
         scene: { type: "string", description: "A scene to run instead of the main one, as res://path.tscn" },
         frames: { type: "integer", minimum: 1, maximum: 36000, default: 60, description: "Frames to run before quitting" },
         args: { type: "array", items: { type: "string" }, maxItems: 50, description: "Arguments for the game" },
-        env: { type: "object", additionalProperties: { type: "string" }, description: "Game environment variables for this run only. Names starting with OMG_ are reserved." },
+        env: { type: "object", additionalProperties: { type: "string" }, description: "Game environment variables for this run only. Engine (OMG_*) and loader/runtime variables are reserved." },
         window: { type: "boolean", default: false, description: "Show a window instead of running headless" },
       },
     },
     async run(input, host) {
+      const env = checkRunEnv(input.env);
       const args = [...(input.window ? [] : ["--headless"]), "--path", ".", "--quit-after", String(input.frames), ...(input.scene ? [input.scene] : []), ...(input.args?.length ? ["--", ...input.args] : [])];
-      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000, env: input.env });
+      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000, ...(env ? { env } : {}) });
       const errors = errorLines(output);
       const tail = output.trim().split("\n").slice(-20).join("\n");
       const head = errors.length ? `${errors.length} error${errors.length === 1 ? "" : "s"} in ${input.frames} frames (exit ${exitCode}):\n${errors.join("\n")}` : `Ran ${input.frames} frames with no errors (exit ${exitCode}).`;

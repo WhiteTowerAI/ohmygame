@@ -1097,6 +1097,10 @@ describe("with the engine", () => {
       expect(inGame("godot", "run", "--input", JSON.stringify(check)).code).toBe(0);
       expect(inGame("godot", "run").code).toBe(0);
       expect(readFileSync(log, "utf8").trim()).toBe("--path . --quit-after 60 -- --trace");
+      expect(inGame("godot", "run", "--input", JSON.stringify({ env: { LD_PRELOAD: "/tmp/inject.so" } }))).toMatchObject({ code: 1, stderr: expect.stringContaining("can't be set") });
+      expect(inGame("godot", "run", "--input", JSON.stringify({ env: { PATH: "/tmp/bin" } }))).toMatchObject({ code: 1, stderr: expect.stringContaining("can't be set") });
+      expect(inGame("godot", "run", "--input", JSON.stringify({ env: { VK_IMPLICIT_LAYER_PATH: "/tmp/layers" } }))).toMatchObject({ code: 1, stderr: expect.stringContaining("can't be set") });
+      expect(inGame("godot", "run", "--input", JSON.stringify({ env: { XDG_DATA_HOME: "/tmp/xdg" } }))).toMatchObject({ code: 1, stderr: expect.stringContaining("can't be set") });
       const played = inGame("play", "--settle", "100");
       expect(played).toMatchObject({ code: 0, stdout: expect.stringContaining('Played "Godot game"') });
       expect(existsSync(path.join(godotHome, "space/.ohmygame/build/web/index.html"))).toBe(true);
