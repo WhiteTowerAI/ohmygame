@@ -9,7 +9,7 @@ import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FileText, FolderOpen, Plug, RefreshCw, TriangleAlert } from "../icons.ts";
 import { displayModelName } from "../providers/icons.ts";
 import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
-import { CopyCommand } from "./parts.tsx";
+import { agentSignInCommand, CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
 import type { AgentLimit, ChatModel } from "@omg/protocol";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
@@ -291,8 +291,7 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
       setToggling(false);
     }
   };
-  // A program set in Settings may not be on the PATH: sign in with it.
-  const signIn = agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
+  const signIn = agentSignInCommand(agent);
   const showUpdate = Boolean(agent.installed && agent.updateCommand && isLocal());
   const hasOptions = agent.identifyAsOhMyGame !== undefined || agent.program !== undefined || showUpdate;
   return (

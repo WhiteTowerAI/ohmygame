@@ -1,273 +1,158 @@
-// First-run setup in two steps. Welcome: language, theme and palette, with the perched Pixel Pup. Connect: any one
-// way to reach a model is enough — a coding agent already on this computer, or an API key for Pi, plus an optional
-// folded section for media-generation providers. The OhMyGame account isn't offered until its plans are on sale,
-// though one already signed in with a plan counts as ready.
-// The keys stay folded when another way is already ready, and the most used providers for the page's language come first.
-// What the step needs loads on the first paint, so it doesn't shift in while the person reads it.
-// Reopening from Settings › About runs in replay mode and returns there without resetting the saved completion flag.
-import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { navigate } from "../app.tsx";
+// The local first run and Settings › About replay share one path. Only the final action completes setup.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type AppearanceChoice, appearanceChoice, framelessWindow, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, isLocal, onNewEvents } from "../engine.ts";
-import { type Language, language, setLanguage, t, type Words, wordsIn } from "../i18n.ts";
-import { ArrowLeft, ArrowRight, Check, ChevronDown, CirclePlus, ExternalLink, Globe2, Image, Key, Palette as PaletteIcon, Spinner, X } from "../icons.ts";
+import { engine, onNewEvents } from "../engine.ts";
+import { type Language, language, setLanguage, t } from "../i18n.ts";
+import { ArrowLeft, ArrowRight, ChevronDown, CirclePlus, Globe2, Key, Palette as PaletteIcon, X } from "../icons.ts";
 import { captureEvent } from "../telemetry.ts";
-import { Button, IconButton, Input, SearchInput, SegmentedControl } from "../ui/index.ts";
-import { CustomProviderDialog } from "./custom-provider.tsx";
+import { Alert, Button, IconButton, Loading, SegmentedControl } from "../ui/index.ts";
+import { CustomProviderDialog, type CustomProviderSummary as Provider } from "./custom-provider.tsx";
+import { AgentChoice, agentReady, type Browse, chatProviderReady, type LoadResult, type MediaModels, ProviderChoices } from "./onboarding-options.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
+import type { AgentRow } from "./settings-agents.tsx";
 import { failure, SettingsMark } from "./settings-shared.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 
-type Step = "welcome" | "connect";
-const STEPS: readonly Step[] = ["welcome", "connect"];
-
-interface AgentRow {
-  name: string;
-  title: string;
-  plugin?: string;
-  icon?: string;
-  installed: boolean;
-  hidden: boolean;
-  needs?: "signIn" | "key";
-}
-
-interface ProviderRow {
-  id: string;
-  title: string;
-  displayName?: Words;
-  plugin?: string;
-  pluginKey?: string;
-  icon?: string;
-  kinds: string[];
-  set: boolean;
-  enabled: boolean;
-  keyUrl?: string;
-  oauthOnly?: boolean;
-  multiStepApiKey?: boolean;
-  requiresBaseUrl?: boolean;
-  custom?: { url: string; api: string; preset?: string; models: string[] };
-}
-
-interface ModelsOverview {
-  media?: { media: string; models: unknown[] }[];
-  codexImage?: boolean;
-  antigravityImage?: boolean;
-}
-
+const STEPS = ["welcome", "connect", "media"] as const;
+type Step = (typeof STEPS)[number];
 const APPEARANCES: readonly AppearanceChoice[] = ["system", "light", "dark"];
 const PALETTES: readonly Palette[] = ["neutral", "warm", "contrast"];
-const MEDIA_KINDS = ["image", "video", "audio", "3d"] as const;
-// The providers people in each language reach for first; the rest wait behind "more".
-const POPULAR: Record<Language, readonly string[]> = {
-  en: ["openai", "anthropic", "google", "openrouter", "deepseek"],
-  "zh-CN": ["deepseek", "moonshotai-cn", "kimi-coding", "zhipu", "minimax-cn", "openrouter"],
-};
-const POPULAR_MEDIA: Record<Language, readonly string[]> = {
-  en: ["fal", "openai", "google", "openrouter", "elevenlabs", "meshy"],
-  "zh-CN": ["volcengine", "openrouter", "google", "openai", "fal", "tripo"],
-};
 
-const providerTitle = (provider: ProviderRow) => (provider.displayName ? wordsIn(provider.displayName) : provider.title);
-const mediaKindsOf = (provider: ProviderRow) => MEDIA_KINDS.filter((kind) => provider.kinds.includes(kind));
+interface Connections {
+  agents: AgentRow[];
+  providers: Provider[];
+  hiddenModels: ReadonlySet<string>;
+  accountReady: boolean;
+  models?: MediaModels;
+  error?: string;
+  modelError?: string;
+}
+
+const EMPTY_HIDDEN: ReadonlySet<string> = new Set();
 
 export function Onboarding({ replaying = false, onFinish, onClose }: { replaying?: boolean; onFinish: () => void; onClose?: () => void }) {
   const [step, setStep] = useState<Step>("welcome");
   const [lang, setLang] = useState<Language>(language);
   const [appearance, setAppearanceState] = useState<AppearanceChoice>(appearanceChoice);
   const [palette, setPaletteState] = useState<Palette>(paletteChoice);
-
-  const [agents, setAgents] = useState<AgentRow[]>([]);
-  const [providers, setProviders] = useState<ProviderRow[]>();
-  const [modelsOverview, setModelsOverview] = useState<ModelsOverview>();
-  const [accountReady, setAccountReady] = useState(false);
-  // Whether the API keys are unfolded: decided once, when the first load says if another way is ready.
+  const [connections, setConnections] = useState<Connections>();
+  const [agentsOpen, setAgentsOpen] = useState(false);
   const [keysOpen, setKeysOpen] = useState<boolean>();
-  const [allProviders, setAllProviders] = useState(false);
-  const [mediaOpen, setMediaOpen] = useState(false);
-  const [allMediaProviders, setAllMediaProviders] = useState(false);
-  const [query, setQuery] = useState("");
-  const [editingKey, setEditingKey] = useState<string>();
+  const [chatList, setChatList] = useState<Browse>({ filter: "language" });
+  const [mediaList, setMediaList] = useState<Browse>({ filter: "all" });
   const [addingCustom, setAddingCustom] = useState(false);
-  const [keyDraft, setKeyDraft] = useState("");
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string>();
-  const local = isLocal();
   const heading = useRef<HTMLHeadingElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const scroll = useRef({ welcome: 0, connect: 0, media: 0 });
+  const sequence = useRef(0);
+  const inFlight = useRef<{ seq: number; promise: Promise<LoadResult> } | undefined>(undefined);
+  const refreshFrame = useRef(0);
+  const writingKey = useRef(false);
 
-  const loadConnect = useCallback(() => {
-    void Promise.all([
-      engine.run("agents", {}).then((result) => (result.data as { agents: AgentRow[] }).agents.filter(listed), () => [] as AgentRow[]),
-      engine.run("providers", {}).then((result) => result.data as { providers: ProviderRow[]; ohmygame?: { signedIn: boolean; models: string[] } }, () => ({ providers: [] as ProviderRow[], ohmygame: undefined })),
-      engine.run("models", {}).then((result) => result.data as ModelsOverview, () => ({}) as ModelsOverview),
-    ]).then(([loadedAgents, loadedProviders, loadedModels]) => {
-      const account = Boolean(loadedProviders.ohmygame?.signedIn && loadedProviders.ohmygame.models.length);
-      setAgents(loadedAgents);
-      setProviders(loadedProviders.providers);
-      setModelsOverview(loadedModels);
-      setAccountReady(account);
-      setKeysOpen((open) => open ?? !(account || loadedAgents.some(agentReady)));
-    });
+  // A sign-in can finish in another window. An older probe must not replace its result.
+  const load = useCallback(async (force = false): Promise<LoadResult> => {
+    cancelAnimationFrame(refreshFrame.current);
+    if (writingKey.current && !force) return inFlight.current?.promise ?? { ok: false };
+    const current = ++sequence.current;
+    const promise = (async (): Promise<LoadResult> => {
+      const [local, offered, listed] = await Promise.allSettled([engine.run("agents", {}), engine.run("providers", {}), engine.run("models", {})]);
+      if (current !== sequence.current) return inFlight.current && inFlight.current.seq > current ? inFlight.current.promise : { ok: false };
+      const agents = local.status === "fulfilled" ? (local.value.data as { agents: AgentRow[] }).agents : undefined;
+      const catalog = offered.status === "fulfilled"
+        ? offered.value.data as { providers: Provider[]; hiddenModels?: string[]; ohmygame?: { signedIn: boolean; enabled: boolean; models: string[] } }
+        : undefined;
+      const account = catalog?.ohmygame;
+      const accountReady = Boolean(account?.signedIn && account.enabled !== false && account.models.length);
+      const error = local.status === "rejected" ? failure(local.reason) : offered.status === "rejected" ? failure(offered.reason) : undefined;
+      const modelError = listed.status === "rejected" ? failure(listed.reason) : undefined;
+      setConnections((last) => ({
+        agents: agents ?? last?.agents ?? [],
+        providers: catalog?.providers ?? last?.providers ?? [],
+        hiddenModels: catalog ? new Set(catalog.hiddenModels ?? []) : (last?.hiddenModels ?? EMPTY_HIDDEN),
+        accountReady: catalog ? accountReady : Boolean(last?.accountReady),
+        models: listed.status === "fulfilled" ? listed.value.data as MediaModels : last?.models,
+        error,
+        modelError,
+      }));
+      if (local.status === "fulfilled" && offered.status === "fulfilled") {
+        setKeysOpen((open) => open ?? !(accountReady || agents?.some(agentReady)));
+      }
+      return error ? { ok: false, error } : { ok: true };
+    })();
+    inFlight.current = { seq: current, promise };
+    return promise;
   }, []);
 
-  useEffect(() => {
-    loadConnect();
-    addEventListener("focus", loadConnect);
-    const stop = onNewEvents((event) => (event.type === "providers.changed" || event.type === "catalog.changed" || event.type === "account.changed" || event.type === "plugin.changed") && loadConnect());
-    return () => {
-      removeEventListener("focus", loadConnect);
-      stop();
-    };
-  }, [loadConnect]);
-
-  const firstPaint = useRef(true);
-  useEffect(() => {
-    // Not on the first paint: the page opens without a focus ring; moving between steps tells a screen reader where it is.
-    if (firstPaint.current) firstPaint.current = false;
-    else heading.current?.focus({ preventScroll: true });
-  }, [step]);
-
-  const languageProviders = (providers ?? []).filter((each) => each.kinds.includes("language") && each.enabled !== false);
-  const isProviderReady = (each: ProviderRow) => each.set || Boolean(each.custom);
-  const ready = accountReady || agents.some(agentReady) || languageProviders.some(isProviderReady);
-  const completeOnboarding = (method?: "agent_cli" | "api_key" | "account" | "skipped") => {
-    if (!replaying) {
-      const connectMethod =
-        method ?? (accountReady ? "account" : agents.some(agentReady) ? "agent_cli" : languageProviders.some(isProviderReady) ? "api_key" : "skipped");
-      captureEvent("onboarding_completed", { connect_method: connectMethod });
-    }
-    onFinish();
-  };
-
-  const orderByPopular = (list: ProviderRow[], preferred: readonly string[]) => {
-    const rank = (provider: ProviderRow) => (isProviderReady(provider) ? -1 : preferred.includes(provider.id) ? preferred.indexOf(provider.id) : preferred.length);
-    return [...list].sort((a, b) => rank(a) - rank(b));
-  };
-
-  const popular = POPULAR[lang];
-  const ordered = orderByPopular(languageProviders, popular);
-  const trimmedQuery = query.trim().toLowerCase();
-  const listedProviders = allProviders
-    ? ordered.filter((each) => !trimmedQuery || `${providerTitle(each)} ${each.id}`.toLowerCase().includes(trimmedQuery))
-    : ordered.filter((each) => isProviderReady(each) || popular.includes(each.id));
-  const moreCount = ordered.length - listedProviders.length;
-
-  const mediaProviders = (providers ?? []).filter((each) => each.enabled !== false && mediaKindsOf(each).length > 0);
-  const popularMedia = POPULAR_MEDIA[lang];
-  const orderedMedia = orderByPopular(mediaProviders, popularMedia);
-  const listedMediaProviders = allMediaProviders ? orderedMedia : orderedMedia.filter((each) => isProviderReady(each) || popularMedia.includes(each.id));
-  const moreMediaCount = orderedMedia.length - listedMediaProviders.length;
-  const readyMediaKinds = MEDIA_KINDS.filter((kind) => (modelsOverview?.media?.find((entry) => entry.media === kind)?.models.length ?? 0) > 0);
-  const cliImageRows = [
-    ...(modelsOverview?.codexImage ? [{ id: "codex", markName: "Codex", title: "Codex Image" }] : []),
-    ...(modelsOverview?.antigravityImage ? [{ id: "antigravity", markName: "Antigravity", title: "Antigravity Image" }] : []),
-  ];
-  const existingCustomNames = (providers ?? []).filter((each) => Boolean(each.custom)).map((each) => each.title);
-
-  const editKey = (scopeKey?: string) => {
-    setEditingKey(scopeKey);
-    setKeyDraft("");
-    setError(undefined);
-  };
-
-  const saveKey = async (event: FormEvent, providerId: string) => {
-    event.preventDefault();
-    const value = keyDraft.trim();
-    if (!value) return;
+  // Saving a first key can install a plugin and emit several changes. Refresh once after
+  // the write settles, even on failure, since the install may already have succeeded.
+  const saveKey = async (provider: string, value: string) => {
     setSaving(true);
-    setError(undefined);
+    writingKey.current = true;
     try {
-      await engine.run("provider_key", { provider: providerId, value });
-      editKey(undefined);
-      loadConnect();
-    } catch (cause) {
-      setError(failure(cause));
+      await engine.run("provider_key", { provider, value });
     } finally {
+      writingKey.current = false;
+      await load(true);
       setSaving(false);
     }
   };
 
-  const renderProviderRow = (provider: ProviderRow, scope: "lang" | "media", subtitle?: string) => {
-    const scopeKey = `${scope}:${provider.id}`;
-    const open = editingKey === scopeKey;
-    const title = providerTitle(provider);
-    const needsSettingsPage = Boolean(provider.oauthOnly || provider.multiStepApiKey || provider.requiresBaseUrl || (provider.plugin && !provider.pluginKey && !provider.custom));
-    return (
-      <div key={scopeKey} className="onboarding-provider">
-        <div className="onboarding-row">
-          <SettingsMark id={provider.custom?.preset ?? provider.id} name={title} icon={provider.icon} plugin={provider.plugin} />
-          <span className="onboarding-row-copy">
-            <strong>{title}</strong>
-            {subtitle ? <small>{subtitle}</small> : null}
-          </span>
-          {isProviderReady(provider) ? (
-            <ReadyTag />
-          ) : needsSettingsPage ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => {
-                // Guided OAuth / multi-step / multi-key setup lives on the provider's settings page.
-                onFinish();
-                navigate(`/settings/providers/${encodeURIComponent(provider.id)}`);
-              }}
-            >
-              {provider.oauthOnly ? t("sidebar.signIn") : t("onboarding.configure")}
-            </Button>
-          ) : (
-            <Button size="sm" variant={open ? "ghost" : "secondary"} aria-expanded={open} onClick={() => editKey(open ? undefined : scopeKey)}>
-              {open ? t("common.cancel") : t("onboarding.configure")}
-            </Button>
-          )}
-        </div>
-        {open ? (
-          <form className="onboarding-key-form" onSubmit={(event) => void saveKey(event, provider.id)} onKeyDown={(event) => event.key === "Escape" && editKey(undefined)}>
-            <div className="onboarding-key-field">
-              <Input
-                size="sm"
-                type="password"
-                autoFocus
-                autoComplete="off"
-                aria-label={t("settings.providerApiKey")}
-                placeholder={t("settings.providerApiKey")}
-                value={keyDraft}
-                disabled={saving}
-                aria-invalid={Boolean(error)}
-                onChange={(event) => {
-                  setKeyDraft(event.target.value);
-                  setError(undefined);
-                }}
-              />
-              <Button size="sm" variant="primary" type="submit" disabled={saving || !keyDraft.trim()} icon={saving ? <Spinner size="xs" /> : undefined}>
-                {t("common.save")}
-              </Button>
-            </div>
-            {error ? (
-              <p className="onboarding-key-error" role="alert">
-                {error}
-              </p>
-            ) : provider.keyUrl ? (
-              <a className="onboarding-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
-                {t("onboarding.getKey", { name: title })}
-                <ExternalLink size="xs" aria-hidden="true" />
-              </a>
-            ) : null}
-          </form>
-        ) : null}
-      </div>
-    );
+  useEffect(() => {
+    const refresh = () => void load();
+    refresh();
+    addEventListener("focus", refresh);
+    const stop = onNewEvents((event) => {
+      if (!["providers.changed", "catalog.changed", "account.changed", "plugin.changed"].includes(event.type)) return;
+      cancelAnimationFrame(refreshFrame.current);
+      refreshFrame.current = requestAnimationFrame(refresh);
+    });
+    return () => {
+      sequence.current++;
+      inFlight.current = undefined;
+      cancelAnimationFrame(refreshFrame.current);
+      removeEventListener("focus", refresh);
+      stop();
+    };
+  }, [load]);
+
+  const go = (next: Step) => {
+    scroll.current[step] = content.current?.scrollTop ?? 0;
+    setStep(next);
+  };
+  const firstPaint = useRef(true);
+  useLayoutEffect(() => {
+    if (firstPaint.current) firstPaint.current = false;
+    else heading.current?.focus({ preventScroll: true });
+    if (content.current) content.current.scrollTop = scroll.current[step];
+  }, [step]);
+
+  const { agents = [], providers = [], hiddenModels = EMPTY_HIDDEN, accountReady, models } = connections ?? {};
+  const installed = agents.filter((agent) => !agent.hidden && agent.name !== "pi" && agent.installed);
+  const missing = agents.filter((agent) => !agent.hidden && !agent.installed && agent.install);
+  const enabled = providers.filter((provider) => provider.enabled);
+  const hasKey = enabled.some((provider) => chatProviderReady(provider, hiddenModels));
+  const method = accountReady ? "account" : agents.some(agentReady) ? "agent_cli" : hasKey ? "api_key" : "skipped";
+  const ready = method !== "skipped";
+  const media = step === "media";
+  const error = connections?.error ?? (media ? connections?.modelError : undefined);
+  const next = () => {
+    if (!media) return go(step === "welcome" ? "connect" : "media");
+    if (!replaying) captureEvent("onboarding_completed", { connect_method: method });
+    onFinish();
   };
 
   return (
     <main className="onboarding" aria-label={t("onboarding.gettingStarted")}>
       {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
       {replaying && onClose ? (
-        <IconButton size="sm" className="onboarding-close" label={t("common.close")} onClick={onClose}>
+        <IconButton size="sm" className="onboarding-close" label={t("common.close")} onClick={onClose} disabled={saving}>
           <X size="md" />
         </IconButton>
       ) : null}
 
-      <div className="onboarding-content">
+      <div className="onboarding-content" key={step} ref={content}>
         {step === "welcome" ? (
           <div className="onboarding-stage">
             <header className="onboarding-hero">
@@ -344,160 +229,75 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
         ) : (
           <div className="onboarding-stage">
             <header className="onboarding-connect-head">
-              <IconButton size="sm" className="onboarding-back" label={t("onboarding.back")} onClick={() => setStep("welcome")}>
+              <IconButton size="sm" className="onboarding-back" label={t("onboarding.back")} onClick={() => go(media ? "connect" : "welcome")} disabled={saving}>
                 <ArrowLeft size="md" />
               </IconButton>
               <h1 ref={heading} tabIndex={-1}>
-                {t("onboarding.connectTitle")}
+                {media ? t("onboarding.mediaTitle") : t("onboarding.connectTitle")}
               </h1>
-              <p>{t("onboarding.connectHint")}</p>
+              <p>{media ? t("onboarding.mediaHint") : t("onboarding.connectHint")}</p>
             </header>
-
-            {!providers || keysOpen === undefined ? (
-              <section className="onboarding-section" aria-label={t("onboarding.providers")}>
-                <div className="onboarding-card">
-                  <p className="onboarding-card-status" role="status">
-                    <Spinner size="sm" />
-                    {t("onboarding.loadingProviders")}
-                  </p>
-                </div>
-              </section>
-            ) : (
+            {error ? <Alert tone="danger" title={error} action={<Button size="sm" onClick={() => void load()}>{t("common.retry")}</Button>} /> : null}
+            {!connections ? <Loading /> : (
               <>
-                {agents.length ? (
-                  <section className="onboarding-section" aria-labelledby="onboarding-agents">
-                    <h2 id="onboarding-agents" className="onboarding-section-title">
-                      {t("onboarding.detectedAgents")}
-                    </h2>
+                {!media && (installed.length || missing.length) ? (
+                  <section className="onboarding-section" aria-label={t("onboarding.detectedAgents")}>
+                    {installed.length ? <h2 className="onboarding-section-title">{t("onboarding.detectedAgents")}</h2> : null}
                     <div className="onboarding-card">
-                      {agents.map((agent) => (
-                        <div key={agent.name} className="onboarding-row">
-                          <SettingsMark id={agent.name} name={agent.title} icon={agent.icon} plugin={agent.plugin} />
-                          <span className="onboarding-row-copy">
-                            <strong>{agent.title}</strong>
-                            {agent.needs ? <small>{agent.needs === "signIn" ? t("onboarding.agentSignedOut") : t("onboarding.agentNeedsModel")}</small> : null}
-                          </span>
-                          {agent.needs === "signIn" ? (
-                            <Button size="sm" onClick={() => {
-                                // Its sign-in is on the agent's settings page: the setup ends there.
-                                completeOnboarding("agent_cli");
-                                navigate(`/settings/agents/${encodeURIComponent(agent.name)}`);
-                              }}>
-                              {t("sidebar.signIn")}
-                            </Button>
-                          ) : agent.needs ? null : (
-                            <ReadyTag />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </section>
-                ) : null}
-
-                <section className="onboarding-section" aria-labelledby="onboarding-keys">
-                  <div className="onboarding-section-head">
-                    <h2 id="onboarding-keys" className="onboarding-section-title">
-                      {t("onboarding.providers")}
-                    </h2>
-                    {local ? (
-                      <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAddingCustom(true)}>
-                        {t("settings.providerCustom")}
-                      </Button>
-                    ) : null}
-                  </div>
-                  <div className="onboarding-card">
-                    {!keysOpen ? (
-                  <button type="button" className="onboarding-row onboarding-unfold" aria-expanded="false" onClick={() => setKeysOpen(true)}>
-                    <span className="onboarding-row-mark" aria-hidden="true">
-                      <Key size="md" />
-                    </span>
-                    <span className="onboarding-row-copy">
-                      <strong>{t("onboarding.useOwnKey")}</strong>
-                      <small>{t("onboarding.keyLocal")}</small>
-                    </span>
-                    <ChevronDown size="sm" aria-hidden="true" />
-                  </button>
-                ) : (
-                  <>
-                    {allProviders ? (
-                      <div className="onboarding-search">
-                        <SearchInput size="sm" label={t("onboarding.searchProviders")} placeholder={t("onboarding.searchProviders")} value={query} onChange={setQuery} />
-                      </div>
-                    ) : null}
-                    {listedProviders.map((provider) => renderProviderRow(provider, "lang"))}
-                    {allProviders && !listedProviders.length ? <p className="onboarding-card-status">{t("onboarding.noProviders")}</p> : null}
-                    {!allProviders && moreCount > 0 ? (
-                      <button
-                        type="button"
-                        className="onboarding-more"
-                        onClick={() => {
-                          setAllProviders(true);
-                          // The button goes; the search that takes its place keeps the focus on the list.
-                          requestAnimationFrame(() => document.querySelector<HTMLInputElement>(".onboarding-search input")?.focus());
-                        }}
-                      >
-                        {t("onboarding.moreProviders", { count: moreCount })}
-                      </button>
-                    ) : null}
-                  </>
-                )}
-              </div>
-            </section>
-
-                {orderedMedia.length || cliImageRows.length ? (
-                  <section className="onboarding-section" aria-labelledby="onboarding-media">
-                    <div className="onboarding-section-head">
-                      <h2 id="onboarding-media" className="onboarding-section-title">
-                        {t("onboarding.mediaProviders")}
-                      </h2>
-                    </div>
-                    <div className="onboarding-card">
-                      {!mediaOpen ? (
-                        <button type="button" className="onboarding-row onboarding-unfold" aria-expanded="false" onClick={() => setMediaOpen(true)}>
-                          <span className="onboarding-row-mark" aria-hidden="true">
-                            <Image size="md" />
+                      {installed.map((agent) => <AgentChoice key={agent.name} agent={agent} load={load} />)}
+                      {missing.length ? (
+                        <button type="button" className="onboarding-row onboarding-unfold onboarding-agents" aria-expanded={agentsOpen} onClick={() => setAgentsOpen(!agentsOpen)}>
+                          <span className="onboarding-marks" aria-hidden="true">
+                            {missing.slice(0, 4).map((agent) => (
+                              <SettingsMark key={agent.name} id={agent.name} name={agent.title} icon={agent.icon} plugin={agent.plugin} />
+                            ))}
                           </span>
                           <span className="onboarding-row-copy">
-                            <strong>{t("onboarding.mediaSetup")}</strong>
-                            <small>
-                              {readyMediaKinds.length
-                                ? t("onboarding.mediaReadySummary", { kinds: readyMediaKinds.map((kind) => t(`settings.providerKinds.${kind}`)).join(lang === "zh-CN" ? "、" : ", ") })
-                                : t("onboarding.mediaHint")}
-                            </small>
+                            <strong>{installed.length ? t("onboarding.otherAgents") : t("onboarding.detectedAgents")}</strong>
                           </span>
+                          {!installed.length ? <span className="onboarding-install-label">{t("projects.agentMissingAction")}</span> : null}
                           <ChevronDown size="sm" aria-hidden="true" />
                         </button>
-                      ) : (
-                        <>
-                          {cliImageRows.map((cli) => (
-                            <div key={cli.id} className="onboarding-row">
-                              <SettingsMark id={cli.id} name={cli.markName} />
-                              <span className="onboarding-row-copy">
-                                <strong>{cli.title}</strong>
-                                <small>{t("settings.providerKinds.image")}</small>
-                              </span>
-                              <ReadyTag />
-                            </div>
-                          ))}
-                          {listedMediaProviders.map((provider) =>
-                            renderProviderRow(
-                              provider,
-                              "media",
-                              mediaKindsOf(provider)
-                                .map((kind) => t(`settings.providerKinds.${kind}`))
-                                .join(" · "),
-                            ),
-                          )}
-                          {!allMediaProviders && moreMediaCount > 0 ? (
-                            <button type="button" className="onboarding-more" onClick={() => setAllMediaProviders(true)}>
-                              {t("onboarding.moreMediaProviders", { count: moreMediaCount })}
-                            </button>
-                          ) : null}
-                        </>
-                      )}
+                      ) : null}
+                      {agentsOpen ? missing.map((agent) => <AgentChoice key={agent.name} agent={agent} load={load} />) : null}
                     </div>
                   </section>
                 ) : null}
+
+                <section className="onboarding-section" aria-label={media ? t("onboarding.mediaTitle") : t("onboarding.providers")}>
+                  {!media ? (
+                    <div className="onboarding-section-head">
+                      <h2 className="onboarding-section-title">{t("onboarding.providers")}</h2>
+                      <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAddingCustom(true)} disabled={saving}>
+                        {t("settings.providerCustom")}
+                      </Button>
+                    </div>
+                  ) : null}
+                  {!media && !keysOpen ? (
+                    <div className="onboarding-card">
+                      <button type="button" className="onboarding-row onboarding-unfold" aria-expanded="false" onClick={() => setKeysOpen(true)}>
+                        <span className="onboarding-row-mark" aria-hidden="true"><Key size="md" /></span>
+                        <span className="onboarding-row-copy">
+                          <strong>{t("onboarding.useOwnKey")}</strong>
+                          <small>{t("onboarding.keyLocal")}</small>
+                        </span>
+                        <ChevronDown size="sm" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <ProviderChoices
+                      browse={media ? mediaList : chatList}
+                      onBrowse={media ? setMediaList : setChatList}
+                      agents={agents}
+                      providers={enabled}
+                      hiddenModels={hiddenModels}
+                      models={models}
+                      load={load}
+                      saving={saving}
+                      saveKey={saveKey}
+                    />
+                  )}
+                </section>
               </>
             )}
           </div>
@@ -505,47 +305,27 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
       </div>
       {addingCustom ? (
         <CustomProviderDialog
-          existingNames={existingCustomNames}
+          existingNames={providers.filter((provider) => provider.custom).map((provider) => provider.title)}
           onClose={() => setAddingCustom(false)}
           onSaved={() => {
             setAddingCustom(false);
             setKeysOpen(true);
-            loadConnect();
+            void load();
           }}
         />
       ) : null}
 
       <footer className="onboarding-footer">
-        {step === "welcome" ? (
-          <Button variant="primary" className="onboarding-cta" onClick={() => setStep("connect")}>
-            {t("onboarding.continue")}
-            <ArrowRight size="sm" aria-hidden="true" />
-          </Button>
-        ) : (
-          <Button variant={ready ? "primary" : "secondary"} className="onboarding-cta" onClick={() => completeOnboarding()}>
-            {replaying ? t("common.done") : ready ? t("onboarding.start") : t("onboarding.later")}
-          </Button>
-        )}
-        <span className="onboarding-progress" aria-hidden="true">
-          {STEPS.map((each) => (
-            <span key={each} className={step === each ? "is-current" : undefined} />
-          ))}
+        <Button key={step} variant={step === "connect" && !ready ? "secondary" : "primary"} className="onboarding-cta" onClick={next} disabled={saving}>
+          {media
+            ? replaying ? t("common.done") : ready ? t("onboarding.start") : t("onboarding.enter")
+            : step === "connect" && !ready ? t("onboarding.skip") : t("onboarding.continue")}
+          {!media ? <ArrowRight size="sm" aria-hidden="true" /> : null}
+        </Button>
+        <span className="onboarding-progress" role="progressbar" aria-label={t("onboarding.gettingStarted")} aria-valuemin={1} aria-valuemax={STEPS.length} aria-valuenow={STEPS.indexOf(step) + 1}>
+          {STEPS.map((each) => <span key={each} className={step === each ? "is-current" : undefined} />)}
         </span>
       </footer>
     </main>
-  );
-}
-
-/** The agents the step lists: installed and shown, without Pi, which the API keys are for. */
-const listed = (agent: AgentRow) => agent.installed && agent.name !== "pi" && !agent.hidden;
-/** An agent whose own models answer without anything more: signed in, and not waiting for a key. */
-const agentReady = (agent: AgentRow) => !agent.needs;
-
-function ReadyTag() {
-  return (
-    <span className="onboarding-ready-tag">
-      <Check size="xs" aria-hidden="true" />
-      {t("onboarding.ready")}
-    </span>
   );
 }

@@ -11,8 +11,8 @@ import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
 import { onNewEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
-import { CopyCommand } from "./parts.tsx";
+import { ArrowDown, DangerCircle, MessageSquarePlus } from "../icons.ts";
+import { AgentInstall, CopyCommand } from "./parts.tsx";
 import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
@@ -1382,26 +1382,11 @@ function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) 
       description={t("chat.noAgentHint")}
       action={
         <div className="agent-install">
-          {agents.flatMap((agent) => (agent.install ? [<InstallRow key={agent.name} title={agent.title} install={agent.install} />] : []))}
+          {agents.flatMap((agent) => (agent.install ? [<AgentInstall key={agent.name} title={agent.title} install={agent.install} />] : []))}
           <Button onClick={onCheck}>{t("chat.checkAgain")}</Button>
         </div>
       }
     />
-  );
-}
-
-function InstallRow({ title, install }: { title: string; install: NonNullable<Agent["install"]> }) {
-  return (
-    <div className="agent-install-row">
-      <div className="agent-install-head">
-        <strong>{title}</strong>
-        <a href={install.url} target="_blank" rel="noreferrer">
-          {t("chat.installGuide")}
-          <ExternalLink size="sm" />
-        </a>
-      </div>
-      <CopyCommand command={install.command} />
-    </div>
   );
 }
 

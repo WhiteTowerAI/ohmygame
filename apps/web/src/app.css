@@ -2892,14 +2892,15 @@ a.project-row-open {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
   font-size: var(--text-xs);
   text-decoration: none;
   transition: color var(--duration-fast);
 }
 
 .provider-key-link:hover {
-  color: var(--color-text-secondary);
+  color: var(--color-text);
+  text-decoration: underline;
 }
 
 .plugin-card-meta {
@@ -6392,18 +6393,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   margin-top: 22px;
 }
 
-/* First-run 2-step Onboarding + perched Pixel Pup. */
+/* First-run onboarding and the perched Pixel Pup. */
 .onboarding {
   /* No sidebar here: the desktop shell's drag region spans the whole top edge. */
   --sidebar-width: 0px;
+  --row-height: 56px;
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: center;
   height: 100dvh;
-  overflow-y: auto;
-  scrollbar-gutter: stable both-edges;
-  padding: 48px 20px 0;
+  overflow: hidden;
+  padding-top: 48px;
   background: var(--color-app);
   color: var(--color-text);
 }
@@ -6423,16 +6424,23 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   left: var(--space-3);
 }
 
+/* Only the steps scroll. Even the last inline key form stays above the action. */
 .onboarding-content {
   width: 100%;
-  max-width: 460px;
+  min-height: 0;
   margin-top: auto;
+  padding: 4px 20px;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+  scroll-padding-block: var(--space-2);
 }
 
 .onboarding-stage {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  max-width: 460px;
+  margin-inline: auto;
 }
 
 .onboarding-hero,
@@ -6582,6 +6590,24 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   gap: var(--space-2);
 }
 
+/* Reserve the compact list's four rows, filter and More button so shorter lists don't move the filter. */
+.onboarding-section:has(> .ui-segmented) {
+  min-height: calc(4 * var(--row-height) + 92px);
+}
+
+.onboarding-section > .ui-segmented {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-bottom: var(--space-1);
+}
+
+.onboarding-section > .ui-segmented button {
+  justify-content: center;
+  min-width: 0;
+  padding-inline: 2px;
+  font-size: var(--text-sm);
+}
+
 .onboarding-section-head {
   display: flex;
   align-items: center;
@@ -6602,7 +6628,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  min-height: 56px;
+  min-height: var(--row-height);
   padding: var(--space-2) var(--space-4);
 }
 
@@ -6666,8 +6692,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   cursor: pointer;
 }
 
-.onboarding-unfold {
-  border-radius: inherit;
+.onboarding-unfold:first-child {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+}
+
+.onboarding-unfold:last-child {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
 }
 
 .onboarding-unfold > svg:last-child {
@@ -6678,6 +6710,44 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .onboarding-unfold:hover,
 .onboarding-more:hover {
   background: var(--color-hover);
+}
+
+.onboarding-agents {
+  min-height: 48px;
+  gap: var(--space-2);
+}
+
+.onboarding-agents[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+
+.onboarding-marks {
+  display: flex;
+  flex: none;
+}
+
+.onboarding-marks > * {
+  width: 26px;
+  height: 26px;
+  border: 2px solid var(--color-surface);
+  border-radius: 50%;
+  background: var(--color-app);
+}
+
+.onboarding-marks > * + * {
+  margin-left: -5px;
+}
+
+.onboarding-marks img {
+  width: 16px;
+  height: 16px;
+}
+
+.onboarding-install-label,
+.onboarding-connected {
+  flex: none;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
 }
 
 .onboarding-more {
@@ -6718,19 +6788,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   min-width: 0;
 }
 
-.onboarding-key-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+.onboarding-key-form .provider-key-link {
   align-self: flex-start;
-  color: var(--color-text-secondary);
-  font-size: var(--text-xs);
-  text-decoration: none;
-}
-
-.onboarding-key-link:hover {
-  color: var(--color-text);
-  text-decoration: underline;
 }
 
 .onboarding-key-error {
@@ -6752,19 +6811,14 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   font-size: var(--text-sm);
 }
 
-/* Stays in view when the step is taller than the window (all providers unfolded). */
 .onboarding-footer {
-  position: sticky;
-  bottom: 0;
   display: flex;
+  flex: none;
   flex-direction: column;
   align-items: center;
   gap: var(--space-4);
-  width: 100%;
-  max-width: 460px;
   margin-bottom: auto;
-  padding: var(--space-6) 0 32px;
-  background: linear-gradient(to bottom, transparent, var(--color-app) var(--space-6));
+  padding: 16px 0 max(32px, env(safe-area-inset-bottom));
 }
 
 .onboarding-cta {
@@ -6786,6 +6840,47 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .onboarding-progress > span.is-current {
   width: 18px;
   background: var(--color-text);
+}
+
+@media (max-width: 520px), (max-height: 710px) {
+  .onboarding {
+    --row-height: 48px;
+    padding-top: 32px;
+  }
+
+  .onboarding-stage {
+    gap: var(--space-4);
+  }
+
+  .onboarding-content {
+    padding-inline: var(--space-3);
+    scrollbar-gutter: auto;
+  }
+
+  .onboarding-row {
+    gap: var(--space-2);
+    padding: 6px var(--space-3);
+  }
+
+  .onboarding-footer {
+    gap: var(--space-3);
+    padding: 12px 0 max(16px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 410px) {
+  .onboarding-install-label {
+    display: none;
+  }
+
+  .onboarding-row-copy > strong {
+    white-space: normal;
+    line-height: 1.3;
+  }
+
+  .onboarding-key-form {
+    padding-inline: var(--space-3);
+  }
 }
 
 /* Pixel Shiba pup perched on top-right rim of the card. */
