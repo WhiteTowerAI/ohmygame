@@ -2,7 +2,7 @@
 // something while they aren't in that project (another project, another tab, the window in the back), a notification
 // that opens the project, and a short sound when Settings › General asks for one. Several tabs of the page hear the
 // same event; the first one to claim it alerts.
-import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
+import type { ChatItemEvent, ChatStatusEvent, ProjectRenamedEvent } from "@omg/protocol";
 import { useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
@@ -146,6 +146,29 @@ function claim(id: number): boolean {
   return true;
 }
 
+const READ_KEY = "omg.runAlertRead";
+
+function normalizePath(path: string): string {
+  const trimmed = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+function samePath(a: string, b: string): boolean {
+  return normalizePath(a) === normalizePath(b);
+}
+
+function broadcastRead(where: string): void {
+  try {
+    localStorage.setItem(READ_KEY, JSON.stringify({ where, at: Date.now() }));
+  } catch {
+    // Storage refused: this window still clears its own badge.
+  }
+}
+
 /** Listens for the page's whole life. */
 export function watchRuns(): () => void {
   const last = new Map<string, string>();
@@ -153,6 +176,7 @@ export function watchRuns(): () => void {
   const failed = new Set<string>();
   const working = new Map<string, string>();
   const waiting = new Map<string, string>();
+  const seenWaiting = new Set<string>();
   const unread = new Map<string, { where: string; project: string }>();
   let lastBadge = -1;
   let stopped = false;
@@ -163,22 +187,54 @@ export function watchRuns(): () => void {
     if (status === "working") {
       working.set(chat, project);
       waiting.delete(chat);
+      seenWaiting.delete(chat);
     } else if (status === "waiting") {
       waiting.set(chat, project);
       working.delete(chat);
     } else {
       working.delete(chat);
       waiting.delete(chat);
+      seenWaiting.delete(chat);
     }
   };
 
   const sync = () => {
     publishAlerts(working, waiting, unread);
     if (!inShell()) return;
-    const count = waiting.size + unread.size;
+    let unseenWaiting = 0;
+    for (const chat of waiting.keys()) {
+      if (!seenWaiting.has(chat)) unseenWaiting++;
+    }
+    const count = unseenWaiting + unread.size;
     if (count === lastBadge) return;
     lastBadge = count;
     void shellInvoke("set_badge", { count }).catch(() => {});
+  };
+
+  const clearPath = (target: string, notifyOthers: boolean) => {
+    let changed = false;
+    for (const [chat, entry] of unread) {
+      if (samePath(entry.where, target)) {
+        unread.delete(chat);
+        changed = true;
+      }
+    }
+    for (const [chat, project] of waiting) {
+      if (!seenWaiting.has(chat) && samePath(projectPath({ name: pathName(project) }), target)) {
+        seenWaiting.add(chat);
+        changed = true;
+      }
+    }
+    if (changed) {
+      sync();
+      if (notifyOthers) broadcastRead(target);
+    }
+  };
+
+  const clearHere = (assumeFocused = false) => {
+    if (document.visibilityState !== "visible") return;
+    if (!assumeFocused && !document.hasFocus()) return;
+    clearPath(location.pathname, true);
   };
 
   // Seeds working/waiting chats from the engine on cold load and SSE resync in case earlier `chat.status` events left the ring buffer.
@@ -196,6 +252,7 @@ export function watchRuns(): () => void {
     const active = data.activeChats ?? [];
     working.clear();
     waiting.clear();
+    seenWaiting.clear();
     for (const entry of active) {
       applyStatus(entry);
       last.set(entry.chat, entry.status);
@@ -204,24 +261,35 @@ export function watchRuns(): () => void {
       applyStatus(entry);
       last.set(entry.chat, entry.status);
     }
+    if (document.visibilityState === "visible" && document.hasFocus()) {
+      for (const [chat, project] of waiting) {
+        if (samePath(projectPath({ name: pathName(project) }), location.pathname)) {
+          seenWaiting.add(chat);
+        }
+      }
+    }
     sync();
   };
 
-  const clearHere = () => {
-    if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-    let changed = false;
-    for (const [chat, entry] of unread) {
-      if (location.pathname === entry.where) {
-        unread.delete(chat);
-        changed = true;
-      }
+  const onFocused = () => clearHere(true);
+  const onPassiveCheck = () => clearHere(false);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== READ_KEY || !event.newValue) return;
+    try {
+      const { where } = JSON.parse(event.newValue) as { where?: string };
+      if (where) clearPath(where, false);
+    } catch {
+      // Ignore malformed payloads.
     }
-    if (changed) sync();
   };
 
-  addEventListener("focus", clearHere);
-  addEventListener("popstate", clearHere);
-  document.addEventListener("visibilitychange", clearHere);
+  addEventListener("focus", onFocused);
+  addEventListener("omg-window-focus", onFocused);
+  addEventListener("pointerdown", onFocused, true);
+  addEventListener("keydown", onFocused, true);
+  addEventListener("popstate", onPassiveCheck);
+  addEventListener("storage", onStorage);
+  document.addEventListener("visibilitychange", onPassiveCheck);
   void ensureShellNotifications();
   void ensureProjects().catch(() => {});
   void hydrateActiveChats(true);
@@ -232,6 +300,7 @@ export function watchRuns(): () => void {
     failed.clear();
     working.clear();
     waiting.clear();
+    seenWaiting.clear();
     statusBuffer = undefined;
     sync();
     void hydrateActiveChats(false);
@@ -239,6 +308,36 @@ export function watchRuns(): () => void {
 
   const stop = onEvents((event) => {
     const historical = isHistoricalEvent(event);
+    if (event.type === "project.renamed") {
+      if (historical) return;
+      const { from, to } = event.data as ProjectRenamedEvent;
+      const oldWhere = projectPath({ name: pathName(from) });
+      const newWhere = projectPath({ name: pathName(to) });
+      let changed = false;
+      for (const [chat, project] of working) {
+        if (project === from) {
+          working.set(chat, to);
+          changed = true;
+        }
+      }
+      for (const [chat, project] of waiting) {
+        if (project === from) {
+          waiting.set(chat, to);
+          changed = true;
+        }
+      }
+      for (const [chat, entry] of unread) {
+        if (entry.project === from || samePath(entry.where, oldWhere)) {
+          unread.set(chat, { where: newWhere, project: to });
+          changed = true;
+        }
+      }
+      if (changed) {
+        clearHere(false);
+        sync();
+      }
+      return;
+    }
     if (event.type === "chat.item") {
       if (historical) return;
       const { chat, item } = event.data as ChatItemEvent;
@@ -266,18 +365,23 @@ export function watchRuns(): () => void {
       failed.delete(chat);
     }
     if (!kind) {
+      if (status === "working" || status === "off" || (status === "idle" && before === "waiting")) {
+        unread.delete(chat);
+      }
       sync();
       return;
     }
     const name = pathName(project);
     const where = projectPath({ name });
-    const lookingHere = document.visibilityState === "visible" && document.hasFocus() && location.pathname === where;
+    const lookingHere = document.visibilityState === "visible" && document.hasFocus() && samePath(location.pathname, where);
     if (lookingHere) {
       unread.delete(chat);
+      if (kind === "question") seenWaiting.add(chat);
       sync();
       return;
     }
-    if (kind !== "question") unread.set(chat, { where, project });
+    if (kind === "question") seenWaiting.delete(chat);
+    else unread.set(chat, { where, project });
     sync();
     if (usesNativeNotifications()) {
       const wantNotify = runNotifications();
@@ -320,7 +424,7 @@ export function watchRuns(): () => void {
           note.onclick = () => {
             if (inShell()) void shellInvoke("focus_window").catch(() => {});
             window.focus();
-            if (location.pathname !== where) navigate(where);
+            if (!samePath(location.pathname, where)) navigate(where);
             note.close();
           };
         };
@@ -334,11 +438,16 @@ export function watchRuns(): () => void {
     stopped = true;
     stop();
     stopResync();
-    removeEventListener("focus", clearHere);
-    removeEventListener("popstate", clearHere);
-    document.removeEventListener("visibilitychange", clearHere);
+    removeEventListener("focus", onFocused);
+    removeEventListener("omg-window-focus", onFocused);
+    removeEventListener("pointerdown", onFocused, true);
+    removeEventListener("keydown", onFocused, true);
+    removeEventListener("popstate", onPassiveCheck);
+    removeEventListener("storage", onStorage);
+    document.removeEventListener("visibilitychange", onPassiveCheck);
     working.clear();
     waiting.clear();
+    seenWaiting.clear();
     unread.clear();
     statusBuffer = undefined;
     publishAlerts(working, waiting, unread);
