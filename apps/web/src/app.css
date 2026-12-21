@@ -3206,10 +3206,7 @@ a.project-row-open {
 
 /* A touch screen has no hover: keep chat actions and history controls visible without colliding with titles. */
 @media (hover: none) {
-  .user-message-actions {
-    opacity: 1;
-    pointer-events: auto;
-  }
+  .user-message-actions,
   .assistant-response-footer button,
   .assistant-response-footer time {
     opacity: 1;
