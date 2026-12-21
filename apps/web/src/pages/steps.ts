@@ -186,8 +186,11 @@ export function stepLine(tool: Tool): StepDisplay {
       return { icon: Globe2, label: t(`steps.tools.webFetch.${done ? "done" : "running"}`) };
     case "todo":
       return { icon: ClipboardList, label: t(`steps.tools.updatePlan.${done ? "done" : "running"}`) };
-    case "helper":
-      return { icon: UsersGroupRounded, label: targeted(done ? "helped" : "helping", target) };
+    case "helper": {
+      const launchOnly = step.name === "start";
+      const key = tool.status === "failed" ? "helperFailed" : done ? (launchOnly ? "startedHelper" : "helped") : launchOnly ? "startingHelper" : "helping";
+      return { icon: UsersGroupRounded, label: targeted(key, target) };
+    }
     case "mcp": {
       const toolName = words(step.name ?? "");
       const name = !step.server || step.server === "ohmygame" ? toolName : t("steps.serverTool", { server: step.server, tool: toolName });
@@ -198,6 +201,18 @@ export function stepLine(tool: Tool): StepDisplay {
       return { icon: Bolt, label: name ? (done ? t("steps.used", { tool: name }) : name) : t(done ? "steps.usedTool" : "steps.usingTool") };
     }
   }
+}
+
+/** Running summary for one group: a lone running step keeps its own line, while concurrent steps report their count. */
+export function runningStepsSummary(steps: Tool[]): StepDisplay | undefined {
+  const running = steps.filter((step) => step.status === "running");
+  if (!running.length) return undefined;
+  if (running.length === 1) return stepLine(running[0]!);
+  if (running.every((step) => step.step?.action === "helper")) {
+    const allStart = running.every((step) => step.step?.name === "start");
+    return { icon: UsersGroupRounded, label: t(allStart ? "steps.helpersStarting" : "steps.helpersRunning", { count: running.length }) };
+  }
+  return { icon: Bolt, label: t("steps.runningMany", { count: running.length }) };
 }
 
 /** Merges consecutive completed file steps on the same target so repeated edits to one file stay compact. */
@@ -256,7 +271,8 @@ function categoryOf(step: ChatStep): string {
   if (step.action === "web_search") return "web";
   if (step.action === "web_fetch") return "entry:webFetch";
   if (step.action === "todo") return "entry:updatePlan";
-  return `tool:${step.action === "mcp" ? (!step.server || step.server === "ohmygame" ? "" : `${step.server}: `) : ""}${step.action === "helper" ? "helper" : words(step.name ?? "")}`;
+  if (step.action === "helper") return step.name === "start" ? "tool:helper_started" : "tool:helper";
+  return `tool:${step.action === "mcp" ? (!step.server || step.server === "ohmygame" ? "" : `${step.server}: `) : ""}${words(step.name ?? "")}`;
 }
 
 function phrase(category: string, tools: Tool[]): string {
@@ -275,7 +291,12 @@ function phrase(category: string, tools: Tool[]): string {
     const key = category.slice(6);
     return lowerFirst(tools.length > 1 ? t(`steps.tools.${key}.doneMany`, { count: tools.length }) : t(`steps.tools.${key}.done`));
   }
-  if (category === "tool:helper") return lowerFirst(stepLine(tools.at(-1)!).label);
+  if (category === "tool:helper_started") {
+    return tools.length > 1 ? t("steps.summary.helpersStarted", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
+  }
+  if (category === "tool:helper") {
+    return tools.length > 1 ? t("steps.summary.helpersDone", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
+  }
   const name = category.slice(5);
   return name ? t("steps.summary.usedTool", { name }) : t("steps.summary.usedTools");
 }

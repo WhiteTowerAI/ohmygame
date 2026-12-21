@@ -1039,6 +1039,183 @@ void initLanguage().then(() => {
       await browser.close();
     }
   });
+
+  test("PublishDialog preserves edited title and description across window focus, profile updates, and cover refreshes", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "publish-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const sharePath = path.join(webRoot, "src/pages/share.tsx");
+    const accountPath = path.join(webRoot, "src/pages/account.tsx");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useRef } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { PublishDialog } from ${JSON.stringify(sharePath)};
+import { useUser } from ${JSON.stringify(accountPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+function Harness() {
+  const user = useUser();
+  const seen = useRef(new Set());
+  if (user) seen.current.add(user);
+  return h(
+    "div",
+    { "data-testid": "user-ref-count", "data-count": String(seen.current.size) },
+    h(PublishDialog, {
+      client: projectClient("/tmp/demo-game"),
+      root: "/tmp/demo-game",
+      onClose: () => {},
+    }),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/publish-entry.js"></script></body></html>`,
+    );
+
+    let currentUserName = "Alice";
+    let currentCoverFrom: "chosen" | "playtest" = "chosen";
+    let whoamiCalls = 0;
+    let previewCalls = 0;
+    let publishedInput: { title?: string; description?: string } | undefined;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/files*", (route) =>
+        route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const entry = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const yes = url.searchParams.get("yes") === "1";
+        const input = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+        if (entry === "account_whoami") {
+          whoamiCalls++;
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ result: { text: "", data: { signedIn: true, user: { id: "u-1", name: currentUserName, email: "alice@example.com" } } } }),
+          });
+        }
+        if (entry === "project_cover") {
+          currentCoverFrom = "playtest";
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data: { from: "playtest" } } }) });
+        }
+        if (entry === "share" && !yes) {
+          previewCalls++;
+          return route.fulfill({
+            status: 428,
+            contentType: "application/json",
+            body: JSON.stringify({
+              confirm: {
+                text: "Preview",
+                data: {
+                  gameId: "g-1",
+                  title: "Fly",
+                  description: "Old description",
+                  name: "fly",
+                  url: "https://ohmygame.ai/g/fly",
+                  source: "build",
+                  build: "npm run build",
+                  files: [{ path: "index.html", bytes: 128 }],
+                  bytes: 128,
+                  cover: "cover.png",
+                  coverFrom: currentCoverFrom,
+                },
+              },
+            }),
+          });
+        }
+        if (entry === "share" && yes) {
+          publishedInput = input as { title?: string; description?: string };
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              result: {
+                text: "Shared",
+                data: {
+                  gameId: "g-1",
+                  title: publishedInput.title ?? "Fly",
+                  description: publishedInput.description ?? "",
+                  name: "fly",
+                  url: "https://ohmygame.ai/g/fly",
+                },
+              },
+            }),
+          });
+        }
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data: {} } }) });
+      });
+
+      await page.goto(`${engine.url}/p/demo`);
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+
+      const nameInput = page.getByLabel(enLocale.share.name);
+      const descInput = page.getByLabel(enLocale.share.description);
+      expect(await nameInput.inputValue()).toBe("Fly");
+      expect(await descInput.inputValue()).toBe("Old description");
+      expect(previewCalls).toBe(1);
+
+      // Edit both fields, then trigger repeated window focus events (previously wiped both fields back to share.json).
+      await nameInput.fill("Fly v2");
+      await descInput.fill("Brand new description");
+      const whoamiBeforeFocus = whoamiCalls;
+      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
+      await page.waitForFunction(() => true);
+      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeFocus);
+      // Unchanged account_whoami payload must not churn the user object reference or re-run share preview.
+      expect(await page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("1");
+      expect(previewCalls).toBe(1);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Even a genuine user profile change (display name updated) must still keep the user's draft intact.
+      currentUserName = "Alice Renamed";
+      const whoamiBeforeRenameFocus = whoamiCalls;
+      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
+      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeRenameFocus);
+      await expect.poll(() => page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("2");
+      expect(previewCalls).toBe(1);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Changing the cover re-runs preview (`look()`) without clobbering edited title/description.
+      await page.getByRole("switch", { name: enLocale.share.automaticLabel }).click();
+      await expect.poll(() => previewCalls).toBe(2);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Clearing description to "" stays empty instead of falling back to preview's old description.
+      await descInput.fill("");
+      expect(await descInput.inputValue()).toBe("");
+      await descInput.fill("Brand new description");
+
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+      await expect.poll(() => publishedInput).toEqual({ title: "Fly v2", description: "Brand new description" });
+    } finally {
+      await browser.close();
+    }
+  });
 });
 
 test("en and zh-CN locale trees have exact key parity including errorBoundary strings", () => {
@@ -2407,6 +2584,180 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(steeredTurns).toHaveLength(1);
     expect(steeredTurns[0]?.user?.id).toBe("u1");
     expect(steeredTurns[0]?.entries).toHaveLength(3);
+
+    // Parallel running step counts, helper failure/plural summaries, async invoke_subagent launch wording,
+    // and approval/questionnaire card keyboard shortcut guards.
+    const { runningStepsSummary, stepsSummary } = await loadTsx<{
+      runningStepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => { label: string } | undefined;
+      stepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => string;
+    }>("../apps/web/src/pages/steps.ts");
+    const { shouldHandleCardShortcut } = await loadTsx<{
+      shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
+    }>("../apps/web/src/pages/chat-thread.tsx");
+
+    const mkTool = (id: string, status: "running" | "done" | "failed", step: Extract<ChatItem, { kind: "tool" }>["step"]): ChatItem & { kind: "tool" } => ({
+      id,
+      at: switchAt,
+      kind: "tool",
+      title: id,
+      status,
+      step,
+    });
+    expect(runningStepsSummary([mkTool("r1", "running", { action: "read", target: "a.ts" })])?.label).toBe("Reading a.ts");
+    expect(
+      runningStepsSummary([
+        mkTool("r1", "running", { action: "read", target: "a.ts" }),
+        mkTool("r2", "running", { action: "command", target: "bun test" }),
+      ])?.label,
+    ).toBe("2 steps running");
+    expect(
+      runningStepsSummary([
+        mkTool("h1", "running", { action: "helper", target: "Art" }),
+        mkTool("h2", "running", { action: "helper", target: "Audio" }),
+      ])?.label,
+    ).toBe("2 helpers working");
+    expect(
+      runningStepsSummary([
+        mkTool("s1", "running", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "running", { action: "helper", name: "start", target: "UI" }),
+      ])?.label,
+    ).toBe("Starting 2 helpers");
+    expect(stepLine(mkTool("hf", "failed", { action: "helper", target: "Art" })).label).toBe("A helper couldn't finish: Art");
+    expect(stepLine(mkTool("hl", "done", { action: "helper", name: "start", target: "Quick Echo" })).label).toBe("Started a helper: Quick Echo");
+    expect(
+      stepsSummary([
+        mkTool("h1", "done", { action: "helper", target: "Art" }),
+        mkTool("h2", "done", { action: "helper", target: "Audio" }),
+      ]),
+    ).toBe("2 helpers finished");
+    expect(
+      stepsSummary([
+        mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "done", { action: "helper", name: "start", target: "UI" }),
+        mkTool("s3", "done", { action: "helper", name: "start", target: "Ads" }),
+      ]),
+    ).toBe("Started 3 helpers");
+
+    await i18n.setLanguage("zh-CN");
+    expect(
+      runningStepsSummary([
+        mkTool("h1", "running", { action: "helper", target: "美术" }),
+        mkTool("h2", "running", { action: "helper", target: "音效" }),
+      ])?.label,
+    ).toBe("2 个助手正在处理");
+    expect(
+      runningStepsSummary([
+        mkTool("s1", "running", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "running", { action: "helper", name: "start", target: "UI" }),
+      ])?.label,
+    ).toBe("正在启动 2 个助手");
+    expect(stepLine(mkTool("hf", "failed", { action: "helper", target: "美术" })).label).toBe("助手未能完成：美术");
+    expect(stepLine(mkTool("hl", "done", { action: "helper", name: "start", target: "SDK" })).label).toBe("已启动助手：SDK");
+    expect(
+      stepsSummary([
+        mkTool("h1", "done", { action: "helper", target: "美术" }),
+        mkTool("h2", "done", { action: "helper", target: "音效" }),
+      ]),
+    ).toBe("2 个助手完成了任务");
+    expect(
+      stepsSummary([
+        mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "done", { action: "helper", name: "start", target: "UI" }),
+      ]),
+    ).toBe("启动了 2 个助手");
+    await i18n.setLanguage("en");
+
+    // Lightweight DOM tree exercising real `instanceof HTMLElement`, `closest`, `contains`, and cross-pane focus isolation.
+    class FakeEl {
+      tagName: string;
+      classes = new Set<string>();
+      attrs = new Map<string, string>();
+      isContentEditable = false;
+      parent: FakeEl | null = null;
+      children: FakeEl[] = [];
+      isConnected = true;
+      ownerDocument: { querySelector: (sel: string) => FakeEl | null; querySelectorAll: (sel: string) => FakeEl[]; defaultView: { getComputedStyle: () => { display: string; visibility: string } } };
+      constructor(tag: string, ownerDocument: FakeEl["ownerDocument"], opts?: { classes?: string[]; attrs?: Record<string, string> }) {
+        this.tagName = tag.toUpperCase();
+        this.ownerDocument = ownerDocument;
+        for (const c of opts?.classes ?? []) this.classes.add(c);
+        for (const [k, v] of Object.entries(opts?.attrs ?? {})) this.attrs.set(k, v);
+      }
+      append(child: FakeEl) {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      matches(selector: string): boolean {
+        return selector.split(",").some((part) => {
+          const s = part.trim();
+          if (s === "[hidden]") return this.attrs.has("hidden");
+          if (s === '[aria-hidden="true"]') return this.attrs.get("aria-hidden") === "true";
+          if (s === "a[href]") return this.tagName === "A" && this.attrs.has("href");
+          if (s.startsWith(".")) return this.classes.has(s.slice(1));
+          if (s.startsWith("[role=")) return this.attrs.get("role") === s.slice(7, -2);
+          return this.tagName === s.toUpperCase();
+        });
+      }
+      closest(selector: string): FakeEl | null {
+        return this.matches(selector) ? this : (this.parent?.closest(selector) ?? null);
+      }
+      contains(node: FakeEl | null): boolean {
+        for (let cur: FakeEl | null = node; cur; cur = cur.parent) if (cur === this) return true;
+        return false;
+      }
+    }
+    vi.stubGlobal("HTMLElement", FakeEl);
+    let modalOpen = false;
+    const cardsInDoc: FakeEl[] = [];
+    const fakeDoc: FakeEl["ownerDocument"] = {
+      querySelector: (sel) => (sel === '[aria-modal="true"]' && modalOpen ? new FakeEl("div", fakeDoc) : null),
+      querySelectorAll: (sel) => (sel === ".questionnaire-card" ? cardsInDoc : []),
+      defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) },
+    };
+    const body = new FakeEl("body", fakeDoc);
+    const mainPane = body.append(new FakeEl("section", fakeDoc, { classes: ["agent-pane"] }));
+    const mainCard = mainPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    const denyBtn = mainCard.append(new FakeEl("button", fakeDoc));
+    const composerInput = mainPane.append(new FakeEl("textarea", fakeDoc));
+    const labPane = body.append(new FakeEl("section", fakeDoc, { classes: ["agent-pane"] }));
+    const labDiv = labPane.append(new FakeEl("div", fakeDoc));
+    const hiddenWrap = body.append(new FakeEl("div", fakeDoc, { attrs: { hidden: "" } }));
+    const hiddenCard = hiddenWrap.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    cardsInDoc.push(mainCard, hiddenCard);
+
+    const makeKey = (over: Record<string, unknown> = {}) =>
+      ({
+        key: "Enter",
+        defaultPrevented: false,
+        repeat: false,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        isComposing: false,
+        keyCode: 13,
+        target: body,
+        ...over,
+      }) as unknown as KeyboardEvent;
+
+    expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: denyBtn }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ key: "y", target: denyBtn }), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: composerInput }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ keyCode: 229 }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ repeat: true }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey(), hiddenCard as unknown as HTMLElement)).toBe(false);
+    // Single visible card must still reject shortcuts originating inside another chat pane (e.g., Skill Lab).
+    expect(shouldHandleCardShortcut(makeKey({ key: "y", target: labDiv }), mainCard as unknown as HTMLElement)).toBe(false);
+    modalOpen = true;
+    expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(false);
+    modalOpen = false;
+    // With two visible cards, body-level shortcuts are ambiguous and rejected while in-pane shortcuts target only that pane.
+    const labCard = labPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    cardsInDoc.push(labCard);
+    expect(shouldHandleCardShortcut(makeKey({ target: body }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
@@ -2414,15 +2765,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 });
 
 test("game-frame iframe policy blocks sensitive permissions on embedded frames and builds standalone URLs", async () => {
-  const { COMMUNITY_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, previewIframeAllow, standalonePlayUrl } = await import(
+  const { EXAMPLE_IFRAME_ALLOW, GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } = await import(
     "../apps/web/src/game-frame.ts"
   );
 
-  for (const policy of [COMMUNITY_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW, previewIframeAllow(false)]) {
+  for (const policy of [GAME_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW]) {
     expect(policy).not.toMatch(/\b(?:camera|microphone|geolocation|display-capture|clipboard-read)\b/i);
   }
-  expect(previewIframeAllow(true)).toContain("camera");
-  expect(previewIframeAllow(true)).toContain("microphone");
   expect(GAME_IFRAME_SANDBOX).toContain("allow-orientation-lock");
   expect(GAME_IFRAME_SANDBOX).toContain("allow-scripts");
   expect(GAME_IFRAME_SANDBOX).toContain("allow-same-origin");
@@ -2532,4 +2881,52 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   focused.onStatus({ chat: "c4", project: renamed, status: "working" }, { historical: true, eventId: 55, lookingAt: routeOf(renamed) });
   focused.onStatus({ chat: "c4", project: renamed, status: "waiting" }, { historical: true, eventId: 56, lookingAt: routeOf(renamed) });
   expect(focused.badgeCount()).toBe(0);
+});
+
+test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
+  vi.stubGlobal("document", { readyState: "complete" });
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+  vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { projectClient } = await loadWeb<{ projectClient: (root: string) => unknown }>("../apps/web/src/engine.ts");
+    const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
+    const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
+
+    const a1 = projectClient("/tmp/proj-a");
+    const a2 = projectClient("/tmp/proj-a");
+    const b1 = projectClient("/tmp/proj-b");
+    expect(a1).toBe(a2);
+    expect(a1).not.toBe(b1);
+
+    expect(sameUser(null, null)).toBe(true);
+    expect(sameUser(null, { id: "u1" })).toBe(false);
+    expect(sameUser({ id: "u1", name: "Alice", email: "a@b.c", avatarUrl: "https://x/1.png" }, { id: "u1", name: "Alice", email: "a@b.c", avatarUrl: "https://x/1.png" })).toBe(true);
+    expect(sameUser({ id: "u1", name: "Alice" }, { id: "u1", name: "Bob" })).toBe(false);
+    expect(sameUser({ id: "u1", avatarUrl: "https://x/1.png" }, { id: "u1", avatarUrl: "https://x/2.png" })).toBe(false);
+
+    const initial = [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta" } } },
+    ];
+    // Identical fresh objects keep the exact previous array reference.
+    const unchanged = reconcileProjects(initial, [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta" } } },
+    ]);
+    expect(unchanged).toBe(initial);
+
+    // When only one project changes (including nested fields), unchanged siblings still reuse their previous object references.
+    const partial = reconcileProjects(initial, [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta 2" } } },
+    ]);
+    expect(partial).not.toBe(initial);
+    expect(partial[0]).toBe(initial[0]);
+    expect(partial[1]).not.toBe(initial[1]);
+  } finally {
+    vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
 });

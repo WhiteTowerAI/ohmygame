@@ -573,6 +573,8 @@ class CodexSession {
   #turnSeq = 0;
   #finishing = false;
   readonly #pendingImages = new Map<string, Promise<void>>();
+  readonly #subagentCalls = new Map<string, string>();
+  readonly #subagentThreads = new Map<string, { toolId: string; title: string; step: ChatStep }>();
   readonly #asyncQuestions = new Map<string, { item: Message; text: string; state: "pending" | "open" | "answered" | "fallback"; delivery?: Promise<void> }>();
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
   #total: ChatUsage | undefined;
@@ -926,6 +928,9 @@ class CodexSession {
     // A request from Codex: it waits for our answer.
     if (message.id !== undefined) return void this.#answer(message);
     const params: Message = message.params ?? {};
+    if (message.method === "account/rateLimits/updated") return this.#sink.limits?.(codexLimits(params));
+    // Isolate subagent/child thread notifications so they never corrupt the main thread's text, usage, plan, mark, or turn lifecycle.
+    if (typeof params.threadId === "string" && this.#threadId && params.threadId !== this.#threadId) return;
     switch (message.method) {
       case "item/agentMessage/delta": {
         const asyncEntry = this.#asyncQuestions.get(params.itemId);
@@ -942,7 +947,7 @@ class CodexSession {
         return;
       case "item/started":
       case "item/completed":
-        return this.#item(params.item ?? {}, message.method === "item/completed");
+        return this.#item(params.item ?? {}, message.method === "item/completed", typeof params.turnId === "string" ? params.turnId : undefined);
       case "turn/started":
         // A turn the answer didn't name (a compaction's).
         if (!this.#turn && typeof params.turn?.id === "string") {
@@ -952,8 +957,6 @@ class CodexSession {
         return;
       case "turn/plan/updated":
         return this.#sink.todos?.(`todos-${params.turnId}`, todoList(params.plan, "step"));
-      case "account/rateLimits/updated":
-        return this.#sink.limits?.(codexLimits(params));
       // A request to the model failed and Codex tries again by itself, minutes apart when the model is at capacity
       // ("Reconnecting... 1/5", the provider's words in additionalDetails). One that won't be tried again ends the
       // turn, which turn/completed says.
@@ -1008,6 +1011,7 @@ class CodexSession {
     }
     this.#asyncQuestions.clear();
     this.#pendingImages.clear();
+    this.#subagentCalls.clear();
     this.#turn = undefined;
     this.#ended = turn.id;
     this.#finishing = false;
@@ -1156,7 +1160,7 @@ class CodexSession {
     this.#pendingImages.set(id, saving);
   }
 
-  #item(item: Message, completed: boolean): void {
+  #item(item: Message, completed: boolean, turnId?: string): void {
     const status = (value: unknown): "running" | "done" | "failed" =>
       !completed || value === "inProgress" ? "running" : value === "completed" ? "done" : "failed";
     switch (item.type) {
@@ -1201,6 +1205,63 @@ class CodexSession {
         return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), mcpResult(item) || undefined, mcpStep(String(item.server), String(item.tool), item.arguments));
       case "webSearch":
         return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running", undefined, item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" });
+      case "subAgentActivity": {
+        const agentThreadId = typeof item.agentThreadId === "string" && item.agentThreadId ? item.agentThreadId : undefined;
+        const known = agentThreadId ? this.#subagentThreads.get(agentThreadId) : undefined;
+        // Ignore unknown late subagent notices from a prior turn so they cannot create a phantom step in a newer turn.
+        if (!known && turnId && this.#turn && turnId !== this.#turn) return;
+        const toolId = known?.toolId ?? (agentThreadId ? `subagent-${turnId ?? this.#turn ?? this.#turnSeq}-${agentThreadId}` : String(item.id ?? ""));
+        if (!toolId) return;
+        const rawPath = typeof item.agentPath === "string" ? item.agentPath.trim() : "";
+        const label = rawPath.replace(/^\/root\//, "").replace(/^\/+/, "") || undefined;
+        const title = known?.title ?? (label ? `Asked a helper: ${label}` : "Asked a helper");
+        const step: ChatStep = known?.step ?? (label ? { action: "helper", target: label.slice(0, 300) } : { action: "helper" });
+        if (agentThreadId) this.#subagentThreads.set(agentThreadId, { toolId, title, step });
+        const kind = String(item.kind ?? "");
+        const stepStatus: "running" | "done" | "failed" = kind === "completed" ? "done" : kind === "interrupted" ? "failed" : "running";
+        return this.#sink.tool(toolId, title, stepStatus, undefined, step);
+      }
+      case "collabAgentToolCall": {
+        const states = item.agentsStates && typeof item.agentsStates === "object" ? (item.agentsStates as Record<string, Message>) : undefined;
+        if (item.tool === "wait") {
+          // Propagate terminal helper states reported by `wait` onto their tracked helper steps without creating a separate wait row.
+          if (!completed || !states) return;
+          for (const [tid, entry] of Object.entries(states)) {
+            const tracked = this.#subagentThreads.get(tid);
+            if (!tracked) continue;
+            const state = String(entry?.status ?? "");
+            if (state === "completed" || state === "errored" || state === "interrupted") {
+              const detail = typeof entry?.message === "string" && entry.message.trim() ? entry.message.trim() : undefined;
+              this.#sink.tool(tracked.toolId, tracked.title, state === "completed" ? "done" : "failed", detail, tracked.step);
+            }
+          }
+          return;
+        }
+        if (item.tool !== "spawnAgent") return;
+        const callId = typeof item.id === "string" ? item.id : "";
+        const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.filter((each): each is string => typeof each === "string" && each.length > 0) : [];
+        const primary = receivers[0];
+        const byThread = primary ? this.#subagentThreads.get(primary) : undefined;
+        const byCall = callId ? this.#subagentCalls.get(callId) : undefined;
+        if (!byThread && !byCall && turnId && this.#turn && turnId !== this.#turn) return;
+        // Keep one stable tool ID across `spawnAgent` started (often empty receivers) -> completed (receiver assigned) -> `subAgentActivity`/`wait`.
+        const toolId = byThread?.toolId ?? byCall ?? (callId || (primary ? `subagent-${turnId ?? this.#turn ?? this.#turnSeq}-${primary}` : ""));
+        if (!toolId) return;
+        if (callId) this.#subagentCalls.set(callId, toolId);
+        const prompt = typeof item.prompt === "string" ? item.prompt.replace(/\s+/g, " ").trim().slice(0, 300) : undefined;
+        const title = byThread?.title ?? (prompt ? `Asked a helper: ${prompt}` : "Asked a helper");
+        const step: ChatStep = byThread?.step ?? (prompt ? { action: "helper", target: prompt } : { action: "helper" });
+        if (primary) this.#subagentThreads.set(primary, { toolId, title, step });
+        const receiverState = primary && states ? String(states[primary]?.status ?? "") : "";
+        const callStatus = status(item.status);
+        const stepStatus: "running" | "done" | "failed" =
+          callStatus === "failed" || receiverState === "errored" || receiverState === "interrupted"
+            ? "failed"
+            : receiverState === "completed"
+              ? "done"
+              : "running";
+        return this.#sink.tool(toolId, title, stepStatus, undefined, step);
+      }
     }
   }
 
