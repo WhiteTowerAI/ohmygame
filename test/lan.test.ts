@@ -344,4 +344,53 @@ describe("pairing", () => {
       rmSync(fakeProfile, { recursive: true, force: true, maxRetries: 20 });
     }
   });
+
+  test("devices.changed streams on LAN start, pairing, partial removal, and last-device stop", async () => {
+    const seen: { count: number; listening: boolean }[] = [];
+    const controller = new AbortController();
+    const response = await fetch(`${engine.url}/v1/events?since=0`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+      signal: controller.signal,
+    });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (let split = buffer.indexOf("\n\n"); split >= 0; split = buffer.indexOf("\n\n")) {
+            const chunk = buffer.slice(0, split);
+            buffer = buffer.slice(split + 2);
+            if (!chunk.includes("event: devices.changed")) continue;
+            const line = chunk.split("\n").find((each) => each.startsWith("data: "));
+            if (line) seen.push((JSON.parse(line.slice(6)) as { data: { count: number; listening: boolean } }).data);
+          }
+        }
+      } catch {
+        // Stream aborted on cleanup.
+      }
+    })();
+
+    try {
+      await pair();
+      await pair();
+      await local().run("device_unpair", { device: "iPhone" });
+      await local().run("device_unpair", { device: "iPhone 2" });
+      await vi.waitFor(() =>
+        expect(seen).toEqual([
+          { count: 0, listening: true },
+          { count: 1, listening: true },
+          { count: 2, listening: true },
+          { count: 1, listening: true },
+          { count: 0, listening: false },
+        ]),
+      );
+    } finally {
+      controller.abort();
+      await pump;
+    }
+  });
 });

@@ -255,6 +255,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       devices: new Devices(home),
       makeServer: () => createEngineServer({ ...shared, lan: localLan }),
       ...(options.lanAddress ? { address: options.lanAddress } : {}),
+      onDevicesChanged: (event) => void events.publish("devices.changed", event),
     });
     lan = localLan;
     catalog.register(...lanEntries(localLan));

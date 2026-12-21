@@ -429,6 +429,7 @@
 .share-qr {
   display: grid;
   place-items: center;
+  align-self: center;
   justify-self: center;
   padding: var(--space-3);
   border-radius: var(--radius-lg);
@@ -5995,6 +5996,78 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   margin: 0;
   color: var(--color-danger);
   font-size: var(--text-sm);
+}
+
+.share-qr.is-expired {
+  opacity: 0.35;
+}
+
+.phone-preview-code input {
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+}
+
+.phone-preview-note {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.phone-preview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.phone-preview-devices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-hairline);
+}
+
+.phone-preview-devices-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.phone-preview-device-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.phone-preview-device {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 30px;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+}
+
+.phone-preview-device > svg {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.phone-preview-device > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .list-page-sentinel {
