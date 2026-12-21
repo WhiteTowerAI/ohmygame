@@ -1826,7 +1826,6 @@ export default {
     size: "Size",
     sizes: { fit: "Fit the panel", tablet: "Tablet · 768 × 1024", mobile: "Phone · 375 × 667", landscape: "Phone landscape · 667 × 375" },
     openInBrowser: "Open in browser",
-    allowMedia: "Allow camera & microphone",
     playInWindow: "Play in a window",
     returnToWindow: "Return to game window",
     playOnPhone: "Play on phone (QR)",

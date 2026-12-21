@@ -2414,15 +2414,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 });
 
 test("game-frame iframe policy blocks sensitive permissions on embedded frames and builds standalone URLs", async () => {
-  const { COMMUNITY_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, previewIframeAllow, standalonePlayUrl } = await import(
+  const { EXAMPLE_IFRAME_ALLOW, GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } = await import(
     "../apps/web/src/game-frame.ts"
   );
 
-  for (const policy of [COMMUNITY_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW, previewIframeAllow(false)]) {
+  for (const policy of [GAME_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW]) {
     expect(policy).not.toMatch(/\b(?:camera|microphone|geolocation|display-capture|clipboard-read)\b/i);
   }
-  expect(previewIframeAllow(true)).toContain("camera");
-  expect(previewIframeAllow(true)).toContain("microphone");
   expect(GAME_IFRAME_SANDBOX).toContain("allow-orientation-lock");
   expect(GAME_IFRAME_SANDBOX).toContain("allow-scripts");
   expect(GAME_IFRAME_SANDBOX).toContain("allow-same-origin");
