@@ -854,6 +854,7 @@ input.canvas-node-rename.canvas-group-name {
   z-index: 5;
   top: var(--space-3);
   left: var(--space-3);
+  transform: translateZ(0);
 }
 
 .canvas-board-control {
@@ -978,7 +979,7 @@ input.canvas-node-rename.canvas-group-name {
   box-shadow: var(--shadow-float);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
-  translate: -50% 0;
+  transform: translate3d(-50%, 0, 0);
 }
 
 .canvas-issues p {
@@ -4698,7 +4699,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 /* Hide canvas until saved viewport or initial fitView settles so there is no 100% -> fit flash. */
-.canvas-flow.is-viewport-pending {
+.canvas-flow.is-viewport-pending,
+.canvas-toolbar.is-viewport-pending {
   opacity: 0;
   pointer-events: none;
 }
@@ -4753,7 +4755,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   z-index: 10;
   top: var(--space-3);
   left: 50%;
-  translate: -50% 0;
+  transform: translate3d(-50%, 0, 0);
   display: flex;
   align-items: center;
   gap: var(--space-2);
