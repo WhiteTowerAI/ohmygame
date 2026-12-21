@@ -72,6 +72,9 @@ function changelog(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __OMG_APP_VERSION__: JSON.stringify(appVersion),
+  },
   plugins: [
     react(),
     pluginUi(),

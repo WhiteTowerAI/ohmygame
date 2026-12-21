@@ -3,7 +3,6 @@
 // gives a frontend one board whole, and `canvas.changed` says when the files changed, whoever changed them.
 // Running nodes is `canvas gen`, in the generate module.
 import { randomUUID } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
 import { cp, copyFile, lstat, mkdir, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
@@ -20,6 +19,7 @@ import { assetKind, IMPORTED_MEDIA } from "../project/contents.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { chosenDesign } from "../project/paths.ts";
 import { projectRoot } from "../project/module.ts";
+import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch, watchKey } from "../project/watch.ts";
 import { UPLOADS } from "../core/server.ts";
 import { unzipFile } from "../core/zip.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
@@ -471,72 +471,116 @@ async function folderSize(folder: string): Promise<{ files: number; bytes: numbe
   return { files, bytes };
 }
 
-/** Watches projects' canvas files and says when they changed, a little after they settle. */
-class CanvasWatch {
-  readonly #watchers = new Map<string, { watcher: FSWatcher; used: number }>();
+interface WatchedCanvas {
+  root: string;
+  handle: RootWatchHandle;
+  used: number;
+  idleTimer?: NodeJS.Timeout;
+}
+
+/** Watches projects' canvas files through the shared project watcher registry and releases idle watches. */
+export class CanvasWatch {
+  readonly #watchers = new Map<string, WatchedCanvas>();
   readonly #pending = new Map<string, { timer: NodeJS.Timeout; boards: Set<string>; other: boolean }>();
   readonly #publish: (data: CanvasChangedEvent) => void;
   readonly #log: (message: string) => void;
+  readonly #registry: RootWatchRegistry;
+  readonly #idleMs: number;
 
-  constructor(publish: (data: CanvasChangedEvent) => void, log: (message: string) => void) {
+  constructor(
+    publish: (data: CanvasChangedEvent) => void,
+    log: (message: string) => void,
+    options: { registry?: RootWatchRegistry; idleMs?: number } = {},
+  ) {
     this.#publish = publish;
     this.#log = log;
+    this.#registry = options.registry ?? sharedWatch;
+    this.#idleMs = options.idleMs ?? DEFAULT_WATCH_IDLE_MS;
   }
 
   /** Starts watching `root` if it isn't yet; the least recently read project stops beyond MAX_WATCHED. */
   watch(root: string): void {
-    const known = this.#watchers.get(root);
+    const key = watchKey(root);
+    const known = this.#watchers.get(key);
     if (known) {
       known.used = Date.now();
       return;
     }
-    let watcher: FSWatcher;
+    const edited = editedSince(root);
+    let handle: RootWatchHandle;
     try {
-      // The whole project, filtered: the canvas folder may not exist yet, and `.ohmygame/jobs` lives elsewhere.
+      // Shares the canonical project watcher with ProjectWatch and Previews so one project opens at most one OS watcher.
       // OhMyGame writes `<file>.<uuid>.tmp` and renames it, which reports the file itself.
-      const edited = editedSince(root);
-      watcher = watch(root, { recursive: true }, (event, name) => name && CANVAS_FILES.test(name) && !name.endsWith(".tmp") && edited(event, name) && this.#changed(root, name));
+      handle = this.#registry.acquire(root, {
+        onEvent: (event, name) => {
+          if (CANVAS_FILES.test(name) && !name.endsWith(".tmp") && edited(event, name)) this.#changed(key, root, name);
+        },
+        onError: () => this.#forget(key),
+      });
     } catch (cause) {
       this.#log(`canvas: can't watch ${root}: ${cause instanceof Error ? cause.message : String(cause)}`);
       return;
     }
-    watcher.on("error", () => this.#forget(root));
-    this.#watchers.set(root, { watcher, used: Date.now() });
+    const entry: WatchedCanvas = { root, handle, used: Date.now() };
+    this.#watchers.set(key, entry);
+    this.#armIdle(key, entry);
     if (this.#watchers.size > MAX_WATCHED) {
       const oldest = [...this.#watchers.entries()].sort((a, b) => a[1].used - b[1].used)[0]![0];
       this.#forget(oldest);
     }
   }
 
-  #changed(root: string, name: string): void {
+  #armIdle(key: string, entry: WatchedCanvas): void {
+    if (this.#idleMs <= 0) return;
+    const remaining = this.#idleMs - (Date.now() - entry.used);
+    if (remaining <= 0) {
+      this.#forget(key);
+      return;
+    }
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => {
+      if (this.#watchers.get(key) !== entry) return;
+      entry.idleTimer = undefined;
+      this.#armIdle(key, entry);
+    }, remaining);
+    entry.idleTimer.unref();
+  }
+
+  #changed(key: string, root: string, name: string): void {
+    const known = this.#watchers.get(key);
+    if (known) known.used = Date.now();
     const board = /^\.ohmygame[\\/]canvas[\\/]boards[\\/]([\w-]+)\.json$/.exec(name)?.[1];
-    const pending = this.#pending.get(root) ?? { timer: undefined as unknown as NodeJS.Timeout, boards: new Set<string>(), other: false };
+    const pending = this.#pending.get(key) ?? { timer: undefined as unknown as NodeJS.Timeout, boards: new Set<string>(), other: false };
     if (board) pending.boards.add(board);
     else pending.other = true;
     clearTimeout(pending.timer);
     pending.timer = setTimeout(() => {
-      this.#pending.delete(root);
+      this.#pending.delete(key);
       // One board's file alone: say which. Anything else (the index, jobs, the registry) may concern any board.
       if (!pending.other && pending.boards.size === 1) this.#publish({ project: root, board: [...pending.boards][0]! });
       else this.#publish({ project: root });
     }, SETTLE_MS);
-    this.#pending.set(root, pending);
+    this.#pending.set(key, pending);
   }
 
   /** Stops watching `root`: its folder is about to move (Windows won't move a watched folder). */
   release(root: string): void {
-    if (this.#watchers.has(root)) this.#forget(root);
+    const key = watchKey(root);
+    if (this.#watchers.has(key)) this.#forget(key);
   }
 
-  #forget(root: string): void {
-    this.#watchers.get(root)?.watcher.close();
-    this.#watchers.delete(root);
-    clearTimeout(this.#pending.get(root)?.timer);
-    this.#pending.delete(root);
+  #forget(key: string): void {
+    const known = this.#watchers.get(key);
+    if (!known) return;
+    this.#watchers.delete(key);
+    clearTimeout(known.idleTimer);
+    known.handle.release();
+    clearTimeout(this.#pending.get(key)?.timer);
+    this.#pending.delete(key);
   }
 
   close(): void {
-    for (const root of this.#watchers.keys()) this.#forget(root);
+    for (const key of this.#watchers.keys()) this.#forget(key);
   }
 }
 

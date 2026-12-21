@@ -198,7 +198,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     scrollBeforeEarlier.current = undefined;
     saved.body.scrollTop = saved.top + (saved.body.scrollHeight - saved.height);
   }, [showing]);
-  const waiting = items.some(waitsForAnswer);
+  const waiting = status === "waiting" || items.some(waitsForAnswer);
   // The latest message the person sent: a turn after it that ended on an error can send it again.
   const lastTurn = turns.at(-1);
   const latestUser = lastTurn?.user?.id;

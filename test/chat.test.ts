@@ -2654,5 +2654,20 @@ describe("chats", () => {
     expect(diffs).toEqual([
       { path: "big.txt", change: "modified", added: 0, removed: 0, large: true, bytes: { before: 1_100_000, after: 1_200_000 } },
     ]);
+
+    // Scanning >40 chats via listChatSummaries stays accurate across updates without thrashing full transcript reads.
+    for (let i = 0; i < 45; i++) {
+      const chatId = `bulk${String(i).padStart(2, "0")}`;
+      createChat(project, { id: chatId, agent: "fake", title: `Bulk ${i}`, createdAt: `2026-12-20T10:01:${String(i).padStart(2, "0")}.000Z` });
+      appendItem(project, chatId, { id: `m${i}`, at: `2026-12-20T10:02:${String(i).padStart(2, "0")}.000Z`, kind: "user", text: `hi ${i}` });
+    }
+    const bulkFirst = listChatSummaries(project);
+    expect(bulkFirst.length).toBeGreaterThanOrEqual(46);
+    expect(bulkFirst[0]!.meta.id).toBe("bulk44");
+    appendMeta(project, "bulk00", { title: "Renamed bulk 0" });
+    appendItem(project, "bulk00", { id: "m0-new", at: "2026-12-20T11:00:00.000Z", kind: "user", text: "bumped" });
+    const bulkSecond = listChatSummaries(project);
+    expect(bulkSecond[0]!.meta).toMatchObject({ id: "bulk00", title: "Renamed bulk 0" });
+    expect(bulkSecond[0]!.updatedAt).toBe("2026-12-20T11:00:00.000Z");
   });
 });

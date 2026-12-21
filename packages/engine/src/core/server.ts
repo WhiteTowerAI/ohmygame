@@ -216,7 +216,8 @@ export function createEngineServer(options: ServerOptions): Server {
       return send(response, 200, options.catalog.document());
     }
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
-    if (route === "GET jobs" && parts.length === 2) return send(response, 200, { ok: true, jobs: options.jobs.list() });
+    if (route === "GET jobs" && parts.length === 2)
+      return send(response, 200, { ok: true, jobs: options.jobs.list().map(({ result: _result, ...summary }) => summary) });
     if (route === "GET jobs" && parts.length === 3)
       return sendJob(response, await options.jobs.wait(parts[2]!, waitParameter(url, 0)));
     if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
@@ -350,7 +351,10 @@ export function createEngineServer(options: ServerOptions): Server {
       generation,
     );
     options.onJobStarted?.(state.id, entry.descriptor, surface, input);
-    return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)), Boolean(generation));
+    const waited = await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS));
+    sendJob(response, waited, Boolean(generation));
+    // Synchronous calls never return `job.id` to the caller; drop large result payloads right after delivery.
+    if (waited.status === "succeeded" && !generation) options.jobs.releaseResult(waited.id);
   }
 
   function uploadFilePath(folder: string, id: string, name: string | null): string {
@@ -508,9 +512,11 @@ export function createEngineServer(options: ServerOptions): Server {
     let forget = () => {};
     let stopRevoke = () => {};
     let heartbeat: NodeJS.Timeout | undefined;
+    const queued: { id: number; type: string }[] = [];
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      queued.length = 0;
       forget();
       stopRevoke();
       clearInterval(heartbeat);
@@ -522,37 +528,97 @@ export function createEngineServer(options: ServerOptions): Server {
       response.end();
       return true;
     };
-    const safeWrite = (chunk: string) => {
-      if (closed || response.destroyed || response.writableEnded) return cleanup();
+    const safeWrite = (chunk: string): boolean => {
+      if (closed || response.destroyed || response.writableEnded) {
+        cleanup();
+        return false;
+      }
       if (response.writableLength > MAX_SSE_BUFFER_BYTES) {
         cleanup();
         response.destroy();
-        return;
+        return false;
       }
       try {
-        response.write(chunk);
+        return response.write(chunk);
       } catch {
         cleanup();
         response.destroy();
+        return false;
       }
     };
-    const write = (event: { id: number; type: string }) => safeWrite(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const write = (event: { id: number; type: string }): boolean => safeWrite(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const waitDrain = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        if (closed || response.destroyed || response.writableEnded) return resolve();
+        const done = () => {
+          clearTimeout(timer);
+          response.off("drain", done);
+          response.off("close", done);
+          response.off("error", done);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          response.destroy();
+          done();
+        }, HEARTBEAT_MS * 2);
+        timer.unref();
+        response.once("drain", done);
+        response.once("close", done);
+        response.once("error", done);
+      });
     response.on("close", cleanup);
     response.on("error", cleanup);
-    for (const event of options.events.since(since)) {
-      if (closed) return;
-      write(event);
-    }
-    unsubscribe = options.events.subscribe(write);
     forget = options.events.opened(() => response.destroy());
     if (options.lan) stopRevoke = options.lan.devices.onRevoke(() => void dropIfRevoked());
-    // A page that is open is in use: the engine doesn't stop for being idle while one listens.
-    heartbeat = setInterval(() => {
-      if (dropIfRevoked()) return;
-      safeWrite(": keep-alive\n\n");
-      if (!closed) options.onActivity?.();
-    }, HEARTBEAT_MS);
-    heartbeat.unref();
+    // Buffer live events during backpressure-aware history replay so ordering stays gap-free and closing at any point
+    // (including the final replayed event) cleans up without leaking subscribers or heartbeat timers.
+    let replaying = true;
+    unsubscribe = options.events.subscribe((event) => {
+      if (closed) return;
+      if (replaying) {
+        if (queued.length >= 4_000) {
+          cleanup();
+          response.destroy();
+          return;
+        }
+        queued.push(event);
+        return;
+      }
+      write(event);
+    });
+    const history = options.events.since(since);
+    void (async () => {
+      let lastSentId = since;
+      const sendBatch = async (batch: readonly { id: number; type: string }[]) => {
+        for (const event of batch) {
+          if (closed) return false;
+          if (event.id <= lastSentId) continue;
+          lastSentId = event.id;
+          const ok = write(event);
+          if (closed) return false;
+          if (!ok) {
+            await waitDrain();
+            if (closed) return false;
+          }
+        }
+        return true;
+      };
+      if (!(await sendBatch(history))) return;
+      while (queued.length) {
+        const batch = queued.splice(0, queued.length);
+        if (!(await sendBatch(batch))) return;
+      }
+      replaying = false;
+      if (closed || response.destroyed || response.writableEnded) return cleanup();
+      // A page that is open is in use: the engine doesn't stop for being idle while one listens.
+      heartbeat = setInterval(() => {
+        if (dropIfRevoked()) return;
+        safeWrite(": keep-alive\n\n");
+        if (!closed) options.onActivity?.();
+      }, HEARTBEAT_MS);
+      heartbeat.unref();
+    })();
   }
 }
 
@@ -572,7 +638,7 @@ function waitParameter(url: URL, fallback: number): number {
 
 /** A finished job answers like a direct result; a running one with its state. */
 function sendJob(response: ServerResponse, state: JobState, includeJobId = false): void {
-  if (state.status === "succeeded" && state.result) return send(response, HTTP_STATUS.result, { ok: true, result: state.result });
+  if (state.status === "succeeded") return send(response, HTTP_STATUS.result, { ok: true, result: state.result ?? { text: "" } });
   if (state.status === "running") return send(response, HTTP_STATUS.job, { ok: true, job: state });
   const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
   return send(response, statusOf(error), { ok: false, error: includeJobId ? { ...error, jobId: state.id } : error });

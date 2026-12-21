@@ -27,9 +27,11 @@ function noteEventBaseline(boot: string, latest: number, startedBeforeStream: bo
   if (boot === currentBoot && latest < liveAfter) {
     const previous = liveAfter;
     liveAfter = latest;
-    for (const event of seen) {
-      if (event.id <= latest || event.id > previous) continue;
-      for (const each of Array.from(listeners)) each(event);
+    for (let i = seenHead; i < seen.length; i++) {
+      const event = seen[i];
+      if (!event || event.id <= latest || event.id > previous) continue;
+      const current = (listenerSnapshot ??= Array.from(listeners));
+      for (let j = 0; j < current.length; j++) current[j]!(event);
     }
   }
 }
@@ -242,11 +244,30 @@ const pageLoaded = new Promise<void>((resolve) => {
 export const pageSettled = pageLoaded.then(() => new Promise<void>((resolve) => setTimeout(resolve, 1000)));
 
 const listeners = new Set<(event: EngineEvent) => void>();
+let listenerSnapshot: ((event: EngineEvent) => void)[] | undefined;
 const resyncs = new Set<() => void>();
 const unauthorizedListeners = new Set<() => void>();
-const seen: EngineEvent[] = [];
+const SEEN_LIMIT = 2_000;
+let seen: (EngineEvent | undefined)[] = [];
+let seenHead = 0;
 let following = false;
 let liveAfter = 0;
+
+function clearSeen(): void {
+  seen = [];
+  seenHead = 0;
+}
+
+function pushSeen(event: EngineEvent): void {
+  seen.push(event);
+  if (seen.length - seenHead > SEEN_LIMIT) {
+    seen[seenHead++] = undefined;
+    if (seenHead >= SEEN_LIMIT) {
+      seen = seen.slice(seenHead);
+      seenHead = 0;
+    }
+  }
+}
 
 /** Called when the event stream is refused with HTTP 401 (expired or revoked session). Returns a function that stops listening. */
 export function onUnauthorized(listener: () => void): () => void {
@@ -445,13 +466,19 @@ export async function reconnectEngine(options: { stopFirst?: boolean } = {}): Pr
  * when that can't be, with a resync (`onResync`). Returns a function that stops listening.
  */
 export function onEvents(listener: (event: EngineEvent) => void): () => void {
-  for (const event of seen) listener(event);
+  for (let i = seenHead; i < seen.length; i++) {
+    const event = seen[i];
+    if (event) listener(event);
+  }
   listeners.add(listener);
+  listenerSnapshot = undefined;
   if (!following && !streamLife.signal.aborted) {
     following = true;
     void follow();
   }
-  return () => listeners.delete(listener);
+  return () => {
+    if (listeners.delete(listener)) listenerSnapshot = undefined;
+  };
 }
 
 async function follow(): Promise<void> {
@@ -488,7 +515,7 @@ async function follow(): Promise<void> {
           if (!restarted && !missed && !recovered) return;
           if (restarted) last = 0;
           liveAfter = opened.latest;
-          seen.length = 0;
+          clearSeen();
           for (const each of Array.from(resyncs)) each();
         },
       });
@@ -496,10 +523,10 @@ async function follow(): Promise<void> {
         received = true;
         if (event.id <= last) continue;
         last = event.id;
-        seen.push(event);
-        if (seen.length > 2_000) seen.shift();
-        // A copy: a listener added by another one gets this event from the replay, not twice.
-        for (const each of Array.from(listeners)) each(event);
+        pushSeen(event);
+        // A snapshot: a listener added by another one gets this event from the replay, not twice.
+        const current = (listenerSnapshot ??= Array.from(listeners));
+        for (let i = 0; i < current.length; i++) current[i]!(event);
       }
     } catch (cause) {
       if (cause instanceof EngineCallError && cause.body.code === "unauthorized") unauthorized = true;
@@ -516,7 +543,7 @@ async function follow(): Promise<void> {
       baselineId = Number.POSITIVE_INFINITY;
       wasDisconnected = false;
       autoWoke = false;
-      seen.length = 0;
+      clearSeen();
       setConnection({ status: "connected" });
       for (const each of Array.from(unauthorizedListeners)) each();
       return;

@@ -835,23 +835,29 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     });
   };
   // Kinds and sources the project actually has; with only one, there's nothing to pick.
-  const kinds = assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : [];
+  const kinds = useMemo(() => (assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : []), [assets]);
   const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
-  const sources = assets ? ASSET_SOURCES.filter((each) => assets.some((asset) => assetSourceOf(asset) === each)) : [];
+  const sources = useMemo(() => (assets ? ASSET_SOURCES.filter((each) => assets.some((asset) => assetSourceOf(asset) === each)) : []), [assets]);
   const shownSource: "all" | AssetSource = source !== "all" && sources.includes(source) ? source : "all";
   const words = query.trim().toLowerCase();
-  const now = Date.now();
-  const narrowed = assets
-    ? assets.filter(
-        (asset) =>
-          (shownSource === "all" || assetSourceOf(asset) === shownSource) &&
-          matchesAssetTime(asset.modifiedAt, timeRange, now) &&
-          (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)),
-      )
-    : [];
-  const shown = sortAssets(shownKind === "all" ? narrowed : narrowed.filter((asset) => asset.kind === shownKind), sort);
-  const inGameAssets = shown.filter((asset) => asset.inGame);
-  const generatedAssets = shown.filter((asset) => !asset.inGame);
+  const { narrowed, shown, inGameAssets, generatedAssets } = useMemo(() => {
+    if (!assets) return { narrowed: [] as Asset[], shown: [] as Asset[], inGameAssets: [] as Asset[], generatedAssets: [] as Asset[] };
+    const now = Date.now();
+    const filtered = assets.filter(
+      (asset) =>
+        (shownSource === "all" || assetSourceOf(asset) === shownSource) &&
+        matchesAssetTime(asset.modifiedAt, timeRange, now) &&
+        (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)),
+    );
+    const sorted = sortAssets(shownKind === "all" ? filtered : filtered.filter((asset) => asset.kind === shownKind), sort);
+    const inGame: Asset[] = [];
+    const generated: Asset[] = [];
+    for (const asset of sorted) {
+      if (asset.inGame) inGame.push(asset);
+      else generated.push(asset);
+    }
+    return { narrowed: filtered, shown: sorted, inGameAssets: inGame, generatedAssets: generated };
+  }, [assets, shownSource, timeRange, words, shownKind, sort]);
   const hasActiveFilters = shownKind !== "all" || shownSource !== "all" || timeRange !== "all" || words.length > 0;
   const clearFilters = () => {
     setKind("all");

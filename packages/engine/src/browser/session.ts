@@ -367,12 +367,18 @@ export class SharedBrowser {
     viewer.on("close", markGone);
     viewer.on("error", markGone);
     const tab = await this.tab(project, false);
+    viewer.off("close", markGone);
+    viewer.off("error", markGone);
     if (!tab) return false;
     if (gone || viewer.destroyed || viewer.writableEnded) return true;
     viewer.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
     tab.viewers.add(viewer);
     const detach = () => {
       if (!tab.viewers.delete(viewer)) return;
+      if (!tab.viewers.size) {
+        tab.frame = undefined;
+        tab.framePageId = undefined;
+      }
       this.#touch();
       this.#sync(tab);
     };
@@ -480,8 +486,14 @@ export class SharedBrowser {
   }
 }
 
+const MAX_VIEWER_BUFFER_BYTES = 4 * 1024 * 1024;
+
 function sendFrame(viewer: ServerResponse, frame: Buffer): boolean {
   if (viewer.destroyed || viewer.writableEnded) return false;
+  if (viewer.writableLength > MAX_VIEWER_BUFFER_BYTES) {
+    viewer.destroy();
+    return false;
+  }
   if (viewer.writableLength > frame.length * 3) return true;
   try {
     const length = Buffer.alloc(4);

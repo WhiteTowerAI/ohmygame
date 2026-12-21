@@ -9,7 +9,7 @@ import { EngineError } from "../core/errors.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import type { ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { replaceWith } from "../core/stored.ts";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -364,6 +364,30 @@ function promptOf(message: UserMessage, cwd: string): Message {
  * in the folder it started in, so one from before a project was renamed starts over (the chat's record keeps what
  * was said).
  */
+/** Reads just the first line of a Pi JSONL session file without loading multi-MB histories into RAM. */
+function readFirstLine(file: string): string {
+  const fd = openSync(file, "r");
+  try {
+    const chunk = Buffer.allocUnsafe(4096);
+    let line = "";
+    let offset = 0;
+    while (offset < 65_536) {
+      const read = readSync(fd, chunk, 0, chunk.length, offset);
+      if (read <= 0) break;
+      const newline = chunk.indexOf(10, 0);
+      if (newline !== -1 && newline < read) {
+        line += chunk.subarray(0, newline).toString("utf8");
+        break;
+      }
+      line += chunk.subarray(0, read).toString("utf8");
+      offset += read;
+    }
+    return line;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function sessionFile(folder: string, id: string, cwd: string): string | undefined {
   let names: string[];
   try {
@@ -375,7 +399,7 @@ function sessionFile(folder: string, id: string, cwd: string): string | undefine
   if (!name) return undefined;
   const file = path.join(folder, name);
   try {
-    const header = JSON.parse(readFileSync(file, "utf8").split("\n", 1)[0]!) as Message;
+    const header = JSON.parse(readFirstLine(file)) as Message;
     return header.cwd === cwd ? file : undefined;
   } catch {
     return undefined;

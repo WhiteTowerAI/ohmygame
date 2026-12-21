@@ -646,10 +646,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         setChats((list) => {
           if (!list) return list;
           let changed = false;
-          const updated = list.map((chat) => {
+          const updated = list.map((chat, index) => {
             if (chat.id !== data.chat) return chat;
             const nextTitle = chat.title || (item.kind === "user" ? item.text : "");
-            if (chat.updatedAt === item.at && chat.title === nextTitle) return chat;
+            // Skip workspace-wide re-renders when the top chat's title is unchanged and `updatedAt` stays in the same minute.
+            if (chat.title === nextTitle && (chat.updatedAt === item.at || (index === 0 && chat.updatedAt.slice(0, 16) === item.at.slice(0, 16)))) return chat;
             changed = true;
             return { ...chat, updatedAt: item.at, title: nextTitle };
           });
