@@ -3013,3 +3013,163 @@ test("projectClient caches per root, sameUser checks fields, and reconcileProjec
     vi.unstubAllGlobals();
   }
 });
+
+test("project refresh primitives gate reloads across turns, coalesce bursts, and scope file-change refreshes", async () => {
+  const {
+    affectedLazyDirs,
+    classifyProjectChange,
+    createCoalescedLoader,
+    createDeferredReloader,
+    fileChangeTouchesPath,
+    shouldReloadPluginBuilder,
+    shouldReloadSkillContent,
+    shouldReloadSkillStudio,
+  } = await import("../apps/web/src/pages/project-refresh.ts");
+
+  vi.useFakeTimers();
+  try {
+    let reloads = 0;
+    const gate = createDeferredReloader({ blocked: true, settleMs: 450, onReload: () => reloads++ });
+
+    // Unblocking with no pending changes never triggers a spurious reload.
+    gate.setBlocked(false);
+    vi.advanceTimersByTime(1000);
+    expect(reloads).toBe(0);
+
+    // Unblocked external edits reload immediately.
+    gate.notify();
+    expect(reloads).toBe(1);
+
+    // Active turn / unhydrated / recording blocks reloads, and a late watcher event right after turn end merges into one reload.
+    gate.setBlocked(true);
+    gate.notify();
+    gate.notify();
+    expect(reloads).toBe(1);
+    gate.setBlocked(false);
+    vi.advanceTimersByTime(300);
+    expect(reloads).toBe(1);
+    gate.notify(); // Late watcher event arriving 300 ms after turn end coalesces with the pending turn-end reload.
+    expect(reloads).toBe(2);
+    vi.advanceTimersByTime(500);
+    expect(reloads).toBe(2);
+
+    // If a queued follow-up turn re-blocks before settleMs expires, the pending reload stays deferred until it ends.
+    gate.setBlocked(true);
+    gate.notify();
+    gate.setBlocked(false);
+    vi.advanceTimersByTime(200);
+    gate.setBlocked(true);
+    vi.advanceTimersByTime(1000);
+    expect(reloads).toBe(2);
+    gate.setBlocked(false);
+    vi.advanceTimersByTime(450);
+    expect(reloads).toBe(3);
+
+    // Manual reload (`markReloaded`) cancels any queued auto-reload.
+    gate.setBlocked(true);
+    gate.notify();
+    gate.setBlocked(false);
+    gate.markReloaded();
+    vi.advanceTimersByTime(1000);
+    expect(reloads).toBe(3);
+    gate.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // Coalesced loader runs at most one in-flight call plus one trailing call for bursts, and cancels trailing runs on dispose.
+  let runs = 0;
+  let releaseFirst!: () => void;
+  const firstPending = new Promise<void>((resolve) => (releaseFirst = resolve));
+  const loader = createCoalescedLoader(async () => {
+    runs++;
+    if (runs === 1) await firstPending;
+  });
+  const p1 = loader.trigger();
+  void loader.trigger();
+  void loader.trigger();
+  void loader.trigger();
+  expect(runs).toBe(1);
+  releaseFirst();
+  await p1;
+  expect(runs).toBe(2);
+
+  let disposedRuns = 0;
+  let releaseDisposed!: () => void;
+  const secondPending = new Promise<void>((resolve) => (releaseDisposed = resolve));
+  const disposedLoader = createCoalescedLoader(async () => {
+    disposedRuns++;
+    await secondPending;
+  });
+  const p2 = disposedLoader.trigger();
+  void disposedLoader.trigger();
+  disposedLoader.dispose();
+  releaseDisposed();
+  await p2;
+  expect(disposedRuns).toBe(1);
+
+  // Scoped `project.changed` classification skips Assets for pure code edits, skips Files/Git for `.ohmygame/*` media,
+  // and conservatively refreshes everything on truncated or empty batches.
+  expect(classifyProjectChange({ files: ["src/game.ts", "styles/app.css"] })).toEqual({ files: true, assets: false, git: true });
+  expect(classifyProjectChange({ files: ["sprites/hero.png"] })).toEqual({ files: true, assets: true, git: true });
+  expect(classifyProjectChange({ files: ["sprites"] })).toEqual({ files: true, assets: true, git: true });
+  expect(classifyProjectChange({ files: [".ohmygame/media/shot.webp", ".ohmygame/assets.json"] })).toEqual({ files: false, assets: true, git: false });
+  expect(
+    classifyProjectChange({
+      files: Array.from({ length: 20 }, (_, index) => `.ohmygame/media/file-${index}.png`),
+      truncated: true,
+    }),
+  ).toEqual({ files: true, assets: true, git: true });
+  expect(classifyProjectChange({ files: [] })).toEqual({ files: true, assets: true, git: true });
+
+  // Lazy directories & GitDiff target only affected paths unless truncated or empty.
+  const openDirs = new Set(["dist", ".ohmygame", "src"]);
+  const lazyDirs = new Set(["dist", ".ohmygame"]);
+  expect(affectedLazyDirs(openDirs, lazyDirs, { files: ["src/game.ts"] })).toEqual([]);
+  expect(affectedLazyDirs(openDirs, lazyDirs, { files: [".ohmygame/media/a.png"] })).toEqual([".ohmygame"]);
+  expect(affectedLazyDirs(openDirs, lazyDirs, { truncated: true })).toEqual(["dist", ".ohmygame"]);
+  expect(fileChangeTouchesPath({ files: ["src/other.ts"] }, "src/game.ts")).toBe(false);
+  expect(fileChangeTouchesPath({ files: ["src/game.ts"] }, "src/game.ts")).toBe(true);
+  expect(fileChangeTouchesPath({ files: ["src"] }, "src/game.ts")).toBe(true);
+  expect(fileChangeTouchesPath({ truncated: true }, "src/game.ts")).toBe(true);
+
+  // Skill Studio and PluginBuilder filters skip unrelated changes while keeping renames, sandbox, and truncated updates.
+  expect(shouldReloadSkillStudio({ files: ["README.md"] }, "skills")).toBe(false);
+  expect(shouldReloadSkillStudio({ files: ["skills/demo/SKILL.md"] }, "skills")).toBe(true);
+  expect(shouldReloadSkillStudio({ files: ["sandbox/index.html"] }, "skills")).toBe(true);
+  expect(shouldReloadSkillStudio({ files: ["ohmygame.json"] }, "skills")).toBe(true);
+  expect(shouldReloadSkillStudio({ files: ["README.md"], truncated: true }, "skills")).toBe(true);
+
+  expect(shouldReloadSkillContent({ files: ["sandbox/index.html"] }, "skills/demo/SKILL.md")).toBe(false);
+  expect(shouldReloadSkillContent({ files: ["skills/other/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(false);
+  expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(true);
+  expect(shouldReloadSkillContent({ files: ["skills/demo"] }, "skills/demo/SKILL.md")).toBe(true);
+
+  expect(shouldReloadPluginBuilder({ startup: true, name: "demo" }, "demo", "demo", false)).toBe(false);
+  expect(shouldReloadPluginBuilder({ name: "other" }, "demo", "demo", false)).toBe(false);
+  expect(shouldReloadPluginBuilder({ name: "demo" }, "demo", "demo", false)).toBe(true);
+  expect(shouldReloadPluginBuilder({ name: "old-name" }, "demo", "old-name", false)).toBe(true);
+  expect(shouldReloadPluginBuilder({ name: "renamed", installed: true }, "demo", "demo", false)).toBe(true);
+  expect(shouldReloadPluginBuilder({ name: "other" }, undefined, undefined, true)).toBe(true);
+
+  // `isProjectBusy` stays busy while active-chat hydration is pending, working, or waiting.
+  vi.stubGlobal("document", { readyState: "complete" });
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+  vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { isProjectBusy } = await loadWeb<{
+      isProjectBusy: (alerts: { working: ReadonlySet<string>; waiting: ReadonlySet<string>; unread: ReadonlySet<string>; ready: boolean }, root: string) => boolean;
+    }>("../apps/web/src/run-alerts.ts");
+    const base = { working: new Set<string>(), waiting: new Set<string>(), unread: new Set<string>(), ready: false };
+    expect(isProjectBusy(base, "/p/a")).toBe(true);
+    expect(isProjectBusy({ ...base, ready: true }, "/p/a")).toBe(false);
+    expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/a"]) }, "/p/a")).toBe(true);
+    expect(isProjectBusy({ ...base, ready: true, waiting: new Set(["/p/a"]) }, "/p/a")).toBe(true);
+    expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/b"]) }, "/p/a")).toBe(false);
+  } finally {
+    vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
+});

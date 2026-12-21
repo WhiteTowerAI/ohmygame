@@ -1,8 +1,9 @@
 // A Skill Studio project's Skill panel: inspect and edit skills/<name>/SKILL.md, monitor live description token
 // budget, run `omg skill check`, hot-link globally (`omg skill dev`) with always/on-demand activation mode, vendor
 // into a game project, grow into a collection, or publish to GitHub Discover.
+import type { ProjectChangedEvent } from "@omg/protocol";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName } from "../engine.ts";
+import { fileUrl, isGameProject, isLocal, onNewEvents, onResync, type Project, projectClient, projectDisplayName } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { CircleCheck, CirclePlus, FileText, FolderOpen, MoreHorizontal, Play, Plus, RefreshCw, Skill as SkillMark, Sparkles, Spinner, Upload, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
@@ -11,6 +12,7 @@ import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, L
 import { TryProject } from "./plugins.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 import type { OpenFile } from "./project.tsx";
+import { createCoalescedLoader, shouldReloadSkillContent, shouldReloadSkillStudio } from "./project-refresh.ts";
 
 type Client = ReturnType<typeof projectClient>;
 
@@ -76,6 +78,8 @@ export function useProjectSkill(client: Client, root: string, active: boolean): 
   const [failed, setFailed] = useState<string>();
   const loadSeq = useRef(0);
   const lastSignature = useRef<string | undefined>(undefined);
+  const studioRef = useRef<ProjectSkillStudio | null | undefined>(undefined);
+  studioRef.current = studio;
 
   const reload = useCallback(async () => {
     if (!active) return null;
@@ -99,28 +103,44 @@ export function useProjectSkill(client: Client, root: string, active: boolean): 
     }
   }, [active, client]);
 
+  const coalescedReload = useMemo(
+    () =>
+      createCoalescedLoader(async () => {
+        await reload();
+      }),
+    [reload],
+  );
+  useEffect(() => () => coalescedReload.dispose(), [coalescedReload]);
+
   useEffect(() => {
     lastSignature.current = undefined;
     setStudio(active ? undefined : null);
     setFailed(undefined);
-    if (active) void reload();
-  }, [active, reload, root]);
+    if (active) void coalescedReload.trigger();
+  }, [active, coalescedReload, root]);
 
   useEffect(() => {
     if (!active) return;
-    return onNewEvents((event) => {
+    const stopEvents = onNewEvents((event) => {
       if (event.type === "skills.changed") {
         const data = event.data as { project?: string };
-        if (!data.project || data.project === root) void reload();
+        if (!data.project || data.project === root) void coalescedReload.trigger();
       } else if (event.type === "project.changed") {
-        const data = event.data as { project?: string };
-        if (data.project === root) void reload();
+        const data = event.data as ProjectChangedEvent;
+        if (data.project === root && shouldReloadSkillStudio(data, studioRef.current?.relative)) void coalescedReload.trigger();
       } else if (event.type === "chat.status") {
         const data = event.data as { project?: string; status?: string };
-        if (data.project === root && data.status === "idle") void reload();
+        if (data.project === root && data.status === "idle") void coalescedReload.trigger();
       }
     });
-  }, [active, reload, root]);
+    const stopResync = onResync(() => {
+      void coalescedReload.trigger();
+    });
+    return () => {
+      stopEvents();
+      stopResync();
+    };
+  }, [active, coalescedReload, root]);
 
   const link = useCallback(
     async (mode: "always" | "on-demand" = "on-demand") => {
@@ -171,13 +191,18 @@ export function SkillBuilder({
   const [vendoring, setVendoring] = useState(false);
   const [addingSkill, setAddingSkill] = useState(false);
 
-  // Raw SKILL.md content for preview and inline editing (draftOverride preserves unsaved edits across reloads).
+  // Raw SKILL.md content for preview and inline editing (draftOverride preserves unsaved edits across reloads, while
+  // draftBaseRef keeps the original snapshot the user started editing from so background reloads never defeat 3-way merge).
   const [rawContent, setRawContent] = useState<string>();
   const [draftOverride, setDraftOverride] = useState<string>();
   const [contentLoading, setContentLoading] = useState(false);
   const [contentError, setContentError] = useState<string>();
   const contentSeq = useRef(0);
-  const prevFileKey = useRef<string | undefined>(undefined);
+  const rawContentRef = useRef<string | undefined>(undefined);
+  rawContentRef.current = rawContent;
+  const draftOverrideRef = useRef<string | undefined>(undefined);
+  draftOverrideRef.current = draftOverride;
+  const draftBaseRef = useRef<string | undefined>(undefined);
 
   const selected = useMemo(() => {
     if (!studio?.skills.length) return undefined;
@@ -189,23 +214,44 @@ export function SkillBuilder({
   const draftContent = draftOverride ?? rawContent ?? "";
   const dirty = draftOverride !== undefined && rawContent !== undefined && draftOverride !== rawContent;
 
-  // Read SKILL.md whenever the selected skill or studio updates (without clobbering unsaved manual edits).
+  const editDraft = (next: string) => {
+    if (draftBaseRef.current === undefined && rawContentRef.current !== undefined) {
+      draftBaseRef.current = rawContentRef.current;
+    }
+    if (next === rawContentRef.current && next === draftBaseRef.current) {
+      draftBaseRef.current = undefined;
+      draftOverrideRef.current = undefined;
+      setDraftOverride(undefined);
+      return;
+    }
+    draftOverrideRef.current = next;
+    setDraftOverride(next);
+  };
+  const clearDraft = () => {
+    draftBaseRef.current = undefined;
+    draftOverrideRef.current = undefined;
+    setDraftOverride(undefined);
+  };
+
+  // Read SKILL.md on skill switch or when this SKILL.md file itself changes (without clobbering unsaved edits or their base).
   const loadContent = useCallback(async () => {
     const seq = ++contentSeq.current;
     if (!skillFilePath) {
+      rawContentRef.current = undefined;
       setRawContent(undefined);
       setContentLoading(false);
       setContentError(undefined);
       return;
     }
-    setContentLoading(true);
+    if (rawContentRef.current === undefined) setContentLoading(true);
     setContentError(undefined);
     try {
-      const res = await fetch(fileUrl(root, skillFilePath));
+      const res = await fetch(fileUrl(root, skillFilePath), { cache: "no-store" });
       if (seq !== contentSeq.current) return;
       if (!res.ok) throw new Error(t("skillBuilder.readFailed"));
       const text = await res.text();
       if (seq !== contentSeq.current) return;
+      rawContentRef.current = text;
       setRawContent(text);
     } catch (cause) {
       if (seq === contentSeq.current) setContentError(failure(cause));
@@ -215,13 +261,27 @@ export function SkillBuilder({
   }, [root, skillFilePath]);
 
   useEffect(() => {
-    if (prevFileKey.current !== fileKey) {
-      prevFileKey.current = fileKey;
-      setRawContent(undefined);
-      setDraftOverride(undefined);
-    }
+    rawContentRef.current = undefined;
+    draftBaseRef.current = undefined;
+    draftOverrideRef.current = undefined;
+    setRawContent(undefined);
+    setDraftOverride(undefined);
     void loadContent();
-  }, [studio, fileKey, loadContent]);
+    if (!skillFilePath) return;
+    const stopEvents = onNewEvents((event) => {
+      if (event.type !== "project.changed") return;
+      const changed = event.data as ProjectChangedEvent;
+      if (changed.project === root && shouldReloadSkillContent(changed, skillFilePath)) void loadContent();
+    });
+    const stopResync = onResync(() => {
+      void loadContent();
+    });
+    return () => {
+      contentSeq.current++;
+      stopEvents();
+      stopResync();
+    };
+  }, [fileKey, loadContent, root, skillFilePath]);
 
   const failed = actionFailed ?? loadFailed;
   const working = Boolean(busy) || linking;
@@ -308,12 +368,23 @@ export function SkillBuilder({
   const saveEdit = async () => {
     if (!skillFilePath || !dirty) return;
     const saved = draftContent;
+    const base = draftBaseRef.current ?? rawContentRef.current;
     setBusy("save");
     setActionFailed(undefined);
     try {
-      await client.run("file_write", { path: skillFilePath, content: saved, ...(rawContent !== undefined ? { base: rawContent } : {}) });
-      setRawContent(saved);
-      setDraftOverride((current) => (current === saved ? undefined : current));
+      const result = await client.run("file_write", { path: skillFilePath, content: saved, ...(base !== undefined ? { base } : {}) });
+      const data = result.data as { merged?: boolean; content?: string } | undefined;
+      const written = data?.merged && typeof data.content === "string" ? data.content : saved;
+      rawContentRef.current = written;
+      setRawContent(written);
+      if (draftOverrideRef.current === saved) {
+        draftBaseRef.current = undefined;
+        draftOverrideRef.current = undefined;
+        setDraftOverride(undefined);
+      } else {
+        // Keep merging cleanly if the user typed more characters while this save was in flight.
+        draftBaseRef.current = saved;
+      }
       toast({ title: t("skillBuilder.saved", { path: skillFilePath }) });
       await reload();
     } catch (cause) {
@@ -480,7 +551,7 @@ export function SkillBuilder({
                   <span className="plugins-mono">{skillFilePath}</span>
                   <div className="skill-builder-editor-actions">
                     <span className="plugins-note">{t("skillBuilder.editHint")}</span>
-                    <Button size="sm" variant="ghost" disabled={!dirty || working} onClick={() => setDraftOverride(undefined)}>
+                    <Button size="sm" variant="ghost" disabled={!dirty || working} onClick={clearDraft}>
                       {t("skillBuilder.revert")}
                     </Button>
                     <Button
@@ -499,7 +570,7 @@ export function SkillBuilder({
                   rows={18}
                   value={draftContent}
                   aria-label={skillFilePath}
-                  onChange={(event) => setDraftOverride(event.target.value)}
+                  onChange={(event) => editDraft(event.target.value)}
                   onKeyDown={(event) => {
                     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
                       event.preventDefault();

@@ -20,9 +20,11 @@ export interface ProjectAlerts {
   waiting: ReadonlySet<string>;
   /** Project roots whose chat finished while the user was looking elsewhere. */
   unread: ReadonlySet<string>;
+  /** True once the initial or post-resync `status.activeChats` snapshot has settled. */
+  ready: boolean;
 }
 
-let alertsSnapshot: ProjectAlerts = { working: new Set(), waiting: new Set(), unread: new Set() };
+let alertsSnapshot: ProjectAlerts = { working: new Set(), waiting: new Set(), unread: new Set(), ready: false };
 const alertListeners = new Set<() => void>();
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
@@ -31,25 +33,37 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   return true;
 }
 
-function publishAlerts(working: Map<string, string>, waiting: Map<string, string>, unread: Map<string, { where: string; project: string }>): void {
+function publishAlerts(working: Map<string, string>, waiting: Map<string, string>, unread: Map<string, { where: string; project: string }>, ready: boolean): void {
   const nextWorking = new Set(working.values());
   const nextWaiting = new Set(waiting.values());
   const nextUnread = new Set<string>();
   for (const entry of unread.values()) nextUnread.add(entry.project);
-  if (sameSet(alertsSnapshot.working, nextWorking) && sameSet(alertsSnapshot.waiting, nextWaiting) && sameSet(alertsSnapshot.unread, nextUnread)) return;
-  alertsSnapshot = { working: nextWorking, waiting: nextWaiting, unread: nextUnread };
+  if (alertsSnapshot.ready === ready && sameSet(alertsSnapshot.working, nextWorking) && sameSet(alertsSnapshot.waiting, nextWaiting) && sameSet(alertsSnapshot.unread, nextUnread)) return;
+  alertsSnapshot = { working: nextWorking, waiting: nextWaiting, unread: nextUnread, ready };
   for (const listener of alertListeners) listener();
+}
+
+/** Current snapshot of project-level active chat states without subscribing a React component. */
+export function projectAlerts(): ProjectAlerts {
+  return alertsSnapshot;
+}
+
+/** Subscribes to project-level active chat changes from `watchRuns`. */
+export function subscribeProjectAlerts(listener: () => void): () => void {
+  alertListeners.add(listener);
+  return () => {
+    alertListeners.delete(listener);
+  };
+}
+
+/** True while `root` has an active/waiting chat or before the active-chat snapshot has hydrated. */
+export function isProjectBusy(alerts: ProjectAlerts, root: string): boolean {
+  return !alerts.ready || alerts.working.has(root) || alerts.waiting.has(root);
 }
 
 /** Reactive per-project working, waiting, and unread states fed by the single `watchRuns` event subscription. */
 export function useProjectAlerts(): ProjectAlerts {
-  return useSyncExternalStore(
-    (listener) => {
-      alertListeners.add(listener);
-      return () => alertListeners.delete(listener);
-    },
-    () => alertsSnapshot,
-  );
+  return useSyncExternalStore(subscribeProjectAlerts, projectAlerts);
 }
 
 export type NativeNotificationPermission = NotificationPermission | "unsupported";
@@ -184,11 +198,12 @@ export function watchRuns(): () => void {
   const tracker = createRunAlertTracker((project) => projectPath({ name: pathName(project) }));
   let lastBadge = -1;
   let stopped = false;
+  let ready = false;
   let readSeq = 0;
   let statusBuffer: ChatStatusEvent[] | undefined;
 
   const sync = () => {
-    publishAlerts(tracker.working, tracker.waiting, tracker.unread);
+    publishAlerts(tracker.working, tracker.waiting, tracker.unread, ready);
     if (!inShell()) return;
     const count = tracker.badgeCount();
     if (count === lastBadge) return;
@@ -227,11 +242,12 @@ export function watchRuns(): () => void {
     statusBuffer = buffer;
     const data = (await engine.run("status", {}).catch(() => undefined))?.data as { activeChats?: ChatStatusEvent[] } | undefined;
     if (statusBuffer === buffer) statusBuffer = undefined;
-    if (stopped || seq !== readSeq || !data) return;
+    if (stopped || seq !== readSeq) return;
     const here = lookingAt(false);
-    tracker.hydrate(data.activeChats ?? [], buffer, here);
+    if (data) tracker.hydrate(data.activeChats ?? [], buffer, here);
+    ready = true;
     sync();
-    if (here && isProjectRoute(here)) {
+    if (data && here && isProjectRoute(here)) {
       const watermark = tracker.lastEventId();
       broadcastRead({ where: here, ...(watermark !== undefined ? { id: watermark } : {}) });
     }
@@ -263,6 +279,7 @@ export function watchRuns(): () => void {
 
   const stopResync = onResync(() => {
     tracker.onResync();
+    ready = false;
     statusBuffer = undefined;
     sync();
     void hydrateActiveChats(false);
@@ -360,8 +377,9 @@ export function watchRuns(): () => void {
     removeEventListener("storage", onStorage);
     document.removeEventListener("visibilitychange", onPassiveCheck);
     tracker.clearAll();
+    ready = false;
     statusBuffer = undefined;
-    publishAlerts(tracker.working, tracker.waiting, tracker.unread);
+    publishAlerts(tracker.working, tracker.waiting, tracker.unread, ready);
     if (inShell() && lastBadge > 0) void shellInvoke("set_badge", { count: 0 }).catch(() => {});
   };
 }

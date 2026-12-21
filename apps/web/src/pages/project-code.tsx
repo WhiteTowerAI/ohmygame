@@ -1,8 +1,9 @@
 // The project page's Code panel: the file tree, a file's view and its Git changes.
+import type { ProjectChangedEvent } from "@omg/protocol";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { HighlightedCode } from "../highlighted-code.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
-import { fileUrl, fileVersion, projectClient } from "../engine.ts";
+import { fileUrl, fileVersion, onNewEvents, onResync, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { useVirtualRows } from "../list-window.tsx";
 import {
@@ -30,6 +31,7 @@ import { ModelView, viewable } from "./model-view.tsx";
 import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
+import { affectedLazyDirs, fileChangeTouchesPath } from "./project-refresh.ts";
 
 export interface HiddenEntry {
   path: string;
@@ -222,22 +224,39 @@ export function CodePanel({
       }
     }
   }, [showHidden, open, lazyFolders, loadedDirs, loadingDirs, loadDir]);
-  // Keep already-expanded lazy directories in sync when project files reload (manual refresh, file ops, or external edits).
-  const prevFiles = useRef(files);
+  // Reload only expanded lazy directories affected by a `project.changed` batch (or all of them on manual refresh / resync / truncated batch).
+  const [manualRefresh, setManualRefresh] = useState(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const lazyFoldersRef = useRef(lazyFolders);
+  lazyFoldersRef.current = lazyFolders;
   useEffect(() => {
-    if (prevFiles.current === files) return;
-    prevFiles.current = files;
     if (!showHidden) return;
-    for (const dir of open) {
-      if (lazyFolders.has(dir)) loadDir(dir);
-    }
-  }, [files, showHidden, open, lazyFolders, loadDir]);
+    const reloadAll = () => {
+      for (const dir of affectedLazyDirs(openRef.current, lazyFoldersRef.current, { truncated: true })) loadDir(dir);
+    };
+    const stopEvents = onNewEvents((event) => {
+      if (event.type !== "project.changed") return;
+      const changed = event.data as ProjectChangedEvent;
+      if (changed.project !== root) return;
+      for (const dir of affectedLazyDirs(openRef.current, lazyFoldersRef.current, changed)) loadDir(dir);
+    });
+    const stopResync = onResync(reloadAll);
+    return () => {
+      stopEvents();
+      stopResync();
+    };
+  }, [root, showHidden, loadDir]);
   const handleRefresh = useCallback(() => {
     dirSeq.current++;
     failedDirs.current.clear();
     setLoadingDirs(new Set());
+    if (showHidden) {
+      for (const dir of affectedLazyDirs(openRef.current, lazyFoldersRef.current, { truncated: true })) loadDir(dir);
+    }
+    setManualRefresh((count) => count + 1);
     onRefresh();
-  }, [onRefresh]);
+  }, [loadDir, onRefresh, showHidden]);
   // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
   useEffect(() => {
     if (!selected) return;
@@ -635,7 +654,23 @@ export function CodePanel({
       <div className="file-content" aria-label={changing ? changePath : file?.path} hidden={compact && !showFile}>
         {changing ? (
           changePath && changes?.some((item) => item.path === changePath) ? (
-            <GitDiff key={changePath} root={root} path={changePath} first={!(git as { head?: string }).head} reload={git} narrow={compact} onBack={() => setChangePath(undefined)} />
+            (() => {
+              const selectedChange = changes.find((item) => item.path === changePath)!;
+              const gitHead = (git as { head?: string }).head ?? "";
+              const changeSig = `${gitHead}\0${selectedChange.change}\0${selectedChange.untracked ? 1 : 0}\0${selectedChange.added ?? ""}\0${selectedChange.removed ?? ""}`;
+              return (
+                <GitDiff
+                  key={changePath}
+                  root={root}
+                  path={changePath}
+                  first={!gitHead}
+                  changeSig={changeSig}
+                  manualRefresh={manualRefresh}
+                  narrow={compact}
+                  onBack={() => setChangePath(undefined)}
+                />
+              );
+            })()
           ) : (
             <Empty fill icon={<CircleCheck size="md" />} title={changes?.length ? t("files.pick") : t("files.gitClean")} />
           )
@@ -861,8 +896,38 @@ interface GitChange {
 export type GitState = { available: false } | { available: true; head?: string; changes: GitChange[]; truncated?: true } | { failed: string };
 
 /** One file against the last commit, as OhMyGame's Changes view: its path, counts and base, then the lines. */
-function GitDiff({ root, path, first, reload, narrow, onBack }: { root: string; path: string; first: boolean; reload: unknown; narrow: boolean; onBack: () => void }) {
+function GitDiff({
+  root,
+  path,
+  first,
+  changeSig,
+  manualRefresh,
+  narrow,
+  onBack,
+}: {
+  root: string;
+  path: string;
+  first: boolean;
+  changeSig: string;
+  manualRefresh: number;
+  narrow: boolean;
+  onBack: () => void;
+}) {
   const [diff, setDiff] = useState<FileDiff | { failed: string }>();
+  const [fileTick, setFileTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setFileTick((tick) => tick + 1);
+    const stopEvents = onNewEvents((event) => {
+      if (event.type !== "project.changed") return;
+      const changed = event.data as ProjectChangedEvent;
+      if (changed.project === root && fileChangeTouchesPath(changed, path)) bump();
+    });
+    const stopResync = onResync(bump);
+    return () => {
+      stopEvents();
+      stopResync();
+    };
+  }, [root, path]);
   useEffect(() => {
     let live = true;
     void projectClient(root)
@@ -874,7 +939,7 @@ function GitDiff({ root, path, first, reload, narrow, onBack }: { root: string; 
     return () => {
       live = false;
     };
-  }, [root, path, reload]);
+  }, [root, path, changeSig, manualRefresh, fileTick]);
   let body: ReactNode;
   if (!diff) body = <Loading label={t("files.loading")} />;
   else if ("failed" in diff)
