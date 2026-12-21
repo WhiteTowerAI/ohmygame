@@ -6742,16 +6742,12 @@ button {
   gap: 4px;
   margin-top: -4px;
   opacity: 0;
-  pointer-events: none;
   transition: opacity var(--duration-reveal) ease;
 }
-.user-message:hover ~ .user-message-actions,
-.user-message-contexts:hover ~ .user-message-actions,
-.user-message-actions:hover,
+.user-input:hover > .user-message-actions,
 .user-message-actions:has(:focus-visible),
 .user-message-actions:has(.is-copied) {
   opacity: 1;
-  pointer-events: auto;
 }
 .user-message-actions button {
   display: grid;
