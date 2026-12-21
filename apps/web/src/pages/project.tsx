@@ -8,9 +8,9 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, nativeGame, useGameWindow } from "../native-game.tsx";
-import { engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
+import { ago, engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
 import { formatDuration } from "../format.ts";
-import { previewErrorFile } from "../paths.ts";
+import { pathName, pathParent, previewErrorFile } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
   ArrowLeft,
@@ -20,6 +20,8 @@ import {
   Copy,
   Download,
   Globe2,
+  MessageCircle,
+  MessageSquarePlus,
   MoreHorizontal,
   MousePointer2,
   PanelToggle,
@@ -30,6 +32,7 @@ import {
   Search,
   RefreshCw,
   Running,
+  SettingsMinimal,
   Share2,
   Smartphone,
   Spinner,
@@ -65,7 +68,7 @@ import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
 import { SkillBuilder, useProjectSkill } from "./skill-builder.tsx";
 import { SkillLab } from "./skill-lab.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
-import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
+import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
@@ -80,8 +83,13 @@ const Share = lazy(async () => {
   return { default: (await import("./share.tsx")).Share };
 });
 const LazyQr = lazy(async () => ({ default: (await import("./share.tsx")).Qr }));
+const LazyPublishDialog = lazy(async () => ({ default: (await import("./share.tsx")).PublishDialog }));
 // React Flow and the canvas load when the canvas is first opened.
 const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
+
+const EMPTY_VISIBLE_CHATS = 4;
+const MAX_SEARCH_CHATS = 50;
+const MAX_SEARCH_FILES = 500;
 
 export interface Playtest {
   at: string;
@@ -615,6 +623,7 @@ function Workspace({
   }, [project.root, loadAssets, loadContents, loadPreview, loadPlaytest]);
 
   const [shareWanted, setShareWanted] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
   const assetImport = useAssetImport(project.root, loadAssets);
   // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
   const openCodeFile = useCallback((path: string) => {
@@ -1153,20 +1162,6 @@ function Workspace({
     ),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
-  const panelCommandsKey = registry.map((panel) => `${panel.id}:${panel.title}`).join("\0");
-  const panelCommands = useMemo<Command[]>(
-    () =>
-      registry.map((panel) => ({
-        id: `panel-${panel.id}`,
-        group: t("commandMenu.panels"),
-        label: panel.title,
-        keywords: `${panel.id} panel`,
-        icon: panel.icon,
-        run: () => showRef.current(panel.id),
-      })),
-    [panelCommandsKey],
-  );
-  useCommands(panelCommands);
   // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
   const browse = useRef((_url: string) => {});
   browse.current = (url) => {
@@ -1182,6 +1177,99 @@ function Workspace({
     chatNavRef.current.startNew();
     chatNavRef.current.show("chat");
   }, []);
+  const canShare = !pluginProject && !skillProject && noPage !== "taptap-maker";
+  const canExport = isGameProject(project);
+  const panelCommandsKey = registry.map((panel) => `${panel.id}:${panel.title}`).join("\0");
+  const projectCommands = useMemo<Command[]>(() => {
+    const chats = (chat.chats ?? []).slice(0, MAX_SEARCH_CHATS);
+    const projectFiles = (files ?? []).slice(0, MAX_SEARCH_FILES);
+    return [
+      ...registry.map((panel) => ({
+        id: `panel-${panel.id}`,
+        group: t("commandMenu.panels"),
+        label: panel.title,
+        keywords: `${panel.id} ${t("commandMenu.keywords.panel")}`,
+        icon: panel.icon,
+        run: () => showRef.current(panel.id),
+      })),
+      {
+        id: "project-new-chat",
+        group: t("commandMenu.chats"),
+        label: t("chat.newConversation"),
+        keywords: t("commandMenu.keywords.newChat"),
+        icon: <MessageSquarePlus size={16} />,
+        run: onNewRailChat,
+      },
+      ...chats.map((item, index) => ({
+        id: `chat-${project.root}-${item.id}`,
+        group: t("commandMenu.chats"),
+        label: item.title || t("chat.newConversation"),
+        subtitle: item.updatedAt ? ago(item.updatedAt) : undefined,
+        keywords: item.title ? undefined : t("commandMenu.keywords.newChat"),
+        searchOnly: index >= EMPTY_VISIBLE_CHATS,
+        icon: <MessageCircle size={16} />,
+        run: () => onSelectRailChat(item.id),
+      })),
+      ...projectFiles.map((file) => {
+        const { icon: FileIcon } = fileIcon(file.path);
+        return {
+          id: `file-${project.root}-${file.path}`,
+          group: t("commandMenu.files"),
+          label: pathName(file.path),
+          subtitle: pathParent(file.path) || undefined,
+          keywords: file.path,
+          searchOnly: true,
+          icon: <FileIcon size={16} />,
+          run: () => openFile(file.path),
+        };
+      }),
+      ...(canShare
+        ? [
+            {
+              id: "project-action-share",
+              group: t("commandMenu.actions"),
+              label: t("share.toCommunity"),
+              keywords: t("commandMenu.keywords.share"),
+              icon: <Share2 size={16} />,
+              run: () => setPublishOpen(true),
+            },
+          ]
+        : []),
+      {
+        id: "project-action-settings",
+        group: t("commandMenu.actions"),
+        label: t("projectMenu.settings"),
+        keywords: t("commandMenu.keywords.projectSettings"),
+        icon: <SettingsMinimal size={16} />,
+        run: projectMenu.openSettings,
+      },
+      ...(canExport
+        ? [
+            {
+              id: "project-action-export",
+              group: t("commandMenu.actions"),
+              label: t("projectMenu.export"),
+              keywords: t("commandMenu.keywords.export"),
+              icon: <Download size={16} />,
+              run: projectMenu.openExport,
+            },
+          ]
+        : []),
+    ];
+  }, [
+    panelCommandsKey,
+    project.root,
+    chat.chats,
+    files,
+    canShare,
+    canExport,
+    openFile,
+    projectMenu.openSettings,
+    projectMenu.openExport,
+    onSelectRailChat,
+    onNewRailChat,
+  ]);
+  useCommands(projectCommands);
   useEffect(() => {
     onChatContext({
       root: project.root,
@@ -1273,6 +1361,11 @@ function Workspace({
         />
       ) : null}
       {phoneQrOpen && previewLan ? <PhonePreviewQrDialog url={previewLan} onClose={() => setPhoneQrOpen(false)} /> : null}
+      {publishOpen ? (
+        <Suspense fallback={null}>
+          <LazyPublishDialog client={client} root={project.root} onClose={() => setPublishOpen(false)} />
+        </Suspense>
+      ) : null}
       <div className="project-body">
         {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
           ? (() => {

@@ -29,6 +29,7 @@ import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
+import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
@@ -2435,4 +2436,56 @@ test("game-frame iframe policy blocks sensitive permissions on embedded frames a
   expect(standalonePlayUrl("https://abcdefgh.ohmygame.zone/?room=42")).toBe("https://abcdefgh.ohmygame.zone/?room=42&__omg_mode=standalone");
   expect(standalonePlayUrl("https://play.custom-cloud.example/game/1")).toBe("https://play.custom-cloud.example/game/1");
   expect(standalonePlayUrl("http://localhost:51234/")).toBe("http://localhost:51234/");
+});
+
+test("command-search ranks multi-token and fuzzy queries, merges highlight ranges, and scopes recents", () => {
+  expect(mergeRanges([{ start: 5, end: 8 }, { start: 1, end: 3 }, { start: 3, end: 5 }])).toEqual([{ start: 1, end: 8 }]);
+
+  const exact = matchField("main.ts", "main.ts")!;
+  const prefix = matchField("main.ts", "main")!;
+  const boundary = matchField("src/main.ts", "main")!;
+  const substring = matchField("domain.ts", "main")!;
+  const fuzzy = matchField("player_controller.ts", "plct")!;
+  expect(exact.score).toBeGreaterThan(prefix.score);
+  expect(prefix.score).toBeGreaterThan(boundary.score);
+  expect(boundary.score).toBeGreaterThan(substring.score);
+  expect(substring.score).toBeGreaterThan(fuzzy.score);
+  expect(boundary.ranges).toEqual([{ start: 4, end: 8 }]);
+  expect(matchField("alpha ---------------- epsilon", "ae")).toBeUndefined();
+  expect(matchField("settings", "x")).toBeUndefined();
+
+  const commands: SearchableCommand[] = [
+    { id: "page-home", group: "Go to", label: "Home", keywords: "home 首页" },
+    { id: "project-rose", group: "Projects", label: "Rose Garden", subtitle: "rose-garden" },
+    { id: "file-player", group: "Files & Assets", label: "player.ts", subtitle: "src/entities", keywords: "src/entities/player.ts", searchOnly: true },
+    { id: "file-enemy", group: "Files & Assets", label: "enemy-player.ts", subtitle: "src/entities", keywords: "src/entities/enemy-player.ts", searchOnly: true },
+    { id: "plugin-taptap", group: "Plugins", label: "TapTap Play", subtitle: "Publish web games", keywords: "taptap-play plugin 插件", searchOnly: true },
+    { id: "action-share", group: "Actions", label: "Publish to the OhMyGame community", keywords: "share publish 分享 发布" },
+  ];
+
+  // Empty query hides searchOnly items except valid recents, and drops stale/out-of-context recent IDs.
+  const empty = rankCommands(commands, "", {
+    recentIds: ["missing-project-action", "plugin-taptap", "plugin-taptap", "page-home"],
+    recentGroup: "Recent",
+    maxRecent: 5,
+  });
+  expect(empty.map((entry) => `${entry.group}:${entry.command.id}`)).toEqual([
+    "Recent:plugin-taptap",
+    "Recent:page-home",
+    "Projects:project-rose",
+    "Actions:action-share",
+  ]);
+
+  // Multi-token AND across subtitle + label surfaces searchOnly files, with exact/prefix label match first and accurate highlight ranges.
+  const fileHits = rankCommands(commands, "entities player");
+  expect(fileHits.map((entry) => entry.command.id)).toEqual(["file-player", "file-enemy"]);
+  expect(fileHits[0]?.labelRanges).toEqual([{ start: 0, end: 6 }]);
+  expect(fileHits[0]?.subtitleRanges).toEqual([{ start: 4, end: 12 }]);
+
+  // Bilingual keyword search & subsequence fuzzy matching work across hidden searchOnly items.
+  expect(rankCommands(commands, "分享")[0]?.command.id).toBe("action-share");
+  expect(rankCommands(commands, "ttp")[0]?.command.id).toBe("plugin-taptap");
+
+  // maxResults cap is enforced.
+  expect(rankCommands(commands, "e", { maxResults: 2 })).toHaveLength(2);
 });
