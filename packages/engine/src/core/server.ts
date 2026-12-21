@@ -512,9 +512,11 @@ export function createEngineServer(options: ServerOptions): Server {
     let forget = () => {};
     let stopRevoke = () => {};
     let heartbeat: NodeJS.Timeout | undefined;
+    const queued: { id: number; type: string }[] = [];
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      queued.length = 0;
       forget();
       stopRevoke();
       clearInterval(heartbeat);
@@ -572,7 +574,6 @@ export function createEngineServer(options: ServerOptions): Server {
     // Buffer live events during backpressure-aware history replay so ordering stays gap-free and closing at any point
     // (including the final replayed event) cleans up without leaking subscribers or heartbeat timers.
     let replaying = true;
-    const queued: { id: number; type: string }[] = [];
     unsubscribe = options.events.subscribe((event) => {
       if (closed) return;
       if (replaying) {

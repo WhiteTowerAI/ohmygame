@@ -84,10 +84,9 @@ export class Jobs {
       } catch (cause) {
         if (state.status === "running") Object.assign(state, { status: "failed", error: errorBody(cause) });
       }
-      // Cancelled: `cancel` said it finished already.
+      // Cancelled: `cancel` said it finished and pruned already.
       if (state.status === "cancelled") {
         wake();
-        this.#prune();
         return;
       }
       state.finishedAt ??= new Date(this.now()).toISOString();
@@ -115,10 +114,10 @@ export class Jobs {
   }
 
   get(id: string): JobState {
-    const job = this.#jobs.get(id);
+    let job = this.#jobs.get(id);
     if (job?.state.finishedAt && Date.parse(job.state.finishedAt) < this.now() - KEEP_FINISHED_MS) {
       this.#jobs.delete(id);
-      throw new EngineError("not_found", `No job ${id}. Finished jobs are kept for six hours (the last 200), and none survive an engine restart.`, { next: "omg jobs" });
+      job = undefined;
     }
     if (!job) throw new EngineError("not_found", `No job ${id}. Finished jobs are kept for six hours (the last 200), and none survive an engine restart.`, { next: "omg jobs" });
     return job.state;
