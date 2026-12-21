@@ -465,7 +465,7 @@ async function runGoalTurn(threadId: string): Promise<void> {
     say(
       threadId,
       turnId,
-      `Goal policy: ${JSON.stringify({ policy: threadPolicies.get(threadId), model, effort: efforts.get(threadId) ?? "high", mode: modes.get(threadId)?.mode ?? "default" })}`,
+      `Goal policy: ${JSON.stringify({ policy: threadPolicies.get(threadId), model, effort: efforts.get(threadId) ?? "high", mode: modes.get(threadId)?.mode ?? "default", speed: turnTiers.get(threadId) ?? null })}`,
     );
     return finish();
   }

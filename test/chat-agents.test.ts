@@ -458,16 +458,17 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(texts((await send("/goal clear")).items)).toEqual(["user:/goal clear", "agent:Cleared the chat goal."]);
     expect(texts((await send("/goal clear")).items)).toEqual(["user:/goal clear", "agent:No goal is set on this chat."]);
 
-    // Switching permission/model/effort/collaborationMode right before `/goal` updates live thread settings via `thread/settings/update`.
+    // Switching permission/model/effort/speed/collaborationMode right before `/goal` updates live thread settings via `thread/settings/update`,
+    // and clearing `speed` resets the thread-level serviceTier instead of leaving it sticky.
     await client.run("chat_start", { agent: "codex", mode: "bypass" });
     await client.run("chat_send", { text: "plan first", plan: true });
-    const restrictedGoal = (await client.run("chat_send", { text: "/goal report policy", mode: "ask", model: "gpt-6.2-astra", effort: "medium" })).data as Turn;
+    const restrictedGoal = (await client.run("chat_send", { text: "/goal report policy", mode: "ask", model: "gpt-6.2-astra", effort: "medium", speed: "priority" })).data as Turn;
     expect(texts(restrictedGoal.items).at(-1)).toBe(
-      'agent:Goal policy: {"policy":{"approvalPolicy":"untrusted","sandbox":"workspace-write"},"model":"gpt-6.2-astra","effort":"medium","mode":"default"}',
+      'agent:Goal policy: {"policy":{"approvalPolicy":"untrusted","sandbox":"workspace-write"},"model":"gpt-6.2-astra","effort":"medium","mode":"default","speed":"priority"}',
     );
-    const planGoal = (await client.run("chat_send", { text: "/goal report policy", plan: true })).data as Turn;
+    const planGoal = (await client.run("chat_send", { text: "/goal report policy", plan: true, speed: "default" })).data as Turn;
     expect(texts(planGoal.items).at(-1)).toBe(
-      'agent:Goal policy: {"policy":{"approvalPolicy":"untrusted","sandbox":"workspace-write"},"model":"gpt-6.2-astra","effort":"medium","mode":"plan"}',
+      'agent:Goal policy: {"policy":{"approvalPolicy":"untrusted","sandbox":"workspace-write"},"model":"gpt-6.2-astra","effort":"medium","mode":"plan","speed":null}',
     );
 
     // `/goal status` stays a control command even when extra document context is attached (never turned into a new objective),
