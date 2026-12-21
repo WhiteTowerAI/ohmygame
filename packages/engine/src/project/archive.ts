@@ -8,13 +8,14 @@
 // Also reads what the old app exported: a ZIP of the folder, or its first format (ohmygame-project.json and the
 // files in workspace/).
 import { isWithinPath, nameProblem } from "../core/relative.ts";
-import { createReadStream, existsSync } from "node:fs";
+import { existsSync } from "node:fs";
 import type { ServerResponse } from "node:http";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { EngineError } from "../core/errors.ts";
+import { isClientDisconnect, markSourceStreamError, responseGone } from "../core/files.ts";
 import { editorCaches } from "./contents.ts";
 import { PROJECT_FILE } from "./paths.ts";
 import { type PackFile, PENDING_INSTALL_MARKER, writeZip } from "../share/pack.ts";
@@ -58,10 +59,14 @@ export async function streamTempArchive(
   folder: string,
   downloadName: string,
 ): Promise<void> {
+  let handle: FileHandle | undefined;
+  let handedOff = false;
+  let sourceError = false;
   try {
-    if (response.destroyed) return;
-    const size = (await stat(file)).size;
-    if (response.destroyed) return;
+    if (responseGone(response)) return;
+    handle = await open(file, "r");
+    const size = (await handle.stat()).size;
+    if (responseGone(response)) return;
     const ascii = downloadName.replace(/[^\x20-\x7e]|["\\]/g, "_");
     response.writeHead(200, {
       "content-type": "application/zip",
@@ -69,8 +74,21 @@ export async function streamTempArchive(
       "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(downloadName).replace(/'/g, "%27")}`,
       "cache-control": "no-store",
     });
-    await pipeline(createReadStream(file), response).catch(() => {});
+    if (size === 0) {
+      response.end();
+      return;
+    }
+    const stream = handle.createReadStream({ start: 0, end: size - 1, autoClose: true });
+    stream.on("error", (err) => {
+      if (!responseGone(response) || !isClientDisconnect(err, undefined, response)) sourceError = true;
+    });
+    handedOff = true;
+    await pipeline(stream, response);
+  } catch (cause) {
+    if (sourceError) throw markSourceStreamError(cause);
+    if (!isClientDisconnect(cause, undefined, response)) throw cause;
   } finally {
+    if (handle && !handedOff) await handle.close().catch(() => {});
     await rm(folder, { recursive: true, force: true }).catch(() => {});
   }
 }

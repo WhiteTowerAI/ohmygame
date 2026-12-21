@@ -4,14 +4,14 @@
 import { isInsidePath, isWithinPath, userHome } from "./relative.ts";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, existsSync, realpathSync } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { existsSync, realpathSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import path from "node:path";
 import { WEB_HEADER } from "@omg/protocol";
+import { isLockedFsError, readFileForServe, responseGone, statForServe, streamFile } from "./files.ts";
 import { readStored, writeStored } from "./stored.ts";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
@@ -220,8 +220,11 @@ async function compressedFile(file: string, modified: number, encoding: "br" | "
     for (const existing of compressed.keys()) {
       if (existing.startsWith(`${encoding} `) && existing.endsWith(` ${file}`)) compressed.delete(existing);
     }
-    body = readFile(file)
-      .then((data) => (encoding === "br" ? brotli(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } }) : gzipped(data, { level: 6 })))
+    body = readFileForServe(file)
+      .then((data) => {
+        if (!data) throw Object.assign(new Error("File read aborted"), { code: "ENOENT" });
+        return encoding === "br" ? brotli(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } }) : gzipped(data, { level: 6 });
+      })
       .catch((cause: unknown) => {
         if (compressed.get(key) === body) compressed.delete(key);
         throw cause;
@@ -232,18 +235,43 @@ async function compressedFile(file: string, modified: number, encoding: "br" | "
 }
 
 /** A file of the app, or its index.html for the app's own routes. Compressed when the browser takes it: phones load it over Wi-Fi. */
-export async function serveApp(folder: string | undefined, pathname: string, response: ServerResponse, acceptEncoding = ""): Promise<void> {
-  if (!folder) {
-    response.writeHead(503, { "content-type": "text/plain; charset=utf-8" });
-    response.end("The web UI is not built. Run `bun run --cwd apps/web build` in the OhMyGame checkout.");
-    return;
+export async function serveApp(
+  folder: string | undefined,
+  pathname: string,
+  response: ServerResponse,
+  acceptEncoding = "",
+  request?: IncomingMessage,
+): Promise<void> {
+  const sendText = (status: number, text: string, extra?: Record<string, string>) => {
+    if (responseGone(response, request)) return;
+    response.writeHead(status, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", ...extra });
+    response.end(text);
+  };
+  if (!folder) return sendText(503, "The web UI is not built. Run `bun run --cwd apps/web build` in the OhMyGame checkout.");
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return sendText(400, "Bad path");
   }
-  let file = path.join(folder, decodeURIComponent(pathname));
-  if (!isInsidePath(folder, file)) file = path.join(folder, "index.html");
-  const info = await stat(file).catch(() => undefined);
+  if (decoded.includes("\0")) return sendText(400, "Bad path");
+  let file = path.join(folder, decoded);
+  const inside = isInsidePath(folder, file);
+  if (!inside) file = path.join(folder, "index.html");
+  const rel = path.relative(folder, file).split(path.sep).join("/");
+  const isAssetPath = inside && (rel === "assets" || rel.startsWith("assets/"));
+  let info = await statForServe(file, request, response, { rethrowUnknown: true });
+  if (info === "gone") return;
+  if (info === "busy") return sendText(503, "The web UI is temporarily unavailable.", { "retry-after": "1" });
   // Hashed assets are named by their content; everything else is checked every time.
-  const asset = info?.isFile() && pathname.startsWith("/assets/");
-  if (!info?.isFile()) file = path.join(folder, "index.html");
+  const asset = Boolean(info !== "missing" && info.isFile() && isAssetPath);
+  if (info === "missing" || !info.isFile()) {
+    if (isAssetPath) return sendText(404, "Not found");
+    file = path.join(folder, "index.html");
+    info = await statForServe(file, request, response, { rethrowUnknown: true });
+    if (info === "gone") return;
+    if (info === "busy" || info === "missing" || !info.isFile()) return sendText(503, "The web UI is temporarily unavailable.", { "retry-after": "1" });
+  }
   const encoding = !COMPRESSIBLE.has(path.extname(file)) ? undefined : /\bbr\b/.test(acceptEncoding) ? "br" : /\bgzip\b/.test(acceptEncoding) ? "gzip" : undefined;
   const headers = {
     "content-type": TYPES[path.extname(file)] ?? "application/octet-stream",
@@ -253,13 +281,23 @@ export async function serveApp(folder: string | undefined, pathname: string, res
     vary: "accept-encoding",
   };
   if (encoding) {
-    const body = await compressedFile(file, (await stat(file)).mtimeMs, encoding);
-    response.writeHead(200, { ...headers, "content-encoding": encoding, "content-length": body.length });
-    response.end(body);
+    try {
+      const body = await compressedFile(file, info.mtimeMs, encoding);
+      if (responseGone(response, request)) return;
+      response.writeHead(200, { ...headers, "content-encoding": encoding, "content-length": body.length });
+      response.end(body);
+    } catch (cause) {
+      if (responseGone(response, request)) return;
+      const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
+      if (code === "ENOENT") {
+        return asset ? sendText(404, "Not found") : sendText(503, "The web UI is temporarily unavailable.", { "retry-after": "1" });
+      }
+      if (isLockedFsError(cause)) return sendText(503, "The web UI is temporarily unavailable.", { "retry-after": "1" });
+      throw cause;
+    }
     return;
   }
-  response.writeHead(200, headers);
-  createReadStream(file).pipe(response);
+  await streamFile(file, info.size, headers["content-type"], response, request, headers, asset ? undefined : { missingStatus: 503 });
 }
 
 /** Opens `url` in the person's browser, best effort. Only `http:` and `https:` URLs are allowed. */

@@ -141,6 +141,9 @@ export class Account implements AccountAccess {
   #lastMissAt = 0;
   #session: Stored | undefined;
   #refreshing: Promise<string> | undefined;
+  #closed = false;
+  #abandoned = false;
+  readonly #shutdown = new AbortController();
   #refreshBlockedUntil = 0;
   #refreshFailures = 0;
   readonly #callbacks = new Map<string, (query: URLSearchParams) => Promise<AccountUser>>();
@@ -242,6 +245,7 @@ export class Account implements AccountAccess {
     }
     // One refresh at a time: the refresh token works once, so don't let one caller's abort cancel a shared rotation.
     if (!this.#refreshing) {
+      if (this.#closed) throw new EngineError("cancelled", "OhMyGame is stopping.");
       const pending = this.#refresh(stored).finally(() => {
         if (this.#refreshing === pending) this.#refreshing = undefined;
       });
@@ -257,7 +261,8 @@ export class Account implements AccountAccess {
       throw new EngineError("unavailable", `The sign-in service is busy; trying again in ${seconds}s.`, { retryable: true });
     }
     try {
-      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken });
+      const session = await this.#ask("/auth/v1/token?grant_type=refresh_token", { refresh_token: stored.refreshToken }, this.#shutdown.signal);
+      if (this.#abandoned) throw new EngineError("cancelled", "OhMyGame is stopping.");
       const current = this.#stored;
       if (!current || current.user.id !== stored.user.id) {
         throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
@@ -269,6 +274,7 @@ export class Account implements AccountAccess {
       this.#refreshFailures = 0;
       return this.#keep(session, { user: current.user, profileSyncedAt: current.profileSyncedAt }).accessToken;
     } catch (cause) {
+      if (this.#shutdown.signal.aborted || this.#abandoned) throw new EngineError("cancelled", "OhMyGame is stopping.");
       // The service said no (signed out elsewhere, or too old): forget it. A network failure keeps it for next time.
       if (cause instanceof AuthServiceError && cause.status >= 400 && cause.status < 500 && cause.status !== 429) {
         if (this.#stored?.user.id === stored.user.id && this.#stored?.refreshToken === stored.refreshToken) {
@@ -311,6 +317,26 @@ export class Account implements AccountAccess {
     return stored;
   }
 
+  /** Stops new token refreshes and waits (up to `timeoutMs`) for an in-flight refresh before lock release. */
+  async close(timeoutMs = 3_000): Promise<void> {
+    this.#closed = true;
+    const pending = this.#refreshing;
+    if (!pending) return;
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = await Promise.race([
+      pending.then(() => false, () => false),
+      new Promise<true>((resolve) => {
+        timer = setTimeout(() => resolve(true), timeoutMs);
+        timer.unref();
+      }),
+    ]);
+    clearTimeout(timer);
+    if (timedOut) {
+      this.#abandoned = true;
+      this.#shutdown.abort();
+    }
+  }
+
   /** Best-effort fetch of the Cloud profile (`GET /api/profile`) so Cloud display name and avatar stay in sync. */
   async syncProfile(signal?: AbortSignal, options?: { force?: boolean }): Promise<AccountUser | undefined> {
     const current = this.#stored;
@@ -327,9 +353,9 @@ export class Account implements AccountAccess {
         (token) => this.#fetch(`${cloudUrl}/api/profile`, { headers: { authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }),
         { signal },
       );
-      if (!response.ok) return this.user();
+      if (!response.ok || signal?.aborted) return this.user();
       const body = (await response.json().catch(() => undefined)) as { data?: { displayName?: unknown; avatarUrl?: unknown } } | undefined;
-      if (!body?.data) return this.user();
+      if (!body?.data || signal?.aborted || this.#closed) return this.user();
       const cloudName = typeof body.data.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
       const cloudAvatar = safeAvatar(body.data.avatarUrl);
       const latest = this.#stored;

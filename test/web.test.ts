@@ -90,7 +90,30 @@ describe("web UI", () => {
     }
     const plain = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": "identity" } });
     expect(plain.headers.get("content-encoding")).toBeNull();
+    expect((await fetch(`${engine.url}/assets/missing-chunk.js`)).status).toBe(404);
+    expect((await fetch(`${engine.url}/%61ssets/missing-chunk.js`)).status).toBe(404);
+    expect((await fetch(`${engine.url}/%E0%A4%A`)).status).toBe(400);
+    const nulPath = await fetch(`${engine.url}/assets/app%00.js`);
+    expect(nulPath.status).toBe(400);
+    expect(await nulPath.text()).not.toContain(home);
+    // Traversal out of /assets/ falls back to index.html and must NEVER receive immutable asset caching.
+    const traversed = await fetch(`${engine.url}/assets/..%2Findex.html`);
+    expect(traversed.status).toBe(200);
+    expect(traversed.headers.get("cache-control")).toBe("no-cache");
     expect((await fetch(`${engine.url}/v1/catalog`)).status).toBe(401);
+
+    // Missing index.html (e.g. during an in-place Windows update) returns 503 with Retry-After instead of throwing ENOENT.
+    const indexPath = path.join(home, "app", "index.html");
+    const savedIndex = readFileSync(indexPath, "utf8");
+    rmSync(indexPath);
+    try {
+      const updating = await fetch(`${engine.url}/`, { headers: { "accept-encoding": "gzip" } });
+      expect(updating.status).toBe(503);
+      expect(updating.headers.get("retry-after")).toBe("1");
+    } finally {
+      writeFileSync(indexPath, savedIndex);
+    }
+    expect(await (await fetch(`${engine.url}/`)).text()).toBe("<title>app</title>");
   });
 
   test("an appearance picked in Settings is the first one drawn: no flash of the system's", async () => {
@@ -470,7 +493,7 @@ describe("web UI", () => {
     expect((await fetchCp({ checkpoint: "../bad", path: "assets/bgm.mp3", side: "after" })).status).toBe(404);
   });
 
-  test("a file removed before its stream opens fails the response without an uncaught stream error", async () => {
+  test("a file removed before its stream opens returns 404 without an uncaught stream error", async () => {
     await engine.close();
     engine = await startEngine({
       home,
@@ -484,7 +507,9 @@ describe("web UI", () => {
     const authorization = `Bearer ${engine.token}`;
     for (const range of [undefined, "bytes=0-3"]) {
       const headers = { authorization, ...(range ? { range } : {}) };
-      await expect(fetch(`${engine.url}/v1/cleared-media`, { headers }).then((response) => response.arrayBuffer())).rejects.toThrow();
+      const response = await fetch(`${engine.url}/v1/cleared-media`, { headers });
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("Not found");
     }
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { authorization } })).status).toBe(200);
   });

@@ -16,6 +16,7 @@ import { McpServers } from "../packages/engine/src/mcp/module.ts";
 import { ProviderKeys } from "../packages/engine/src/providers/module.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { install as installSkill, installedIds, recordsAt } from "../packages/engine/src/skills/install.ts";
+import { fileProblem } from "../packages/engine/src/core/errors.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
 import { Telemetry } from "../packages/engine/src/core/telemetry.ts";
 import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
@@ -104,7 +105,41 @@ test.runIf(process.platform === "win32")("a store held open for a moment is stil
   expect(ticks).toBeGreaterThan(5);
   expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ version: 1 });
   expect(readdirSync(home)).toEqual(["plugins.json"]);
+
+  // UiChoices serializes concurrent updates and waits out Windows exclusive file holds without blocking or throwing EPERM.
+  const ui = new UiChoices(home);
+  await ui.change({ theme: "dark" });
+  const uiFile = path.join(home, "ui.json");
+  const uiHolder = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${uiFile}', 'Open', 'ReadWrite', 'None'); 'held'; Start-Sleep -Milliseconds 800; $f.Close()`]);
+  const uiHolderDone = new Promise<void>((done) => uiHolder.once("exit", () => done()));
+  await new Promise((held) => uiHolder.stdout.once("data", held));
+  const writes = Promise.all([ui.change({ sidebar: "wide" }), ui.change({ lang: "zh-CN" })]);
+  await ui.close();
+  await writes;
+  await uiHolderDone;
+  expect((await ui.snapshot()).values).toEqual({ theme: "dark", sidebar: "wide", lang: "zh-CN" });
+  expect(readdirSync(home).sort()).toEqual(["plugins.json", "ui.json"]);
 }, 20_000);
+
+test("UiChoices.close drains in-flight writes and refuses new ones", async () => {
+  const ui = new UiChoices(home);
+  const first = ui.change({ theme: "dark" });
+  const second = ui.change({ lang: "en" });
+  await ui.close();
+  await Promise.all([first, second]);
+  expect((await ui.snapshot()).values).toEqual({ theme: "dark", lang: "en" });
+  await expect(ui.change({ sidebar: "narrow" })).rejects.toMatchObject({ code: "cancelled" });
+});
+
+test("fileProblem strips temp suffixes without removing numeric filename components", () => {
+  const tmpErr = Object.assign(new Error("EACCES"), { code: "EACCES", syscall: "open", path: path.join(home, "ui.json.12345.a1b2c3d4.tmp") });
+  expect(fileProblem(tmpErr)).toContain("ui.json");
+  expect(fileProblem(tmpErr)).not.toContain("12345");
+
+  const versionedErr = Object.assign(new Error("EBUSY"), { code: "EBUSY", syscall: "rename", path: path.join(home, "level.1.2.12345.a1b2c3d4.tmp") });
+  expect(fileProblem(versionedErr)).toContain("level.1.2");
+  expect(fileProblem(versionedErr)).not.toContain("12345");
+});
 
 describe("secret store locking and fallback", () => {
   const prevKeychain = process.env.OMG_KEYCHAIN;
