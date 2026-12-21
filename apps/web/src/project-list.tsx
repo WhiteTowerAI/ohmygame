@@ -4,12 +4,13 @@ import type { ChatSummary } from "@omg/protocol";
 import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
+import { inShell } from "./appearance.ts";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
 import { ago, isGameProject, isLocal, onNewEvents, onResync, type Project, projectClient, projectDisplayName } from "./engine.ts";
 import { t } from "./i18n.ts";
-import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
-import { ForgetProjectDialog, RenameProjectDialog } from "./pages/project-menu.tsx";
+import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Terminal, Trash2 } from "./icons.ts";
+import { ForgetProjectDialog, openProjectTerminal, RenameProjectDialog } from "./pages/project-menu.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "./project-order.ts";
@@ -567,6 +568,8 @@ export function ProjectNavList({
     [toast],
   );
 
+  const openTerminal = useCallback((project: Project) => openProjectTerminal(project.root, toast), [toast]);
+
   const copyPath = useCallback(
     async (project: Project) => {
       if (await copyText(project.root)) toast({ title: t("projectMenu.pathCopied") });
@@ -602,6 +605,9 @@ export function ProjectNavList({
           : []),
         ...(isLocal()
           ? [{ label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder(menu.project) }]
+          : []),
+        ...(inShell() && !menu.project.missing
+          ? [{ label: t("projectMenu.openTerminal"), icon: <Terminal size="sm" />, onSelect: () => void openTerminal(menu.project) }]
           : []),
         { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath(menu.project) },
         "separator",

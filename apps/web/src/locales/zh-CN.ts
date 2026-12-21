@@ -929,6 +929,8 @@ const zhCN: typeof en = {
     duplicateFailed: "没能创建副本",
     openFolder: "打开文件夹",
     openFolderFailed: "没能打开文件夹",
+    openTerminal: "在终端中打开",
+    openTerminalFailed: "没能打开终端",
     forget: "从 OhMyGame 移除",
     forgetConfirm: "移除",
     forgetTitle: "要从 OhMyGame 移除“{{name}}”吗？",

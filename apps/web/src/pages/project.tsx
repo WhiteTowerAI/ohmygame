@@ -33,6 +33,7 @@ import {
   Share2,
   Smartphone,
   Spinner,
+  Terminal,
   TriangleAlert,
   Upload,
   X,
@@ -1153,10 +1154,12 @@ function Workspace({
     ),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
+  const canOpenTerminal = inShell() && !project.missing;
+  const openTerminal = projectMenu.openTerminal;
   const panelCommandsKey = registry.map((panel) => `${panel.id}:${panel.title}`).join("\0");
   const panelCommands = useMemo<Command[]>(
-    () =>
-      registry.map((panel) => ({
+    () => [
+      ...registry.map((panel) => ({
         id: `panel-${panel.id}`,
         group: t("commandMenu.panels"),
         label: panel.title,
@@ -1164,7 +1167,20 @@ function Workspace({
         icon: panel.icon,
         run: () => showRef.current(panel.id),
       })),
-    [panelCommandsKey],
+      ...(canOpenTerminal
+        ? [
+            {
+              id: "project-open-terminal",
+              group: t("commandMenu.actions"),
+              label: t("projectMenu.openTerminal"),
+              keywords: "terminal shell console cli bash zsh cmd powershell",
+              icon: <Terminal size={16} />,
+              run: () => void openTerminal(),
+            },
+          ]
+        : []),
+    ],
+    [panelCommandsKey, canOpenTerminal, openTerminal],
   );
   useCommands(panelCommands);
   // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
