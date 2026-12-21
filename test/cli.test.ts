@@ -3123,4 +3123,39 @@ describe("omg mcp", () => {
       run({ home: bigHome }, ["stop", "--no-start"]);
     }
   }, 60_000);
+
+  test("omg release notes returns bundled highlights, respects --since/--limit/--details, and stays off default MCP tools", async () => {
+    const notes = omg("release", "notes", "--limit", "1");
+    expect(notes.code).toBe(0);
+    expect(notes.stdout).toContain("OhMyGame ");
+
+    const range = omg("release", "notes", "--since", "0.0.0-beta.6", "--json");
+    expect(range.code).toBe(0);
+    const parsed = JSON.parse(range.stdout) as {
+      result: { data: { currentVersion: string; installed: boolean; releases: { version: string; highlights: { en: string; "zh-CN"?: string }[]; notes?: string }[] } };
+    };
+    expect(parsed.result.data.installed).toBe(false);
+    expect(parsed.result.data.releases.length).toBeGreaterThanOrEqual(1);
+    expect(parsed.result.data.releases[0]!.highlights[0]!.en).toBeTruthy();
+    expect(parsed.result.data.releases[0]!.highlights[0]!["zh-CN"]).toBeTruthy();
+    expect(parsed.result.data.releases[0]!.notes).toBeUndefined();
+
+    const detailed = omg("release", "notes", "--limit", "1", "--details", "--json");
+    expect(detailed.code).toBe(0);
+    const detailedData = JSON.parse(detailed.stdout) as { result: { data: { releases: { notes?: string }[] } } };
+    expect(detailedData.result.data.releases[0]!.notes).toBeTruthy();
+
+    expect(omg("release", "notes", "--since", "bad-version")).toMatchObject({ code: 2, stderr: expect.stringContaining("Invalid version") });
+
+    // `agents: false`: excluded from default MCP tools/list.
+    const mcp = await session({ OMG_HOME: home });
+    try {
+      await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "notes-test", version: "1" } });
+      const listed = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
+      expect(listed.result.tools.some((tool) => tool.name === "release_notes")).toBe(false);
+    } finally {
+      mcp.child.stdin!.end();
+      await new Promise((resolve) => mcp.child.once("exit", resolve));
+    }
+  });
 });

@@ -1,4 +1,4 @@
-import type { ChatStatusEvent, TelemetryStatus } from "@omg/protocol";
+import type { ChatStatusEvent, TelemetryStatus, UpdateActivityStatus, UpdateCheckStatus } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 import type { Jobs } from "./jobs.ts";
@@ -15,6 +15,10 @@ export interface CoreOptions {
   update?: () => string | undefined;
   /** That version, when it is downloaded and waits to be put in place. */
   downloaded?: () => string | undefined;
+  /** Latest update check status. */
+  updateCheck?: () => UpdateCheckStatus;
+  /** Active update download/install phase, if any. */
+  updateActivity?: () => UpdateActivityStatus | undefined;
   /** Number of running engine-managed background processes (such as plugin `host.process` workers). */
   activeProcesses?: () => number;
   /** Current telemetry opt-in state and build-configured endpoints for frontends. */
@@ -51,10 +55,14 @@ export function coreEntries(options: CoreOptions): Entry[] {
         const activeChats = options.activeChats?.() ?? [];
         const update = options.update?.();
         const downloaded = options.downloaded?.();
+        const updateCheck = options.updateCheck?.();
+        const updateActivity = options.updateActivity?.();
         const data = {
           engineVersion: options.version,
           ...(update ? { updateAvailable: update } : {}),
           ...(downloaded ? { updateDownloaded: downloaded } : {}),
+          ...(updateCheck ? { updateCheck } : {}),
+          ...(updateActivity ? { updateActivity } : {}),
           pid: process.pid,
           platform: process.platform,
           ...(options.desktopRuntime ? { desktopRuntime: options.desktopRuntime } : {}),

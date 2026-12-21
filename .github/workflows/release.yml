@@ -163,10 +163,10 @@ jobs:
           pattern: omg-*
           path: ${{ runner.temp }}/release
           merge-multiple: true
-      # scripts/release.ts imports only the engine's version, so no install is needed.
+      # scripts/release.ts imports only zero-dependency repo files, so no install is needed.
       - run: |
           set -eu
-          args=(scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME")
+          args=(scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME" --github-body "$RUNNER_TEMP/release-body.md")
           if [ -n "${DESKTOP_UPDATE_URL:-}" ]; then
             args+=(--mac-update-base "${DESKTOP_UPDATE_URL%/}/omg/$GITHUB_REF_NAME")
           fi
@@ -179,7 +179,7 @@ jobs:
             --cache-control "public,max-age=86400" \
             --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" --no-progress
           curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/$GITHUB_REF_NAME/SHA256SUMS?run=$GITHUB_RUN_ID" | cmp - "$RUNNER_TEMP/release/SHA256SUMS"
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --generate-notes "$RUNNER_TEMP"/release/*
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release-body.md" "$RUNNER_TEMP"/release/*
         env:
           GH_TOKEN: ${{ github.token }}
   # A download mirror for mainland China, where R2 downloads are slow: the DMGs and the Windows installer, taken from

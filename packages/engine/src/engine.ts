@@ -161,7 +161,22 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     });
     const activeProcesses = () => modules.reduce((sum, mod) => sum + (mod.activeProcesses?.() ?? 0), 0);
     const activeChats = () => modules.flatMap((mod) => mod.activeChats?.() ?? []);
-    catalog.register(...coreEntries({ version, startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded, activeProcesses, activeChats, telemetry: () => activeTelemetry.status() }));
+    catalog.register(
+      ...coreEntries({
+        version,
+        startedAt,
+        jobs,
+        ...(desktopRuntime ? { desktopRuntime } : {}),
+        stop: () => void close(),
+        update: updates.available,
+        downloaded: updates.downloaded,
+        updateCheck: updates.check,
+        updateActivity: updates.activity,
+        activeProcesses,
+        activeChats,
+        telemetry: () => activeTelemetry.status(),
+      }),
+    );
     catalog.register(...updates.entries);
     catalog.register(...configEntries(config));
     catalog.register(...networkEntries());
@@ -338,7 +353,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         update
           ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }], code: "updates.available", values: { version: update } }
           : root
-            ? { name: "Updates", status: "ok", detail: "no newer version found (looked for daily)", code: "updates.none" }
+            ? { name: "Updates", status: "ok", detail: "no newer version found (checked every 2 hours)", code: "updates.none" }
             : { name: "Updates", status: "ok", detail: "running from a source checkout; updates are for installed copies", code: "updates.source" },
       ];
       return found;

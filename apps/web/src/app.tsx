@@ -2,7 +2,7 @@
 // /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (/settings/providers/<id> a provider's page, /settings/agents/<name> an agent's; a plugin's section is
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
-import { followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
+import { advanceVersionChoice, type ChoiceSyncState, followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { engine, isLocal, onNewEvents, onResync, onUnauthorized, projectClient } from "./engine.ts";
 import { ErrorBoundary } from "./error-boundary.tsx";
@@ -19,6 +19,8 @@ import { PageFrame } from "./shell.tsx";
 import { capturePageview, watchTelemetry } from "./telemetry.ts";
 import { Loading } from "./ui/index.ts";
 import { LETTER, LETTER_KEY, UpdateLetter } from "./update-letter.tsx";
+import { WhatsNew } from "./whats-new.tsx";
+import { WHATS_NEW_KEY } from "./whats-new-state.ts";
 
 const Pair = lazy(() => import("./pages/pair.tsx").then((mod) => ({ default: mod.Pair })));
 const Project = lazy(() => import("./pages/project.tsx").then((mod) => ({ default: mod.Project })));
@@ -73,8 +75,8 @@ export function App() {
   const [paid, setPaid] = useState(new Set<string>());
   const [onboardingDone, setOnboardingDone] = useState(readOnboardingDone);
   const [choicesReady, setChoicesReady] = useState(() => !isLocal() || readOnboardingDone());
-  // The engine's choices are in: what this page read before may be another window's old copy.
-  const [choicesSettled, setChoicesSettled] = useState(false);
+  // The engine's choices sync state: only `"synced"` proves `/v1/ui` answered with readable values.
+  const [choicesSync, setChoicesSync] = useState<ChoiceSyncState>("loading");
 
   const authPage = path === "/login" || path === "/pair";
   useEffect(() => {
@@ -169,10 +171,10 @@ export function App() {
       return;
     }
     if (!signedIn) return;
-    return followChoices(onNewEvents, () => {
+    return followChoices(onNewEvents, (syncState) => {
       setOnboardingDone(readOnboardingDone());
       setChoicesReady(true);
-      setChoicesSettled(true);
+      setChoicesSync(syncState);
     });
   }, [signedIn, shotPage]);
 
@@ -194,6 +196,7 @@ export function App() {
 
   const finishOnboarding = () => {
     keepChoice(LETTER_KEY, LETTER);
+    if (__OMG_APP_VERSION__) void advanceVersionChoice(WHATS_NEW_KEY, __OMG_APP_VERSION__);
     keepChoice(ONBOARDING_KEY, "done");
     setOnboardingDone(true);
     if (path === "/welcome") navigate("/");
@@ -315,7 +318,8 @@ export function App() {
         </Suspense>
       </ErrorBoundary>
       <SignInHost />
-      <UpdateLetter ready={isLocal() && choicesSettled && onboardingDone} />
+      <UpdateLetter ready={isLocal() && choicesSync === "synced" && onboardingDone} />
+      <WhatsNew ready={isLocal() && choicesSync === "synced" && onboardingDone} />
       <CommandMenuHost />
       <NewGameHost />
     </>
