@@ -4,7 +4,7 @@
 import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
-import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Panel, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
+import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
 import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { keepChoice, readChoice } from "../choices.ts";
 import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles, writePngClipboard } from "../clipboard.ts";
@@ -2044,41 +2044,6 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
               )}
             </NodeToolbar>
           )}
-          <Panel className="canvas-toolbar" position="bottom-center">
-            {!phone && (
-              <>
-                <DropdownMenu
-                  placement="top-start"
-                  items={[
-                    ...addItems(),
-                    "separator",
-                    { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
-                    { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
-                  ]}
-                  trigger={(props) => (
-                    <button {...props} type="button" aria-label={t("canvas.add")} data-tooltip={t("canvas.add")}>
-                      <Plus size="md" />
-                    </button>
-                  )}
-                />
-                <button type="button" aria-label={t("canvas.undo")} data-tooltip={t("canvas.undo")} disabled={!steps.undo} onClick={() => void undo()}>
-                  <Undo2 size="md" />
-                </button>
-                <button type="button" aria-label={t("canvas.redo")} data-tooltip={t("canvas.redo")} disabled={!steps.redo} onClick={() => void redo()}>
-                  <Redo2 size="md" />
-                </button>
-                <span className="canvas-toolbar-separator" aria-hidden="true" />
-                <button className={mode === "pointer" ? "is-active" : undefined} type="button" data-tooltip={t("canvas.select")} aria-label={t("canvas.select")} aria-pressed={mode === "pointer"} onClick={() => setMode("pointer")}>
-                  <MousePointer2 size="md" />
-                </button>
-                <button className={mode === "pan" ? "is-active" : undefined} type="button" data-tooltip={t("canvas.pan")} aria-label={t("canvas.pan")} aria-pressed={mode === "pan"} onClick={() => setMode("pan")}>
-                  <Hand size="md" />
-                </button>
-                <span className="canvas-toolbar-separator" aria-hidden="true" />
-              </>
-            )}
-            <ZoomMenu />
-          </Panel>
           {boardKey && settledBoard !== boardKey && (
             <BoardViewport
               key={boardKey}
@@ -2092,6 +2057,42 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             />
           )}
         </ReactFlow>
+        {/* Sibling of <ReactFlow> (not a <Panel> inside it) so scrolling viewport transforms in WebKit cannot composite nodes over it. */}
+        <div className={`canvas-toolbar${viewportReady ? "" : " is-viewport-pending"}`}>
+          {!phone && (
+            <>
+              <DropdownMenu
+                placement="top-start"
+                items={[
+                  ...addItems(),
+                  "separator",
+                  { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: importing, onSelect: () => setPicking(true) },
+                  { label: t("canvas.upload"), icon: <Upload size="sm" />, disabled: importing, onSelect: () => picker.current?.click() },
+                ]}
+                trigger={(props) => (
+                  <button {...props} type="button" aria-label={t("canvas.add")} data-tooltip={t("canvas.add")}>
+                    <Plus size="md" />
+                  </button>
+                )}
+              />
+              <button type="button" aria-label={t("canvas.undo")} data-tooltip={t("canvas.undo")} disabled={!steps.undo} onClick={() => void undo()}>
+                <Undo2 size="md" />
+              </button>
+              <button type="button" aria-label={t("canvas.redo")} data-tooltip={t("canvas.redo")} disabled={!steps.redo} onClick={() => void redo()}>
+                <Redo2 size="md" />
+              </button>
+              <span className="canvas-toolbar-separator" aria-hidden="true" />
+              <button className={mode === "pointer" ? "is-active" : undefined} type="button" data-tooltip={t("canvas.select")} aria-label={t("canvas.select")} aria-pressed={mode === "pointer"} onClick={() => setMode("pointer")}>
+                <MousePointer2 size="md" />
+              </button>
+              <button className={mode === "pan" ? "is-active" : undefined} type="button" data-tooltip={t("canvas.pan")} aria-label={t("canvas.pan")} aria-pressed={mode === "pan"} onClick={() => setMode("pan")}>
+                <Hand size="md" />
+              </button>
+              <span className="canvas-toolbar-separator" aria-hidden="true" />
+            </>
+          )}
+          <ZoomMenu />
+        </div>
         {/* Always there, even on a brand-new blank canvas, so people can name or add boards right away. */}
         {data && ((board && current) || (!data.boards.length && !data.issues.length)) && (
           <div className="canvas-board-picker">
