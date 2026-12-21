@@ -178,8 +178,8 @@ export function browserMayAsk(request: IncomingMessage): boolean {
   // Same-origin only: an Origin, when sent, must be the address the page came from.
   if (!sameOriginHeader(request)) return false;
   // Changes need the header: a cross-site page can't send it without a CORS preflight the engine never approves.
-  // Reads may come from <img>, which can't send it.
-  return request.method === "GET" || request.headers[WEB_HEADER] === "1";
+  // Reads may come from <img> or <video> / HEAD probes, which can't send custom headers.
+  return request.method === "GET" || request.method === "HEAD" || request.headers[WEB_HEADER] === "1";
 }
 
 export function readCookie(request: IncomingMessage, name: string): string | undefined {

@@ -693,6 +693,7 @@ function Workspace({
   const canvasShown = narrow ? phoneBeside.current === "canvas" : shownPanels!.includes("canvas");
   const assetsShown = narrow ? phoneActive === "assets" : shownPanels!.includes("assets");
   const filesShown = narrow ? phoneActive === "files" : shownPanels!.includes("files");
+  const playtestShown = narrow ? phoneActive === "playtest" : shownPanels!.includes("playtest");
   assetsShownRef.current = assetsShown;
   filesShownRef.current = filesShown;
   // Opening or switching back to Assets or Code re-reads immediately so files and Git changes are fresh on entry.
@@ -970,7 +971,7 @@ function Workspace({
       </Suspense>
     ),
     design: () => design.content,
-    playtest: () => <PlaytestPanel root={project.root} playtests={playtests} error={playError} playing={playing} onPlaytest={() => void playtestNow()} onAsk={askPlaytest} />,
+    playtest: () => <PlaytestPanel root={project.root} playtests={playtests} error={playError} playing={playing} visible={playtestShown} onPlaytest={() => void playtestNow()} onAsk={askPlaytest} />,
     assets: () => (
       <AssetsPanel
         root={project.root}
@@ -1000,6 +1001,7 @@ function Workspace({
         onSelect={setCodeFile}
         onRefresh={loadContents}
         narrow={narrow}
+        visible={filesShown}
         referenced={designReference?.path}
         onReference={handleReference}
         onQuote={handleQuote}
