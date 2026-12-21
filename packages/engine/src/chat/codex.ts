@@ -193,6 +193,7 @@ interface CodexGoal {
   tokensUsed?: number;
   tokenBudget?: number;
   timeUsedSeconds?: number;
+  updatedAt?: number;
 }
 
 const GOAL_STATUS: Record<CodexGoalStatus, { label: string; title: string; stepStatus: "running" | "done" | "failed" }> = {
@@ -216,12 +217,14 @@ function parseCodexGoal(raw: unknown): CodexGoal | undefined {
   const tokensUsed = positiveNumber(goal.tokensUsed);
   const tokenBudget = positiveNumber(goal.tokenBudget);
   const timeUsedSeconds = positiveNumber(goal.timeUsedSeconds);
+  const updatedAt = positiveNumber(goal.updatedAt);
   return {
     objective,
     status,
     ...(tokensUsed ? { tokensUsed } : {}),
     ...(tokenBudget ? { tokenBudget } : {}),
     ...(timeUsedSeconds ? { timeUsedSeconds } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
   };
 }
 
@@ -1398,7 +1401,7 @@ class CodexSession {
         .then(async () => {
           if (this.#threadId !== threadId || this.#permissionSyncSeq !== syncSeq) return;
           await this.#request("thread/settings/update", { threadId, approvalPolicy, sandboxPolicy });
-          if (this.#permissionSyncSeq === syncSeq) this.#appliedPermission = mode;
+          if (this.#threadId === threadId) this.#appliedPermission = mode;
         })
         .catch(() => {});
     }
@@ -1552,7 +1555,31 @@ class CodexSession {
         const goal = parseCodexGoal(params.goal);
         if (!goal) return;
         if (this.#stopWanted && goal.status === "active") return;
-        if (this.#goalSetting && goal.status === "paused") return;
+        if (this.#goal?.updatedAt && goal.updatedAt && goal.updatedAt < this.#goal.updatedAt) return;
+        if (goal.status === "paused" && !this.#stopWanted) {
+          if (this.#goalSetting) return;
+          if (this.#goal?.status === "active" && goal.objective !== this.#goal.objective) return;
+          // A delayed pause notification from a prior stop can arrive after a new goal is active; verify live status
+          // via `thread/goal/get` before ending an active goal wait without a user stop.
+          if (this.#goal?.status === "active" && this.#goalLastTurn && !this.#turn && this.#threadId) {
+            const seq = this.#turnSeq;
+            const waitGen = this.#goalWaitGen;
+            void this.#request("thread/goal/get", { threadId: this.#threadId })
+              .then((reply) => {
+                if (this.#turnSeq !== seq || this.#goalWaitGen !== waitGen || !this.#inTurn || this.#turn || this.#finishing || !this.#goalLastTurn) return;
+                const live = parseCodexGoal(reply.goal);
+                if (live?.status === "active") {
+                  this.#goal = live;
+                  return;
+                }
+                this.#goal = live;
+                if (live) this.#updateGoalStep(live);
+                this.#finishWaitingGoal(this.#stopWanted ? "interrupted" : undefined);
+              })
+              .catch(() => {});
+            return;
+          }
+        }
         this.#goal = goal;
         if (this.#turn || this.#goalStepId || this.#goalLastTurn) {
           this.#goalStepId ??= `goal-${this.#turnSeq}`;
