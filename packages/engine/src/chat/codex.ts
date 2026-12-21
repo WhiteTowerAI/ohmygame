@@ -17,6 +17,7 @@ import { PROJECT_SKILLS, sameSkillFolder, stageSkills } from "../skills/library.
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
+import { formatTokens } from "./describe.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
 import { readCodexPicture, saveCodexPicture } from "../generate/codex-image.ts";
 
@@ -177,6 +178,79 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 const TRANSIENT_TURN_REJECTION = /\b(?:turn\s+(?:already\s+)?(?:in\s+progress|active|running|interrupt(?:ing|ed)?)|active\s+turn|busy|previous\s+turn|still\s+(?:running|finishing|cancelling|interrupting)|expectedTurnId|turn\s+mismatch)\b/i;
 const MISSING_THREAD_REJECTION = /\b(?:thread\s+not\s+found|unknown\s+thread|no\s+such\s+thread|invalid\s+thread|thread\s+(?:closed|expired))\b/i;
+const UNSUPPORTED_GOAL_REJECTION = /\b(?:unknown\s+variant|method\s+not\s+found|doesn't\s+know)\b/i;
+const NO_GOAL_REJECTION = /\bno\s+goal\s+exists\b/i;
+const NIL_THREAD_ID = "00000000-0000-0000-0000-000000000000";
+const GOAL_WAIT_PROBE_MS = 2_500;
+const GOAL_WAIT_FALLBACK_MS = 2_500;
+
+type CodexGoalStatus = "active" | "paused" | "blocked" | "usageLimited" | "budgetLimited" | "complete";
+
+interface CodexGoal {
+  objective: string;
+  status: CodexGoalStatus;
+  tokensUsed?: number;
+  tokenBudget?: number;
+  timeUsedSeconds?: number;
+}
+
+const GOAL_STATUS: Record<CodexGoalStatus, { label: string; title: string; stepStatus: "running" | "done" | "failed" }> = {
+  active: { label: "active", title: "Working on goal", stepStatus: "running" },
+  complete: { label: "complete", title: "Goal complete", stepStatus: "done" },
+  paused: { label: "paused", title: "Goal paused", stepStatus: "done" },
+  blocked: { label: "blocked", title: "Goal blocked", stepStatus: "failed" },
+  usageLimited: { label: "usage limited", title: "Goal paused: usage limit reached", stepStatus: "failed" },
+  budgetLimited: { label: "budget limited", title: "Goal paused: token budget reached", stepStatus: "failed" },
+};
+
+const positiveNumber = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+
+function parseCodexGoal(raw: unknown): CodexGoal | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const goal = raw as Message;
+  const objective = typeof goal.objective === "string" ? goal.objective.trim() : "";
+  const status = typeof goal.status === "string" && goal.status in GOAL_STATUS ? (goal.status as CodexGoalStatus) : undefined;
+  if (!objective || !status) return undefined;
+  const tokensUsed = positiveNumber(goal.tokensUsed);
+  const tokenBudget = positiveNumber(goal.tokenBudget);
+  const timeUsedSeconds = positiveNumber(goal.timeUsedSeconds);
+  return {
+    objective,
+    status,
+    ...(tokensUsed ? { tokensUsed } : {}),
+    ...(tokenBudget ? { tokenBudget } : {}),
+    ...(timeUsedSeconds ? { timeUsedSeconds } : {}),
+  };
+}
+
+function formatGoalDuration(seconds: number): string {
+  const whole = Math.round(seconds);
+  if (whole < 60) return `${whole}s`;
+  const minutes = Math.floor(whole / 60);
+  const rest = whole % 60;
+  if (minutes < 60) return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes ? `${hours}h ${remMinutes}m` : `${hours}h`;
+}
+
+function formatGoalUsage(goal: CodexGoal): string {
+  const parts: string[] = [];
+  if (goal.tokensUsed) {
+    parts.push(goal.tokenBudget ? `${formatTokens(goal.tokensUsed)} / ${formatTokens(goal.tokenBudget)} tokens` : `${formatTokens(goal.tokensUsed)} tokens`);
+  } else if (goal.tokenBudget) {
+    parts.push(`budget ${formatTokens(goal.tokenBudget)} tokens`);
+  }
+  if (goal.timeUsedSeconds) parts.push(formatGoalDuration(goal.timeUsedSeconds));
+  return parts.join(" · ");
+}
+
+function formatGoalSummary(goal: CodexGoal | undefined, prefix = "Goal"): string {
+  if (!goal) return "No goal is set on this chat. Use `/goal <objective>` to start one.";
+  const usage = formatGoalUsage(goal);
+  return `${prefix} (${GOAL_STATUS[goal.status].label}): ${goal.objective}${usage ? `\n${usage}` : ""}`;
+}
 
 /**
  * Runs `ask` against a short-lived read-only `codex app-server` (no model request is made), sharing one process
@@ -249,8 +323,23 @@ async function enabledSkills(request: (method: string, params: Message) => Promi
 }
 
 /**
- * The commands of Codex's own app a chat can use, as its app-server runs them (codex-cli 0.172.0): `/review` is
- * `review/start`, `/compact` is `thread/compact/start`, and `/init` asks for AGENTS.md as its app does.
+ * Probes whether this Codex app-server supports and enables `thread/goal/*` without creating a thread.
+ * A supporting server rejects the nil UUID with "thread not found"; older CLIs reject the method itself
+ * and `features.goals = false` rejects with "goals feature is disabled".
+ */
+async function supportsGoals(request: (method: string, params: Message) => Promise<Message>): Promise<boolean> {
+  try {
+    await request("thread/goal/get", { threadId: NIL_THREAD_ID });
+    return true;
+  } catch (cause) {
+    return MISSING_THREAD_REJECTION.test(cause instanceof Error ? cause.message : String(cause));
+  }
+}
+
+/**
+ * The commands of Codex's own app a chat can use, as its app-server runs them: `/review` is `review/start`,
+ * `/compact` is `thread/compact/start`, `/init` asks for AGENTS.md, and `/goal` (codex-cli 0.177+) runs
+ * `thread/goal/*` when supported and enabled.
  */
 const CODEX_BUILT_INS: ChatCommand[] = [
   { name: "review", description: "Review the code for bugs: the uncommitted changes in a Git project, else the game's code", argument: "[what to look at]" },
@@ -258,20 +347,30 @@ const CODEX_BUILT_INS: ChatCommand[] = [
   { name: "init", description: "Write AGENTS.md: notes on this project for coding agents" },
 ];
 
+const CODEX_GOAL_COMMAND: ChatCommand = {
+  name: "goal",
+  description: "Work autonomously toward a goal until complete, or check, pause, resume, or clear it",
+  argument: "<objective | status | pause | resume | clear>",
+};
+
 const INIT_PROMPT =
   "Write AGENTS.md in the project folder: short notes for coding agents working on this game. Say what the game is, how its code is laid out, how to run and check it (`omg play` playtests it), and the conventions to keep. Keep it under 60 lines. If AGENTS.md is there already, improve it instead.";
 
 /** Codex's `/` commands: its own that work here, then its Skills (one named as a built-in is left out). */
 function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
-  return askingShared(program, first, start, "Skills", async (request) => [
-    ...CODEX_BUILT_INS,
-    ...(await enabledSkills(request, start.cwd))
-      .filter((skill) => !CODEX_BUILT_INS.some((command) => command.name === skill.name))
-      .map((skill) => {
-        const description = [skill.interface?.shortDescription, skill.shortDescription, skill.description].find((text) => typeof text === "string" && text);
-        return { name: String(skill.name), ...(description ? { description: String(description) } : {}) };
-      }),
-  ]);
+  return askingShared(program, first, start, "Skills", async (request) => {
+    const [skills, goals] = await Promise.all([enabledSkills(request, start.cwd), supportsGoals(request)]);
+    const builtIns = goals ? [...CODEX_BUILT_INS, CODEX_GOAL_COMMAND] : CODEX_BUILT_INS;
+    return [
+      ...builtIns,
+      ...skills
+        .filter((skill) => !builtIns.some((command) => command.name === skill.name))
+        .map((skill) => {
+          const description = [skill.interface?.shortDescription, skill.shortDescription, skill.description].find((text) => typeof text === "string" && text);
+          return { name: String(skill.name), ...(description ? { description: String(description) } : {}) };
+        }),
+    ];
+  });
 }
 
 /** Codex's models for this person, from `model/list`. */
@@ -596,6 +695,11 @@ class CodexSession {
   #appliedPermission: ChatPermissionMode;
   /** Resolved `workspaceWrite` SandboxPolicy returned by Codex on thread open/resume, restored when leaving `bypass`. */
   #workspaceSandbox: Message | undefined;
+  /** The thread's current native goal (`thread/goal/*`), and the single in-place step row tracking it during a run. */
+  #goal: CodexGoal | undefined;
+  #goalStepId: string | undefined;
+  #goalLastTurn: Message | undefined;
+  #goalWaitTimer: ReturnType<typeof setTimeout> | undefined;
   readonly #start: StartOptions;
 
   /** `thread`: false for a process that only answers requests, like listing models. */
@@ -672,6 +776,10 @@ class CodexSession {
     if (typeof thread.model === "string") this.#model = thread.model;
     if (thread.collaborationMode?.mode === "plan") this.#mode = "plan";
     if (typeof thread.reasoningEffort === "string") this.#ownEffort = thread.reasoningEffort;
+    if (start.resume && !this.#resumeLost) {
+      const existing = await this.#request("thread/goal/get", { threadId: id }).catch(() => undefined);
+      this.#goal = parseCodexGoal(existing?.goal);
+    }
     this.#sink.session(id);
     return id;
   }
@@ -685,6 +793,8 @@ class CodexSession {
   send(message: UserMessage): void {
     this.#stopWanted = false;
     this.#finishing = false;
+    this.#clearGoalWait();
+    this.#goalStepId = undefined;
     const seq = ++this.#turnSeq;
     this.#retries = 0;
     this.#pendingImages.clear();
@@ -701,8 +811,9 @@ class CodexSession {
         const trimmed = message.text.trim();
         const command = /^\/(\S+)\s*([\s\S]*)$/.exec(trimmed);
         const commandName = command?.[1]!.toLowerCase();
-        const builtIn = commandName && CODEX_BUILT_INS.some((each) => each.name === commandName) ? commandName : undefined;
+        const builtIn = commandName === "goal" || (commandName && CODEX_BUILT_INS.some((each) => each.name === commandName)) ? commandName : undefined;
         if (builtIn === "review" || builtIn === "compact") return await this.#runBuiltIn(threadId, builtIn, command![2]!.trim());
+        if (builtIn === "goal") return await this.#runGoal(threadId, command![2]!.trim(), message, seq);
         const skill = command && !builtIn ? (await enabledSkills((method, params) => this.#request(method, params), this.#cwd).catch(() => [])).find((each) => each.name === command[1]) : undefined;
         if (this.#turnSeq !== seq) return;
         if (this.#stopWanted) return this.#sink.ended({ stopped: true });
@@ -764,27 +875,9 @@ class CodexSession {
             const why = cause instanceof Error ? cause.message : String(cause);
             if (!recoveredThread && MISSING_THREAD_REJECTION.test(why)) {
               recoveredThread = true;
-              const { approvalPolicy, sandbox } = codexPermission(turnPermission);
-              const recoveryModel = this.#model ?? (this.#start.model ? relayModel(this.#start.model) : undefined);
-              const fresh = await this.#request("thread/start", {
-                cwd: this.#cwd,
-                approvalPolicy,
-                sandbox,
-                developerInstructions: withInstructions(INSTRUCTIONS, this.#start),
-                ...(recoveryModel ? { model: recoveryModel } : {}),
-              });
-              const freshId = String(fresh.thread?.id ?? "");
+              const freshId = await this.#recoverThread(turnPermission);
               if (!freshId) throw cause;
               threadId = freshId;
-              this.#threadId = freshId;
-              this.#appliedPermission = turnPermission;
-              if (fresh.sandbox && typeof fresh.sandbox === "object" && (fresh.sandbox as Message).type === "workspaceWrite") {
-                this.#workspaceSandbox = fresh.sandbox as Message;
-              }
-              if (typeof fresh.model === "string") this.#model = fresh.model;
-              this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-              this.#base = this.#total;
-              this.#sink.session(freshId);
               if (!builtIn && !handoff) handoff = this.#start.fallbackHandoff?.() ?? "";
               if (this.#turnSeq !== seq) return;
               if (this.#stopWanted) return this.#sink.ended({ stopped: true });
@@ -830,6 +923,32 @@ class CodexSession {
     })();
   }
 
+  /** Starts a fresh thread when Codex reports the previous thread id is gone. */
+  async #recoverThread(permission: ChatPermissionMode): Promise<string | undefined> {
+    const { approvalPolicy, sandbox } = codexPermission(permission);
+    const recoveryModel = this.#model ?? (this.#start.model ? relayModel(this.#start.model) : undefined);
+    const fresh = await this.#request("thread/start", {
+      cwd: this.#cwd,
+      approvalPolicy,
+      sandbox,
+      developerInstructions: withInstructions(INSTRUCTIONS, this.#start),
+      ...(recoveryModel ? { model: recoveryModel } : {}),
+    });
+    const freshId = String(fresh.thread?.id ?? "");
+    if (!freshId) return undefined;
+    this.#threadId = freshId;
+    this.#goal = undefined;
+    this.#appliedPermission = permission;
+    if (fresh.sandbox && typeof fresh.sandbox === "object" && (fresh.sandbox as Message).type === "workspaceWrite") {
+      this.#workspaceSandbox = fresh.sandbox as Message;
+    }
+    if (typeof fresh.model === "string") this.#model = fresh.model;
+    this.#total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    this.#base = this.#total;
+    this.#sink.session(freshId);
+    return freshId;
+  }
+
   /**
    * `/review` and `/compact`: each runs as a turn of the thread, whose id comes with `turn/started` when the answer
    * has none. A review looks at what the person asks for, else the uncommitted changes (in a Git project) or the code.
@@ -846,6 +965,169 @@ class CodexSession {
       this.#sink.mark?.(this.#turn!);
     }
     if (this.#stopWanted) this.stop();
+  }
+
+  /**
+   * `/goal`: manages the thread's native Codex goal via `thread/goal/get|set|clear`. Setting or resuming an active
+   * goal starts Codex's own multi-turn loop (`turn/started` → `turn/completed` until goal status leaves `"active"`).
+   */
+  async #runGoal(threadId: string, argument: string, message: UserMessage, seq: number): Promise<void> {
+    const errorMessage = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+    const isMissingGoal = (cause: unknown) => {
+      const why = errorMessage(cause);
+      return NO_GOAL_REJECTION.test(why) || MISSING_THREAD_REJECTION.test(why);
+    };
+    const goalRequest = async (method: string, params: Message): Promise<Message> => {
+      try {
+        return await this.#request(method, params);
+      } catch (cause) {
+        const err = cause as Error & { code?: unknown };
+        const why = errorMessage(cause);
+        if (err?.code === -32601 || UNSUPPORTED_GOAL_REJECTION.test(why)) {
+          throw new Error("This version of Codex does not support /goal. Update Codex CLI to use goals.");
+        }
+        if (method === "thread/goal/set" && typeof params.objective === "string" && MISSING_THREAD_REJECTION.test(why)) {
+          const freshId = await this.#recoverThread(this.#permission);
+          if (!freshId) throw cause;
+          threadId = freshId;
+          return await this.#request(method, { ...params, threadId: freshId });
+        }
+        throw cause;
+      }
+    };
+
+    const replyAndEnd = (text: string) => {
+      if (this.#turnSeq !== seq) return;
+      if (this.#stopWanted) return this.#sink.ended({ stopped: true });
+      this.#sink.text(`goal-${seq}`, text);
+      this.#sink.ended({});
+    };
+
+    if (!argument || /^status$/i.test(argument)) {
+      const reply = await goalRequest("thread/goal/get", { threadId }).catch((cause) => {
+        if (MISSING_THREAD_REJECTION.test(errorMessage(cause))) return { goal: null };
+        throw cause;
+      });
+      if (this.#turnSeq !== seq) return;
+      this.#goal = parseCodexGoal(reply.goal);
+      return replyAndEnd(formatGoalSummary(this.#goal));
+    }
+
+    if (/^pause$/i.test(argument)) {
+      const reply = await goalRequest("thread/goal/set", { threadId, status: "paused", origin: "user" }).catch((cause) => {
+        if (isMissingGoal(cause)) return undefined;
+        throw cause;
+      });
+      if (this.#turnSeq !== seq) return;
+      this.#goal = parseCodexGoal(reply?.goal);
+      return replyAndEnd(reply ? formatGoalSummary(this.#goal, "Paused goal") : "No goal is set on this chat.");
+    }
+
+    if (/^clear$/i.test(argument)) {
+      const reply = await goalRequest("thread/goal/clear", { threadId, origin: "user" }).catch((cause) => {
+        if (MISSING_THREAD_REJECTION.test(errorMessage(cause))) return { cleared: false };
+        throw cause;
+      });
+      if (this.#turnSeq !== seq) return;
+      this.#goal = undefined;
+      return replyAndEnd(reply.cleared ? "Cleared the chat goal." : "No goal is set on this chat.");
+    }
+
+    const resuming = /^resume$/i.test(argument);
+    const objective = resuming ? undefined : argument + attachedNote(message, this.#cwd);
+    const prevEnded = this.#ended;
+    const prevGoal = this.#goal;
+    this.#base = this.#total;
+    this.#turn = undefined;
+    this.#goalStepId = `goal-${seq}`;
+    let reply: Message;
+    try {
+      reply = await goalRequest("thread/goal/set", {
+        threadId,
+        ...(objective ? { objective } : {}),
+        status: "active",
+        origin: "user",
+      });
+    } catch (cause) {
+      this.#goalStepId = undefined;
+      if (resuming && isMissingGoal(cause)) {
+        this.#goal = undefined;
+        return replyAndEnd("No goal to resume. Use `/goal <objective>` to start one.");
+      }
+      throw cause;
+    }
+    if (this.#turnSeq !== seq) return;
+    const goal = parseCodexGoal(reply.goal) ?? (objective ? { objective, status: "active" as const } : undefined);
+    // Keep any fresher `thread/goal/updated` notification already handled before this RPC reply settled.
+    if (this.#ended === prevEnded && this.#goal === prevGoal) {
+      this.#goal = goal;
+      if (goal) this.#updateGoalStep(goal);
+    }
+    if (this.#stopWanted) {
+      this.stop();
+      if (!this.#turn && !this.#finishing && this.#ended === prevEnded) {
+        this.#finishTurn({ id: "", status: "interrupted" });
+      }
+      return;
+    }
+    if (!this.#turn && !this.#finishing && this.#ended === prevEnded) {
+      this.#armGoalWait(seq, { id: "", status: "completed" });
+    }
+  }
+
+  #updateGoalStep(goal: CodexGoal): void {
+    if (!this.#goalStepId) return;
+    const { title, stepStatus } = GOAL_STATUS[goal.status];
+    const detail = [goal.objective, formatGoalUsage(goal)].filter(Boolean).join("\n");
+    this.#sink.tool(this.#goalStepId, title, stepStatus, detail);
+  }
+
+  #clearGoalWait(): void {
+    if (this.#goalWaitTimer) {
+      clearTimeout(this.#goalWaitTimer);
+      this.#goalWaitTimer = undefined;
+    }
+    this.#goalLastTurn = undefined;
+  }
+
+  #finishWaitingGoal(overrideStatus?: "interrupted"): void {
+    const last = this.#goalLastTurn;
+    if (!last || this.#turn || this.#finishing) return;
+    this.#clearGoalWait();
+    const turn = overrideStatus ? { ...last, status: overrideStatus } : last;
+    if (overrideStatus) this.#finishTurn(turn);
+    else this.#completeTurn(turn);
+  }
+
+  /**
+   * While a goal stays `"active"` after a turn completes, Codex immediately starts the next continuation turn.
+   * Guard against a dropped or late terminal transition so a chat can never stay stuck in `"working"`.
+   */
+  #armGoalWait(seq: number, lastTurn: Message): void {
+    this.#clearGoalWait();
+    this.#goalLastTurn = lastTurn;
+    const settle = () => {
+      if (this.#turnSeq === seq) this.#finishWaitingGoal();
+    };
+    this.#goalWaitTimer = setTimeout(() => {
+      this.#goalWaitTimer = undefined;
+      if (this.#turnSeq !== seq || this.#turn || this.#finishing || !this.#goalLastTurn) return;
+      if (!this.#threadId) return settle();
+      void this.#request("thread/goal/get", { threadId: this.#threadId })
+        .then((reply) => {
+          if (this.#turnSeq !== seq || this.#turn || this.#finishing || !this.#goalLastTurn) return;
+          const live = parseCodexGoal(reply.goal);
+          if (!live || live.status !== "active") {
+            this.#goal = live;
+            if (live) this.#updateGoalStep(live);
+            return settle();
+          }
+          this.#goalWaitTimer = setTimeout(settle, GOAL_WAIT_FALLBACK_MS);
+          this.#goalWaitTimer.unref();
+        })
+        .catch(settle);
+    }, GOAL_WAIT_PROBE_MS);
+    this.#goalWaitTimer.unref();
   }
 
   /** Adds the person's message to the turn running (`turn/steer`): Codex reads it between its steps. */
@@ -885,9 +1167,22 @@ class CodexSession {
   stop(): void {
     this.#stopWanted = true;
     const turnId = this.#turn;
-    if (!turnId) return;
+    const pauseGoal = this.#goal?.status === "active";
+    if (pauseGoal) {
+      this.#goal = { ...this.#goal!, status: "paused" };
+      if (this.#goalStepId) this.#updateGoalStep(this.#goal);
+    }
+    this.#finishWaitingGoal("interrupted");
+    if (!turnId && !pauseGoal) return;
     const pending = this.#ready
-      .then((initialThreadId) => this.#request("turn/interrupt", { threadId: this.#threadId ?? initialThreadId, turnId }))
+      .then(async (initialThreadId) => {
+        const threadId = this.#threadId ?? initialThreadId;
+        if (!threadId) return;
+        await Promise.allSettled([
+          ...(pauseGoal ? [this.#request("thread/goal/set", { threadId, status: "paused", origin: "user" })] : []),
+          ...(turnId ? [this.#request("turn/interrupt", { threadId, turnId })] : []),
+        ]);
+      })
       .then(
         () => {},
         () => {},
@@ -899,6 +1194,7 @@ class CodexSession {
   }
 
   close(): Promise<void> {
+    this.#clearGoalWait();
     return this.#process.close();
   }
 
@@ -944,12 +1240,35 @@ class CodexSession {
       case "item/completed":
         return this.#item(params.item ?? {}, message.method === "item/completed");
       case "turn/started":
-        // A turn the answer didn't name (a compaction's).
+        if (this.#stopWanted && typeof params.turn?.id === "string" && this.#threadId) {
+          void this.#request("turn/interrupt", { threadId: this.#threadId, turnId: params.turn.id }).catch(() => {});
+          return;
+        }
+        this.#clearGoalWait();
+        // A turn the answer didn't name (compaction or goal continuation).
         if (!this.#turn && typeof params.turn?.id === "string") {
           this.#turn = params.turn.id;
           this.#sink.mark?.(this.#turn!);
         }
         return;
+      case "thread/goal/updated": {
+        const goal = parseCodexGoal(params.goal);
+        if (!goal) return;
+        if (this.#stopWanted && goal.status === "active") return;
+        this.#goal = goal;
+        if (this.#turn || this.#goalStepId || this.#goalLastTurn) {
+          this.#goalStepId ??= `goal-${this.#turnSeq}`;
+          this.#updateGoalStep(goal);
+        }
+        if (goal.status !== "active") this.#finishWaitingGoal();
+        return;
+      }
+      case "thread/goal/cleared": {
+        this.#goal = undefined;
+        if (this.#goalStepId) this.#sink.tool(this.#goalStepId, "Goal cleared", "done");
+        this.#finishWaitingGoal();
+        return;
+      }
       case "turn/plan/updated":
         return this.#sink.todos?.(`todos-${params.turnId}`, todoList(params.plan, "step"));
       case "account/rateLimits/updated":
@@ -980,25 +1299,38 @@ class CodexSession {
         const turn: Message = params.turn ?? {};
         if (turn.id && this.#turn && turn.id !== this.#turn) return;
         if (this.#finishing) return;
-        this.#finishing = true;
-        const seq = this.#turnSeq;
-        const deliveries =
-          turn.status === "completed"
-            ? [...this.#asyncQuestions.values()].map((entry) => entry.delivery).filter((delivery): delivery is Promise<void> => Boolean(delivery))
-            : [];
-        if (deliveries.length || this.#pendingImages.size) {
-          void Promise.allSettled([...deliveries, ...this.#pendingImages.values()]).then(() => {
-            if (this.#turnSeq === seq) this.#finishTurn(turn);
-          });
+        if (turn.status === "completed" && this.#goal?.status === "active" && !this.#stopWanted) {
+          this.#flushAsyncQuestions();
+          this.#turn = undefined;
+          this.#ended = turn.id;
+          this.#streamed.clear();
+          this.#armGoalWait(this.#turnSeq, turn);
           return;
         }
-        this.#finishTurn(turn);
+        this.#completeTurn(turn);
         return;
       }
     }
   }
 
-  #finishTurn(turn: Message): void {
+  #completeTurn(turn: Message): void {
+    if (this.#finishing) return;
+    this.#finishing = true;
+    const seq = this.#turnSeq;
+    const deliveries =
+      turn.status === "completed"
+        ? [...this.#asyncQuestions.values()].map((entry) => entry.delivery).filter((delivery): delivery is Promise<void> => Boolean(delivery))
+        : [];
+    if (deliveries.length || this.#pendingImages.size) {
+      void Promise.allSettled([...deliveries, ...this.#pendingImages.values()]).then(() => {
+        if (this.#turnSeq === seq) this.#finishTurn(turn);
+      });
+      return;
+    }
+    this.#finishTurn(turn);
+  }
+
+  #flushAsyncQuestions(): void {
     // Open async questions close with the turn; leave their message text readable in the chat.
     for (const [id, entry] of this.#asyncQuestions) {
       if (entry.state === "answered" || entry.state === "fallback") continue;
@@ -1007,7 +1339,13 @@ class CodexSession {
       if (fallback.trim()) this.#sink.text(id, fallback);
     }
     this.#asyncQuestions.clear();
+  }
+
+  #finishTurn(turn: Message): void {
+    this.#clearGoalWait();
+    this.#flushAsyncQuestions();
     this.#pendingImages.clear();
+    this.#goalStepId = undefined;
     this.#turn = undefined;
     this.#ended = turn.id;
     this.#finishing = false;

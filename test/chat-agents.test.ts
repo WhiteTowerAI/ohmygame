@@ -141,6 +141,7 @@ const AGENTS = [
       { name: "review", description: expect.stringContaining("Review the code"), argument: "[what to look at]" },
       { name: "compact", description: "Free up context by summarizing the conversation so far" },
       { name: "init", description: expect.stringContaining("AGENTS.md") },
+      { name: "goal", description: expect.stringContaining("goal"), argument: "<objective | status | pause | resume | clear>" },
       { name: "wave", description: "Waves back" },
       // OhMyGame's own, from the folder the chat adds.
       { name: "ohmygame", description: OHMYGAME_SKILL },
@@ -399,6 +400,80 @@ describe.each(AGENTS)("$title", (agent) => {
     await client.run("chat_answer", { question: init.question.id, answer: "no" });
     await init.finish();
     expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Write AGENTS.md in the project folder');
+
+    // `/goal`: native `thread/goal/*` lifecycle (status, multi-turn completion, blocked, stop-to-pause, resume, clear).
+    expect(texts((await send("/goal")).items)).toEqual(["user:/goal", "agent:No goal is set on this chat. Use `/goal <objective>` to start one."]);
+    expect(texts((await send("/goal resume")).items)).toEqual(["user:/goal resume", "agent:No goal to resume. Use `/goal <objective>` to start one."]);
+
+    const completedGoal = await send("/goal polish the boss fight");
+    expect(texts(completedGoal.items)).toEqual([
+      "user:/goal polish the boss fight",
+      "tool:Goal complete",
+      "agent:Goal step 1: polish the boss fight",
+      "agent:Goal step 2: done.",
+    ]);
+    const goalUsage = completedGoal.items.find((item) => item.kind === "usage");
+    expect(goalUsage).toMatchObject({ kind: "usage", usage: { input: 400, output: 100, cacheRead: 1600 } });
+    expect(texts((await send("/goal status")).items).at(-1)).toMatch(/^agent:Goal \(complete\): polish the boss fight/);
+
+    const blockedGoal = await send("/goal block until art arrives");
+    expect(blockedGoal.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Goal blocked", status: "failed" }));
+    expect(texts(blockedGoal.items).at(-1)).toBe("agent:Blocked on: block until art arrives");
+
+    // Stopping an active goal pauses it; control `/goal` subcommands stay clean of the interrupted note,
+    // and the next normal message runs once instead of re-entering the goal loop.
+    const slowResponse = await client.call("chat_send", { text: "/goal slow build all levels" }, { wait: 200 });
+    expect("job" in slowResponse).toBe(true);
+    for (let tries = 0; tries < 250; tries++) {
+      const shown = ((await client.run("chat_show")).data as { items: ChatItem[] }).items;
+      if (shown.some((item) => item.kind === "agent" && item.text.startsWith("1\n"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await client.run("chat_stop");
+    const stoppedJob = await client.job((slowResponse as { job: JobState }).job.id, 10_000);
+    expect("result" in stoppedJob).toBe(true);
+    const stoppedItems = ((stoppedJob as { result: { data: Turn } }).result.data).items;
+    expect(stoppedItems).toContainEqual(expect.objectContaining({ kind: "tool", title: "Goal paused", status: "done" }));
+    expect(texts((await send("/goal pause")).items).at(-1)).toMatch(/^agent:Paused goal \(paused\): slow build all levels/);
+    const normalAfterStop = await send("just say hi");
+    expect(texts(normalAfterStop.items)).toEqual([
+      "user:just say hi",
+      expect.stringContaining("agent:You said: just say hi"),
+    ]);
+
+    // `/goal resume` reactivates the paused goal and accepts mid-turn steering (`now: true`).
+    const resumedResponse = await client.call("chat_send", { text: "/goal resume" }, { wait: 200 });
+    expect("job" in resumedResponse).toBe(true);
+    for (let tries = 0; tries < 250; tries++) {
+      const shown = ((await client.run("chat_show")).data as { items: ChatItem[] }).items;
+      const lastUser = shown.findLastIndex((item) => item.kind === "user");
+      if (shown.slice(lastUser + 1).some((item) => item.kind === "agent" && item.text.startsWith("1\n"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const steered = (await client.run("chat_send", { text: "finish up", now: true })).data as Turn;
+    expect(steered.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Goal complete", status: "done" }));
+    expect(texts(steered.items).at(-1)).toBe("agent:Goal steered: finish up");
+    await client.job((resumedResponse as { job: JobState }).job.id, 10_000);
+
+    expect(texts((await send("/goal clear")).items)).toEqual(["user:/goal clear", "agent:Cleared the chat goal."]);
+    expect(texts((await send("/goal clear")).items)).toEqual(["user:/goal clear", "agent:No goal is set on this chat."]);
+  });
+
+  test.runIf(agent.name === "codex")("omits /goal when CLI lacks or disables thread/goal/* and reports a clear error if typed", async () => {
+    for (const [mode, expectedError] of [
+      ["unsupported", /does not support \/goal/i],
+      ["disabled", /goals feature is disabled/i],
+    ] as const) {
+      process.env.FAKE_CODEX_NO_GOALS = mode;
+      try {
+        const listed = await client.run("chat_commands", { agent: "codex" });
+        const names = ((listed.data as { commands: { name: string }[] }).commands).map((each) => each.name);
+        expect(names).not.toContain("goal");
+        await expect(client.run("chat_send", { agent: "codex", text: "/goal finish level 1" })).rejects.toThrow(expectedError);
+      } finally {
+        delete process.env.FAKE_CODEX_NO_GOALS;
+      }
+    }
   });
 
   test("gets OhMyGame's Skill, starred plugins' and the ones for every project, but not unstarred plugins' or one the project turns off", async () => {
