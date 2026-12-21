@@ -482,9 +482,18 @@ function GameCard({
 }
 
 function Avatar({ name, url, large = false }: { name: string; url?: string; large?: boolean }) {
+  const [brokenUrl, setBrokenUrl] = useState<string>();
   const className = `community-avatar${large ? " is-large" : ""}`;
-  return url ? (
-    <img className={className} src={url} alt="" />
+  return url && brokenUrl !== url ? (
+    <img
+      className={className}
+      src={url}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setBrokenUrl(url)}
+    />
   ) : (
     <span className={className} aria-hidden="true">
       {name.trim().charAt(0).toUpperCase()}

@@ -93,6 +93,10 @@ export default defineConfig({
       : []),
   ],
   server: {
+    // Match the engine's serveApp (packages/engine/src/core/web.ts) so external images don't receive a localhost Referer in dev.
+    headers: {
+      "Referrer-Policy": "no-referrer",
+    },
     proxy: {
       // The engine only takes its own origin; the proxy speaks as the engine's.
       "/v1": { target: engine, changeOrigin: true, headers: { origin: engine } },
