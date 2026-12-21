@@ -28,7 +28,7 @@ import { fileProtection, type FileTarget, useFileActions } from "./code-actions.
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "../ui/index.ts";
 import { ModelView, viewable } from "./model-view.tsx";
-import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
+import { VideoFileView } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
 import { affectedLazyDirs, fileChangeTouchesPath } from "./project-refresh.ts";
@@ -124,6 +124,7 @@ export function CodePanel({
   onSelect,
   onRefresh,
   narrow,
+  visible = true,
   referenced,
   onReference,
   onQuote,
@@ -142,6 +143,7 @@ export function CodePanel({
   onSelect: (path: string | undefined) => void;
   onRefresh: () => void;
   narrow: boolean;
+  visible?: boolean;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
   onQuote?: (text: string) => void;
@@ -710,6 +712,7 @@ export function CodePanel({
               root={root}
               file={file}
               knownFiles={knownFiles ?? ownKnownFiles}
+              visible={visible}
               onOpen={(path) => onSelect(path)}
               referenced={referenced}
               onReference={onReference}
@@ -776,16 +779,11 @@ function treeRows(
 }
 
 /** One file as OhMyGame's code panel shows it. */
-/** A video in the code panel, as OhMyGame's: it plays and trims in place; the kept part is saved beside it and opened. */
-function FileVideo({ root, path, url, onSaved }: { root: string; path: string; url: string; onSaved: (path: string) => void }) {
-  const load = useCallback(() => videoFile(url, path), [url, path]);
-  return <VideoTrimmer url={url} label={nameOf(path)} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />;
-}
-
 function FileView({
   root,
   file,
   knownFiles,
+  visible = true,
   onOpen,
   referenced,
   onReference,
@@ -795,6 +793,7 @@ function FileView({
   root: string;
   file: ProjectFile;
   knownFiles?: ReadonlySet<string>;
+  visible?: boolean;
   onOpen: (path: string) => void;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
@@ -847,7 +846,13 @@ function FileView({
   if (media)
     return (
       <div className="workspace-media-preview">
-        {media === "image" ? <img src={url} alt={nameOf(file.path)} /> : media === "audio" ? <audio src={url} controls /> : <FileVideo root={root} path={file.path} url={url} onSaved={onOpen} />}
+        {media === "image" ? (
+          <img src={url} alt={nameOf(file.path)} />
+        ) : media === "audio" ? (
+          <audio src={url} controls />
+        ) : (
+          <VideoFileView key={url} root={root} path={file.path} url={url} visible={visible} onSaved={onOpen} />
+        )}
       </div>
     );
   if (viewable(file.path))

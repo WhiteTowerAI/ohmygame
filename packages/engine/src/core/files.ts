@@ -74,6 +74,46 @@ export function isSafeMedia(file: string): boolean {
   return Boolean(type && (type.startsWith("audio/") || type.startsWith("video/") || (type.startsWith("image/") && type !== "image/svg+xml")));
 }
 
+const CLIENT_DISCONNECT_CODES = new Set(["ERR_STREAM_PREMATURE_CLOSE", "ECONNRESET", "EPIPE", "ERR_STREAM_DESTROYED"]);
+
+function isClientDisconnectError(cause: unknown): boolean {
+  const code = (cause as { code?: unknown } | null)?.code;
+  return typeof code === "string" && CLIENT_DISCONNECT_CODES.has(code);
+}
+
+/** RFC 9110 §13.1.5: `If-Range` matches only a strong ETag or an identical HTTP-date `Last-Modified`. */
+function ifRangeMatches(header: string | undefined, headers: Record<string, string | number>): boolean {
+  if (!header) return true;
+  const trimmed = header.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('"') || trimmed.startsWith('W/"')) {
+    if (trimmed.startsWith('W/"')) return false;
+    const etag = typeof headers.etag === "string" ? headers.etag.trim() : undefined;
+    return Boolean(etag && !etag.startsWith("W/") && etag === trimmed);
+  }
+  const lastModified = typeof headers["last-modified"] === "string" ? headers["last-modified"].trim() : undefined;
+  if (!lastModified) return false;
+  if (trimmed === lastModified) return true;
+  const given = Date.parse(trimmed);
+  const current = Date.parse(lastModified);
+  return Number.isFinite(given) && Number.isFinite(current) && given === current;
+}
+
+async function pipeFile(file: string, response: ServerResponse, request?: IncomingMessage, range?: { start: number; end: number }): Promise<void> {
+  const stream = range ? createReadStream(file, range) : createReadStream(file);
+  let sourceError = false;
+  stream.on("error", (err) => {
+    if (!isClientDisconnectError(err)) sourceError = true;
+  });
+  try {
+    await pipeline(stream, response);
+  } catch (cause) {
+    const clientGone = response.closed || response.destroyed || Boolean(response.socket?.destroyed || request?.destroyed || request?.aborted);
+    if (!sourceError && !response.writableFinished && clientGone && isClientDisconnectError(cause)) return;
+    throw cause;
+  }
+}
+
 /** Streams `file` over HTTP, honoring a single byte `Range` request (needed by WebKit audio/video playback). */
 export async function streamFile(
   file: string,
@@ -83,18 +123,25 @@ export async function streamFile(
   request?: IncomingMessage,
   headers?: Record<string, string>,
 ): Promise<void> {
+  const normalizedHeaders = headers
+    ? Object.fromEntries(Object.entries(headers).map(([key, value]) => [key.toLowerCase(), value]))
+    : undefined;
   const baseHeaders: Record<string, string | number> = {
     "content-type": contentType,
     "accept-ranges": "bytes",
     "cache-control": "no-store",
-    ...headers,
+    ...normalizedHeaders,
   };
   if (request?.method === "HEAD") {
     response.writeHead(200, { ...baseHeaders, "content-length": size });
     response.end();
     return;
   }
-  const range = typeof request?.headers.range === "string" ? /^bytes=(\d*)-(\d*)$/.exec(request.headers.range.trim()) : null;
+  const ifRange = typeof request?.headers["if-range"] === "string" ? request.headers["if-range"] : undefined;
+  const range =
+    typeof request?.headers.range === "string" && ifRangeMatches(ifRange, baseHeaders)
+      ? /^bytes=(\d*)-(\d*)$/.exec(request.headers.range.trim())
+      : null;
   if (range && size > 0 && (range[1] || range[2])) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
     const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
@@ -108,11 +155,11 @@ export async function streamFile(
       "content-range": `bytes ${start}-${end}/${size}`,
       "content-length": end - start + 1,
     });
-    await pipeline(createReadStream(file, { start, end }), response);
+    await pipeFile(file, response, request, { start, end });
     return;
   }
   response.writeHead(200, { ...baseHeaders, "content-length": size });
-  await pipeline(createReadStream(file), response);
+  await pipeFile(file, response, request);
 }
 
 /** RFC 9110 weak comparison for `If-None-Match` against `etag`. */
@@ -215,7 +262,7 @@ export async function serveFile(
     const version = `${mtime}-${info.size}`;
     const etag = `W/"${info.size}-${mtime}"`;
     const cacheControl = parsed.searchParams.get("v") === version ? "private, max-age=31536000, immutable" : "private, no-cache";
-    const cachingHeaders = { ...options.headers, etag, "cache-control": cacheControl };
+    const cachingHeaders = { ...options.headers, etag, "last-modified": new Date(mtime).toUTCString(), "cache-control": cacheControl };
     if (etagMatches(options.request?.headers["if-none-match"], etag)) {
       response.writeHead(304, cachingHeaders);
       response.end();

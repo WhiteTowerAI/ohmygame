@@ -13,7 +13,7 @@ import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, Messag
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
-import { useMediaThumbnail } from "../media-thumbnails.ts";
+import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
 import type { useFileActions } from "./code-actions.tsx";
 import { intoProject } from "./media-picker.tsx";
@@ -316,11 +316,55 @@ function outcome(playtest: Playtest): { text: string; tone: string; problems: st
   return { text: t("playtest.clean"), tone: "is-success", problems };
 }
 
+/** Playtest recording player with explicit decoder teardown, foreground priority, and pause when hidden. */
+function PlaytestVideo({ src, poster, visible }: { src: string; poster?: string; visible: boolean }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  useVideoLifecycle(videoRef, src);
+  useForegroundVideo(visible && playing);
+  useEffect(() => {
+    if (!visible) videoRef.current?.pause();
+  }, [visible]);
+
+  return (
+    <video
+      key={src}
+      ref={videoRef}
+      className="playtest-video"
+      src={src}
+      poster={poster}
+      controls
+      playsInline
+      preload="metadata"
+      aria-label={t("playtest.recording")}
+      onPlay={() => setPlaying(true)}
+      onPause={() => setPlaying(false)}
+      onEnded={() => setPlaying(false)}
+    />
+  );
+}
+
 /**
  * The playtests kept, newest first: the one chosen with all its screenshots and its recording. An AI playtest is often
  * several runs of `omg play`, so each can be looked at; a new one is shown unless the person explicitly selected an older run.
  */
-export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onAsk }: { root: string; playtests: Playtest[] | undefined; error?: string; playing: boolean; onPlaytest: () => void; onAsk: () => void }) {
+export function PlaytestPanel({
+  root,
+  playtests,
+  error,
+  playing,
+  visible = true,
+  onPlaytest,
+  onAsk,
+}: {
+  root: string;
+  playtests: Playtest[] | undefined;
+  error?: string;
+  playing: boolean;
+  visible?: boolean;
+  onPlaytest: () => void;
+  onAsk: () => void;
+}) {
   const [chosen, setChosen] = useState<string>();
   if (playtests === undefined) return null;
   // AI playtest: the chat's agent plays it, as the game toolbar's button asks; the quick check needs no agent.
@@ -378,15 +422,11 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
       </div>
       {error && <p className="playtest-problems is-danger">{error}</p>}
       {playtest.video && (
-        <video
+        <PlaytestVideo
           key={playtest.video}
-          className="playtest-video"
           src={fileUrl(root, playtest.video)}
           poster={playtest.screenshots.length ? fileUrl(root, playtest.screenshots.at(-1)!) : undefined}
-          controls
-          playsInline
-          preload="metadata"
-          aria-label={t("playtest.recording")}
+          visible={visible}
         />
       )}
       <div className="playtest-shots">

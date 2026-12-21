@@ -8,6 +8,7 @@ import { formatDuration } from "./format.ts";
 import { Download, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { RevealFileButton } from "./image-viewer.tsx";
+import { useForegroundVideo, useVideoLifecycle } from "./media-thumbnails.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
 import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, IconButton, type MenuEntry } from "./ui/index.ts";
 import { canTrim, trimVideo, trimmedVideoType, type VideoTrim } from "./video-trim.ts";
@@ -18,18 +19,20 @@ export function VideoTrimmer({
   url,
   label,
   loadSource,
+  visible = true,
   onSave,
   onCancel,
   onBusyChange,
 }: {
   url: string;
   label: string;
-  loadSource: () => Promise<Blob>;
+  loadSource: (signal?: AbortSignal) => Promise<Blob>;
+  visible?: boolean;
   onSave: (video: Blob, trim: VideoTrim) => Promise<void>;
   onCancel?: () => void;
   onBusyChange?: (busy: boolean) => void;
 }) {
-  const { file, trim, setTrim, saving, error, save } = useVideoTrimSave(
+  const { trim, setTrim, saving, error, save } = useVideoTrimSave(
     loadSource,
     onSave,
   );
@@ -43,12 +46,13 @@ export function VideoTrimmer({
 
   return (
     <VideoTrimEditor
+      key={url}
       url={url}
       label={label}
-      loadSource={file}
       trim={trim}
       onTrimChange={setTrim}
       disabled={isSaving}
+      visible={visible}
       renderFooter={({ trim: selected, changed, reset, pause }) => (
         <div className="video-trimmer-footer">
           <span className="video-trimmer-summary" aria-live="polite">
@@ -113,10 +117,10 @@ export function VideoTrimmer({
  * in `onSave` cannot, so `saving.uploading` marks when Cancel stops working.
  */
 export function useVideoTrimSave(
-  loadSource: () => Promise<Blob>,
+  loadSource: (signal?: AbortSignal) => Promise<Blob>,
   onSave: (video: Blob, trim: VideoTrim) => Promise<void>,
 ) {
-  const source = useRef<Promise<Blob> | undefined>(undefined);
+  const source = useRef<{ load: (signal?: AbortSignal) => Promise<Blob>; blob: Blob } | undefined>(undefined);
   const pending = useRef(false);
   const [trim, setTrim] = useState<VideoTrim>();
   const [saving, setSaving] = useState<{
@@ -126,7 +130,12 @@ export function useVideoTrimSave(
   }>();
   const [error, setError] = useState<string>();
   const file = useCallback(
-    () => (source.current ??= loadSource()),
+    async (signal?: AbortSignal) => {
+      if (source.current?.load === loadSource) return source.current.blob;
+      const blob = await loadSource(signal);
+      if (!signal?.aborted) source.current = { load: loadSource, blob };
+      return blob;
+    },
     [loadSource],
   );
 
@@ -140,7 +149,7 @@ export function useVideoTrimSave(
     setError(undefined);
     setSaving({ progress: 0, controller });
     try {
-      const video = await trimVideo(await file(), selected, {
+      const video = await trimVideo(await file(controller.signal), selected, {
         signal: controller.signal,
         onProgress: (progress) =>
           setSaving((current) =>
@@ -222,10 +231,147 @@ export async function saveTrimmed(root: string, original: string, video: Blob): 
 }
 
 /** A project's video at `url` for trimming, its kind from its name, which decides what a trim is saved as. */
-export async function videoFile(url: string, path: string): Promise<Blob> {
-  const response = await fetch(url);
+export async function videoFile(url: string, path: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(t("videoTrim.unavailable"));
   return new Blob([await response.blob()], { type: /\.webm$/i.test(path) ? "video/webm" : "video/mp4" });
+}
+
+/** Shared lightweight video stage with explicit decoder teardown, foreground priority, and broken-media fallback. */
+function VideoStage({
+  url,
+  name,
+  autoPlay = false,
+  visible = true,
+  broken,
+  onMeta,
+  onError,
+}: {
+  url: string;
+  name: string;
+  autoPlay?: boolean;
+  visible?: boolean;
+  broken: boolean;
+  onMeta: (info: { width: number; height: number; duration?: number }) => void;
+  onError: () => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  useVideoLifecycle(videoRef, broken ? undefined : url);
+  useForegroundVideo(visible && !broken && playing);
+  useEffect(() => {
+    if (!visible) videoRef.current?.pause();
+  }, [visible]);
+
+  return (
+    <div className={`video-viewer-stage${broken ? " is-broken" : ""}`}>
+      {broken ? (
+        <div className="video-viewer-broken">
+          <CategoryMark category="video" size={32} />
+          <span>{t("videoTrim.unavailable")}</span>
+        </div>
+      ) : (
+        <video
+          key={url}
+          ref={videoRef}
+          src={url}
+          controls
+          autoPlay={autoPlay}
+          playsInline
+          preload="metadata"
+          aria-label={name}
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          onEnded={() => setPlaying(false)}
+          onLoadedMetadata={(event) => {
+            const element = event.currentTarget;
+            onMeta({
+              width: element.videoWidth,
+              height: element.videoHeight,
+              duration: Number.isFinite(element.duration) && element.duration >= 0 ? element.duration : undefined,
+            });
+          }}
+          onError={onError}
+        />
+      )}
+    </div>
+  );
+}
+
+function videoMeta(info: { width: number; height: number; duration?: number } | undefined): string {
+  return [
+    info && info.width > 0 && info.height > 0 ? `${info.width} × ${info.height}` : undefined,
+    info?.duration !== undefined ? formatDuration(info.duration) : undefined,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/** Inline video viewer for the Code panel: opens in lightweight native playback mode and switches to VideoTrimmer on demand. */
+export function VideoFileView({
+  root,
+  path,
+  url,
+  visible = true,
+  onSaved,
+}: {
+  root: string;
+  path: string;
+  url: string;
+  visible?: boolean;
+  onSaved: (path: string) => void;
+}) {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const load = useCallback((signal?: AbortSignal) => videoFile(url, path, signal), [url, path]);
+  const [trimmingUrl, setTrimmingUrl] = useState<string>();
+  const [loaded, setLoaded] = useState<{ url: string; width: number; height: number; duration?: number }>();
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const trimming = trimmingUrl === url;
+  const broken = failedUrl === url;
+  const info = loaded?.url === url ? loaded : undefined;
+  const trimSupported = canTrim();
+  const meta = videoMeta(info);
+
+  if (trimming) {
+    return (
+      <VideoTrimmer
+        key={url}
+        url={url}
+        label={name}
+        loadSource={load}
+        visible={visible}
+        onCancel={() => setTrimmingUrl(undefined)}
+        onSave={async (video) => {
+          const saved = await saveTrimmed(root, path, video);
+          setTrimmingUrl(undefined);
+          onSaved(saved);
+        }}
+      />
+    );
+  }
+
+  return (
+    <div className="video-file-viewer">
+      <VideoStage
+        url={url}
+        name={name}
+        visible={visible}
+        broken={broken}
+        onMeta={(next) => setLoaded({ url, ...next })}
+        onError={() => setFailedUrl(url)}
+      />
+      <div className="image-viewer-footer">
+        <span className="image-viewer-size">{meta}</span>
+        <IconButton
+          label={trimSupported ? t("videoTrim.trim") : t("videoTrim.noWebCodecs")}
+          disabled={broken || !trimSupported}
+          onClick={() => setTrimmingUrl(url)}
+        >
+          <Scissors size="md" />
+        </IconButton>
+      </div>
+    </div>
+  );
 }
 
 /** A project's video in a dialog: opens in view mode (like ImageDialog) and switches to VideoTrimmer on demand. */
@@ -252,7 +398,7 @@ export function VideoDialog({
 }) {
   const url = fileUrl(root, path, version);
   const name = path.slice(path.lastIndexOf("/") + 1);
-  const load = useCallback(() => videoFile(url, path), [url, path]);
+  const load = useCallback((signal?: AbortSignal) => videoFile(url, path, signal), [url, path]);
   const [trimmingUrl, setTrimmingUrl] = useState<string>();
   const [loaded, setLoaded] = useState<{ url: string; width: number; height: number; duration?: number }>();
   const [failedUrl, setFailedUrl] = useState<string>();
@@ -264,12 +410,8 @@ export function VideoDialog({
   const info = loaded?.url === url ? loaded : undefined;
   const error = errorState?.url === url ? errorState.text : undefined;
   const trimSupported = canTrim();
-  const meta = [
-    info && info.width > 0 && info.height > 0 ? `${info.width} × ${info.height}` : undefined,
-    info?.duration !== undefined ? formatDuration(info.duration) : undefined,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  useForegroundVideo(true);
+  const meta = videoMeta(info);
   const toolItems: MenuEntry[] = canEdit
     ? tools.map((tool) => ({
         label: tool.title,
@@ -298,8 +440,8 @@ export function VideoDialog({
       title={name}
       nav={!trimming && !busy ? nav : undefined}
       onClose={() => !busy && onClose()}
-      className="image-viewer-dialog"
-      backdropClassName="ui-backdrop-viewer"
+      className="image-viewer-dialog video-viewer-dialog"
+      backdropClassName="ui-backdrop-viewer ui-backdrop-video"
     >
       {trimming ? (
         <VideoTrimmer
@@ -313,34 +455,14 @@ export function VideoDialog({
         />
       ) : (
         <div className="image-viewer">
-          <div className={`video-viewer-stage${broken ? " is-broken" : ""}`}>
-            {broken ? (
-              <div className="video-viewer-broken">
-                <CategoryMark category="video" size={32} />
-                <span>{t("videoTrim.unavailable")}</span>
-              </div>
-            ) : (
-              <video
-                key={url}
-                src={url}
-                controls
-                autoPlay
-                playsInline
-                preload="metadata"
-                aria-label={name}
-                onLoadedMetadata={(event) => {
-                  const element = event.currentTarget;
-                  setLoaded({
-                    url,
-                    width: element.videoWidth,
-                    height: element.videoHeight,
-                    duration: Number.isFinite(element.duration) && element.duration >= 0 ? element.duration : undefined,
-                  });
-                }}
-                onError={() => setFailedUrl(url)}
-              />
-            )}
-          </div>
+          <VideoStage
+            url={url}
+            name={name}
+            autoPlay
+            broken={broken}
+            onMeta={(next) => setLoaded({ url, ...next })}
+            onError={() => setFailedUrl(url)}
+          />
           {error && (
             <p className="image-viewer-error" role="alert">
               {error}

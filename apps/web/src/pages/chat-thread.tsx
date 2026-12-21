@@ -19,7 +19,7 @@ import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { stripChatDirectives } from "../markdown-blocks.ts";
-import { useMediaThumbnail } from "../media-thumbnails.ts";
+import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
 import { Button, CategoryMark, Disclosure, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
@@ -1056,11 +1056,51 @@ const MODEL = /\.(?:glb|gltf)$/i;
 type PreviewMediaKind = "audio" | "image" | "video";
 const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : CHECKPOINT_PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
 
-/** Inline diff video player with a bounded poster so macOS WebKit shows a frame before play. */
+/** Inline diff video player: shows a bounded poster when idle and only mounts a live `<video>` on play. */
 function DiffVideoPreview({ src }: { src: string }) {
+  const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const thumb = useMediaThumbnail(videoRef, src, "video", { rootMargin: "160px" });
-  return <video ref={videoRef} className="turn-change-video" src={src} poster={thumb.src} controls playsInline preload="metadata" />;
+  const [playingSrc, setPlayingSrc] = useState<string>();
+  const playing = playingSrc === src;
+  const thumb = useMediaThumbnail(stageRef, src, "video", { rootMargin: "160px", active: !playing });
+  useVideoLifecycle(videoRef, playing ? src : undefined);
+  useForegroundVideo(playing);
+
+  return (
+    <div ref={stageRef} className="turn-change-video-stage">
+      {playing ? (
+        <video
+          key={src}
+          ref={videoRef}
+          className="turn-change-video"
+          src={src}
+          poster={thumb.src}
+          controls
+          autoPlay
+          playsInline
+          preload="metadata"
+          onEnded={() => setPlayingSrc(undefined)}
+        />
+      ) : (
+        <>
+          {thumb.src ? (
+            <img className="turn-change-video" src={thumb.src} alt="" draggable={false} decoding="async" />
+          ) : (
+            <Film size={24} className="canvas-video-mark" aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            className="canvas-video-play"
+            aria-label={t("assets.play")}
+            title={t("assets.play")}
+            onClick={() => setPlayingSrc(src)}
+          >
+            <Play size="md" aria-hidden="true" />
+          </button>
+        </>
+      )}
+    </div>
+  );
 }
 
 /** Inline preview for added, removed, modified, or moved audio/image/video files from their kept checkpoint objects. */

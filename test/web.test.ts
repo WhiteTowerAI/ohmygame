@@ -35,6 +35,7 @@ import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
+import { createEngineServer } from "../packages/engine/src/core/server.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
 import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
 import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -363,6 +364,41 @@ describe("web UI", () => {
 
     const clip = await files(game, "assets/intro.mov");
     expect([clip.status, clip.headers.get("content-type"), await clip.text()]).toEqual([200, "video/quicktime", "MOV"]);
+
+    // HEAD /v1/files works for both bearer and cookie-only requests (needed by poster missing-file probes), returning empty bodies.
+    const cookie = await signIn();
+    const headBearer = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, path: "assets/intro.mov" })}`, {
+      method: "HEAD",
+      headers: { authorization: `Bearer ${engine.token}` },
+    });
+    expect([headBearer.status, headBearer.headers.get("content-type"), headBearer.headers.get("content-length"), headBearer.headers.get("accept-ranges"), await headBearer.text()]).toEqual([
+      200,
+      "video/quicktime",
+      "3",
+      "bytes",
+      "",
+    ]);
+    const headCookie = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, path: "assets/intro.mov" })}`, {
+      method: "HEAD",
+      headers: { cookie },
+    });
+    expect([headCookie.status, headCookie.headers.get("content-length"), await headCookie.text()]).toEqual([200, "3", ""]);
+    const headMissing = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, path: "assets/missing.mov" })}`, {
+      method: "HEAD",
+      headers: { cookie },
+    });
+    expect([headMissing.status, await headMissing.text()]).toEqual([404, ""]);
+
+    // If-Range honors matching Last-Modified (-> 206) and falls back to full 200 on stale dates or weak ETags.
+    const lastModified = clip.headers.get("last-modified");
+    expect(lastModified).toBeTruthy();
+    const validIfRange = await files(game, "assets/intro.mov", {}, { range: "bytes=0-1", "if-range": lastModified! });
+    expect([validIfRange.status, validIfRange.headers.get("content-range"), await validIfRange.text()]).toEqual([206, "bytes 0-1/3", "MO"]);
+    const staleIfRange = await files(game, "assets/intro.mov", {}, { range: "bytes=0-1", "if-range": "Mon, 01 Jan 2024 00:00:00 GMT" });
+    expect([staleIfRange.status, staleIfRange.headers.has("content-range"), await staleIfRange.text()]).toEqual([200, false, "MOV"]);
+    const weakIfRange = await files(game, "assets/intro.mov", {}, { range: "bytes=0-1", "if-range": clip.headers.get("etag")! });
+    expect([weakIfRange.status, weakIfRange.headers.has("content-range"), await weakIfRange.text()]).toEqual([200, false, "MOV"]);
+
     expect((await files(game, "../secret.txt")).status).toBe(404);
     expect((await files(home, "secret.txt")).status).toBe(404);
   });
@@ -437,6 +473,39 @@ describe("web UI", () => {
       await expect(fetch(`${engine.url}/v1/cleared-media`, { headers }).then((response) => response.arrayBuffer())).rejects.toThrow();
     }
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { authorization } })).status).toBe(200);
+  });
+
+  test("client-aborted video Range streams close cleanly without triggering onUnexpectedError", async () => {
+    const big = path.join(home, "clip-4k.mp4");
+    writeFileSync(big, Buffer.alloc(4 * 1024 * 1024, 0x42));
+    const unexpected: unknown[] = [];
+    const { EntryCatalog } = await import("../packages/engine/src/core/catalog.ts");
+    const { EventLog } = await import("../packages/engine/src/core/events.ts");
+    const { Jobs } = await import("../packages/engine/src/core/jobs.ts");
+    const events = new EventLog();
+    const catalog = new EntryCatalog("0.0.0");
+    const jobs = new Jobs(events);
+    const routes = new Map([["files", (_url: URL, res: import("node:http").ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(big, 4 * 1024 * 1024, "video/mp4", res, req)]]);
+    const srv = createEngineServer({ catalog, jobs, events, token: "tok", home, routes, onUnexpectedError: (cause) => unexpected.push(cause) });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port } = srv.address() as { port: number };
+      await new Promise<void>((resolve) => {
+        const req = httpRequest({ host: "127.0.0.1", port, path: "/v1/files", headers: { authorization: "Bearer tok", range: "bytes=0-" } }, (res) => {
+          expect(res.statusCode).toBe(206);
+          res.once("data", () => {
+            req.destroy();
+            resolve();
+          });
+        });
+        req.on("error", () => resolve());
+        req.end();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(unexpected).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 
   test("chat steps: paths keep filenames sharp and shorten deep or external folders; chats from beta.5 get their tools' icons", () => {
@@ -2299,12 +2368,56 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     ]);
 
     // Video poster helpers: reject all-transparent frames, flag uniform fade-ins, preserve small alpha sprites,
-    // choose multi-point poster timestamps, and format durations cleanly.
-    const { classifyFramePixels, videoPosterTimestamps } = await loadTsx<{
+    // choose multi-point poster timestamps, prioritize foreground playback, tear down decoders, and format durations cleanly.
+    const { beginForegroundVideo, classifyFramePixels, releaseVideo, videoPosterTimestamps, waitForegroundVideoIdle } = await loadTsx<{
+      beginForegroundVideo: () => () => void;
       classifyFramePixels: (data: Uint8ClampedArray, width: number, height: number) => { kind: "transparent" | "uniform" | "content"; hasAlpha: boolean };
+      releaseVideo: (video: HTMLVideoElement | null) => void;
       videoPosterTimestamps: (duration: number) => number[];
+      waitForegroundVideoIdle: (signal?: AbortSignal) => Promise<void>;
     }>("../apps/web/src/media-thumbnails.ts");
     const { formatDuration } = await import("../apps/web/src/format.ts");
+
+    // Foreground video gate defers waiters until all foreground holders release, and honors AbortSignal immediately.
+    await expect(waitForegroundVideoIdle()).resolves.toBeUndefined();
+    const releaseA = beginForegroundVideo();
+    const releaseB = beginForegroundVideo();
+    let resumed = false;
+    const waiting = waitForegroundVideoIdle().then(() => {
+      resumed = true;
+    });
+    const abortCtrl = new AbortController();
+    const abortedWait = waitForegroundVideoIdle(abortCtrl.signal);
+    abortCtrl.abort();
+    await expect(abortedWait).rejects.toThrow("Aborted");
+    await Promise.resolve();
+    expect(resumed).toBe(false);
+    releaseA();
+    releaseA(); // idempotent double release must not drop ref-count below B
+    await Promise.resolve();
+    expect(resumed).toBe(false);
+    releaseB();
+    await waiting;
+    expect(resumed).toBe(true);
+
+    // releaseVideo pauses, strips src, and reloads once when loaded; skips load() when already cleared.
+    const calls: string[] = [];
+    let hasSrc = true;
+    const fakeVideo = {
+      pause: () => calls.push("pause"),
+      hasAttribute: (name: string) => name === "src" && hasSrc,
+      get currentSrc() {
+        return hasSrc ? "/v1/files?path=clip.mp4" : "";
+      },
+      removeAttribute: (name: string) => {
+        if (name === "src") hasSrc = false;
+        calls.push(`remove:${name}`);
+      },
+      load: () => calls.push("load"),
+    } as unknown as HTMLVideoElement;
+    releaseVideo(fakeVideo);
+    releaseVideo(fakeVideo);
+    expect(calls).toEqual(["pause", "remove:src", "load", "pause"]);
 
     const w = 32;
     const h = 32;
