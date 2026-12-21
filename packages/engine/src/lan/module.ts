@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import qrcode from "qrcode-generator";
 import { Type } from "typebox";
+import type { DevicesChangedEvent } from "@omg/protocol";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { listenHttp, rememberedHttpPort } from "../core/listen.ts";
@@ -254,6 +255,7 @@ export class Lan implements LanAccess {
   readonly codes: PairCodes;
   readonly #makeServer: () => Server;
   readonly #findAddress: () => string | undefined;
+  readonly #onDevicesChanged: ((event: DevicesChangedEvent) => void) | undefined;
   readonly #listeners: (() => void)[] = [];
   #server: Server | undefined;
   #address: string | undefined;
@@ -261,11 +263,17 @@ export class Lan implements LanAccess {
   #expiryTimer: NodeJS.Timeout | undefined;
   #transition: Promise<void> = Promise.resolve();
 
-  constructor(options: { devices: Devices; makeServer: () => Server; address?: () => string | undefined; codeTtlMs?: number }) {
+  constructor(options: { devices: Devices; makeServer: () => Server; address?: () => string | undefined; codeTtlMs?: number; onDevicesChanged?: (event: DevicesChangedEvent) => void }) {
     this.devices = options.devices;
     this.codes = new PairCodes(options.codeTtlMs);
     this.#makeServer = options.makeServer;
     this.#findAddress = options.address ?? lanAddress;
+    this.#onDevicesChanged = options.onDevicesChanged;
+  }
+
+  /** Publishes the current paired device count and LAN listener state to subscribers. */
+  notifyDevices(): void {
+    this.#onDevicesChanged?.({ count: this.devices.list().length, listening: this.listening });
   }
 
   get url(): string | undefined {
@@ -330,6 +338,7 @@ export class Lan implements LanAccess {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     for (const listener of this.#listeners) listener();
+    this.notifyDevices();
   }
 
   async #startUnlocked(): Promise<string> {
@@ -358,6 +367,7 @@ export class Lan implements LanAccess {
     this.#port = port;
     this.devices.port = this.#port;
     for (const listener of this.#listeners) listener();
+    this.notifyDevices();
     if (this.codes.nextExpiry() !== undefined) this.reconcileIdle();
     return this.url!;
   }
@@ -489,6 +499,7 @@ export function lanEntries(lan: Lan): Entry[] {
         await lan.devices.flush();
         const last = lan.devices.list().length === 0;
         if (last) await lan.stop();
+        else lan.notifyDevices();
         return {
           text: `Unpaired ${device.name}.${last ? " No devices are paired, so the engine stopped listening on the local network." : ""}`,
           data: { device, listening: lan.listening },
