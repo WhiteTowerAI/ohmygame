@@ -2407,6 +2407,180 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(steeredTurns).toHaveLength(1);
     expect(steeredTurns[0]?.user?.id).toBe("u1");
     expect(steeredTurns[0]?.entries).toHaveLength(3);
+
+    // Parallel running step counts, helper failure/plural summaries, async invoke_subagent launch wording,
+    // and approval/questionnaire card keyboard shortcut guards.
+    const { runningStepsSummary, stepsSummary } = await loadTsx<{
+      runningStepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => { label: string } | undefined;
+      stepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => string;
+    }>("../apps/web/src/pages/steps.ts");
+    const { shouldHandleCardShortcut } = await loadTsx<{
+      shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
+    }>("../apps/web/src/pages/chat-thread.tsx");
+
+    const mkTool = (id: string, status: "running" | "done" | "failed", step: Extract<ChatItem, { kind: "tool" }>["step"]): ChatItem & { kind: "tool" } => ({
+      id,
+      at: switchAt,
+      kind: "tool",
+      title: id,
+      status,
+      step,
+    });
+    expect(runningStepsSummary([mkTool("r1", "running", { action: "read", target: "a.ts" })])?.label).toBe("Reading a.ts");
+    expect(
+      runningStepsSummary([
+        mkTool("r1", "running", { action: "read", target: "a.ts" }),
+        mkTool("r2", "running", { action: "command", target: "bun test" }),
+      ])?.label,
+    ).toBe("2 steps running");
+    expect(
+      runningStepsSummary([
+        mkTool("h1", "running", { action: "helper", target: "Art" }),
+        mkTool("h2", "running", { action: "helper", target: "Audio" }),
+      ])?.label,
+    ).toBe("2 helpers working");
+    expect(
+      runningStepsSummary([
+        mkTool("s1", "running", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "running", { action: "helper", name: "start", target: "UI" }),
+      ])?.label,
+    ).toBe("Starting 2 helpers");
+    expect(stepLine(mkTool("hf", "failed", { action: "helper", target: "Art" })).label).toBe("A helper couldn't finish: Art");
+    expect(stepLine(mkTool("hl", "done", { action: "helper", name: "start", target: "Quick Echo" })).label).toBe("Started a helper: Quick Echo");
+    expect(
+      stepsSummary([
+        mkTool("h1", "done", { action: "helper", target: "Art" }),
+        mkTool("h2", "done", { action: "helper", target: "Audio" }),
+      ]),
+    ).toBe("2 helpers finished");
+    expect(
+      stepsSummary([
+        mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "done", { action: "helper", name: "start", target: "UI" }),
+        mkTool("s3", "done", { action: "helper", name: "start", target: "Ads" }),
+      ]),
+    ).toBe("Started 3 helpers");
+
+    await i18n.setLanguage("zh-CN");
+    expect(
+      runningStepsSummary([
+        mkTool("h1", "running", { action: "helper", target: "美术" }),
+        mkTool("h2", "running", { action: "helper", target: "音效" }),
+      ])?.label,
+    ).toBe("2 个助手正在处理");
+    expect(
+      runningStepsSummary([
+        mkTool("s1", "running", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "running", { action: "helper", name: "start", target: "UI" }),
+      ])?.label,
+    ).toBe("正在启动 2 个助手");
+    expect(stepLine(mkTool("hf", "failed", { action: "helper", target: "美术" })).label).toBe("助手未能完成：美术");
+    expect(stepLine(mkTool("hl", "done", { action: "helper", name: "start", target: "SDK" })).label).toBe("已启动助手：SDK");
+    expect(
+      stepsSummary([
+        mkTool("h1", "done", { action: "helper", target: "美术" }),
+        mkTool("h2", "done", { action: "helper", target: "音效" }),
+      ]),
+    ).toBe("2 个助手完成了任务");
+    expect(
+      stepsSummary([
+        mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "done", { action: "helper", name: "start", target: "UI" }),
+      ]),
+    ).toBe("启动了 2 个助手");
+    await i18n.setLanguage("en");
+
+    // Lightweight DOM tree exercising real `instanceof HTMLElement`, `closest`, `contains`, and cross-pane focus isolation.
+    class FakeEl {
+      tagName: string;
+      classes = new Set<string>();
+      attrs = new Map<string, string>();
+      isContentEditable = false;
+      parent: FakeEl | null = null;
+      children: FakeEl[] = [];
+      isConnected = true;
+      ownerDocument: { querySelector: (sel: string) => FakeEl | null; querySelectorAll: (sel: string) => FakeEl[]; defaultView: { getComputedStyle: () => { display: string; visibility: string } } };
+      constructor(tag: string, ownerDocument: FakeEl["ownerDocument"], opts?: { classes?: string[]; attrs?: Record<string, string> }) {
+        this.tagName = tag.toUpperCase();
+        this.ownerDocument = ownerDocument;
+        for (const c of opts?.classes ?? []) this.classes.add(c);
+        for (const [k, v] of Object.entries(opts?.attrs ?? {})) this.attrs.set(k, v);
+      }
+      append(child: FakeEl) {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      matches(selector: string): boolean {
+        return selector.split(",").some((part) => {
+          const s = part.trim();
+          if (s === "[hidden]") return this.attrs.has("hidden");
+          if (s === '[aria-hidden="true"]') return this.attrs.get("aria-hidden") === "true";
+          if (s === "a[href]") return this.tagName === "A" && this.attrs.has("href");
+          if (s.startsWith(".")) return this.classes.has(s.slice(1));
+          if (s.startsWith("[role=")) return this.attrs.get("role") === s.slice(7, -2);
+          return this.tagName === s.toUpperCase();
+        });
+      }
+      closest(selector: string): FakeEl | null {
+        return this.matches(selector) ? this : (this.parent?.closest(selector) ?? null);
+      }
+      contains(node: FakeEl | null): boolean {
+        for (let cur: FakeEl | null = node; cur; cur = cur.parent) if (cur === this) return true;
+        return false;
+      }
+    }
+    vi.stubGlobal("HTMLElement", FakeEl);
+    let modalOpen = false;
+    const cardsInDoc: FakeEl[] = [];
+    const fakeDoc: FakeEl["ownerDocument"] = {
+      querySelector: (sel) => (sel === '[aria-modal="true"]' && modalOpen ? new FakeEl("div", fakeDoc) : null),
+      querySelectorAll: (sel) => (sel === ".questionnaire-card" ? cardsInDoc : []),
+      defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) },
+    };
+    const body = new FakeEl("body", fakeDoc);
+    const mainPane = body.append(new FakeEl("section", fakeDoc, { classes: ["agent-pane"] }));
+    const mainCard = mainPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    const denyBtn = mainCard.append(new FakeEl("button", fakeDoc));
+    const composerInput = mainPane.append(new FakeEl("textarea", fakeDoc));
+    const labPane = body.append(new FakeEl("section", fakeDoc, { classes: ["agent-pane"] }));
+    const labDiv = labPane.append(new FakeEl("div", fakeDoc));
+    const hiddenWrap = body.append(new FakeEl("div", fakeDoc, { attrs: { hidden: "" } }));
+    const hiddenCard = hiddenWrap.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    cardsInDoc.push(mainCard, hiddenCard);
+
+    const makeKey = (over: Record<string, unknown> = {}) =>
+      ({
+        key: "Enter",
+        defaultPrevented: false,
+        repeat: false,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        isComposing: false,
+        keyCode: 13,
+        target: body,
+        ...over,
+      }) as unknown as KeyboardEvent;
+
+    expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: denyBtn }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ key: "y", target: denyBtn }), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: composerInput }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ keyCode: 229 }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ repeat: true }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey(), hiddenCard as unknown as HTMLElement)).toBe(false);
+    // Single visible card must still reject shortcuts originating inside another chat pane (e.g., Skill Lab).
+    expect(shouldHandleCardShortcut(makeKey({ key: "y", target: labDiv }), mainCard as unknown as HTMLElement)).toBe(false);
+    modalOpen = true;
+    expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(false);
+    modalOpen = false;
+    // With two visible cards, body-level shortcuts are ambiguous and rejected while in-pane shortcuts target only that pane.
+    const labCard = labPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    cardsInDoc.push(labCard);
+    expect(shouldHandleCardShortcut(makeKey({ target: body }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

@@ -16,7 +16,7 @@ import { language, t } from "../i18n.ts";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
-import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
+import { coalesceSteps, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { useMediaThumbnail } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
@@ -445,7 +445,12 @@ const Turn = memo(function Turn({
               onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
               onKeyDown={(event) => {
                 if (isComposing(event)) return;
-                if (event.key === "Escape") actions.cancelEdit();
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  actions.cancelEdit();
+                  return;
+                }
                 if (!sendsMessage(event)) return;
                 event.preventDefault();
                 if (itemEditingDraft.trim() && !busy) actions.goBack(item.id, itemEditingDraft.trim());
@@ -1224,10 +1229,10 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
 function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, fileVersions, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
   const steps = foldGenerationWaits(rawSteps);
   const merged = coalesceSteps(steps);
-  const running = steps.findLast((step) => step.status === "running");
-  // On the active frontier: show the running step, or briefly keep the just-finished step visible so fast tools don't
+  const running = runningStepsSummary(steps);
+  // On the active frontier: show the running step(s), or briefly keep the just-finished step visible so fast tools don't
   // vanish in one frame, then morph into "Thinking" after silence (`thinking`). Once the phase ends, show the group summary.
-  const shown = running ? stepLine(running) : latest && !thinking ? stepLine(steps.at(-1)!) : undefined;
+  const shown = running ?? (latest && !thinking ? stepLine(steps.at(-1)!) : undefined);
   const showThinking = !running && thinking;
   const label = showThinking ? t("chat.thinking") : shown?.label ?? stepsSummary(steps);
   const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
@@ -1777,10 +1782,53 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT";
 }
 
+const INTERACTIVE_ACTIVATION_SELECTOR = 'button, summary, a[href], [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="combobox"]';
+
+function isInteractiveActivationTarget(target: EventTarget | null): boolean {
+  return Boolean(target && typeof (target as Element).closest === "function" && (target as Element).closest(INTERACTIVE_ACTIVATION_SELECTOR));
+}
+
+function isCardVisible(card: HTMLElement | null): card is HTMLElement {
+  if (!card || !card.isConnected) return false;
+  if (card.closest('[hidden], [aria-hidden="true"]')) return false;
+  const view = card.ownerDocument?.defaultView;
+  if (view && typeof view.getComputedStyle === "function") {
+    const style = view.getComputedStyle(card);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+  }
+  return true;
+}
+
+/**
+ * Guards window-level shortcuts on approval and questionnaire cards: ignores typing, IME, repeats, open modals,
+ * hidden/background panels, native Enter activation on focused buttons/summaries, and ambiguous multi-card panes.
+ */
+export function shouldHandleCardShortcut(event: KeyboardEvent, card: HTMLElement | null): boolean {
+  if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || isComposing(event)) return false;
+  if (isEditableTarget(event.target)) return false;
+  if (!isCardVisible(card)) return false;
+  const doc = card.ownerDocument ?? (typeof document !== "undefined" ? document : undefined);
+  if (doc?.querySelector('[aria-modal="true"]')) return false;
+  if (event.key === "Enter" && isInteractiveActivationTarget(event.target)) return false;
+  const ownPane = card.closest(".agent-pane");
+  const targetPane = event.target && typeof (event.target as Element).closest === "function" ? (event.target as Element).closest(".agent-pane") : null;
+  // Never let a keystroke inside another chat pane (such as Skill Lab beside main Chat) trigger this card.
+  if (targetPane && ownPane && targetPane !== ownPane) return false;
+  if (doc) {
+    const visibleCards = [...doc.querySelectorAll<HTMLElement>(".questionnaire-card")].filter(isCardVisible);
+    if (visibleCards.length > 1) {
+      const scope = ownPane ?? card;
+      if (!event.target || typeof scope.contains !== "function" || !scope.contains(event.target as Node)) return false;
+    }
+  }
+  return true;
+}
+
 /** `more`: how many other questions wait after this one. */
 export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; more?: number; onAnswer: (question: string, answer: ChatAnswer) => Promise<boolean> }) {
   const asking = approvalOf(item, agentTitle);
   const Icon = confirmIcon(item);
+  const cardRef = useRef<HTMLElement>(null);
   const [sending, setSending] = useState<ChatAnswer | false>(false);
   // Brief guard when a chained approval takes the previous one's place so rapid clicks never auto-approve it.
   const [guarding, setGuarding] = useState(false);
@@ -1805,7 +1853,7 @@ export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatI
   replyRef.current = reply;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      if (!shouldHandleCardShortcut(event, cardRef.current)) return;
       const key = event.key.toLowerCase();
       if (key === "y" || event.key === "Enter") {
         event.preventDefault();
@@ -1822,7 +1870,7 @@ export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatI
     return () => removeEventListener("keydown", onKeyDown);
   }, [item.always]);
   return (
-    <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
+    <section ref={cardRef} className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
       <header>
         <Icon size="sm" aria-hidden="true" />
         <strong>{asking.title}</strong>
@@ -1876,6 +1924,7 @@ const drafts = new Map<string, { index: number; picked: ChatQuestionAnswers; own
  * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
  */
 export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
+  const cardRef = useRef<HTMLElement>(null);
   const draftKey = `${chatId}:${item.id}`;
   const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? { index: 0, picked: {}, own: {}, writing: {} });
   const [sending, setSending] = useState(false);
@@ -1916,7 +1965,7 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
   keysRef.current = { draft, index, last, question, picked, sending, answered, update, send };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      if (!shouldHandleCardShortcut(event, cardRef.current)) return;
       const state = keysRef.current;
       if (state.sending) return;
       if (event.key >= "1" && event.key <= "9") {
@@ -1955,7 +2004,7 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
     return () => removeEventListener("keydown", onKeyDown);
   }, [item.questions]);
   return (
-    <section className="questionnaire-card" aria-label={t("questionnaire.label")}>
+    <section ref={cardRef} className="questionnaire-card" aria-label={t("questionnaire.label")}>
       <header>
         <div className="questionnaire-title">
           {question.header ? <span className="questionnaire-header">{question.header}</span> : null}
