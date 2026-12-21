@@ -8080,3 +8080,84 @@ textarea.skill-builder-textarea {
 .tool-detail-image.is-pixelated {
   image-rendering: pixelated;
 }
+
+/* Per-version "What's New" dialog (whats-new.tsx) and About highlights. */
+.whats-new .ui-dialog-body {
+  gap: var(--space-4);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+}
+
+.whats-new-release {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.whats-new-release + .whats-new-release {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-hairline);
+}
+
+.whats-new-release-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.whats-new-release-head h3 {
+  margin: 0;
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.whats-new-release-date {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.whats-new .ui-dialog-body ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+.whats-new .ui-dialog-body code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  color: var(--color-text);
+}
+
+.whats-new-more {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.whats-new .ui-dialog-footer {
+  align-items: center;
+}
+
+.whats-new-date {
+  margin-right: auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.settings-changelog-highlights {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-3);
+  padding: 0 0 var(--space-3) 1.2em;
+  border-bottom: 1px solid var(--color-hairline);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}

@@ -36,6 +36,7 @@ import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { excludedFromBundle, MARKET_LIST } from "../packages/engine/src/plugins/bundled.ts";
 import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
+import { writeRepoReleaseNotes } from "./release-notes.ts";
 import { macBundleVersion, signMac } from "./sign.ts";
 
 /** Excludes sourcemaps (`.js.map`, `.d.ts.map`, …) from packaged directories. */
@@ -161,6 +162,7 @@ async function main() {
   );
   writeFileSync(path.join(root, "lib/omg/VERSION"), `${version}\n`);
   writeFileSync(path.join(engine, "defaults.json"), `${JSON.stringify(defaults, null, 2)}\n`);
+  writeRepoReleaseNotes(path.join(engine, "release-notes.json"), version, { strict: false });
   const missing = ["auth.url", "auth.key", "cloud.url"].filter((key) => !(key in defaults));
   if (missing.length) step(`No default for ${missing.join(", ")}, so this package can't sign in, show the community or share until they are set with omg config set. Give OMG_DEFAULT_AUTH_URL, OMG_DEFAULT_AUTH_KEY and OMG_DEFAULT_CLOUD_URL to build one that can.`);
   assertNoSourceMaps(engine);
@@ -338,6 +340,10 @@ ${entries.join("\n")}
       // Windows may name the same folder by its short (8.3) name.
       const ours = windows ? runtime.trim().toLowerCase().endsWith(path.join("lib", "omg", "node.exe")) : runtime.startsWith(packagedNode);
       if (!ours) throw new Error(`The engine runs on something else: ${runtime}`);
+      const releaseNotes = JSON.parse(omg(["release", "notes", "--json"])) as { result: { data: { currentVersion: string; installed: boolean; releases: unknown[] } } };
+      if (releaseNotes.result.data.currentVersion !== version || !releaseNotes.result.data.installed) {
+        throw new Error(`omg release notes reported unexpected version: ${JSON.stringify(releaseNotes.result.data)}`);
+      }
       const settings = omg(["config", "list"]);
       for (const key of Object.keys(defaults)) if (!settings.includes(`${key} = ${defaults[key]}  (default)`)) throw new Error(`${key}'s default is missing:\n${settings}`);
       omg(["new", "smoke"]);

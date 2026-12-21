@@ -233,11 +233,12 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "GET ui" && parts.length === 2 && options.ui) {
       // Capture the event watermark before awaiting the async read so concurrent PUTs are replayed rather than skipped.
       const event = options.events.latest;
-      return send(response, 200, { ok: true, values: await options.ui.all(), event });
+      const ui = await options.ui.snapshot();
+      return send(response, 200, { ok: true, values: ui.values, event, ...(ui.unreadable ? { unreadable: true } : {}) });
     }
     if (route === "PUT ui" && parts.length === 2 && options.ui) {
-      const { values } = await readJsonBody(request);
-      const changed = await options.ui.change(values);
+      const { values, ifValues } = await readJsonBody(request);
+      const changed = await options.ui.change(values, ifValues);
       if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
       return send(response, 200, { ok: true, changed });
     }

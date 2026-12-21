@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { Later } from "../packages/engine/src/chat/later.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
 import { Secret } from "../packages/engine/src/core/secrets.ts";
+import { UiChoices } from "../packages/engine/src/core/ui.ts";
 import { readCustom, saveProvidersState } from "../packages/engine/src/providers/custom.ts";
 import { Devices } from "../packages/engine/src/lan/module.ts";
 import { McpClients } from "../packages/engine/src/mcp/clients.ts";
@@ -15,7 +16,6 @@ import { McpServers } from "../packages/engine/src/mcp/module.ts";
 import { ProviderKeys } from "../packages/engine/src/providers/module.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { install as installSkill, installedIds, recordsAt } from "../packages/engine/src/skills/install.ts";
-import { UiChoices } from "../packages/engine/src/core/ui.ts";
 import { fileProblem } from "../packages/engine/src/core/errors.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
 import { Telemetry } from "../packages/engine/src/core/telemetry.ts";
@@ -33,6 +33,7 @@ const hooks = { due() {}, changed() {}, activity() {}, log() {} };
 /** Each store: its file, and a change that must not write over it (it throws, or writes nothing). */
 const stores: [string, string, () => unknown][] = [
   ["settings", "config.json", () => new Config(home).set("mcp.server", "off")],
+  ["UI choices", "ui.json", () => new UiChoices(home).change({ "omg.language": "en" })],
   ["provider keys", "provider-keys.json", () => new ProviderKeys(home).set("openai", "sk-test")],
   ["search keys", "search-keys.json", () => new WebSearch(home, new Config(home)).setKey("exa", "exa-test")],
   ["custom providers", "providers.json", () => saveProvidersState(home, { custom: [], urls: {}, extraModels: {}, disabled: [], hiddenModels: [] })],

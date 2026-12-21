@@ -12,6 +12,8 @@ import { startEngine } from "../packages/engine/src/index.ts";
 import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
 import { applyUpdate, bySetup, describeUpdateFsError, findStaged, installStaged, isMacApp, macAppUpdateProblem, macPlatformKey, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate, updateEntries } from "../packages/engine/src/update/module.ts";
+import { buildReleaseNotesBundle, parseChangelog, queryReleaseNotes, renderGithubReleaseBody } from "../packages/engine/src/update/changelog-format.ts";
+import { buildRepoReleaseNotes } from "../scripts/release-notes.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
 let temp: string;
@@ -162,7 +164,7 @@ describe("applying an update", () => {
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
       expect(await newest(["http://127.0.0.1:1/", url])).toEqual({ version: "0.3.0", source: url });
       // How much has come, as it comes.
-      const fractions: number[] = [];
+      const fractions: (number | undefined)[] = [];
       const staged = await stageUpdate(root, url, undefined, (fraction) => fractions.push(fraction));
       expect(fractions.at(-1)).toBe(1);
       expect(await installStaged(root, staged)).toBe("0.3.0");
@@ -542,6 +544,112 @@ describe("omg update", () => {
     } finally {
       server.closeAllConnections();
       server.close();
+    }
+  });
+
+  test("expectedVersion pins update targets and installOnExit skips superseded staged packages", async () => {
+    const installDir = path.join(temp, "pin-install", "omg");
+    const home = path.join(temp, "pin-home");
+    layout(installDir, "0.1.0");
+    publish("0.2.0");
+    process.env.OMG_DOWNLOAD_URL = release;
+    const engine = await startEngine({ home, installRoot: installDir });
+    const client = new EngineClient({ url: engine.url, token: engine.token });
+    try {
+      expect((await client.run("update", { check: true })).data).toMatchObject({ latest: "0.2.0", available: true });
+      expect((await client.run("status", {})).data).toMatchObject({
+        updateAvailable: "0.2.0",
+        updateCheck: { state: "checked", checkedAt: expect.any(Number) },
+      });
+      await expect(client.run("update", { download: true, expectedVersion: "0.3.0" })).rejects.toMatchObject({
+        body: { code: "conflict", reason: "version_changed" },
+      });
+      expect((await client.run("update", { download: true, expectedVersion: "0.2.0" })).data).toMatchObject({ downloaded: "0.2.0" });
+
+      // A newer 0.3.0 arrives: status hides 0.2.0 and exit auto-install must not silently apply the superseded 0.2.0.
+      publish("0.3.0");
+      expect((await client.run("update", { check: true })).data).toMatchObject({ latest: "0.3.0", available: true });
+      expect((await client.run("config_set", { key: "update.auto", value: "on" })).data).toMatchObject({ value: "on" });
+    } finally {
+      // Point update.url elsewhere before close so background auto-download doesn't immediately fetch 0.3.0.
+      process.env.OMG_DOWNLOAD_URL = path.join(temp, "gone");
+      await engine.close();
+      delete process.env.OMG_DOWNLOAD_URL;
+    }
+    expect(readFileSync(path.join(installDir, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+  });
+
+  test("release notes bundler validates CHANGELOG.md + highlights.json, enforces byte budgets, and serves bundled release-notes.json", async () => {
+    const repoBundle = buildRepoReleaseNotes(undefined, { strict: true });
+    expect(repoBundle.version).toBe(1);
+    expect(repoBundle.releases.length).toBeGreaterThan(0);
+    expect(repoBundle.releases.length).toBeLessThanOrEqual(6);
+    expect(Buffer.byteLength(JSON.stringify(repoBundle), "utf8")).toBeLessThanOrEqual(64 * 1024);
+    expect(renderGithubReleaseBody(repoBundle.releases[0]!)).toContain("## Highlights");
+
+    const sampleChangelog = [
+      "# Changelog",
+      "",
+      "## [0.4.0] - 2026-12-20",
+      "",
+      "### Added",
+      "- Feature four. ([#4](https://github.com/WhiteTowerAI/ohmygame/pull/4) by @dogxii)",
+      "",
+      "## [0.3.0] - 2026-12-19",
+      "",
+      "### Added",
+      "- Feature three. ([#3](https://github.com/WhiteTowerAI/ohmygame/pull/3) by @dogxii)",
+      "",
+      "## [0.2.0] - 2026-12-18",
+      "",
+      "### Fixed",
+      "- Fix two. ([#2](https://github.com/WhiteTowerAI/ohmygame/pull/2) by @dogxii)",
+    ].join("\n");
+    expect(parseChangelog(sampleChangelog)).toHaveLength(3);
+
+    const highlights = {
+      version: 1,
+      releases: {
+        "0.3.0": { highlights: [{ en: "Three en", "zh-CN": "三" }] },
+        "0.2.0": { highlights: [] },
+      },
+    };
+    const capped = buildReleaseNotesBundle({ appVersion: "0.3.0", changelog: sampleChangelog, highlights, maxReleases: 1, strict: true });
+    expect(capped.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+    expect(capped.coverageAfter).toBe("0.2.0");
+    expect(queryReleaseNotes(capped, { since: "0.1.0", limit: 3, details: false })).toMatchObject({
+      truncated: true,
+      releases: [{ version: "0.3.0", highlights: [{ en: "Three en", "zh-CN": "三" }] }],
+    });
+    expect(queryReleaseNotes(capped, { since: "0.1.0", limit: 3, details: false }).releases[0]!.notes).toBeUndefined();
+
+    expect(() =>
+      buildReleaseNotesBundle({
+        appVersion: "0.3.0",
+        changelog: sampleChangelog,
+        highlights: { version: 1, releases: { "0.3.0": { highlights: [{ en: "Only English" }] } } },
+        strict: true,
+      }),
+    ).toThrow(/zh-CN/);
+
+    const installDir = path.join(temp, "notes-install", "omg");
+    layout(installDir, "0.3.0");
+    mkdirSync(path.join(installDir, "lib", "omg", "engine"), { recursive: true });
+    const bundled = buildReleaseNotesBundle({ appVersion: "0.3.0", changelog: sampleChangelog, highlights, strict: true });
+    writeFileSync(path.join(installDir, "lib", "omg", "engine", "release-notes.json"), JSON.stringify(bundled));
+    const engine = await startEngine({ home: path.join(temp, "notes-home"), installRoot: installDir });
+    const client = new EngineClient({ url: engine.url, token: engine.token });
+    try {
+      const res = await client.run("release_notes", { since: "0.2.0", limit: 3, details: true });
+      expect(res.data).toMatchObject({
+        currentVersion: "0.3.0",
+        installed: true,
+        truncated: false,
+        releases: [{ version: "0.3.0", highlights: [{ en: "Three en", "zh-CN": "三" }], notes: expect.stringContaining("Feature three.") }],
+      });
+      await expect(client.run("release_notes", { since: "not-a-version" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    } finally {
+      await engine.close();
     }
   });
 });

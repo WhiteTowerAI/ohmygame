@@ -76,9 +76,14 @@ optional desktop shortcut), registers in Settings > Apps with a standard
 General › Auto-update**, and **OhMyGame → Check for Updates…** on macOS all use
 the same engine `update` command (reading the `update.url` setting, or the
 mirror first and GitHub Releases as a fallback). It checks every two hours
-while running (and on startup after a 30-minute cooldown), swaps in
-the new package once no chat or generation is running, and starts the engine
-again (`--download` only fetches it). On macOS, updates stage and swap
+while running (and on startup after a 30-minute cooldown), exposes check and
+progress phases through `omg status`, pins target versions with
+`--expected-version`, swaps in the new package once no chat or generation is
+running, and starts the engine again (`--download` only fetches it). Packaged
+builds also bundle `release-notes.json` (built from `CHANGELOG.md` and
+`packages/engine/src/update/highlights.json`), served offline to every frontend
+via `omg release notes` (`--since`, `--limit`, `--details`) and surfaced once
+per upgrade in the local web UI's What's New dialog. On macOS, updates stage and swap
 `OhMyGame.app` on its own volume (including APFS external drives), verify
 SHA-256, optional minisign signature with signed version binding, and
 `codesign --verify --deep --strict`, then relaunch the app from its original

@@ -7,8 +7,3 @@ declare module "virtual:plugin-ui" {
 }
 
 declare const __OMG_APP_VERSION__: string;
-
-declare module "virtual:changelog" {
-  export const version: string;
-  export const entries: { version: string; date?: string; notes: string }[];
-}
