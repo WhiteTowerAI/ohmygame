@@ -12,7 +12,7 @@ import { formatBytes } from "../apps/web/src/format.ts";
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
-import { blocks } from "../apps/web/src/markdown-blocks.ts";
+import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
 import { parseHttpUrl, parseInline } from "../apps/web/src/markdown-inline.ts";
 import { highlightCode } from "../apps/web/src/code-highlight.worker.ts";
 import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
@@ -717,6 +717,30 @@ describe("web UI", () => {
       { kind: "code", lang: "js", lines: ["ok();"] },
       { kind: "ol", start: 3, items: [{ lines: ["Third"], children: [] }] },
     ]);
+
+    // Assistant-only chat directives (`::browser-complete{title="..."}`) parse only when opted in, stay literal in docs/code fences/partial streams, and strip cleanly on copy.
+    const sampleDirective = [
+      '::browser-complete{title="Checked file picker access"}',
+      "Done.",
+      "```md",
+      '::browser-complete{title="Inside code fence"}',
+      "```",
+      '::browser-complete{title="Unfinished stream',
+    ].join("\n");
+    expect(blocks(sampleDirective)).toEqual([
+      { kind: "p", lines: ['::browser-complete{title="Checked file picker access"}', "Done."] },
+      { kind: "code", lang: "md", lines: ['::browser-complete{title="Inside code fence"}'] },
+      { kind: "p", lines: ['::browser-complete{title="Unfinished stream'] },
+    ]);
+    expect(blocks(sampleDirective, { directives: true })).toEqual([
+      { kind: "directive", name: "browser-complete", title: "Checked file picker access" },
+      { kind: "p", lines: ["Done."] },
+      { kind: "code", lang: "md", lines: ['::browser-complete{title="Inside code fence"}'] },
+      { kind: "p", lines: ['::browser-complete{title="Unfinished stream'] },
+    ]);
+    expect(stripChatDirectives(sampleDirective)).toBe(
+      ["Done.", "```md", '::browser-complete{title="Inside code fence"}', "```", '::browser-complete{title="Unfinished stream'].join("\n"),
+    );
 
     // Aggregator models (OhMyGame, OpenRouter) resolve to their maker's icon key and fall back to the aggregator.
     expect(modelIconProvider("ohmygame", "ohmygame/anthropic/claude-sonnet-4-5")).toBe("anthropic");

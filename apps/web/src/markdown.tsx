@@ -251,6 +251,10 @@ function sameBlock(a: Block, b: Block): boolean {
   switch (a.kind) {
     case "hr":
       return true;
+    case "directive": {
+      const other = b as Extract<Block, { kind: "directive" }>;
+      return a.name === other.name && a.title === other.title;
+    }
     case "p":
     case "quote":
       return sameStrings(a.lines, (b as Extract<Block, { kind: "p" | "quote" }>).lines);
@@ -289,6 +293,14 @@ const MarkdownBlock = memo(
     const files: Files = { root, baseDir, knownFiles, open: onFile };
     if (block.kind === "code") return <CodeBlock text={block.lines.join("\n")} lang={block.lang} />;
     if (block.kind === "hr") return <hr />;
+    if (block.kind === "directive") {
+      return (
+        <div className="markdown-directive" role="status">
+          <Globe2 size="xs" aria-hidden="true" />
+          <span>{block.title}</span>
+        </div>
+      );
+    }
     if (block.kind === "quote")
       return (
         <blockquote>
@@ -346,6 +358,7 @@ export const Markdown = memo(function Markdown({
   knownFiles,
   onFile,
   levels,
+  directives,
 }: {
   text: string;
   root?: string;
@@ -353,8 +366,9 @@ export const Markdown = memo(function Markdown({
   knownFiles?: ReadonlySet<string>;
   onFile?: (file: string) => void;
   levels?: boolean;
+  directives?: boolean;
 }) {
-  const parsed = useMemo(() => blocks(text), [text]);
+  const parsed = useMemo(() => blocks(text, directives ? { directives: true } : undefined), [text, directives]);
   return (
     // OhMyGame's markdown-content styles the plain elements.
     <div className="markdown-content">

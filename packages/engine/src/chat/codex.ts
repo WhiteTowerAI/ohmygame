@@ -15,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
+import { oneLine } from "./describe.ts";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
@@ -38,7 +39,7 @@ function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted
 }
 
 /** Told to Codex on top of its own instructions. Agents read English. */
-const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`); the \`omg\` command can't reach OhMyGame from your sandbox. Use \`browser_open\`, \`browser_look\`, and \`browser_act\` for real websites, visual references, signed-in pages (ask the person to sign in in the Browser panel, then continue), and showing a page to the person (\`show: true\`); pass \`screenshot: true\` or \`saveAs\` directly (\`snapshot: "none"\` when only visuals are needed). Make images with its \`gen_image\` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. ${chatApprovalInstructions("mcp")}`;
+const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`); the \`omg\` command can't reach OhMyGame from your sandbox. Use \`browser_open\`, \`browser_look\`, and \`browser_act\` for project browsing, visual references, and showing pages in the Browser panel (\`show: true\`, where the person can sign in or pick local files/folders when a file chooser opens); pass \`screenshot: true\` or \`saveAs\` directly (\`snapshot: "none"\` when only visuals are needed). When the person explicitly asks to control their own desktop browser or local apps instead, use your native capabilities if available. Make images with its \`gen_image\` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. ${chatApprovalInstructions("mcp")}`;
 
 export interface CodexOptions {
   /** The program and its first arguments; by default `codex` found as `codexPath()` does. */
@@ -576,6 +577,7 @@ class CodexSession {
   readonly #subagentCalls = new Map<string, string>();
   readonly #subagentThreads = new Map<string, { toolId: string; title: string; step: ChatStep }>();
   readonly #asyncQuestions = new Map<string, { item: Message; text: string; state: "pending" | "open" | "answered" | "fallback"; delivery?: Promise<void> }>();
+  readonly #pendingServerRequests = new Map<string, symbol>();
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
   #total: ChatUsage | undefined;
   #base: ChatUsage | undefined;
@@ -617,7 +619,16 @@ class CodexSession {
 
   /** Starts Codex's side: the handshake, then the chat's thread, resumed when it has one. */
   async #handshake(): Promise<void> {
-    await this.#request("initialize", { clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" }, capabilities: { experimentalApi: true } });
+    await this.#request("initialize", {
+      clientInfo: { name: "ohmygame", title: "OhMyGame", version: "0.1.0" },
+      capabilities: {
+        experimentalApi: true,
+        extensions: {
+          "openai/standard-form-input": {},
+          "openai/form": {},
+        },
+      },
+    });
     this.#notify("initialized");
     // OhMyGame's Skills and the ones for every project, copied to a folder Codex is told to look in too; a project's
     // .agents/skills it reads itself, and an identical user-level copy (`omg setup`) already enabled in Codex is skipped
@@ -931,6 +942,12 @@ class CodexSession {
     if (message.method === "account/rateLimits/updated") return this.#sink.limits?.(codexLimits(params));
     // Isolate subagent/child thread notifications so they never corrupt the main thread's text, usage, plan, mark, or turn lifecycle.
     if (typeof params.threadId === "string" && this.#threadId && params.threadId !== this.#threadId) return;
+    if (message.method === "serverRequest/resolved") {
+      if (params.requestId !== undefined && params.requestId !== null) {
+        this.#pendingServerRequests.delete(serverRequestKey(params.requestId));
+      }
+      return;
+    }
     switch (message.method) {
       case "item/agentMessage/delta": {
         const asyncEntry = this.#asyncQuestions.get(params.itemId);
@@ -1265,9 +1282,21 @@ class CodexSession {
     }
   }
 
+  #replyServerRequest(id: unknown, token: symbol, payload: Message): void {
+    const key = serverRequestKey(id);
+    if (this.#pendingServerRequests.get(key) !== token) return;
+    this.#pendingServerRequests.delete(key);
+    this.#process.write({ id, ...payload });
+  }
+
   async #answer(message: Message): Promise<void> {
     const params: Message = message.params ?? {};
-    const reply = (result: Message) => this.#process.write({ id: message.id, result });
+    const requestKey = serverRequestKey(message.id);
+    if (this.#pendingServerRequests.has(requestKey)) return;
+    const token = Symbol();
+    this.#pendingServerRequests.set(requestKey, token);
+    const reply = (result: Message) => this.#replyServerRequest(message.id, token, { result });
+    const failRequest = (code: number, text: string) => this.#replyServerRequest(message.id, token, { error: { code, message: text } });
     const decisions: unknown[] = Array.isArray(params.availableDecisions) ? params.availableDecisions : ["accept", "acceptForSession", "decline"];
     // Delegate "always" to Codex's native `acceptForSession` when available, while keeping a scoped fallback key.
     const ask = async (title: string, key: string | undefined, step?: ChatStep) => {
@@ -1310,10 +1339,67 @@ class CodexSession {
         const answers = questions ? await this.#sink.questions(questions) : undefined;
         return reply({ answers: Object.fromEntries(Object.entries(answers ?? {}).map(([id, given]) => [id, { answers: given }])) });
       }
+      case "mcpServer/elicitation/request": {
+        // Require exact main-thread ownership and matching turn (when non-null) so foreign/stale requests cannot prompt.
+        if (typeof params.threadId !== "string" || !this.#threadId || params.threadId !== this.#threadId) {
+          return reply({ action: "decline" });
+        }
+        if (params.turnId !== null && params.turnId !== undefined && this.#turn && params.turnId !== this.#turn) {
+          return reply({ action: "decline" });
+        }
+        return reply(await this.#answerElicitation(params));
+      }
       default:
         // Sign-in forms and other requests need their own cards; until then Codex hears no.
-        this.#process.write({ id: message.id, error: { code: -32601, message: `OhMyGame doesn't handle ${message.method} yet.` } });
+        failRequest(-32601, `OhMyGame doesn't handle ${message.method} yet.`);
     }
+  }
+
+  /**
+   * Handles Codex `mcpServer/elicitation/request` (native MCP, `computer_use`, and `browser_use` prompts).
+   * Always requires explicit human interaction: never auto-approved in `auto`/`bypass`, never saved as `always`,
+   * and never auto-answered by the `chat.answerAfter` timer.
+   */
+  async #answerElicitation(params: Message): Promise<Message> {
+    const serverName = typeof params.serverName === "string" && params.serverName.trim() ? params.serverName.trim() : "MCP";
+    const mode = typeof params.mode === "string" ? params.mode : "";
+    const meta = params._meta && typeof params._meta === "object" && !Array.isArray(params._meta) ? (params._meta as Message) : undefined;
+    // Defer device verification and URL handoff modes until dedicated secure UI flows exist.
+    if (mode === "openai/userVerification" || mode === "url") {
+      return { action: "decline" };
+    }
+    if (mode !== "form" && mode !== "openai/form" && mode !== "openaiForm") {
+      return { action: "decline" };
+    }
+    // Decline unsupported credential or extended-only workflows that OhMyGame's chat cards cannot faithfully represent.
+    if (meta?.credential_id || meta?.codex_strict_auto_review === true) {
+      return { action: "decline" };
+    }
+    const extElicitation = meta?.["openai/elicitation"] && typeof meta["openai/elicitation"] === "object" ? (meta["openai/elicitation"] as Message) : undefined;
+    if (extElicitation?.requestedSchema) {
+      return { action: "decline" };
+    }
+    const message = typeof params.message === "string" && params.message.trim() ? params.message.trim() : `${serverName} requests approval`;
+    const metaDetail = formatElicitationMeta(serverName, message, meta);
+    const parsedForm = parseElicitationForm(params.requestedSchema, serverName, metaDetail ?? message);
+    if (!parsedForm) {
+      return { action: "decline" };
+    }
+    if (!parsedForm.fields.length) {
+      const answer = await this.#sink.confirm({
+        title: oneLine(`${serverName}: ${message}`, 140),
+        ...(metaDetail ? { detail: metaDetail } : {}),
+        always: false,
+        explicit: true,
+        step: { action: "other", name: serverName, target: oneLine(message, 120) },
+      });
+      return answer === "yes" ? { action: "accept", content: {} } : { action: "decline" };
+    }
+    const answers = await this.#sink.questions(parsedForm.questions, { explicit: true });
+    if (!answers) return { action: "cancel" };
+    const content = buildElicitationContent(parsedForm.fields, answers);
+    if (!content) return { action: "decline" };
+    return { action: "accept", content };
   }
 }
 
@@ -1574,4 +1660,207 @@ function codexTurnDiagnostics(
     ...(code ? { code } : {}),
     ...(additional || message ? { detail: additional ?? message } : {}),
   };
+}
+
+function serverRequestKey(id: unknown): string {
+  return `${typeof id}:${String(id)}`;
+}
+
+/** Discloses non-empty metadata fields carried on Codex `mcpServer/elicitation/request` prompts. */
+function formatElicitationMeta(serverName: string, message: string, meta: Message | undefined): string | undefined {
+  const lines = [message];
+  if (meta) {
+    const append = (label: string, value: unknown) => {
+      if (typeof value === "string" && value.trim()) lines.push(`${label}: ${value.trim()}`);
+    };
+    append("Detail", meta.subtitle);
+    append("Tool", meta.tool_name);
+    append("Connector", meta.connector_id);
+    append("Origin", meta.origin);
+    if (typeof meta.frame_origin === "string" && meta.frame_origin.trim() && meta.frame_origin !== meta.origin) {
+      append("Frame", meta.frame_origin);
+    }
+    append("Risk", meta.riskLevel);
+    if (typeof meta.tool_params_display === "string" && meta.tool_params_display.trim()) {
+      lines.push(meta.tool_params_display.trim().slice(0, 600));
+    }
+  }
+  if (lines.length === 1 && lines[0] === `${serverName} requests approval`) return undefined;
+  return lines.join("\n");
+}
+
+interface ElicitationField {
+  /** Safe synthetic question ID (`f0`, `f1`, …) so untrusted schema keys never reach JS object prototypes. */
+  id: string;
+  key: string;
+  kind: "boolean" | "string" | "number" | "integer" | "enum" | "multi-enum";
+  labelToValue?: Map<string, string>;
+  min?: number;
+  max?: number;
+  minLength?: number;
+  maxLength?: number;
+  minItems?: number;
+  maxItems?: number;
+}
+
+const MAX_ELICITATION_FIELDS = 4;
+const UNSAFE_SCHEMA_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function parseEnumOptions(
+  titled: unknown,
+  values: unknown,
+  names: unknown,
+): { options: ChatQuestion["options"]; labelToValue: Map<string, string> } | undefined {
+  const labelToValue = new Map<string, string>();
+  const options: ChatQuestion["options"] = [];
+  if (Array.isArray(titled)) {
+    for (const entry of titled as Message[]) {
+      if (typeof entry?.const !== "string" || typeof entry?.title !== "string") return undefined;
+      const label = entry.title.trim() || entry.const;
+      if (!labelToValue.has(label)) {
+        labelToValue.set(label, entry.const);
+        options.push({ label });
+      }
+    }
+  } else if (Array.isArray(values)) {
+    const labelList = Array.isArray(names) ? names : [];
+    for (let i = 0; i < values.length; i++) {
+      const val = values[i];
+      if (typeof val !== "string") return undefined;
+      const label = typeof labelList[i] === "string" && (labelList[i] as string).trim() ? (labelList[i] as string).trim() : val;
+      if (!labelToValue.has(label)) {
+        labelToValue.set(label, val);
+        options.push({ label });
+      }
+    }
+  } else {
+    return undefined;
+  }
+  return options.length && options.length <= 20 ? { options, labelToValue } : undefined;
+}
+
+/** Parses a standard MCP `requestedSchema` object into OhMyGame `ChatQuestion[]`, returning undefined if unsupported. */
+function parseElicitationForm(
+  raw: unknown,
+  serverName: string,
+  contextText: string,
+): { fields: ElicitationField[]; questions: ChatQuestion[] } | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const schema = raw as Message;
+  if (schema.type !== "object") return undefined;
+  const props = schema.properties;
+  if (!props || typeof props !== "object" || Array.isArray(props)) return undefined;
+  const entries = Object.entries(props as Record<string, unknown>);
+  if (entries.length === 0) return { fields: [], questions: [] };
+  if (entries.length > MAX_ELICITATION_FIELDS) return undefined;
+  const required = new Set(Array.isArray(schema.required) ? schema.required.filter((each): each is string => typeof each === "string") : []);
+  const fields: ElicitationField[] = [];
+  const questions: ChatQuestion[] = [];
+  for (let idx = 0; idx < entries.length; idx++) {
+    const [key, rawProp] = entries[idx]!;
+    if (!key || UNSAFE_SCHEMA_KEYS.has(key) || !rawProp || typeof rawProp !== "object" || Array.isArray(rawProp)) return undefined;
+    // OhMyGame's chat questionnaire requires every displayed question to be answered; fail closed on optional fields.
+    if (!required.has(key)) return undefined;
+    const prop = rawProp as Message;
+    const id = `f${idx}`;
+    const title = typeof prop.title === "string" && prop.title.trim() ? prop.title.trim() : key;
+    const desc = typeof prop.description === "string" && prop.description.trim() ? prop.description.trim() : undefined;
+    const baseQuestion = desc && desc !== title ? `${title} — ${desc}` : title;
+    const questionText = idx === 0 ? `[${serverName}] ${contextText}\n${baseQuestion}` : baseQuestion;
+    const header = title.slice(0, 40);
+    if (prop.type === "boolean") {
+      fields.push({ id, key, kind: "boolean" });
+      questions.push({ id, header, question: questionText, options: [{ label: "Yes" }, { label: "No" }], other: false });
+      continue;
+    }
+    if (prop.type === "string" && (Array.isArray(prop.enum) || Array.isArray(prop.oneOf))) {
+      const parsed = parseEnumOptions(prop.oneOf, prop.enum, prop.enumNames);
+      if (!parsed) return undefined;
+      fields.push({ id, key, kind: "enum", labelToValue: parsed.labelToValue });
+      questions.push({ id, header, question: questionText, options: parsed.options, other: false });
+      continue;
+    }
+    if (prop.type === "array" && prop.items && typeof prop.items === "object") {
+      const items = prop.items as Message;
+      const parsed = parseEnumOptions(items.anyOf, items.enum, undefined);
+      if (!parsed) return undefined;
+      fields.push({
+        id,
+        key,
+        kind: "multi-enum",
+        labelToValue: parsed.labelToValue,
+        ...(typeof prop.minItems === "number" ? { minItems: prop.minItems } : {}),
+        ...(typeof prop.maxItems === "number" ? { maxItems: prop.maxItems } : {}),
+      });
+      questions.push({ id, header, question: questionText, options: parsed.options, multiple: true, other: false });
+      continue;
+    }
+    if (prop.type === "string") {
+      if (prop.format !== undefined && prop.format !== null) return undefined;
+      fields.push({
+        id,
+        key,
+        kind: "string",
+        ...(typeof prop.minLength === "number" ? { minLength: prop.minLength } : {}),
+        ...(typeof prop.maxLength === "number" ? { maxLength: prop.maxLength } : {}),
+      });
+      questions.push({ id, header, question: questionText, options: [], other: true });
+      continue;
+    }
+    if (prop.type === "number" || prop.type === "integer") {
+      fields.push({
+        id,
+        key,
+        kind: prop.type,
+        ...(typeof prop.minimum === "number" ? { min: prop.minimum } : {}),
+        ...(typeof prop.maximum === "number" ? { max: prop.maximum } : {}),
+      });
+      questions.push({ id, header, question: questionText, options: [], other: true });
+      continue;
+    }
+    return undefined;
+  }
+  return { fields, questions };
+}
+
+/** Converts user question answers into typed MCP elicitation `content`, returning undefined on invalid values. */
+function buildElicitationContent(fields: readonly ElicitationField[], answers: Record<string, string[]>): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    const given = answers[field.id] ?? [];
+    if (!given.length) return undefined;
+    if (field.kind === "boolean") {
+      const value = given[0]!.trim().toLowerCase();
+      if (value === "yes" || value === "true") out[field.key] = true;
+      else if (value === "no" || value === "false") out[field.key] = false;
+      else return undefined;
+    } else if (field.kind === "enum") {
+      const mapped = field.labelToValue?.get(given[0]!);
+      if (mapped === undefined) return undefined;
+      out[field.key] = mapped;
+    } else if (field.kind === "multi-enum") {
+      const mapped: string[] = [];
+      for (const label of given) {
+        const value = field.labelToValue?.get(label);
+        if (value === undefined) return undefined;
+        mapped.push(value);
+      }
+      if (field.minItems !== undefined && mapped.length < field.minItems) return undefined;
+      if (field.maxItems !== undefined && mapped.length > field.maxItems) return undefined;
+      out[field.key] = mapped;
+    } else if (field.kind === "string") {
+      const text = given[0]!;
+      if (field.minLength !== undefined && text.length < field.minLength) return undefined;
+      if (field.maxLength !== undefined && text.length > field.maxLength) return undefined;
+      out[field.key] = text;
+    } else {
+      const num = Number(given[0]!.trim());
+      if (!Number.isFinite(num)) return undefined;
+      if (field.kind === "integer" && !Number.isInteger(num)) return undefined;
+      if (field.min !== undefined && num < field.min) return undefined;
+      if (field.max !== undefined && num > field.max) return undefined;
+      out[field.key] = num;
+    }
+  }
+  return out;
 }
