@@ -13,6 +13,8 @@ export const CHATS_FOLDER = path.join(".ohmygame", "chats");
 const VERSION = 1;
 /** Shared capacity for in-memory loaded chats (`Chats`) and parsed `.jsonl` transcripts (`ChatFileCache`). */
 export const MAX_LOADED_CHATS = 40;
+/** Lightweight summary cache capacity so scanning 41+ chats never thrashes the full-transcript LRU. */
+const MAX_CHAT_SUMMARIES = 500;
 /** Trailing prefix bytes verified before taking the incremental-append path (catches in-place rewrites with the same inode). */
 const TAIL_CHECK_BYTES = 64;
 const NEWLINE_BYTE = Buffer.from([0x0a]);
@@ -98,24 +100,35 @@ interface CachedChat extends ParsedChatState {
   tail: Buffer;
 }
 
-class ChatFileCache {
-  readonly #entries = new Map<string, CachedChat>();
+interface CachedSummary {
+  sig: string;
+  meta: ChatMeta;
+  updatedAt: string;
+}
+
+interface CachedUsage {
+  sig: string;
+  view: ChatUsageView;
+}
+
+class BoundedLru<T> {
+  readonly #entries = new Map<string, T>();
   readonly #maxEntries: number;
 
-  constructor(maxEntries = MAX_LOADED_CHATS) {
+  constructor(maxEntries: number) {
     this.#maxEntries = maxEntries;
   }
 
-  get(key: string): CachedChat | undefined {
+  get(key: string): T | undefined {
     return this.#entries.get(key);
   }
 
-  touch(key: string, entry: CachedChat): void {
+  touch(key: string, entry: T): void {
     this.#entries.delete(key);
     this.#entries.set(key, entry);
   }
 
-  set(key: string, entry: CachedChat): void {
+  set(key: string, entry: T): void {
     this.#entries.delete(key);
     this.#entries.set(key, entry);
     while (this.#entries.size > this.#maxEntries) {
@@ -136,13 +149,17 @@ class ChatFileCache {
   }
 }
 
-const chatFileCache = new ChatFileCache();
+const chatFileCache = new BoundedLru<CachedChat>(MAX_LOADED_CHATS);
+const chatSummaryCache = new BoundedLru<CachedSummary>(MAX_CHAT_SUMMARIES);
+const chatUsageCache = new BoundedLru<CachedUsage>(MAX_CHAT_SUMMARIES);
 
-/** Drops cached `.jsonl` transcripts for `project` (called when a project is released or renamed). */
+/** Drops cached `.jsonl` transcripts, summaries, and usage views for `project` (called when a project is released or renamed). */
 export function forgetProjectChats(project: string): void {
   const folder = path.resolve(project, CHATS_FOLDER);
   const prefix = folder.endsWith(path.sep) ? folder : `${folder}${path.sep}`;
   chatFileCache.deletePrefix(prefix);
+  chatSummaryCache.deletePrefix(prefix);
+  chatUsageCache.deletePrefix(prefix);
 }
 
 const statSig = (stat: BigIntStats): string => `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
@@ -338,7 +355,10 @@ export function createChat(project: string, meta: Omit<ChatMeta, "version">): Ch
   const target = file(project, meta.id);
   const full = { version: VERSION, ...meta };
   appendFileSync(target, `${JSON.stringify({ meta: full })}\n`, { flag: "wx" });
-  chatFileCache.delete(path.resolve(target));
+  const cacheKey = path.resolve(target);
+  chatFileCache.delete(cacheKey);
+  chatSummaryCache.delete(cacheKey);
+  chatUsageCache.delete(cacheKey);
   return full;
 }
 
@@ -436,7 +456,10 @@ export function readChat(project: string, id: string): StoredChat | undefined {
 export function deleteChat(project: string, id: string): void {
   if (!/^[a-z0-9]+$/.test(id)) return;
   const target = file(project, id);
-  chatFileCache.delete(path.resolve(target));
+  const cacheKey = path.resolve(target);
+  chatFileCache.delete(cacheKey);
+  chatSummaryCache.delete(cacheKey);
+  chatUsageCache.delete(cacheKey);
   rmSync(target, { force: true });
   const folder = path.join(project, CHATS_FOLDER);
   const posixFolder = CHATS_FOLDER.split(path.sep).join("/");
@@ -459,37 +482,185 @@ export function deleteChat(project: string, id: string): void {
   if (!referenced) rmSync(path.join(folder, id), { recursive: true, force: true });
 }
 
-function listProjectChats<T extends { updatedAt: string }>(project: string, projectEntry: (id: string, state: ParsedChatState) => T | undefined): T[] {
-  let names: string[];
+function cloneUsageView(view: ChatUsageView): ChatUsageView {
+  return {
+    agent: view.agent,
+    ...(view.model ? { model: view.model } : {}),
+    updatedAt: view.updatedAt,
+    items: view.items.map((item) => (item.usage ? { ...item, usage: { ...item.usage } } : { ...item })),
+  };
+}
+
+function readChatSummary(project: string, id: string): ChatMetaSummary | undefined {
+  const target = file(project, id);
+  const cacheKey = path.resolve(target);
+  // If this chat is already active in `chatFileCache`, update it incrementally without evicting anything.
+  if (chatFileCache.get(cacheKey)) {
+    const state = readChatState(project, id);
+    return state ? toMetaSummary(id, state) : undefined;
+  }
+  let stat: BigIntStats;
   try {
-    names = readdirSync(path.join(project, CHATS_FOLDER));
+    stat = statSync(target, { bigint: true });
+  } catch {
+    chatSummaryCache.delete(cacheKey);
+    return undefined;
+  }
+  const sig = statSig(stat);
+  const summary = chatSummaryCache.get(cacheKey);
+  if (summary && summary.sig === sig) {
+    chatSummaryCache.touch(cacheKey, summary);
+    return { meta: cloneMeta(summary.meta), updatedAt: summary.updatedAt };
+  }
+  let text: string;
+  let fdStat: BigIntStats;
+  try {
+    const fd = openSync(target, "r");
+    try {
+      text = readFileSync(fd, "utf8");
+      fdStat = fstatSync(fd, { bigint: true });
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    chatSummaryCache.delete(cacheKey);
+    return undefined;
+  }
+  let meta: Partial<ChatMeta> = {};
+  const itemAt = new Map<string, string>();
+  let lastItemId: string | undefined;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let value: { meta?: Partial<ChatMeta>; item?: { id?: string; at?: string } };
+    try {
+      value = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (value.meta) meta = { ...meta, ...value.meta };
+    if (value.item?.id) {
+      if (!itemAt.has(value.item.id)) lastItemId = value.item.id;
+      if (typeof value.item.at === "string") itemAt.set(value.item.id, value.item.at);
+    }
+  }
+  if (!isValidMeta(id, meta)) {
+    chatSummaryCache.delete(cacheKey);
+    return undefined;
+  }
+  const updatedAt = (lastItemId ? itemAt.get(lastItemId) : undefined) ?? meta.createdAt ?? "";
+  chatSummaryCache.set(cacheKey, { sig: statSig(fdStat), meta, updatedAt });
+  return { meta: cloneMeta(meta), updatedAt };
+}
+
+function readChatUsageView(project: string, id: string): ChatUsageView | undefined {
+  const target = file(project, id);
+  const cacheKey = path.resolve(target);
+  // If this chat is already active in `chatFileCache`, reuse its incremental append path without evicting anything.
+  if (chatFileCache.get(cacheKey)) {
+    const state = readChatState(project, id);
+    return state ? toUsageView(id, state) : undefined;
+  }
+  let stat: BigIntStats;
+  try {
+    stat = statSync(target, { bigint: true });
+  } catch {
+    chatUsageCache.delete(cacheKey);
+    return undefined;
+  }
+  const sig = statSig(stat);
+  const cachedUsage = chatUsageCache.get(cacheKey);
+  if (cachedUsage && cachedUsage.sig === sig) {
+    chatUsageCache.touch(cacheKey, cachedUsage);
+    return cloneUsageView(cachedUsage.view);
+  }
+  let text: string;
+  let fdStat: BigIntStats;
+  try {
+    const fd = openSync(target, "r");
+    try {
+      text = readFileSync(fd, "utf8");
+      fdStat = fstatSync(fd, { bigint: true });
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    chatUsageCache.delete(cacheKey);
+    return undefined;
+  }
+  let meta: Partial<ChatMeta> = {};
+  const items = new Map<string, ChatUsageItem>();
+  let lastItemId: string | undefined;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let value: { meta?: Partial<ChatMeta>; item?: ChatItem };
+    try {
+      value = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (value.meta) meta = { ...meta, ...value.meta };
+    const item = value.item;
+    if (item?.id) {
+      if (!items.has(item.id)) lastItemId = item.id;
+      items.set(item.id, {
+        id: item.id,
+        at: item.at,
+        kind: item.kind,
+        ...(item.kind === "user" && item.steered ? { steered: true } : {}),
+        ...(item.kind === "usage" ? { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), usage: { ...item.usage } } : {}),
+      });
+    }
+  }
+  if (!isValidMeta(id, meta)) {
+    chatUsageCache.delete(cacheKey);
+    return undefined;
+  }
+  const updatedAt = (lastItemId ? items.get(lastItemId)?.at : undefined) ?? meta.createdAt ?? "";
+  const view: ChatUsageView = {
+    agent: meta.agent,
+    ...(meta.model ? { model: meta.model } : {}),
+    updatedAt,
+    items: [...items.values()],
+  };
+  chatUsageCache.set(cacheKey, { sig: statSig(fdStat), view });
+  return cloneUsageView(view);
+}
+
+function listProjectChatIds(project: string): string[] {
+  try {
+    return readdirSync(path.join(project, CHATS_FOLDER))
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => name.slice(0, -".jsonl".length));
   } catch {
     return [];
   }
-  return names
-    .filter((name) => name.endsWith(".jsonl"))
-    .map((name) => {
-      const id = name.slice(0, -".jsonl".length);
-      const state = readChatState(project, id);
-      return state ? projectEntry(id, state) : undefined;
-    })
-    .filter((chat): chat is T => chat !== undefined)
+}
+
+/** Every chat's metadata in the project, newest activity first, without cloning transcripts or thrashing `chatFileCache`. */
+export function listChatSummaries(project: string): ChatMetaSummary[] {
+  return listProjectChatIds(project)
+    .map((id) => readChatSummary(project, id))
+    .filter((chat): chat is ChatMetaSummary => chat !== undefined)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-/** Every chat's metadata in the project, newest activity first, without cloning transcript items. */
-export function listChatSummaries(project: string): ChatMetaSummary[] {
-  return listProjectChats(project, toMetaSummary);
-}
-
-/** Lightweight copied projection of chat timing/usage items, without cloning full transcript payloads or exposing cache internals. */
+/** Lightweight copied projection of chat timing/usage items, without cloning full transcripts or thrashing `chatFileCache`. */
 export function listChatUsageViews(project: string): ChatUsageView[] {
-  return listProjectChats(project, toUsageView);
+  return listProjectChatIds(project)
+    .map((id) => readChatUsageView(project, id))
+    .filter((chat): chat is ChatUsageView => chat !== undefined)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /** Every chat in the project, newest activity first. */
 export function listChats(project: string): StoredChat[] {
-  return listProjectChats(project, toStoredChat);
+  return listProjectChatIds(project)
+    .map((id) => {
+      const state = readChatState(project, id);
+      return state ? toStoredChat(id, state) : undefined;
+    })
+    .filter((chat): chat is StoredChat => chat !== undefined)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /** How much of the conversation a new session is told when it can't carry on in the agent's own. */

@@ -226,6 +226,38 @@ export const GEN_MEDIA: Record<string, GenerationMediaKind> = { image: "image", 
 
 const TEXT_AUTOSAVE_DELAY_MS = 800;
 
+const pageHideHandlers = new Set<() => void>();
+const pageHiddenHandlers = new Set<() => void>();
+let flushListenersAttached = false;
+
+const dispatchPageHide = () => {
+  for (const fn of pageHideHandlers) fn();
+};
+const dispatchPageVisibility = () => {
+  if (!window.document.hidden) return;
+  for (const fn of pageHiddenHandlers) fn();
+};
+
+/** Shares a single pair of `pagehide`/`visibilitychange` listeners across all mounted TextNode and DocumentNode editors. */
+function registerPageFlush(onPageHide: () => void, onHidden: () => void): () => void {
+  pageHideHandlers.add(onPageHide);
+  pageHiddenHandlers.add(onHidden);
+  if (!flushListenersAttached) {
+    flushListenersAttached = true;
+    window.addEventListener("pagehide", dispatchPageHide);
+    window.document.addEventListener("visibilitychange", dispatchPageVisibility);
+  }
+  return () => {
+    pageHideHandlers.delete(onPageHide);
+    pageHiddenHandlers.delete(onHidden);
+    if (flushListenersAttached && pageHideHandlers.size === 0 && pageHiddenHandlers.size === 0) {
+      flushListenersAttached = false;
+      window.removeEventListener("pagehide", dispatchPageHide);
+      window.document.removeEventListener("visibilitychange", dispatchPageVisibility);
+    }
+  };
+}
+
 /**
  * Debounced auto-save for canvas text/prompt fields (~800ms after typing pauses, paused during IME composition,
  * flushed on blur, unmount, `pagehide`, and `visibilitychange` when hidden, with double-commit deduplication).
@@ -328,17 +360,14 @@ function useDebouncedCommit({
       lastCommittedRef.current = next.saved;
       setValue(next.saved);
     }
-    const onPageHide = () => {
-      void flushRef.current();
-    };
-    const onVisibility = () => {
-      if (document.hidden && !composingRef.current) void flushRef.current();
-    };
-    window.addEventListener("pagehide", onPageHide);
-    document.addEventListener("visibilitychange", onVisibility);
+    const unregister = registerPageFlush(
+      () => void flushRef.current(),
+      () => {
+        if (!composingRef.current) void flushRef.current();
+      },
+    );
     return () => {
-      window.removeEventListener("pagehide", onPageHide);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unregister();
       void flushRef.current();
     };
   }, [resetKey]);
@@ -1396,18 +1425,16 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
       if (path) flushRef.current(path, false, true);
     };
   }, [boardId, filePath]);
-  useEffect(() => {
-    const onPageHide = () => flushRef.current();
-    const onVisibility = () => {
-      if (window.document.hidden && !composingRef.current) flushRef.current();
-    };
-    window.addEventListener("pagehide", onPageHide);
-    window.document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("pagehide", onPageHide);
-      window.document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
+  useEffect(
+    () =>
+      registerPageFlush(
+        () => flushRef.current(),
+        () => {
+          if (!composingRef.current) flushRef.current();
+        },
+      ),
+    [],
+  );
 
   const editing = editable && selected && writing;
   useEffect(() => {

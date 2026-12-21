@@ -542,27 +542,12 @@ interface Kept {
   id: string;
   createdAt: number;
   bytes: number;
-  /** Contents it refers to; undefined for one another version kept, which is never cleared. */
-  objects?: Set<string>;
+  /** False for checkpoints kept by another format version, which are never cleared. */
+  current: boolean;
 }
 
 async function sizeOf(file: string): Promise<number> {
   return (await lstat(file).catch(() => undefined))?.size ?? 0;
-}
-
-/** The turns kept, oldest first, with the time each was made (from its id when its file can't be read). */
-async function keptTurns(root: string): Promise<Kept[]> {
-  const names = (await readdir(folder(root)).catch(() => [] as string[])).filter((name) => /^[a-z0-9]+\.json$/.test(name)).sort();
-  return Promise.all(
-    names.map(async (name): Promise<Kept> => {
-      const id = name.slice(0, -5);
-      const file = path.join(folder(root), name);
-      const stored = await readFile(file, "utf8").then((text) => JSON.parse(text) as Stored, () => undefined);
-      const made = Date.parse(stored?.createdAt ?? "") || parseInt(id.slice(0, -6), 36);
-      const current = stored?.version === VERSION;
-      return { id, createdAt: made, bytes: await sizeOf(file), ...(current ? { objects: new Set([...Object.values(stored.before), ...Object.values(stored.after)]) } : {}) };
-    }),
-  );
 }
 
 /** Every content kept, with its size. */
@@ -576,12 +561,31 @@ async function keptObjects(root: string): Promise<Map<string, number>> {
 
 /** What clearing the turns from before `before` would take: those turns, and the contents only they refer to. */
 async function plan(root: string, before: number) {
-  const turns = await keptTurns(root);
+  const names = (await readdir(folder(root)).catch(() => [] as string[])).filter((name) => /^[a-z0-9]+\.json$/.test(name)).sort();
+  // Stream through manifests with bounded concurrency and aggregate reachable object hashes directly into one Set,
+  // avoiding loading every manifest and per-turn hash Set into memory simultaneously.
+  let unreadable = false;
+  const used = new Set<string>();
+  const turns = await mapConcurrent(names, KEEPING_AT_ONCE, async (name): Promise<Kept> => {
+    const id = name.slice(0, -5);
+    const file = path.join(folder(root), name);
+    const [stored, bytes] = await Promise.all([
+      readFile(file, "utf8").then((text) => JSON.parse(text) as Stored, () => undefined),
+      sizeOf(file),
+    ]);
+    const made = Date.parse(stored?.createdAt ?? "") || parseInt(id.slice(0, -6), 36);
+    const current = stored?.version === VERSION;
+    if (!current) {
+      unreadable = true;
+    } else if (made >= before) {
+      for (const sha of Object.values(stored.before)) used.add(sha);
+      for (const sha of Object.values(stored.after)) used.add(sha);
+    }
+    return { id, createdAt: made, bytes, current };
+  });
   const objects = await keptObjects(root);
   // A turn kept by another version, whose contents can't be told, keeps them all: nothing it may need goes.
-  const unreadable = turns.some((turn) => !turn.objects);
-  const going = turns.filter((turn) => turn.objects && turn.createdAt < before);
-  const used = new Set(turns.filter((turn) => !going.includes(turn)).flatMap((turn) => [...(turn.objects ?? [])]));
+  const going = turns.filter((turn) => turn.current && turn.createdAt < before);
   const freed = unreadable ? [] : [...objects.keys()].filter((sha) => !used.has(sha));
   return { turns, objects, going, freed };
 }
