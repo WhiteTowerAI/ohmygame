@@ -2791,6 +2791,188 @@ describe("the Xiaohongshu plugin", () => {
   });
 });
 
+describe("the Bilibili Toy plugin", () => {
+  let log: string;
+  let project: string;
+  let pluginDir: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
+  const message = (text: string | RegExp) => ({ body: { message: typeof text === "string" ? text : expect.stringMatching(text) } });
+
+  /** Minimal 24-byte PNG header with arbitrary IHDR dimensions. */
+  const pngHeader = (width: number, height: number) => {
+    const buf = Buffer.alloc(24);
+    buf.writeUInt32BE(0x89504e47, 0);
+    buf.writeUInt32BE(0x0d0a1a0a, 4);
+    buf.writeUInt32BE(13, 8);
+    buf.write("IHDR", 12, "ascii");
+    buf.writeUInt32BE(width, 16);
+    buf.writeUInt32BE(height, 20);
+    return buf;
+  };
+
+  beforeEach(() => {
+    const fakeBin = writeProgram(path.join(home, "bin/toy"), path.resolve("test/fixtures/fake-toy.mjs"));
+    pluginDir = path.join(home, "bilibili-toy-plugin");
+    cpSync(path.resolve("plugins/bilibili-toy"), pluginDir, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(pluginDir, "omg-plugin.json"), "utf8"));
+    manifest.programs.toy.find = [fakeBin];
+    writeFileSync(path.join(pluginDir, "omg-plugin.json"), JSON.stringify(manifest));
+
+    project = path.join(home, "StarHopper");
+    mkdirSync(path.join(project, "assets"), { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(project, "index.html"),
+      '<!doctype html><script src="//s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js"></script><link rel="stylesheet" href="./style.css"><script src="./game.js"></script>',
+    );
+    writeFileSync(path.join(project, "style.css"), "body { background: url(./assets/sky.png); }");
+    writeFileSync(path.join(project, "game.js"), "if (window.toy?.available?.()) window.toy.getCloudStorage(['save']);");
+    writeFileSync(path.join(project, "game.js.map"), "{}");
+    writeFileSync(path.join(project, "assets/sky.png"), pngHeader(256, 256));
+    writeFileSync(path.join(project, "assets/raw.flac"), "FLAC");
+    writeFileSync(path.join(project, "assets/icon.png"), pngHeader(128, 128));
+
+    log = path.join(home, "toy.log");
+    process.env.FAKE_TOY_LOG = log;
+  });
+
+  afterEach(() => {
+    delete process.env.FAKE_TOY_LOG;
+    delete process.env.FAKE_TOY_FAIL;
+  });
+
+  test("packs and validates offline even without toy CLI, rejecting white-screen and size violations", async () => {
+    // Strip the toy binary lookup to verify offline pack works without `toy` installed.
+    const offlinePlugin = path.join(home, "bilibili-toy-offline");
+    cpSync(path.resolve("plugins/bilibili-toy"), offlinePlugin, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(offlinePlugin, "omg-plugin.json"), "utf8"));
+    manifest.programs.toy.find = [path.join(home, "missing/toy")];
+    writeFileSync(path.join(offlinePlugin, "omg-plugin.json"), JSON.stringify(manifest));
+
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: offlinePlugin }, { yes: true });
+
+    const st = await client(project).run("bilibili_toy_status", {});
+    expect(st.text).toContain("There's no `toy` CLI");
+    expect(st.text).toContain("Offline packing still works");
+
+    // Valid project packs cleanly: strips .map and skips .flac, keeps protocol-relative toy-sdk.js.
+    const packed = await client(project).run("bilibili_toy_pack", {});
+    expect(packed.text).toMatch(/^Packed 5 files into \.ohmygame\/build\/bilibili-toy\.zip/);
+    expect(packed.text).toContain("assets/raw.flac: skipped");
+    expect(packed.text).toContain("307044");
+    const out = path.join(home, "toy-unpacked");
+    const unpacked = await unzip(readFileSync(path.join(project, ".ohmygame/build/bilibili-toy.zip")), out, { maxFiles: 100, maxBytes: 1_000_000 });
+    expect(unpacked.sort()).toEqual(["assets/icon.png", "assets/sky.png", "game.js", "index.html", "style.css"]);
+
+    // Root-absolute asset paths and >= 10000 px images are rejected and remove any stale zip.
+    writeFileSync(path.join(project, "index.html"), '<!doctype html><script src="/assets/app.js"></script><link rel="stylesheet" href="./style.css">');
+    writeFileSync(path.join(project, "style.css"), "body { background: url(/img/bg.png); }");
+    writeFileSync(path.join(project, "assets/sky.png"), pngHeader(10000, 64));
+    await expect(client(project).run("bilibili_toy_pack", {})).rejects.toMatchObject({
+      body: {
+        message: expect.stringMatching(/10000x64 px[\s\S]*root-absolute asset "\/assets\/app\.js"[\s\S]*root-absolute URL "\/img\/bg\.png"/),
+      },
+    });
+    expect(existsSync(path.join(project, ".ohmygame/build/bilibili-toy.zip"))).toBe(false);
+
+    // index.html > 1 MB uncompressed is rejected (error 307000).
+    writeFileSync(path.join(project, "assets/sky.png"), pngHeader(256, 256));
+    writeFileSync(path.join(project, "style.css"), "body {}");
+    writeFileSync(path.join(project, "index.html"), `<!doctype html><p>${"a".repeat(1024 * 1024 + 32)}</p>`);
+    await expect(client(project).run("bilibili_toy_pack", {})).rejects.toMatchObject(message(/limit 1 MB, error 307000/));
+
+    // Unguarded window.toy emits a warning without blocking pack.
+    writeFileSync(path.join(project, "index.html"), '<!doctype html><script src="./game.js"></script>');
+    writeFileSync(path.join(project, "game.js"), "window.toy.getUserProfile();");
+    const warned = await client(project).run("bilibili_toy_pack", {});
+    expect(warned.text).toContain("without checking window.toy?.available?.()");
+  });
+
+  test("enforces preview fingerprint before publish/update, handles tri-state flags, video bind, stats, and auth errors", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: pluginDir }, { yes: true });
+
+    const st = await client(project).run("bilibili_toy_status", {});
+    expect(st.text).toContain("toy v0.9.0 (fake)");
+    expect(st.text).toContain("signed in (TestUP)");
+
+    // Publishing is public (requires confirmation) and refuses without a matching preview.
+    await expect(client(project).run("bilibili_toy_publish", { title: "Star Hopper", slug: "demo-toy", category: "GAME" })).rejects.toBeInstanceOf(ConfirmRequired);
+    await expect(client(project).run("bilibili_toy_publish", { title: "Star Hopper", slug: "demo-toy", category: "GAME" }, { yes: true })).rejects.toMatchObject(
+      message(/Package does not match the last preview/),
+    );
+
+    // Icon format/dimension limits and password visibility requirements are validated before upload.
+    writeFileSync(path.join(project, "assets/big-icon.png"), pngHeader(2048, 2048));
+    await expect(client(project).run("bilibili_toy_preview", { icon: "assets/big-icon.png" })).rejects.toMatchObject(message(/limit 1024x1024 px/));
+    await expect(client(project).run("bilibili_toy_preview", { icon: "style.css" })).rejects.toMatchObject(message(/must be a PNG or JPEG/));
+    await expect(client(project).run("bilibili_toy_preview", { visibility: "password" })).rejects.toMatchObject(message(/--access-password is required/));
+
+    // Preview uploads without --yes and records the package fingerprint.
+    const prev = await client(project).run("bilibili_toy_preview", { title: "Star Hopper", slug: "demo-toy", category: "GAME", icon: "assets/icon.png" });
+    expect(prev.text).toContain("Preview ready: https://www.bilibili.com/toy/preview/demo-toy?token=abc");
+    expect(calls().at(-1)).toContain("--slug demo-toy");
+    expect(calls().at(-1)).not.toContain("--yes");
+
+    // Editing a file after preview invalidates the fingerprint and blocks publish.
+    writeFileSync(path.join(project, "game.js"), "console.log('edited after preview');");
+    await expect(
+      client(project).run("bilibili_toy_publish", { title: "Star Hopper", slug: "demo-toy", category: "GAME", icon: "assets/icon.png" }, { yes: true }),
+    ).rejects.toMatchObject(message(/Package does not match the last preview/));
+
+    // Fresh preview followed by publish succeeds and links Toy #9001 in .ohmygame/bilibili-toy.json.
+    await client(project).run("bilibili_toy_preview", { title: "Star Hopper", slug: "demo-toy", category: "GAME", icon: "assets/icon.png" });
+    const pub = await client(project).run(
+      "bilibili_toy_publish",
+      { title: "Star Hopper", slug: "demo-toy", category: "GAME", visibility: "public", watermark: true, icon: "assets/icon.png" },
+      { yes: true },
+    );
+    expect(pub.text).toContain("Submitted new Bilibili Toy #9001 (slug: demo-toy) for review.");
+    expect(calls().at(-1)).toContain("--watermark");
+    expect(calls().at(-1)).toContain("--yes");
+
+    // Second publish refuses to duplicate an already-linked Toy unless --force-new is given.
+    await expect(client(project).run("bilibili_toy_publish", { title: "Star Hopper" }, { yes: true })).rejects.toMatchObject(
+      message(/already linked to Bilibili Toy #9001/),
+    );
+
+    // Package update requires a fresh update preview for Toy #9001 first.
+    await expect(client(project).run("bilibili_toy_update", {}, { yes: true })).rejects.toMatchObject(message(/Package does not match the last preview for Toy #9001/));
+    const updPrev = await client(project).run("bilibili_toy_preview", {});
+    expect(updPrev.text).toContain("https://www.bilibili.com/toy/preview/update-9001?token=def");
+    const upd = await client(project).run("bilibili_toy_update", { watermark: false, appOnly: false, activity: "" }, { yes: true });
+    expect(upd.text).toContain("Submitted update for Bilibili Toy #9001.");
+    expect(calls().at(-1)).toContain("--watermark=false");
+    expect(calls().at(-1)).toContain("--app-only=false");
+    expect(calls().at(-1)).toContain("--activity=");
+
+    // Metadata-only update skips package preview and rejects empty metadata.
+    await expect(client(project).run("bilibili_toy_update", { metadataOnly: true }, { yes: true })).rejects.toMatchObject(message(/Pass at least one metadata field/));
+    const metaUpd = await client(project).run("bilibili_toy_update", { metadataOnly: true, title: "Star Hopper DX" }, { yes: true });
+    expect(metaUpd.text).toContain("Submitted metadata update for Bilibili Toy #9001.");
+    expect(calls().at(-1)).toBe("update 9001 --title Star Hopper DX --yes --json");
+
+    // Read-only queries and video bind/unbind default to linked Toy #9001.
+    expect((await client(project).run("bilibili_toy_list", {})).text).toContain("#9001 Star Hopper (demo-toy) [published]");
+    expect((await client(project).run("bilibili_toy_review", {})).text).toContain("审核中");
+    expect((await client(project).run("bilibili_toy_stats", { days: 7 })).text).toContain('"pv": 420');
+    expect((await client(project).run("bilibili_toy_stats", { from: "2026-12-01", to: "2026-12-07" })).text).toContain('"pv": 420');
+    expect(calls().at(-1)).toBe("stats 9001 --start 2026-12-01 --end 2026-12-07 --json");
+    expect((await client().run("plugin_check", { folder: path.resolve("plugins/bilibili-toy") })).text).toContain("bilibili-toy");
+    expect((await client(project).run("bilibili_toy_videos", { mine: true, keyword: "Devlog" })).text).toContain("BV1xx411c7QG");
+    await expect(client(project).run("bilibili_toy_bind", { video: "BV1xx411c7QG" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client(project).run("bilibili_toy_bind", { video: "BV1xx411c7QG" }, { yes: true })).text).toContain("Bound video BV1xx411c7QG to Bilibili Toy #9001.");
+    expect((await client(project).run("bilibili_toy_bind", { video: "BV1xx411c7QG", unbind: true }, { yes: true })).text).toContain(
+      "Unbound video BV1xx411c7QG from Bilibili Toy #9001.",
+    );
+
+    // Expired session surfaces actionable toy login instructions.
+    process.env.FAKE_TOY_FAIL = "login";
+    await expect(client(project).run("bilibili_toy_list", {})).rejects.toMatchObject(message(/^Sign in once in a terminal: `toy login`\./));
+  });
+});
+
 describe("the Aseprite plugin", () => {
   const PATH = process.env.PATH;
   let log: string;
