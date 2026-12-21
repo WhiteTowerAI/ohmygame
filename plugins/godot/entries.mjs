@@ -223,6 +223,52 @@ async function exportWeb(host) {
   return build;
 }
 
+const RESERVED_RUN_ENV = new Set([
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SYSTEMROOT",
+  "WINDIR",
+  "NODE_OPTIONS",
+  "ELECTRON_RUN_AS_NODE",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "PERL5OPT",
+  "RUBYOPT",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "IFS",
+  "GCONV_PATH",
+  "CDPATH",
+  "VK_DRIVER_FILES",
+  "VK_ADD_DRIVER_FILES",
+  "VK_ICD_FILENAMES",
+  "VK_LAYER_PATH",
+  "VK_ADD_LAYER_PATH",
+  "VK_IMPLICIT_LAYER_PATH",
+  "VK_ADD_IMPLICIT_LAYER_PATH",
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_CONFIG_DIRS",
+  "XDG_DATA_HOME",
+  "XDG_DATA_DIRS",
+]);
+
+/** Validates caller-supplied per-run env overrides, including on older engines that only block OMG_*. */
+function checkRunEnv(env) {
+  if (!env) return undefined;
+  for (const [name, value] of Object.entries(env)) {
+    const upper = name.toUpperCase();
+    if (!name || /[=\0]/.test(name) || upper.startsWith("OMG_") || upper.startsWith("LD_") || upper.startsWith("DYLD_") || RESERVED_RUN_ENV.has(upper)) {
+      throw new Error(`godot run: ${name} can't be set`);
+    }
+    if (typeof value !== "string" || value.includes("\0")) throw new Error(`godot run: ${name} has an invalid value`);
+  }
+  return env;
+}
+
 export default [
   {
     name: "status",
@@ -240,7 +286,7 @@ export default [
   {
     name: "run",
     summary: "Run the game headless for some frames and report Godot's errors",
-    description: "Runs the main scene (or --scene) without a window for --frames frames (60 by default, about a second), then reports script, parse and resource errors and the end of Godot's output. Run it after editing scripts or scenes. --args go to the game (OS.get_cmdline_user_args()). --window shows the game in a window instead, for the person to watch.",
+    description: "Runs the main scene (or --scene) without a window for --frames frames (60 by default, about a second), then reports script, parse and resource errors and the end of Godot's output. Run it after editing scripts or scenes. --args go to the game (OS.get_cmdline_user_args()). Use --input to pass env overrides for this run only. --window shows the game in a window instead, for the person to watch.",
     risk: "write",
     scope: "project",
     input: {
@@ -249,12 +295,14 @@ export default [
         scene: { type: "string", description: "A scene to run instead of the main one, as res://path.tscn" },
         frames: { type: "integer", minimum: 1, maximum: 36000, default: 60, description: "Frames to run before quitting" },
         args: { type: "array", items: { type: "string" }, maxItems: 50, description: "Arguments for the game" },
+        env: { type: "object", additionalProperties: { type: "string" }, description: "Game environment variables for this run only. Engine (OMG_*) and loader/runtime variables are reserved." },
         window: { type: "boolean", default: false, description: "Show a window instead of running headless" },
       },
     },
     async run(input, host) {
+      const env = checkRunEnv(input.env);
       const args = [...(input.window ? [] : ["--headless"]), "--path", ".", "--quit-after", String(input.frames), ...(input.scene ? [input.scene] : []), ...(input.args?.length ? ["--", ...input.args] : [])];
-      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000 });
+      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000, ...(env ? { env } : {}) });
       const errors = errorLines(output);
       const tail = output.trim().split("\n").slice(-20).join("\n");
       const head = errors.length

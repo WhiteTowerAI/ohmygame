@@ -5575,6 +5575,17 @@ export default [
       expect(cleaned.OMG_TEST_LEAK).toBeUndefined();
       expect(() => environment({ omg_custom: "nope" })).toThrow(/can't be set/);
       expect(() => environment({ Omg_Mixed: "nope" })).toThrow(/can't be set/);
+      expect(() => environment({ BAD_VAL: "secret\0tail" })).toThrow(/has an invalid value/);
+      try {
+        environment({ BAD_VAL: "secret\0tail" });
+      } catch (cause) {
+        expect(String(cause)).not.toContain("secret");
+      }
+      // On Windows, case-variant overrides replace inherited keys instead of leaving duplicate casing.
+      const winEnv = environment({ temp: "C:\\override", Foo: "1", foo: "2" }, { TEMP: "C:\\orig", KEEP: "yes", OMG_TOKEN: "hide" }, "win32");
+      expect({ ...winEnv }).toEqual({ KEEP: "yes", temp: "C:\\override", foo: "2" });
+      const protoExtra = JSON.parse('{"__proto__":"ok"}') as Record<string, string>;
+      expect(environment(protoExtra, {}, "win32")["__proto__"]).toBe("ok");
     } finally {
       if (prevLower === undefined) delete process.env.omg_test_leak;
       else process.env.omg_test_leak = prevLower;

@@ -1098,6 +1098,15 @@ describe("with the engine", () => {
       expect(godot("new", "space", "--template", "godot/2d").stdout).toContain("Made space from the Godot Game template:");
       const inGame = (...args: string[]) => run({ home: godotHome, cwd: path.join(godotHome, "space"), env: { PATH: `${bin}${path.delimiter}${process.env.PATH}` } }, args);
       expect(inGame("godot", "run", "--frames", "10")).toMatchObject({ code: 0, stdout: expect.stringMatching(/^Ran 10 frames with no errors \(exit 0\)\./) });
+      const log = path.join(godotHome, "game.log");
+      const check = { window: true, args: ["--trace"], env: { FAKE_GODOT_LOG: log } };
+      expect(inGame("godot", "run", "--input", JSON.stringify(check)).code).toBe(0);
+      expect(inGame("godot", "run").code).toBe(0);
+      expect(readFileSync(log, "utf8").trim()).toBe("--path . --quit-after 60 -- --trace");
+      expect(inGame("godot", "run", "--input", JSON.stringify({ env: { LD_PRELOAD: "/tmp/inject.so" } }))).toMatchObject({ code: 1, stderr: expect.stringContaining("can't be set") });
+      expect(inGame("godot", "run", "--input", JSON.stringify({ env: { PATH: "/tmp/bin" } }))).toMatchObject({ code: 1, stderr: expect.stringContaining("can't be set") });
+      expect(inGame("godot", "run", "--input", JSON.stringify({ env: { VK_IMPLICIT_LAYER_PATH: "/tmp/layers" } }))).toMatchObject({ code: 1, stderr: expect.stringContaining("can't be set") });
+      expect(inGame("godot", "run", "--input", JSON.stringify({ env: { XDG_DATA_HOME: "/tmp/xdg" } }))).toMatchObject({ code: 1, stderr: expect.stringContaining("can't be set") });
       const played = inGame("play", "--settle", "100");
       expect(played).toMatchObject({ code: 0, stdout: expect.stringContaining('Played "Godot game"') });
       expect(existsSync(path.join(godotHome, "space/.ohmygame/build/web/index.html"))).toBe(true);
