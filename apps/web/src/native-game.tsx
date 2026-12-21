@@ -255,7 +255,35 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     };
     const resize = new ResizeObserver(schedule);
     for (let parent: Element | null = element.current; parent; parent = parent.parentElement) resize.observe(parent);
-    const mutations = new MutationObserver(schedule);
+    const hasOverlay = (nodes: NodeList): boolean => {
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!(node instanceof Element)) continue;
+        if (node.matches(OVERLAYS) || node.querySelector(OVERLAYS) !== null) return true;
+      }
+      return false;
+    };
+    // Filter mutations before scheduling rAF layout reads so streaming chat tokens, shimmer animations, and canvas
+    // updates do not trigger forced synchronous layouts while still catching every overlay or ancestor toggle.
+    const mutations = new MutationObserver((records) => {
+      const box = element.current;
+      if (disposed || paused || !box) return;
+      if (!shown && box.offsetParent === null) return;
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i]!;
+        if (record.type === "attributes") {
+          const target = record.target;
+          if (!(target instanceof Element)) continue;
+          if (target === box || target.contains(box) || target.matches(OVERLAYS) || target.closest(OVERLAYS) !== null) {
+            schedule();
+            return;
+          }
+        } else if (hasOverlay(record.addedNodes) || hasOverlay(record.removedNodes)) {
+          schedule();
+          return;
+        }
+      }
+    });
     mutations.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class", "hidden", "aria-hidden", "aria-modal"] });
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);

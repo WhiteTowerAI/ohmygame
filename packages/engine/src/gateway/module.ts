@@ -11,6 +11,7 @@ import path from "node:path";
 import { type ChatModel, ENDPOINT_FILE } from "@omg/protocol";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { Type } from "typebox";
 import { type AccountAccess, fetchWithTokenRetry, withAbort } from "../account/module.ts";
 import type { Config } from "../core/config.ts";
@@ -697,32 +698,35 @@ export class Gateway {
     if (!this.allows(request)) return sendError(response, 401, "authentication_error", "Use the OhMyGame engine's token as the API key.");
     const rest = gatewayRest(url.pathname);
     if (!rest) return sendError(response, 404, "not_found_error", `No route ${url.pathname}; the gateway is at ${GATEWAY_PATH}/v1/.`);
-    const body = await readBody(request).catch(() => undefined);
+    let body: Buffer | undefined = await readBody(request).catch(() => undefined);
     if (body === undefined) return sendError(response, 413, "request_too_large", "The request is too large.");
     const aborted = new AbortController();
     response.on("close", () => response.writableFinished || aborted.abort());
     const headers: Record<string, string> = {};
     for (const [name, value] of Object.entries(request.headers)) if (!DROPPED_REQUEST.has(name) && typeof value === "string") headers[name] = value;
-    const send = async (credential: Credential) =>
+    const send = async (credential: Credential, payload: Buffer | undefined) =>
       this.#fetch(`${credential.baseUrl}${rest}${url.search}`, {
         method: request.method ?? "GET",
         headers: { ...headers, authorization: `Bearer ${credential.apiKey}` },
-        ...(body.length && request.method !== "GET" && request.method !== "HEAD" ? { body } : {}),
+        ...(payload?.length && request.method !== "GET" && request.method !== "HEAD" ? { body: payload } : {}),
         signal: aborted.signal,
       });
     let upstream: Response;
     try {
       const first = await this.credential(aborted.signal);
-      upstream = await send(first);
+      upstream = await send(first, body);
       // The relay stopped taking the key (it was replaced): trade for a new one once.
       if (upstream.status === 401) {
         await upstream.body?.cancel().catch(() => {});
-        upstream = await send(await this.credential(aborted.signal, first.apiKey));
+        upstream = await send(await this.credential(aborted.signal, first.apiKey), body);
       }
     } catch (cause) {
       if (aborted.signal.aborted) return;
       if (cause instanceof EngineError) return sendError(response, cause.code === "auth_required" ? 401 : 503, cause.code === "auth_required" ? "authentication_error" : "api_error", cause.message + (cause.code === "auth_required" ? " Run `omg account login`." : ""));
       return sendError(response, 502, "api_error", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`);
+    } finally {
+      // Release the request payload (up to 64 MB) before streaming a multi-minute model response.
+      body = undefined;
     }
     // Post-retry 401: even a freshly traded relay key was refused.
     if (upstream.status === 401) {
@@ -751,15 +755,19 @@ export class Gateway {
       const limited = relayError(429, said, this.accountUrl(), retryAfter);
       return sendError(response, 429, "rate_limit_error", limited.message, retryAfter ? { "retry-after": retryAfter } : undefined);
     }
+    if (aborted.signal.aborted || response.destroyed || response.closed) {
+      await upstream.body?.cancel().catch(() => {});
+      return;
+    }
     const back: Record<string, string> = {};
     upstream.headers.forEach((value, name) => DROPPED_RESPONSE.has(name) || (back[name] = value));
     response.writeHead(upstream.status, back);
     if (!upstream.body) return void response.end();
     // Streamed as it comes: a model's answer arrives a few words at a time.
     const stream = Readable.fromWeb(upstream.body as never);
-    stream.on("error", () => response.destroy());
-    stream.pipe(response);
-    await new Promise<void>((resolve) => response.on("close", resolve));
+    await pipeline(stream, response).catch(() => {
+      if (!response.destroyed) response.destroy();
+    });
   }
 
   /**

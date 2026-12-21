@@ -15,14 +15,17 @@ import { DropdownMenu, Empty, IconButton, useConfirm, useToast } from "../ui/ind
 type State = Omit<BrowserChangedEvent, "project">;
 type Input = { type: string } & Record<string, unknown>;
 
-/** `a` and then `b`, as one array. */
-const joined = (a: Uint8Array<ArrayBuffer>, b: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => {
-  if (!a.length) return b;
-  const both = new Uint8Array(a.length + b.length);
-  both.set(a);
-  both.set(b, a.length);
-  return both;
-};
+/** Flattens a chunk queue into a single `Uint8Array` only once a full frame has arrived (O(N) vs O(k²)). */
+function concatChunks(chunks: Uint8Array<ArrayBuffer>[], totalBytes: number): Uint8Array<ArrayBuffer> {
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
 
 /** Keys the page gets as presses; other single characters arrive as text through the hidden field. */
 const PRESSED = new Set(["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
@@ -33,6 +36,7 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   const [editing, setEditing] = useState(false);
   const [opening, setOpening] = useState(false);
   const [size, setSize] = useState<{ width: number; height: number }>();
+  const [hidden, setHidden] = useState(() => document.hidden);
   const [hasFrame, setHasFrame] = useState(false);
   const [streamKey, setStreamKey] = useState(0);
   const view = useRef<HTMLDivElement>(null);
@@ -101,14 +105,17 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       loadState();
       setStreamKey((count) => count + 1);
     });
+    const onVisibility = () => setHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
       pendingInputs.current.length = 0;
+      document.removeEventListener("visibilitychange", onVisibility);
       stop();
       stopResync();
     };
   }, [client, root]);
-  const streaming = Boolean(state.open && size);
+  const streaming = Boolean(state.open && size && !hidden);
   // Frames come through fetch rather than as the <img>'s own src: WebKit keeps an <img>'s stream open after it gets a
   // new src or goes, and six held at once leave the page no connection for anything else. Aborting closes it.
   useEffect(() => {
@@ -129,18 +136,43 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       try {
         const response = await fetch(`/v1/browser-frames?${new URLSearchParams({ project: root })}`, { signal: stop.signal });
         const reader = response.ok ? response.body?.getReader() : undefined;
-        let buffered: Uint8Array<ArrayBuffer> = new Uint8Array(0);
+        let chunks: Uint8Array<ArrayBuffer>[] = [];
+        let bufferedBytes = 0;
+        let expectedLength = -1;
+        const readLengthHeader = (): number => {
+          const head = concatChunks(chunks, bufferedBytes);
+          chunks = [head];
+          return new DataView(head.buffer, head.byteOffset, 4).getUint32(0);
+        };
         while (reader) {
           const { done, value } = await reader.read();
           if (done) break;
-          buffered = joined(buffered, value);
-          // Each frame comes after its length; only the latest whole one is worth showing.
+          chunks.push(value);
+          bufferedBytes += value.length;
+          // Each frame comes after its 4-byte length; assemble only once a full frame is buffered, keeping only the latest.
+          if (expectedLength === -1 && bufferedBytes >= 4) expectedLength = readLengthHeader();
+          if (expectedLength === -1 || bufferedBytes < 4 + expectedLength) continue;
+          const flat = concatChunks(chunks, bufferedBytes);
+          let offset = 0;
           let latest: Uint8Array<ArrayBuffer> | undefined;
-          while (buffered.length >= 4) {
-            const length = new DataView(buffered.buffer, buffered.byteOffset, 4).getUint32(0);
-            if (buffered.length < 4 + length) break;
-            latest = buffered.subarray(4, 4 + length);
-            buffered = buffered.subarray(4 + length);
+          while (flat.length - offset >= 4) {
+            const length = new DataView(flat.buffer, flat.byteOffset + offset, 4).getUint32(0);
+            if (flat.length - offset < 4 + length) {
+              expectedLength = length;
+              break;
+            }
+            latest = flat.subarray(offset + 4, offset + 4 + length);
+            offset += 4 + length;
+            expectedLength = -1;
+          }
+          if (offset < flat.length) {
+            // Copy remaining partial frame into a right-sized buffer so the larger frame buffer can be GC'd.
+            const remainder = flat.slice(offset);
+            chunks = [remainder];
+            bufferedBytes = remainder.length;
+          } else {
+            chunks = [];
+            bufferedBytes = 0;
           }
           if (latest) show(latest);
         }

@@ -3,6 +3,8 @@
 import { statSync, type WatchEventType } from "node:fs";
 import path from "node:path";
 
+const MAX_SEEN = 10_000;
+
 /**
  * A watcher can ignore directory notifications or Windows access-only notifications. A rename is meaningful even
  * if the file has the same timestamps, for example when the user moves an existing file into the project.
@@ -25,7 +27,12 @@ export function editedSince(root: string, { filesOnly = false, filterAccess = pr
     if (!filterAccess || !info.isFile()) return true;
     const before = seen.get(name);
     const signature = `${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+    if (before !== undefined) seen.delete(name);
     seen.set(name, signature);
+    if (seen.size > MAX_SEEN) {
+      const oldest = seen.keys().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
     if (event === "rename") return true;
     // An mtime can move backwards, for instance after saving a file copied from a machine with a fast clock.
     return before === undefined ? info.mtimeMs >= started || info.ctimeMs >= started : signature !== before;

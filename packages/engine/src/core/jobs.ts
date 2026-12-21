@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { CallResult, JobFinishedEvent, JobState } from "@omg/protocol";
 import { EngineError, errorBody } from "./errors.ts";
-import type { EventLog } from "./events.ts";
+import { approxBytes, type EventLog } from "./events.ts";
 
 const KEEP_FINISHED_MS = 6 * 60 * 60_000;
 /** Finished jobs kept at most, newest first: each holds its result, and reads like `chat show` return a whole chat. */
 export const KEEP_FINISHED = 200;
+/** Aggregate finished-result memory cap across retained jobs so large reads cannot pin hundreds of megabytes. */
+export const MAX_FINISHED_RESULT_BYTES = 32 * 1024 * 1024;
 /** High-frequency UI input entries get their own tiny cap so scrolling or typing in a panel cannot evict real jobs. */
 const EPHEMERAL_ENTRIES = new Set(["browser_input"]);
 const KEEP_EPHEMERAL_FINISHED = 10;
@@ -13,8 +15,10 @@ const KEEP_EPHEMERAL_FINISHED = 10;
 interface Job {
   generation?: { chat: string; linked: boolean };
   state: JobState;
+  resultBytes: number;
   controller: AbortController;
   settled: Promise<void>;
+  waiters: Set<() => void>;
   wake: () => void;
 }
 
@@ -25,14 +29,16 @@ interface Job {
  */
 export class Jobs {
   readonly #jobs = new Map<string, Job>();
+  readonly #maxResultBytes: number;
   #refusing: string | undefined;
 
   readonly events: EventLog;
   readonly now: () => number;
 
-  constructor(events: EventLog, now: () => number = Date.now) {
+  constructor(events: EventLog, now: () => number = Date.now, maxResultBytes = MAX_FINISHED_RESULT_BYTES) {
     this.events = events;
     this.now = now;
+    this.#maxResultBytes = Math.max(1024, maxResultBytes);
   }
 
   /** While set, new jobs fail with this: an update is putting the new version in place. */
@@ -55,29 +61,50 @@ export class Jobs {
       state.progress = { message, ...(fraction === undefined ? {} : { fraction: Math.max(0, Math.min(1, fraction)) }) };
       this.events.publish("job.progress", { id: state.id, entry, progress: state.progress });
     };
-    let wake!: () => void;
-    const settled = new Promise<void>((resolve) => (wake = resolve));
-    const job: Job = { state, controller, settled, wake, generation };
+    const waiters = new Set<() => void>();
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => (resolveSettled = resolve));
+    const wake = () => {
+      resolveSettled();
+      if (!waiters.size) return;
+      const pending = [...waiters];
+      waiters.clear();
+      for (const notify of pending) notify();
+    };
+    const job: Job = { state, resultBytes: 0, controller, settled, waiters, wake, generation };
     this.#jobs.set(state.id, job);
     this.events.publish("job.started", { id: state.id, entry, ...about });
     void (async () => {
       try {
         const result = await work(controller.signal, progress, state.id);
-        if (state.status === "running") Object.assign(state, { status: "succeeded", result });
+        if (state.status === "running") {
+          Object.assign(state, { status: "succeeded", result });
+          job.resultBytes = approxBytes(result);
+        }
       } catch (cause) {
         if (state.status === "running") Object.assign(state, { status: "failed", error: errorBody(cause) });
       }
       // Cancelled: `cancel` said it finished already.
       if (state.status === "cancelled") {
         wake();
+        this.#prune();
         return;
       }
       state.finishedAt ??= new Date(this.now()).toISOString();
       const files = state.status === "succeeded" ? state.result?.files : undefined;
       this.events.publish("job.finished", { id: state.id, entry, status: state.status, ...about, ...(files?.length ? { files } : {}) } satisfies JobFinishedEvent);
       wake();
+      this.#prune();
     })();
     return state;
+  }
+
+  /** Drops the stored payload of a finished job after it was already delivered synchronously, keeping its summary. */
+  releaseResult(id: string): void {
+    const job = this.#jobs.get(id);
+    if (!job || job.state.status === "running") return;
+    job.state.result = undefined;
+    job.resultBytes = 0;
   }
 
   /** Only the originating chat can link an agent's job receipt to its result. */
@@ -89,18 +116,31 @@ export class Jobs {
 
   get(id: string): JobState {
     const job = this.#jobs.get(id);
+    if (job?.state.finishedAt && Date.parse(job.state.finishedAt) < this.now() - KEEP_FINISHED_MS) {
+      this.#jobs.delete(id);
+      throw new EngineError("not_found", `No job ${id}. Finished jobs are kept for six hours (the last 200), and none survive an engine restart.`, { next: "omg jobs" });
+    }
     if (!job) throw new EngineError("not_found", `No job ${id}. Finished jobs are kept for six hours (the last 200), and none survive an engine restart.`, { next: "omg jobs" });
     return job.state;
   }
 
   /** Resolves when the job finishes or `ms` passes, whichever is first. */
   async wait(id: string, ms: number): Promise<JobState> {
+    const state = this.get(id);
     const job = this.#jobs.get(id);
-    if (!job) return this.get(id);
-    if (job.state.status !== "running" || ms <= 0) return job.state;
-    let timer: NodeJS.Timeout | undefined;
-    await Promise.race([job.settled, new Promise<void>((resolve) => (timer = setTimeout(resolve, ms)))]);
-    clearTimeout(timer);
+    if (!job || state.status !== "running" || ms <= 0) return state;
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        job.waiters.delete(finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      job.waiters.add(finish);
+    });
     return job.state;
   }
 
@@ -117,6 +157,7 @@ export class Jobs {
       }
       this.events.publish("job.finished", { id, entry: state.entry, status: "cancelled", ...(state.cwd ? { cwd: state.cwd } : {}), ...(state.subject ? { subject: state.subject } : {}) } satisfies JobFinishedEvent);
       job.wake();
+      this.#prune();
     }
     return state;
   }
@@ -130,23 +171,42 @@ export class Jobs {
     return [...this.#jobs.values()].filter((job) => job.state.status === "running").length;
   }
 
+  /** Approximate bytes of finished job results currently retained in memory. */
+  get retainedResultBytes(): number {
+    let total = 0;
+    for (const job of this.#jobs.values()) total += job.resultBytes;
+    return total;
+  }
+
   #prune(): void {
     const cutoff = this.now() - KEEP_FINISHED_MS;
-    const finished: [string, number][] = [];
+    const finished: [string, number, Job][] = [];
     const ephemeral: [string, number][] = [];
     for (const [id, job] of this.#jobs) {
       if (!job.state.finishedAt) continue;
       const at = Date.parse(job.state.finishedAt);
       if (at < cutoff) this.#jobs.delete(id);
       else if (EPHEMERAL_ENTRIES.has(job.state.entry)) ephemeral.push([id, at]);
-      else finished.push([id, at]);
+      else finished.push([id, at, job]);
     }
     if (ephemeral.length > KEEP_EPHEMERAL_FINISHED) {
       ephemeral.sort((a, b) => b[1] - a[1]);
       for (const [id] of ephemeral.slice(KEEP_EPHEMERAL_FINISHED)) this.#jobs.delete(id);
     }
-    if (finished.length <= KEEP_FINISHED) return;
-    finished.sort((a, b) => b[1] - a[1]);
-    for (const [id] of finished.slice(KEEP_FINISHED)) this.#jobs.delete(id);
+    if (finished.length > KEEP_FINISHED) {
+      finished.sort((a, b) => b[1] - a[1]);
+      for (const [id] of finished.splice(KEEP_FINISHED)) this.#jobs.delete(id);
+    }
+    // Enforce aggregate result byte budget across remaining finished jobs, evicting oldest non-generation results first.
+    let totalBytes = 0;
+    for (const [, , job] of finished) totalBytes += job.resultBytes;
+    if (totalBytes <= this.#maxResultBytes) return;
+    finished.sort((a, b) => Number(Boolean(a[2].generation)) - Number(Boolean(b[2].generation)) || a[1] - b[1]);
+    for (const [id, , job] of finished) {
+      if (totalBytes <= this.#maxResultBytes) break;
+      if (job.resultBytes <= 0) continue;
+      totalBytes -= job.resultBytes;
+      this.#jobs.delete(id);
+    }
   }
 }

@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { chromium, webkit, type Browser, type BrowserContext } from "playwright-core";
+import type { Browser, BrowserContext } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
 import { bypassInUse, proxyInUse } from "../core/network.ts";
 
@@ -17,7 +17,15 @@ export const BROWSER_HELP = "Install Google Chrome (google.com/chrome) or Micros
  * How to get Playwright's WebKit once, only when someone asks for `--engine webkit`: the build this engine's
  * playwright-core drives, which an unversioned `npx playwright-core` (the latest) may not download.
  */
-const WEBKIT_INSTALL = `npx playwright-core@${createRequire(import.meta.url)("playwright-core/package.json").version} install webkit`;
+let playwrightModule: Promise<typeof import("playwright-core")> | undefined;
+function loadPlaywright(): Promise<typeof import("playwright-core")> {
+  return (playwrightModule ??= import("playwright-core"));
+}
+
+let webkitInstallCache: string | undefined;
+function webkitInstall(): string {
+  return (webkitInstallCache ??= `npx playwright-core@${createRequire(import.meta.url)("playwright-core/package.json").version} install webkit`);
+}
 
 function playwrightCache(): string {
   if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -74,7 +82,8 @@ export function findBrowser(): { path: string; from: "OMG_BROWSER" | "playwright
 /** Where this engine's playwright-core wants its WebKit build, there or not. */
 function webkitBuild(): string | undefined {
   try {
-    return webkit.executablePath() || undefined;
+    const pw = createRequire(import.meta.url)("playwright-core") as typeof import("playwright-core");
+    return pw.webkit.executablePath() || undefined;
   } catch {
     return undefined;
   }
@@ -90,6 +99,14 @@ export function findWebKit(): string | undefined {
 // The headless shell renders WebGL in software (SwiftShader) unless told otherwise: 2.6 fps
 // against 63 on an M4 for a three.js scene (H5). Elsewhere software stays, as on CI.
 const GPU_ARGS = process.platform === "darwin" ? ["--use-angle=metal"] : [];
+const HEADLESS_HYGIENE_ARGS = [
+  "--disable-background-networking",
+  "--disable-component-update",
+  "--disable-sync",
+  "--no-first-run",
+  ...(process.platform === "linux" ? ["--disable-dev-shm-usage"] : []),
+];
+const PROFILE_DISK_CACHE_BYTES = 64 * 1024 * 1024;
 
 /** The browser found, or unavailable with how to get one; `what` says what it was wanted for. */
 function needBrowser(what: string): string {
@@ -264,16 +281,19 @@ export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Br
     const executablePath = findWebKit();
     if (!executablePath) {
       const expected = webkitBuild();
+      const install = webkitInstall();
       // Another build there doesn't count: Playwright drives only the build it was made with.
-      throw new EngineError("unavailable", `Playwright's WebKit${expected ? ` (${path.basename(path.dirname(expected))})` : ""} isn't installed for playtesting${expected ? `: there is no ${expected}` : ""}. Install it once with \`${WEBKIT_INSTALL}\`, then try again.`, { next: WEBKIT_INSTALL });
+      throw new EngineError("unavailable", `Playwright's WebKit${expected ? ` (${path.basename(path.dirname(expected))})` : ""} isn't installed for playtesting${expected ? `: there is no ${expected}` : ""}. Install it once with \`${install}\`, then try again.`, { next: install });
     }
     if (!existsSync(executablePath))
       throw new EngineError("unavailable", `OMG_WEBKIT is ${executablePath}, which isn't there.`, { next: "Point OMG_WEBKIT at Playwright's WebKit, or unset it." });
-    return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, WEBKIT_INSTALL));
+    const { webkit } = await loadPlaywright();
+    return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, webkitInstall()));
   }
   const executablePath = needBrowser("playtesting");
+  const { chromium } = await loadPlaywright();
   return launchSandboxed((chromiumSandbox) =>
-    chromium.launch({ executablePath, headless: true, chromiumSandbox, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] }),
+    chromium.launch({ executablePath, headless: true, chromiumSandbox, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...HEADLESS_HYGIENE_ARGS, ...GPU_ARGS] }),
   ).catch(couldNotStart(executablePath));
 }
 
@@ -281,6 +301,7 @@ export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Br
 export async function launchProfile(profile: string, viewport: { width: number; height: number }, deviceScaleFactor = 2): Promise<BrowserContext> {
   const executablePath = needBrowser("browsing");
   const proxy = playwrightProxy();
+  const { chromium } = await loadPlaywright();
   return launchSandboxed((chromiumSandbox) =>
     chromium.launchPersistentContext(profile, {
       executablePath,
@@ -290,7 +311,7 @@ export async function launchProfile(profile: string, viewport: { width: number; 
       deviceScaleFactor,
       acceptDownloads: true,
       ...(proxy ? { proxy } : {}),
-      args: [`--force-device-scale-factor=${deviceScaleFactor}`, ...GPU_ARGS],
+      args: [`--force-device-scale-factor=${deviceScaleFactor}`, `--disk-cache-size=${PROFILE_DISK_CACHE_BYTES}`, ...HEADLESS_HYGIENE_ARGS, ...GPU_ARGS],
     }),
   ).catch(couldNotStart(executablePath));
 }

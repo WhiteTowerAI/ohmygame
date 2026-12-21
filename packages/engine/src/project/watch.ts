@@ -27,7 +27,7 @@ type WatchOpener = (root: string, listener: (event: WatchEventType, filename: st
 
 const defaultWatchOpener: WatchOpener = (root, listener) => watch(root, { recursive: true }, listener);
 
-function watchKey(root: string): string {
+export function watchKey(root: string): string {
   const resolved = path.resolve(root);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }

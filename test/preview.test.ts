@@ -19,6 +19,7 @@ import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { projectFiles } from "../packages/engine/src/project/contents.ts";
 import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
 import { latestShot, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
+import { CanvasWatch } from "../packages/engine/src/canvas/module.ts";
 import { ProjectWatch, RootWatchRegistry } from "../packages/engine/src/project/watch.ts";
 import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
@@ -1392,7 +1393,7 @@ test("project.changed reports .ohmygame/media/ and game files without reloading 
   await listening;
 });
 
-test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Previews and releases on idle", async () => {
+test("shared watcher deduplicates recursive fs.watch across ProjectWatch, CanvasWatch, and Previews and releases on idle", async () => {
   let openCount = 0;
   let closeCount = 0;
   const registry = new RootWatchRegistry((root, listener) => {
@@ -1409,6 +1410,7 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
   const projectEvents: ProjectChangedEvent[] = [];
   const previewEvents: { root: string; files: string[] }[] = [];
   const projectWatch = new ProjectWatch((event) => projectEvents.push(event), () => {}, { registry, idleMs: 0 });
+  const canvasWatch = new CanvasWatch(() => {}, () => {}, { registry, idleMs: 0 });
   const previews = new Previews(() => {}, undefined, (root, files) => previewEvents.push({ root, files }), undefined, { registry, watchIdleMs: 0 });
 
   try {
@@ -1417,11 +1419,12 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
     expect(registry.size).toBe(1);
     expect(registry.subscribers(game)).toBe(1);
 
-    // Second subscriber on the exact same project root reuses the single recursive OS watcher.
+    // Additional subscribers on the exact same project root reuse the single recursive OS watcher.
     projectWatch.watch(game);
+    canvasWatch.watch(game);
     expect(openCount).toBe(1);
     expect(registry.size).toBe(1);
-    expect(registry.subscribers(game)).toBe(2);
+    expect(registry.subscribers(game)).toBe(3);
 
     // macOS replays setup writes to a new watcher; discard those first.
     await delay(600);
@@ -1436,8 +1439,9 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
     expect(projectEvents.flatMap((e) => e.files)).toContain("src/main.js");
     expect(previewEvents.flatMap((e) => e.files)).toContain("src/main.js");
 
-    // Releasing one subscriber keeps the shared watcher alive for the remaining subscriber.
+    // Releasing two subscribers keeps the shared watcher alive for the remaining subscriber.
     await previews.close(game);
+    canvasWatch.release(game);
     expect(registry.size).toBe(1);
     expect(registry.subscribers(game)).toBe(1);
     expect(closeCount).toBe(0);
@@ -1449,19 +1453,22 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
     expect(closeCount).toBe(1);
   } finally {
     await previews.closeAll();
+    canvasWatch.close();
     projectWatch.close();
   }
 
-  // Idle release: when both ProjectWatch and Previews go idle, the shared OS watcher closes automatically,
+  // Idle release: when ProjectWatch, CanvasWatch, and Previews all go idle, the shared OS watcher closes automatically,
   // while the preview HTTP server stays reachable and re-acquires the watcher on the next request.
   const idleProjectWatch = new ProjectWatch(() => {}, () => {}, { registry, idleMs: 120 });
+  const idleCanvasWatch = new CanvasWatch(() => {}, () => {}, { registry, idleMs: 120 });
   const idlePreviews = new Previews(() => {}, undefined, () => {}, undefined, { registry, watchIdleMs: 120 });
   try {
     const opened = await idlePreviews.open(game);
     idleProjectWatch.watch(game);
+    idleCanvasWatch.watch(game);
     expect(openCount).toBe(2);
     expect(registry.size).toBe(1);
-    expect(registry.subscribers(game)).toBe(2);
+    expect(registry.subscribers(game)).toBe(3);
 
     for (let tries = 0; tries < 150 && registry.size > 0; tries++) await delay(20);
     expect(registry.size).toBe(0);
@@ -1476,6 +1483,7 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
     expect(openCount).toBe(3);
   } finally {
     await idlePreviews.closeAll();
+    idleCanvasWatch.close();
     idleProjectWatch.close();
   }
   expect(registry.size).toBe(0);
