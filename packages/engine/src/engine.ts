@@ -113,6 +113,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let server: ReturnType<typeof createEngineServer> | undefined;
   let lan: Lan | undefined;
   let telemetry: Telemetry | undefined;
+  let activeAccount: Account | undefined;
+  let ui: UiChoices | undefined;
   let profileSync: Promise<unknown> | undefined;
   const shutdownAbort = new AbortController();
   const modules: ReturnType<EngineModule>[] = [];
@@ -251,8 +253,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       if (!user || previous) gateway.forget();
       void refreshModels();
     });
+    activeAccount = account;
     catalog.register(...gatewayEntries(gateway, () => url, { openBrowser, refreshModels }));
-    server = createEngineServer({ ...shared, token, web, account, gateway, ui: new UiChoices(home), localRoutes });
+    ui = new UiChoices(home);
+    server = createEngineServer({ ...shared, token, web, account, gateway, ui, localRoutes });
     const localLan: Lan = new Lan({
       devices: new Devices(home),
       makeServer: () => createEngineServer({ ...shared, lan: localLan }),
@@ -429,6 +433,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         if (server.listening) await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
       await profileSync;
+      await activeAccount?.drain();
+      await ui?.drain();
       await archiveSweep;
       clearInterval(shutdownHeartbeat);
       releaseLock();

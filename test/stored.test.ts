@@ -16,6 +16,7 @@ import { ProviderKeys } from "../packages/engine/src/providers/module.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { install as installSkill, installedIds, recordsAt } from "../packages/engine/src/skills/install.ts";
 import { UiChoices } from "../packages/engine/src/core/ui.ts";
+import { fileProblem } from "../packages/engine/src/core/errors.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
 import { Telemetry } from "../packages/engine/src/core/telemetry.ts";
 import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
@@ -104,18 +105,25 @@ test.runIf(process.platform === "win32")("a store held open for a moment is stil
   expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ version: 1 });
   expect(readdirSync(home)).toEqual(["plugins.json"]);
 
-  // UiChoices serializes concurrent updates and waits out Windows file holds without throwing EPERM.
+  // UiChoices serializes concurrent updates and waits out Windows exclusive file holds without blocking or throwing EPERM.
   const ui = new UiChoices(home);
   await ui.change({ theme: "dark" });
   const uiFile = path.join(home, "ui.json");
-  const uiHolder = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${uiFile}', 'Open', 'Read', 'Read'); 'held'; Start-Sleep -Milliseconds 800; $f.Close()`]);
+  const uiHolder = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${uiFile}', 'Open', 'ReadWrite', 'None'); 'held'; Start-Sleep -Milliseconds 800; $f.Close()`]);
   const uiHolderDone = new Promise<void>((done) => uiHolder.once("exit", () => done()));
   await new Promise((held) => uiHolder.stdout.once("data", held));
   await Promise.all([ui.change({ sidebar: "wide" }), ui.change({ lang: "zh-CN" })]);
+  await ui.drain();
   await uiHolderDone;
   expect(ui.all()).toEqual({ theme: "dark", sidebar: "wide", lang: "zh-CN" });
   expect(readdirSync(home).sort()).toEqual(["plugins.json", "ui.json"]);
 }, 20_000);
+
+test("fileProblem strips multi-segment pid+random temp suffixes cleanly", () => {
+  const err = Object.assign(new Error("EACCES"), { code: "EACCES", syscall: "open", path: path.join(home, "ui.json.12345.a1b2c3d4.tmp") });
+  expect(fileProblem(err)).toContain("ui.json");
+  expect(fileProblem(err)).not.toContain("12345");
+});
 
 describe("secret store locking and fallback", () => {
   const prevKeychain = process.env.OMG_KEYCHAIN;

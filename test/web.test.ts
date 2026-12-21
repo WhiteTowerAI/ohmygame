@@ -89,7 +89,12 @@ describe("web UI", () => {
     const plain = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": "identity" } });
     expect(plain.headers.get("content-encoding")).toBeNull();
     expect((await fetch(`${engine.url}/assets/missing-chunk.js`)).status).toBe(404);
+    expect((await fetch(`${engine.url}/%61ssets/missing-chunk.js`)).status).toBe(404);
     expect((await fetch(`${engine.url}/%E0%A4%A`)).status).toBe(400);
+    // Traversal out of /assets/ falls back to index.html and must NEVER receive immutable asset caching.
+    const traversed = await fetch(`${engine.url}/assets/..%2Findex.html`);
+    expect(traversed.status).toBe(200);
+    expect(traversed.headers.get("cache-control")).toBe("no-cache");
     expect((await fetch(`${engine.url}/v1/catalog`)).status).toBe(401);
 
     // Missing index.html (e.g. during an in-place Windows update) returns 503 with Retry-After instead of throwing ENOENT.

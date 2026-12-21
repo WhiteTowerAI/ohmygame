@@ -1117,19 +1117,35 @@ describe("projects", () => {
     } finally {
       probe.close();
     }
+  });
 
-    // isClientDisconnect recognizes expected stream/socket aborts and never masks real filesystem errors.
+  test("streamFile uses live handle metadata, filters inbound disconnects without masking upstream errors, and handles Windows locks", async () => {
+    // isClientDisconnect requires inbound disconnect evidence when request/response are passed so upstream errors aren't masked.
     expect(isClientDisconnect(Object.assign(new Error("Premature close"), { code: "ERR_STREAM_PREMATURE_CLOSE" }))).toBe(true);
     expect(isClientDisconnect(Object.assign(new Error("Cannot pipe to a closed or destroyed stream"), { code: "ERR_STREAM_DESTROYED" }))).toBe(true);
-    expect(isClientDisconnect(new Error("aborted"), { destroyed: true } as never)).toBe(true);
+    expect(isClientDisconnect(new Error("aborted"), { destroyed: true, complete: false } as never)).toBe(true);
+    expect(
+      isClientDisconnect(
+        Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+        { destroyed: true, complete: true, aborted: false } as never,
+        { destroyed: false, writableEnded: false, closed: false } as never,
+      ),
+    ).toBe(false);
     expect(isClientDisconnect(Object.assign(new Error("EBUSY"), { code: "EBUSY" }))).toBe(false);
     expect(isClientDisconnect(new Error("boom"))).toBe(false);
 
-    // Client disconnects mid-stream and aborted request bodies are never reported to onUnexpectedError.
+    // Client disconnects mid-stream and aborted request bodies are never reported to onUnexpectedError,
+    // while an upstream ECONNRESET on a connected client IS still reported.
     const bigFile = path.join(home, "big.bin");
     writeFileSync(bigFile, Buffer.alloc(2 * 1024 * 1024, 0x61));
+    const resizedFile = path.join(home, "resized.bin");
+    writeFileSync(resizedFile, "hello");
     const unexpected: unknown[] = [];
-    const routes = new Map([["big", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(bigFile, 2 * 1024 * 1024, "application/octet-stream", res, req)]]);
+    const routes = new Map([
+      ["big", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(bigFile, 2 * 1024 * 1024, "application/octet-stream", res, req)],
+      ["resized", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(resizedFile, 9999, "text/plain; charset=utf-8", res, req)],
+      ["upstream-reset", async () => { throw Object.assign(new Error("upstream reset"), { code: "ECONNRESET" }); }],
+    ]);
     const srv = createEngineServer({
       catalog: new EntryCatalog("0.0.0-test"),
       jobs: new Jobs(new EventLog()),
@@ -1143,6 +1159,16 @@ describe("projects", () => {
     await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
     try {
       const { port } = srv.address() as { port: number };
+      // Live handle.stat() wins over stale caller-supplied size (both 200 and 206 Range).
+      const fullRes = await fetch(`http://127.0.0.1:${port}/v1/resized`, { headers: { authorization: "Bearer tok" } });
+      expect(fullRes.status).toBe(200);
+      expect(fullRes.headers.get("content-length")).toBe("5");
+      expect(await fullRes.text()).toBe("hello");
+      const rangeRes = await fetch(`http://127.0.0.1:${port}/v1/resized`, { headers: { authorization: "Bearer tok", range: "bytes=1-3" } });
+      expect(rangeRes.status).toBe(206);
+      expect(rangeRes.headers.get("content-range")).toBe("bytes 1-3/5");
+      expect(await rangeRes.text()).toBe("ell");
+
       // 1. Abort mid-stream while downloading big.bin.
       await new Promise<void>((resolve) => {
         const req = httpRequest({ hostname: "127.0.0.1", port, path: "/v1/big", headers: { authorization: "Bearer tok" } }, (res) => {
@@ -1167,7 +1193,13 @@ describe("projects", () => {
       await delay(80);
       expect(unexpected).toEqual([]);
 
-      // 3. Windows exclusive file locks: brief locks succeed via retry; prolonged locks return 503 instead of crashing/reporting.
+      // 3. Upstream ECONNRESET while the inbound client stays connected returns 500 AND reports to onUnexpectedError.
+      const upstreamRes = await fetch(`http://127.0.0.1:${port}/v1/upstream-reset`, { headers: { authorization: "Bearer tok" } });
+      expect(upstreamRes.status).toBe(500);
+      expect(unexpected).toHaveLength(1);
+      unexpected.length = 0;
+
+      // 4. Windows exclusive file locks: brief locks succeed via retry; prolonged locks return 503 instead of crashing/reporting.
       if (process.platform === "win32") {
         const lockedFile = path.join(home, "locked-asset.glb");
         writeFileSync(lockedFile, "glb-payload");

@@ -311,6 +311,11 @@ export class Account implements AccountAccess {
     return stored;
   }
 
+  /** Waits for any in-flight token refresh so shutdown never leaves a session write racing a restarted engine. */
+  async drain(): Promise<void> {
+    await this.#refreshing?.catch(() => {});
+  }
+
   /** Best-effort fetch of the Cloud profile (`GET /api/profile`) so Cloud display name and avatar stay in sync. */
   async syncProfile(signal?: AbortSignal, options?: { force?: boolean }): Promise<AccountUser | undefined> {
     const current = this.#stored;

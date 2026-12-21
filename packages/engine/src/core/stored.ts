@@ -2,7 +2,7 @@
 // version can't read (from another version, or damaged) is read as empty and never written over.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { EngineError } from "./errors.ts";
@@ -45,8 +45,25 @@ export function readText(file: string): string | undefined {
   }
 }
 
+/** Non-blocking `readText`: waits up to three seconds while Windows holds the file without blocking the event loop. */
+export async function readTextAsync(file: string): Promise<string | undefined> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await readFile(file, "utf8");
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      if (tries >= 60 || !heldOpen(cause)) throw cause;
+      await delay(50);
+    }
+  }
+}
+
 /** `parseStored` on a file. */
 export const readStored = <T>(file: string, empty: T, check: (value: Record<string, unknown>) => T | undefined): Stored<T> => parseStored(readText(file), empty, check);
+
+/** Non-blocking `readStored`. */
+export const readStoredAsync = async <T>(file: string, empty: T, check: (value: Record<string, unknown>) => T | undefined): Promise<Stored<T>> =>
+  parseStored(await readTextAsync(file), empty, check);
 
 /** A JSON object of string values, as keys are kept: `{ [name]: value }`. */
 export const stringsOf = (value: Record<string, unknown>): Record<string, string> | undefined =>
@@ -85,10 +102,12 @@ export const isTransientFsCode = (cause: unknown): boolean =>
  */
 export const heldOpen = (cause: unknown): boolean => process.platform === "win32" && isTransientFsCode(cause);
 
+const tempName = (file: string) => `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+
 /** Writes text whole or not at all: a unique temporary file, then a rename. */
 export function writeAtomicSync(file: string, text: string, mode?: number): void {
   mkdirSync(path.dirname(file), { recursive: true });
-  let temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  let temporary = tempName(file);
   for (let tries = 0; ; tries++) {
     try {
       writeFileSync(temporary, text, mode === undefined ? undefined : { mode });
@@ -100,7 +119,7 @@ export function writeAtomicSync(file: string, text: string, mode?: number): void
         // Best-effort cleanup of a partial temp file before trying a fresh name.
       }
       if (tries >= 20 || !heldOpen(cause)) throw cause;
-      temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      temporary = tempName(file);
       sleepSync(25);
     }
   }
@@ -116,9 +135,10 @@ export function writeAtomicSync(file: string, text: string, mode?: number): void
   }
 }
 
-/** Writes `text` to a unique temporary file beside `file`, retrying briefly on transient Windows locks. */
+/** Writes `text` to a unique temporary file beside `file`, creating parent folders and retrying briefly on Windows locks. */
 export async function writeTempFile(file: string, text: string, mode?: number): Promise<string> {
-  let temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  await mkdir(path.dirname(file), { recursive: true });
+  let temporary = tempName(file);
   for (let tries = 0; ; tries++) {
     try {
       await writeFile(temporary, text, mode === undefined ? undefined : { mode });
@@ -126,7 +146,7 @@ export async function writeTempFile(file: string, text: string, mode?: number): 
     } catch (cause) {
       await rm(temporary, { force: true }).catch(() => {});
       if (tries >= 20 || !heldOpen(cause)) throw cause;
-      temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      temporary = tempName(file);
       await delay(25);
     }
   }
@@ -139,7 +159,6 @@ export function writeStored(file: string, value: unknown, mode?: number): void {
 
 /** `writeStored` for a caller that can wait: the engine goes on while Windows holds the file. */
 export async function writeStoredAsync(file: string, value: unknown): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true });
   const temporary = await writeTempFile(file, `${JSON.stringify(value, null, 2)}\n`);
   try {
     await replaceFile(temporary, file);

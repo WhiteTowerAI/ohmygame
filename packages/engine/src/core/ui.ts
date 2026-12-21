@@ -4,7 +4,7 @@
 // pages use them, so they are GET and PUT /v1/ui (server.ts) rather than entries: no command, no tool.
 import path from "node:path";
 import { EngineError } from "./errors.ts";
-import { keyedLock, readStored, refuseUnreadable, stringsOf, writeStoredAsync } from "./stored.ts";
+import { keyedLock, readStored, readStoredAsync, refuseUnreadable, stringsOf, writeStoredAsync } from "./stored.ts";
 
 const MAX_VALUE = 256 * 1024;
 const MAX_TOTAL = 2 * 1024 * 1024;
@@ -17,14 +17,20 @@ export class UiChoices {
     this.#file = path.join(home, "ui.json");
   }
 
+  #check = ({ version, values }: Record<string, unknown>) =>
+    version === 1 && values && typeof values === "object" && !Array.isArray(values) ? stringsOf(values as Record<string, unknown>) : undefined;
+
   #read() {
-    return readStored(this.#file, {} as Record<string, string>, ({ version, values }) =>
-      version === 1 && values && typeof values === "object" && !Array.isArray(values) ? stringsOf(values as Record<string, unknown>) : undefined,
-    );
+    return readStored(this.#file, {} as Record<string, string>, this.#check);
   }
 
   all(): Record<string, string> {
     return this.#read().value;
+  }
+
+  /** Waits for any in-flight `ui.json` writes to settle before engine shutdown releases its lock. */
+  async drain(): Promise<void> {
+    await this.#serialize(this.#file, async () => {});
   }
 
   /** Sets each value given (`{ [name]: text }`) and removes each null; gives what changed. */
@@ -36,7 +42,7 @@ export class UiChoices {
       if (value !== null && (typeof value !== "string" || value.length > MAX_VALUE)) throw new EngineError("invalid_input", `A choice is text of at most ${MAX_VALUE / 1024} KB, or null to remove it.`);
     }
     return this.#serialize(this.#file, async () => {
-      const stored = this.#read();
+      const stored = await readStoredAsync(this.#file, {} as Record<string, string>, this.#check);
       refuseUnreadable(stored, "ui.json");
       const next = { ...stored.value };
       const changed: Record<string, string | null> = {};
