@@ -4,9 +4,10 @@ import { type FormEvent, lazy, type ReactNode, Suspense, useRef, useState } from
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine } from "../engine.ts";
 import { type Language, language, t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Check, Spinner } from "../icons.ts";
 import { Alert, Button, Dialog, Input, Loading, SearchInput, SegmentedControl, useConfirm } from "../ui/index.ts";
-import { type CustomProviderSummary as Provider, ownsKey, providerKeyLink, providerName } from "./custom-provider.tsx";
+import { type CustomProviderSummary as Provider, effectiveModelUsages, ownsKey, providerKeyLink, providerName } from "./custom-provider.tsx";
 import { AgentInstall, agentSignInCommand, CopyCommand } from "./parts.tsx";
 import type { AgentRow } from "./settings-agents.tsx";
 import { failure, SettingsMark } from "./settings-shared.tsx";
@@ -16,7 +17,8 @@ const KINDS = ["image", "video", "audio", "3d"] as const;
 type Kind = (typeof KINDS)[number];
 type Filter = Kind | "all";
 type Choice = AgentRow | Provider;
-type Reload = () => Promise<void>;
+export type LoadResult = { ok: true } | { ok: false; error?: string };
+type Reload = () => Promise<LoadResult>;
 
 export interface Browse {
   filter: Filter | "language";
@@ -43,7 +45,19 @@ const MEDIA_PROVIDERS: Record<Language, string[]> = {
 };
 
 export const agentReady = (agent: AgentRow) => agent.name !== "pi" && !agent.hidden && agent.installed && !agent.needs;
-export const providerReady = (provider: Provider) => Boolean(provider.custom || (provider.set && (!provider.requiresBaseUrl || provider.baseUrl)));
+export const hasVisibleLanguageModel = (provider: Provider, hiddenModels: ReadonlySet<string>): boolean => {
+  if (!provider.custom) return provider.kinds.includes("language");
+  const { api, models, modelConfigs } = provider.custom;
+  return models.some((id) => !hiddenModels.has(`${provider.id}/${id}`) && Boolean(effectiveModelUsages(api, modelConfigs?.[id]).language));
+};
+export const chatProviderReady = (provider: Provider, hiddenModels: ReadonlySet<string>): boolean =>
+  provider.enabled && Boolean(provider.custom ? hasVisibleLanguageModel(provider, hiddenModels) : provider.kinds.includes("language") && provider.set && (!provider.requiresBaseUrl || provider.baseUrl));
+const mediaProviderConnected = (provider: Provider): boolean =>
+  Boolean(
+    provider.custom ||
+      ((provider.authType !== undefined ? provider.keySet : provider.set) &&
+        (!provider.requiresBaseUrl || provider.baseUrl)),
+  );
 const kindLabel = (kind: Kind) => t(`settings.providerKinds.${kind}`);
 const imageName = (agent: AgentRow) => agent.name === "codex" ? "Codex Image" : "Antigravity Image";
 const hasModel = (list: MediaModels["media"][number] | undefined, owner: string) =>
@@ -65,7 +79,13 @@ function AgentSetup({ agent, load }: { agent: AgentRow; load: Reload }) {
   const signIn = agentSignInCommand(agent);
   const check = async () => {
     setStatus("checking");
-    await load();
+    setError(undefined);
+    const result = await load();
+    if (!result.ok) {
+      setStatus(undefined);
+      if (result.error) setError(result.error);
+      return;
+    }
     setStatus("checked");
   };
   return (
@@ -108,19 +128,27 @@ function AgentSetup({ agent, load }: { agent: AgentRow; load: Reload }) {
 
 function EnableGeneration({ setting, title, load }: { setting: string; title: string; load: Reload }) {
   const [confirm, dialog] = useConfirm();
+  const [enabling, setEnabling] = useState(false);
   const [error, setError] = useState<string>();
   const enable = async () => {
+    if (enabling) return;
     if (!(await confirm({ title: t("onboarding.enableTitle", { name: title }), confirmLabel: t("projectPlugins.enable") }))) return;
+    setEnabling(true);
+    setError(undefined);
     try {
       await engine.run("config_unset", { key: setting }, { yes: true });
       await load();
     } catch (cause) {
       setError(failure(cause));
+    } finally {
+      setEnabling(false);
     }
   };
   return (
     <>
-      <Button size="sm" onClick={() => void enable()}>{t("projectPlugins.enable")}</Button>
+      <Button size="sm" disabled={enabling} icon={enabling ? <Spinner size="xs" /> : undefined} onClick={() => void enable()}>
+        {t("projectPlugins.enable")}
+      </Button>
       {dialog}
       {error ? <span className="onboarding-key-error" role="alert">{error}</span> : null}
     </>
@@ -163,26 +191,32 @@ export function AgentChoice({ agent, load, image, models }: { agent: AgentRow; l
 }
 
 export function ProviderChoices({
-  browse, onBrowse, agents, providers, models, load, saving, saveKey,
-}: KeyEntry & { load: Reload; browse: Browse; onBrowse: (next: Browse) => void; agents: AgentRow[]; providers: Provider[]; models?: MediaModels }) {
+  browse, onBrowse, agents, providers, hiddenModels, models, load, saving, saveKey,
+}: KeyEntry & { load: Reload; browse: Browse; onBrowse: (next: Browse) => void; agents: AgentRow[]; providers: Provider[]; hiddenModels: ReadonlySet<string>; models?: MediaModels }) {
   const { filter, query } = browse;
   const media = filter !== "language";
   const expanded = query !== undefined;
   const [editing, setEditing] = useState<string>();
-  const [guidedId, setGuided] = useState<string>();
-  const guided = providers.find((item) => item.id === guidedId);
+  const [guided, setGuided] = useState<{ id: string; key: number; switchingToKey: boolean }>();
+  const guidedSeq = useRef(0);
+  const guidedProvider = guided ? providers.find((item) => item.id === guided.id) : undefined;
   const search = useRef<HTMLDivElement>(null);
   const popular = (media ? MEDIA_PROVIDERS : LANGUAGE_PROVIDERS)[language()];
   const images = media && (filter === "all" || filter === "image");
-  const choices: Choice[] = providers.filter((provider) => filter === "all"
-    ? provider.kinds.some((kind) => kind !== "language")
-    : provider.kinds.includes(filter));
+  const isConnected = (provider: Provider) => (media ? mediaProviderConnected(provider) : chatProviderReady(provider, hiddenModels));
+  const choices: Choice[] = providers.filter((provider) =>
+    filter === "all"
+      ? provider.kinds.some((kind) => kind !== "language")
+      : filter === "language"
+        ? hasVisibleLanguageModel(provider, hiddenModels)
+        : provider.kinds.includes(filter),
+  );
   if (images) {
     choices.push(...agents.filter((agent) => (agent.name === "codex" || agent.name === "antigravity") && (agent.installed || agent.install)));
   }
 
   // Pin existing connections first. Don't move a row out from under the person editing it.
-  const [initial] = useState(() => new Set(providers.filter(providerReady).map((provider) => provider.id)));
+  const [initial] = useState(() => new Set(providers.filter(isConnected).map((provider) => provider.id)));
   const rank = (item: Choice) => {
     if ("installed" in item) return item.installed ? -3 : filter === "image" ? -2 : popular.length + 1;
     if (initial.has(item.id)) return -4;
@@ -194,7 +228,7 @@ export function ProviderChoices({
   const needle = query?.trim().toLowerCase() ?? "";
   const visible = choices.filter((item, index) => {
     if (!expanded) {
-      if (rank(item) < 0 || ("id" in item && providerReady(item))) return true;
+      if (rank(item) < 0 || ("id" in item && isConnected(item))) return true;
       return media ? index < 4 : "id" in item && popular.includes(item.id);
     }
     const text = "installed" in item ? [item.name, imageName(item)] : [item.id, item.title, providerName(item), item.id === "google" ? "Gemini Image" : ""];
@@ -239,7 +273,7 @@ export function ProviderChoices({
           if ("installed" in item) return <AgentChoice key={`agent:${item.name}`} agent={item} image models={models} load={load} />;
           const kinds = media ? KINDS.filter((kind) => item.kinds.includes(kind)) : [];
           const usable = (kind: Kind) => hasModel(active(kind), item.plugin ?? item.id);
-          const connected = providerReady(item);
+          const connected = isConnected(item);
           const ready = connected && (!media || (filter === "all" ? kinds.every(usable) : usable(filter)));
           const name = providerName(item);
           const gemini = media && item.id === "google";
@@ -248,10 +282,11 @@ export function ProviderChoices({
           if (gemini) note.push(t("onboarding.geminiKey"));
           if (filter === "audio" && item.id === "elevenlabs") note.push(t("onboarding.audioTools"));
           if (filter === "audio" && item.id === "fish-audio") note.push(t("onboarding.speechOnly"));
-          const open = editing === item.id && !connected;
-          const advanced = item.requiresBaseUrl || !ownsKey(item);
+          const switchingToKey = media && item.authType === "oauth" && !item.keySet;
+          const advanced = item.requiresBaseUrl || !ownsKey(item) || switchingToKey;
+          const open = editing === item.id && !connected && !advanced;
           return (
-            <div key={item.id} className="onboarding-provider" data-provider={item.id} role="group" aria-label={title} tabIndex={-1}>
+            <div key={item.id} className="onboarding-provider" role="group" aria-label={title} tabIndex={-1}>
               <div className="onboarding-row">
                 <SettingsMark id={item.custom?.preset ?? item.id} name={name} icon={item.icon} plugin={item.plugin} />
                 <span className="onboarding-row-copy">
@@ -261,7 +296,7 @@ export function ProviderChoices({
                 {ready ? <ReadyTag /> : connected ? (
                   <span className="onboarding-connected">{t("settings.providerConnected")}</span>
                 ) : advanced ? (
-                  <Button size="sm" onClick={() => setGuided(item.id)} disabled={saving}>
+                  <Button size="sm" onClick={() => setGuided({ id: item.id, key: ++guidedSeq.current, switchingToKey })} disabled={saving}>
                     {item.oauthOnly ? t("sidebar.signIn") : t("settings.providerConnect")}
                   </Button>
                 ) : (
@@ -284,10 +319,16 @@ export function ProviderChoices({
           </button>
         ) : null}
       </div>
-      {guided ? (
-        <Dialog open size="md" title={providerName(guided)} onClose={() => setGuided(undefined)}>
+      {guided && guidedProvider ? (
+        <Dialog open size="md" title={providerName(guidedProvider)} onClose={() => setGuided((current) => (current?.key === guided.key ? undefined : current))}>
           <Suspense fallback={<Loading />}>
-            <ProviderSetup provider={guided} load={load} onClose={() => setGuided(undefined)} />
+            <ProviderSetup
+              key={guided.key}
+              provider={guidedProvider}
+              switchingToKey={guided.switchingToKey}
+              load={load}
+              onClose={() => setGuided((current) => (current?.key === guided.key ? undefined : current))}
+            />
           </Suspense>
         </Dialog>
       ) : null}
@@ -314,7 +355,7 @@ function KeyForm({ provider, saving, saveKey, close }: KeyEntry & { provider: Pr
   };
   return (
     <form className="onboarding-key-form" onSubmit={(event) => void save(event)} onKeyDown={(event) => {
-      if (!saving && event.key === "Escape") {
+      if (!saving && !isComposing(event) && event.key === "Escape") {
         event.currentTarget.parentElement?.querySelector("button")?.focus();
         close();
       }

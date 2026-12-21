@@ -2,13 +2,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { type AppearanceChoice, appearanceChoice, framelessWindow, type Palette, paletteChoice, setAppearance, setPalette } from "../appearance.ts";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, onNewEvents, onResync } from "../engine.ts";
+import { engine, onNewEvents } from "../engine.ts";
 import { type Language, language, setLanguage, t } from "../i18n.ts";
 import { ArrowLeft, ArrowRight, ChevronDown, CirclePlus, Globe2, Key, Palette as PaletteIcon, X } from "../icons.ts";
 import { captureEvent } from "../telemetry.ts";
 import { Alert, Button, IconButton, Loading, SegmentedControl } from "../ui/index.ts";
 import { CustomProviderDialog, type CustomProviderSummary as Provider } from "./custom-provider.tsx";
-import { AgentChoice, agentReady, type Browse, type MediaModels, ProviderChoices, providerReady } from "./onboarding-options.tsx";
+import { AgentChoice, agentReady, type Browse, chatProviderReady, type LoadResult, type MediaModels, ProviderChoices } from "./onboarding-options.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
 import type { AgentRow } from "./settings-agents.tsx";
 import { failure, SettingsMark } from "./settings-shared.tsx";
@@ -22,11 +22,14 @@ const PALETTES: readonly Palette[] = ["neutral", "warm", "contrast"];
 interface Connections {
   agents: AgentRow[];
   providers: Provider[];
+  hiddenModels: ReadonlySet<string>;
   accountReady: boolean;
   models?: MediaModels;
   error?: string;
   modelError?: string;
 }
+
+const EMPTY_HIDDEN: ReadonlySet<string> = new Set();
 
 export function Onboarding({ replaying = false, onFinish, onClose }: { replaying?: boolean; onFinish: () => void; onClose?: () => void }) {
   const [step, setStep] = useState<Step>("welcome");
@@ -44,29 +47,42 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
   const content = useRef<HTMLDivElement>(null);
   const scroll = useRef({ welcome: 0, connect: 0, media: 0 });
   const sequence = useRef(0);
+  const inFlight = useRef<{ seq: number; promise: Promise<LoadResult> } | undefined>(undefined);
   const refreshFrame = useRef(0);
   const writingKey = useRef(false);
 
   // A sign-in can finish in another window. An older probe must not replace its result.
-  const load = useCallback(async () => {
+  const load = useCallback(async (force = false): Promise<LoadResult> => {
     cancelAnimationFrame(refreshFrame.current);
-    if (writingKey.current) return;
+    if (writingKey.current && !force) return inFlight.current?.promise ?? { ok: false };
     const current = ++sequence.current;
-    const [local, offered, listed] = await Promise.allSettled([engine.run("agents", {}), engine.run("providers", {}), engine.run("models", {})]);
-    if (current !== sequence.current) return;
-    const agents = local.status === "fulfilled" ? (local.value.data as { agents: AgentRow[] }).agents : undefined;
-    const catalog = offered.status === "fulfilled" ? offered.value.data as { providers: Provider[]; ohmygame?: { signedIn: boolean; enabled: boolean; models: string[] } } : undefined;
-    const account = catalog?.ohmygame;
-    const accountReady = Boolean(account?.signedIn && account.enabled !== false && account.models.length);
-    setConnections((last) => ({
-      agents: agents ?? last?.agents ?? [],
-      providers: catalog?.providers ?? last?.providers ?? [],
-      accountReady: catalog ? accountReady : Boolean(last?.accountReady),
-      models: listed.status === "fulfilled" ? listed.value.data as MediaModels : undefined,
-      error: local.status === "rejected" ? failure(local.reason) : offered.status === "rejected" ? failure(offered.reason) : undefined,
-      modelError: listed.status === "rejected" ? failure(listed.reason) : undefined,
-    }));
-    setKeysOpen((open) => open ?? !(accountReady || agents?.some(agentReady)));
+    const promise = (async (): Promise<LoadResult> => {
+      const [local, offered, listed] = await Promise.allSettled([engine.run("agents", {}), engine.run("providers", {}), engine.run("models", {})]);
+      if (current !== sequence.current) return inFlight.current && inFlight.current.seq > current ? inFlight.current.promise : { ok: false };
+      const agents = local.status === "fulfilled" ? (local.value.data as { agents: AgentRow[] }).agents : undefined;
+      const catalog = offered.status === "fulfilled"
+        ? offered.value.data as { providers: Provider[]; hiddenModels?: string[]; ohmygame?: { signedIn: boolean; enabled: boolean; models: string[] } }
+        : undefined;
+      const account = catalog?.ohmygame;
+      const accountReady = Boolean(account?.signedIn && account.enabled !== false && account.models.length);
+      const error = local.status === "rejected" ? failure(local.reason) : offered.status === "rejected" ? failure(offered.reason) : undefined;
+      const modelError = listed.status === "rejected" ? failure(listed.reason) : undefined;
+      setConnections((last) => ({
+        agents: agents ?? last?.agents ?? [],
+        providers: catalog?.providers ?? last?.providers ?? [],
+        hiddenModels: catalog ? new Set(catalog.hiddenModels ?? []) : (last?.hiddenModels ?? EMPTY_HIDDEN),
+        accountReady: catalog ? accountReady : Boolean(last?.accountReady),
+        models: listed.status === "fulfilled" ? listed.value.data as MediaModels : last?.models,
+        error,
+        modelError,
+      }));
+      if (local.status === "fulfilled" && offered.status === "fulfilled") {
+        setKeysOpen((open) => open ?? !(accountReady || agents?.some(agentReady)));
+      }
+      return error ? { ok: false, error } : { ok: true };
+    })();
+    inFlight.current = { seq: current, promise };
+    return promise;
   }, []);
 
   // Saving a first key can install a plugin and emit several changes. Refresh once after
@@ -78,25 +94,25 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
       await engine.run("provider_key", { provider, value });
     } finally {
       writingKey.current = false;
-      await load();
+      await load(true);
       setSaving(false);
     }
   };
 
   useEffect(() => {
-    void load();
-    addEventListener("focus", load);
-    const stopResync = onResync(load);
+    const refresh = () => void load();
+    refresh();
+    addEventListener("focus", refresh);
     const stop = onNewEvents((event) => {
       if (!["providers.changed", "catalog.changed", "account.changed", "plugin.changed"].includes(event.type)) return;
       cancelAnimationFrame(refreshFrame.current);
-      refreshFrame.current = requestAnimationFrame(load);
+      refreshFrame.current = requestAnimationFrame(refresh);
     });
     return () => {
       sequence.current++;
+      inFlight.current = undefined;
       cancelAnimationFrame(refreshFrame.current);
-      stopResync();
-      removeEventListener("focus", load);
+      removeEventListener("focus", refresh);
       stop();
     };
   }, [load]);
@@ -112,11 +128,11 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
     if (content.current) content.current.scrollTop = scroll.current[step];
   }, [step]);
 
-  const { agents = [], providers = [], accountReady, models } = connections ?? {};
+  const { agents = [], providers = [], hiddenModels = EMPTY_HIDDEN, accountReady, models } = connections ?? {};
   const installed = agents.filter((agent) => !agent.hidden && agent.name !== "pi" && agent.installed);
   const missing = agents.filter((agent) => !agent.hidden && !agent.installed && agent.install);
   const enabled = providers.filter((provider) => provider.enabled);
-  const hasKey = enabled.some((provider) => provider.kinds.includes("language") && providerReady(provider));
+  const hasKey = enabled.some((provider) => chatProviderReady(provider, hiddenModels));
   const method = accountReady ? "account" : agents.some(agentReady) ? "agent_cli" : hasKey ? "api_key" : "skipped";
   const ready = method !== "skipped";
   const media = step === "media";
@@ -274,6 +290,7 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
                       onBrowse={media ? setMediaList : setChatList}
                       agents={agents}
                       providers={enabled}
+                      hiddenModels={hiddenModels}
                       models={models}
                       load={load}
                       saving={saving}

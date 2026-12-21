@@ -6,7 +6,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, 
 import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
+import { engine, isLocal, onEvents, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
 import { type Language, language, t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Ban, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
@@ -881,6 +881,15 @@ export function ProviderCard({ plugin, fallback, onChanged }: { plugin: string; 
 
 const otherKeys = (provider: ModelProvider, from?: PluginRow) => from ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
 
+function providerCredentialState(provider: ModelProvider, from?: PluginRow) {
+  const isOAuth = provider.authType === "oauth";
+  const oauthMethod = provider.authMethods?.find((method) => method.type === "oauth");
+  const isMultiStep = Boolean(provider.multiStepApiKey);
+  const ownKey = ownsKey(provider);
+  const pluginKeys = otherKeys(provider, from);
+  return { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys };
+}
+
 /** The same credential fields are used in Settings and during first run. */
 function ProviderFields({
   provider, from, switchingToKey = false, onKeySaved, load,
@@ -889,17 +898,13 @@ function ProviderFields({
   from?: PluginRow;
   switchingToKey?: boolean;
   onKeySaved?: () => void;
-  load: () => Promise<void>;
+  load: () => Promise<unknown>;
 }) {
   const local = isLocal();
   const name = nameOf(provider);
-  const isOAuth = provider.authType === "oauth";
-  const oauthMethod = provider.authMethods?.some((method) => method.type === "oauth");
-  const isMultiStep = provider.multiStepApiKey;
+  const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
   const hasMediaKinds = provider.kinds.some((kind) => kind !== "language");
-  const ownKey = ownsKey(provider);
   const showOwnKeyRow = ownKey && (!isOAuth || switchingToKey) && (!provider.custom || provider.custom.auth !== "none" || provider.set);
-  const pluginKeys = otherKeys(provider, from);
   return (
     <>
       {showOwnKeyRow ? (
@@ -962,7 +967,10 @@ function ProviderFields({
             defaultOpen={!ownKey && pluginKeys.length === 1 && !from!.keys[key]}
             editable={local}
             placeholder={t("plugins.keyPlaceholder")}
-            onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await load())}
+            onSave={async (value) => {
+              await engine.run("plugin_config", { plugin: provider.plugin!, key, value });
+              await load();
+            }}
           />
         );
       })}
@@ -972,10 +980,10 @@ function ProviderFields({
 }
 
 /** Guided setup without leaving the current step. Auth flows own their cancellation on unmount. */
-export function ProviderSetup({ provider, load, onClose }: { provider: ModelProvider; load: () => Promise<void>; onClose: () => void }) {
+export function ProviderSetup({ provider, load, onClose, switchingToKey = false }: { provider: ModelProvider; load: () => Promise<unknown>; onClose: () => void; switchingToKey?: boolean }) {
   const [from, setFrom] = useState<PluginRow>();
   const [failed, setFailed] = useState<string>();
-  const method = provider.oauthOnly ? "oauth" : provider.multiStepApiKey ? "api_key" : undefined;
+  const method = switchingToKey ? undefined : provider.oauthOnly ? "oauth" : provider.multiStepApiKey ? "api_key" : undefined;
   const plugin = method ? undefined : provider.plugin;
   const reload = useCallback(async () => {
     if (!plugin) return;
@@ -991,15 +999,21 @@ export function ProviderSetup({ provider, load, onClose }: { provider: ModelProv
   useEffect(() => void reload(), [reload]);
   if (method) {
     return <ProviderAuthFlow provider={provider} method={method} onClose={onClose} onCompleted={async () => {
-      await load();
       onClose();
+      void load();
     }} />;
   }
   if (failed) return <Alert tone="danger" title={failed} action={<Button onClick={() => void reload()}>{t("common.retry")}</Button>} />;
   if (plugin && !from) return <Loading />;
   return (
     <Group title={t("settings.providerConnection")} footer={providerKeyLink(provider)}>
-      <ProviderFields provider={provider} from={from} load={async () => { await Promise.all([load(), reload()]); }} />
+      <ProviderFields
+        provider={provider}
+        from={from}
+        switchingToKey={switchingToKey}
+        onKeySaved={switchingToKey ? onClose : undefined}
+        load={async () => { await Promise.all([load(), reload()]); }}
+      />
     </Group>
   );
 }
@@ -1074,11 +1088,7 @@ function ProviderDetail({ id }: { id: string }) {
   if (provider === null) return <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
   const configured = provider.set || Boolean(provider.custom);
-  const oauthMethod = provider.authMethods?.find((method) => method.type === "oauth");
-  const isOAuth = provider.authType === "oauth";
-  const isMultiStep = Boolean(provider.multiStepApiKey);
-  const ownKey = ownsKey(provider);
-  const pluginKeys = otherKeys(provider, from);
+  const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
   const hasPluginKey = pluginKeys.some((key) => from?.keys[key]);
   const signOut = async () => {
     setSigningOut(true);
@@ -1711,7 +1721,7 @@ function ProviderAuthFlow({
 
   useEffect(() => {
     if (!operationId) return;
-    return onNewEvents((event) => {
+    return onEvents((event) => {
       if (event.type !== "provider.auth") return;
       const payload = event.data as ProviderAuthEvent | undefined;
       if (payload?.operationId === operationId) applyEvent(payload);

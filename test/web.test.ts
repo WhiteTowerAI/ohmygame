@@ -1056,7 +1056,38 @@ describe("web UI", () => {
       await page.keyboard.press("Escape");
       expect(await completion()).toBeUndefined();
 
+      // A custom provider whose language models are all hidden is ready for images on step 3,
+      // but does not make chat ready on step 2.
+      await tokenClient().run("provider_add", {
+        name: "Hidden Chat",
+        url: "https://example.test/v1",
+        api: "openai-completions",
+        models: ["chat-1", "img-1"],
+        hiddenModels: ["chat-1"],
+        modelConfigs: { "img-1": { usages: { image: { protocol: "openai-images" } } } },
+      });
+      await row("Hidden Chat").getByText("Ready").waitFor();
       await button("Back").click();
+      await button("Skip this step").waitFor();
+      expect(await row("Hidden Chat").count()).toBe(0);
+      await tokenClient().run("provider_remove", { provider: "hidden-chat" });
+
+      // Chat OAuth credentials count for chat on step 2, but not for media generation on step 3.
+      const piAuthFile = path.join(home, "pi", "auth.json");
+      mkdirSync(path.dirname(piAuthFile), { recursive: true });
+      writeFileSync(piAuthFile, JSON.stringify({ openai: { type: "oauth", access: "tok" } }));
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await row("OpenAI").getByText("Ready").waitFor();
+      await button("Continue").click();
+      await page.getByRole("button", { name: /more media providers/ }).click();
+      await row("OpenAI").getByRole("button", { name: "Connect" }).click();
+      await page.getByRole("dialog").getByText(/API key/i).first().waitFor();
+      await page.keyboard.press("Escape");
+      rmSync(piAuthFile);
+      await button("Back").click();
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await button("Skip this step").waitFor();
+
       await row("Google Gemini").getByText("Add key").click();
       await page.getByLabel("API key", { exact: true }).fill("test-gemini");
       await button("Save").click();

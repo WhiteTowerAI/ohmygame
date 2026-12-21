@@ -58,7 +58,9 @@ export function CopyCommand({ command }: { command: string }) {
 
 /** A program set in Settings may not be on the PATH: sign in with it. */
 export function agentSignInCommand(agent: AgentRow) {
-  return agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
+  if (!agent.programSet) return agent.install?.signIn;
+  const binary = /\s/.test(agent.programSet) && !/^".*"$/.test(agent.programSet) ? `"${agent.programSet}"` : agent.programSet;
+  return agent.install?.signIn.replace(/^\S+/, binary);
 }
 
 export function AgentInstall({ title, install }: { title: string; install: NonNullable<AgentRow["install"]> }) {

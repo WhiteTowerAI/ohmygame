@@ -2892,14 +2892,15 @@ a.project-row-open {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
   font-size: var(--text-xs);
   text-decoration: none;
   transition: color var(--duration-fast);
 }
 
 .provider-key-link:hover {
-  color: var(--color-text-secondary);
+  color: var(--color-text);
+  text-decoration: underline;
 }
 
 .plugin-card-meta {
@@ -6644,11 +6645,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text-secondary);
 }
 
-/* The Kimi mark has a black letter and a blue dot. Keep the dot blue on dark surfaces. */
-[data-appearance="dark"] .onboarding-provider[data-provider="kimi-coding"] .settings-mark img {
-  filter: invert(1) hue-rotate(180deg);
-}
-
 .onboarding-row-copy {
   display: flex;
   flex: 1;
@@ -6794,12 +6790,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 
 .onboarding-key-form .provider-key-link {
   align-self: flex-start;
-  color: var(--color-text-secondary);
-}
-
-.onboarding-key-form .provider-key-link:hover {
-  color: var(--color-text);
-  text-decoration: underline;
 }
 
 .onboarding-key-error {

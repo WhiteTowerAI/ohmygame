@@ -1400,6 +1400,9 @@
 :root:not([data-appearance="light"]) .provider-mark.is-monochrome {
   filter: invert(1);
 }
+:root:not([data-appearance="light"]) .provider-mark.is-dark-invert {
+  filter: invert(1) hue-rotate(180deg);
+}
 .provider-mark.is-initial {
   border-radius: 3px;
   background: var(--color-selected);
@@ -3568,6 +3571,9 @@ button.skills-open-row:hover::before,
 }
 [data-appearance="dark"] .settings-mark.is-monochrome img {
   filter: invert(1);
+}
+[data-appearance="dark"] .settings-mark.is-dark-invert img {
+  filter: invert(1) hue-rotate(180deg);
 }
 .theme-tiles {
   display: grid;
