@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { EngineError } from "../core/errors.ts";
-import { isClientDisconnect, responseGone } from "../core/files.ts";
+import { isClientDisconnect, markSourceStreamError, responseGone } from "../core/files.ts";
 import { editorCaches } from "./contents.ts";
 import { PROJECT_FILE } from "./paths.ts";
 import { type PackFile, PENDING_INSTALL_MARKER, writeZip } from "../share/pack.ts";
@@ -85,7 +85,8 @@ export async function streamTempArchive(
     handedOff = true;
     await pipeline(stream, response);
   } catch (cause) {
-    if (sourceError || !isClientDisconnect(cause, undefined, response)) throw cause;
+    if (sourceError) throw markSourceStreamError(cause);
+    if (!isClientDisconnect(cause, undefined, response)) throw cause;
   } finally {
     if (handle && !handedOff) await handle.close().catch(() => {});
     await rm(folder, { recursive: true, force: true }).catch(() => {});

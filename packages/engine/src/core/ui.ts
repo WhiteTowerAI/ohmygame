@@ -31,10 +31,18 @@ export class UiChoices {
   /** Stops accepting new writes and waits (up to `timeoutMs`) for queued `ui.json` writes to finish before lock release. */
   async close(timeoutMs = 3_000): Promise<void> {
     this.#closed = true;
-    const timer = setTimeout(() => this.#shutdown.abort(), timeoutMs);
-    timer.unref();
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await this.#serialize(this.#file, async () => {});
+      await Promise.race([
+        this.#serialize(this.#file, async () => {}),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(() => {
+            this.#shutdown.abort();
+            resolve();
+          }, timeoutMs);
+          timer.unref();
+        }),
+      ]);
     } finally {
       clearTimeout(timer);
     }

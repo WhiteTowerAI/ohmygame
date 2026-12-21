@@ -91,6 +91,14 @@ export const responseGone = (response: ServerResponse, request?: IncomingMessage
 export const isLockedFsError = (cause: unknown): boolean =>
   heldOpen(cause) || (cause as NodeJS.ErrnoException | undefined)?.code === "EBUSY";
 
+const SOURCE_STREAM_ERROR = Symbol("sourceStreamError");
+
+/** Marks an error as originating from a local file/archive read stream so HTTP catch handlers never treat it as a client disconnect. */
+export function markSourceStreamError(cause: unknown): unknown {
+  if (cause && typeof cause === "object") (cause as Record<symbol, unknown>)[SOURCE_STREAM_ERROR] = true;
+  return cause;
+}
+
 /**
  * Whether an HTTP request/response error came from the client closing or aborting the connection
  * (browser navigation, cancelled media Range probes, closed tabs) rather than a server or upstream defect.
@@ -98,6 +106,7 @@ export const isLockedFsError = (cause: unknown): boolean =>
  * outbound upstream `ECONNRESET`/`EPIPE` failures are never masked.
  */
 export function isClientDisconnect(cause: unknown, request?: IncomingMessage, response?: ServerResponse): boolean {
+  if (cause && typeof cause === "object" && SOURCE_STREAM_ERROR in cause) return false;
   const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
   const inboundChecked = request !== undefined || response !== undefined;
   const inboundClosed = requestAborted(request) || Boolean(response && (response.destroyed || response.writableEnded || response.closed || response.socket?.destroyed));
@@ -282,7 +291,8 @@ export async function streamFile(
     handedOff = true;
     await pipeline(stream, response);
   } catch (cause) {
-    if (sourceError || !isClientDisconnect(cause, request, response)) throw cause;
+    if (sourceError) throw markSourceStreamError(cause);
+    if (!isClientDisconnect(cause, request, response)) throw cause;
   } finally {
     if (!handedOff) await handle.close().catch(() => {});
   }
