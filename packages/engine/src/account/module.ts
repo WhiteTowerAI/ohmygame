@@ -327,9 +327,9 @@ export class Account implements AccountAccess {
         (token) => this.#fetch(`${cloudUrl}/api/profile`, { headers: { authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }),
         { signal },
       );
-      if (!response.ok) return this.user();
+      if (!response.ok || signal?.aborted) return this.user();
       const body = (await response.json().catch(() => undefined)) as { data?: { displayName?: unknown; avatarUrl?: unknown } } | undefined;
-      if (!body?.data) return this.user();
+      if (!body?.data || signal?.aborted) return this.user();
       const cloudName = typeof body.data.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
       const cloudAvatar = safeAvatar(body.data.avatarUrl);
       const latest = this.#stored;

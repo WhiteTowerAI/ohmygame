@@ -113,6 +113,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let server: ReturnType<typeof createEngineServer> | undefined;
   let lan: Lan | undefined;
   let telemetry: Telemetry | undefined;
+  let profileSync: Promise<unknown> | undefined;
+  const shutdownAbort = new AbortController();
   const modules: ReturnType<EngineModule>[] = [];
   const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
   try {
@@ -272,7 +274,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     url = `http://127.0.0.1:${port}`;
     // Track initial model sync in `loading` (bounded so an unreachable cloud never delays `catalog?settle=`).
     loading(Promise.race([refreshModels(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
-    if (account.user()) void account.syncProfile().catch(() => {});
+    if (account.user()) profileSync = account.syncProfile(shutdownAbort.signal).catch(() => {});
     const writeCatalog = () => writeAtomicSync(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()), 0o600);
     // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
     const holders: {
@@ -365,6 +367,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
 
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
+    shutdownAbort.abort();
     jobs.refuse("OhMyGame is stopping.");
     // Keep engine.lock mtime fresh during shutdown so a peer starter doesn't mistake an active shutdown for a stale recycled PID.
     const touchLock = () => {
@@ -425,6 +428,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         server.closeAllConnections();
         if (server.listening) await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
+      await profileSync;
       await archiveSweep;
       clearInterval(shutdownHeartbeat);
       releaseLock();
