@@ -41,6 +41,7 @@ import tripo from "./tripo-color.svg";
 import vercel from "./vercel.svg";
 import vertexAI from "./vertexai-color.svg";
 import volcengine from "./volcengine-color.svg";
+import voxa3d from "./voxa3d.svg";
 import xai from "./xai.svg";
 import xiaomi from "./xiaomimimo.svg";
 import zai from "./zai.svg";
@@ -86,6 +87,7 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   meshy: color(meshy),
   tripo: color(tripo),
   hyper3d: monochrome(hyper3d),
+  voxa3d: monochrome(voxa3d),
   xai: monochrome(xai),
   xiaomi: monochrome(xiaomi),
   mistral: color(mistral),
