@@ -168,10 +168,38 @@ const parseProjectCount = (raw: unknown): number | undefined => (typeof raw === 
 /** Last known count of live non-plugin projects, so Home and Projects reserve matching skeletons on cold reload. */
 export const cachedProjectCount = (): number | undefined => keptLocal("project-count", parseProjectCount);
 
+function sameRecord(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameRecord(item, b[index]));
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameRecord((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+/** Reuses unchanged project object references (and the list itself when nothing changed) so passive focus refreshes don't re-render trees. */
+export function reconcileProjects(previous: Project[] | undefined, next: Project[]): Project[] {
+  if (!previous) return next;
+  const byRoot = new Map(previous.map((item) => [item.root, item]));
+  let unchanged = previous.length === next.length;
+  const merged = next.map((item, index) => {
+    const kept = byRoot.get(item.root);
+    const chosen = kept && sameRecord(kept, item) ? kept : item;
+    if (unchanged && previous[index] !== chosen) unchanged = false;
+    return chosen;
+  });
+  return unchanged ? previous : merged;
+}
+
 function publishProjects(list: Project[]): void {
-  projects = list;
+  const hadError = projectsError !== undefined;
+  const next = reconcileProjects(projects, list);
   projectsError = undefined;
-  keepLocal("project-count", list.filter((project) => !project.missing && isGameProject(project)).length);
+  keepLocal("project-count", next.filter((project) => !project.missing && isGameProject(project)).length);
+  if (next === projects && !hadError) return;
+  projects = next;
   notifyProjects();
 }
 

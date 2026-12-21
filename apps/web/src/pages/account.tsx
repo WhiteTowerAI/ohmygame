@@ -18,6 +18,12 @@ export interface User {
   avatarUrl?: string;
 }
 
+export function sameUser(a: User | null | undefined, b: User | null | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.email === b.email && a.name === b.name && a.avatarUrl === b.avatarUrl;
+}
+
 /** Signed in or not; undefined until the engine has said. */
 let known: User | null | undefined;
 let userVersion = 0;
@@ -27,6 +33,7 @@ const listeners = new Set<(user: User | null) => void>();
 function publishUser(user: User | null): void {
   userVersion++;
   refreshingUser = undefined;
+  if (known !== undefined && sameUser(known, user)) return;
   known = user;
   setTelemetryAccount(user?.id ?? null);
   for (const listener of listeners) listener(known);
