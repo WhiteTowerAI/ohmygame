@@ -1921,7 +1921,7 @@ export class Chats {
       chat.designTold = undefined;
       appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
     };
-    const fallbackHandoff = pendingRestore && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
+    const fallbackHandoff = !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
     let session: DriverSession;
     const labRun = isSkillLabPanel(chat.meta.panel) && Boolean(chosenSkillSync(chat.project));
     const runCwd = labRun ? ensureSkillSandbox(chat.project) : chat.project;
@@ -2125,7 +2125,8 @@ export class Chats {
       session = driver.start(
         {
           cwd: runCwd,
-          ...(chat.meta.fork ? { fork: chat.meta.fork, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
+          ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
+          ...(fallbackHandoff ? { fallbackHandoff } : {}),
           ...(chat.meta.model ? { model: chat.meta.model } : {}),
           permission: permissionOf(chat.meta),
           ohmygameTools: () => this.#ohmygameTools(),
