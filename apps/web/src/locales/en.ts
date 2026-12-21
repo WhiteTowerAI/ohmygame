@@ -928,6 +928,8 @@ export default {
     duplicateFailed: "Couldn't duplicate the project",
     openFolder: "Open folder",
     openFolderFailed: "Couldn't open the folder",
+    openTerminal: "Open in terminal",
+    openTerminalFailed: "Couldn't open the terminal",
     forget: "Remove from OhMyGame",
     forgetConfirm: "Remove",
     forgetTitle: "Remove “{{name}}” from OhMyGame?",

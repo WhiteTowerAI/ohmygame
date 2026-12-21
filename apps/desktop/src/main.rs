@@ -895,29 +895,78 @@ fn windows_terminal_cmd_args(command: &str) -> String {
     format!(r#"/c start "" cmd /s /k "{}""#, command.trim())
 }
 
-/// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
-/// Only a plain command passes `is_plain_terminal_command`, so nothing is chained or expanded. macOS and Windows.
-#[tauri::command]
-fn open_terminal(webview: tauri::Webview, command: String) -> Result<(), String> {
-    require_page(&webview)?;
-    if !is_plain_terminal_command(&command, cfg!(windows)) {
-        return Err("Only a plain command opens in a terminal.".to_owned());
+/// Validates and normalizes a folder path passed to `open_terminal`: non-empty, no control characters,
+/// absolute, and normalized to backslashes on Windows without adding a `\\?\` verbatim prefix that `cmd.exe` rejects.
+fn normalize_terminal_dir(raw: &str, windows: bool) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() || raw.chars().any(|ch| ch == '\0' || ch == '\r' || ch == '\n') {
+        return Err("Only an existing folder opens in a terminal.".to_owned());
     }
-    #[cfg(target_os = "macos")]
-    let started = Command::new("osascript")
-        .args(["-e", &format!("tell application \"Terminal\" to do script \"{}\"", command.trim()), "-e", "tell application \"Terminal\" to activate"])
-        .spawn();
-    #[cfg(windows)]
-    let started = {
-        use std::os::windows::process::CommandExt;
-        quiet("cmd").raw_arg(windows_terminal_cmd_args(&command)).spawn()
+    let normalized = if windows { raw.replace('/', "\\") } else { raw.to_owned() };
+    let absolute = if windows {
+        let bytes = normalized.as_bytes();
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+    } else {
+        normalized.starts_with('/')
     };
+    if !absolute {
+        return Err("Only an existing folder opens in a terminal.".to_owned());
+    }
+    Ok(PathBuf::from(normalized))
+}
+
+fn resolve_terminal_dir(raw: &str) -> Result<PathBuf, String> {
+    let dir = normalize_terminal_dir(raw, cfg!(windows))?;
+    if !dir.is_dir() {
+        return Err("Only an existing folder opens in a terminal.".to_owned());
+    }
+    Ok(dir)
+}
+
+/// Opens a terminal window either running one plain `command` (such as `claude auth login`) or in an existing folder `cwd`.
+/// Only a plain command passes `is_plain_terminal_command`, and `cwd` is passed natively without shell interpolation. macOS and Windows.
+#[tauri::command]
+fn open_terminal(webview: tauri::Webview, command: Option<String>, cwd: Option<String>) -> Result<(), String> {
+    require_page(&webview)?;
     #[cfg(not(any(target_os = "macos", windows)))]
     {
+        let _ = (command, cwd);
         return Err("No terminal to open here.".to_owned());
     }
     #[cfg(any(target_os = "macos", windows))]
-    started.map(|_| ()).map_err(|cause| cause.to_string())
+    {
+        let started = match (command, cwd) {
+            (Some(command), None) => {
+                if !is_plain_terminal_command(&command, cfg!(windows)) {
+                    return Err("Only a plain command opens in a terminal.".to_owned());
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    Command::new("osascript")
+                        .args(["-e", &format!("tell application \"Terminal\" to do script \"{}\"", command.trim()), "-e", "tell application \"Terminal\" to activate"])
+                        .spawn()
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    quiet("cmd").raw_arg(windows_terminal_cmd_args(&command)).spawn()
+                }
+            }
+            (None, Some(cwd)) => {
+                let dir = resolve_terminal_dir(&cwd)?;
+                #[cfg(target_os = "macos")]
+                {
+                    Command::new("open").args(["-a", "Terminal"]).arg(&dir).spawn()
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    quiet("cmd").current_dir(&dir).raw_arg(r#"/c start "" cmd"#).spawn()
+                }
+            }
+            _ => return Err("Pass either a command or a folder to open in a terminal.".to_owned()),
+        };
+        started.map(|_| ()).map_err(|cause| cause.to_string())
+    }
 }
 
 fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
@@ -2885,6 +2934,23 @@ mod tests {
             assert!(!is_plain_terminal_command(unsafe_cmd, true), "should reject on Windows: {unsafe_cmd:?}");
         }
         assert_eq!(windows_terminal_cmd_args(r#""C:\Program Files (x86)\Claude\claude.exe" auth login"#), r#"/c start "" cmd /s /k ""C:\Program Files (x86)\Claude\claude.exe" auth login""#);
+    }
+
+    #[test]
+    fn terminal_dir_validation_requires_absolute_clean_paths_and_existing_folders() {
+        assert_eq!(normalize_terminal_dir("/Users/pat/Games/my game's $(dir)", false).unwrap(), PathBuf::from("/Users/pat/Games/my game's $(dir)"));
+        assert_eq!(normalize_terminal_dir("C:/Users/张三/Games/my game", true).unwrap(), PathBuf::from(r"C:\Users\张三\Games\my game"));
+        for bad_posix in ["", "   ", "relative/path", "./local", "/tmp/a\nb", "/tmp/a\0b"] {
+            assert!(normalize_terminal_dir(bad_posix, false).is_err(), "should reject POSIX dir: {bad_posix:?}");
+        }
+        for bad_win in ["", "   ", r"relative\path", "C:relative", r"\\server\share", r"\\?\C:\Games", "C:\\a\nb", "C:\\a\0b"] {
+            assert!(normalize_terminal_dir(bad_win, true).is_err(), "should reject Windows dir: {bad_win:?}");
+        }
+
+        let dir = std::env::temp_dir();
+        assert!(resolve_terminal_dir(&dir.to_string_lossy()).is_ok());
+        let missing = dir.join(format!("ohmygame-missing-terminal-dir-{}", std::process::id()));
+        assert!(resolve_terminal_dir(&missing.to_string_lossy()).is_err());
     }
 
     #[test]
