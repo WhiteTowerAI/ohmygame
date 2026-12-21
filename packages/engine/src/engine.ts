@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -32,7 +32,7 @@ import { Gateway, gatewayEntries } from "./gateway/module.ts";
 import { syncOhMyGameMedia } from "./generate/ohmygame.ts";
 import { OHMYGAME_PROVIDER } from "./providers/custom.ts";
 import { providerKeys } from "./providers/module.ts";
-import { replaceWith } from "./core/stored.ts";
+import { heldOpen, isTransientFsCode, readText, sleepSync, writeAtomicSync, writeTempFile } from "./core/stored.ts";
 import { type EntryTelemetryMeta, entryTelemetryMeta, Telemetry } from "./core/telemetry.ts";
 
 export { ENGINE_VERSION } from "./core/version.ts";
@@ -273,7 +273,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     // Track initial model sync in `loading` (bounded so an unreachable cloud never delays `catalog?settle=`).
     loading(Promise.race([refreshModels(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
     if (account.user()) void account.syncProfile().catch(() => {});
-    const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
+    const writeCatalog = () => writeAtomicSync(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()), 0o600);
     // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
     const holders: {
       release: (root: string, options?: { moving?: boolean }) => Promise<string | undefined> | string | undefined;
@@ -352,7 +352,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       events.publish("catalog.changed", { entries: catalog.document().entries.length });
     };
     const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
-    writePrivate(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint));
+    writeAtomicSync(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint), 0o600);
     events.publish("engine.ready", { url, pid: process.pid });
     activeTelemetry.recordActive("engine");
     // Paired devices find the engine where they left it.
@@ -444,18 +444,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   };
 }
 
-/** Atomic write, readable only by this user. */
-function writePrivate(file: string, text: string): void {
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, text, { mode: 0o600 });
-  replaceWith(temporary, file);
-}
-
 const LOCK_STARTUP_GRACE_MS = 2_000;
 const LOCK_POLL_MS = 50;
 const LOCK_RECLAIM_STALE_MS = 10_000;
 const HEALTH_PROBE_TIMEOUT_MS = 750;
-const TRANSIENT_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 /** Removes a lock or endpoint file, retrying briefly on transient Windows `EPERM`/`EBUSY`/`EACCES` locks. */
 export function removeFileWithRetry(
@@ -472,19 +464,17 @@ export function removeFileWithRetry(
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code ?? "";
       if (code === "ENOENT") return;
-      if (attempt >= retries || !TRANSIENT_FS_CODES.has(code)) throw cause;
-      sleepMs(delayMs);
+      if (attempt >= retries || !isTransientFsCode(cause)) throw cause;
+      sleepSync(delayMs);
     }
   }
 }
 
 async function acquireLock(home: string): Promise<() => void> {
   const file = path.join(home, LOCK_FILE);
-  const claim = `${process.pid}\n`;
   // Write the PID to a temp file and hard-link it into place so a racing process never sees a 0-byte lock.
-  const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const temporary = await writeTempFile(file, `${process.pid}\n`, 0o600);
   const reclaim = `${file}.reclaim`;
-  writeFileSync(temporary, claim, { mode: 0o600 });
   const release = () => {
     // Only remove the lock if it is still ours.
     try {
@@ -500,7 +490,7 @@ async function acquireLock(home: string): Promise<() => void> {
         return release;
       } catch (cause) {
         const code = (cause as NodeJS.ErrnoException).code ?? "";
-        if (process.platform === "win32" && TRANSIENT_FS_CODES.has(code)) {
+        if (heldOpen(cause)) {
           await delay(25);
           continue;
         }
@@ -517,7 +507,7 @@ async function acquireLock(home: string): Promise<() => void> {
           linkSync(temporary, reclaim);
         } catch (reclaimCause) {
           const reclaimCode = (reclaimCause as NodeJS.ErrnoException).code ?? "";
-          if (process.platform === "win32" && TRANSIENT_FS_CODES.has(reclaimCode)) {
+          if (heldOpen(reclaimCause)) {
             await delay(25);
             continue;
           }
@@ -558,7 +548,7 @@ async function acquireLock(home: string): Promise<() => void> {
             return release;
           } catch (takeCause) {
             const takeCode = (takeCause as NodeJS.ErrnoException).code ?? "";
-            if (takeCode !== "EEXIST" && !(process.platform === "win32" && TRANSIENT_FS_CODES.has(takeCode))) throw takeCause;
+            if (takeCode !== "EEXIST" && !heldOpen(takeCause)) throw takeCause;
           }
         } finally {
           try {
@@ -710,27 +700,10 @@ async function isOwnerActiveEngine(home: string, lockFile: string, owner: number
 }
 
 function readLockOwner(file: string): number | "missing" | undefined {
-  let text: string;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      text = readFileSync(file, "utf8").trim();
-      break;
-    } catch (cause) {
-      const code = (cause as NodeJS.ErrnoException).code ?? "";
-      if (code === "ENOENT") return "missing";
-      if (process.platform === "win32" && TRANSIENT_FS_CODES.has(code) && attempt < 5) {
-        sleepMs(20);
-        continue;
-      }
-      throw cause;
-    }
-  }
-  const owner = Number(text);
+  const text = readText(file);
+  if (text === undefined) return "missing";
+  const owner = Number(text.trim());
   return Number.isInteger(owner) && owner > 0 ? owner : undefined;
-}
-
-function sleepMs(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function alive(pid: number): boolean {

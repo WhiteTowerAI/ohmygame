@@ -15,6 +15,7 @@ import { McpServers } from "../packages/engine/src/mcp/module.ts";
 import { ProviderKeys } from "../packages/engine/src/providers/module.ts";
 import { WebSearch } from "../packages/engine/src/search/module.ts";
 import { install as installSkill, installedIds, recordsAt } from "../packages/engine/src/skills/install.ts";
+import { UiChoices } from "../packages/engine/src/core/ui.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
 import { Telemetry } from "../packages/engine/src/core/telemetry.ts";
 import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
@@ -102,6 +103,18 @@ test.runIf(process.platform === "win32")("a store held open for a moment is stil
   expect(ticks).toBeGreaterThan(5);
   expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ version: 1 });
   expect(readdirSync(home)).toEqual(["plugins.json"]);
+
+  // UiChoices serializes concurrent updates and waits out Windows file holds without throwing EPERM.
+  const ui = new UiChoices(home);
+  await ui.change({ theme: "dark" });
+  const uiFile = path.join(home, "ui.json");
+  const uiHolder = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${uiFile}', 'Open', 'Read', 'Read'); 'held'; Start-Sleep -Milliseconds 800; $f.Close()`]);
+  const uiHolderDone = new Promise<void>((done) => uiHolder.once("exit", () => done()));
+  await new Promise((held) => uiHolder.stdout.once("data", held));
+  await Promise.all([ui.change({ sidebar: "wide" }), ui.change({ lang: "zh-CN" })]);
+  await uiHolderDone;
+  expect(ui.all()).toEqual({ theme: "dark", sidebar: "wide", lang: "zh-CN" });
+  expect(readdirSync(home).sort()).toEqual(["plugins.json", "ui.json"]);
 }, 20_000);
 
 describe("secret store locking and fallback", () => {

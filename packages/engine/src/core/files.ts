@@ -1,11 +1,13 @@
 // Serving a project's files over HTTP: the preview server and GET /v1/files.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { open, readFile, realpath, stat, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { isWithinPath } from "./relative.ts";
+import { heldOpen, isTransientFsCode } from "./stored.ts";
 
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -74,6 +76,37 @@ export function isSafeMedia(file: string): boolean {
   return Boolean(type && (type.startsWith("audio/") || type.startsWith("video/") || (type.startsWith("image/") && type !== "image/svg+xml")));
 }
 
+const OPEN_RETRIES = 15;
+const OPEN_RETRY_MS = 30;
+const CLIENT_DISCONNECT_CODES = new Set(["ERR_STREAM_PREMATURE_CLOSE", "ERR_STREAM_DESTROYED", "ECONNRESET", "EPIPE", "ECONNABORTED"]);
+
+/** Whether the client has already closed or aborted this HTTP exchange. */
+export const responseGone = (response: ServerResponse, request?: IncomingMessage): boolean =>
+  response.destroyed || response.writableEnded || Boolean(request?.destroyed);
+
+/**
+ * Whether an HTTP request/response error came from the client closing or aborting the connection
+ * (browser navigation, cancelled media Range probes, closed tabs) rather than a server defect.
+ */
+export function isClientDisconnect(cause: unknown, request?: IncomingMessage, response?: ServerResponse): boolean {
+  const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
+  if (CLIENT_DISCONNECT_CODES.has(code)) return true;
+  return cause instanceof Error && cause.message === "aborted" && Boolean(request?.destroyed || response?.destroyed);
+}
+
+/** Opens `file` for reading, retrying briefly while Windows holds a transient lock (AV scan, external writer). */
+async function openForRead(file: string, request?: IncomingMessage, response?: ServerResponse): Promise<FileHandle | undefined> {
+  for (let tries = 0; ; tries++) {
+    if (response && responseGone(response, request)) return undefined;
+    try {
+      return await open(file, "r");
+    } catch (cause) {
+      if (tries >= OPEN_RETRIES || !heldOpen(cause)) throw cause;
+      await delay(OPEN_RETRY_MS);
+    }
+  }
+}
+
 /** Streams `file` over HTTP, honoring a single byte `Range` request (needed by WebKit audio/video playback). */
 export async function streamFile(
   file: string,
@@ -83,6 +116,7 @@ export async function streamFile(
   request?: IncomingMessage,
   headers?: Record<string, string>,
 ): Promise<void> {
+  if (responseGone(response, request)) return;
   const baseHeaders: Record<string, string | number> = {
     "content-type": contentType,
     "accept-ranges": "bytes",
@@ -95,6 +129,7 @@ export async function streamFile(
     return;
   }
   const range = typeof request?.headers.range === "string" ? /^bytes=(\d*)-(\d*)$/.exec(request.headers.range.trim()) : null;
+  let rangeBounds: { start: number; end: number } | undefined;
   if (range && size > 0 && (range[1] || range[2])) {
     const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
     const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
@@ -103,16 +138,47 @@ export async function streamFile(
       response.end();
       return;
     }
-    response.writeHead(206, {
-      ...baseHeaders,
-      "content-range": `bytes ${start}-${end}/${size}`,
-      "content-length": end - start + 1,
-    });
-    await pipeline(createReadStream(file, { start, end }), response);
-    return;
+    rangeBounds = { start, end };
   }
-  response.writeHead(200, { ...baseHeaders, "content-length": size });
-  await pipeline(createReadStream(file), response);
+  let handle: FileHandle | undefined;
+  try {
+    handle = await openForRead(file, request, response);
+  } catch (cause) {
+    if (responseGone(response, request)) return;
+    const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
+    if (code === "ENOENT") {
+      response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
+      response.end("Not found");
+      return;
+    }
+    if (isTransientFsCode(cause)) {
+      response.writeHead(503, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store", "retry-after": "1" });
+      response.end("File is temporarily in use by another program.");
+      return;
+    }
+    throw cause;
+  }
+  if (!handle) return;
+  let handedOff = false;
+  try {
+    if (responseGone(response, request)) return;
+    if (rangeBounds) {
+      response.writeHead(206, {
+        ...baseHeaders,
+        "content-range": `bytes ${rangeBounds.start}-${rangeBounds.end}/${size}`,
+        "content-length": rangeBounds.end - rangeBounds.start + 1,
+      });
+    } else {
+      response.writeHead(200, { ...baseHeaders, "content-length": size });
+    }
+    const stream = handle.createReadStream(rangeBounds ? { start: rangeBounds.start, end: rangeBounds.end, autoClose: true } : { autoClose: true });
+    handedOff = true;
+    await pipeline(stream, response);
+  } catch (cause) {
+    if (!isClientDisconnect(cause, request, response)) throw cause;
+  } finally {
+    if (!handedOff) await handle.close().catch(() => {});
+  }
 }
 
 /** RFC 9110 weak comparison for `If-None-Match` against `etag`. */

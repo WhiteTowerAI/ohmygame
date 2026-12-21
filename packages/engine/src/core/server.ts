@@ -17,6 +17,7 @@ import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
 import type { Lan } from "../lan/module.ts";
+import { isClientDisconnect } from "./files.ts";
 import { browserMayAsk, serveApp, type WebAccess } from "./web.ts";
 
 /** A GET route a module adds under /v1/, behind the same sign-in as the rest. */
@@ -129,7 +130,7 @@ export function createEngineServer(options: ServerOptions): Server {
 
   const server = createServer((request, response) => {
     handle(request, response).catch((cause) => {
-      if (!(cause instanceof EngineError)) options.onUnexpectedError?.(cause);
+      if (!(cause instanceof EngineError) && !isClientDisconnect(cause, request, response)) options.onUnexpectedError?.(cause);
       if (!response.headersSent && !response.destroyed) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
       else response.destroy();
     });
@@ -164,7 +165,7 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       if (request.method === "GET" && (options.web || options.lan)) {
         options.onActivity?.();
-        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
+        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""), request);
       }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
@@ -232,7 +233,7 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "GET ui" && parts.length === 2 && options.ui) return send(response, 200, { ok: true, values: options.ui.all(), event: options.events.latest });
     if (route === "PUT ui" && parts.length === 2 && options.ui) {
       const { values } = await readJsonBody(request);
-      const changed = options.ui.change(values);
+      const changed = await options.ui.change(values);
       if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
       return send(response, 200, { ok: true, changed });
     }

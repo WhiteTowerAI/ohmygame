@@ -32,13 +32,16 @@ export function parseStored<T>(text: string | undefined, empty: T, check: (value
   }
 }
 
-/** A file's text, or `undefined` when there is no file. */
+/** A file's text, or `undefined` when there is no file. Retries briefly on transient Windows locks. */
 export function readText(file: string): string | undefined {
-  try {
-    return readFileSync(file, "utf8");
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw cause;
+  for (let tries = 0; ; tries++) {
+    try {
+      return readFileSync(file, "utf8");
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      if (tries >= 10 || !heldOpen(cause)) throw cause;
+      sleepSync(20);
+    }
   }
 }
 
@@ -65,16 +68,67 @@ export function refuseUnreadable(stored: Stored<unknown>, what: string): void {
   if (stored.unreadable) throw unreadableError(what);
 }
 
-/** Writes text whole or not at all: a temporary file, then a rename. */
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4));
+
+/** Sleeps synchronously for `ms` milliseconds without busy-looping (used for brief Windows lock retries). */
+export function sleepSync(ms: number): void {
+  Atomics.wait(SLEEP_BUFFER, 0, 0, ms);
+}
+
+/** Whether `cause` is a transient filesystem lock error code (`EPERM`, `EACCES`, or `EBUSY`). */
+export const isTransientFsCode = (cause: unknown): boolean =>
+  ["EPERM", "EACCES", "EBUSY"].includes((cause as NodeJS.ErrnoException | undefined)?.code ?? "");
+
+/**
+ * Whether Windows refused a file operation only for now: another program (an antivirus scan, the search indexer,
+ * an editor reading it) has it open without letting it be replaced or read.
+ */
+export const heldOpen = (cause: unknown): boolean => process.platform === "win32" && isTransientFsCode(cause);
+
+/** Writes text whole or not at all: a unique temporary file, then a rename. */
 export function writeAtomicSync(file: string, text: string, mode?: number): void {
   mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, text, mode === undefined ? undefined : { mode });
+  let temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  for (let tries = 0; ; tries++) {
+    try {
+      writeFileSync(temporary, text, mode === undefined ? undefined : { mode });
+      break;
+    } catch (cause) {
+      try {
+        rmSync(temporary, { force: true });
+      } catch {
+        // Best-effort cleanup of a partial temp file before trying a fresh name.
+      }
+      if (tries >= 20 || !heldOpen(cause)) throw cause;
+      temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      sleepSync(25);
+    }
+  }
   try {
     replaceWith(temporary, file);
   } catch (cause) {
-    rmSync(temporary, { force: true });
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // Best-effort cleanup so a locked temp file never masks the rename error.
+    }
     throw cause;
+  }
+}
+
+/** Writes `text` to a unique temporary file beside `file`, retrying briefly on transient Windows locks. */
+export async function writeTempFile(file: string, text: string, mode?: number): Promise<string> {
+  let temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  for (let tries = 0; ; tries++) {
+    try {
+      await writeFile(temporary, text, mode === undefined ? undefined : { mode });
+      return temporary;
+    } catch (cause) {
+      await rm(temporary, { force: true }).catch(() => {});
+      if (tries >= 20 || !heldOpen(cause)) throw cause;
+      temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+      await delay(25);
+    }
   }
 }
 
@@ -86,21 +140,13 @@ export function writeStored(file: string, value: unknown, mode?: number): void {
 /** `writeStored` for a caller that can wait: the engine goes on while Windows holds the file. */
 export async function writeStoredAsync(file: string, value: unknown): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
-  // A name of its own: another write of the same file may be under way.
-  const temporary = `${file}.${randomBytes(4).toString("hex")}.tmp`;
+  const temporary = await writeTempFile(file, `${JSON.stringify(value, null, 2)}\n`);
   try {
-    await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`);
     await replaceFile(temporary, file);
   } finally {
-    await rm(temporary, { force: true });
+    await rm(temporary, { force: true }).catch(() => {});
   }
 }
-
-/**
- * Whether Windows refused to replace a file only for now: another program (an antivirus scan, the search indexer,
- * an editor reading it) has it open without letting it be deleted.
- */
-const heldOpen = (cause: unknown): boolean => process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes((cause as NodeJS.ErrnoException).code ?? "");
 
 /** Renames `temporary` over `file`, trying again for up to half a second while Windows holds `file`. It blocks. */
 export function replaceWith(temporary: string, file: string): void {
@@ -109,7 +155,7 @@ export function replaceWith(temporary: string, file: string): void {
       return renameSync(temporary, file);
     } catch (cause) {
       if (tries >= 20 || !heldOpen(cause)) throw cause;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      sleepSync(25);
     }
   }
 }
