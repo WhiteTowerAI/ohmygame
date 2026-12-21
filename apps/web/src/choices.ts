@@ -36,6 +36,7 @@ const NAMES = new Set([
   "ohmygame:new-game-kind",
   "ohmygame:canvas-views",
   "omg.onboarding",
+  "omg.setupBannerDismissed",
   "omg.letterSeen",
 ]);
 /** One per project: its layout, the design document shown. */

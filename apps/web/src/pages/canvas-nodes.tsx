@@ -11,7 +11,7 @@ import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
-import { useMediaThumbnail, useNearViewport } from "../media-thumbnails.ts";
+import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecycle } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
@@ -604,10 +604,13 @@ function CanvasVideoStage({
   onOpen?: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [playingFile, setPlayingFile] = useState<string>();
   const playing = playingFile === file && near && !suspended;
-  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing });
+  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing && !suspended });
+  useVideoLifecycle(videoRef, playing ? file : undefined);
+  useForegroundVideo(playing);
 
   useEffect(() => {
     if ((!near || suspended) && playingFile) setPlayingFile(undefined);
@@ -628,6 +631,8 @@ function CanvasVideoStage({
     >
       {playing ? (
         <video
+          key={file}
+          ref={videoRef}
           className="nodrag"
           src={file}
           controls

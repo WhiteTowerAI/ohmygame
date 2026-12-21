@@ -14,7 +14,7 @@ import { cachedProjectCount, PageFrame, projectPath, refreshProjects, useProject
 import { Alert, Button, IconButton, Loading, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
-import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
+import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
@@ -39,7 +39,6 @@ function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
 
 export function Home() {
   const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
-  const checks = useChecks();
   const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
   const [continueColumns, continueGrid] = useShelfColumns();
@@ -55,7 +54,7 @@ export function Home() {
     <PageFrame active="home" bare>
       <main className="home-page scroll-on-hover">
         <div className="home-body">
-          <Missing checks={checks} />
+          <Missing />
           {!projects && projectsError ? (
             <Alert
               tone="danger"

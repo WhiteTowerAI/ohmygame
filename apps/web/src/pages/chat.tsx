@@ -13,7 +13,6 @@ import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
 import { CopyCommand } from "./parts.tsx";
-import { openSignIn } from "./account.tsx";
 import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
@@ -1343,11 +1342,11 @@ function AgentSetup({ agent, needs, onCheck }: { agent: Agent; needs: "signIn" |
           title={t("projects.keyMissing")}
           action={
             <>
-              <Button size="sm" variant="primary" onClick={openSignIn}>
-                {t("sidebar.signIn")}
-              </Button>
-              <Button size="sm" onClick={() => navigate("/settings/providers")}>
+              <Button size="sm" variant="primary" onClick={() => navigate("/settings/providers")}>
                 {t("projects.keyMissingAdd")}
+              </Button>
+              <Button size="sm" onClick={() => navigate("/settings/agents")}>
+                {t("projects.keyMissingAgents")}
               </Button>
             </>
           }

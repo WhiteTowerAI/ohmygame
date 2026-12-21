@@ -105,6 +105,24 @@ export function isClientDisconnect(cause: unknown, request?: IncomingMessage, re
   return cause instanceof Error && cause.message === "aborted" && inboundClosed;
 }
 
+/** RFC 9110 §13.1.5: `If-Range` matches only a strong ETag or an identical HTTP-date `Last-Modified`. */
+function ifRangeMatches(header: string | undefined, headers: Record<string, string | number>): boolean {
+  if (!header) return true;
+  const trimmed = header.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('"') || trimmed.startsWith('W/"')) {
+    if (trimmed.startsWith('W/"')) return false;
+    const etag = typeof headers.etag === "string" ? headers.etag.trim() : undefined;
+    return Boolean(etag && !etag.startsWith("W/") && etag === trimmed);
+  }
+  const lastModified = typeof headers["last-modified"] === "string" ? headers["last-modified"].trim() : undefined;
+  if (!lastModified) return false;
+  if (trimmed === lastModified) return true;
+  const given = Date.parse(trimmed);
+  const current = Date.parse(lastModified);
+  return Number.isFinite(given) && Number.isFinite(current) && given === current;
+}
+
 /** Opens `file` for reading, retrying briefly while Windows holds a transient lock (AV scan, external writer). */
 export async function openForRead(file: string, request?: IncomingMessage, response?: ServerResponse): Promise<FileHandle | undefined> {
   for (let tries = 0; ; tries++) {
@@ -147,7 +165,6 @@ export interface StreamFileOptions {
   /** Computes response headers (and optional 304) from the opened handle's live `Stats` so ETag/length always match the streamed bytes. */
   buildHeaders?: (info: Stats) => { headers: Record<string, string>; notModified?: boolean };
 }
-
 /** Streams `file` over HTTP, honoring a single byte `Range` request (needed by WebKit audio/video playback). */
 export async function streamFile(
   file: string,
@@ -159,12 +176,14 @@ export async function streamFile(
   options?: StreamFileOptions,
 ): Promise<void> {
   if (responseGone(response, request)) return;
+  const lower = (input?: Record<string, string>) =>
+    input ? Object.fromEntries(Object.entries(input).map(([key, value]) => [key.toLowerCase(), value])) : undefined;
   const makeBaseHeaders = (extra?: Record<string, string>): Record<string, string | number> => ({
     "content-type": contentType,
     "accept-ranges": "bytes",
     "cache-control": "no-store",
-    ...headers,
-    ...extra,
+    ...lower(headers),
+    ...lower(extra),
   });
   if (request?.method === "HEAD") {
     response.writeHead(200, { ...makeBaseHeaders(), "content-length": size });
@@ -196,6 +215,7 @@ export async function streamFile(
   }
   if (!handle) return;
   let handedOff = false;
+  let sourceError = false;
   try {
     const live = await handle.stat();
     if (responseGone(response, request)) return;
@@ -212,7 +232,11 @@ export async function streamFile(
     }
     const baseHeaders = makeBaseHeaders(built?.headers);
     const liveSize = live.size;
-    const range = typeof request?.headers.range === "string" ? /^bytes=(\d*)-(\d*)$/.exec(request.headers.range.trim()) : null;
+    const ifRange = typeof request?.headers["if-range"] === "string" ? request.headers["if-range"] : undefined;
+    const range =
+      typeof request?.headers.range === "string" && ifRangeMatches(ifRange, baseHeaders)
+        ? /^bytes=(\d*)-(\d*)$/.exec(request.headers.range.trim())
+        : null;
     let rangeBounds: { start: number; end: number } | undefined;
     if (range && liveSize > 0 && (range[1] || range[2])) {
       const start = range[1] ? Number(range[1]) : Math.max(0, liveSize - Number(range[2]));
@@ -240,10 +264,13 @@ export async function streamFile(
     const stream = handle.createReadStream(
       rangeBounds ? { start: rangeBounds.start, end: rangeBounds.end, autoClose: true } : { start: 0, end: liveSize - 1, autoClose: true },
     );
+    stream.on("error", (err) => {
+      if (!isClientDisconnect(err)) sourceError = true;
+    });
     handedOff = true;
     await pipeline(stream, response);
   } catch (cause) {
-    if (!isClientDisconnect(cause, request, response)) throw cause;
+    if (sourceError || !isClientDisconnect(cause, request, response)) throw cause;
   } finally {
     if (!handedOff) await handle.close().catch(() => {});
   }
@@ -390,7 +417,7 @@ export async function serveFile(
       const etag = `W/"${meta.size}-${mtime}"`;
       const cacheControl = parsed.searchParams.get("v") === version ? "private, max-age=31536000, immutable" : "private, no-cache";
       return {
-        headers: { ...options.headers, etag, "cache-control": cacheControl },
+        headers: { ...options.headers, etag, "last-modified": new Date(mtime).toUTCString(), "cache-control": cacheControl },
         notModified: etagMatches(options.request?.headers["if-none-match"], etag),
       };
     };

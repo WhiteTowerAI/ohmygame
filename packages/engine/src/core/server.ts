@@ -241,7 +241,7 @@ export function createEngineServer(options: ServerOptions): Server {
       if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
       return send(response, 200, { ok: true, changed });
     }
-    if (request.method === "GET" && parts.length === 2) {
+    if ((request.method === "GET" || (request.method === "HEAD" && parts[1] === "files")) && parts.length === 2) {
       const handler = options.routes?.get(parts[1]!) ?? (options.lan ? undefined : options.localRoutes?.get(parts[1]!));
       if (handler) {
         if (!options.lan) return handler(url, response, request);

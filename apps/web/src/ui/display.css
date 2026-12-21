@@ -249,6 +249,11 @@
   overflow: auto;
 }
 
+/* When sharing a flex column with a header or banner, let flex: 1 fill the remaining room without crushing siblings. */
+.ui-empty.is-fill:not(:only-child) {
+  min-height: 0;
+}
+
 /* A game icon's tile is drawn 40px too, as callers pass its size. */
 .ui-empty-icon,
 .ui-empty > .game-icon {
@@ -407,6 +412,11 @@
 
 .ui-alert-action {
   flex: none;
+}
+
+.ui-alert-dismiss {
+  flex: none;
+  margin: -1px -4px -1px 0;
 }
 
 /* separator */

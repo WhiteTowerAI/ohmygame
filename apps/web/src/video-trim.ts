@@ -128,24 +128,41 @@ export async function trimVideo(
 
 /**
  * Small frames spread across a video, as JPEG data URLs in order, for the
- * strip under the trim handles. Frames that cannot be read are skipped.
+ * strip under the trim handles. Accepts a URL (read via byte-range requests
+ * without downloading the whole file) or a Blob, and honors `signal` to abort
+ * in-flight requests and dispose the WebCodecs decoder immediately.
  */
 export async function videoFilmstrip(
-  source: Blob,
+  source: string | Blob,
   count: number,
   height: number,
+  options: { signal?: AbortSignal } = {},
 ): Promise<string[]> {
-  const { ALL_FORMATS, BlobSource, CanvasSink, Input } =
+  const { signal } = options;
+  if (signal?.aborted || typeof VideoDecoder === "undefined") return [];
+  const { ALL_FORMATS, BlobSource, CanvasSink, Input, UrlSource } =
     await import("mediabunny");
+  if (signal?.aborted) return [];
   const input = new Input({
     formats: ALL_FORMATS,
-    source: new BlobSource(source),
+    source:
+      typeof source === "string"
+        ? new UrlSource(source, {
+            getRetryDelay: () => null,
+            parallelism: 1,
+            maxCacheSize: 4 * 1024 * 1024,
+          })
+        : new BlobSource(source),
   });
+  const onAbort = () => input.dispose();
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const video = await input.getPrimaryVideoTrack();
-    if (!video || !(await video.canDecode())) return [];
+    if (signal?.aborted || !video || !(await video.canDecode())) return [];
     const start = await video.getFirstTimestamp();
     const duration = (await video.computeDuration()) - start;
+    if (signal?.aborted || !Number.isFinite(duration) || duration <= 0)
+      return [];
     const sink = new CanvasSink(video, {
       height,
       fit: "cover",
@@ -158,6 +175,7 @@ export async function videoFilmstrip(
     );
     const frames: string[] = [];
     for await (const frame of sink.canvasesAtTimestamps(timestamps)) {
+      if (signal?.aborted) break;
       if (!frame) continue;
       const canvas = frame.canvas;
       frames.push(
@@ -168,8 +186,12 @@ export async function videoFilmstrip(
             ),
       );
     }
-    return frames;
+    return signal?.aborted ? [] : frames;
+  } catch (cause) {
+    if (signal?.aborted) return [];
+    throw cause;
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     input.dispose();
   }
 }

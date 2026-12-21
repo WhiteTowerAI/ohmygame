@@ -163,28 +163,28 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     // and the like; with checkpoint+side, the safe media object kept for a turn's diff; with for=plugin, as a plugin's
     // page reads them (no chat pictures or checkpoints).
     route("files", async (url, response, request) => {
+      const headOnly = request?.method === "HEAD";
+      const notFound = (message: string, noStore = false) => {
+        const body = Buffer.from(message);
+        response.writeHead(404, {
+          "content-type": "text/plain; charset=utf-8",
+          "content-length": body.length,
+          ...(noStore ? { "cache-control": "no-store" } : {}),
+        });
+        response.end(headOnly ? undefined : body);
+      };
       const root = url.searchParams.get("root") ?? "";
       const file = url.searchParams.get("path") ?? "";
       const known = root ? (await registry.has(root)) && existsSync(path.join(root, PROJECT_FILE)) : false;
-      if (!known) {
-        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
-        response.end("Not a known project");
-        return;
-      }
+      if (!known) return notFound("Not a known project");
       const checkpoint = url.searchParams.get("checkpoint");
       if (checkpoint !== null) {
         const side = url.searchParams.get("side");
         if (url.searchParams.get("for") === "plugin" || !isSafeMedia(file) || (side !== "before" && side !== "after")) {
-          response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-          response.end("Not found");
-          return;
+          return notFound("Not found", true);
         }
         const kept = await checkpointObject(root, checkpoint, file, side);
-        if (!kept) {
-          response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-          response.end("Not found");
-          return;
-        }
+        if (!kept) return notFound("Not found", true);
         await streamFile(kept.file, kept.size, fileContentType(file), response, request, {
           "cache-control": "private, immutable",
           "x-content-type-options": "nosniff",
