@@ -88,21 +88,30 @@ interface SubscriptionStoreState {
   userId?: string;
   subscription?: AccountSubscription;
   fetchedAt: number;
+  plansEpoch: number;
   error?: string;
   unsupported: boolean;
   loading: boolean;
 }
 
-const EMPTY_SUB_STATE: SubscriptionStoreState = { fetchedAt: 0, unsupported: false, loading: false };
-const LOADING_SUB_STATE: SubscriptionStoreState = { fetchedAt: 0, unsupported: false, loading: true };
+const EMPTY_SUB_STATE: SubscriptionStoreState = { fetchedAt: 0, plansEpoch: 0, unsupported: false, loading: false };
+const LOADING_SUB_STATE: SubscriptionStoreState = { fetchedAt: 0, plansEpoch: 0, unsupported: false, loading: true };
 let subState: SubscriptionStoreState = { ...EMPTY_SUB_STATE };
 let subSeq = 0;
 let subInFlight: { userId: string; promise: Promise<AccountSubscription | undefined> } | undefined;
 const subListeners = new Set<() => void>();
-let stopSubAccountEvents: (() => void) | undefined;
-let stopSubResync: (() => void) | undefined;
 
-let cachedPlans: { plansUrl: string; plans: AccountPlan[]; fetchedAt: number } | undefined;
+let cachedPlans: { userId: string; plansUrl: string; plans: AccountPlan[]; fetchedAt: number } | undefined;
+let plansCacheEpoch = 0;
+
+function clearPlansCache(): void {
+  cachedPlans = undefined;
+  plansCacheEpoch += 1;
+}
+
+function matchingCachedPlans(userId: string, plansUrl: string) {
+  return cachedPlans && cachedPlans.userId === userId && cachedPlans.plansUrl === plansUrl ? cachedPlans : undefined;
+}
 
 function emitSubState(): void {
   for (const listener of subListeners) listener();
@@ -111,8 +120,8 @@ function emitSubState(): void {
 function resetSubStore(nextUserId?: string): void {
   subSeq += 1;
   subInFlight = undefined;
-  cachedPlans = undefined;
-  subState = { ...EMPTY_SUB_STATE, userId: nextUserId };
+  clearPlansCache();
+  subState = { ...EMPTY_SUB_STATE, userId: nextUserId, plansEpoch: plansCacheEpoch };
   emitSubState();
 }
 
@@ -124,8 +133,8 @@ export function refreshAccountSubscription(
   if (subState.userId !== userId) {
     subSeq += 1;
     subInFlight = undefined;
-    cachedPlans = undefined;
-    subState = { ...EMPTY_SUB_STATE, userId };
+    clearPlansCache();
+    subState = { ...EMPTY_SUB_STATE, userId, plansEpoch: plansCacheEpoch };
   }
   const force = Boolean(options.refresh || options.reconcile);
   if (!force && subInFlight?.userId === userId) return subInFlight.promise;
@@ -144,7 +153,7 @@ export function refreshAccountSubscription(
     .then((result) => {
       if (requestId !== subSeq || subState.userId !== userId) return undefined;
       const data = result.data as AccountSubscription;
-      subState = { userId, subscription: data, fetchedAt: Date.now(), error: undefined, unsupported: false, loading: false };
+      subState = { userId, subscription: data, fetchedAt: Date.now(), plansEpoch: plansCacheEpoch, error: undefined, unsupported: false, loading: false };
       emitSubState();
       return data;
     })
@@ -154,7 +163,7 @@ export function refreshAccountSubscription(
         return undefined;
       }
       if (errorCode(cause) === "not_found") {
-        subState = { userId, subscription: undefined, fetchedAt: Date.now(), error: undefined, unsupported: true, loading: false };
+        subState = { userId, subscription: undefined, fetchedAt: Date.now(), plansEpoch: plansCacheEpoch, error: undefined, unsupported: true, loading: false };
       } else {
         // Keep the last known snapshot during silent background errors; surface the error otherwise.
         subState = {
@@ -176,36 +185,46 @@ export function refreshAccountSubscription(
   return promise;
 }
 
+let subStoreListening = false;
+
+function ensureSubStoreEvents(): void {
+  if (subStoreListening) return;
+  subStoreListening = true;
+  onNewEvents((event) => {
+    if (event.type === "config.changed") {
+      if ((event.data as { key?: string } | undefined)?.key === "cloud.url") {
+        const currentUserId = subState.userId;
+        resetSubStore(currentUserId);
+        if (currentUserId && subListeners.size > 0) void refreshAccountSubscription(currentUserId, { silent: true });
+      }
+      return;
+    }
+    if (event.type !== "account.changed") return;
+    const data = event.data as { signedIn?: boolean; user?: { id?: string } } | undefined;
+    if (data?.signedIn === false) {
+      resetSubStore(undefined);
+      return;
+    }
+    const nextId = data?.user?.id;
+    if (nextId && nextId !== subState.userId) {
+      resetSubStore(nextId);
+    } else if (subState.userId && subListeners.size > 0) {
+      void refreshAccountSubscription(subState.userId, { silent: true });
+    }
+  });
+  onResync(() => {
+    clearPlansCache();
+    subState = { ...subState, plansEpoch: plansCacheEpoch };
+    emitSubState();
+    if (subState.userId && subListeners.size > 0) void refreshAccountSubscription(subState.userId, { silent: true });
+  });
+}
+
 function subscribeSubStore(listener: () => void): () => void {
   subListeners.add(listener);
-  if (subListeners.size === 1) {
-    stopSubAccountEvents = onNewEvents((event) => {
-      if (event.type !== "account.changed") return;
-      const data = event.data as { signedIn?: boolean; user?: { id?: string } } | undefined;
-      if (data?.signedIn === false) {
-        resetSubStore(undefined);
-        return;
-      }
-      const nextId = data?.user?.id;
-      if (nextId && nextId !== subState.userId) {
-        resetSubStore(nextId);
-      } else if (subState.userId) {
-        void refreshAccountSubscription(subState.userId, { silent: true });
-      }
-    });
-    stopSubResync = onResync(() => {
-      cachedPlans = undefined;
-      if (subState.userId) void refreshAccountSubscription(subState.userId, { silent: true });
-    });
-  }
+  ensureSubStoreEvents();
   return () => {
     subListeners.delete(listener);
-    if (subListeners.size === 0) {
-      stopSubAccountEvents?.();
-      stopSubAccountEvents = undefined;
-      stopSubResync?.();
-      stopSubResync = undefined;
-    }
   };
 }
 
@@ -414,6 +433,8 @@ function AccountName({ name }: { name: string }) {
 function PlansDialog({
   open,
   onClose,
+  userId,
+  plansEpoch,
   subscription,
   checking,
   syncing,
@@ -431,6 +452,8 @@ function PlansDialog({
 }: {
   open: boolean;
   onClose: () => void;
+  userId: string;
+  plansEpoch: number;
   subscription?: AccountSubscription;
   checking: boolean;
   syncing: boolean;
@@ -446,9 +469,7 @@ function PlansDialog({
   onCheckoutStarted: () => void;
   onActivationDetected: () => void;
 }) {
-  const [plans, setPlans] = useState<AccountPlan[] | undefined>(() =>
-    cachedPlans && cachedPlans.plansUrl === plansUrl ? cachedPlans.plans : undefined,
-  );
+  const [plans, setPlans] = useState<AccountPlan[] | undefined>(() => matchingCachedPlans(userId, plansUrl)?.plans);
   const [plansError, setPlansError] = useState<string>();
   const [checkoutNotice, setCheckoutNotice] = useState<BillingNotice>();
   const [checkingOut, setCheckingOut] = useState<string>();
@@ -464,24 +485,33 @@ function PlansDialog({
     };
   }, []);
 
+  useEffect(() => {
+    plansSeqRef.current += 1;
+    setPlans(matchingCachedPlans(userId, plansUrl)?.plans);
+    setPlansError(undefined);
+  }, [userId, plansUrl, plansEpoch]);
+
   const loadPlans = useCallback(
     async (force = false) => {
-      if (!force && cachedPlans && cachedPlans.plansUrl === plansUrl && Date.now() - cachedPlans.fetchedAt < PLANS_CACHE_TTL_MS) {
-        setPlans(cachedPlans.plans);
+      const cached = matchingCachedPlans(userId, plansUrl);
+      if (!force && cached && Date.now() - cached.fetchedAt < PLANS_CACHE_TTL_MS) {
+        setPlans(cached.plans);
         setPlansError(undefined);
         return;
       }
       const requestId = ++plansSeqRef.current;
+      const epoch = plansCacheEpoch;
       setPlansError(undefined);
       try {
         const result = await engine.run("account_plans", {});
+        if (epoch !== plansCacheEpoch || !dialogAliveRef.current || requestId !== plansSeqRef.current) return;
         const list = (result.data as { plans: AccountPlan[] }).plans;
-        cachedPlans = { plansUrl, plans: list, fetchedAt: Date.now() };
-        if (dialogAliveRef.current && requestId === plansSeqRef.current) setPlans(list);
+        cachedPlans = { userId, plansUrl, plans: list, fetchedAt: Date.now() };
+        setPlans(list);
       } catch (cause) {
-        if (!dialogAliveRef.current || requestId !== plansSeqRef.current) return;
+        if (epoch !== plansCacheEpoch || !dialogAliveRef.current || requestId !== plansSeqRef.current) return;
         if (errorCode(cause) === "not_found") {
-          cachedPlans = { plansUrl, plans: [], fetchedAt: Date.now() };
+          cachedPlans = { userId, plansUrl, plans: [], fetchedAt: Date.now() };
           setPlans([]);
           setPlansError(undefined);
         } else {
@@ -489,7 +519,7 @@ function PlansDialog({
         }
       }
     },
-    [plansUrl],
+    [userId, plansUrl],
   );
 
   const refreshRef = useRef(onRefreshSubscription);
@@ -498,16 +528,14 @@ function PlansDialog({
   subStateRef.current = { subscriptionError, checking };
 
   useEffect(() => {
-    if (!open) {
-      setCheckoutLink(undefined);
-      setCheckoutNotice(undefined);
-      return;
-    }
     setCheckoutLink(undefined);
     setCheckoutNotice(undefined);
-    if (subStateRef.current.subscriptionError && !subStateRef.current.checking) refreshRef.current();
-    void loadPlans(false);
-  }, [open, loadPlans]);
+    if (open && subStateRef.current.subscriptionError && !subStateRef.current.checking) refreshRef.current();
+  }, [open]);
+
+  useEffect(() => {
+    if (open) void loadPlans(false);
+  }, [open, loadPlans, plansEpoch]);
 
   // Allow re-subscribing when payment_issue is `incomplete` so Checkout can auto-cancel an abandoned attempt.
   const blockingPaymentIssue = subscription?.payment_issue && subscription.payment_issue.status !== "incomplete"
@@ -773,7 +801,7 @@ function PlansDialog({
 
 /** Subscription plan and included monthly usage meter. */
 function SubscriptionSection({ userId, onDashboardUrl }: { userId: string; onDashboardUrl: (url: string) => void }) {
-  const { subscription, loading: storeLoading, error: subError, unsupported: subUnsupported, fetchedAt } = useAccountSubscription(userId);
+  const { subscription, loading: storeLoading, error: subError, unsupported: subUnsupported, fetchedAt, plansEpoch } = useAccountSubscription(userId);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [portalBusy, setPortalBusy] = useState(false);
   const [portalError, setPortalError] = useState<string>();
@@ -962,6 +990,8 @@ function SubscriptionSection({ userId, onDashboardUrl }: { userId: string; onDas
           setPortalError(undefined);
           setPortalLink(undefined);
         }}
+        userId={userId}
+        plansEpoch={plansEpoch}
         subscription={subscription}
         checking={initialLoading}
         syncing={manualRefreshing}
