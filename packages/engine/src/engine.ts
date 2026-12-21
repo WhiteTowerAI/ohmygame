@@ -447,10 +447,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         server.closeAllConnections();
         if (server.listening) await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
-      await profileSync;
-      await activeAccount?.close();
-      await ui?.drain();
-      await archiveSweep;
+      await Promise.all([profileSync, activeAccount?.close(), ui?.close(), archiveSweep]);
       clearInterval(shutdownHeartbeat);
       releaseLock();
       resolveClosed();

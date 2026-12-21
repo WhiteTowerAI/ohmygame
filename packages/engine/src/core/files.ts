@@ -147,14 +147,26 @@ export async function readFileForServe(file: string, request?: IncomingMessage, 
   }
 }
 
-export async function statForRead(file: string, request?: IncomingMessage, response?: ServerResponse): Promise<Stats | undefined> {
+export async function statForServe(
+  file: string,
+  request?: IncomingMessage,
+  response?: ServerResponse,
+  options?: { rethrowUnknown?: boolean },
+): Promise<Stats | "missing" | "busy" | "gone"> {
   for (let tries = 0; ; tries++) {
-    if (response && responseGone(response, request)) return undefined;
+    if (response && responseGone(response, request)) return "gone";
     try {
       return await stat(file);
     } catch (cause) {
-      if (tries >= OPEN_RETRIES || !heldOpen(cause)) throw cause;
-      await delay(OPEN_RETRY_MS);
+      if (tries < OPEN_RETRIES && heldOpen(cause)) {
+        await delay(OPEN_RETRY_MS);
+        continue;
+      }
+      const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
+      if (code === "ENOENT" || code === "ENOTDIR") return "missing";
+      if (isLockedFsError(cause)) return "busy";
+      if (options?.rethrowUnknown) throw cause;
+      return "missing";
     }
   }
 }
@@ -265,7 +277,7 @@ export async function streamFile(
       rangeBounds ? { start: rangeBounds.start, end: rangeBounds.end, autoClose: true } : { start: 0, end: liveSize - 1, autoClose: true },
     );
     stream.on("error", (err) => {
-      if (!isClientDisconnect(err)) sourceError = true;
+      if (!responseGone(response, request) || !isClientDisconnect(err, request, response)) sourceError = true;
     });
     handedOff = true;
     await pipeline(stream, response);
@@ -317,29 +329,19 @@ export async function serveFile(
   } catch {
     return fail(400, "Bad path");
   }
+  if (pathname.includes("\0")) return fail(400, "Bad path");
   const realRoot = await realpath(root).catch(() => path.resolve(root));
   let file = path.join(realRoot, pathname);
   // Only files inside the project, even through symlinks.
   if (!isWithinPath(realRoot, file)) return fail(404, "Not found");
-  const safeStat = async (target: string): Promise<Stats | "missing" | "busy" | "gone"> => {
-    try {
-      const result = await statForRead(target, options.request, response);
-      return result ?? "gone";
-    } catch (cause) {
-      const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
-      if (code === "ENOENT" || code === "ENOTDIR") return "missing";
-      if (isLockedFsError(cause)) return "busy";
-      return "missing";
-    }
-  };
-  let info = await safeStat(file);
+  let info = await statForServe(file, options.request, response);
   if (info === "gone") return;
   if (info === "busy") return busy();
   let redirectDirectory = false;
   if (info !== "missing" && info.isDirectory()) {
     redirectDirectory = parsed.pathname !== "/" && !parsed.pathname.endsWith("/");
     file = path.join(file, "index.html");
-    info = await safeStat(file);
+    info = await statForServe(file, options.request, response);
     if (info === "gone") return;
     if (info === "busy") return busy();
   }

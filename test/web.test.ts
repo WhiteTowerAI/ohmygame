@@ -93,6 +93,9 @@ describe("web UI", () => {
     expect((await fetch(`${engine.url}/assets/missing-chunk.js`)).status).toBe(404);
     expect((await fetch(`${engine.url}/%61ssets/missing-chunk.js`)).status).toBe(404);
     expect((await fetch(`${engine.url}/%E0%A4%A`)).status).toBe(400);
+    const nulPath = await fetch(`${engine.url}/assets/app%00.js`);
+    expect(nulPath.status).toBe(400);
+    expect(await nulPath.text()).not.toContain(home);
     // Traversal out of /assets/ falls back to index.html and must NEVER receive immutable asset caching.
     const traversed = await fetch(`${engine.url}/assets/..%2Findex.html`);
     expect(traversed.status).toBe(200);

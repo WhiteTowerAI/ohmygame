@@ -61,6 +61,7 @@ export async function streamTempArchive(
 ): Promise<void> {
   let handle: FileHandle | undefined;
   let handedOff = false;
+  let sourceError = false;
   try {
     if (responseGone(response)) return;
     handle = await open(file, "r");
@@ -78,10 +79,13 @@ export async function streamTempArchive(
       return;
     }
     const stream = handle.createReadStream({ start: 0, end: size - 1, autoClose: true });
+    stream.on("error", (err) => {
+      if (!responseGone(response) || !isClientDisconnect(err, undefined, response)) sourceError = true;
+    });
     handedOff = true;
     await pipeline(stream, response);
   } catch (cause) {
-    if (!isClientDisconnect(cause, undefined, response)) throw cause;
+    if (sourceError || !isClientDisconnect(cause, undefined, response)) throw cause;
   } finally {
     if (handle && !handedOff) await handle.close().catch(() => {});
     await rm(folder, { recursive: true, force: true }).catch(() => {});

@@ -46,14 +46,15 @@ export function readText(file: string): string | undefined {
 }
 
 /** Non-blocking `readText`: waits up to three seconds while Windows holds the file without blocking the event loop. */
-export async function readTextAsync(file: string): Promise<string | undefined> {
+export async function readTextAsync(file: string, signal?: AbortSignal): Promise<string | undefined> {
   for (let tries = 0; ; tries++) {
+    signal?.throwIfAborted();
     try {
       return await readFile(file, "utf8");
     } catch (cause) {
       if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
       if (tries >= 60 || !heldOpen(cause)) throw cause;
-      await delay(50);
+      await delay(50, undefined, { signal });
     }
   }
 }
@@ -62,8 +63,8 @@ export async function readTextAsync(file: string): Promise<string | undefined> {
 export const readStored = <T>(file: string, empty: T, check: (value: Record<string, unknown>) => T | undefined): Stored<T> => parseStored(readText(file), empty, check);
 
 /** Non-blocking `readStored`. */
-export const readStoredAsync = async <T>(file: string, empty: T, check: (value: Record<string, unknown>) => T | undefined): Promise<Stored<T>> =>
-  parseStored(await readTextAsync(file), empty, check);
+export const readStoredAsync = async <T>(file: string, empty: T, check: (value: Record<string, unknown>) => T | undefined, signal?: AbortSignal): Promise<Stored<T>> =>
+  parseStored(await readTextAsync(file, signal), empty, check);
 
 /** A JSON object of string values, as keys are kept: `{ [name]: value }`. */
 export const stringsOf = (value: Record<string, unknown>): Record<string, string> | undefined =>
@@ -136,10 +137,12 @@ export function writeAtomicSync(file: string, text: string, mode?: number): void
 }
 
 /** Writes `text` to a unique temporary file beside `file`, creating parent folders and retrying briefly on Windows locks. */
-export async function writeTempFile(file: string, text: string, mode?: number): Promise<string> {
+export async function writeTempFile(file: string, text: string, mode?: number, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted();
   await mkdir(path.dirname(file), { recursive: true });
   let temporary = tempName(file);
   for (let tries = 0; ; tries++) {
+    signal?.throwIfAborted();
     try {
       await writeFile(temporary, text, mode === undefined ? undefined : { mode });
       return temporary;
@@ -147,7 +150,7 @@ export async function writeTempFile(file: string, text: string, mode?: number): 
       await rm(temporary, { force: true }).catch(() => {});
       if (tries >= 20 || !heldOpen(cause)) throw cause;
       temporary = tempName(file);
-      await delay(25);
+      await delay(25, undefined, { signal });
     }
   }
 }
@@ -158,10 +161,10 @@ export function writeStored(file: string, value: unknown, mode?: number): void {
 }
 
 /** `writeStored` for a caller that can wait: the engine goes on while Windows holds the file. */
-export async function writeStoredAsync(file: string, value: unknown): Promise<void> {
-  const temporary = await writeTempFile(file, `${JSON.stringify(value, null, 2)}\n`);
+export async function writeStoredAsync(file: string, value: unknown, signal?: AbortSignal): Promise<void> {
+  const temporary = await writeTempFile(file, `${JSON.stringify(value, null, 2)}\n`, undefined, signal);
   try {
-    await replaceFile(temporary, file);
+    await replaceFile(temporary, file, signal);
   } finally {
     await rm(temporary, { force: true }).catch(() => {});
   }
@@ -180,13 +183,14 @@ export function replaceWith(temporary: string, file: string): void {
 }
 
 /** `replaceWith` without blocking, so it can wait longer: up to three seconds. */
-export async function replaceFile(temporary: string, file: string): Promise<void> {
+export async function replaceFile(temporary: string, file: string, signal?: AbortSignal): Promise<void> {
   for (let tries = 0; ; tries++) {
+    signal?.throwIfAborted();
     try {
       return await rename(temporary, file);
     } catch (cause) {
       if (tries >= 60 || !heldOpen(cause)) throw cause;
-      await delay(50);
+      await delay(50, undefined, { signal });
     }
   }
 }

@@ -5,14 +5,13 @@ import { isInsidePath, isWithinPath, userHome } from "./relative.ts";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import type { Stats } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import os from "node:os";
 import { promisify } from "node:util";
 import { brotliCompress, constants, gzip } from "node:zlib";
 import path from "node:path";
 import { WEB_HEADER } from "@omg/protocol";
-import { isLockedFsError, readFileForServe, responseGone, statForRead, streamFile } from "./files.ts";
+import { isLockedFsError, readFileForServe, responseGone, statForServe, streamFile } from "./files.ts";
 import { readStored, writeStored } from "./stored.ts";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
@@ -255,23 +254,13 @@ export async function serveApp(
   } catch {
     return sendText(400, "Bad path");
   }
+  if (decoded.includes("\0")) return sendText(400, "Bad path");
   let file = path.join(folder, decoded);
   const inside = isInsidePath(folder, file);
   if (!inside) file = path.join(folder, "index.html");
   const rel = path.relative(folder, file).split(path.sep).join("/");
   const isAssetPath = inside && (rel === "assets" || rel.startsWith("assets/"));
-  const safeStat = async (target: string): Promise<Stats | "missing" | "busy" | "gone"> => {
-    try {
-      const result = await statForRead(target, request, response);
-      return result ?? "gone";
-    } catch (cause) {
-      const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
-      if (code === "ENOENT" || code === "ENOTDIR") return "missing";
-      if (isLockedFsError(cause)) return "busy";
-      throw cause;
-    }
-  };
-  let info = await safeStat(file);
+  let info = await statForServe(file, request, response, { rethrowUnknown: true });
   if (info === "gone") return;
   if (info === "busy") return sendText(503, "The web UI is temporarily unavailable.", { "retry-after": "1" });
   // Hashed assets are named by their content; everything else is checked every time.
@@ -279,7 +268,7 @@ export async function serveApp(
   if (info === "missing" || !info.isFile()) {
     if (isAssetPath) return sendText(404, "Not found");
     file = path.join(folder, "index.html");
-    info = await safeStat(file);
+    info = await statForServe(file, request, response, { rethrowUnknown: true });
     if (info === "gone") return;
     if (info === "busy" || info === "missing" || !info.isFile()) return sendText(503, "The web UI is temporarily unavailable.", { "retry-after": "1" });
   }

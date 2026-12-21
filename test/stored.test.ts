@@ -113,17 +113,32 @@ test.runIf(process.platform === "win32")("a store held open for a moment is stil
   const uiHolder = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${uiFile}', 'Open', 'ReadWrite', 'None'); 'held'; Start-Sleep -Milliseconds 800; $f.Close()`]);
   const uiHolderDone = new Promise<void>((done) => uiHolder.once("exit", () => done()));
   await new Promise((held) => uiHolder.stdout.once("data", held));
-  await Promise.all([ui.change({ sidebar: "wide" }), ui.change({ lang: "zh-CN" })]);
-  await ui.drain();
+  const writes = Promise.all([ui.change({ sidebar: "wide" }), ui.change({ lang: "zh-CN" })]);
+  await ui.close();
+  await writes;
   await uiHolderDone;
-  expect(await ui.all()).toEqual({ theme: "dark", sidebar: "wide", lang: "zh-CN" });
+  expect((await ui.snapshot()).values).toEqual({ theme: "dark", sidebar: "wide", lang: "zh-CN" });
   expect(readdirSync(home).sort()).toEqual(["plugins.json", "ui.json"]);
 }, 20_000);
 
-test("fileProblem strips multi-segment pid+random temp suffixes cleanly", () => {
-  const err = Object.assign(new Error("EACCES"), { code: "EACCES", syscall: "open", path: path.join(home, "ui.json.12345.a1b2c3d4.tmp") });
-  expect(fileProblem(err)).toContain("ui.json");
-  expect(fileProblem(err)).not.toContain("12345");
+test("UiChoices.close drains in-flight writes and refuses new ones", async () => {
+  const ui = new UiChoices(home);
+  const first = ui.change({ theme: "dark" });
+  const second = ui.change({ lang: "en" });
+  await ui.close();
+  await Promise.all([first, second]);
+  expect((await ui.snapshot()).values).toEqual({ theme: "dark", lang: "en" });
+  await expect(ui.change({ sidebar: "narrow" })).rejects.toMatchObject({ code: "cancelled" });
+});
+
+test("fileProblem strips temp suffixes without removing numeric filename components", () => {
+  const tmpErr = Object.assign(new Error("EACCES"), { code: "EACCES", syscall: "open", path: path.join(home, "ui.json.12345.a1b2c3d4.tmp") });
+  expect(fileProblem(tmpErr)).toContain("ui.json");
+  expect(fileProblem(tmpErr)).not.toContain("12345");
+
+  const versionedErr = Object.assign(new Error("EBUSY"), { code: "EBUSY", syscall: "rename", path: path.join(home, "level.1.2.12345.a1b2c3d4.tmp") });
+  expect(fileProblem(versionedErr)).toContain("level.1.2");
+  expect(fileProblem(versionedErr)).not.toContain("12345");
 });
 
 describe("secret store locking and fallback", () => {

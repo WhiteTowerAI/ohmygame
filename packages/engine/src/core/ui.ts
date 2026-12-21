@@ -12,6 +12,8 @@ const MAX_TOTAL = 2 * 1024 * 1024;
 export class UiChoices {
   readonly #file: string;
   readonly #serialize = keyedLock();
+  #closed = false;
+  readonly #shutdown = new AbortController();
 
   constructor(home: string) {
     this.#file = path.join(home, "ui.json");
@@ -26,17 +28,21 @@ export class UiChoices {
     return stored.unreadable ? { values: stored.value, unreadable: true } : { values: stored.value };
   }
 
-  async all(): Promise<Record<string, string>> {
-    return (await this.snapshot()).values;
-  }
-
-  /** Waits for any in-flight `ui.json` writes to settle before engine shutdown releases its lock. */
-  async drain(): Promise<void> {
-    await this.#serialize(this.#file, async () => {});
+  /** Stops accepting new writes and waits (up to `timeoutMs`) for queued `ui.json` writes to finish before lock release. */
+  async close(timeoutMs = 3_000): Promise<void> {
+    this.#closed = true;
+    const timer = setTimeout(() => this.#shutdown.abort(), timeoutMs);
+    timer.unref();
+    try {
+      await this.#serialize(this.#file, async () => {});
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Sets each value given (`{ [name]: text }`) and removes each null; optional `ifValues` enforces optimistic concurrency. */
   async change(values: unknown, ifValues?: unknown): Promise<Record<string, string | null>> {
+    if (this.#closed) throw new EngineError("cancelled", "OhMyGame is stopping.");
     const given = values && typeof values === "object" && !Array.isArray(values) ? Object.entries(values) : [];
     if (!given.length || given.length > 500) throw new EngineError("invalid_input", "values names 1 to 500 choices");
     for (const [key, value] of given) {
@@ -56,24 +62,30 @@ export class UiChoices {
       }
     }
     return this.#serialize(this.#file, async () => {
-      const stored = await readStoredAsync(this.#file, {} as Record<string, string>, this.#check);
-      refuseUnreadable(stored, "ui.json");
-      for (const [key, want] of expected) {
-        const actual = Object.hasOwn(stored.value, key) ? stored.value[key]! : null;
-        if (actual !== want) throw new EngineError("conflict", `Choice "${key}" changed.`, { reason: "choice_conflict" });
+      if (this.#shutdown.signal.aborted) throw new EngineError("cancelled", "OhMyGame is stopping.");
+      try {
+        const stored = await readStoredAsync(this.#file, {} as Record<string, string>, this.#check, this.#shutdown.signal);
+        refuseUnreadable(stored, "ui.json");
+        for (const [key, want] of expected) {
+          const actual = Object.hasOwn(stored.value, key) ? stored.value[key]! : null;
+          if (actual !== want) throw new EngineError("conflict", `Choice "${key}" changed.`, { reason: "choice_conflict" });
+        }
+        const next = { ...stored.value };
+        const changed: Record<string, string | null> = {};
+        for (const [key, value] of given as [string, string | null][]) {
+          if (value === null ? !Object.hasOwn(next, key) : next[key] === value) continue;
+          if (value === null) delete next[key];
+          else next[key] = value;
+          changed[key] = value;
+        }
+        if (!Object.keys(changed).length) return changed;
+        if (JSON.stringify(next).length > MAX_TOTAL) throw new EngineError("invalid_input", `The pages' choices come to more than ${MAX_TOTAL / 1024 / 1024} MB; remove some first.`);
+        await writeStoredAsync(this.#file, { version: 1, values: next }, this.#shutdown.signal);
+        return changed;
+      } catch (cause) {
+        if (this.#shutdown.signal.aborted) throw new EngineError("cancelled", "OhMyGame is stopping.");
+        throw cause;
       }
-      const next = { ...stored.value };
-      const changed: Record<string, string | null> = {};
-      for (const [key, value] of given as [string, string | null][]) {
-        if (value === null ? !Object.hasOwn(next, key) : next[key] === value) continue;
-        if (value === null) delete next[key];
-        else next[key] = value;
-        changed[key] = value;
-      }
-      if (!Object.keys(changed).length) return changed;
-      if (JSON.stringify(next).length > MAX_TOTAL) throw new EngineError("invalid_input", `The pages' choices come to more than ${MAX_TOTAL / 1024 / 1024} MB; remove some first.`);
-      await writeStoredAsync(this.#file, { version: 1, values: next });
-      return changed;
     });
   }
 }

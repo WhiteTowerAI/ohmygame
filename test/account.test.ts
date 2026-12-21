@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { fetchWithTokenRetry } from "../packages/engine/src/account/module.ts";
+import { fetchWithTokenRetry, type Account } from "../packages/engine/src/account/module.ts";
 import { startEngine, type AccountAccess, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud, type FakeAuth } from "./fakes.ts";
 
@@ -562,5 +562,31 @@ describe("account", () => {
     writeFileSync(path.join(home, "account.json"), JSON.stringify(stored), { mode: 0o600 });
     now += 5_000;
     expect((await client().run("account_whoami", {})).data).toEqual({ signedIn: false });
+  });
+
+  test("Account.close aborts a stalled refresh within its budget and rejects further refreshes", async () => {
+    await engine.close();
+    let refreshAborted = false;
+    engine = await start(async (input, init) => {
+      const address = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (address.includes("grant_type=refresh_token")) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            refreshAborted = true;
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        });
+      }
+      return fetch(input, init);
+    });
+    auth.expiresIn = 60;
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    const pending = account.accessToken();
+    const started = Date.now();
+    await (account as Account).close(80);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(refreshAborted).toBe(true);
+    await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+    await expect(account.accessToken()).rejects.toMatchObject({ code: "cancelled" });
   });
 });
