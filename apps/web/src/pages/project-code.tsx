@@ -92,7 +92,7 @@ const TREE_ROW_HEIGHT = 24;
 
 /** A file's icon from its extension, tinted with the kind of file it is, as OhMyGame's code panel. Whole class names: the
  * style copy keeps the classes the code names. */
-function fileIcon(name: string): { icon: IconComponent; tone: string } {
+export function fileIcon(name: string): { icon: IconComponent; tone: string } {
   const extension = extensionOf(name);
   if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "gd", "cs", "py"].includes(extension)) return { icon: FileCode2, tone: "tone-code" };
   if (["css", "scss"].includes(extension)) return { icon: FileStyle, tone: "tone-video" };
