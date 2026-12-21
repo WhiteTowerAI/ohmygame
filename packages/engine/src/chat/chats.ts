@@ -1000,7 +1000,7 @@ export class Chats {
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
     // A session started again without the conversation (chat_edit) is told it with the first message;
     // keep slash control commands (`/compact`, `/review`, …) clean without consuming handoff.
-    const control = isSlashControlCommand(text);
+    const control = isSlashControlCommand(text, chat.meta.agent);
     const handoff = control ? "" : (chat.meta.handoff ?? "");
     if (handoff) {
       chat.meta.handoff = null;
@@ -1026,7 +1026,7 @@ export class Chats {
         const interrupted = !control && Boolean(chat.meta.interrupted);
         if (interrupted) this.#clearInterrupted(chat);
         const interruptedNote = interrupted ? (text ? `\n\n${INTERRUPTED_NOTICE}` : INTERRUPTED_NOTICE) : "";
-        agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+        agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, rawText: text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
@@ -1925,7 +1925,7 @@ export class Chats {
       chat.designTold = undefined;
       appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
     };
-    const fallbackHandoff = pendingRestore && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
+    const fallbackHandoff = !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
     let session: DriverSession;
     const labRun = isSkillLabPanel(chat.meta.panel) && Boolean(chosenSkillSync(chat.project));
     const runCwd = labRun ? ensureSkillSandbox(chat.project) : chat.project;
@@ -2129,7 +2129,8 @@ export class Chats {
       session = driver.start(
         {
           cwd: runCwd,
-          ...(chat.meta.fork ? { fork: chat.meta.fork, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
+          ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
+          ...(fallbackHandoff ? { fallbackHandoff } : {}),
           ...(chat.meta.model ? { model: chat.meta.model } : {}),
           permission: permissionOf(chat.meta),
           ohmygameTools: () => this.#ohmygameTools(),

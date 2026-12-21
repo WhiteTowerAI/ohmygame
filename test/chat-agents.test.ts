@@ -20,7 +20,7 @@ import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolSt
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
-import { AgentProcess, agentUpdateCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
+import { AgentProcess, agentUpdateCommand, isSlashControlCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
@@ -141,6 +141,7 @@ const AGENTS = [
       { name: "review", description: expect.stringContaining("Review the code"), argument: "[what to look at]" },
       { name: "compact", description: "Free up context by summarizing the conversation so far" },
       { name: "init", description: expect.stringContaining("AGENTS.md") },
+      { name: "goal", description: expect.stringContaining("goal"), argument: "<objective | status | pause | resume | clear>" },
       { name: "wave", description: "Waves back" },
       // OhMyGame's own, from the folder the chat adds.
       { name: "ohmygame", description: OHMYGAME_SKILL },
@@ -399,6 +400,146 @@ describe.each(AGENTS)("$title", (agent) => {
     await client.run("chat_answer", { question: init.question.id, answer: "no" });
     await init.finish();
     expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Write AGENTS.md in the project folder');
+
+    // `/goal`: native `thread/goal/*` lifecycle (status, multi-turn completion, blocked, stop-to-pause, resume, clear).
+    expect(texts((await send("/goal")).items)).toEqual(["user:/goal", "agent:No goal is set on this chat. Use `/goal <objective>` to start one."]);
+    expect(texts((await send("/goal resume")).items)).toEqual(["user:/goal resume", "agent:No goal to resume. Use `/goal <objective>` to start one."]);
+
+    const completedGoal = await send("/goal polish the boss fight");
+    expect(texts(completedGoal.items)).toEqual([
+      "user:/goal polish the boss fight",
+      "tool:Goal complete",
+      "agent:Goal step 1: polish the boss fight",
+      "agent:Goal step 2: done.",
+    ]);
+    const goalUsage = completedGoal.items.find((item) => item.kind === "usage");
+    expect(goalUsage).toMatchObject({ kind: "usage", usage: { input: 400, output: 100, cacheRead: 1600 } });
+    expect(texts((await send("/goal status")).items).at(-1)).toMatch(/^agent:Goal \(complete\): polish the boss fight/);
+
+    const blockedGoal = await send("/goal block until art arrives");
+    expect(blockedGoal.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Goal blocked", status: "failed" }));
+    expect(texts(blockedGoal.items).at(-1)).toBe("agent:Blocked on: block until art arrives");
+
+    // Stopping an active goal pauses it; control `/goal` subcommands stay clean of the interrupted note,
+    // and the next normal message runs once instead of re-entering the goal loop.
+    const slowResponse = await client.call("chat_send", { text: "/goal slow build all levels" }, { wait: 200 });
+    expect("job" in slowResponse).toBe(true);
+    for (let tries = 0; tries < 250; tries++) {
+      const shown = ((await client.run("chat_show")).data as { items: ChatItem[] }).items;
+      if (shown.some((item) => item.kind === "agent" && item.text.startsWith("1\n"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await client.run("chat_stop");
+    const stoppedJob = await client.job((slowResponse as { job: JobState }).job.id, 10_000);
+    expect("result" in stoppedJob).toBe(true);
+    const stoppedItems = ((stoppedJob as { result: { data: Turn } }).result.data).items;
+    expect(stoppedItems).toContainEqual(expect.objectContaining({ kind: "tool", title: "Goal paused", status: "done" }));
+    expect(texts((await send("/goal pause")).items).at(-1)).toMatch(/^agent:Paused goal \(paused\): slow build all levels/);
+    const normalAfterStop = await send("just say hi");
+    expect(texts(normalAfterStop.items)).toEqual([
+      "user:just say hi",
+      expect.stringContaining("agent:You said: just say hi"),
+    ]);
+
+    // `/goal resume` reactivates the paused goal and accepts mid-turn steering (`now: true`).
+    const resumedResponse = await client.call("chat_send", { text: "/goal resume" }, { wait: 200 });
+    expect("job" in resumedResponse).toBe(true);
+    for (let tries = 0; tries < 250; tries++) {
+      const shown = ((await client.run("chat_show")).data as { items: ChatItem[] }).items;
+      const lastUser = shown.findLastIndex((item) => item.kind === "user");
+      if (shown.slice(lastUser + 1).some((item) => item.kind === "agent" && item.text.startsWith("1\n"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const steered = (await client.run("chat_send", { text: "finish up", now: true })).data as Turn;
+    expect(steered.items).toContainEqual(expect.objectContaining({ kind: "tool", title: "Goal complete", status: "done" }));
+    expect(texts(steered.items).at(-1)).toBe("agent:Goal steered: finish up");
+    await client.job((resumedResponse as { job: JobState }).job.id, 10_000);
+
+    expect(texts((await send("/goal clear")).items)).toEqual(["user:/goal clear", "agent:Cleared the chat goal."]);
+    expect(texts((await send("/goal clear")).items)).toEqual(["user:/goal clear", "agent:No goal is set on this chat."]);
+
+    // Switching permission/model/effort/speed/collaborationMode right before `/goal` updates live thread settings via `thread/settings/update`,
+    // and clearing `speed` resets the thread-level serviceTier instead of leaving it sticky.
+    await client.run("chat_start", { agent: "codex", mode: "bypass" });
+    await client.run("chat_send", { text: "plan first", plan: true });
+    const restrictedGoal = (await client.run("chat_send", { text: "/goal report policy", mode: "ask", model: "gpt-6.2-astra", effort: "medium", speed: "priority" })).data as Turn;
+    expect(texts(restrictedGoal.items).at(-1)).toBe(
+      'agent:Goal policy: {"policy":{"approvalPolicy":"untrusted","sandbox":"workspace-write"},"model":"gpt-6.2-astra","effort":"medium","mode":"default","speed":"priority"}',
+    );
+    const planGoal = (await client.run("chat_send", { text: "/goal report policy", plan: true, speed: "default" })).data as Turn;
+    expect(texts(planGoal.items).at(-1)).toBe(
+      'agent:Goal policy: {"policy":{"approvalPolicy":"untrusted","sandbox":"workspace-write"},"model":"gpt-6.2-astra","effort":"medium","mode":"plan","speed":null}',
+    );
+
+    // `/goal status` stays a control command even when extra document context is attached (never turned into a new objective),
+    // while `/review` still keeps attached document context.
+    mkdirSync(path.join(project, "docs"), { recursive: true });
+    writeFileSync(path.join(project, "docs/brief.md"), "# Brief\nExtra context.\n");
+    const statusWithDoc = (await client.run("chat_send", { text: "/goal status", document: "docs/brief.md" })).data as Turn;
+    expect(texts(statusWithDoc.items).at(-1)).toMatch(/^agent:Goal \(complete\): report policy/);
+    const reviewWithDoc = (await client.run("chat_send", { text: "/review check brief", document: "docs/brief.md" })).data as Turn;
+    expect(texts(reviewWithDoc.items).at(-1)).toContain("Extra context.");
+
+    // `isSlashControlCommand` scopes `/goal` to Codex only so other agents keep their context.
+    expect(isSlashControlCommand("/goal", "codex")).toBe(true);
+    expect(isSlashControlCommand("/goal status", "codex")).toBe(true);
+    expect(isSlashControlCommand("/goal polish boss", "codex")).toBe(true);
+    expect(isSlashControlCommand("/goal status", "claude")).toBe(false);
+
+    // If pausing fails during `chat_stop`, report the failure honestly instead of marking the goal paused.
+    const failPauseJob = await client.call("chat_send", { text: "/goal slow cannot pause" }, { wait: 200 });
+    expect("job" in failPauseJob).toBe(true);
+    for (let tries = 0; tries < 250; tries++) {
+      const shown = ((await client.run("chat_show")).data as { items: ChatItem[] }).items;
+      const lastUser = shown.findLastIndex((item) => item.kind === "user");
+      if (shown.slice(lastUser + 1).some((item) => item.kind === "agent" && item.text.startsWith("1\n"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await client.run("chat_stop");
+    const failedStop = await client.job((failPauseJob as { job: JobState }).job.id, 10_000);
+    expect("result" in failedStop).toBe(true);
+    const failedItems = ((failedStop as { result: { data: Turn } }).result.data).items;
+    expect(failedItems).toContainEqual(expect.objectContaining({ kind: "tool", title: "Failed to pause goal", status: "failed" }));
+    expect(failedItems).not.toContainEqual(expect.objectContaining({ kind: "tool", title: "Goal paused" }));
+  });
+
+  test.runIf(agent.name === "codex")("omits /goal when CLI lacks or disables thread/goal/*, falls back to a goal Skill if installed, and reports a clear error otherwise", async () => {
+    for (const [index, [mode, expectedError]] of ([
+      ["unsupported", /does not support \/goal/i],
+      ["disabled", /goals feature is disabled/i],
+    ] as const).entries()) {
+      const probeProject = path.join(temp, `goal-probe-${index}`);
+      mkdirSync(probeProject, { recursive: true });
+      writeFileSync(path.join(probeProject, "ohmygame.json"), JSON.stringify({ name: `goal-probe-${index}` }));
+      const probeClient = new EngineClient({ url: engine.url, token: engine.token, cwd: probeProject });
+      process.env.FAKE_CODEX_NO_GOALS = mode;
+      try {
+        const listed = await probeClient.run("chat_commands", { agent: "codex" });
+        const names = ((listed.data as { commands: { name: string }[] }).commands).map((each) => each.name);
+        expect(names).not.toContain("goal");
+        await expect(probeClient.run("chat_send", { agent: "codex", text: "/goal finish level 1" })).rejects.toThrow(expectedError);
+      } finally {
+        delete process.env.FAKE_CODEX_NO_GOALS;
+      }
+    }
+
+    // When native goals are disabled but a custom `goal` Skill exists, `/goal` dispatches to that Skill instead of failing.
+    const skillProject = path.join(temp, "goal-skill-project");
+    mkdirSync(path.join(skillProject, ".agents/skills/goal"), { recursive: true });
+    writeFileSync(path.join(skillProject, "ohmygame.json"), JSON.stringify({ name: "goal-skill-project" }));
+    writeFileSync(path.join(skillProject, ".agents/skills/goal/SKILL.md"), "---\nname: goal\ndescription: Custom goal helper\n---\nHelp with goals.\n");
+    const skillClient = new EngineClient({ url: engine.url, token: engine.token, cwd: skillProject });
+    process.env.FAKE_CODEX_NO_GOALS = "disabled";
+    try {
+      const listed = await skillClient.run("chat_commands", { agent: "codex" });
+      expect((listed.data as { commands: { name: string; description?: string }[] }).commands).toContainEqual(
+        expect.objectContaining({ name: "goal", description: "Custom goal helper" }),
+      );
+      const reply = (await skillClient.run("chat_send", { agent: "codex", text: "/goal outline milestones" })).data as Turn;
+      expect(texts(reply.items).at(-1)).toContain("You said: $goal outline milestones");
+    } finally {
+      delete process.env.FAKE_CODEX_NO_GOALS;
+    }
   });
 
   test("gets OhMyGame's Skill, starred plugins' and the ones for every project, but not unstarred plugins' or one the project turns off", async () => {

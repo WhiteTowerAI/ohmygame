@@ -68,6 +68,8 @@ export type { AgentLimit };
 /** The person's message, as a driver gets it. */
 export interface UserMessage {
   text: string;
+  /** The person's own text before implicit context, handoff, or interrupted notices are appended. */
+  rawText?: string;
   /** Pictures sent with it, absolute paths inside the project. */
   images: string[];
   /** Other files sent with it, absolute paths inside the project: the agent is told where they are, to read as it needs. */
@@ -413,9 +415,11 @@ export const imageType = (file: string, bytes?: Uint8Array): string => (bytes ? 
 
 /** Built-in slash control commands whose text must stay clean of implicit appended context (design doc, canvas, handoff). */
 const SLASH_CONTROL_COMMANDS = new Set(["compact", "review", "context", "usage", "init"]);
-export function isSlashControlCommand(text: string): boolean {
+export function isSlashControlCommand(text: string, agent?: string): boolean {
   const match = /^\/(\S+)(?:\s|$)/.exec(text.trim());
-  return Boolean(match && SLASH_CONTROL_COMMANDS.has(match[1]!.toLowerCase()));
+  if (!match) return false;
+  const name = match[1]!.toLowerCase();
+  return SLASH_CONTROL_COMMANDS.has(name) || (agent === "codex" && name === "goal");
 }
 
 const VIDEO_ATTACHMENT = /\.(?:mp4|mov|webm|mkv|avi|m4v)$/i;

@@ -89,12 +89,12 @@ export function describeItem(item: ChatItem, agent: string, titleOf: (name: stri
 }
 
 /** 950, 12.3k, 1.2M. */
-const tokens = (count: number) => (count < 1000 ? String(count) : count < 1_000_000 ? `${Number((count / 1000).toFixed(1))}k` : `${Number((count / 1_000_000).toFixed(1))}M`);
+export const formatTokens = (count: number) => (count < 1000 ? String(count) : count < 1_000_000 ? `${Number((count / 1000).toFixed(1))}k` : `${Number((count / 1_000_000).toFixed(1))}M`);
 
 /** "152.3k tokens in (140k from cache), 1.2k out; $0.04 at API prices". */
 export function describeUsage(usage: ChatUsage): string {
   const read = usage.input + usage.cacheRead + usage.cacheWrite;
-  return `${tokens(read)} tokens in${usage.cacheRead ? ` (${tokens(usage.cacheRead)} from cache)` : ""}, ${tokens(usage.output)} out${usage.costUsd ? `; $${usage.costUsd < 0.01 ? usage.costUsd.toFixed(4) : usage.costUsd.toFixed(2)} at API prices` : ""}${usage.context ? `; context ${Math.round((usage.context.used / usage.context.window) * 100)}% full` : ""}`;
+  return `${formatTokens(read)} tokens in${usage.cacheRead ? ` (${formatTokens(usage.cacheRead)} from cache)` : ""}, ${formatTokens(usage.output)} out${usage.costUsd ? `; $${usage.costUsd < 0.01 ? usage.costUsd.toFixed(4) : usage.costUsd.toFixed(2)} at API prices` : ""}${usage.context ? `; context ${Math.round((usage.context.used / usage.context.window) * 100)}% full` : ""}`;
 }
 
 /** What a chat's turns spent together, by what their agents reported; undefined when none reported. */
