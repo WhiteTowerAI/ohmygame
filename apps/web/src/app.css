@@ -2156,10 +2156,11 @@ a.settings-nav-item {
 }
 
 .projects-missing {
+  flex-shrink: 0;
   margin-bottom: var(--space-4);
 }
 
-/* Pi without a model: signing in and adding a key, side by side; under the words on a phone. */
+/* Pi without a model: adding a key and using an agent, side by side; under the words on a phone while the close button stays top-right. */
 .projects-missing .ui-alert-action {
   display: flex;
   gap: var(--space-2);
@@ -2171,10 +2172,13 @@ a.settings-nav-item {
   }
 
   .projects-missing .ui-alert-text {
-    flex: 1 1 calc(100% - 16px - var(--space-2));
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .projects-missing .ui-alert-action {
+    order: 1;
+    flex: 1 0 100%;
     margin-left: calc(var(--space-2) + 16px);
   }
 }

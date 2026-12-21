@@ -5258,6 +5258,7 @@ body {
 }
 .sidebar-page-header {
   display: flex;
+  flex-shrink: 0;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-6);
