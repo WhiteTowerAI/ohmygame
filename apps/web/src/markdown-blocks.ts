@@ -10,7 +10,43 @@ export type Block =
   | { kind: "code"; lang?: string; lines: string[] }
   | { kind: "quote"; lines: string[] }
   | { kind: "hr" }
-  | { kind: "table"; headers: string[]; rows: string[][] };
+  | { kind: "table"; headers: string[]; rows: string[][] }
+  | { kind: "directive"; name: "browser-complete"; title: string };
+
+const BROWSER_COMPLETE_DIRECTIVE = /^\s*::browser-complete\{title="((?:[^"\\]|\\.)*)"\}\s*$/;
+
+function parseChatDirective(line: string): Extract<Block, { kind: "directive" }> | undefined {
+  const match = BROWSER_COMPLETE_DIRECTIVE.exec(line);
+  if (!match) return undefined;
+  const title = match[1]!.replace(/\\(["\\])/g, "$1").trim();
+  return title ? { kind: "directive", name: "browser-complete", title } : undefined;
+}
+
+/** Strips standalone Codex chat directives (such as `::browser-complete{title="..."}`) outside code fences for copying. */
+export function stripChatDirectives(text: string): string {
+  let inFence = false;
+  let removed = false;
+  const kept: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (inFence) {
+      if (/^\s*```/.test(line)) inFence = false;
+      kept.push(line);
+      continue;
+    }
+    if (/^\s*```[\w.+-]*\s*$/.test(line)) {
+      inFence = true;
+      kept.push(line);
+      continue;
+    }
+    if (parseChatDirective(line)) {
+      removed = true;
+      continue;
+    }
+    kept.push(line);
+  }
+  if (!removed) return text;
+  return kept.join("\n").replace(/^\n+|\n+$/g, "");
+}
 
 function indentOf(raw: string): number {
   let width = 0;
@@ -28,7 +64,7 @@ function parseTableRow(line: string): string[] | undefined {
 
 const isTableDivider = (line: string): boolean => /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line);
 
-export function blocks(text: string): Block[] {
+export function blocks(text: string, options?: { directives?: boolean }): Block[] {
   const list: Block[] = [];
   const listStack: { block: ListBlock; indent: number }[] = [];
   let fence: Extract<Block, { kind: "code" }> | undefined;
@@ -51,6 +87,13 @@ export function blocks(text: string): Block[] {
     }
     if (!line.trim()) {
       blankPending = true;
+      continue;
+    }
+    const directive = options?.directives ? parseChatDirective(line) : undefined;
+    if (directive) {
+      listStack.length = 0;
+      blankPending = false;
+      list.push(directive);
       continue;
     }
     const last = list.at(-1);

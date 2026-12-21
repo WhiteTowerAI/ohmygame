@@ -215,6 +215,8 @@ export class Chat {
   readonly keys = new Map<string, string>();
   /** Open questions about publishing, which auto doesn't answer. */
   readonly publishing = new Set<string>();
+  /** Open confirmations requiring explicit human participation (never auto-answered by `auto`, `bypass`, or mode switches). */
+  readonly explicitConfirms = new Set<string>();
   /** Messages sent while the agent was busy, first to go first. */
   queue: Waiting[] = [];
   queued = 0;
@@ -556,12 +558,12 @@ export class Chats {
     chat.meta.auto = auto;
     appendMeta(chat.project, chat.meta.id, { permission: mode, auto });
     chat.agent?.session.setPermission?.(mode);
-    // Open questions allowed under the new mode are answered at once, except during read-only plan turns.
+    // Open questions allowed under the new mode are answered at once, except during read-only plan turns or explicit prompts.
     if (!chat.turn?.plan) {
       if (mode === "bypass") {
-        for (const [id, resolve] of chat.confirms) this.#answer(chat, id, "yes", resolve);
+        for (const [id, resolve] of chat.confirms) if (!chat.explicitConfirms.has(id)) this.#answer(chat, id, "yes", resolve);
       } else if (mode === "auto") {
-        for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id)) this.#answer(chat, id, "yes", resolve);
+        for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id) && !chat.explicitConfirms.has(id)) this.#answer(chat, id, "yes", resolve);
       }
     }
     this.#changed(chat);
@@ -998,7 +1000,7 @@ export class Chats {
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
     // A session started again without the conversation (chat_edit) is told it with the first message;
     // keep slash control commands (`/compact`, `/review`, …) clean without consuming handoff.
-    const control = isSlashControlCommand(text);
+    const control = isSlashControlCommand(text, chat.meta.agent);
     const handoff = control ? "" : (chat.meta.handoff ?? "");
     if (handoff) {
       chat.meta.handoff = null;
@@ -1024,7 +1026,7 @@ export class Chats {
         const interrupted = !control && Boolean(chat.meta.interrupted);
         if (interrupted) this.#clearInterrupted(chat);
         const interruptedNote = interrupted ? (text ? `\n\n${INTERRUPTED_NOTICE}` : INTERRUPTED_NOTICE) : "";
-        agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+        agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, rawText: text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
@@ -1609,11 +1611,11 @@ export class Chats {
    * again: the entry, or what the agent's request does exactly (`DriverSink.confirm`). "Always" holds for the rest of
    * the chat, whatever the agent, and the chat answers it from then on: agents are only ever told yes for this once.
    */
-  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep; publishes?: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
-    const key = request.always ? request.key : undefined;
+  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep; publishes?: boolean; explicit?: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
+    const key = request.always && !request.explicit ? request.key : undefined;
     if (!chat.turn || signal?.aborted) return Promise.resolve("no");
-    // Plan mode is read-only: never auto-approve spending, publishing, or saved grants during a plan turn.
-    if (!chat.turn.plan) {
+    // Plan mode is read-only, and explicit prompts (e.g. MCP elicitations) always require direct human confirmation.
+    if (!chat.turn.plan && !request.explicit) {
       if (key && (chat.allowed.has(key) || readProjectPermissions(this.#context.home, chat.project).includes(key))) return Promise.resolve("always");
       const mode = permissionOf(chat.meta);
       if (mode === "bypass" || (mode === "auto" && !request.publishes)) {
@@ -1628,6 +1630,7 @@ export class Chats {
     chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
     if (key) chat.keys.set(item.id, key);
     if (request.publishes) chat.publishing.add(item.id);
+    if (request.explicit) chat.explicitConfirms.add(item.id);
     return new Promise<ChatAnswer>((resolve) => {
       chat.confirms.set(item.id, resolve);
       signal?.addEventListener("abort", () => chat.confirms.has(item.id) && this.#answer(chat, item.id, "no", resolve), { once: true });
@@ -1657,14 +1660,14 @@ export class Chats {
   }
 
   /** The agent's questions with choices, during a turn; undefined when there is no turn, or it ends first. */
-  askQuestions(chat: Chat, questions: ChatQuestion[], options?: { async?: boolean }): Promise<ChatQuestionAnswers | undefined> {
+  askQuestions(chat: Chat, questions: ChatQuestion[], options?: { async?: boolean; explicit?: boolean }): Promise<ChatQuestionAnswers | undefined> {
     if (!chat.turn) return Promise.resolve(undefined);
     this.#clearRetrying(chat);
     this.#flush(chat);
     // The chat.answerAfter setting (default 5 min): each question's one recommended option, picked once no one has answered in time.
     const configured = this.#context.config.get("chat.answerAfter").value;
     const after = configured === "off" ? 0 : Number(configured ?? 300) * 1000;
-    const picks = !options?.async && after ? recommended(questions) : undefined;
+    const picks = !options?.async && !options?.explicit && after ? recommended(questions) : undefined;
     const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}) });
     if (picks) {
       const timer = setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after);
@@ -1858,6 +1861,7 @@ export class Chats {
   #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
     chat.confirms.delete(id);
     const wasPublishing = chat.publishing.delete(id);
+    chat.explicitConfirms.delete(id);
     const key = chat.keys.get(id);
     chat.keys.delete(id);
     const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
@@ -1921,7 +1925,7 @@ export class Chats {
       chat.designTold = undefined;
       appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
     };
-    const fallbackHandoff = pendingRestore && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
+    const fallbackHandoff = !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
     let session: DriverSession;
     const labRun = isSkillLabPanel(chat.meta.panel) && Boolean(chosenSkillSync(chat.project));
     const runCwd = labRun ? ensureSkillSandbox(chat.project) : chat.project;
@@ -2125,7 +2129,8 @@ export class Chats {
       session = driver.start(
         {
           cwd: runCwd,
-          ...(chat.meta.fork ? { fork: chat.meta.fork, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
+          ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
+          ...(fallbackHandoff ? { fallbackHandoff } : {}),
           ...(chat.meta.model ? { model: chat.meta.model } : {}),
           permission: permissionOf(chat.meta),
           ohmygameTools: () => this.#ohmygameTools(),

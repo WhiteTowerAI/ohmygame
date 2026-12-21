@@ -447,7 +447,9 @@ function GameCard({
   return (
     <article className="community-card">
       {game.coverUrl && !broken ? (
-        <img className="community-card-cover" src={game.coverUrl} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+        <span className="community-card-cover" aria-hidden="true">
+          <img src={game.coverUrl} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+        </span>
       ) : (
         <span className="community-card-cover is-empty" aria-hidden="true">
           <Gamepad2 size={28} />

@@ -579,6 +579,7 @@
 /*  project-card.css  */
 .project-card {
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
@@ -610,6 +611,7 @@
   outline-offset: 4px;
 }
 .project-card-preview {
+  position: relative;
   display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
@@ -617,13 +619,30 @@
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-hairline);
-  transition: filter var(--duration-fast);
 }
-.project-card-open:hover .project-card-preview {
-  filter: brightness(1.08);
+/* Shared cover hover wash across project, skill, and community cards: avoids filter: brightness() compositing churn. */
+:is(.project-card-preview, .skills-card .skills-market-cover, .community-card-cover)::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: transparent;
+  pointer-events: none;
+  content: "";
+  transition: background-color var(--duration-fast);
 }
-:root[data-appearance="light"] .project-card-open:hover .project-card-preview {
-  filter: brightness(0.97);
+:is(
+  .project-card-open:hover .project-card-preview,
+  .skills-card-open:hover .skills-market-cover,
+  .community-card:hover .community-card-cover
+)::after {
+  background: rgb(255 255 255 / 7%);
+}
+:root[data-appearance="light"] :is(
+  .project-card-open:hover .project-card-preview,
+  .skills-card-open:hover .skills-market-cover,
+  .community-card:hover .community-card-cover
+)::after {
+  background: rgb(0 0 0 / 4%);
 }
 .project-card-preview img {
   display: block;
@@ -633,9 +652,6 @@
 }
 /* 从模板开始's cards: Remix over the cover's corner, shown on hover, on focus and while it runs. */
 .example-card {
-  position: relative;
-}
-.example-card .project-card-preview {
   position: relative;
 }
 .example-card .project-card-open:disabled {
@@ -2607,6 +2623,7 @@
   }
 }
 .skills-card {
+  isolation: isolate;
   display: flex;
   min-width: 0;
 }
@@ -2628,12 +2645,7 @@
 .skills-card .skills-market-cover {
   border-radius: var(--radius-lg);
   box-shadow: none;
-  transition:
-    filter var(--duration-fast),
-    transform 160ms var(--ease-spring);
-}
-.skills-card-open:hover .skills-market-cover {
-  filter: brightness(0.97);
+  transition: transform 160ms var(--ease-spring);
 }
 .skills-card-open:active .skills-market-cover {
   transform: scale(0.98);
@@ -2695,6 +2707,7 @@
   text-overflow: ellipsis;
 }
 .skills-market-cover {
+  position: relative;
   display: grid;
   width: 100%;
   aspect-ratio: 3 / 2;
@@ -4043,19 +4056,26 @@ button.skills-open-row:hover::before,
 }
 .community-card {
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
 }
 .community-card-cover {
+  position: relative;
   display: block;
   width: 100%;
   aspect-ratio: 16 / 9;
+  overflow: hidden;
   border-radius: var(--radius-lg);
-  object-fit: cover;
   background: var(--color-surface-raised);
-  transition: filter var(--duration-fast);
+}
+.community-card-cover > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 .community-card-skeleton > .ui-skeleton:first-child {
   aspect-ratio: 16 / 9;
@@ -4064,12 +4084,6 @@ button.skills-open-row:hover::before,
   display: grid;
   place-items: center;
   color: var(--color-text-tertiary);
-}
-.community-card:hover .community-card-cover {
-  filter: brightness(1.08);
-}
-:root[data-appearance="light"] .community-card:hover .community-card-cover {
-  filter: brightness(0.97);
 }
 .community-card:has(.community-card-open:focus-visible) .community-card-cover {
   outline: var(--focus-ring);
@@ -4182,15 +4196,14 @@ button.skills-open-row:hover::before,
   padding: 4px 6px;
   border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: color var(--duration-fast);
 }
 .community-like.is-zero {
-  opacity: 0.65;
-  transition: color var(--duration-fast), opacity var(--duration-fast);
+  color: color-mix(in srgb, var(--color-text-tertiary) 65%, transparent);
 }
-.community-card:hover .community-like.is-zero,
-.community-like.is-zero:hover,
+:where(.community-card:hover) .community-like.is-zero,
 .community-like.is-zero:focus-visible {
-  opacity: 1;
+  color: var(--color-text-tertiary);
 }
 .community-like:not(:disabled, .is-liked):hover {
   color: var(--color-text);
@@ -4626,6 +4639,7 @@ button.skills-open-row:hover::before,
 }
 .new-game-card {
   position: relative;
+  isolation: isolate;
   container: new-game-card / inline-size;
   display: flex;
   flex-direction: column;
@@ -7109,8 +7123,7 @@ button {
   color: var(--color-on-ink);
 }
 .turn-changes .turn-changes-actions button.primary:hover:not(:disabled) {
-  background: var(--color-ink);
-  opacity: 0.88;
+  background: color-mix(in srgb, var(--color-ink) 88%, transparent);
 }
 .turn-changes .turn-changes-actions button.primary:focus-visible {
   outline-offset: 2px;

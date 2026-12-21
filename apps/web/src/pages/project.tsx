@@ -8,9 +8,9 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
-import { engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
+import { ago, engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
 import { formatDuration } from "../format.ts";
-import { previewErrorFile } from "../paths.ts";
+import { pathName, pathParent, previewErrorFile } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
 import {
   ArrowLeft,
@@ -20,6 +20,8 @@ import {
   Copy,
   Download,
   Globe2,
+  MessageCircle,
+  MessageSquarePlus,
   MoreHorizontal,
   MousePointer2,
   PanelToggle,
@@ -30,6 +32,7 @@ import {
   Search,
   RefreshCw,
   Running,
+  SettingsMinimal,
   Share2,
   Smartphone,
   Spinner,
@@ -66,8 +69,10 @@ import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
 import { SkillBuilder, useProjectSkill } from "./skill-builder.tsx";
 import { SkillLab } from "./skill-lab.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
-import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
+import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
+import { classifyProjectChange, createCoalescedLoader, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
+import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
 import type { BrowserChangedEvent, ProjectChangedEvent } from "@omg/protocol";
@@ -81,8 +86,11 @@ const Share = lazy(async () => {
   return { default: (await import("./share.tsx")).Share };
 });
 const LazyQr = lazy(async () => ({ default: (await import("./share.tsx")).Qr }));
+const LazyPublishDialog = lazy(async () => ({ default: (await import("./share.tsx")).PublishDialog }));
 // React Flow and the canvas load when the canvas is first opened.
 const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
+
+const EMPTY_VISIBLE_CHATS = 4;
 
 export interface Playtest {
   at: string;
@@ -298,47 +306,68 @@ function Workspace({
       })
       .catch(fail);
   }, [client, fail]);
-  // Request sequence guards so an older response finishing late never overwrites fresher assets/files/git state.
-  const assetsSeq = useRef(0);
-  const filesSeq = useRef(0);
-  const gitSeq = useRef(0);
+  // Coalesced loaders: bursts of edits run at most one in-flight scan plus one trailing scan, ignoring disposed results.
   const assetsShownRef = useRef(false);
   const filesShownRef = useRef(false);
+  const assetsLoader = useMemo(
+    () =>
+      createCoalescedLoader(async (active) => {
+        try {
+          const result = await client.run("project_assets", {});
+          if (active()) setAssets((result.data as { assets: Asset[] }).assets);
+        } catch (cause) {
+          if (active()) fail(cause);
+        }
+      }),
+    [client, fail],
+  );
+  const filesLoader = useMemo(
+    () =>
+      createCoalescedLoader(async (active) => {
+        try {
+          const result = await client.run("project_files", {});
+          if (!active()) return;
+          const data = result.data as { files: ProjectFile[]; folders?: string[]; hidden?: HiddenEntry[]; ignored?: string[]; truncated?: boolean };
+          setFiles(data.files);
+          setFolders(data.folders ?? []);
+          setHiddenFiles(data.hidden ?? []);
+          setIgnoredFiles(data.ignored ?? []);
+          setFilesTruncated(Boolean(data.truncated));
+        } catch (cause) {
+          if (active()) fail(cause);
+        }
+      }),
+    [client, fail],
+  );
+  const gitLoader = useMemo(
+    () =>
+      createCoalescedLoader(async (active) => {
+        try {
+          const result = await client.run("file_changes", {});
+          if (active()) setGit(result.data as GitState);
+        } catch (cause) {
+          if (active()) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
+        }
+      }),
+    [client],
+  );
+  useEffect(
+    () => () => {
+      assetsLoader.dispose();
+      filesLoader.dispose();
+      gitLoader.dispose();
+    },
+    [assetsLoader, filesLoader, gitLoader],
+  );
   const loadAssets = useCallback(() => {
-    const seq = ++assetsSeq.current;
-    void client
-      .run("project_assets", {})
-      .then((result) => {
-        if (seq === assetsSeq.current) setAssets((result.data as { assets: Asset[] }).assets);
-      })
-      .catch(fail);
-  }, [client, fail]);
+    void assetsLoader.trigger();
+  }, [assetsLoader]);
   const loadFiles = useCallback(() => {
-    const seq = ++filesSeq.current;
-    void client
-      .run("project_files", {})
-      .then((result) => {
-        if (seq !== filesSeq.current) return;
-        const data = result.data as { files: ProjectFile[]; folders?: string[]; hidden?: HiddenEntry[]; ignored?: string[]; truncated?: boolean };
-        setFiles(data.files);
-        setFolders(data.folders ?? []);
-        setHiddenFiles(data.hidden ?? []);
-        setIgnoredFiles(data.ignored ?? []);
-        setFilesTruncated(Boolean(data.truncated));
-      })
-      .catch(fail);
-  }, [client, fail]);
+    void filesLoader.trigger();
+  }, [filesLoader]);
   const loadGit = useCallback(() => {
-    const seq = ++gitSeq.current;
-    void client.run("file_changes", {}).then(
-      (result) => {
-        if (seq === gitSeq.current) setGit(result.data as GitState);
-      },
-      (cause: unknown) => {
-        if (seq === gitSeq.current) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
-      },
-    );
-  }, [client]);
+    void gitLoader.trigger();
+  }, [gitLoader]);
   const loadContents = useCallback(() => {
     loadFiles();
     if (assetsShownRef.current) loadAssets();
@@ -375,10 +404,14 @@ function Workspace({
   const playWindow = useGameWindow(noPage ? undefined : preview);
   const lastReload = useRef(reloads);
   const previewSeq = useRef(0);
+  const previewReloaderRef = useRef<DeferredReloader | undefined>(undefined);
+  const recordingActiveRef = useRef(false);
+  const syncPreviewBlockedRef = useRef<() => void>(() => {});
   useEffect(() => () => {
     previewSeq.current++;
   }, []);
   const loadPreview = useCallback(({ reload = true }: { reload?: boolean } = {}) => {
+    if (reload) previewReloaderRef.current?.markReloaded();
     const seq = ++previewSeq.current;
     return client.run("preview", {}).then(
       (result) => {
@@ -571,16 +604,25 @@ function Workspace({
     }
     setPlaying(false);
   };
-  // The game follows its files: reloaded a moment after they change, or, while an agent is at work, once its turn
-  // ends. Assets and files refresh immediately on `project.changed` (including `.ohmygame/media/` and even while an
-  // agent is working or preview hasn't built). Every `omg play` run refreshes the Playtest panel at once.
+  // The game follows its files: reloaded a moment after they change, or deferred until every active/waiting chat
+  // on this project finishes (and any live recording stops), using `run-alerts`' hydrated project state. Assets and
+  // files refresh live on `project.changed`, scoped to what actually changed (conservatively on truncated batches).
+  // Every `omg play` run refreshes the Playtest panel at once.
   useEffect(() => {
-    let working = false;
-    let pendingPreview = false;
-    const reloadPreview = () => {
-      pendingPreview = false;
-      void loadPreview();
+    const reloader = createDeferredReloader({
+      blocked: isProjectBusy(projectAlerts(), project.root) || recordingActiveRef.current,
+      // Slightly longer than `Previews.#watch`'s 400 ms settle window so a late `preview.changed` right after turn end merges into one reload.
+      settleMs: 450,
+      onReload: () => {
+        void loadPreview();
+      },
+    });
+    previewReloaderRef.current = reloader;
+    const syncBlocked = () => {
+      reloader.setBlocked(isProjectBusy(projectAlerts(), project.root) || recordingActiveRef.current);
     };
+    syncPreviewBlockedRef.current = syncBlocked;
+    const stopAlerts = subscribeProjectAlerts(syncBlocked);
     const stopEvents = onNewEvents((event) => {
       if (event.type === "plugin.event") {
         const plugin = event.data as { event?: string; project?: string; data?: { entry?: string } };
@@ -594,20 +636,16 @@ function Workspace({
       if (event.type === "project.changed") {
         const changed = event.data as ProjectChangedEvent;
         if (changed.project !== project.root) return;
-        const files = changed.files ?? [];
-        const touchedGame = !files.length || files.some((file) => !file.startsWith(".ohmygame/"));
-        if (touchedGame) loadContents();
-        else if (assetsShownRef.current) loadAssets();
+        const scope = classifyProjectChange(changed);
+        if (scope.files) loadFiles();
+        if (scope.assets && assetsShownRef.current) loadAssets();
+        if (scope.git && filesShownRef.current) loadGit();
         return;
       }
-      const data = event.data as { project?: string; status?: string };
-      if (data.project !== project.root) return;
-      if (event.type === "chat.status") {
-        working = data.status === "working" || data.status === "waiting";
-        if (!working && pendingPreview) reloadPreview();
-      } else if (event.type === "preview.changed") {
-        if (working) pendingPreview = true;
-        else reloadPreview();
+      if (event.type === "preview.changed") {
+        const data = event.data as { project?: string };
+        if (data.project !== project.root || pluginProject) return;
+        reloader.notify();
       }
     });
     const stopResync = onResync(() => {
@@ -615,12 +653,17 @@ function Workspace({
       void loadPlaytest();
     });
     return () => {
+      stopAlerts();
       stopEvents();
       stopResync();
+      reloader.dispose();
+      if (previewReloaderRef.current === reloader) previewReloaderRef.current = undefined;
+      if (syncPreviewBlockedRef.current === syncBlocked) syncPreviewBlockedRef.current = () => {};
     };
-  }, [project.root, pluginProject, loadAssets, loadContents, loadPreview, loadPlaytest, refreshPreviewLan]);
+  }, [project.root, pluginProject, loadAssets, loadContents, loadFiles, loadGit, loadPreview, loadPlaytest, refreshPreviewLan]);
 
   const [shareWanted, setShareWanted] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
   const assetImport = useAssetImport(project.root, loadAssets);
   // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
   const openCodeFile = useCallback((path: string) => {
@@ -693,6 +736,11 @@ function Workspace({
   const gameFrame = useRef<HTMLIFrameElement>(null);
   const game = useMemo(() => gameLink(gameFrame), []);
   const recording = useGameRecording(game, project.root, () => show("assets"));
+  const recordingActive = recording.status !== "idle";
+  useEffect(() => {
+    recordingActiveRef.current = recordingActive;
+    syncPreviewBlockedRef.current();
+  }, [recordingActive]);
   const [pickable, setPickable] = useState(false);
   const [picking, setPicking] = useState(false);
   const [picks, setPicks] = useState<PickedElement[]>([]);
@@ -1099,6 +1147,7 @@ function Workspace({
                       plugin={validOwnPlugin.name}
                       page={each.id}
                       reloadKey={previewReloads[each.id] ?? 0}
+                      deferProject={project.root}
                     />
                   </div>
                 </div>
@@ -1146,35 +1195,6 @@ function Workspace({
     ),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
-  const canOpenTerminal = inShell() && !project.missing;
-  const openTerminal = projectMenu.openTerminal;
-  const panelCommandsKey = registry.map((panel) => `${panel.id}:${panel.title}`).join("\0");
-  const panelCommands = useMemo<Command[]>(
-    () => [
-      ...registry.map((panel) => ({
-        id: `panel-${panel.id}`,
-        group: t("commandMenu.panels"),
-        label: panel.title,
-        keywords: `${panel.id} panel`,
-        icon: panel.icon,
-        run: () => showRef.current(panel.id),
-      })),
-      ...(canOpenTerminal
-        ? [
-            {
-              id: "project-open-terminal",
-              group: t("commandMenu.actions"),
-              label: t("projectMenu.openTerminal"),
-              keywords: "terminal shell console cli bash zsh cmd powershell",
-              icon: <Terminal size={16} />,
-              run: () => void openTerminal(),
-            },
-          ]
-        : []),
-    ],
-    [panelCommandsKey, canOpenTerminal, openTerminal],
-  );
-  useCommands(panelCommands);
   // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
   const browse = useRef((_url: string) => {});
   browse.current = (url) => {
@@ -1190,6 +1210,116 @@ function Workspace({
     chatNavRef.current.startNew();
     chatNavRef.current.show("chat");
   }, []);
+  const canShare = !pluginProject && !skillProject && noPage !== "taptap-maker";
+  const canExport = isGameProject(project);
+  const canOpenTerminal = inShell() && !project.missing;
+  const openTerminal = projectMenu.openTerminal;
+  const openFileRef = useRef(openFile);
+  openFileRef.current = openFile;
+  const panelCommandsKey = registry.map((panel) => `${panel.id}:${panel.title}`).join("\0");
+  const projectCommands = useMemo<Command[]>(() => {
+    const chats = chat.chats ?? [];
+    const projectFiles = files ?? [];
+    return [
+      ...registry.map((panel) => ({
+        id: `panel-${panel.id}`,
+        group: t("commandMenu.panels"),
+        label: panel.title,
+        keywords: `${panel.id} ${t("commandMenu.keywords.panel")}`,
+        icon: panel.icon,
+        run: () => showRef.current(panel.id),
+      })),
+      {
+        id: "project-new-chat",
+        group: t("commandMenu.chats"),
+        label: t("chat.newConversation"),
+        keywords: t("commandMenu.keywords.newChat"),
+        icon: <MessageSquarePlus size={16} />,
+        run: onNewRailChat,
+      },
+      ...chats.map((item, index) => ({
+        id: `chat-${project.root}-${item.id}`,
+        group: t("commandMenu.chats"),
+        label: item.title || t("chat.newConversation"),
+        subtitle: item.updatedAt ? ago(item.updatedAt) : undefined,
+        keywords: item.title ? undefined : t("commandMenu.keywords.newChat"),
+        searchOnly: index >= EMPTY_VISIBLE_CHATS,
+        icon: <MessageCircle size={16} />,
+        run: () => onSelectRailChat(item.id),
+      })),
+      ...projectFiles.map((file) => {
+        const { icon: FileIcon } = fileIcon(file.path);
+        return {
+          id: `file-${project.root}-${file.path}`,
+          group: t("commandMenu.files"),
+          label: pathName(file.path),
+          subtitle: pathParent(file.path) || undefined,
+          keywords: file.path,
+          searchOnly: true,
+          icon: <FileIcon size={16} />,
+          run: () => openFileRef.current(file.path),
+        };
+      }),
+      ...(canOpenTerminal
+        ? [
+            {
+              id: "project-open-terminal",
+              group: t("commandMenu.actions"),
+              label: t("projectMenu.openTerminal"),
+              keywords: "terminal shell console cli bash zsh cmd powershell",
+              icon: <Terminal size={16} />,
+              run: () => void openTerminal(),
+            },
+          ]
+        : []),
+      ...(canShare
+        ? [
+            {
+              id: "project-action-share",
+              group: t("commandMenu.actions"),
+              label: t("share.toCommunity"),
+              keywords: t("commandMenu.keywords.share"),
+              icon: <Share2 size={16} />,
+              run: () => setPublishOpen(true),
+            },
+          ]
+        : []),
+      {
+        id: "project-action-settings",
+        group: t("commandMenu.actions"),
+        label: t("projectMenu.settings"),
+        keywords: t("commandMenu.keywords.projectSettings"),
+        icon: <SettingsMinimal size={16} />,
+        run: projectMenu.openSettings,
+      },
+      ...(canExport
+        ? [
+            {
+              id: "project-action-export",
+              group: t("commandMenu.actions"),
+              label: t("projectMenu.export"),
+              keywords: t("commandMenu.keywords.export"),
+              icon: <Download size={16} />,
+              run: projectMenu.openExport,
+            },
+          ]
+        : []),
+    ];
+  }, [
+    panelCommandsKey,
+    project.root,
+    chat.chats,
+    files,
+    canOpenTerminal,
+    openTerminal,
+    canShare,
+    canExport,
+    projectMenu.openSettings,
+    projectMenu.openExport,
+    onSelectRailChat,
+    onNewRailChat,
+  ]);
+  useCommands(projectCommands);
   useEffect(() => {
     onChatContext({
       root: project.root,
@@ -1281,6 +1411,11 @@ function Workspace({
         />
       ) : null}
       {phoneQrOpen ? <PhonePreviewQrDialog url={previewLan} onRefreshPreview={refreshPreviewLan} onClose={() => setPhoneQrOpen(false)} /> : null}
+      {publishOpen ? (
+        <Suspense fallback={null}>
+          <LazyPublishDialog client={client} root={project.root} onClose={() => setPublishOpen(false)} />
+        </Suspense>
+      ) : null}
       <div className="project-body">
         {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
           ? (() => {

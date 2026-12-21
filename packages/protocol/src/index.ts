@@ -732,6 +732,22 @@ export interface ProjectChangedEvent {
   truncated?: true;
 }
 
+/** A pending `<input type="file">` chooser awaiting files selected by the person in the Browser panel. */
+export interface BrowserFileChooserState {
+  /** Monotonic identifier unique across tab recreations (e.g. `fc1`). */
+  id: string;
+  /** Page version (`pageId`) that opened this chooser; submissions must match. */
+  pageId: string;
+  /** Requesting frame's origin (or redacted URL fallback), shown so the person knows which site asks for files. */
+  origin: string;
+  /** True when the control accepts multiple files. */
+  multiple: boolean;
+  /** True when the control requests a folder (`webkitdirectory`). */
+  directory: boolean;
+  /** Raw `accept` attribute hint from the file input, when present. */
+  accept?: string;
+}
+
 /** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
 export interface BrowserChangedEvent {
   /** The project's folder. */
@@ -746,6 +762,8 @@ export interface BrowserChangedEvent {
   pages?: number;
   /** When true, the caller asked to bring the Browser panel to the front so the person sees the page immediately. */
   show?: boolean;
+  /** Present while a file chooser is open and awaiting files from the Browser panel. */
+  fileChooser?: BrowserFileChooserState;
 }
 
 /**

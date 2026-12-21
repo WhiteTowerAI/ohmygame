@@ -19,6 +19,7 @@ import type { useFileActions } from "./code-actions.tsx";
 import { intoProject } from "./media-picker.tsx";
 import { LARGE_MODEL_BYTES, ModelStill, viewable } from "./model-view.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
+import { ASSET_EXTENSIONS, isSupportedAsset } from "./project-refresh.ts";
 import { formatBytes } from "../format.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { filesInEntry } from "../pick.ts";
@@ -435,14 +436,8 @@ function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
 
 /** `cover` is the card's picture: a chosen one is an asset here, marked and with a menu to go back to the playtest's. */
 const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
-/** Extensions `project_assets` recognizes, so every imported file appears in the list. */
-const ASSET_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "mov", "glb", "gltf", "fbx", "obj"]);
 const ASSET_ACCEPT = [...ASSET_EXTENSIONS].map((ext) => `.${ext}`).join(",");
 const MAX_IMPORT_BATCH = 50;
-const isSupportedAsset = (name: string) => {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && ASSET_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
-};
 
 const IS_MAC = /Mac/.test(navigator.platform);
 

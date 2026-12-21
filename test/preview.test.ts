@@ -2242,6 +2242,198 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     await expect(client(qaGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
   }, 60_000);
 
+  test("browser file chooser captures single, multiple, and directory uploads safely and rejects arbitrary paths", async () => {
+    const uploadSite = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      if (req.url === "/other") {
+        res.end("<title>Other</title><p>Navigated away</p>");
+        return;
+      }
+      res.end(`<!doctype html><title>Upload Test</title>
+        <input id="single" type="file" accept=".zip,.txt" />
+        <button id="btn-single" onclick="document.getElementById('single').click()">Pick Single</button>
+        <input id="multi" type="file" multiple />
+        <button id="btn-multi" onclick="document.getElementById('multi').click()">Pick Multi</button>
+        <input id="dir" type="file" webkitdirectory />
+        <button id="btn-dir" onclick="document.getElementById('dir').click()">Pick Folder</button>
+        <button id="btn-read" onclick="readLater()">Read Selected</button>
+        <p id="out">none</p>
+        <script>
+          async function report(files) {
+            const list = [];
+            for (const f of files) list.push((f.webkitRelativePath || f.name) + ':' + await f.text());
+            document.getElementById('out').textContent = list.sort().join('|');
+          }
+          document.getElementById('single').addEventListener('change', (e) => report(e.target.files));
+          document.getElementById('multi').addEventListener('change', (e) => report(e.target.files));
+          document.getElementById('dir').addEventListener('change', (e) => report(e.target.files));
+          window.readLater = () => report(document.getElementById('single').files);
+        </script>`);
+    });
+    await new Promise<void>((resolve) => uploadSite.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = uploadSite.address() as { port: number };
+    const siteUrl = `http://127.0.0.1:${port}/`;
+    const browserHome = path.join(home, "browser-upload-home");
+    const browserEngine = await startEngine({ home: browserHome, modules: [projectModule(), browserModule()] });
+    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
+    const stageFile = async (name: string, body: string): Promise<string> => {
+      const response = await fetch(`${browserEngine.url}/v1/uploads?${new URLSearchParams({ name })}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${browserEngine.token}` },
+        body,
+      });
+      expect(response.status).toBe(200);
+      const data = (await response.json()) as { path: string };
+      return data.path;
+    };
+    const waitChooser = async (): Promise<{ id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string }> => {
+      for (let i = 0; i < 40; i++) {
+        const state = (await browserClient.run("browser_state", {})).data as { fileChooser?: { id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string } };
+        if (state.fileChooser) return state.fileChooser;
+        await delay(50);
+      }
+      throw new Error("Timed out waiting for fileChooser");
+    };
+    try {
+      const opened = await browserClient.run("browser_open", { url: siteUrl, screenshot: true });
+      const openData = opened.data as { pageId: string; capture?: { format: string; previewFile: string } };
+      expect(openData.capture?.format).toBe("jpeg");
+      expect(existsSync(openData.capture!.previewFile)).toBe(true);
+
+      // 1. Single-file chooser triggered by button click.
+      const singleBtn = /button "Pick Single" \[ref=(e\d+)\]/.exec(opened.text)![1]!;
+      const clickedSingle = await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      expect(clickedSingle.text).toContain("File chooser open");
+      const fc1 = await waitChooser();
+      expect(fc1).toMatchObject({ pageId: openData.pageId, origin: `http://127.0.0.1:${port}`, multiple: false, directory: false, accept: ".zip,.txt" });
+
+      // Arbitrary host path (even with a UUID-shaped filename) is rejected by uploadsRoot containment AND never deleted.
+      await stageFile("init.txt", "init");
+      const untouchedFile = path.join(browserHome, "00000000-0000-4000-8000-000000000000.txt");
+      writeFileSync(untouchedFile, "secret");
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc1.id,
+          pageId: fc1.pageId,
+          uploads: [{ path: untouchedFile, name: "do-not-delete.txt" }],
+        }),
+      ).rejects.toThrow(/upload directory/i);
+      expect(existsSync(untouchedFile)).toBe(true);
+
+      // Re-open chooser (previous attempt claimed it), reject multi-file on single input without consuming chooser, then fulfill with one staged file.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fc2 = await waitChooser();
+      expect(fc2.id).not.toBe(fc1.id);
+      const stagedA = await stageFile("build.txt", "hello-single");
+      const stagedB = await stageFile("extra.txt", "extra");
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc2.id,
+          pageId: fc2.pageId,
+          uploads: [
+            { path: stagedA, name: "build.txt" },
+            { path: stagedB, name: "extra.txt" },
+          ],
+        }),
+      ).rejects.toThrow(/only one file/i);
+      // Fulfill legitimately; staged temp file is consumed immediately via FilePayload and delayed page reads still work.
+      const uploadedSingle = await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fc2.id,
+        pageId: fc2.pageId,
+        uploads: [{ path: stagedA, name: "build.txt", mimeType: "text/plain" }],
+      });
+      expect(uploadedSingle.text).toContain("Selected build.txt");
+      expect(existsSync(stagedA)).toBe(false);
+      // Second submission against the same chooserId fails with conflict.
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc2.id,
+          pageId: fc2.pageId,
+          uploads: [{ path: stagedB, name: "extra.txt" }],
+        }),
+      ).rejects.toThrow(/no longer active/i);
+      const afterSingle = await browserClient.run("browser_look", {});
+      expect(afterSingle.text).toContain("build.txt:hello-single");
+      // Delayed read still sees the selected file even though stagedA was unlinked.
+      const readBtn = /button "Read Selected" \[ref=(e\d+)\]/.exec(afterSingle.text)![1]!;
+      const readLater = await browserClient.run("browser_act", { action: "click", ref: readBtn });
+      expect(readLater.text).toContain("build.txt:hello-single");
+
+      // 2. Cancel chooser dismisses engine state without wiping the previously selected file.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fcCancel = await waitChooser();
+      await browserClient.run("browser_input", { type: "cancelChooser", chooserId: fcCancel.id });
+      const stateAfterCancel = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
+      expect(stateAfterCancel.fileChooser).toBeUndefined();
+      const stillSelected = await browserClient.run("browser_act", { action: "click", ref: readBtn });
+      expect(stillSelected.text).toContain("build.txt:hello-single");
+
+      // 3. Multiple files upload.
+      const multiBtn = /button "Pick Multi" \[ref=(e\d+)\]/.exec(stillSelected.text)![1]!;
+      await browserClient.run("browser_act", { action: "click", ref: multiBtn });
+      const fcMulti = await waitChooser();
+      expect(fcMulti.multiple).toBe(true);
+      const m1 = await stageFile("cover.jpg", "jpg-bytes");
+      const m2 = await stageFile("icon.png", "png-bytes");
+      await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fcMulti.id,
+        pageId: fcMulti.pageId,
+        uploads: [
+          { path: m1, name: "cover.jpg", mimeType: "image/jpeg" },
+          { path: m2, name: "icon.png", mimeType: "image/png" },
+        ],
+      });
+      const afterMulti = await browserClient.run("browser_look", {});
+      expect(afterMulti.text).toContain("cover.jpg:jpg-bytes|icon.png:png-bytes");
+
+      // 4. Directory upload (webkitdirectory) preserves nested relative paths and cleans up on navigation.
+      const dirBtn = /button "Pick Folder" \[ref=(e\d+)\]/.exec(afterMulti.text)![1]!;
+      await browserClient.run("browser_act", { action: "click", ref: dirBtn });
+      const fcDir = await waitChooser();
+      expect(fcDir.directory).toBe(true);
+      const d1 = await stageFile("index.html", "<h1>hi</h1>");
+      const d2 = await stageFile("game.js", "console.log(1)");
+      await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fcDir.id,
+        pageId: fcDir.pageId,
+        uploads: [
+          { path: d1, name: "index.html", relativePath: "dist/index.html" },
+          { path: d2, name: "game.js", relativePath: "dist/src/game.js" },
+        ],
+      });
+      const afterDir = await browserClient.run("browser_look", {});
+      expect(afterDir.text).toContain("dist/index.html:<h1>hi</h1>|dist/src/game.js:console.log(1)");
+      const stagedDirsBeforeNav = readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"));
+      expect(stagedDirsBeforeNav.length).toBe(1);
+
+      // 5. Navigating away invalidates any pending chooser and removes staged directory.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fcNav = await waitChooser();
+      await browserClient.run("browser_open", { url: `${siteUrl}other` });
+      const stateAfterNav = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
+      expect(stateAfterNav.fileChooser).toBeUndefined();
+      for (let i = 0; i < 20 && readdirSync(path.join(browserHome, "uploads")).some((name) => name.startsWith("browser-")); i++) await delay(25);
+      expect(readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"))).toEqual([]);
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fcNav.id,
+          pageId: fcNav.pageId,
+          uploads: [{ path: stagedB, name: "extra.txt" }],
+        }),
+      ).rejects.toThrow(/no longer active/i);
+    } finally {
+      await browserEngine.close();
+      uploadSite.close();
+    }
+  }, 60_000);
+
   test("serveFile preserves custom response headers on injected HTML and rewritten manifest responses", async () => {
     const dir = path.join(home, "serve-headers");
     mkdirSync(dir, { recursive: true });

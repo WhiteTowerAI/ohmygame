@@ -37,13 +37,15 @@ export interface DriverSink {
   /**
    * `key` says exactly what is asked, from the agent's own request (the whole command, the tool and its file), never
    * from what a person reads: "always" can only be offered with one, and covers what has the same key.
+   * `explicit`: requires direct human confirmation (never auto-approved in `auto` or `bypass`, never saved as `always`).
    */
-  confirm(request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep }): Promise<ChatAnswer>;
+  confirm(request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep; explicit?: boolean }): Promise<ChatAnswer>;
   /**
    * The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the
    * turn stops first. `async`: non-blocking question emitted while the turn keeps running (skips auto-answer timer).
+   * `explicit`: requires direct human answers (skips `chat.answerAfter` auto-answering).
    */
-  questions(questions: ChatQuestion[], options?: { async?: boolean }): Promise<ChatQuestionAnswers | undefined>;
+  questions(questions: ChatQuestion[], options?: { async?: boolean; explicit?: boolean }): Promise<ChatQuestionAnswers | undefined>;
   /**
    * Optional: the agent's request to its model failed and it will try again by itself, as `message` says (the
    * attempt, and the provider's words). One `item` a turn, said again for each try, until the turn goes on or ends.
@@ -66,6 +68,8 @@ export type { AgentLimit };
 /** The person's message, as a driver gets it. */
 export interface UserMessage {
   text: string;
+  /** The person's own text before implicit context, handoff, or interrupted notices are appended. */
+  rawText?: string;
   /** Pictures sent with it, absolute paths inside the project. */
   images: string[];
   /** Other files sent with it, absolute paths inside the project: the agent is told where they are, to read as it needs. */
@@ -411,9 +415,11 @@ export const imageType = (file: string, bytes?: Uint8Array): string => (bytes ? 
 
 /** Built-in slash control commands whose text must stay clean of implicit appended context (design doc, canvas, handoff). */
 const SLASH_CONTROL_COMMANDS = new Set(["compact", "review", "context", "usage", "init"]);
-export function isSlashControlCommand(text: string): boolean {
+export function isSlashControlCommand(text: string, agent?: string): boolean {
   const match = /^\/(\S+)(?:\s|$)/.exec(text.trim());
-  return Boolean(match && SLASH_CONTROL_COMMANDS.has(match[1]!.toLowerCase()));
+  if (!match) return false;
+  const name = match[1]!.toLowerCase();
+  return SLASH_CONTROL_COMMANDS.has(name) || (agent === "codex" && name === "goal");
 }
 
 const VIDEO_ATTACHMENT = /\.(?:mp4|mov|webm|mkv|avi|m4v)$/i;
