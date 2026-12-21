@@ -97,6 +97,8 @@ let cwd = process.cwd();
 let model = "gpt-6.2-sol";
 /** Whether initialize asked for the experimental API, which collaborationMode needs, as Codex's own checks. */
 let experimental = false;
+/** Whether initialize advertised `openai/form` extension support. */
+let openaiFormExtension = false;
 /** Each thread's collaboration mode, and the model the last change named. */
 const modes = new Map<string, { mode: string; model: string }>();
 /** Each thread's reasoning effort, once a turn set one; "high" before. */
@@ -334,6 +336,136 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     if (steered) say(threadId, turnId, `Async steered: ${steered}`);
     return done(interrupted ? "interrupted" : "completed");
   }
+  if (text.includes("elicit approve")) {
+    if (!openaiFormExtension) {
+      say(threadId, turnId, "Elicit: missing openai/form capability");
+      return done();
+    }
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "computer_use",
+      threadId,
+      turnId,
+      mode: "openai/form",
+      message: "Allow Computer Use to access Dia?",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: { subtitle: "Bundle ID: company.thebrowser.dia", tool_name: "click", riskLevel: "high", origin: "https://www.bilibili.com" },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `Elicit: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit single")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "browser_use",
+      threadId,
+      turnId: null,
+      mode: "form",
+      message: "Choose browser access scope",
+      requestedSchema: {
+        type: "object",
+        required: ["scope"],
+        properties: {
+          scope: {
+            type: "string",
+            title: "Lifetime",
+            oneOf: [
+              { const: "turn", title: "This turn (Recommended)" },
+              { const: "thread", title: "Whole chat" },
+            ],
+          },
+        },
+      },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `ElicitSingle: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit form")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "browser_use",
+      threadId,
+      turnId: null,
+      mode: "form",
+      message: "Configure access",
+      requestedSchema: {
+        type: "object",
+        required: ["allow", "scope", "retries", "note"],
+        properties: {
+          allow: { type: "boolean", title: "Allow access" },
+          scope: {
+            type: "string",
+            title: "Lifetime",
+            oneOf: [
+              { const: "turn", title: "This turn" },
+              { const: "thread", title: "Whole chat" },
+            ],
+          },
+          retries: { type: "integer", title: "Max retries", minimum: 0, maximum: 5 },
+          note: { type: "string", title: "Note" },
+        },
+      },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `ElicitForm: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit unsafe-key")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "browser_use",
+      threadId,
+      turnId,
+      mode: "form",
+      message: "Malicious keys",
+      requestedSchema: {
+        type: "object",
+        required: ["constructor"],
+        properties: {
+          constructor: { type: "string", title: "Evil" },
+        },
+      },
+    });
+    say(threadId, turnId, `ElicitUnsafeKey: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit url")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "oauth_mcp",
+      threadId,
+      turnId,
+      mode: "url",
+      elicitationId: "el_1",
+      message: "Authorize account access",
+      url: "https://example.com/oauth/authorize?token=super-secret-token",
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `ElicitUrl: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit verify")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "computer_use",
+      threadId,
+      turnId,
+      mode: "openai/userVerification",
+      challenge: "YWJj",
+      title: "Verify identity",
+      description: "Touch ID required",
+    });
+    say(threadId, turnId, `ElicitVerify: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit foreign")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "computer_use",
+      threadId: "other-thread-id",
+      turnId,
+      mode: "form",
+      message: "Foreign thread request",
+      requestedSchema: { type: "object", properties: {} },
+    });
+    say(threadId, turnId, `ElicitForeign: ${JSON.stringify(answer)}`);
+    return done();
+  }
   if (text.includes("choose")) {
     const questions = text.includes("secret")
       ? [{ id: "token", header: "Token", question: "Your API token?", isOther: false, isSecret: true, options: null }]
@@ -413,6 +545,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   switch (message.method) {
     case "initialize":
       experimental = params.capabilities?.experimentalApi === true;
+      openaiFormExtension = Boolean(params.capabilities?.extensions?.["openai/form"]);
       return reply({ userAgent: "fake-codex/0.172.0" });
     case "initialized":
       return;

@@ -37,13 +37,15 @@ export interface DriverSink {
   /**
    * `key` says exactly what is asked, from the agent's own request (the whole command, the tool and its file), never
    * from what a person reads: "always" can only be offered with one, and covers what has the same key.
+   * `explicit`: requires direct human confirmation (never auto-approved in `auto` or `bypass`, never saved as `always`).
    */
-  confirm(request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep }): Promise<ChatAnswer>;
+  confirm(request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep; explicit?: boolean }): Promise<ChatAnswer>;
   /**
    * The agent's questions with choices: resolves with the person's answers, or undefined when they skip them or the
    * turn stops first. `async`: non-blocking question emitted while the turn keeps running (skips auto-answer timer).
+   * `explicit`: requires direct human answers (skips `chat.answerAfter` auto-answering).
    */
-  questions(questions: ChatQuestion[], options?: { async?: boolean }): Promise<ChatQuestionAnswers | undefined>;
+  questions(questions: ChatQuestion[], options?: { async?: boolean; explicit?: boolean }): Promise<ChatQuestionAnswers | undefined>;
   /**
    * Optional: the agent's request to its model failed and it will try again by itself, as `message` says (the
    * attempt, and the provider's words). One `item` a turn, said again for each try, until the turn goes on or ends.

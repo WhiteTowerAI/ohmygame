@@ -18,6 +18,7 @@ import { foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
+import { stripChatDirectives } from "../markdown-blocks.ts";
 import { useMediaThumbnail } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
 import { Button, CategoryMark, Disclosure, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
@@ -568,7 +569,7 @@ const Turn = memo(function Turn({
       <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
-        <Markdown text={item.text} root={root} onFile={onOpenFile} />
+        <Markdown text={item.text} root={root} onFile={onOpenFile} directives />
       </div>
     ) : item.kind === "confirm" ? (
       <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
@@ -755,7 +756,7 @@ const Earlier = memo(function Earlier({ said, root }: { said: (ChatItem & { kind
               </div>
             ) : (
               <div key={item.id} className="assistant-message">
-                <Markdown text={item.text} root={root} />
+                <Markdown text={item.text} root={root} directives />
               </div>
             ),
           )}
@@ -775,14 +776,14 @@ function turnUsage(entries: Entry[]): string | undefined {
 /** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
 function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
   const { copied, copy } = useCopied();
-  const text = items.map((item) => item.text).join("\n\n");
+  const text = items.map((item) => (item.kind === "agent" ? stripChatDirectives(item.text) : item.text)).filter(Boolean).join("\n\n");
   const at = items.at(-1)!.at;
   return (
     <div className={`assistant-response${latest ? " assistant-response-latest" : ""}`}>
       {items.map((item) =>
         item.kind === "agent" ? (
           <div key={item.id} className="assistant-message">
-            <Markdown text={item.text} root={root} onFile={onFile} />
+            <Markdown text={item.text} root={root} onFile={onFile} directives />
           </div>
         ) : (
           other(item)

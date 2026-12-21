@@ -1120,6 +1120,66 @@ describe.each(AGENTS)("$title", (agent) => {
     // Without the header, --yes still works as before.
     expect((await client.run("test_publish", { title: "x" }, { yes: true })).text).toBe("Published “x”.");
   });
+
+  if (agent.name === "codex") {
+    test("handles Codex mcpServer/elicitation/request with explicit human confirmation, typed forms, URL sanitization, and safe declines", async () => {
+      // Even in bypass mode, MCP elicitation approvals must NEVER auto-approve or auto-resolve on mode switches.
+      await client.run("chat_start", { agent: "codex", mode: "bypass" });
+      const approve = await sendAndAsk("elicit approve");
+      expect(approve.question.always).toBe(false);
+      expect(approve.question.title).toContain("computer_use");
+      expect(approve.question.detail).toContain("Bundle ID: company.thebrowser.dia");
+      expect(approve.question.detail).toContain("https://www.bilibili.com");
+      // Switching permission mode while an explicit elicitation is open must NOT auto-resolve it.
+      await client.run("chat_mode", { mode: "auto" });
+      await client.run("chat_mode", { mode: "bypass" });
+      await client.run("chat_answer", { question: approve.question.id, answer: "yes" });
+      expect(await approve.finish()).toContain('Codex: Elicit: {"action":"accept","content":{}}');
+
+      // Declining returns { action: "decline" }.
+      const declined = await sendAndAsk("elicit approve");
+      await client.run("chat_answer", { question: declined.question.id, answer: "no" });
+      expect(await declined.finish()).toContain('Codex: Elicit: {"action":"decline"}');
+
+      // Single-select form with "(Recommended)" would normally arm chat.answerAfter; explicit mode disables auto-answering.
+      const single = await sendAndAsk("elicit single", "questions");
+      expect(single.question.answerAt).toBeUndefined();
+      expect(single.question.questions[0]!.question).toContain("[browser_use]");
+      expect(single.question.questions[0]!.question).toContain("Choose browser access scope");
+      await client.run("chat_answer", {
+        question: single.question.id,
+        answers: { [single.question.questions[0]!.id]: ["This turn (Recommended)"] },
+      });
+      expect(await single.finish()).toContain('Codex: ElicitSingle: {"action":"accept","content":{"scope":"turn"}}');
+
+      // Typed standard form maps synthetic question IDs back to wire keys and typed values.
+      const form = await sendAndAsk("elicit form", "questions");
+      expect(form.question.answerAt).toBeUndefined();
+      const [qAllow, qScope, qRetries, qNote] = form.question.questions;
+      expect(qAllow!.question).toContain("[browser_use]");
+      await client.run("chat_answer", {
+        question: form.question.id,
+        answers: {
+          [qAllow!.id]: ["Yes"],
+          [qScope!.id]: ["This turn"],
+          [qRetries!.id]: ["3"],
+          [qNote!.id]: ["ok"],
+        },
+      });
+      expect(await form.finish()).toContain('Codex: ElicitForm: {"action":"accept","content":{"allow":true,"scope":"turn","retries":3,"note":"ok"}}');
+
+      // Skipping a form returns { action: "cancel" }.
+      const cancelled = await sendAndAsk("elicit form", "questions");
+      await client.run("chat_answer", { question: cancelled.question.id, skip: true });
+      expect(await cancelled.finish()).toContain('Codex: ElicitForm: {"action":"cancel"}');
+
+      // Unsupported URL handoff, userVerification, dangerous prototype keys, and foreign-thread requests decline cleanly without prompting.
+      expect(texts((await send("elicit url")).items).at(-1)).toBe('agent:ElicitUrl: {"action":"decline"}');
+      expect(texts((await send("elicit verify")).items).at(-1)).toBe('agent:ElicitVerify: {"action":"decline"}');
+      expect(texts((await send("elicit unsafe-key")).items).at(-1)).toBe('agent:ElicitUnsafeKey: {"action":"decline"}');
+      expect(texts((await send("elicit foreign")).items).at(-1)).toBe('agent:ElicitForeign: {"action":"decline"}');
+    });
+  }
 });
 
 // Pi (M25 task 4) is the real one that comes with Next, talking to a fake model (test/fakes.ts `fakeModel`).
