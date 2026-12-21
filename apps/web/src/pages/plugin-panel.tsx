@@ -23,6 +23,8 @@ import { fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
 import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
+import { createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
+import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
 
 const TOKENS = [
   "--color-app",
@@ -121,7 +123,7 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 }
 
 /** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
-export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, trackPresence = true, onAttach }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; trackPresence?: boolean; onAttach?: (item: ChatDropItem) => void }) {
+export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, deferProject, trackPresence = true, onAttach }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; deferProject?: string; trackPresence?: boolean; onAttach?: (item: ChatDropItem) => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
   const [page, setPage] = useState<{ html: string; base: string; page: string; load: number }>();
@@ -139,19 +141,39 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`);
   // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
   const [calls, setCalls] = useState(0);
-  // A plugin linked with `omg plugin dev` or updated loaded again: its page is read anew.
+  // A plugin linked with `omg plugin dev` or updated loaded again: its page is read anew (deferred while a Studio turn is active).
   const [reloads, setReloads] = useState(0);
-  useEffect(
-    () =>
-      onNewEvents((event) => {
-        if (event.type !== "plugin.changed") return;
-        const data = event.data as { name?: string; installed?: boolean; removed?: boolean; enabled?: boolean };
-        if (data.name === plugin && !data.installed && !data.removed && data.enabled === undefined) setReloads((count) => count + 1);
-      }),
-    [plugin],
-  );
+  const reloaderRef = useRef<DeferredReloader | undefined>(undefined);
+  useEffect(() => {
+    const reloader = createDeferredReloader({
+      blocked: deferProject ? isProjectBusy(projectAlerts(), deferProject) : false,
+      // Slightly longer than `watchDev`'s 200 ms debounce so a late `plugin.changed` right after turn end merges into one remount.
+      settleMs: 250,
+      onReload: () => setReloads((count) => count + 1),
+    });
+    reloaderRef.current = reloader;
+    const stopAlerts = deferProject
+      ? subscribeProjectAlerts(() => reloader.setBlocked(isProjectBusy(projectAlerts(), deferProject)))
+      : undefined;
+    const stop = onNewEvents((event) => {
+      if (event.type !== "plugin.changed") return;
+      const data = event.data as { name?: string; installed?: boolean; removed?: boolean; enabled?: boolean };
+      if (data.name === plugin && !data.installed && !data.removed && data.enabled === undefined) reloader.notify();
+    });
+    return () => {
+      stopAlerts?.();
+      stop();
+      reloader.dispose();
+      if (reloaderRef.current === reloader) reloaderRef.current = undefined;
+    };
+  }, [plugin, deferProject]);
 
   useEffect(() => {
+    reloaderRef.current?.markReloaded();
+  }, [reloadKey]);
+
+  useEffect(() => {
+    let live = true;
     setFailed(undefined);
     client
       .run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) })
@@ -159,11 +181,21 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         const data = result.data as { html: string; base: string; page: string };
         return { ...data, html: await withKit(data.html) };
       })
-      .then((loaded) => {
-        // A page loaded anew asks again for the events it wants.
-        heard.current = new Set();
-        setPage((last) => ({ ...loaded, load: (last?.load ?? 0) + 1 }));
-      }, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
+      .then(
+        (nextPage) => {
+          if (!live) return;
+          // A page loaded anew asks again for the events it wants.
+          heard.current = new Set();
+          setPage((last) => ({ ...nextPage, load: (last?.load ?? 0) + 1 }));
+        },
+        (cause: unknown) => {
+          if (!live) return;
+          setFailed(cause instanceof Error ? cause.message : String(cause));
+        },
+      );
+    return () => {
+      live = false;
+    };
   }, [client, plugin, pageId, reloads, reloadKey]);
 
   // Light, dark, palette, or language changed: the frame starts again with the new tokens and <html lang>.
