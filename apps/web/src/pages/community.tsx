@@ -16,7 +16,7 @@ import { language, t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { useListPage } from "../list-window.tsx";
-import { COMMUNITY_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
+import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
 import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
@@ -1076,7 +1076,7 @@ export function CommunityGame({ id }: { id: string }) {
                     onLoad={() => setLoaded(game.playUrl)}
                     // A published game may open the OhMyGame sign-in popup, and save and copy what players make.
                     sandbox={GAME_IFRAME_SANDBOX}
-                    allow={COMMUNITY_IFRAME_ALLOW}
+                    allow={GAME_IFRAME_ALLOW}
                     referrerPolicy="no-referrer"
                   />
                 ) : null}
