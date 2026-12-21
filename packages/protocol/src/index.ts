@@ -168,11 +168,18 @@ export const EVENT_TYPES = [
   "providers.changed",
   "provider.auth",
   "account.changed",
+  "devices.changed",
   "update.changed",
   "ui.changed",
   "config.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/** `devices.changed`: a phone paired or was removed, or the local network listener started or stopped. */
+export interface DevicesChangedEvent {
+  count: number;
+  listening: boolean;
+}
 
 /** A setting in `<home>/config.json` changed (`omg config set|unset`): names only the key, never its value. */
 export interface ConfigChangedEvent {
