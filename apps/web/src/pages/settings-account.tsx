@@ -318,15 +318,17 @@ function AccountName({ name }: { name: string }) {
   const pencil = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    setDraft(name);
-  }, [name]);
-
-  useEffect(() => {
     if (editing) {
       input.current?.focus();
       input.current?.select();
     }
   }, [editing]);
+
+  const startEdit = () => {
+    setDraft(name);
+    setError(undefined);
+    setEditing(true);
+  };
 
   const cancel = () => {
     setEditing(false);
@@ -364,7 +366,7 @@ function AccountName({ name }: { name: string }) {
     return (
       <span className="settings-account-name">
         <strong>{name}</strong>
-        <IconButton ref={pencil} size="sm" label={t("settings.account.rename")} onClick={() => setEditing(true)}>
+        <IconButton ref={pencil} size="sm" label={t("settings.account.rename")} onClick={startEdit}>
           <Pencil size="sm" />
         </IconButton>
       </span>

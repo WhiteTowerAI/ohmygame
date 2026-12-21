@@ -1039,6 +1039,183 @@ void initLanguage().then(() => {
       await browser.close();
     }
   });
+
+  test("PublishDialog preserves edited title and description across window focus, profile updates, and cover refreshes", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "publish-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const sharePath = path.join(webRoot, "src/pages/share.tsx");
+    const accountPath = path.join(webRoot, "src/pages/account.tsx");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useRef } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { PublishDialog } from ${JSON.stringify(sharePath)};
+import { useUser } from ${JSON.stringify(accountPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+function Harness() {
+  const user = useUser();
+  const seen = useRef(new Set());
+  if (user) seen.current.add(user);
+  return h(
+    "div",
+    { "data-testid": "user-ref-count", "data-count": String(seen.current.size) },
+    h(PublishDialog, {
+      client: projectClient("/tmp/demo-game"),
+      root: "/tmp/demo-game",
+      onClose: () => {},
+    }),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/publish-entry.js"></script></body></html>`,
+    );
+
+    let currentUserName = "Alice";
+    let currentCoverFrom: "chosen" | "playtest" = "chosen";
+    let whoamiCalls = 0;
+    let previewCalls = 0;
+    let publishedInput: { title?: string; description?: string } | undefined;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/files*", (route) =>
+        route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const entry = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const yes = url.searchParams.get("yes") === "1";
+        const input = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+        if (entry === "account_whoami") {
+          whoamiCalls++;
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ result: { text: "", data: { signedIn: true, user: { id: "u-1", name: currentUserName, email: "alice@example.com" } } } }),
+          });
+        }
+        if (entry === "project_cover") {
+          currentCoverFrom = "playtest";
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data: { from: "playtest" } } }) });
+        }
+        if (entry === "share" && !yes) {
+          previewCalls++;
+          return route.fulfill({
+            status: 428,
+            contentType: "application/json",
+            body: JSON.stringify({
+              confirm: {
+                text: "Preview",
+                data: {
+                  gameId: "g-1",
+                  title: "Fly",
+                  description: "Old description",
+                  name: "fly",
+                  url: "https://ohmygame.ai/g/fly",
+                  source: "build",
+                  build: "npm run build",
+                  files: [{ path: "index.html", bytes: 128 }],
+                  bytes: 128,
+                  cover: "cover.png",
+                  coverFrom: currentCoverFrom,
+                },
+              },
+            }),
+          });
+        }
+        if (entry === "share" && yes) {
+          publishedInput = input as { title?: string; description?: string };
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              result: {
+                text: "Shared",
+                data: {
+                  gameId: "g-1",
+                  title: publishedInput.title ?? "Fly",
+                  description: publishedInput.description ?? "",
+                  name: "fly",
+                  url: "https://ohmygame.ai/g/fly",
+                },
+              },
+            }),
+          });
+        }
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data: {} } }) });
+      });
+
+      await page.goto(`${engine.url}/p/demo`);
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+
+      const nameInput = page.getByLabel(enLocale.share.name);
+      const descInput = page.getByLabel(enLocale.share.description);
+      expect(await nameInput.inputValue()).toBe("Fly");
+      expect(await descInput.inputValue()).toBe("Old description");
+      expect(previewCalls).toBe(1);
+
+      // Edit both fields, then trigger repeated window focus events (previously wiped both fields back to share.json).
+      await nameInput.fill("Fly v2");
+      await descInput.fill("Brand new description");
+      const whoamiBeforeFocus = whoamiCalls;
+      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
+      await page.waitForFunction(() => true);
+      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeFocus);
+      // Unchanged account_whoami payload must not churn the user object reference or re-run share preview.
+      expect(await page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("1");
+      expect(previewCalls).toBe(1);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Even a genuine user profile change (display name updated) must still keep the user's draft intact.
+      currentUserName = "Alice Renamed";
+      const whoamiBeforeRenameFocus = whoamiCalls;
+      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
+      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeRenameFocus);
+      await expect.poll(() => page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("2");
+      expect(previewCalls).toBe(1);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Changing the cover re-runs preview (`look()`) without clobbering edited title/description.
+      await page.getByRole("switch", { name: enLocale.share.automaticLabel }).click();
+      await expect.poll(() => previewCalls).toBe(2);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Clearing description to "" stays empty instead of falling back to preview's old description.
+      await descInput.fill("");
+      expect(await descInput.inputValue()).toBe("");
+      await descInput.fill("Brand new description");
+
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+      await expect.poll(() => publishedInput).toEqual({ title: "Fly v2", description: "Brand new description" });
+    } finally {
+      await browser.close();
+    }
+  });
 });
 
 test("en and zh-CN locale trees have exact key parity including errorBoundary strings", () => {
@@ -2607,4 +2784,52 @@ test("game-frame iframe policy blocks sensitive permissions on embedded frames a
   expect(standalonePlayUrl("https://abcdefgh.ohmygame.zone/?room=42")).toBe("https://abcdefgh.ohmygame.zone/?room=42&__omg_mode=standalone");
   expect(standalonePlayUrl("https://play.custom-cloud.example/game/1")).toBe("https://play.custom-cloud.example/game/1");
   expect(standalonePlayUrl("http://localhost:51234/")).toBe("http://localhost:51234/");
+});
+
+test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
+  vi.stubGlobal("document", { readyState: "complete" });
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+  vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { projectClient } = await loadWeb<{ projectClient: (root: string) => unknown }>("../apps/web/src/engine.ts");
+    const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
+    const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
+
+    const a1 = projectClient("/tmp/proj-a");
+    const a2 = projectClient("/tmp/proj-a");
+    const b1 = projectClient("/tmp/proj-b");
+    expect(a1).toBe(a2);
+    expect(a1).not.toBe(b1);
+
+    expect(sameUser(null, null)).toBe(true);
+    expect(sameUser(null, { id: "u1" })).toBe(false);
+    expect(sameUser({ id: "u1", name: "Alice", email: "a@b.c", avatarUrl: "https://x/1.png" }, { id: "u1", name: "Alice", email: "a@b.c", avatarUrl: "https://x/1.png" })).toBe(true);
+    expect(sameUser({ id: "u1", name: "Alice" }, { id: "u1", name: "Bob" })).toBe(false);
+    expect(sameUser({ id: "u1", avatarUrl: "https://x/1.png" }, { id: "u1", avatarUrl: "https://x/2.png" })).toBe(false);
+
+    const initial = [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta" } } },
+    ];
+    // Identical fresh objects keep the exact previous array reference.
+    const unchanged = reconcileProjects(initial, [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta" } } },
+    ]);
+    expect(unchanged).toBe(initial);
+
+    // When only one project changes (including nested fields), unchanged siblings still reuse their previous object references.
+    const partial = reconcileProjects(initial, [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta 2" } } },
+    ]);
+    expect(partial).not.toBe(initial);
+    expect(partial[0]).toBe(initial[0]);
+    expect(partial[1]).not.toBe(initial[1]);
+  } finally {
+    vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
 });

@@ -485,10 +485,11 @@ function OhMyGameProviderDetail() {
   const local = isLocal();
   const toast = useToast();
   const user = useUser();
+  const userId = user?.id;
   const [own, setOwn] = useState<OwnModels>();
   const [hiddenModels, setHiddenModels] = useState<Set<string>>(new Set());
   const [media, setMedia] = useState<Record<string, PageModel[]>>({});
-  const { subscription: sub, loading: subLoading, error: subError } = useAccountSubscription(own?.signedIn === false ? undefined : user?.id);
+  const { subscription: sub, loading: subLoading, error: subError } = useAccountSubscription(own?.signedIn === false ? undefined : userId);
   const [failed, setFailed] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
   const seq = useRef(0);
@@ -499,7 +500,7 @@ function OhMyGameProviderDetail() {
       const [offered, listed] = await Promise.all([engine.run("providers", {}), engine.run("models", { all: true })]);
       if (id !== seq.current) return [];
       const offeredData = offered.data as { ohmygame?: OwnModels; hiddenModels?: string[] };
-      const ownData = offeredData.ohmygame ?? { signedIn: Boolean(user), enabled: true, models: [] };
+      const ownData = offeredData.ohmygame ?? { signedIn: Boolean(userId), enabled: true, models: [] };
       const nextMedia = Object.fromEntries(
         (listed.data as { media: { media: string; models: PageModel[] }[] }).media.map((list) => [list.media, list.models.filter((model) => model.name.startsWith("ohmygame/"))]),
       );
@@ -512,7 +513,7 @@ function OhMyGameProviderDetail() {
       if (id === seq.current) setFailed(failure(cause));
       return [];
     }
-  }, [user]);
+  }, [userId]);
 
   useEffect(() => {
     void load();
