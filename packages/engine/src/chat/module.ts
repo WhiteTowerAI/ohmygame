@@ -819,7 +819,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             chat = found ?? chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
             if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
             const prepare = async (): Promise<Outgoing> => {
-              const control = isSlashControlCommand(input.text);
+              const control = isSlashControlCommand(input.text, named);
               const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
               const { files, folders } = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : { files: [], folders: [] };
               if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");

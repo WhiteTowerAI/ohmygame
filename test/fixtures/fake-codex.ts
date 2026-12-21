@@ -459,6 +459,16 @@ async function runGoalTurn(threadId: string): Promise<void> {
   goal.tokensUsed += 1050;
   goal.timeUsedSeconds += 1;
   goal.updatedAt = Math.floor(Date.now() / 1000);
+  if (goal.objective.includes("report policy")) {
+    goal.status = "complete";
+    notify("thread/goal/updated", { threadId, turnId, goal: goalPayload(goal) });
+    say(
+      threadId,
+      turnId,
+      `Goal policy: ${JSON.stringify({ policy: threadPolicies.get(threadId), model, effort: efforts.get(threadId) ?? "high", mode: modes.get(threadId)?.mode ?? "default" })}`,
+    );
+    return finish();
+  }
   if (goal.objective.includes("block")) {
     goal.status = "blocked";
     notify("thread/goal/updated", { threadId, turnId, goal: goalPayload(goal) });
@@ -533,10 +543,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return reply({ config: { model, model_reasoning_effort: "high", mcp_servers: { mine: { command: "mine" } } } });
     case "thread/resume":
       // A new process knows threads by id, as Codex reads them from disk; "gone-" ones aren't there.
+      // Live subscribed threads ignore settings overrides on `thread/resume` (matching real Codex v0.178.0);
+      // live updates must go through `thread/settings/update`.
       if (String(params.threadId).startsWith("gone-")) return out({ id: message.id, error: { code: -32600, message: "no rollout found" } });
       cwd = params.cwd ?? cwd;
-      threads.add(params.threadId);
-      totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
+      if (!threads.has(params.threadId)) {
+        threads.add(params.threadId);
+        totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
+        threadPolicies.set(params.threadId, { approvalPolicy: params.approvalPolicy, sandbox: params.sandbox });
+      }
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
       return reply({
         thread: { id: params.threadId },
@@ -548,6 +563,29 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             : { type: "workspaceWrite", writableRoots: [cwd, "/extra/root"], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
         collaborationMode: modes.has(params.threadId) ? { mode: modes.get(params.threadId)!.mode, settings: { model, reasoning_effort: null, developer_instructions: null } } : null,
       });
+    case "thread/settings/update": {
+      if (!threads.has(params.threadId)) return out({ id: message.id, error: { code: -32600, message: `thread not found: ${params.threadId}` } });
+      if (typeof params.model === "string" && params.model) model = params.model;
+      if (typeof params.effort === "string" && params.effort) efforts.set(params.threadId, params.effort);
+      if ("serviceTier" in params) turnTiers.set(params.threadId, typeof params.serviceTier === "string" ? params.serviceTier : undefined);
+      if (params.approvalPolicy !== undefined || params.sandboxPolicy !== undefined) {
+        const prev = threadPolicies.get(params.threadId) ?? {};
+        const sandbox =
+          params.sandboxPolicy?.type === "dangerFullAccess"
+            ? "danger-full-access"
+            : params.sandboxPolicy?.type === "workspaceWrite"
+              ? "workspace-write"
+              : prev.sandbox;
+        threadPolicies.set(params.threadId, {
+          approvalPolicy: params.approvalPolicy ?? prev.approvalPolicy,
+          sandbox,
+        });
+      }
+      if (params.collaborationMode) {
+        modes.set(params.threadId, { mode: params.collaborationMode.mode, model: params.collaborationMode.settings?.model ?? model });
+      }
+      return reply({});
+    }
     case "thread/fork": {
       const id = randomUUID();
       const all = histories();
@@ -602,6 +640,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       notify("turn/completed", { threadId: params.threadId, turn: { id: turnId, status: "completed", error: null, items: [] } });
       return;
     }
+    case "experimentalFeature/list": {
+      if (process.env.FAKE_CODEX_NO_GOALS === "unsupported") return reply({ data: [], nextCursor: null });
+      const enabled = process.env.FAKE_CODEX_NO_GOALS !== "disabled";
+      return reply({
+        data: [{ name: "goals", stage: "underDevelopment", displayName: "Goals", description: "Autonomous goals", announcement: null, enabled, defaultEnabled: enabled }],
+        nextCursor: null,
+      });
+    }
     case "thread/goal/get": {
       if (process.env.FAKE_CODEX_NO_GOALS === "unsupported") return out({ id: message.id, error: { code: -32601, message: "fake doesn't know thread/goal/get" } });
       if (process.env.FAKE_CODEX_NO_GOALS === "disabled") return out({ id: message.id, error: { code: -32600, message: "goals feature is disabled" } });
@@ -615,6 +661,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       if (params.origin !== "user") return out({ id: message.id, error: { code: -32600, message: "missing user origin" } });
       if (!threads.has(params.threadId)) return out({ id: message.id, error: { code: -32600, message: `thread not found: ${params.threadId}` } });
       const existing = goals.get(params.threadId);
+      if (params.status === "paused" && existing?.objective.includes("cannot pause")) {
+        return out({ id: message.id, error: { code: -32600, message: "goal pause failed" } });
+      }
       const objective = typeof params.objective === "string" && params.objective.trim() ? params.objective.trim() : undefined;
       if (!objective && !existing) return out({ id: message.id, error: { code: -32600, message: `cannot update goal for thread ${params.threadId}: no goal exists` } });
       const now = Math.floor(Date.now() / 1000);
@@ -623,8 +672,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         objective: objective ?? existing!.objective,
         status: typeof params.status === "string" ? params.status : existing?.status ?? "active",
         tokenBudget: typeof params.tokenBudget === "number" ? params.tokenBudget : existing?.tokenBudget ?? null,
-        tokensUsed: objective ? 0 : existing?.tokensUsed ?? 0,
-        timeUsedSeconds: objective ? 0 : existing?.timeUsedSeconds ?? 0,
+        tokensUsed: existing?.tokensUsed ?? 0,
+        timeUsedSeconds: existing?.timeUsedSeconds ?? 0,
         createdAt: existing?.createdAt ?? now,
         updatedAt: now,
         turns: objective ? 0 : existing?.turns ?? 0,
@@ -650,20 +699,27 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return reply({});
     case "skills/list":
       return reply({
-        data: (params.cwds ?? [cwd]).map((folder: string) => ({
-          cwd: folder,
-          errors: [],
-          skills: [
-            { name: "wave", description: "Waves back. Use when the person waves.", interface: { shortDescription: "Waves back" }, enabled: true, path: `${folder}/.agents/skills/wave/SKILL.md`, scope: "repo" },
-            { name: "off", description: "Turned off", enabled: false, path: "/off/SKILL.md", scope: "user" },
-            // The roots OhMyGame added: each folder with a SKILL.md, by its folder's name.
-            ...extraRoots.flatMap((root) =>
-              readdirSync(root)
-                .filter((name) => existsSync(path.join(root, name, "SKILL.md")))
-                .map((name) => ({ name, description: /description: (.*)/.exec(readFileSync(path.join(root, name, "SKILL.md"), "utf8"))?.[1] ?? "", enabled: true, path: path.join(root, name, "SKILL.md"), scope: "user" })),
-            ),
-          ],
-        })),
+        data: (params.cwds ?? [cwd]).map((folder: string) => {
+          const repoRoot = path.join(folder, ".agents", "skills");
+          const roots = [
+            ...(existsSync(repoRoot) ? [{ root: repoRoot, scope: "repo" }] : []),
+            ...extraRoots.map((root) => ({ root, scope: "user" })),
+          ];
+          return {
+            cwd: folder,
+            errors: [],
+            skills: [
+              { name: "wave", description: "Waves back. Use when the person waves.", interface: { shortDescription: "Waves back" }, enabled: true, path: `${folder}/.agents/skills/wave/SKILL.md`, scope: "repo" },
+              { name: "off", description: "Turned off", enabled: false, path: "/off/SKILL.md", scope: "user" },
+              // Project `.agents/skills` and the roots OhMyGame added: each folder with a SKILL.md, by its folder's name.
+              ...roots.flatMap(({ root, scope }) =>
+                readdirSync(root)
+                  .filter((name) => existsSync(path.join(root, name, "SKILL.md")))
+                  .map((name) => ({ name, description: /description: (.*)/.exec(readFileSync(path.join(root, name, "SKILL.md"), "utf8"))?.[1] ?? "", enabled: true, path: path.join(root, name, "SKILL.md"), scope })),
+              ),
+            ],
+          };
+        }),
       });
     case "turn/steer":
       if (params.expectedTurnId !== active) return out({ id: message.id, error: { code: -32600, message: "no active turn to steer" } });

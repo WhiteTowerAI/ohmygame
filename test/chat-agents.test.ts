@@ -20,7 +20,7 @@ import { CLAUDE_SIGNED_OUT, claudeCustomAuth, claudeLimits, describeTool, toolSt
 import { codexCustomAuth, codexLimits } from "../packages/engine/src/chat/codex.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { pluginAgents } from "../packages/engine/src/chat/agents.ts";
-import { AgentProcess, agentUpdateCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
+import { AgentProcess, agentUpdateCommand, isSlashControlCommand, type DriverSink } from "../packages/engine/src/chat/driver.ts";
 import * as processes from "../packages/engine/src/core/process.ts";
 import type { AgentLimit, ChatItem, ChatModel, ChatSummary, JobState, ProviderAuthEvent } from "../packages/protocol/src/index.ts";
 import { FAKE_USER, fakeCloud, type FakeModel, fakeModel, linkIfAllowed } from "./fakes.ts";
@@ -457,22 +457,87 @@ describe.each(AGENTS)("$title", (agent) => {
 
     expect(texts((await send("/goal clear")).items)).toEqual(["user:/goal clear", "agent:Cleared the chat goal."]);
     expect(texts((await send("/goal clear")).items)).toEqual(["user:/goal clear", "agent:No goal is set on this chat."]);
+
+    // Switching permission/model/effort/collaborationMode right before `/goal` updates live thread settings via `thread/settings/update`.
+    await client.run("chat_start", { agent: "codex", mode: "bypass" });
+    await client.run("chat_send", { text: "plan first", plan: true });
+    const restrictedGoal = (await client.run("chat_send", { text: "/goal report policy", mode: "ask", model: "gpt-6.2-astra", effort: "medium" })).data as Turn;
+    expect(texts(restrictedGoal.items).at(-1)).toBe(
+      'agent:Goal policy: {"policy":{"approvalPolicy":"untrusted","sandbox":"workspace-write"},"model":"gpt-6.2-astra","effort":"medium","mode":"default"}',
+    );
+    const planGoal = (await client.run("chat_send", { text: "/goal report policy", plan: true })).data as Turn;
+    expect(texts(planGoal.items).at(-1)).toBe(
+      'agent:Goal policy: {"policy":{"approvalPolicy":"untrusted","sandbox":"workspace-write"},"model":"gpt-6.2-astra","effort":"medium","mode":"plan"}',
+    );
+
+    // `/goal status` stays a control command even when extra document context is attached (never turned into a new objective),
+    // while `/review` still keeps attached document context.
+    mkdirSync(path.join(project, "docs"), { recursive: true });
+    writeFileSync(path.join(project, "docs/brief.md"), "# Brief\nExtra context.\n");
+    const statusWithDoc = (await client.run("chat_send", { text: "/goal status", document: "docs/brief.md" })).data as Turn;
+    expect(texts(statusWithDoc.items).at(-1)).toMatch(/^agent:Goal \(complete\): report policy/);
+    const reviewWithDoc = (await client.run("chat_send", { text: "/review check brief", document: "docs/brief.md" })).data as Turn;
+    expect(texts(reviewWithDoc.items).at(-1)).toContain("Extra context.");
+
+    // `isSlashControlCommand` scopes `/goal` to Codex only so other agents keep their context.
+    expect(isSlashControlCommand("/goal", "codex")).toBe(true);
+    expect(isSlashControlCommand("/goal status", "codex")).toBe(true);
+    expect(isSlashControlCommand("/goal polish boss", "codex")).toBe(true);
+    expect(isSlashControlCommand("/goal status", "claude")).toBe(false);
+
+    // If pausing fails during `chat_stop`, report the failure honestly instead of marking the goal paused.
+    const failPauseJob = await client.call("chat_send", { text: "/goal slow cannot pause" }, { wait: 200 });
+    expect("job" in failPauseJob).toBe(true);
+    for (let tries = 0; tries < 250; tries++) {
+      const shown = ((await client.run("chat_show")).data as { items: ChatItem[] }).items;
+      const lastUser = shown.findLastIndex((item) => item.kind === "user");
+      if (shown.slice(lastUser + 1).some((item) => item.kind === "agent" && item.text.startsWith("1\n"))) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    await client.run("chat_stop");
+    const failedStop = await client.job((failPauseJob as { job: JobState }).job.id, 10_000);
+    expect("result" in failedStop).toBe(true);
+    const failedItems = ((failedStop as { result: { data: Turn } }).result.data).items;
+    expect(failedItems).toContainEqual(expect.objectContaining({ kind: "tool", title: "Failed to pause goal", status: "failed" }));
+    expect(failedItems).not.toContainEqual(expect.objectContaining({ kind: "tool", title: "Goal paused" }));
   });
 
-  test.runIf(agent.name === "codex")("omits /goal when CLI lacks or disables thread/goal/* and reports a clear error if typed", async () => {
-    for (const [mode, expectedError] of [
+  test.runIf(agent.name === "codex")("omits /goal when CLI lacks or disables thread/goal/*, falls back to a goal Skill if installed, and reports a clear error otherwise", async () => {
+    for (const [index, [mode, expectedError]] of ([
       ["unsupported", /does not support \/goal/i],
       ["disabled", /goals feature is disabled/i],
-    ] as const) {
+    ] as const).entries()) {
+      const probeProject = path.join(temp, `goal-probe-${index}`);
+      mkdirSync(probeProject, { recursive: true });
+      writeFileSync(path.join(probeProject, "ohmygame.json"), JSON.stringify({ name: `goal-probe-${index}` }));
+      const probeClient = new EngineClient({ url: engine.url, token: engine.token, cwd: probeProject });
       process.env.FAKE_CODEX_NO_GOALS = mode;
       try {
-        const listed = await client.run("chat_commands", { agent: "codex" });
+        const listed = await probeClient.run("chat_commands", { agent: "codex" });
         const names = ((listed.data as { commands: { name: string }[] }).commands).map((each) => each.name);
         expect(names).not.toContain("goal");
-        await expect(client.run("chat_send", { agent: "codex", text: "/goal finish level 1" })).rejects.toThrow(expectedError);
+        await expect(probeClient.run("chat_send", { agent: "codex", text: "/goal finish level 1" })).rejects.toThrow(expectedError);
       } finally {
         delete process.env.FAKE_CODEX_NO_GOALS;
       }
+    }
+
+    // When native goals are disabled but a custom `goal` Skill exists, `/goal` dispatches to that Skill instead of failing.
+    const skillProject = path.join(temp, "goal-skill-project");
+    mkdirSync(path.join(skillProject, ".agents/skills/goal"), { recursive: true });
+    writeFileSync(path.join(skillProject, "ohmygame.json"), JSON.stringify({ name: "goal-skill-project" }));
+    writeFileSync(path.join(skillProject, ".agents/skills/goal/SKILL.md"), "---\nname: goal\ndescription: Custom goal helper\n---\nHelp with goals.\n");
+    const skillClient = new EngineClient({ url: engine.url, token: engine.token, cwd: skillProject });
+    process.env.FAKE_CODEX_NO_GOALS = "disabled";
+    try {
+      const listed = await skillClient.run("chat_commands", { agent: "codex" });
+      expect((listed.data as { commands: { name: string; description?: string }[] }).commands).toContainEqual(
+        expect.objectContaining({ name: "goal", description: "Custom goal helper" }),
+      );
+      const reply = (await skillClient.run("chat_send", { agent: "codex", text: "/goal outline milestones" })).data as Turn;
+      expect(texts(reply.items).at(-1)).toContain("You said: $goal outline milestones");
+    } finally {
+      delete process.env.FAKE_CODEX_NO_GOALS;
     }
   });
 
@@ -3698,6 +3763,248 @@ rl.on("line", (line) => {
           },
         });
         expect(acpTools).toContainEqual({ title: "View assets/hero.png", step: { action: "read", target: "assets/hero.png" } });
+      } finally {
+        await acpSession.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Claude isolates parent_tool_use_id subagent streams from parent reply, mark, context, and todos", async () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "omg-subagent-claude-"));
+    try {
+      const claudeScript = path.join(temp, "sub-claude.mjs");
+      writeFileSync(
+        claudeScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request" && msg.request?.subtype === "initialize") {
+    return send({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: { commands: [], models: [] } } });
+  }
+  if (msg.type !== "user") return;
+  send({ type: "system", subtype: "init", session_id: "cl-parent" });
+  send({ type: "assistant", uuid: "parent-u1", message: { id: "m1", model: "claude-sonnet-4-6", usage: { input_tokens: 1000, output_tokens: 50 }, content: [{ type: "tool_use", id: "tu-agent", name: "Agent", input: { description: "Audit UI" } }] } });
+  // Interleaved subagent events carrying parent_tool_use_id must be isolated from text, mark, context, and todos.
+  send({ type: "stream_event", parent_tool_use_id: "tu-agent", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "SUBAGENT LEAK" } } });
+  send({ type: "assistant", parent_tool_use_id: "tu-agent", uuid: "sub-u9", message: { id: "m-sub", model: "claude-haiku-4-5", usage: { input_tokens: 12, output_tokens: 3 }, content: [{ type: "text", text: "SUBAGENT BODY" }, { type: "tool_use", id: "sub-todo", name: "TodoWrite", input: { todos: [{ content: "Sub todo", status: "in_progress" }] } }] } });
+  send({ type: "system", subtype: "compact_boundary", parent_tool_use_id: "tu-agent" });
+  send({ type: "user", parent_tool_use_id: "tu-agent", message: { content: [{ type: "tool_result", tool_use_id: "tu-agent", content: "WRONG SUB RESULT" }] } });
+  send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-agent", content: "Audit complete" }] } });
+  send({ type: "assistant", uuid: "parent-u2", message: { id: "m2", model: "claude-sonnet-4-6", usage: { input_tokens: 1200, output_tokens: 40 }, content: [{ type: "text", text: "Parent final reply" }] } });
+  send({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1200, output_tokens: 40 }, modelUsage: { "claude-sonnet-4-6": { contextWindow: 200000 } } });
+});
+`,
+      );
+      const claudeText: string[] = [];
+      const claudeMarks: string[] = [];
+      const claudeTodos: unknown[] = [];
+      const claudeTools: { id: string; status: string; step?: unknown; detail?: string }[] = [];
+      let claudeEnd!: (o: { usage?: { context?: { used: number; window: number } } }) => void;
+      const claudeDone = new Promise<{ usage?: { context?: { used: number; window: number } } }>((r) => (claudeEnd = r));
+      const claudeSession = claudeDriver({ command: [process.execPath, claudeScript] }).start(
+        { cwd: temp, env: { OMG_HOME: path.join(temp, "home") } },
+        {
+          session() {},
+          mark: (m) => claudeMarks.push(m),
+          text: (_id, d) => claudeText.push(d),
+          tool: (id, _title, status, detail, step) => claudeTools.push({ id, status, detail, step }),
+          todos: (_id, list) => claudeTodos.push(list),
+          confirm: async () => "no",
+          questions: async () => undefined,
+          ended: (o) => claudeEnd(o),
+          exited() {},
+        },
+      );
+      try {
+        claudeSession.send({ text: "go", images: [] });
+        const outcome = await claudeDone;
+        expect(claudeText.join("")).toBe("Parent final reply");
+        expect(claudeMarks).toEqual(["parent-u1", "parent-u2"]);
+        expect(claudeTodos).toEqual([]);
+        expect(outcome.usage?.context).toEqual({ used: 1240, window: 200000 });
+        expect(claudeTools).toEqual([
+          { id: "tu-agent", status: "running", detail: undefined, step: { action: "helper", target: "Audit UI" } },
+          { id: "tu-agent", status: "done", detail: "Audit complete", step: { action: "helper", target: "Audit UI" } },
+        ]);
+      } finally {
+        await claudeSession.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("Codex isolates foreign threads, keeps one helper across empty-receiver spawn and wait failure, and ignores unknown cross-turn notices", async () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "omg-subagent-codex-"));
+    try {
+      const codexScript = path.join(temp, "sub-codex.mjs");
+      writeFileSync(
+        codexScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let turn = 0;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "codex-test" } });
+  if (msg.method === "thread/start") return send({ id: msg.id, result: { thread: { id: "t-main" }, model: "gpt-5" } });
+  if (msg.method === "turn/start") {
+    turn++;
+    const turnId = "turn-" + turn;
+    send({ id: msg.id, result: { turn: { id: turnId } } });
+    send({ method: "turn/started", params: { threadId: "t-main", turn: { id: turnId } } });
+    if (turn === 1) {
+      // Real 0.172 order: spawnAgent starts with empty receiverThreadIds, then completes with receiver assigned, then wait reports errored.
+      send({ method: "item/started", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-spawn-1", tool: "spawnAgent", status: "inProgress", prompt: "Inspect shaders", receiverThreadIds: [], agentsStates: {} } } });
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-spawn-1", tool: "spawnAgent", status: "completed", prompt: "Inspect shaders", receiverThreadIds: ["t-sub-fail"], agentsStates: { "t-sub-fail": { status: "running" } } } } });
+      // Second helper tracked via subAgentActivity.
+      send({ method: "item/started", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-1", kind: "started", agentPath: "/root/explorer", agentThreadId: "t-sub-ok" } } });
+      // Foreign subagent thread traffic on same stdio must be ignored.
+      send({ method: "turn/started", params: { threadId: "t-sub-ok", turn: { id: "turn-sub" } } });
+      send({ method: "item/agentMessage/delta", params: { threadId: "t-sub-ok", itemId: "sub-msg", delta: "SUB LEAK" } });
+      send({ method: "thread/tokenUsage/updated", params: { threadId: "t-sub-ok", tokenUsage: { total: { inputTokens: 9999, outputTokens: 999, cachedInputTokens: 0 }, last: { inputTokens: 9999, outputTokens: 999, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+      send({ method: "turn/completed", params: { threadId: "t-sub-ok", turn: { id: "turn-sub", status: "completed" } } });
+      // wait completes with errored status for t-sub-fail; subAgentActivity completes for t-sub-ok.
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-wait-1", tool: "wait", status: "completed", receiverThreadIds: ["t-sub-fail"], agentsStates: { "t-sub-fail": { status: "errored", message: "shader crash" } } } } });
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-2", kind: "completed", agentPath: "/root/explorer", agentThreadId: "t-sub-ok" } } });
+      send({ method: "item/agentMessage/delta", params: { threadId: "t-main", itemId: "main-msg-1", delta: "Turn 1 done" } });
+      send({ method: "thread/tokenUsage/updated", params: { threadId: "t-main", tokenUsage: { total: { inputTokens: 200, outputTokens: 20, cachedInputTokens: 0 }, last: { inputTokens: 200, outputTokens: 20, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
+      send({ method: "turn/completed", params: { threadId: "t-main", turn: { id: turnId, status: "completed" } } });
+      return;
+    }
+    // Turn 2: unknown late subAgentActivity referencing turn-1 must be ignored rather than creating a phantom step in turn-2.
+    send({ method: "item/completed", params: { threadId: "t-main", turnId: "turn-1", item: { type: "subAgentActivity", id: "sa-late", kind: "completed", agentPath: "/root/ghost", agentThreadId: "t-ghost" } } });
+    send({ method: "item/agentMessage/delta", params: { threadId: "t-main", itemId: "main-msg-2", delta: "Turn 2 done" } });
+    send({ method: "turn/completed", params: { threadId: "t-main", turn: { id: turnId, status: "completed" } } });
+  }
+});
+`,
+      );
+      const codexText: string[] = [];
+      const codexTools: { id: string; status: string; detail?: string; step?: unknown }[] = [];
+      let finishTurn!: (o: { usage?: { input?: number } }) => void;
+      let turnDone = new Promise<{ usage?: { input?: number } }>((r) => (finishTurn = r));
+      const codexSession = codexDriver({ command: [process.execPath, codexScript] }).start(
+        { cwd: temp, env: { OMG_HOME: path.join(temp, "home") } },
+        {
+          session() {},
+          text: (_id, d) => codexText.push(d),
+          tool: (id, _title, status, detail, step) => codexTools.push({ id, status, detail, step }),
+          confirm: async () => "no",
+          questions: async () => undefined,
+          ended: (o) => finishTurn(o),
+          exited() {},
+        },
+      );
+      try {
+        codexSession.send({ text: "run 1", images: [] });
+        const outcome1 = await turnDone;
+        expect(codexText.join("")).toBe("Turn 1 done");
+        expect(outcome1.usage?.input).toBe(200);
+        // Exactly two distinct helper tool IDs: call-spawn-1 (failed via wait) and t-sub-ok (done via subAgentActivity).
+        const byId = new Map<string, { status: string; detail?: string; step?: unknown }>();
+        for (const entry of codexTools) byId.set(entry.id, entry);
+        expect(byId.size).toBe(2);
+        expect(byId.get("call-spawn-1")).toMatchObject({ status: "failed", detail: "shader crash", step: { action: "helper", target: "Inspect shaders" } });
+        expect([...byId.values()].find((entry) => (entry.step as { target?: string })?.target === "explorer")).toMatchObject({ status: "done" });
+
+        codexText.length = 0;
+        const countBeforeTurn2 = codexTools.length;
+        turnDone = new Promise((r) => (finishTurn = r));
+        codexSession.send({ text: "run 2", images: [] });
+        await turnDone;
+        expect(codexText.join("")).toBe("Turn 2 done");
+        expect(codexTools.length).toBe(countBeforeTurn2);
+      } finally {
+        await codexSession.close();
+      }
+    } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("ACP preserves helper roles across empty completion payloads, keeps text segments across known tool completions, and isolates cross-session approvals", async () => {
+    const temp = mkdtempSync(path.join(os.tmpdir(), "omg-subagent-acp-"));
+    try {
+      const acpScript = path.join(temp, "sub-acp.mjs");
+      writeFileSync(
+        acpScript,
+        `import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId;
+let pendingPerms = 2;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-parent" } });
+  if (msg.id === 99 || msg.id === 100) {
+    pendingPerms--;
+    if (pendingPerms === 0) return send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    promptId = msg.id;
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call", toolCallId: "shared-1", name: "edit_file", kind: "edit", status: "in_progress", title: "Edit secret.ts", rawInput: { path: "secret.ts" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Part A " } } } });
+    // Duplicate running update AND completion of already-known shared-1 must NOT split the streaming text segment.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "shared-1", name: "edit_file", kind: "edit", status: "in_progress", title: "Edit secret.ts", rawInput: { path: "secret.ts" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "shared-1", status: "completed", rawInput: {} } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Part B" } } } });
+    // invoke_subagent carries Role on start and empty rawInput: {} on completion; Role must be preserved.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call", toolCallId: "inv-1", name: "invoke_subagent", kind: "other", status: "in_progress", title: "Run invoke_subagent", rawInput: { Role: "Quick Echo", TypeName: "research" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "inv-1", status: "completed", rawInput: {} } } });
+    // Foreign sessionId and missing sessionId permission requests reusing toolCallId "shared-1" must NOT inherit secret.ts or offer always.
+    send({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { sessionId: "acp-child", toolCall: { toolCallId: "shared-1", title: "Child op", kind: "other" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "always", kind: "allow_always" }] } });
+    send({ jsonrpc: "2.0", id: 100, method: "session/request_permission", params: { toolCall: { toolCallId: "shared-1", title: "Unscoped op", kind: "other" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "always", kind: "allow_always" }] } });
+  }
+});
+`,
+      );
+      const acpTextSegments: { id: string; delta: string }[] = [];
+      const acpTools: { title: string; status: string; step?: unknown }[] = [];
+      const acpConfirms: { title: string; always: boolean; key?: string }[] = [];
+      let acpEnd!: (o: unknown) => void;
+      const acpDone = new Promise((r) => (acpEnd = r));
+      const acpSession = acpDriver(
+        { id: "antigravity", title: "Antigravity CLI", driver: "acp", command: process.execPath, args: [acpScript] },
+        { program: process.execPath },
+      ).start(
+        { cwd: temp, env: { OMG_HOME: path.join(temp, "home") } },
+        {
+          session() {},
+          text: (id, delta) => acpTextSegments.push({ id, delta }),
+          tool: (_id, title, status, _detail, step) => acpTools.push({ title, status, step }),
+          confirm: async (req) => {
+            acpConfirms.push({ title: req.title, always: req.always, key: req.key });
+            return "yes";
+          },
+          questions: async () => undefined,
+          ended: (o) => acpEnd(o),
+          exited() {},
+        },
+      );
+      try {
+        acpSession.send({ text: "check", images: [] });
+        await acpDone;
+        expect(new Set(acpTextSegments.map((s) => s.id)).size).toBe(1);
+        expect(acpTextSegments.map((s) => s.delta).join("")).toBe("Part A Part B");
+        expect(acpTools).toContainEqual({
+          title: "Started a helper: Quick Echo",
+          status: "done",
+          step: { action: "helper", name: "start", target: "Quick Echo" },
+        });
+        expect(acpConfirms).toEqual([
+          { title: "Child op", always: false, key: undefined },
+          { title: "Unscoped op", always: false, key: undefined },
+        ]);
       } finally {
         await acpSession.close();
       }

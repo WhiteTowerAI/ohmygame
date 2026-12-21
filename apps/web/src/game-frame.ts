@@ -7,18 +7,13 @@
 const PLAY_MODE_PARAM = "__omg_mode";
 const PLAY_STANDALONE_MODE = "standalone";
 
-export const COMMUNITY_IFRAME_ALLOW = "autoplay; fullscreen; gamepad; clipboard-write; web-share";
+export const GAME_IFRAME_ALLOW = "autoplay; fullscreen; gamepad; clipboard-write; web-share";
 export const GAME_IFRAME_SANDBOX =
   "allow-downloads allow-forms allow-modals allow-orientation-lock allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts";
 
 export const EXAMPLE_IFRAME_ALLOW = "autoplay; fullscreen; gamepad";
 export const EXAMPLE_IFRAME_SANDBOX =
   "allow-forms allow-modals allow-orientation-lock allow-pointer-lock allow-same-origin allow-scripts";
-
-/** Permissions Policy `allow` string for a local project preview iframe; camera/mic require explicit opt-in. */
-export function previewIframeAllow(allowMedia: boolean): string {
-  return allowMedia ? `${COMMUNITY_IFRAME_ALLOW}; camera; microphone` : COMMUNITY_IFRAME_ALLOW;
-}
 
 /** Whether a published community play URL belongs to an isolated `*.ohmygame.zone` origin (allowed in native game WebViews). */
 export function isNativeCommunityUrl(url: string): boolean {

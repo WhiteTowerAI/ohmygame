@@ -998,7 +998,7 @@ export class Chats {
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
     // A session started again without the conversation (chat_edit) is told it with the first message;
     // keep slash control commands (`/compact`, `/review`, …) clean without consuming handoff.
-    const control = isSlashControlCommand(text);
+    const control = isSlashControlCommand(text, chat.meta.agent);
     const handoff = control ? "" : (chat.meta.handoff ?? "");
     if (handoff) {
       chat.meta.handoff = null;
@@ -1024,7 +1024,7 @@ export class Chats {
         const interrupted = !control && Boolean(chat.meta.interrupted);
         if (interrupted) this.#clearInterrupted(chat);
         const interruptedNote = interrupted ? (text ? `\n\n${INTERRUPTED_NOTICE}` : INTERRUPTED_NOTICE) : "";
-        agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+        agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, rawText: text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
@@ -1961,8 +1961,13 @@ export class Chats {
         if (!visible) return;
         this.#clearRetrying(chat);
         if (!chat.open.has(id)) {
-          chat.open.set(id, "");
-          this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          const existing = chat.items.get(id);
+          if (existing?.kind === "agent") {
+            chat.open.set(id, existing.text);
+          } else {
+            chat.open.set(id, "");
+            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          }
         }
         const before = chat.open.get(id)!;
         const text = before + visible;
@@ -1999,31 +2004,31 @@ export class Chats {
       },
       tool: (item, title, status, detail, step) => {
         if (!live()) return;
-        this.#clearRetrying(chat);
-        this.#flush(chat);
         const id = ours(item);
-        if (status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
-        const started = chat.turn?.toolStarted.get(id);
-        if (status !== "running") chat.turn?.toolStarted.delete(id);
         const existing = chat.items.get(id);
+        // Once a non-generation tool has settled, a late or reordered `running` tick must never resurrect it or clear its detail.
+        if (existing?.kind === "tool" && !existing.generation && existing.status !== "running" && status === "running") return;
+        const late = Boolean(existing && (!chat.turn || !chat.turn.items.has(id)));
+        if (!late && status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
+        const started = !late ? chat.turn?.toolStarted.get(id) : undefined;
+        if (!late && status !== "running") chat.turn?.toolStarted.delete(id);
         const cleanDetail = detail ? stripEncodedMedia(detail) : undefined;
         const receipt = status !== "running" && cleanDetail && generationReceipt(step, cleanDetail);
         const job = receipt && this.#generationJob(chat, receipt);
         const prevFiles = !job && existing?.kind === "tool" ? (existing.files ?? []) : [];
-        const pending = !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
+        const pending = !late && !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
         const canMutateFiles = !step?.action || !READ_ONLY_STEP_ACTIONS.has(step.action);
         const produced =
-          !job && status === "done"
+          !late && !job && status === "done"
             ? producedMediaFiles(chat.project, step, cleanDetail, chat.turn?.startedAt, started, canMutateFiles && this.#hasVanishedTurnMedia(chat))
             : [];
-        const viewed = !job && status === "done" ? readImageFiles(chat.project, step) : [];
+        const viewed = !late && !job && status === "done" ? readImageFiles(chat.project, step) : [];
         const merged = uniqueLimited([...prevFiles, ...pending, ...produced, ...viewed], MAX_STEP_MEDIA);
         const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(cleanDetail ? { detail: shortened(cleanDetail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
         const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
-        const shouldReconcile = tool.files?.length || (status !== "running" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0);
+        const shouldReconcile = !late && (Boolean(tool.files?.length) || (status !== "running" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0));
         const changed = shouldReconcile ? (this.#reconcileTurnMedia(chat, tool) ?? tool) : tool;
-        if (changed.files?.length) chat.turn?.mediaItems.add(changed.id);
-        // Skip redundant identical running writes so noisy status ticks don't amplify `.jsonl` transcripts.
+        // Skip redundant identical running writes before flushing open text so noisy ticks never split or corrupt streaming replies.
         if (
           existing?.kind === "tool" &&
           existing.status === "running" &&
@@ -2034,11 +2039,17 @@ export class Chats {
           JSON.stringify(existing.step) === JSON.stringify(changed.step) &&
           JSON.stringify(existing.generation) === JSON.stringify(changed.generation)
         ) {
-          chat.turn?.progress(title);
+          if (!late) chat.turn?.progress(title);
           return;
         }
+        if (!late) {
+          this.#clearRetrying(chat);
+          // Only flush open streaming text when introducing a new tool item; updating an existing tool in place preserves streaming offsets.
+          if (!existing) this.#flush(chat);
+          if (changed.files?.length) chat.turn?.mediaItems.add(changed.id);
+        }
         this.#save(chat, changed);
-        chat.turn?.progress(title);
+        if (!late) chat.turn?.progress(title);
       },
       confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
       questions: (questions, options) => (live() ? this.askQuestions(chat, questions, options) : Promise.resolve(undefined)),
@@ -2295,8 +2306,13 @@ export class Chats {
       if (tail) {
         this.#clearRetrying(chat);
         if (!chat.open.has(id)) {
-          chat.open.set(id, "");
-          this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          const existing = chat.items.get(id);
+          if (existing?.kind === "agent") {
+            chat.open.set(id, existing.text);
+          } else {
+            chat.open.set(id, "");
+            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          }
         }
         chat.open.set(id, chat.open.get(id)! + tail);
       }
@@ -2322,8 +2338,8 @@ export class Chats {
   }
 
   #remember(chat: Chat, item: ChatItem): ChatItem {
-    // Late job updates must not appear as new activity in the next turn.
-    const late = item.kind === "tool" && item.generation && chat.items.has(item.id) && !chat.turn?.items.has(item.id);
+    // Late tool updates (such as settled generation jobs or prior-turn tools) must not appear as new activity in the next turn.
+    const late = item.kind === "tool" && chat.items.has(item.id) && !chat.turn?.items.has(item.id);
     chat.items.set(item.id, item);
     if (!late) {
       chat.turn?.items.set(item.id, item);

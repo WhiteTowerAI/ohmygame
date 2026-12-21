@@ -171,11 +171,13 @@ export function SkillBuilder({
   const [vendoring, setVendoring] = useState(false);
   const [addingSkill, setAddingSkill] = useState(false);
 
-  // Raw SKILL.md content for preview and inline editing.
+  // Raw SKILL.md content for preview and inline editing (draftOverride preserves unsaved edits across reloads).
   const [rawContent, setRawContent] = useState<string>();
-  const [draftContent, setDraftContent] = useState("");
+  const [draftOverride, setDraftOverride] = useState<string>();
   const [contentLoading, setContentLoading] = useState(false);
   const [contentError, setContentError] = useState<string>();
+  const contentSeq = useRef(0);
+  const prevFileKey = useRef<string | undefined>(undefined);
 
   const selected = useMemo(() => {
     if (!studio?.skills.length) return undefined;
@@ -183,42 +185,43 @@ export function SkillBuilder({
   }, [selectedName, studio]);
 
   const skillFilePath = selected ? `${selected.relative}/SKILL.md` : undefined;
-  const dirty = rawContent !== undefined && draftContent !== rawContent;
-  const dirtyRef = useRef(dirty);
-  dirtyRef.current = dirty;
+  const fileKey = skillFilePath ? `${root}\0${skillFilePath}` : undefined;
+  const draftContent = draftOverride ?? rawContent ?? "";
+  const dirty = draftOverride !== undefined && rawContent !== undefined && draftOverride !== rawContent;
 
   // Read SKILL.md whenever the selected skill or studio updates (without clobbering unsaved manual edits).
-  const loadContent = useCallback(
-    async (force = false) => {
-      if (!skillFilePath) {
-        setRawContent(undefined);
-        setDraftContent("");
-        return;
-      }
-      setContentLoading(true);
+  const loadContent = useCallback(async () => {
+    const seq = ++contentSeq.current;
+    if (!skillFilePath) {
+      setRawContent(undefined);
+      setContentLoading(false);
       setContentError(undefined);
-      try {
-        const res = await fetch(fileUrl(root, skillFilePath));
-        if (!res.ok) throw new Error(t("skillBuilder.readFailed"));
-        const text = await res.text();
-        setRawContent(text);
-        if (force || !dirtyRef.current) setDraftContent(text);
-      } catch (cause) {
-        setContentError(failure(cause));
-      } finally {
-        setContentLoading(false);
-      }
-    },
-    [root, skillFilePath],
-  );
+      return;
+    }
+    setContentLoading(true);
+    setContentError(undefined);
+    try {
+      const res = await fetch(fileUrl(root, skillFilePath));
+      if (seq !== contentSeq.current) return;
+      if (!res.ok) throw new Error(t("skillBuilder.readFailed"));
+      const text = await res.text();
+      if (seq !== contentSeq.current) return;
+      setRawContent(text);
+    } catch (cause) {
+      if (seq === contentSeq.current) setContentError(failure(cause));
+    } finally {
+      if (seq === contentSeq.current) setContentLoading(false);
+    }
+  }, [root, skillFilePath]);
 
   useEffect(() => {
-    void loadContent(true);
-  }, [skillFilePath, root]);
-
-  useEffect(() => {
-    if (studio && skillFilePath) void loadContent(false);
-  }, [studio, skillFilePath, loadContent]);
+    if (prevFileKey.current !== fileKey) {
+      prevFileKey.current = fileKey;
+      setRawContent(undefined);
+      setDraftOverride(undefined);
+    }
+    void loadContent();
+  }, [studio, fileKey, loadContent]);
 
   const failed = actionFailed ?? loadFailed;
   const working = Boolean(busy) || linking;
@@ -304,11 +307,13 @@ export function SkillBuilder({
 
   const saveEdit = async () => {
     if (!skillFilePath || !dirty) return;
+    const saved = draftContent;
     setBusy("save");
     setActionFailed(undefined);
     try {
-      await client.run("file_write", { path: skillFilePath, content: draftContent, ...(rawContent !== undefined ? { base: rawContent } : {}) });
-      setRawContent(draftContent);
+      await client.run("file_write", { path: skillFilePath, content: saved, ...(rawContent !== undefined ? { base: rawContent } : {}) });
+      setRawContent(saved);
+      setDraftOverride((current) => (current === saved ? undefined : current));
       toast({ title: t("skillBuilder.saved", { path: skillFilePath }) });
       await reload();
     } catch (cause) {
@@ -475,7 +480,7 @@ export function SkillBuilder({
                   <span className="plugins-mono">{skillFilePath}</span>
                   <div className="skill-builder-editor-actions">
                     <span className="plugins-note">{t("skillBuilder.editHint")}</span>
-                    <Button size="sm" variant="ghost" disabled={!dirty || working} onClick={() => setDraftContent(rawContent ?? "")}>
+                    <Button size="sm" variant="ghost" disabled={!dirty || working} onClick={() => setDraftOverride(undefined)}>
                       {t("skillBuilder.revert")}
                     </Button>
                     <Button
@@ -494,7 +499,7 @@ export function SkillBuilder({
                   rows={18}
                   value={draftContent}
                   aria-label={skillFilePath}
-                  onChange={(event) => setDraftContent(event.target.value)}
+                  onChange={(event) => setDraftOverride(event.target.value)}
                   onKeyDown={(event) => {
                     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
                       event.preventDefault();

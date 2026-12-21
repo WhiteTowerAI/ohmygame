@@ -193,6 +193,7 @@ export function createEngineServer(options: ServerOptions): Server {
       options.lan.reconcileIdle();
       // Kept before the phone gets its cookie, so an engine that restarts right after still knows it.
       await options.lan.devices.flush();
+      options.lan.notifyDevices();
       response.setHeader("set-cookie", options.lan.devices.cookie(token));
       return send(response, 200, { ok: true, device });
     }

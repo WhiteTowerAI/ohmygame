@@ -136,20 +136,29 @@ export function PublishDialog({
   onRenamed?: (renamed: { name: string; url: string }) => void;
 }) {
   const user = useUser();
+  const userId = user?.id;
   const targetSelectId = useId();
   const [preview, setPreview] = useState<Preview>();
   const [existingGames, setExistingGames] = useState<ExistingShare[]>([]);
   const [selectedGameId, setSelectedGameId] = useState("");
   const [switching, setSwitching] = useState(false);
-  const [title, setTitle] = useState(initialTitle ?? "");
-  const [description, setDescription] = useState(initialDescription ?? "");
+  // Optional draft overrides: untouched fields follow `preview`, while user edits survive background refreshes.
+  const [titleDraft, setTitleDraft] = useState<string | undefined>(initialTitle);
+  const [descriptionDraft, setDescriptionDraft] = useState<string | undefined>(initialDescription);
   // Changing a published game's details before publishing it again.
   const [editing, setEditing] = useState(initialEditing);
   const [published, setPublished] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const lookSeq = useRef(0);
+  const busyRef = useRef(false);
+  busyRef.current = Boolean(busy);
+  const selectedGameIdRef = useRef(selectedGameId);
+  selectedGameIdRef.current = selectedGameId;
+  const prevUserId = useRef<string | undefined>(undefined);
   const activeGameId = targetGameId || selectedGameId || undefined;
+  const title = titleDraft ?? preview?.title ?? "";
+  const description = descriptionDraft ?? preview?.description ?? "";
 
   // Without yes the engine only says what would go: nothing is built or uploaded.
   const look = useCallback(
@@ -170,13 +179,19 @@ export function PublishDialog({
     [client],
   );
   useEffect(() => {
-    if (!user) return;
+    if (!userId || busyRef.current) return;
+    const switchedAccount = prevUserId.current !== undefined && prevUserId.current !== userId;
+    prevUserId.current = userId;
+    if (switchedAccount) {
+      selectedGameIdRef.current = "";
+      setSelectedGameId("");
+      setExistingGames([]);
+    }
+    const nextTarget = switchedAccount ? targetGameId : (targetGameId || selectedGameIdRef.current || undefined);
     let active = true;
-    void look(targetGameId).then((data) => {
+    void look(nextTarget).then((data) => {
       if (!active || !data) return;
-      if (initialTitle === undefined) setTitle(data.title);
-      if (initialDescription === undefined) setDescription(data.description ?? "");
-      if (!targetGameId && !data.url) {
+      if (!nextTarget && !data.url) {
         // Offer existing cloud games so a re-cloned, exported or rebuilt project can update one instead of duplicating it.
         void engine
           .run("shares", {})
@@ -190,9 +205,10 @@ export function PublishDialog({
     return () => {
       active = false;
     };
-  }, [user, look, targetGameId]);
+  }, [userId, look, targetGameId]);
 
   const selectTarget = (nextId: string) => {
+    selectedGameIdRef.current = nextId;
     setSelectedGameId(nextId);
     setEditing(Boolean(nextId));
     setSwitching(true);
@@ -202,8 +218,8 @@ export function PublishDialog({
       if (lookSeq.current !== seq) return;
       setSwitching(false);
       if (!data) return;
-      setTitle(data.title);
-      setDescription(data.description ?? "");
+      setTitleDraft(undefined);
+      setDescriptionDraft(undefined);
     });
   };
 
@@ -218,6 +234,8 @@ export function PublishDialog({
       const result = data as { gameId?: string; title: string; description: string; name?: string; url: string; playUrl?: string };
       invalidateCommunityCache();
       setPreview((current) => current && { ...current, ...(result.gameId ? { gameId: result.gameId } : {}), title: result.title, description: result.description, ...(result.name ? { name: result.name } : {}), url: result.url, sharedAt: new Date().toISOString() });
+      setTitleDraft(undefined);
+      setDescriptionDraft(undefined);
       setEditing(false);
       setPublished(true);
       onPublished?.(result);
@@ -329,7 +347,7 @@ export function PublishDialog({
               maxLength={200}
               disabled={!!busy || switching}
               required
-              onChange={(event) => setTitle(event.target.value)}
+              onChange={(event) => setTitleDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && isComposing(event)) event.preventDefault();
               }}
@@ -337,7 +355,7 @@ export function PublishDialog({
           )}
         </Field>
         <Field label={t("share.description")}>
-          {(props) => <Textarea {...props} value={description} maxLength={2000} disabled={!!busy || switching} rows={4} placeholder={t("share.descriptionPlaceholder")} onChange={(event) => setDescription(event.target.value)} />}
+          {(props) => <Textarea {...props} value={description} maxLength={2000} disabled={!!busy || switching} rows={4} placeholder={t("share.descriptionPlaceholder")} onChange={(event) => setDescriptionDraft(event.target.value)} />}
         </Field>
         <PublishContentsReport preview={preview} />
         {!preview.url ? (
