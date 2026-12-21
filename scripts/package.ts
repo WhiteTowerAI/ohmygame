@@ -378,7 +378,7 @@ ${entries.join("\n")}
       model.kill();
       spawnSync(omgPath, ["stop", "--no-start"], { env });
       for (let tries = 0; tries < 100 && existsSync(path.join(env.OMG_HOME!, "run/endpoint.json")); tries++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-      rmSync(temp, { recursive: true, force: true });
+      rmSync(temp, { recursive: true, force: true, maxRetries: windows ? 10 : 0 });
       for (const folder of webkitData) if (!existed.has(folder)) rmSync(folder, { recursive: true, force: true, maxRetries: 10 });
     }
   }
