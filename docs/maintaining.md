@@ -73,10 +73,15 @@ the package by hand.
 1. In a `chore/<short-name>` PR into `dev`, set the version in
    `packages/engine/src/core/version.ts`, `crates/omg/Cargo.toml`, and the desktop
    shell's `apps/desktop/Cargo.toml` and `tauri.conf.json` (`scripts/release.ts`
-   checks all four against the tag), and add the
-   release's section to [CHANGELOG.md](../CHANGELOG.md):
-   `## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item
-   linking its PRs. Ordinary PRs do not update the changelog. List compat code
+   checks all four against the tag), add the
+   release's section to [CHANGELOG.md](../CHANGELOG.md)
+   (`## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item
+   linking its PRs), and add the release's curated multilingual highlights
+   (`en` and `zh-CN`; empty `highlights: []` for silent micro-hotfixes) to
+   `packages/engine/src/update/highlights.json`. `scripts/release.ts` validates
+   both files strictly, bundles `release-notes.json` into packaged engines, and
+   renders the GitHub Release body via `--notes-file`. Ordinary PRs do not
+   update the changelog. List compat code
    that is due with `git grep -n "compat:"` and remove it first; `bun run lint`
    fails once a marker's version is out.
 2. Check the candidate: `bun run check`, `bun run bench`, and the parts that

@@ -22,7 +22,8 @@ import { netFetch, fetchErrorReason } from "../core/network.ts";
 import { TAR, tarFailure, tarPath } from "../core/process.ts";
 import { readStored, writeStored } from "../core/stored.ts";
 import { verifyMinisignFile } from "./minisign.ts";
-import { compareVersion, type UpdateChangedEvent } from "@omg/protocol";
+import { releaseNotesEntry } from "./notes.ts";
+import { compareVersion, type UpdateActivityStatus, type UpdateChangedEvent, type UpdateCheckStatus } from "@omg/protocol";
 
 /** Where packages come from without update.url: OhMyGame's mirror, then the latest GitHub release if it can't be reached. */
 export const DEFAULT_DOWNLOADS = ["https://updates.ohmygame.ai/desktop/omg/latest", "https://github.com/WhiteTowerAI/ohmygame/releases/latest/download"];
@@ -235,14 +236,26 @@ function inFolder(source: string, name: string): string {
   return file;
 }
 
-async function streamResponse(response: Response, label: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void, onChunk?: () => void): Promise<void> {
+async function streamResponse(
+  response: Response,
+  label: string,
+  target: string,
+  signal?: AbortSignal,
+  onProgress?: (fraction: number | undefined) => void,
+  onChunk?: () => void,
+): Promise<void> {
   const total = Number(response.headers.get("content-length")) || 0;
   let received = 0;
+  let notifiedUnknown = false;
   const counting = new Transform({
     transform(chunk: Buffer, _encoding, done) {
       onChunk?.();
       received += chunk.length;
       if (total) onProgress?.(Math.min(received / total, 1));
+      else if (!notifiedUnknown) {
+        notifiedUnknown = true;
+        onProgress?.(undefined);
+      }
       done(null, chunk);
     },
   });
@@ -251,7 +264,7 @@ async function streamResponse(response: Response, label: string, target: string,
 }
 
 /** Downloads an exact URL with connect and per-chunk stall timeouts. */
-async function fetchUrlToFile(url: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void, timeoutMs = DOWNLOAD_STALL_TIMEOUT_MS): Promise<void> {
+async function fetchUrlToFile(url: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number | undefined) => void, timeoutMs = DOWNLOAD_STALL_TIMEOUT_MS): Promise<void> {
   const timeout = withTimeout(signal, timeoutMs);
   try {
     const response = await downloadUrl(url, timeout.signal);
@@ -267,7 +280,7 @@ async function fetchUrlToFile(url: string, target: string, signal?: AbortSignal,
 }
 
 /** A file from the download place: fetched (saying how much of it has come, when its size is known), or read from a folder. */
-async function fetchFile(source: string, name: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number) => void, timeoutMs = DOWNLOAD_STALL_TIMEOUT_MS): Promise<void> {
+async function fetchFile(source: string, name: string, target: string, signal?: AbortSignal, onProgress?: (fraction: number | undefined) => void, timeoutMs = DOWNLOAD_STALL_TIMEOUT_MS): Promise<void> {
   if (!isUrl(source)) return copyFile(inFolder(source, name), target);
   await fetchUrlToFile(`${source.replace(/\/+$/, "")}/${name}`, target, signal, onProgress, timeoutMs);
 }
@@ -424,8 +437,8 @@ async function stageFromSource(
   parent: string,
   source: string,
   signal?: AbortSignal,
-  onProgress?: (fraction: number) => void,
-  options: { verifyCodesign?: boolean; timeoutMs?: number } = {},
+  onProgress?: (fraction: number | undefined) => void,
+  options: { verifyCodesign?: boolean; timeoutMs?: number; onPhase?: (phase: "downloading" | "verifying", version: string) => void } = {},
 ): Promise<Staged> {
   const macApp = isMacApp(root);
   const name = packageName();
@@ -444,6 +457,7 @@ async function stageFromSource(
     if (macApp) {
       const manifest = await readMacManifest(source, signal, metadataTimeoutMs);
       version = manifest.version;
+      options.onPhase?.("downloading", version);
       const archive = path.join(folder, "update.app.tar.gz");
       // Prefer an immutable same-origin versioned URL when the manifest gives one (R2), otherwise download from the
       // answering source directly (GitHub Releases fallback or local test server/folder).
@@ -462,6 +476,7 @@ async function stageFromSource(
       }
       if (!downloaded) await fetchFile(source, manifest.file, archive, signal, onProgress, downloadTimeoutMs);
 
+      options.onPhase?.("verifying", version);
       const expectedSha =
         manifest.entry.sha256?.trim().toLowerCase() ||
         (await readText(source, `${manifest.file}.sha256`, signal, metadataTimeoutMs)
@@ -493,9 +508,11 @@ async function stageFromSource(
       if (process.platform === "darwin" && options.verifyCodesign !== false) await verifyCodesign(bundle);
     } else {
       version = assertValidVersion(await readText(source, `${name}.version`, signal, metadataTimeoutMs), `${name}.version`);
+      options.onPhase?.("downloading", version);
       const artifact = fromSetup ? setupName(version) : `${name}.tar.gz`;
       const file = path.join(folder, fromSetup ? "setup.exe" : artifact);
       await fetchFile(source, artifact, file, signal, onProgress, downloadTimeoutMs);
+      options.onPhase?.("verifying", version);
       const expected = (await readText(source, `${artifact}.sha256`, signal, metadataTimeoutMs)).split(/\s+/)[0]?.toLowerCase();
       if (!expected || !/^[0-9a-f]{64}$/.test(expected) || (await sha256(file)) !== expected) {
         throw new EngineError("failed", "The download is damaged (its SHA-256 doesn't match). Nothing was changed.");
@@ -523,8 +540,8 @@ export async function stageUpdate(
   root: string,
   source: string | readonly string[],
   signal?: AbortSignal,
-  onProgress?: (fraction: number) => void,
-  options: { verifyCodesign?: boolean; timeoutMs?: number } = {},
+  onProgress?: (fraction: number | undefined) => void,
+  options: { verifyCodesign?: boolean; timeoutMs?: number; onPhase?: (phase: "downloading" | "verifying", version: string) => void } = {},
 ): Promise<Staged> {
   const candidates = typeof source === "string" ? [source] : [...source];
   if (!candidates.length) throw new EngineError("invalid_input", "No update source configured.");
@@ -673,7 +690,15 @@ export function updateEntries(options: {
   verifyCodesign?: boolean;
   /** Test hook: override backoff delays (ms) for transient startup offline update-check retries. */
   startupRetryDelaysMs?: readonly number[];
-}): { entries: Entry[]; available: () => string | undefined; downloaded: () => string | undefined; installOnExit(): Promise<void>; stop(): void } {
+}): {
+  entries: Entry[];
+  available: () => string | undefined;
+  downloaded: () => string | undefined;
+  check: () => UpdateCheckStatus;
+  activity: () => UpdateActivityStatus | undefined;
+  installOnExit(): Promise<void>;
+  stop(): void;
+} {
   const { config, root } = options;
   const macApp = isMacApp(root);
   const current = installedVersion(root);
@@ -714,6 +739,16 @@ export function updateEntries(options: {
   };
   let available: string | undefined;
   let foundSource: string | undefined;
+  const savedAtStart = root && !process.env.OMG_NO_UPDATE_CHECK ? readCheckState().value : undefined;
+  let lastCheckedAt: number | undefined = savedAtStart?.checkedAt;
+  let checkStatus: UpdateCheckStatus = !root
+    ? { state: "source" }
+    : process.env.OMG_NO_UPDATE_CHECK
+      ? { state: "disabled" }
+      : savedAtStart
+        ? { state: "checked", checkedAt: savedAtStart.checkedAt }
+        : { state: "unknown" };
+  let activity: UpdateActivityStatus | undefined;
   // A download an earlier run of the engine made and didn't put in place; once applied, reclaim it.
   let staged = root ? findStaged(root) : undefined;
   if (staged && !newer(staged.version, current)) {
@@ -729,30 +764,80 @@ export function updateEntries(options: {
     controller?.abort();
     if (running) await running.catch(() => {});
   };
-  /** A staged download is only offered as ready while no newer release has superseded it. */
-  const effectiveDownloaded = (nextAvailable: string | undefined, nextStaged: Staged | undefined): string | undefined =>
-    nextStaged && (!nextAvailable || !newer(nextAvailable, nextStaged.version)) ? nextStaged.version : undefined;
-  const offer = (next: { available: string | undefined; staged: Staged | undefined }) => {
+  /** A staged download is only offered as ready while it is on disk, from an active source, newer than current, and not superseded by a newer release. */
+  const usableStaged = (nextAvailable: string | undefined, nextStaged: Staged | undefined): Staged | undefined => {
+    if (!nextStaged || !existsSync(nextStaged.folder)) return undefined;
+    if (!newer(nextStaged.version, current)) return undefined;
+    if (nextStaged.source && !sources().includes(nextStaged.source)) return undefined;
+    if (nextAvailable && newer(nextAvailable, nextStaged.version)) return undefined;
+    return nextStaged;
+  };
+  const effectiveDownloaded = (nextAvailable: string | undefined, nextStaged: Staged | undefined): string | undefined => usableStaged(nextAvailable, nextStaged)?.version;
+  const emitChanged = () => {
+    const downloaded = effectiveDownloaded(available, staged);
+    options.changed({ ...(available ? { available } : {}), ...(downloaded ? { downloaded } : {}) });
+  };
+  const setCheckStatus = (next: UpdateCheckStatus): boolean => {
+    const changed = next.state !== checkStatus.state || next.checkedAt !== checkStatus.checkedAt || next.reason !== checkStatus.reason;
+    checkStatus = next;
+    return changed;
+  };
+  const setActivity = (next: UpdateActivityStatus | undefined, notify = false) => {
+    const changed =
+      next?.phase !== activity?.phase ||
+      next?.targetVersion !== activity?.targetVersion ||
+      next?.fraction !== activity?.fraction ||
+      next?.waitingFor !== activity?.waitingFor;
+    activity = next;
+    if (notify && changed) emitChanged();
+  };
+  const offer = (next: { available: string | undefined; staged: Staged | undefined }, forceNotify = false) => {
     const beforeDownloaded = effectiveDownloaded(available, staged);
     const afterDownloaded = effectiveDownloaded(next.available, next.staged);
     const changed = next.available !== available || afterDownloaded !== beforeDownloaded;
     available = next.available;
     staged = next.staged;
-    if (changed) options.changed({ ...(available ? { available } : {}), ...(afterDownloaded ? { downloaded: afterDownloaded } : {}) });
+    if (changed || forceNotify) emitChanged();
   };
   const stageInBackground = () => {
     if (!root || config.get("update.auto").value !== "on" || !available || !foundSource || installing || autoDownload) return;
     if (staged?.version === available && staged.source === foundSource && existsSync(staged.folder)) return;
     const candidates = orderedSources(foundSource);
+    const targetVersion = available;
     const controller = new AbortController();
     autoDownload = controller;
-    const work = stageUpdate(root, candidates, controller.signal, undefined, options.verifyCodesign === false ? { verifyCodesign: false } : {})
+    let lastReportedPct = -1;
+    setActivity({ phase: "downloading", targetVersion }, true);
+    const work = stageUpdate(
+      root,
+      candidates,
+      controller.signal,
+      (fraction) => {
+        if (controller.signal.aborted) return;
+        if (fraction === undefined) {
+          if (activity?.fraction !== undefined) setActivity({ phase: "downloading", targetVersion }, true);
+          return;
+        }
+        const pct = Math.floor(fraction * 100);
+        if (pct >= lastReportedPct + 5 || pct === 100) {
+          lastReportedPct = pct;
+          setActivity({ phase: "downloading", targetVersion, fraction: pct / 100 }, true);
+        }
+      },
+      {
+        ...(options.verifyCodesign === false ? { verifyCodesign: false } : {}),
+        onPhase: (phase, version) => {
+          if (!controller.signal.aborted) setActivity({ phase, targetVersion: version }, true);
+        },
+      },
+    )
       .then((ready) => {
         if (controller.signal.aborted || config.get("update.auto").value !== "on" || !newer(ready.version, current) || (ready.source && !sources().includes(ready.source))) {
           void rm(ready.folder, { recursive: true, force: true }).catch(() => {});
           return;
         }
         if (ready.source) foundSource = ready.source;
+        setActivity(undefined, false);
         offer({ available: ready.version, staged: ready });
       })
       .catch((cause) => {
@@ -762,6 +847,7 @@ export function updateEntries(options: {
         if (autoDownload === controller) {
           autoDownload = undefined;
           autoPromise = undefined;
+          if (!installing && activity) setActivity(undefined, true);
         }
       });
     autoPromise = work;
@@ -779,17 +865,23 @@ export function updateEntries(options: {
   const isTransientCheckError = (cause: unknown): boolean => (cause instanceof EngineError ? cause.code === "unavailable" && cause.retryable : true);
   const look = async (startupRetryIndex?: number) => {
     if (stopped) return;
+    setCheckStatus({ state: "checking", ...(lastCheckedAt ? { checkedAt: lastCheckedAt } : {}) });
     try {
       const found = await newest(sources(), checkAbort.signal, { macApp });
       if (stopped) return;
       clearRetry();
       foundSource = found.source;
+      const checkedAt = Date.now();
+      lastCheckedAt = checkedAt;
       const later = newer(found.version, current);
-      saveCheckState({ checkedAt: Date.now(), source: found.source, ...(later ? { available: found.version } : {}) });
-      offer({ available: later ? found.version : undefined, staged });
+      saveCheckState({ checkedAt, source: found.source, ...(later ? { available: found.version } : {}) });
+      const checkChanged = setCheckStatus({ state: "checked", checkedAt });
+      offer({ available: later ? found.version : undefined, staged }, checkChanged);
       stageInBackground();
     } catch (cause) {
       if (stopped || checkAbort.signal.aborted) return;
+      const reason = cause instanceof EngineError ? (cause.reason ?? cause.code) : "unavailable";
+      if (setCheckStatus({ state: "failed", ...(lastCheckedAt ? { checkedAt: lastCheckedAt } : {}), reason })) emitChanged();
       options.log(`update check: ${cause instanceof Error ? cause.message : String(cause)}`);
       if (startupRetryIndex !== undefined && startupRetryIndex < retryDelays.length && isTransientCheckError(cause)) {
         clearRetry();
@@ -823,7 +915,7 @@ export function updateEntries(options: {
     timer.unref();
   };
   if (root && !process.env.OMG_NO_UPDATE_CHECK) {
-    const saved = readCheckState().value;
+    const saved = savedAtStart;
     const elapsed = saved ? Date.now() - saved.checkedAt : Infinity;
     const recent = elapsed >= 0 && elapsed < STARTUP_CHECK_COOLDOWN_MS && (!saved?.source || sources().includes(saved.source));
     if (recent) {
@@ -849,35 +941,54 @@ export function updateEntries(options: {
     agents: false,
     localOnly: true,
     summary: "Update omg to the newest version",
-    description: `Downloads the newest package for this computer from where install.sh does (the update.url setting; OhMyGame's mirror, else the latest GitHub release, by default), checks its SHA-256 and puts it in place of this one once nothing else is running (it waits for chats and generations to finish); the engine then starts again with it. --download only downloads it, to put in place later. --check only says whether there is one. Your games and settings stay as they are.`,
+    description: `Downloads the newest package for this computer from where install.sh does (the update.url setting; OhMyGame's mirror, else the latest GitHub release, by default), checks its SHA-256 and puts it in place of this one once nothing else is running (it waits for chats and generations to finish); the engine then starts again with it. --download only downloads it, to put in place later. --check only says whether there is one. --expected-version pins the target version so a newer release does not silently replace what you chose. Your games and settings stay as they are.`,
     risk: "write",
     scope: "global",
     input: Type.Object({
       check: Type.Boolean({ default: false, description: "Only say whether a newer version is there" }),
       download: Type.Boolean({ default: false, description: "Only download it, to put in place later" }),
+      expectedVersion: Type.Optional(Type.String({ maxLength: 80, description: "Only download or install this exact version" })),
     }),
     async run(input, context) {
       const install = !input.check && !input.download;
+      const expected = input.expectedVersion ? assertValidVersion(input.expectedVersion, "expectedVersion") : undefined;
+      const pinnedStaged =
+        install && expected && staged && staged.version === expected && existsSync(staged.folder) && (!staged.source || sources().includes(staged.source)) && newer(staged.version, current)
+          ? staged
+          : undefined;
       let found: { version: string; source: string } | undefined;
-      try {
-        found = await newest(sources(), context.signal, { macApp });
-      } catch (cause) {
-        // Offline, with a whole download here: that goes in place.
-        if (!install || !root || !staged || !existsSync(staged.folder)) throw cause;
+      if (!pinnedStaged) {
+        if (root) setCheckStatus({ state: "checking", ...(lastCheckedAt ? { checkedAt: lastCheckedAt } : {}) });
+        try {
+          found = await newest(sources(), context.signal, { macApp });
+        } catch (cause) {
+          if (root) {
+            const reason = cause instanceof EngineError ? (cause.reason ?? cause.code) : "unavailable";
+            setCheckStatus({ state: "failed", ...(lastCheckedAt ? { checkedAt: lastCheckedAt } : {}), reason });
+          }
+          // Offline, with a whole download here: that goes in place.
+          if (!install || !root || !staged || !existsSync(staged.folder)) throw cause;
+        }
       }
-      const latest = found?.version ?? staged!.version;
+      const latest = pinnedStaged?.version ?? found?.version ?? staged!.version;
       const later = newer(latest, current);
       if (found) {
         clearRetry();
         foundSource = found.source;
-        saveCheckState({ checkedAt: Date.now(), source: found.source, ...(later ? { available: found.version } : {}) });
+        const checkedAt = Date.now();
+        lastCheckedAt = checkedAt;
+        saveCheckState({ checkedAt, source: found.source, ...(later ? { available: found.version } : {}) });
+        if (root) setCheckStatus({ state: "checked", checkedAt });
       }
-      offer({ available: later ? latest : undefined, staged });
+      if (!pinnedStaged) offer({ available: later ? latest : undefined, staged });
       if (input.check || !later) {
         if (input.check && later) stageInBackground();
         const readyVersion = effectiveDownloaded(available, staged);
         const text = later ? `omg ${latest} is available (this is ${current}). \`omg update\` installs it.` : `omg ${current} is the newest version.`;
         return { text, data: { current, latest, available: later, installed: Boolean(root), ...(readyVersion ? { downloaded: readyVersion } : {}) } };
+      }
+      if (expected && latest !== expected) {
+        throw new EngineError("conflict", `Expected omg ${expected}, but the update source offers ${latest}. Check for updates again to confirm.`, { reason: "version_changed" });
       }
       if (!root) throw new EngineError("invalid_input", `omg ${latest} is available, but this engine runs from the source repository; update that with git, or install the package with install.sh.`);
       if (macApp) {
@@ -888,46 +999,77 @@ export function updateEntries(options: {
       installing = true;
       try {
         await stopAutoDownload();
-        if (found && (staged?.version !== latest || (staged.source && staged.source !== found.source) || !existsSync(staged.folder))) {
+        if (!pinnedStaged && found && (staged?.version !== latest || (staged.source && staged.source !== found.source) || !existsSync(staged.folder))) {
           offer({ available, staged: undefined });
           let shown = -1;
-          context.progress(`Downloading omg ${latest}`, 0);
+          setActivity({ phase: "downloading", targetVersion: latest }, false);
+          context.progress(`Downloading omg ${latest}`);
           const downloaded = await stageUpdate(
             root,
             orderedSources(found.source),
             context.signal,
             (fraction) => {
+              if (fraction === undefined) {
+                setActivity({ phase: "downloading", targetVersion: latest }, false);
+                return;
+              }
               const percent = Math.floor(fraction * 100);
-              if (percent !== shown) context.progress(`Downloading omg ${latest}`, (shown = percent) / 100);
+              if (percent !== shown) {
+                shown = percent;
+                setActivity({ phase: "downloading", targetVersion: latest, fraction: percent / 100 }, false);
+                context.progress(`Downloading omg ${latest}`, percent / 100);
+              }
             },
-            options.verifyCodesign === false ? { verifyCodesign: false } : {},
+            {
+              ...(options.verifyCodesign === false ? { verifyCodesign: false } : {}),
+              onPhase: (phase, version) => {
+                setActivity({ phase, targetVersion: version }, false);
+                if (phase === "verifying") context.progress(`Verifying omg ${version}`);
+              },
+            },
           );
           if (!newer(downloaded.version, current)) {
             await rm(downloaded.folder, { recursive: true, force: true }).catch(() => {});
             throw new EngineError("failed", `Update source served version ${downloaded.version}, which is not newer than ${current}. Nothing was changed.`);
           }
+          if (expected && downloaded.version !== expected) {
+            await rm(downloaded.folder, { recursive: true, force: true }).catch(() => {});
+            throw new EngineError("conflict", `Expected omg ${expected}, but the downloaded package is ${downloaded.version}. Nothing was changed.`, { reason: "version_changed" });
+          }
           if (downloaded.source) foundSource = downloaded.source;
+          setActivity(undefined, false);
           offer({ available: downloaded.version, staged: downloaded });
         }
-        if (input.download) return { text: `Downloaded omg ${staged?.version ?? latest}. \`omg update\` puts it in place and starts the engine again.`, data: { current, latest: staged?.version ?? latest, downloaded: staged?.version ?? latest } };
-        if (!staged || !newer(staged.version, current)) throw new EngineError("failed", `Staged update is not newer than ${current}. Nothing was changed.`);
+        if (input.download) {
+          setActivity(undefined, false);
+          return { text: `Downloaded omg ${staged?.version ?? latest}. \`omg update\` puts it in place and starts the engine again.`, data: { current, latest: staged?.version ?? latest, downloaded: staged?.version ?? latest } };
+        }
+        const targetStaged = pinnedStaged ?? staged;
+        if (!targetStaged || !newer(targetStaged.version, current)) throw new EngineError("failed", `Staged update is not newer than ${current}. Nothing was changed.`);
+        if (expected && targetStaged.version !== expected) {
+          throw new EngineError("conflict", `Expected omg ${expected}, but the staged package is ${targetStaged.version}. Nothing was changed.`, { reason: "version_changed" });
+        }
         // Chats and generations finish first: their programs run from the package being replaced. From the moment
         // none runs, none starts until the engine has stopped.
         for (let running = options.others(context.jobId); running > 0; running = options.others(context.jobId)) {
+          setActivity({ phase: "waiting", targetVersion: targetStaged.version, waitingFor: running }, false);
           context.progress(`Waiting for ${running} running task${running === 1 ? "" : "s"} to finish`);
           await new Promise((resolve) => setTimeout(resolve, 1000));
           context.signal.throwIfAborted();
         }
-        options.hold(`OhMyGame is updating to ${latest} and starts again in a moment.`);
-        context.progress(`Installing omg ${latest}`);
+        options.hold(`OhMyGame is updating to ${targetStaged.version} and starts again in a moment.`);
+        setActivity({ phase: "installing", targetVersion: targetStaged.version }, false);
+        context.progress(`Installing omg ${targetStaged.version}`);
         let version: string;
         const managedBySetup = bySetup(root);
         try {
-          version = await installStaged(root, staged!, managedBySetup ? { afterPid: process.pid, restart: true, ...(options.home ? { home: options.home } : {}) } : {});
+          version = await installStaged(root, targetStaged, managedBySetup ? { afterPid: process.pid, restart: true, ...(options.home ? { home: options.home } : {}) } : {});
         } catch (cause) {
           options.hold(undefined);
+          setActivity(undefined, false);
           throw cause;
         }
+        setActivity({ phase: "restarting", targetVersion: version }, false);
         offer({ available: undefined, staged: undefined });
         // For Windows installer copies, the installer waits for this process to stop and then reopens the desktop app
         // (if it was running) or restarts the engine (`omg status`) for CLI/browser users.
@@ -935,23 +1077,28 @@ export function updateEntries(options: {
         // After the answer is on its way.
         setTimeout(options.stop, 300).unref();
         return { text: `Updated omg ${current} → ${version}. The engine starts again with it.`, data: { current, latest: version, updated: true } };
+      } catch (cause) {
+        setActivity(undefined, false);
+        throw cause;
       } finally {
         installing = false;
       }
     },
   });
   return {
-    entries: [entry],
+    entries: [entry, releaseNotesEntry({ root })],
     available: () => available,
     downloaded: () => effectiveDownloaded(available, staged),
+    check: () => checkStatus,
+    activity: () => activity,
     async installOnExit() {
       await stopAutoDownload();
-      if (!root || installing || config.get("update.auto").value !== "on" || !staged || !existsSync(staged.folder)) return;
-      if (!newer(staged.version, current)) return;
-      if (staged.source && !sources().includes(staged.source)) return;
+      if (!root || installing || config.get("update.auto").value !== "on") return;
+      const ready = usableStaged(available, staged);
+      if (!ready) return;
       installing = true;
       try {
-        const version = await installStaged(root, staged, bySetup(root) ? { afterPid: process.pid, restart: false, ...(options.home ? { home: options.home } : {}) } : {});
+        const version = await installStaged(root, ready, bySetup(root) ? { afterPid: process.pid, restart: false, ...(options.home ? { home: options.home } : {}) } : {});
         staged = undefined;
         available = undefined;
         options.log(`auto-update installed omg ${version} on exit`);

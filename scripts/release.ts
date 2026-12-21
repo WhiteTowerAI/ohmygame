@@ -17,6 +17,7 @@ import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
+import { buildRepoReleaseNotes, writeGithubReleaseBody } from "./release-notes.ts";
 import { setupName } from "./setup.ts";
 
 const PLATFORMS = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-x64"];
@@ -42,9 +43,15 @@ function versionOf(tag: string | undefined): string {
 
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
-function collect(folder: string, version: string, platforms: string[], macUpdateBase: string | undefined) {
+function collect(folder: string, version: string, platforms: string[], macUpdateBase: string | undefined, githubBodyFile: string | undefined) {
   if (macUpdateBase !== undefined && !macUpdateBase.startsWith("https://")) {
     fail("--mac-update-base must be an HTTPS URL.");
+  }
+  try {
+    if (githubBodyFile) writeGithubReleaseBody(path.resolve(githubBodyFile), version);
+    else buildRepoReleaseNotes(version, { strict: true });
+  } catch (cause) {
+    fail(cause instanceof Error ? cause.message : String(cause));
   }
   const mac: Record<string, { file: string; sha256: string; url?: string; signature?: string }> = {};
   const sums: string[] = [];
@@ -114,10 +121,24 @@ function collect(folder: string, version: string, platforms: string[], macUpdate
 }
 
 {
-  const { values, positionals } = parseArgs({ allowPositionals: true, options: { tag: { type: "string" }, out: { type: "string" }, platforms: { type: "string" }, "mac-update-base": { type: "string" } } });
+  const { values, positionals } = parseArgs({
+    allowPositionals: true,
+    options: {
+      tag: { type: "string" },
+      out: { type: "string" },
+      platforms: { type: "string" },
+      "mac-update-base": { type: "string" },
+      "github-body": { type: "string" },
+    },
+  });
   const [command, folder] = positionals;
   if (command === "package") {
     const version = versionOf(values.tag);
+    try {
+      buildRepoReleaseNotes(version, { strict: true });
+    } catch (cause) {
+      fail(cause instanceof Error ? cause.message : String(cause));
+    }
     const out = values.out ?? path.join(repo, "dist");
     const args = ["scripts/package.ts", "--version", version, ...(values.out ? ["--out", values.out] : []), ...(process.platform === "win32" ? ["--desktop"] : [])];
     const result = spawnSync(process.execPath, args, { cwd: repo, stdio: "inherit" });
@@ -128,7 +149,7 @@ function collect(folder: string, version: string, platforms: string[], macUpdate
     }
     process.exit(0);
   } else if (command === "collect" && folder) {
-    collect(path.resolve(folder), versionOf(values.tag), values.platforms ? values.platforms.split(",") : PLATFORMS, values["mac-update-base"]);
+    collect(path.resolve(folder), versionOf(values.tag), values.platforms ? values.platforms.split(",") : PLATFORMS, values["mac-update-base"], values["github-body"]);
   } else {
     fail("use `release package --tag vX.Y.Z [--out dir]` or `release collect <folder> --tag vX.Y.Z [--platforms a,b]`.");
   }

@@ -1,3 +1,4 @@
+import type { UpdateActivityStatus, UpdateCheckStatus } from "@omg/protocol";
 import { useEffect, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
@@ -12,12 +13,17 @@ import { resolveUpdateState, type Update } from "./update-state.ts";
  */
 
 let update: Update = { state: "none" };
+let updateCheck: UpdateCheckStatus | undefined;
 let running = "";
 /** The engine's version when the page first asked: a different one means it was updated, so the page loads again. */
 let known = "";
 let watching = false;
 let relaunching = false;
 const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const listener of Array.from(listeners)) listener();
+}
 
 function reloadUpdatedApp(): void {
   if (relaunching) return;
@@ -31,20 +37,34 @@ function reloadUpdatedApp(): void {
 
 function set(next: Update): void {
   update = next;
+  // Only hold the disconnected banner during actual package replacement & restart, never while waiting on active chats.
   setEngineUpdateHold(next.state === "installing");
-  for (const listener of Array.from(listeners)) listener();
+  notify();
 }
 
 async function read(force = false): Promise<string | undefined> {
   const status = (await engine.run("status", {}).catch(() => undefined))?.data as
-    | { engineVersion?: string; updateAvailable?: string; updateDownloaded?: string }
+    | {
+        engineVersion?: string;
+        updateAvailable?: string;
+        updateDownloaded?: string;
+        updateCheck?: UpdateCheckStatus;
+        updateActivity?: UpdateActivityStatus;
+      }
     | undefined;
   if (!status?.engineVersion) return undefined;
+  updateCheck = status.updateCheck;
   known ||= status.engineVersion;
-  if (status.engineVersion !== known) reloadUpdatedApp();
+  if (status.engineVersion !== known) {
+    reloadUpdatedApp();
+    return status.engineVersion;
+  }
   // A failure stays until tried again or re-checked from Settings › About.
-  else if (running || (!force && update.state === "error")) return status.engineVersion;
-  else set(resolveUpdateState(status));
+  if (running || (!force && update.state === "error")) {
+    notify();
+    return status.engineVersion;
+  }
+  set(resolveUpdateState(status));
   return status.engineVersion;
 }
 
@@ -59,39 +79,69 @@ function watch(): void {
     const data = event.data as { entry?: string; progress?: { message: string; fraction?: number } };
     if (data.entry !== "update") return;
     if (event.type === "job.progress" && data.progress) {
-      set(data.progress.fraction === undefined ? { state: "installing", message: data.progress.message } : { state: "downloading", percent: Math.round(data.progress.fraction * 100) });
+      const msg = data.progress.message;
+      const version = "version" in update ? update.version : undefined;
+      if (data.progress.fraction !== undefined) {
+        set({ state: "downloading", percent: Math.round(data.progress.fraction * 100), ...(version ? { version } : {}) });
+      } else if (/^Downloading\b/i.test(msg)) {
+        set({ state: "downloading", ...(version ? { version } : {}) });
+      } else if (/^Verifying\b/i.test(msg)) {
+        set({ state: "verifying", ...(version ? { version } : {}) });
+      } else {
+        const waitingMatch = /^Waiting for (\d+)/i.exec(msg);
+        if (waitingMatch) {
+          set({ state: "waiting", count: Number(waitingMatch[1]) || 1, ...(version ? { version } : {}) });
+        } else {
+          set({ state: "installing", message: msg, ...(version ? { version } : {}) });
+        }
+      }
     } else if (event.type === "job.finished" && !running) void read();
   });
   onResync(() => void read());
 }
 
 /** Runs `update`: `download` only fetches it; without, it goes in place and the page loads again on the new engine. */
-async function run(download: boolean): Promise<void> {
+async function run(download: boolean, targetVersion?: string): Promise<void> {
   if (running) return;
+  const pinned = targetVersion ?? ("version" in update ? update.version : undefined);
   running = download ? "download" : "install";
-  set(download ? { state: "downloading", percent: 0 } : { state: "installing" });
+  set(download ? { state: "downloading", ...(pinned ? { version: pinned } : {}) } : { state: "installing", ...(pinned ? { version: pinned } : {}) });
   const failed = (message: string, reason?: string) => {
     running = "";
-    set({ state: "error", message, download, ...(reason ? { reason } : {}) });
+    set({ state: "error", message, download, ...(reason ? { reason } : {}), ...(pinned ? { version: pinned } : {}) });
   };
   try {
-    await engine.run("update", download ? { download: true } : {});
+    await engine.run("update", {
+      ...(download ? { download: true } : {}),
+      ...(pinned ? { expectedVersion: pinned } : {}),
+    });
   } catch (cause) {
     const body = (cause as { body?: { reason?: string; message?: string } })?.body;
     const reason = body?.reason;
-    const localized = reason === "update_translocated" ? t("update.macTranslocated") : reason === "update_read_only" ? t("update.macReadOnly") : undefined;
+    if (reason === "version_changed") {
+      running = "";
+      await read(true);
+      return;
+    }
+    const localized =
+      reason === "update_translocated"
+        ? t("update.macTranslocated")
+        : reason === "update_read_only"
+          ? t("update.macReadOnly")
+          : undefined;
     failed(localized ?? (cause instanceof Error ? cause.message : String(cause)), reason);
     return;
   }
   if (download) {
     running = "";
-    await read();
+    await read(true);
     return;
   }
   // The engine stops and starts again with the new omg; `read` loads the page again once it answers with it.
   for (let tries = 0; tries < 120; tries++) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
-    await read();
+    const current = await read();
+    if (relaunching || (current && current !== known)) return;
   }
   failed(t("update.noRestart"));
 }
@@ -105,7 +155,7 @@ export async function checkUpdate(): Promise<void> {
 export const downloadUpdate = () => void run(true);
 export const installUpdate = () => void run(false);
 /** Tries a failed step again: the download, or putting it in place. */
-export const retryUpdate = () => void run(update.state === "error" && update.download);
+export const retryUpdate = () => void run(update.state === "error" && update.download, update.state === "error" ? update.version : undefined);
 
 export function useUpdate(): Update {
   useEffect(watch, []);
@@ -118,16 +168,52 @@ export function useUpdate(): Update {
   );
 }
 
+export function useUpdateCheck(): UpdateCheckStatus | undefined {
+  useEffect(watch, []);
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    () => updateCheck,
+  );
+}
+
 /** The sidebar's accent dot beside the account: it opens to its name on hover, and fills while it downloads. */
 export function UpdatePill() {
   const update = useUpdate();
   if (update.state === "none") return null;
   if (update.state === "downloading") {
+    if (update.percent === undefined) {
+      return (
+        <span className="sidebar-update is-busy" role="status" aria-label={t("update.downloading")} title={t("update.downloading")}>
+          <Spinner size="sm" />
+          <span>{t("update.downloadingShort")}</span>
+        </span>
+      );
+    }
     return (
       <div className="sidebar-update-progress" role="progressbar" aria-label={t("update.downloading")} title={t("update.downloading")} aria-valuenow={update.percent} aria-valuemin={0} aria-valuemax={100}>
         <span className="sidebar-update-fill" style={{ transform: `scaleX(${Math.min(1, Math.max(0, update.percent / 100))})` }} />
         <span className="sidebar-update-percent">{update.percent}%</span>
       </div>
+    );
+  }
+  if (update.state === "verifying") {
+    return (
+      <span className="sidebar-update is-busy" role="status" aria-label={t("update.verifying")} title={t("update.verifying")}>
+        <Spinner size="sm" />
+        <span>{t("update.verifyingShort")}</span>
+      </span>
+    );
+  }
+  if (update.state === "waiting") {
+    const label = t("update.waitingTasks", { count: update.count });
+    return (
+      <span className="sidebar-update is-busy" role="status" aria-label={label} title={label}>
+        <Spinner size="sm" />
+        <span>{t("update.waitingShort")}</span>
+      </span>
     );
   }
   if (update.state === "installing") {

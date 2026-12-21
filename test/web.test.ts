@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
+import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
 import { virtualRange } from "../apps/web/src/virtual-range.ts";
 import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
@@ -217,6 +218,19 @@ describe("web UI", () => {
     expect((await put({ "": "x" })).status).toBe(400);
     expect(JSON.parse(readFileSync(path.join(home, "ui.json"), "utf8"))).toEqual({ version: 1, values: { "ohmygame:layout:/games/duel": '{"version":1}' } });
     expect(await (await choices()).json()).toMatchObject({ ok: true, values: { "ohmygame:layout:/games/duel": '{"version":1}' } });
+
+    // Conditional writes (`ifValues`) enforce optimistic concurrency for monotonic keys like lastSeenVersion.
+    const putCond = (values: unknown, ifValues: unknown) =>
+      choices({ method: "PUT", headers: { "x-omg-web": "1" }, body: JSON.stringify({ values, ifValues }) });
+    expect((await putCond({ "omg.whatsNew.lastSeenVersion": "0.0.0-beta.6.2" }, { "omg.whatsNew.lastSeenVersion": "0.0.0-beta.6.1" })).status).toBe(409);
+    expect((await putCond({ "omg.whatsNew.lastSeenVersion": "0.0.0-beta.6.2" }, { "omg.whatsNew.lastSeenVersion": null })).status).toBe(200);
+    expect((await putCond({ "omg.whatsNew.lastSeenVersion": "0.0.0-beta.6.1" }, { "omg.whatsNew.lastSeenVersion": null })).status).toBe(409);
+    expect(JSON.parse(readFileSync(path.join(home, "ui.json"), "utf8")).values["omg.whatsNew.lastSeenVersion"]).toBe("0.0.0-beta.6.2");
+
+    // Unreadable or future-version ui.json is surfaced to clients so they never mistake it for a fresh install.
+    writeFileSync(path.join(home, "ui.json"), '{"version":99}');
+    expect(await (await choices()).json()).toMatchObject({ ok: true, values: {}, unreadable: true });
+    writeFileSync(path.join(home, "ui.json"), JSON.stringify({ version: 1, values: {} }));
   });
 
   test("the cookie reads freely, changes only with the web header, and never from another origin", async () => {
@@ -1961,6 +1975,55 @@ test("resolveUpdateState never masks a newer available release with an older dow
   expect(resolveUpdateState({ updateAvailable: "0.3.0", updateDownloaded: "0.2.0" })).toEqual({ state: "available", version: "0.3.0" });
   expect(resolveUpdateState({ updateAvailable: "0.0.0-beta.10", updateDownloaded: "0.0.0-beta.6" })).toEqual({ state: "available", version: "0.0.0-beta.10" });
   expect(resolveUpdateState({ updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0" } })).toEqual({ state: "downloading", version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42 } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0" } })).toEqual({ state: "verifying", version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "waiting", targetVersion: "0.3.0", waitingFor: 2 } })).toEqual({ state: "waiting", count: 2, version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "installing", targetVersion: "0.3.0" } })).toEqual({ state: "installing", version: "0.3.0" });
+});
+
+test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, downgrades, and beta.6 coexistence", () => {
+  const releases = [
+    { version: "0.0.0-beta.6.3", date: "2026-12-21", highlights: [] },
+    { version: "0.0.0-beta.6.2", date: "2026-12-19", highlights: [{ en: "Skill Studio", "zh-CN": "技能工作室" }] },
+    { version: "0.0.0-beta.6.1", date: "2026-12-17", highlights: [{ en: "Canvas groups", "zh-CN": "画布分组" }] },
+    { version: "0.0.0-beta.6", date: "2026-12-17", highlights: [{ en: "One engine", "zh-CN": "统一引擎" }] },
+  ];
+  const base = { installed: true, letterSeen: "0.0.0-beta.6", letterVersion: "0.0.0-beta.6", releases, truncated: false };
+
+  // Source checkout stays quiet unless forceShow is enabled.
+  expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null, forceShow: true })).toMatchObject({ kind: "modal", version: "0.0.0-beta.6.2" });
+
+  // Pending beta.6 letter takes priority so two dialogs never stack.
+  expect(resolveWhatsNewPlan({ ...base, letterSeen: null, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null })).toEqual({ kind: "none" });
+
+  // Existing beta.6 user seeing generic What's New for the first time gets only the current version.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null })).toEqual({
+    kind: "modal",
+    version: "0.0.0-beta.6.2",
+    releases: [releases[1]!],
+    hasMore: false,
+  });
+
+  // Multi-version jump aggregates unread releases cleanly.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.5.14" })).toEqual({
+    kind: "modal",
+    version: "0.0.0-beta.6.2",
+    releases: [releases[1]!, releases[2]!, releases[3]!],
+    hasMore: false,
+  });
+
+  // Same version, downgrade, or corrupt stored value stays quiet.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.1", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "corrupt" })).toEqual({ kind: "none" });
+
+  // Pure micro-hotfix with empty highlights shows a subtle toast instead of blocking with a modal.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({
+    kind: "toast",
+    version: "0.0.0-beta.6.3",
+  });
 });
 
 test("chat scroll decouples auto-follow from Back to latest with hysteresis, jump protection, and resize sync", () => {

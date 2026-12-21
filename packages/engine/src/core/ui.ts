@@ -26,16 +26,38 @@ export class UiChoices {
     return this.#read().value;
   }
 
-  /** Sets each value given (`{ [name]: text }`) and removes each null; gives what changed. */
-  change(values: unknown): Record<string, string | null> {
+  /** Returns all choices along with whether `ui.json` was unreadable or from a newer schema version. */
+  snapshot(): { values: Record<string, string>; unreadable?: true } {
+    const stored = this.#read();
+    return stored.unreadable ? { values: stored.value, unreadable: true } : { values: stored.value };
+  }
+
+  /** Sets each value given (`{ [name]: text }`) and removes each null; optional `ifValues` enforces optimistic concurrency. */
+  change(values: unknown, ifValues?: unknown): Record<string, string | null> {
     const given = values && typeof values === "object" && !Array.isArray(values) ? Object.entries(values) : [];
     if (!given.length || given.length > 500) throw new EngineError("invalid_input", "values names 1 to 500 choices");
     for (const [key, value] of given) {
       if (!key || key.length > 500 || key === "__proto__" || [...key].some((character) => character.charCodeAt(0) < 32)) throw new EngineError("invalid_input", "A choice's name is 1 to 500 characters, none of them control characters.");
       if (value !== null && (typeof value !== "string" || value.length > MAX_VALUE)) throw new EngineError("invalid_input", `A choice is text of at most ${MAX_VALUE / 1024} KB, or null to remove it.`);
     }
+    let expected: [string, string | null][] = [];
+    if (ifValues !== undefined) {
+      if (!ifValues || typeof ifValues !== "object" || Array.isArray(ifValues)) {
+        throw new EngineError("invalid_input", "ifValues must be an object mapping choice names to expected text or null.");
+      }
+      expected = Object.entries(ifValues) as [string, string | null][];
+      if (!expected.length || expected.length > 500) throw new EngineError("invalid_input", "ifValues names 1 to 500 choices");
+      for (const [key, value] of expected) {
+        if (!key || key.length > 500 || key === "__proto__" || [...key].some((character) => character.charCodeAt(0) < 32)) throw new EngineError("invalid_input", "A choice's name is 1 to 500 characters, none of them control characters.");
+        if (value !== null && (typeof value !== "string" || value.length > MAX_VALUE)) throw new EngineError("invalid_input", `ifValues expects text of at most ${MAX_VALUE / 1024} KB, or null.`);
+      }
+    }
     const stored = this.#read();
     refuseUnreadable(stored, "ui.json");
+    for (const [key, want] of expected) {
+      const actual = Object.hasOwn(stored.value, key) ? stored.value[key]! : null;
+      if (actual !== want) throw new EngineError("conflict", `Choice "${key}" changed.`, { reason: "choice_conflict" });
+    }
     const next = { ...stored.value };
     const changed: Record<string, string | null> = {};
     for (const [key, value] of given as [string, string | null][]) {

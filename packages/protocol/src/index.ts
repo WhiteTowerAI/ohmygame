@@ -206,6 +206,43 @@ export interface UpdateChangedEvent {
   downloaded?: string;
 }
 
+/** State of the engine's latest update check. */
+export interface UpdateCheckStatus {
+  state: "unknown" | "checking" | "checked" | "failed" | "disabled" | "source";
+  checkedAt?: number;
+  reason?: string;
+}
+
+/** Active download, verification, waiting, install, or restart phase for an update. */
+export interface UpdateActivityStatus {
+  phase: "downloading" | "verifying" | "waiting" | "installing" | "restarting";
+  targetVersion: string;
+  fraction?: number;
+  waitingFor?: number;
+}
+
+/** Localized human-facing text with English as the required fallback. */
+export type LocalizedText = {
+  en: string;
+  [locale: string]: string;
+};
+
+/** One release entry served by `omg release notes`. */
+export interface ReleaseNoteEntry {
+  version: string;
+  date: string;
+  highlights: LocalizedText[];
+  notes?: string;
+}
+
+/** Result payload for `omg release notes`. */
+export interface ReleaseNotesResult {
+  currentVersion: string;
+  installed: boolean;
+  truncated: boolean;
+  releases: ReleaseNoteEntry[];
+}
+
 export type ProviderAuthMethodType = "oauth" | "api_key";
 
 export interface ProviderAuthMethod {
@@ -792,6 +829,16 @@ export function projectSymbol(name: string, chosen?: { icon?: string; tone?: num
     icon: icon ?? PROJECT_SYMBOLS[hash % PROJECT_SYMBOLS.length]!,
     tone: Number.isInteger(tone) && tone! >= 0 && tone! < PROJECT_TONES ? tone! : (hash >>> 16) % PROJECT_TONES,
   };
+}
+
+/** True when `value` is a strict SemVer release string (no leading `v`, no leading zeroes on numeric identifiers). */
+export function isReleaseVersion(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match =
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(
+      value,
+    );
+  return match !== null && (match[4] ?? "").split(".").every((part) => !/^0\d+$/.test(part));
 }
 
 /** Compares two semver strings (`1` when `a > b`, `-1` when `a < b`, `0` when equal); pre-releases come before releases. */
