@@ -190,29 +190,16 @@ export function rankCommands<T extends SearchableCommand>(
 
   if (!scored.length) return [];
 
-  // Rank groups by their strongest match so the best hit is always first, while keeping results grouped cleanly.
-  const byGroup = new Map<string, { bestScore: number; bestOrder: number; items: { item: RankedCommand<T>; order: number }[] }>();
-  for (const entry of scored) {
-    const bucket = byGroup.get(entry.item.group);
-    if (!bucket) {
-      byGroup.set(entry.item.group, { bestScore: entry.item.score, bestOrder: entry.order, items: [entry] });
-    } else {
-      bucket.items.push(entry);
-      if (entry.item.score > bucket.bestScore || (entry.item.score === bucket.bestScore && entry.order < bucket.bestOrder)) {
-        bucket.bestScore = entry.item.score;
-        bucket.bestOrder = entry.order;
-      }
-    }
-  }
+  // Select the globally strongest matches first so a large lower-scoring group can't crowd out exact hits in another group.
+  scored.sort((a, b) => b.item.score - a.item.score || a.order - b.order);
+  const selected = scored.slice(0, maxResults);
 
-  const orderedBuckets = [...byGroup.values()].sort((a, b) => b.bestScore - a.bestScore || a.bestOrder - b.bestOrder);
-  const result: RankedCommand<T>[] = [];
-  for (const bucket of orderedBuckets) {
-    bucket.items.sort((a, b) => b.item.score - a.item.score || a.order - b.order);
-    for (const entry of bucket.items) {
-      result.push(entry.item);
-      if (result.length >= maxResults) return result;
-    }
+  // Grouping in sorted order naturally ranks groups by their strongest match and keeps items score-ordered within each group.
+  const byGroup = new Map<string, RankedCommand<T>[]>();
+  for (const { item } of selected) {
+    const bucket = byGroup.get(item.group);
+    if (bucket) bucket.push(item);
+    else byGroup.set(item.group, [item]);
   }
-  return result;
+  return [...byGroup.values()].flat();
 }

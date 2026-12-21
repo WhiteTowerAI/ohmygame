@@ -4,7 +4,7 @@ import { navigate } from "../app.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
-import { GAME_IFRAME_SANDBOX, previewIframeAllow } from "../game-frame.ts";
+import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX } from "../game-frame.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
@@ -48,7 +48,6 @@ export function GamePanel({
   onOpenFile,
   onFix,
   frame,
-  allowMedia = false,
   picking,
   away = false,
   onPlayHere,
@@ -67,7 +66,6 @@ export function GamePanel({
   onOpenFile?: (path: string) => void;
   onFix: (what: "start" | "crash", error: string) => void;
   frame: RefObject<HTMLIFrameElement | null>;
-  allowMedia?: boolean;
   picking: boolean;
   away?: boolean;
   onPlayHere?: () => void;
@@ -125,7 +123,7 @@ export function GamePanel({
         <div className="viewer-stage viewer-stage-fit">
           {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
           <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>
-            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} allowMedia={allowMedia} />)}
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} />)}
           </div>
         </div>
         {picking ? (
@@ -273,9 +271,8 @@ function GameError({
 }
 
 /** Browser game preview iframe: hides the unstyled document until `load` so project switches and reloads never flash white. */
-function IframeGamePreview({ frame, url, reload, title, allowMedia }: { frame: RefObject<HTMLIFrameElement | null>; url: string; reload: number; title: string; allowMedia: boolean }) {
-  // Include `allowMedia` in the key so toggling camera/microphone remounts the iframe with the new Permissions Policy.
-  const loadKey = `${url}#${reload}:${allowMedia ? 1 : 0}`;
+function IframeGamePreview({ frame, url, reload, title }: { frame: RefObject<HTMLIFrameElement | null>; url: string; reload: number; title: string }) {
+  const loadKey = `${url}#${reload}`;
   const [loadedKey, setLoadedKey] = useState<string>();
   const ready = loadedKey === loadKey;
   useEffect(() => {
@@ -291,7 +288,7 @@ function IframeGamePreview({ frame, url, reload, title, allowMedia }: { frame: R
       src={url}
       title={title}
       sandbox={GAME_IFRAME_SANDBOX}
-      allow={previewIframeAllow(allowMedia)}
+      allow={GAME_IFRAME_ALLOW}
       referrerPolicy="origin"
       onLoad={() => setLoadedKey(loadKey)}
     />

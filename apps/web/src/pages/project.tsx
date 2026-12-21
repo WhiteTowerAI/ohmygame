@@ -7,7 +7,7 @@ import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
-import { gameLink, nativeGame, useGameWindow } from "../native-game.tsx";
+import { gameLink, useGameWindow } from "../native-game.tsx";
 import { ago, engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
 import { formatDuration } from "../format.ts";
 import { pathName, pathParent, previewErrorFile } from "../paths.ts";
@@ -36,6 +36,7 @@ import {
   Share2,
   Smartphone,
   Spinner,
+  Terminal,
   TriangleAlert,
   Upload,
   X,
@@ -88,8 +89,6 @@ const LazyPublishDialog = lazy(async () => ({ default: (await import("./share.ts
 const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
 
 const EMPTY_VISIBLE_CHATS = 4;
-const MAX_SEARCH_CHATS = 50;
-const MAX_SEARCH_FILES = 500;
 
 export interface Playtest {
   at: string;
@@ -753,8 +752,6 @@ function Workspace({
   }, [picking]);
   // The size the game is tried at (More › Size), while the page is open.
   const [gameSize, setGameSize] = useState<GameSize>("fit");
-  // Explicit per-project opt-in for camera & microphone inside browser preview iframes; resets via Workspace's key={project.root}.
-  const [allowMedia, setAllowMedia] = useState(false);
   // Up to 5 runtime errors since the game loaded, under the game; a page loading anew starts clean.
   const [gameErrors, setGameErrors] = useState<{ text: string; where?: string }[]>([]);
   const resolvedGameErrors = useMemo(
@@ -900,7 +897,6 @@ function Workspace({
         onOpenFile={openCodeFile}
         onFix={askToFix}
         frame={gameFrame}
-        allowMedia={allowMedia}
         picking={picking}
         away={playWindowOpen}
         onPlayHere={() => openPlayWindow(true)}
@@ -1018,16 +1014,6 @@ function Workspace({
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
             ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
             ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
-            ...(preview && !noPage && !nativeGame() && !playWindowOpen && window.isSecureContext ? [{
-              label: t("game.allowMedia"),
-              checked: allowMedia,
-              onSelect: () => {
-                setPicking(false);
-                setPickable(false);
-                setGameErrors([]);
-                setAllowMedia((now) => !now);
-              },
-            }] : []),
             ...(preview && !noPage && previewLan ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },
@@ -1179,10 +1165,14 @@ function Workspace({
   }, []);
   const canShare = !pluginProject && !skillProject && noPage !== "taptap-maker";
   const canExport = isGameProject(project);
+  const canOpenTerminal = inShell() && !project.missing;
+  const openTerminal = projectMenu.openTerminal;
+  const openFileRef = useRef(openFile);
+  openFileRef.current = openFile;
   const panelCommandsKey = registry.map((panel) => `${panel.id}:${panel.title}`).join("\0");
   const projectCommands = useMemo<Command[]>(() => {
-    const chats = (chat.chats ?? []).slice(0, MAX_SEARCH_CHATS);
-    const projectFiles = (files ?? []).slice(0, MAX_SEARCH_FILES);
+    const chats = chat.chats ?? [];
+    const projectFiles = files ?? [];
     return [
       ...registry.map((panel) => ({
         id: `panel-${panel.id}`,
@@ -1220,9 +1210,21 @@ function Workspace({
           keywords: file.path,
           searchOnly: true,
           icon: <FileIcon size={16} />,
-          run: () => openFile(file.path),
+          run: () => openFileRef.current(file.path),
         };
       }),
+      ...(canOpenTerminal
+        ? [
+            {
+              id: "project-open-terminal",
+              group: t("commandMenu.actions"),
+              label: t("projectMenu.openTerminal"),
+              keywords: "terminal shell console cli bash zsh cmd powershell",
+              icon: <Terminal size={16} />,
+              run: () => void openTerminal(),
+            },
+          ]
+        : []),
       ...(canShare
         ? [
             {
@@ -1261,9 +1263,10 @@ function Workspace({
     project.root,
     chat.chats,
     files,
+    canOpenTerminal,
+    openTerminal,
     canShare,
     canExport,
-    openFile,
     projectMenu.openSettings,
     projectMenu.openExport,
     onSelectRailChat,

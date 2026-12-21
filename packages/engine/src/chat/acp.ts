@@ -143,7 +143,6 @@ class AcpSession {
   #context: ChatUsage["context"];
   /** Text items are split per turn and by tool calls, so no two turns or segments share an item id. */
   #segment = 0;
-  #wroteText = false;
   /** Messages sent, for turn-scoped tool and to-do item ids. */
   #sends = 0;
   #tools = new Map<string, ToolDetails>();
@@ -416,7 +415,6 @@ class AcpSession {
     this.#stopped = false;
     this.#sends++;
     this.#segment++;
-    this.#wroteText = false;
     this.#tools.clear();
     this.#toolSnapshots.clear();
     if (message.permission) this.#permission = message.permission;
@@ -631,7 +629,8 @@ class AcpSession {
     const allowAlways = pick("allow_always", "allow_once");
     if (!this.#busy || this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     const call: Message = params.toolCall ?? {};
-    const known = typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
+    const sameSession = Boolean(this.#session) && params.sessionId === this.#session;
+    const known = sameSession && typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
     const merged = mergeTool(known, call);
     const { title, step } = describe(merged, this.#start.cwd, this.#start.ohmygameTools?.());
     const kind = String(merged.kind ?? call.kind ?? "");
@@ -643,7 +642,7 @@ class AcpSession {
     }
     // Full-access mode skips agent prompts without leaving sticky server-side allow_always rules if switched back to Ask later.
     if (!this.#planning && this.#permission === "bypass") return select(allowOnce);
-    const key = acpPermissionKey(this.#spec.id, kind, merged, this.#start.cwd);
+    const key = acpPermissionKey(this.#spec.id, kind, merged, this.#start.cwd, sameSession);
     let answer: ChatAnswer;
     try {
       answer = await this.#sink.confirm({ title, always: Boolean(key), ...(key ? { key } : {}), step });
@@ -688,10 +687,7 @@ class AcpSession {
         if (update.content?.type !== "text" || typeof update.content.text !== "string") return;
         // In plan mode the reply is the plan, shown once whole.
         if (this.#planning) this.#planned += update.content.text;
-        else {
-          this.#wroteText = true;
-          this.#sink.text(`${this.#prefix}-${this.#segment}`, update.content.text);
-        }
+        else this.#sink.text(`${this.#prefix}-${this.#segment}`, update.content.text);
         return;
       case "plan":
         return this.#sink.todos?.(`${this.#prefix}-todos-${this.#sends}`, todoList(update.entries, "content"));
@@ -707,11 +703,6 @@ class AcpSession {
         if (isTodoTool(details)) return;
         if (this.#planning && details.path && /\.md$/i.test(details.path)) this.#planFile = details.path;
         const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
-        // The reply goes on in an item of its own after any tool start or completion that follows text.
-        if (!known || this.#wroteText) {
-          this.#segment++;
-          this.#wroteText = false;
-        }
         const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
         if (status === "running") {
           this.#tools.set(id, details);
@@ -722,6 +713,8 @@ class AcpSession {
           this.#tools.delete(id);
           this.#toolSnapshots.delete(id);
         }
+        // Only start a new text segment when introducing a new tool call; updating or completing a known tool must not split streaming text.
+        if (!known) this.#segment++;
         this.#sink.tool(id, described.title, status, status === "running" ? undefined : outputOf(update.content), described.step);
         return;
       }
@@ -746,6 +739,13 @@ function inputString(rawInput: unknown, keys: readonly string[]): string | undef
 /** Merges a `tool_call` or partial `tool_call_update` without wiping previously seen fields on empty payloads. */
 function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
   const locationPath = Array.isArray(call.locations) ? nonEmpty(call.locations[0]?.path) : undefined;
+  const incomingRaw = call.rawInput && typeof call.rawInput === "object" && !Array.isArray(call.rawInput) ? (call.rawInput as Message) : undefined;
+  const rawInput =
+    incomingRaw && Object.keys(incomingRaw).length > 0
+      ? known?.rawInput
+        ? { ...known.rawInput, ...incomingRaw }
+        : incomingRaw
+      : known?.rawInput;
   return {
     title: nonEmpty(call.title)?.slice(0, 300) ?? known?.title,
     name: nonEmpty(call.name) ?? known?.name,
@@ -754,7 +754,7 @@ function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
     path: locationPath ?? nonEmpty(inputString(call.rawInput, ["path", "file_path", "filePath", "TargetFile", "AbsolutePath"])) ?? known?.path,
     query: oneLine(inputString(call.rawInput, ["pattern", "query", "Query"])) ?? known?.query,
     url: nonEmpty(inputString(call.rawInput, ["url", "Url", "uri"])) ?? known?.url,
-    rawInput: (call.rawInput && typeof call.rawInput === "object" && !Array.isArray(call.rawInput) ? (call.rawInput as Message) : undefined) ?? known?.rawInput,
+    rawInput,
   };
 }
 
@@ -799,6 +799,13 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
   }
   const rawAction: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
   const normalizedTool = normalizeToolName(nonEmpty(call.name) ?? suppliedTitle);
+  if (rawAction === "other" && normalizedTool === "invoke_subagent") {
+    const role = oneLine(inputString(call.rawInput, ["Role", "role", "description", "TypeName", "typeName"]));
+    return {
+      title: role ? `Started a helper: ${role}` : "Started a helper",
+      step: { action: "helper", name: "start", ...(role ? { target: role } : {}) },
+    };
+  }
   const action: ChatStep["action"] =
     rawAction === "other" && where && normalizedTool && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)
       ? "read"
@@ -815,11 +822,12 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
 }
 
 /** Builds a scoped permission key for an ACP tool call instead of hashing raw input payloads. */
-function acpPermissionKey(agentId: string, kind: string, details: ToolDetails, cwd: string): string | undefined {
+function acpPermissionKey(agentId: string, kind: string, details: ToolDetails, cwd: string, allowLabelFallback = true): string | undefined {
   const mcp = parseMcpTool(details.title, details.name);
   if (mcp.tool) return mcpPermissionKey(mcp.server, mcp.tool);
   if (kind === "execute" && details.command) return commandPermissionKey(agentId, details.command, cwd);
   if (details.path) return pathPermissionKey(agentId, kind || "file", details.path);
+  if (!allowLabelFallback) return undefined;
   const label = nonEmpty(details.name) ?? nonEmpty(details.title);
   return label ? `acp\0${agentId}\0${kind}\0${label}` : undefined;
 }

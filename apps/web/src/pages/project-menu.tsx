@@ -4,13 +4,14 @@
 // without moving the folder; removing asks first, keeping the folder by default with an opt-in option to move it to the OS Trash.
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
 import { copyText } from "../clipboard.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { joinPath, pathName, pathParent, windowsPath } from "../paths.ts";
 import { forgetProject } from "../preferences.ts";
-import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Trash2 } from "../icons.ts";
+import { Ban, ChevronDown, ChevronUp, Copy, Download, Duplicate, FolderOpen, History, Image, Pin, Play, Plug, SettingsMinimal, SlidersHorizontal, Terminal, Trash2 } from "../icons.ts";
 import { isProjectPinned, toggleProjectPin, usePinnedProjects } from "../project-list.tsx";
 import { FileHistoryDialog } from "./file-history.tsx";
 import { useProjectPluginsPanel } from "./project-plugins-dialog.tsx";
@@ -26,6 +27,15 @@ const loadMediaPicker = () => import("./media-picker.tsx");
 const MediaPicker = lazy(() => loadMediaPicker().then((mod) => ({ default: mod.MediaPicker })));
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
+
+/** Opens the OS terminal in a project folder through the desktop shell, surfacing errors via toast. */
+export async function openProjectTerminal(root: string, toast: ReturnType<typeof useToast>): Promise<void> {
+  try {
+    await shellInvoke("open_terminal", { cwd: root });
+  } catch (cause) {
+    toast({ title: t("projectMenu.openTerminalFailed"), description: failure(cause), tone: "danger" });
+  }
+}
 /** The pictures `omg project icon` takes. */
 const ICON_FILE = /\.(png|jpe?g|webp|gif)$/i;
 
@@ -94,7 +104,15 @@ export function ForgetProjectDialog({ project, onClose }: { project: Project; on
 export function useProjectMenu(
   project: Project,
   open?: () => void,
-): { menu: MenuEntry[]; dialogs: ReactNode; openPlugins: () => void; openModels: () => void; openSettings: () => void; openExport: () => void } {
+): {
+  menu: MenuEntry[];
+  dialogs: ReactNode;
+  openPlugins: () => void;
+  openModels: () => void;
+  openSettings: () => void;
+  openExport: () => void;
+  openTerminal: () => Promise<void>;
+} {
   const [settingsTab, setSettingsTab] = useState<"general" | "models">();
   const [extensionsTab, setExtensionsTab] = useState<"plugins" | "skills">();
   const [history, setHistory] = useState(false);
@@ -132,6 +150,8 @@ export function useProjectMenu(
     }
   };
 
+  const openTerminal = useCallback(() => openProjectTerminal(project.root, toast), [project.root, toast]);
+
   // A phone can't open the computer's folder; the path is what it can use, so a failed copy shows it.
   const copyPath = async () => {
     if (await copyText(project.root)) toast({ title: t("projectMenu.pathCopied") });
@@ -156,6 +176,7 @@ export function useProjectMenu(
     isLocal()
       ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder() }
       : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath() },
+    ...(inShell() ? [{ label: t("projectMenu.openTerminal"), icon: <Terminal size="sm" />, onSelect: () => void openTerminal() }] : []),
     { label: t("projectMenu.duplicate"), icon: <Duplicate size="sm" />, onSelect: () => void duplicate() },
     ...(!isGameProject(project) ? [] : [{ label: t("projectMenu.export"), icon: <Download size="sm" />, onSelect: () => setExporting(true) }]),
     "separator",
@@ -174,7 +195,7 @@ export function useProjectMenu(
   const openModels = useCallback(() => setSettingsTab("models"), []);
   const openSettings = useCallback(() => setSettingsTab("general"), []);
   const openExport = useCallback(() => setExporting(true), []);
-  return { menu, dialogs, openPlugins, openModels, openSettings, openExport };
+  return { menu, dialogs, openPlugins, openModels, openSettings, openExport, openTerminal };
 }
 
 /** Combined Project Plugins & Skills dialog. */

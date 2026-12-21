@@ -34,6 +34,7 @@ interface ListedSkill {
   displayName?: Record<string, string>;
   scope?: string;
   plugin?: string;
+  root?: string;
 }
 
 /** Parses persisted recently executed command IDs from a raw UI choice string. */
@@ -178,15 +179,20 @@ export function CommandMenuHost() {
       })
       .catch(() => {});
     void engine
-      .run("skill_list", {})
+      .run("skill_list", { everywhere: true })
       .then((result) => {
         if (!current) return;
-        const listed = (result.data as { skills?: ListedSkill[] } | undefined)?.skills ?? [];
+        const data = result.data as { skills?: ListedSkill[]; projects?: { root: string; skills: ListedSkill[] }[] } | undefined;
+        const listed: ListedSkill[] = [
+          ...(data?.skills ?? []),
+          ...(data?.projects ?? []).flatMap((group) => group.skills.map((skill) => ({ ...skill, root: skill.root ?? group.root }))),
+        ];
         const seen = new Set<string>();
         setSkills(
           listed.filter((skill) => {
-            if (!skill.name || seen.has(skill.name)) return false;
-            seen.add(skill.name);
+            const key = `${skill.scope ?? ""}:${skill.plugin ?? ""}:${skill.root ?? ""}:${skill.name}`;
+            if (!skill.name || seen.has(key)) return false;
+            seen.add(key);
             return true;
           }),
         );
@@ -202,6 +208,7 @@ export function CommandMenuHost() {
     const go = (path: string) => {
       const currentUrl = `${location.pathname}${location.search}`;
       if (currentUrl !== path) navigate(path);
+      else dispatchEvent(new PopStateEvent("popstate"));
     };
     const extraCommands = [...extraSources].flatMap((source) => source.current);
     const kindSubtitle = (project: Project): string | undefined => {
@@ -260,15 +267,19 @@ export function CommandMenuHost() {
       })),
       ...skills.map((skill) => {
         const title = (skill.displayName && wordsIn(skill.displayName)) || skill.name;
+        const params = new URLSearchParams({ name: skill.name });
+        if (skill.scope) params.set("scope", skill.scope);
+        if (skill.plugin) params.set("plugin", skill.plugin);
+        if (skill.root) params.set("root", skill.root);
         return {
-          id: `skill-detail-${skill.name}`,
+          id: `skill-detail-${skill.scope ?? ""}-${skill.plugin ?? ""}-${skill.root ?? ""}-${skill.name}`,
           group: t("commandMenu.skills"),
           label: title,
           subtitle: skill.plugin ? `${skill.name} · ${skill.plugin}` : title !== skill.name ? skill.name : skill.description,
           keywords: [skill.name, allWords(skill.displayName), skill.plugin, skill.description, t("commandMenu.keywords.skill")].filter(Boolean).join(" "),
           searchOnly: true,
           icon: <Skill size={16} />,
-          run: () => go(`/skills?name=${encodeURIComponent(skill.name)}`),
+          run: () => go(`/skills?${params.toString()}`),
         };
       }),
       ...SETTINGS_NAV.flatMap((group) => group.items).map(({ section, icon: Icon }) => ({

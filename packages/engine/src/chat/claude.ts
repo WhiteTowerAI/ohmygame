@@ -688,6 +688,7 @@ class ClaudeSession {
   }
 
   #handle(message: Message): void {
+    const isSubagent = typeof message.parent_tool_use_id === "string" && message.parent_tool_use_id.length > 0;
     switch (message.type) {
       case "system":
         if (message.subtype === "init" && typeof message.session_id === "string") this.#sink.session(message.session_id);
@@ -705,9 +706,10 @@ class ClaudeSession {
           ].filter(Boolean).join(" · ");
           return this.#sink.retrying?.(`retry-${this.#sends}`, detail || "Claude Code");
         }
-        if (message.subtype === "compact_boundary") this.#request = { prompt: 0, output: 0 };
+        if (message.subtype === "compact_boundary" && !isSubagent) this.#request = { prompt: 0, output: 0 };
         return;
       case "stream_event": {
+        if (isSubagent) return;
         const event = message.event ?? {};
         if (event.type === "message_start") this.#message = event.message?.id ?? "";
         // A request's reply as it ends: its whole length, which the message's own usage doesn't have yet.
@@ -720,6 +722,8 @@ class ClaudeSession {
         return;
       }
       case "assistant": {
+        // Subagent transcripts carry `parent_tool_use_id` and must not pollute the parent reply, context window, fork mark, or todos.
+        if (isSubagent) return;
         // Each request's prompt and reply, on its model: the context the next one starts from.
         const request: Message = message.message?.usage ?? {};
         const prompt = count(request.input_tokens) + count(request.cache_read_input_tokens) + count(request.cache_creation_input_tokens);
@@ -773,6 +777,7 @@ class ClaudeSession {
         return;
       }
       case "user": {
+        if (isSubagent) return;
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         for (const block of content) {
           if (block.type !== "tool_result") continue;

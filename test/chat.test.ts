@@ -2670,4 +2670,83 @@ describe("chats", () => {
     expect(bulkSecond[0]!.meta).toMatchObject({ id: "bulk00", title: "Renamed bulk 0" });
     expect(bulkSecond[0]!.updatedAt).toBe("2026-12-20T11:00:00.000Z");
   });
+
+  test("in-place and late tool updates preserve open streaming text, never resurrect settled tools, and never hijack later turns", async () => {
+    await engine.close();
+    let emitLateRunning: (() => void) | undefined;
+    let emitLateFail: (() => void) | undefined;
+    const concurrent: AgentDriver = {
+      title: "Concurrent",
+      models: async () => [],
+      start(_options, sink) {
+        let turn = 0;
+        return {
+          send() {
+            turn++;
+            if (turn === 1) {
+              sink.tool("t1", "Read a.ts", "running", undefined, { action: "read", target: "a.ts" });
+              sink.text("m1", "Hello ");
+              // Redundant running update + in-place completion while parent text is streaming (and inside an unclosed thinking tag).
+              sink.tool("t1", "Read a.ts", "running", undefined, { action: "read", target: "a.ts" });
+              sink.text("m1", "<thinking>secret");
+              sink.tool("t1", "Read a.ts", "done", "ok", { action: "read", target: "a.ts" });
+              // Reordered running tick after settlement must be ignored without wiping detail.
+              sink.tool("t1", "Read a.ts", "running", undefined, { action: "read", target: "a.ts" });
+              sink.text("m1", " hidden</thinking>world");
+              emitLateRunning = () => sink.tool("t1", "Read a.ts", "running", undefined, { action: "read", target: "a.ts" });
+              emitLateFail = () => sink.tool("t1", "Read a.ts", "failed", "late error", { action: "read", target: "a.ts" });
+              sink.ended({});
+              return;
+            }
+            // Even if a new tool flushes open text on m2, resuming deltas on m2 must append after the flushed prefix instead of resetting to "".
+            sink.text("m2", "Second ");
+            emitLateRunning?.();
+            sink.tool("t2", "Read b.ts", "done", "ok", { action: "read", target: "b.ts" });
+            emitLateFail?.();
+            sink.text("m2", "turn");
+            sink.ended({});
+          },
+          stop() {},
+          close: async () => {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { concurrent }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const first = (await client.run("chat_send", { text: "first" })).data as Turn;
+    const chatId = first.chat.id;
+    expect(first.items.find((i): i is ChatItem & { kind: "tool" } => i.kind === "tool")).toMatchObject({ status: "done", detail: "ok" });
+
+    await client.run("chat_send", { chat: chatId, text: "second" });
+    let idlesAfterAgent = 0;
+    let sawAgent = false;
+    const events = await eventsUntil((event) => {
+      if (itemOf("agent")(event)) sawAgent = true;
+      if (sawAgent && status("idle")(event)) {
+        sawAgent = false;
+        idlesAfterAgent++;
+      }
+      return idlesAfterAgent === 2;
+    });
+    const deltas = events
+      .filter((event) => event.type === "chat.delta")
+      .map((event) => event.data as { item: string; offset: number; text: string });
+    expect(deltas.map((d) => [d.offset, d.text])).toEqual([
+      [0, "Hello "],
+      [6, "world"],
+      [0, "Second "],
+      [7, "turn"],
+    ]);
+    expect(deltas.some((d) => d.text.includes("secret"))).toBe(false);
+
+    const chat = readChat(project, chatId)!;
+    const agents = chat.items.filter((i): i is ChatItem & { kind: "agent" } => i.kind === "agent");
+    expect(agents.map((a) => a.text)).toEqual(["Hello world", "Second turn"]);
+    // Late update to t1 updated t1 in place without creating a duplicate item or moving after m2.
+    const tools = chat.items.filter((i): i is ChatItem & { kind: "tool" } => i.kind === "tool");
+    expect(tools).toHaveLength(2);
+    expect(tools[0]).toMatchObject({ title: "Read a.ts", status: "failed", detail: "late error" });
+    expect(chat.items.indexOf(tools[0]!)).toBeLessThan(chat.items.indexOf(agents[1]!));
+  });
 });
