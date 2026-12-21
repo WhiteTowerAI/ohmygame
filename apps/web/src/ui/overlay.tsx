@@ -820,7 +820,7 @@ export function CommandMenu({
     return found >= 0 ? found : 0;
   }, [filtered, activeId]);
   useEffect(() => {
-    if (!open) return;
+    if (open) return;
     setQuery("");
     setActiveId(undefined);
   }, [open]);
