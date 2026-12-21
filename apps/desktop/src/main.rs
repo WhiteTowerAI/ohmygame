@@ -1939,6 +1939,9 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
         }
         WindowEvent::Focused(true) => {
             ensure_engine_on_focus(tracked.app_handle());
+            if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
+                let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
+            }
         }
         WindowEvent::Destroyed => {
             MAIN_LOADED.store(false, Ordering::Relaxed);
@@ -2119,6 +2122,9 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                         window.on_window_event(move |event| match event {
                             WindowEvent::Focused(true) => {
                                 ensure_engine_on_focus(tracked.app_handle());
+                                if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
+                                    let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
+                                }
                             }
                             WindowEvent::Destroyed => {
                                 clear_crash_history(tracked.label());
@@ -2144,6 +2150,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                     MAIN_LOADED.store(false, Ordering::Relaxed);
                 }
                 game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
+                update_webview_badge(window.app_handle(), window.label(), None);
             }
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 // The page tells the shell its appearance once it knows the shell is there (appearance.ts).

@@ -2786,6 +2786,103 @@ test("game-frame iframe policy blocks sensitive permissions on embedded frames a
   expect(standalonePlayUrl("http://localhost:51234/")).toBe("http://localhost:51234/");
 });
 
+test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, survives idle off, and preserves seenWaiting on resync", async () => {
+  const { createRunAlertTracker, sameAlertPath } = await import("../apps/web/src/run-alert-state.ts");
+  const routeOf = (root: string) => `/p/${encodeURIComponent(pathName(root))}`;
+
+  expect(sameAlertPath("/p/My%20Game/", "/p/My Game")).toBe(true);
+
+  const focused = createRunAlertTracker(routeOf);
+  const background = createRunAlertTracker(routeOf);
+  const project = "/work/My Game";
+  const route = routeOf(project);
+
+  // 1. Focused window directly observes completion -> emits readBroadcast so background window never stays stuck at 1,
+  // regardless of whether the storage broadcast arrives before or after the SSE event.
+  focused.onStatus({ chat: "c1", project, status: "working" });
+  background.onStatus({ chat: "c1", project, status: "working" });
+  const focusedDone = focused.onStatus({ chat: "c1", project, status: "idle" }, { eventId: 42, lookingAt: `${route}/` });
+  expect(focusedDone.kind).toBeUndefined();
+  expect(focusedDone.readBroadcast).toEqual({ where: route, id: 42 });
+  expect(focused.badgeCount()).toBe(0);
+
+  // Storage broadcast arrives BEFORE SSE in background window:
+  background.clearPath(focusedDone.readBroadcast!.where, focusedDone.readBroadcast!.id);
+  const bgDone = background.onStatus({ chat: "c1", project, status: "idle" }, { eventId: 42, lookingAt: "/" });
+  expect(bgDone.kind).toBeUndefined();
+  expect(background.badgeCount()).toBe(0);
+
+  // SSE arrives BEFORE storage broadcast in background window, and a delayed older eventId must not erase a newer alert:
+  background.onStatus({ chat: "c1b", project, status: "working" });
+  expect(background.onStatus({ chat: "c1b", project, status: "idle" }, { eventId: 46, lookingAt: "/" }).kind).toBe("finished");
+  expect(background.badgeCount()).toBe(1);
+  expect(background.clearPath(route, 42)).toBe(false);
+  expect(background.badgeCount()).toBe(1);
+  expect(background.clearPath(route, 46)).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+
+  // An eventId acknowledged on a different project must never suppress an alert on this project (e.g. after engine restart).
+  background.clearPath("/p/Other%20Game", 47);
+  background.onStatus({ chat: "c1c", project, status: "working" });
+  expect(background.onStatus({ chat: "c1c", project, status: "idle" }, { eventId: 47, lookingAt: "/" }).kind).toBe("finished");
+  expect(background.badgeCount()).toBe(1);
+  expect(background.clearPath(route)).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+
+  // 2. Unseen completion must survive an agent's idle-timeout `off` transition.
+  background.onStatus({ chat: "c2", project, status: "working" }, { eventId: 48 });
+  const unreadDone = background.onStatus({ chat: "c2", project, status: "idle" }, { eventId: 49, lookingAt: "/" });
+  expect(unreadDone.kind).toBe("finished");
+  expect(background.badgeCount()).toBe(1);
+  background.onStatus({ chat: "c2", project, status: "off" }, { eventId: 50, lookingAt: "/" });
+  expect(background.badgeCount()).toBe(1);
+  expect(background.unread.has("c2")).toBe(true);
+
+  // Renaming the project updates unread's target route so visiting the new route clears the badge.
+  const renamed = "/work/Space Quest";
+  expect(background.onProjectRenamed(project, renamed)).toBe(true);
+  expect(background.clearPath(routeOf(renamed))).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+
+  // 3. Viewing a waiting chat clears the badge while keeping `waiting` populated, and resync + in-flight hydration preserves seenWaiting.
+  background.onStatus({ chat: "c3", project: renamed, status: "working" }, { eventId: 51 });
+  expect(background.onStatus({ chat: "c3", project: renamed, status: "waiting" }, { eventId: 52, lookingAt: "/" }).kind).toBe("question");
+  expect(background.badgeCount()).toBe(1);
+  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.clearPath(routeOf(renamed))).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+  expect(background.waiting.has("c3")).toBe(true);
+
+  background.onResync();
+  background.hydrate(
+    [{ chat: "c3", project: renamed, status: "working" }],
+    [{ chat: "c3", project: renamed, status: "waiting" }],
+    "/",
+  );
+  expect(background.badgeCount()).toBe(0);
+  expect(background.waiting.has("c3")).toBe(true);
+
+  // A new question after resuming `working` raises the badge again, survives hydration with its eventId intact,
+  // and cannot be cleared by a delayed older acknowledgement.
+  background.onStatus({ chat: "c3", project: renamed, status: "working" }, { eventId: 53 });
+  expect(background.onStatus({ chat: "c3", project: renamed, status: "waiting" }, { eventId: 54, lookingAt: "/" }).kind).toBe("question");
+  expect(background.badgeCount()).toBe(1);
+  background.hydrate(
+    [{ chat: "c3", project: renamed, status: "working" }],
+    [{ chat: "c3", project: renamed, status: "waiting" }],
+    "/",
+  );
+  expect(background.clearPath(routeOf(renamed), 52)).toBe(false);
+  expect(background.badgeCount()).toBe(1);
+  expect(background.clearPath(routeOf(renamed), 54)).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+
+  // Historical working -> waiting replay on a focused project does not resurrect a viewed badge.
+  focused.onStatus({ chat: "c4", project: renamed, status: "working" }, { historical: true, eventId: 55, lookingAt: routeOf(renamed) });
+  focused.onStatus({ chat: "c4", project: renamed, status: "waiting" }, { historical: true, eventId: 56, lookingAt: routeOf(renamed) });
+  expect(focused.badgeCount()).toBe(0);
+});
+
 test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
   vi.stubGlobal("document", { readyState: "complete" });
   vi.stubGlobal("addEventListener", () => {});
