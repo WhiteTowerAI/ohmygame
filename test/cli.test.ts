@@ -1883,6 +1883,13 @@ describe("with the engine", () => {
       expect(jpegSize(first)).toEqual({ width: 1280, height: 960 });
       expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "resize", "--width", "500", "--height", "400"])).toMatchObject({ code: 0 });
       expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ viewport: { width: 500, height: 400 } });
+      expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "cancelChooser"])).toMatchObject({ code: 0 });
+      expect(
+        await runAsync(
+          { home, cwd: game2 },
+          ["browser", "input", "--input", JSON.stringify({ type: "upload", chooserId: "fc999", pageId: "p1", uploads: [{ path: "/tmp/not-staged.txt", name: "a.txt" }] })],
+        ),
+      ).toMatchObject({ code: 1 });
       frames.abort();
       // `browser clear` previews without --yes and clears with --yes.
       expect(await inGame("browser", "clear")).toMatchObject({ code: 7, stdout: expect.stringContaining("delete all saved sign-ins") });
