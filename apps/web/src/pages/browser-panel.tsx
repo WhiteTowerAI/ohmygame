@@ -3,14 +3,14 @@
 // field so input methods and pasting work. Its address bar opens pages.
 import type { EngineClient } from "@omg/client";
 import type { BrowserChangedEvent } from "@omg/protocol";
-import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, type DragEvent, type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { onEvents, onResync } from "../engine.ts";
+import { onEvents, onResync, upload } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { ArrowLeft, ArrowRight, Copy, ExternalLink, MoreHorizontal, RefreshCw, Trash2 } from "../icons.ts";
-import { DropdownMenu, Empty, IconButton, useConfirm, useToast } from "../ui/index.ts";
+import { ArrowLeft, ArrowRight, Copy, ExternalLink, FolderOpen, MoreHorizontal, RefreshCw, Trash2, Upload, X } from "../icons.ts";
+import { Button, DropdownMenu, Empty, IconButton, useConfirm, useToast } from "../ui/index.ts";
 
 type State = Omit<BrowserChangedEvent, "project">;
 type Input = { type: string } & Record<string, unknown>;
@@ -39,9 +39,13 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   const [hidden, setHidden] = useState(() => document.hidden);
   const [hasFrame, setHasFrame] = useState(false);
   const [streamKey, setStreamKey] = useState(0);
+  const [uploading, setUploading] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
   const view = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLImageElement>(null);
   const typing = useRef<HTMLTextAreaElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const pickedFor = useRef<{ id: string; pageId: string; multiple: boolean; directory: boolean } | undefined>(undefined);
   const pendingInputs = useRef<Input[]>([]);
   const flushing = useRef(false);
   const lastErrorAt = useRef(0);
@@ -332,6 +336,8 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
   }, [state?.open]);
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (isComposing(event)) return;
+    // Allow Tab to reach the overlaid file-chooser controls by keyboard when a chooser is active.
+    if (event.key === "Tab" && state.fileChooser) return;
     const modifiers = [event.ctrlKey && "Control", event.altKey && "Alt", event.metaKey && "Meta", event.shiftKey && "Shift"].filter(Boolean) as string[];
     // Pasting goes through the field as text; other shortcuts (select all, undo) go to the page.
     const chord = (event.ctrlKey || event.metaKey) && event.key.length === 1 && event.key.toLowerCase() !== "v";
@@ -346,6 +352,108 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
     send({ type: "text", text: field.value });
     field.value = "";
   };
+
+  const chooser = state.fileChooser;
+  useEffect(() => {
+    const input = fileInput.current as (HTMLInputElement & { webkitdirectory?: boolean }) | null;
+    if (input) input.webkitdirectory = Boolean(chooser?.directory);
+    if (!chooser) setDragOver(false);
+    if (pickedFor.current && pickedFor.current.id !== chooser?.id) pickedFor.current = undefined;
+  }, [chooser?.id, chooser?.directory]);
+
+  const submitFiles = async (selected: File[], target: { id: string; pageId: string; multiple: boolean; directory: boolean }) => {
+    if (uploading || !selected.length) return;
+    const files = !target.directory && !target.multiple ? selected.slice(0, 1) : selected;
+    setUploading(true);
+    try {
+      const staged: { path: string; name: string; relativePath?: string; mimeType?: string }[] = Array.from({ length: files.length });
+      let cursor = 0;
+      let failed = false;
+      const workers = Array.from({ length: Math.min(4, files.length) }, async () => {
+        while (!failed && cursor < files.length) {
+          const index = cursor++;
+          const file = files[index]!;
+          const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath?.trim();
+          try {
+            const storedPath = await upload(file, file.name);
+            staged[index] = {
+              path: storedPath,
+              name: file.name || "upload",
+              ...(target.directory && rel ? { relativePath: rel } : {}),
+              ...(file.type ? { mimeType: file.type } : {}),
+            };
+          } catch (cause) {
+            failed = true;
+            throw cause;
+          }
+        }
+      });
+      await Promise.all(workers);
+      await client.run("browser_input", {
+        type: "upload",
+        chooserId: target.id,
+        pageId: target.pageId,
+        uploads: staged,
+      });
+    } catch (cause) {
+      toast({ title: t("browser.uploadFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const onFilePicked = (event: ChangeEvent<HTMLInputElement>) => {
+    const picked = event.currentTarget.files ? [...event.currentTarget.files] : [];
+    event.currentTarget.value = "";
+    const target = pickedFor.current;
+    pickedFor.current = undefined;
+    // Never forward files picked for an earlier chooser into a different chooser that opened while the OS dialog was up.
+    if (!picked.length || !target || !chooser || chooser.id !== target.id || chooser.pageId !== target.pageId) return;
+    void submitFiles(picked, target);
+  };
+
+  const cancelChooser = () => {
+    if (!chooser || uploading) return;
+    pickedFor.current = undefined;
+    void client.run("browser_input", { type: "cancelChooser", chooserId: chooser.id }).catch(() => {});
+  };
+
+  const canDropFile = Boolean(chooser && !chooser.directory && !uploading);
+  const onDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!canDropFile || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDragOver(true);
+  };
+  const onDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false);
+  };
+  const onDrop = (event: DragEvent<HTMLElement>) => {
+    if (!canDropFile || !chooser) return;
+    const dropped = [...event.dataTransfer.files];
+    if (!dropped.length) return;
+    event.preventDefault();
+    setDragOver(false);
+    void submitFiles(dropped, { id: chooser.id, pageId: chooser.pageId, multiple: chooser.multiple, directory: chooser.directory });
+  };
+
+  const chooserAccept = chooser?.accept && !/[\r\n\0]/.test(chooser.accept) ? chooser.accept : undefined;
+  const chooserPrompt = chooser
+    ? chooser.directory
+      ? t("browser.chooseFolderPrompt", { origin: chooser.origin })
+      : chooser.multiple
+        ? t("browser.chooseFilesPrompt", { origin: chooser.origin })
+        : t("browser.chooseFilePrompt", { origin: chooser.origin })
+    : "";
+  const chooserButton = chooser
+    ? uploading
+      ? t("browser.uploading")
+      : chooser.directory
+        ? t("browser.chooseFolder")
+        : chooser.multiple
+          ? t("browser.chooseFiles")
+          : t("browser.chooseFile")
+    : "";
 
   return (
     <section className="browser-pane" aria-label={t("panels.browser")}>
@@ -404,13 +512,56 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
       </form>
       <div
         ref={view}
-        className="browser-view"
+        className={`browser-view${dragOver ? " is-drag-over" : ""}`}
         onPointerDown={state.open && hasFrame ? onPointerDown : undefined}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerCancel}
+        onDragOver={onDragOver}
+        onDragLeave={onDragLeave}
+        onDrop={onDrop}
         onContextMenu={(event) => event.preventDefault()}
       >
+        {chooser ? (
+          <div
+            className={`browser-chooser${dragOver ? " is-drag-over" : ""}`}
+            role="region"
+            aria-label={chooserPrompt}
+            onPointerDown={(event) => event.stopPropagation()}
+            onPointerUp={(event) => event.stopPropagation()}
+          >
+            <span className="browser-chooser-icon" aria-hidden="true">
+              {chooser.directory ? <FolderOpen size="sm" /> : <Upload size="sm" />}
+            </span>
+            <span className="browser-chooser-text" title={chooser.accept ? `${chooserPrompt} (${chooser.accept})` : chooserPrompt}>
+              {chooserPrompt}
+            </span>
+            <input
+              ref={fileInput}
+              type="file"
+              className="browser-file-input"
+              multiple={Boolean(chooser.multiple && !chooser.directory)}
+              accept={chooser.directory ? undefined : chooserAccept}
+              onChange={onFilePicked}
+            />
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={uploading}
+              onClick={() => {
+                if (!fileInput.current || !chooser) return;
+                pickedFor.current = { id: chooser.id, pageId: chooser.pageId, multiple: chooser.multiple, directory: chooser.directory };
+                fileInput.current.value = "";
+                fileInput.current.click();
+              }}
+            >
+              {chooserButton}
+            </Button>
+            <IconButton size="sm" label={t("browser.cancelUpload")} disabled={uploading} onClick={cancelChooser}>
+              <X size="sm" />
+            </IconButton>
+          </div>
+        ) : null}
         {state.open && size ? (
           <>
             <img

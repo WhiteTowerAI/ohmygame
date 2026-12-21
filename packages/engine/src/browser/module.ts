@@ -12,7 +12,7 @@ import { redactSecrets } from "../core/redact.ts";
 import { withTimeout } from "../preview/browser.ts";
 import { findProject } from "../project/paths.ts";
 import { classifyActionError, isPasswordField, observePage, STOP_RULE, UNTRUSTED, type ObservationOptions } from "./observe.ts";
-import { addressOf, defaultDownloadFolder, INPUT_MS, LOAD_MS, pageIdOf, SharedBrowser, type BrowserState, type Tab } from "./session.ts";
+import { addressOf, defaultDownloadFolder, INPUT_MS, LOAD_MS, MAX_DIRECTORY_UPLOAD_FILES, pageIdOf, SharedBrowser, type BrowserState, type Tab } from "./session.ts";
 
 export { addressOf, type BrowserState };
 
@@ -34,8 +34,15 @@ const OBSERVATION_PROPS = {
   ),
 };
 
-const INPUT_ITEM_SCHEMA = Type.Object({
-  type: Type.Union(["click", "down", "up", "move", "wheel", "key", "text", "resize", "back", "forward", "reload"].map((each) => Type.Literal(each))),
+const UPLOAD_ITEM_SCHEMA = Type.Object({
+  path: Type.String({ minLength: 1, maxLength: 1000 }),
+  name: Type.String({ minLength: 1, maxLength: 300 }),
+  relativePath: Type.Optional(Type.String({ minLength: 1, maxLength: 1000 })),
+  mimeType: Type.Optional(Type.String({ maxLength: 200 })),
+});
+
+const INPUT_ITEM_PROPS = {
+  type: Type.Union(["click", "down", "up", "move", "wheel", "key", "text", "resize", "back", "forward", "reload", "upload", "cancelChooser"].map((each) => Type.Literal(each))),
   x: Type.Optional(Type.Number()),
   y: Type.Optional(Type.Number()),
   button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")])),
@@ -46,7 +53,11 @@ const INPUT_ITEM_SCHEMA = Type.Object({
   text: Type.Optional(Type.String({ maxLength: 10_000 })),
   width: Type.Optional(Type.Integer({ minimum: 200, maximum: 3840 })),
   height: Type.Optional(Type.Integer({ minimum: 150, maximum: 2160 })),
-});
+  chooserId: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
+  pageId: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
+  uploads: Type.Optional(Type.Array(UPLOAD_ITEM_SCHEMA, { minItems: 1, maxItems: MAX_DIRECTORY_UPLOAD_FILES })),
+};
+const INPUT_ITEM_SCHEMA = Type.Object(INPUT_ITEM_PROPS);
 type InputItem = Static<typeof INPUT_ITEM_SCHEMA>;
 
 /** The project a call is about: each has its own tab, which its Browser panel shows. */
@@ -112,6 +123,16 @@ export function browserModule(): EngineModule {
         });
         return `The page shows at ${item.width}×${item.height}.`;
       }
+      if (item.type === "upload") {
+        if (!item.chooserId || !item.pageId || !item.uploads?.length) {
+          throw new EngineError("invalid_input", "upload requires chooserId, pageId, and at least one staged upload.");
+        }
+        return browser.fulfillFileChooser(project, tab, { chooserId: item.chooserId, pageId: item.pageId, uploads: item.uploads });
+      }
+      if (item.type === "cancelChooser") {
+        const cancelled = browser.cancelFileChooser(project, tab, item.chooserId);
+        return cancelled ? "Cancelled file selection." : "No file picker was open.";
+      }
       const page = browser.page(tab);
       const x = item.x ?? 0;
       const y = item.y ?? 0;
@@ -127,9 +148,11 @@ export function browserModule(): EngineModule {
         else if (item.type === "text") await page.keyboard.insertText(item.text ?? "");
         else if (item.type === "back") await browser.back(tab);
         else if (item.type === "forward") await page.goForward({ timeout: LOAD_MS });
-        else await page.reload({ timeout: LOAD_MS });
+        else if (item.type === "reload") await page.reload({ timeout: LOAD_MS });
+        else throw new EngineError("invalid_input", `Unknown browser input type: ${String(item.type)}`);
       };
       await withTimeout(act(), timeoutMs, `browser ${item.type}`).catch((cause: unknown) => {
+        if (cause instanceof EngineError) throw cause;
         throw new EngineError("unavailable", cause instanceof Error ? cause.message.split("\n")[0]! : String(cause));
       });
       return "Done.";
@@ -324,25 +347,21 @@ export function browserModule(): EngineModule {
         scope: "project",
         agents: false,
         input: Type.Object({
-          type: Type.Optional(Type.Union(["click", "down", "up", "move", "wheel", "key", "text", "resize", "back", "forward", "reload"].map((each) => Type.Literal(each)))),
-          x: Type.Optional(Type.Number()),
-          y: Type.Optional(Type.Number()),
-          button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("right"), Type.Literal("middle")])),
-          clicks: Type.Optional(Type.Integer({ minimum: 1, maximum: 3 })),
-          dx: Type.Optional(Type.Number()),
-          dy: Type.Optional(Type.Number()),
-          key: Type.Optional(Type.String({ maxLength: 60 })),
-          text: Type.Optional(Type.String({ maxLength: 10_000 })),
-          width: Type.Optional(Type.Integer({ minimum: 200, maximum: 3840 })),
-          height: Type.Optional(Type.Integer({ minimum: 150, maximum: 2160 })),
+          ...INPUT_ITEM_PROPS,
+          type: Type.Optional(INPUT_ITEM_PROPS.type),
           batch: Type.Optional(Type.Array(INPUT_ITEM_SCHEMA, { minItems: 1, maxItems: 32 })),
         }),
         async run(input, call) {
           const project = await projectOf(call);
-          const tab = await browser.tab(project, false);
-          if (!tab) return { text: "No page is open." };
           const items = input.batch ?? (input.type ? [input as InputItem] : undefined);
           if (!items?.length) throw new EngineError("invalid_input", "Provide an input type or a non-empty batch.");
+          const tab = await browser.tab(project, false);
+          if (!tab) {
+            if (items.some((item) => item.type === "upload")) {
+              throw new EngineError("conflict", "No browser tab is open for file upload.");
+            }
+            return { text: "No page is open." };
+          }
           let last = "Done.";
           for (const item of items) {
             if (call.signal.aborted) throw new EngineError("cancelled", "Browser input cancelled.");
