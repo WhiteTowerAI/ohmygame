@@ -4,7 +4,7 @@
 // pages use them, so they are GET and PUT /v1/ui (server.ts) rather than entries: no command, no tool.
 import path from "node:path";
 import { EngineError } from "./errors.ts";
-import { keyedLock, readStored, readStoredAsync, refuseUnreadable, stringsOf, writeStoredAsync } from "./stored.ts";
+import { keyedLock, readStoredAsync, refuseUnreadable, stringsOf, writeStoredAsync } from "./stored.ts";
 
 const MAX_VALUE = 256 * 1024;
 const MAX_TOTAL = 2 * 1024 * 1024;
@@ -20,12 +20,8 @@ export class UiChoices {
   #check = ({ version, values }: Record<string, unknown>) =>
     version === 1 && values && typeof values === "object" && !Array.isArray(values) ? stringsOf(values as Record<string, unknown>) : undefined;
 
-  #read() {
-    return readStored(this.#file, {} as Record<string, string>, this.#check);
-  }
-
-  all(): Record<string, string> {
-    return this.#read().value;
+  async all(): Promise<Record<string, string>> {
+    return (await readStoredAsync(this.#file, {} as Record<string, string>, this.#check)).value;
   }
 
   /** Waits for any in-flight `ui.json` writes to settle before engine shutdown releases its lock. */

@@ -230,7 +230,7 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "PATCH uploads" && parts.length === 3) return appendUpload(request, response, decodeSegment(parts[2]!));
     if (route === "POST uploads" && parts.length === 4 && parts[3] === "finish") return finishUpload(response, decodeSegment(parts[2]!));
     if (route === "DELETE uploads" && parts.length === 3) return abortUpload(response, decodeSegment(parts[2]!));
-    if (route === "GET ui" && parts.length === 2 && options.ui) return send(response, 200, { ok: true, values: options.ui.all(), event: options.events.latest });
+    if (route === "GET ui" && parts.length === 2 && options.ui) return send(response, 200, { ok: true, values: await options.ui.all(), event: options.events.latest });
     if (route === "PUT ui" && parts.length === 2 && options.ui) {
       const { values } = await readJsonBody(request);
       const changed = await options.ui.change(values);

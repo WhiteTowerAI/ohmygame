@@ -141,6 +141,7 @@ export class Account implements AccountAccess {
   #lastMissAt = 0;
   #session: Stored | undefined;
   #refreshing: Promise<string> | undefined;
+  #closed = false;
   #refreshBlockedUntil = 0;
   #refreshFailures = 0;
   readonly #callbacks = new Map<string, (query: URLSearchParams) => Promise<AccountUser>>();
@@ -242,6 +243,7 @@ export class Account implements AccountAccess {
     }
     // One refresh at a time: the refresh token works once, so don't let one caller's abort cancel a shared rotation.
     if (!this.#refreshing) {
+      if (this.#closed) throw new EngineError("cancelled", "OhMyGame is stopping.");
       const pending = this.#refresh(stored).finally(() => {
         if (this.#refreshing === pending) this.#refreshing = undefined;
       });
@@ -311,8 +313,9 @@ export class Account implements AccountAccess {
     return stored;
   }
 
-  /** Waits for any in-flight token refresh so shutdown never leaves a session write racing a restarted engine. */
-  async drain(): Promise<void> {
+  /** Stops new token refreshes and waits for any in-flight refresh before shutdown releases the engine lock. */
+  async close(): Promise<void> {
+    this.#closed = true;
     await this.#refreshing?.catch(() => {});
   }
 
@@ -334,7 +337,7 @@ export class Account implements AccountAccess {
       );
       if (!response.ok || signal?.aborted) return this.user();
       const body = (await response.json().catch(() => undefined)) as { data?: { displayName?: unknown; avatarUrl?: unknown } } | undefined;
-      if (!body?.data || signal?.aborted) return this.user();
+      if (!body?.data || signal?.aborted || this.#closed) return this.user();
       const cloudName = typeof body.data.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
       const cloudAvatar = safeAvatar(body.data.avatarUrl);
       const latest = this.#stored;

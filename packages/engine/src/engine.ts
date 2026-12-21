@@ -433,7 +433,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         if (server.listening) await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
       await profileSync;
-      await activeAccount?.drain();
+      await activeAccount?.close();
       await ui?.drain();
       await archiveSweep;
       clearInterval(shutdownHeartbeat);

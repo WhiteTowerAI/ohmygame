@@ -341,36 +341,40 @@ export async function serveFile(
   const extraHeaders = options.headers
     ? Object.fromEntries(Object.entries(options.headers).map(([key, value]) => [key.toLowerCase(), value]))
     : undefined;
-  const readUtf8 = async (): Promise<string | "missing" | "busy" | "gone"> => {
+  const readUtf8 = async (): Promise<{ kind: "ok"; text: string } | { kind: "missing" | "busy" | "gone" }> => {
     try {
       const data = await readFileForServe(file, options.request, response);
-      return data ? data.toString("utf8") : "gone";
+      return data ? { kind: "ok", text: data.toString("utf8") } : { kind: "gone" };
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException | undefined)?.code ?? "";
-      if (code === "ENOENT") return "missing";
-      if (isLockedFsError(cause)) return "busy";
+      if (code === "ENOENT") return { kind: "missing" };
+      if (isLockedFsError(cause)) return { kind: "busy" };
       throw cause;
     }
   };
   if (options.inject && /\.html?$/i.test(file)) {
     const page = await readUtf8();
-    if (page === "gone") return;
-    if (page === "busy") return busy();
-    if (page === "missing") return fail(404, "Not found");
-    const head = /<head\b[^>]*>/i.exec(page);
-    const at = head ? head.index + head[0].length : (/<!doctype[^>]*>/i.exec(page)?.[0].length ?? 0);
-    const body = Buffer.from(page.slice(0, at) + options.inject + page.slice(at));
+    if (page.kind !== "ok") {
+      if (page.kind === "busy") return busy();
+      if (page.kind === "missing") return fail(404, "Not found");
+      return;
+    }
+    const head = /<head\b[^>]*>/i.exec(page.text);
+    const at = head ? head.index + head[0].length : (/<!doctype[^>]*>/i.exec(page.text)?.[0].length ?? 0);
+    const body = Buffer.from(page.text.slice(0, at) + options.inject + page.text.slice(at));
     if (responseGone(response, options.request)) return;
     response.writeHead(200, { ...extraHeaders, "content-type": TYPES[".html"]!, "content-length": body.length, "cache-control": "no-store" });
     response.end(headOnly ? undefined : body);
     return;
   }
   if (options.manifest && path.basename(file) === "manifest.json") {
-    const text = await readUtf8();
-    if (text === "gone") return;
-    if (text === "busy") return busy();
-    if (text === "missing") return fail(404, "Not found");
-    const changed = await options.manifest(text).catch(() => undefined);
+    const read = await readUtf8();
+    if (read.kind !== "ok") {
+      if (read.kind === "busy") return busy();
+      if (read.kind === "missing") return fail(404, "Not found");
+      return;
+    }
+    const changed = await options.manifest(read.text).catch(() => undefined);
     if (changed !== undefined) {
       const body = Buffer.from(changed);
       if (responseGone(response, options.request)) return;

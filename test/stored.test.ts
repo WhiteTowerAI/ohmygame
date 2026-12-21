@@ -115,7 +115,7 @@ test.runIf(process.platform === "win32")("a store held open for a moment is stil
   await Promise.all([ui.change({ sidebar: "wide" }), ui.change({ lang: "zh-CN" })]);
   await ui.drain();
   await uiHolderDone;
-  expect(ui.all()).toEqual({ theme: "dark", sidebar: "wide", lang: "zh-CN" });
+  expect(await ui.all()).toEqual({ theme: "dark", sidebar: "wide", lang: "zh-CN" });
   expect(readdirSync(home).sort()).toEqual(["plugins.json", "ui.json"]);
 }, 20_000);
 
