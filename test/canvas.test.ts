@@ -1139,6 +1139,86 @@ test("canvas edit stages asset writes atomically, rejects malformed edits, sprea
   const afterUndo = (await board()).data.board!.nodes.find((node) => node.id === "hero")!;
   expect(afterUndo.title).toBe("Old title");
   expect(afterUndo.data.assetId).toBe("generated-asset-1");
+
+  // Audio starts without params. Undoing its first setting must leave another editor's later settings intact.
+  await edit([
+    { op: "add", id: "sound", type: "audio" },
+    { op: "add", id: "unset", type: "audio" },
+    { op: "add", id: "empty", type: "audio", data: { params: {} } },
+  ]);
+  const timed = await edit(["sound", "unset", "empty"].map((id) => ({ op: "update", id, data: { params: { seconds: 4 } } })));
+  await edit([
+    { op: "update", id: "sound", data: { params: { loop: true } } },
+    { op: "update", id: "unset", title: "Rain" },
+    { op: "update", id: "empty", title: "Thunder" },
+  ]);
+  const undone = await edit((timed.data as { undo: unknown[] }).undo);
+  const sounds = (await board()).data.board!.nodes;
+  expect(sounds.find((node) => node.id === "sound")!.data.params).toEqual({ loop: true });
+  expect(sounds.find((node) => node.id === "unset")!.data).not.toHaveProperty("params");
+  expect(sounds.find((node) => node.id === "empty")!.data.params).toEqual({});
+  // A setting added between undo and redo must survive too.
+  await edit([{ op: "update", id: "unset", data: { params: { loop: true } } }]);
+  await edit((undone.data as { undo: unknown[] }).undo);
+  const redone = (await board()).data.board!.nodes;
+  for (const id of ["sound", "unset"]) {
+    expect(redone.find((node) => node.id === id)!.data.params).toEqual({ seconds: 4, loop: true });
+  }
+
+  // Discriminated references and model selectors revert atomically instead of mixing keys from concurrent replacements.
+  await edit([
+    { op: "add", id: "mesh-a", type: "model-3d" },
+    { op: "add", id: "mesh-b", type: "model-3d" },
+    { op: "add", id: "rig", type: "animate-3d", data: { model: { provider: "openai", id: "m-1" } } },
+    { op: "add", id: "plug", type: "plugin" },
+  ]);
+  const connected = await edit([
+    { op: "connect", from: "mesh-a", to: "rig" },
+    { op: "update", id: "rig", data: { model: { id: "m-2" }, referenceMentions: { a: { type: "node", nodeId: "mesh-a" } } } },
+    { op: "update", id: "plug", data: { inputs: { pic: { type: "node", nodeId: "mesh-a" } } } },
+  ]);
+  await edit([
+    { op: "disconnect", from: "mesh-a", to: "rig" },
+    { op: "disconnect", from: "mesh-a", to: "plug" },
+    {
+      op: "update",
+      id: "rig",
+      data: {
+        source: { type: "library", assetId: "existing" },
+        model: { provider: "google", id: "m-3" },
+        referenceMentions: { a: { type: "library", assetId: "other" }, b: { type: "node", nodeId: "mesh-b" } },
+      },
+    },
+    {
+      op: "update",
+      id: "plug",
+      data: { inputs: { pic: { type: "library", assetId: "x" }, other: [{ type: "node", nodeId: "mesh-b" }] } },
+    },
+  ]);
+  const undoConnected = await edit((connected.data as { undo: unknown[] }).undo);
+  const afterAtomicUndo = (await board()).data.board!.nodes;
+  const rigAfterUndo = afterAtomicUndo.find((node) => node.id === "rig")!;
+  const plugAfterUndo = afterAtomicUndo.find((node) => node.id === "plug")!;
+  expect(rigAfterUndo.data).not.toHaveProperty("source");
+  expect(rigAfterUndo.data.model).toEqual({ provider: "openai", id: "m-1" });
+  expect(rigAfterUndo.data.referenceMentions).toEqual({ b: { type: "node", nodeId: "mesh-b" } });
+  expect(plugAfterUndo.data.inputs).toEqual({ other: [{ type: "node", nodeId: "mesh-b" }] });
+  await edit((undoConnected.data as { undo: unknown[] }).undo);
+  const afterAtomicRedo = (await board()).data.board!.nodes;
+  const rigAfterRedo = afterAtomicRedo.find((node) => node.id === "rig")!;
+  const plugAfterRedo = afterAtomicRedo.find((node) => node.id === "plug")!;
+  expect(rigAfterRedo.data.source).toEqual({ type: "library", assetId: "existing" });
+  expect(rigAfterRedo.data.model).toEqual({ provider: "google", id: "m-3" });
+  expect(rigAfterRedo.data.referenceMentions).toEqual({ a: { type: "library", assetId: "other" }, b: { type: "node", nodeId: "mesh-b" } });
+  expect(plugAfterRedo.data.inputs).toEqual({ pic: { type: "library", assetId: "x" }, other: [{ type: "node", nodeId: "mesh-b" }] });
+
+  // Concurrent removal of a container must not resurrect untouched fields (or references to removed nodes).
+  await edit([{ op: "update", id: "plug", data: { inputs: null } }]);
+  await edit([{ op: "connect", from: "mesh-a", to: "plug", input: "one" }]);
+  const secondInput = await edit([{ op: "connect", from: "mesh-b", to: "plug", input: "two" }]);
+  await edit([{ op: "update", id: "plug", data: { inputs: null } }, { op: "remove", id: "mesh-a" }]);
+  await edit((secondInput.data as { undo: unknown[] }).undo);
+  expect((await board()).data.board!.nodes.find((node) => node.id === "plug")!.data).not.toHaveProperty("inputs");
 });
 
 test("canvas_import references large in-project files without hitting the 200 MB copy cap", async () => {

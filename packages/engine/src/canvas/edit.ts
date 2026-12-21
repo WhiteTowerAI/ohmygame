@@ -47,19 +47,33 @@ function validatePosition(raw: unknown): { x: number; y: number } {
   return { x: raw.x, y: raw.y };
 }
 
+const ATOMIC_DATA_KEYS = new Set(["source", "promptSource", "model"]);
+
 /**
  * Reverts only the fields that changed between `before` and `expected` onto `current`, preserving concurrent
  * edits to unrelated keys (such as `data.assetId` written by a generation after a title rename).
  */
-function revertRecord(current: Json, expected: Json, before: Json): Json {
+function revertRecord(current: Json, expected: Json, before: Json, scope: "node" | "data" | "references" | "container" = "node"): Json {
   const next: Json = structuredClone(current);
   const keys = new Set([...Object.keys(expected), ...Object.keys(before)]);
   for (const key of keys) {
     if (isDeepStrictEqual(before[key], expected[key])) continue;
-    if (isObject(before[key]) && isObject(expected[key]) && isObject(next[key])) {
-      next[key] = revertRecord(next[key], expected[key], before[key]);
-    } else if (Object.hasOwn(before, key)) {
-      next[key] = structuredClone(before[key]);
+    const existed = Object.hasOwn(before, key);
+    const present = Object.hasOwn(next, key);
+    // Structured references and model selectors are atomic values, not mergeable containers.
+    const atomic = (scope === "data" && ATOMIC_DATA_KEYS.has(key)) || scope === "references";
+    // A container created or removed by this edit (or concurrently removed) may hold other editors' fields.
+    const prior = existed ? before[key] : {};
+    const applied = Object.hasOwn(expected, key) ? expected[key] : {};
+    const currentValue = present ? next[key] : {};
+    if (!atomic && isObject(prior) && isObject(applied) && isObject(currentValue)) {
+      const childScope = scope === "node" && key === "data" ? "data" : scope === "data" && (key === "referenceMentions" || key === "inputs") ? "references" : "container";
+      const restored = revertRecord(currentValue, applied, prior, childScope);
+      const keepEmpty = existed && (present || !Object.hasOwn(expected, key));
+      if (keepEmpty || Object.keys(restored).length) next[key] = restored;
+      else delete next[key];
+    } else if (existed) {
+      next[key] = structuredClone(prior);
     } else {
       delete next[key];
     }
