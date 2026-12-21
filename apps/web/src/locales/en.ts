@@ -1560,6 +1560,9 @@ export default {
     generationCancelled: "Generation cancelled",
     generationModel: "Model: {{model}}",
     generationRequest: "Request ID: {{id}}",
+    helpersWorking: "{{count}} helpers working",
+    helperStep: "1 step",
+    helperSteps: "{{count}} steps",
     tools: {
       generateImage: { failed: "Image generation failed", running: "Generating an image", done: "Generated an image", doneMany: "Generated {{count}} images" },
       generateVideo: { failed: "Video generation failed", running: "Generating a video", done: "Generated a video", doneMany: "Generated {{count}} videos" },
@@ -1599,6 +1602,7 @@ export default {
       ranCommands: "ran {{count}} commands",
       searchedWeb: "searched the web",
       searchedWebMultiple: "searched the web {{count}} times",
+      helpedMany: "{{count}} helpers finished tasks",
       usedTool: "used {{name}}",
     },
   },

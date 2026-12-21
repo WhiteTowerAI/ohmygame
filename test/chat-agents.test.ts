@@ -3630,4 +3630,167 @@ rl.on("line", (line) => {
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
     }
   });
+
+  test("surfaces subagent lifecycle and nested child steps across Claude Code, Codex, and ACP", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-subagents-")));
+    const home = path.join(temp, "home");
+    const project = path.join(temp, "game");
+    mkdirSync(project, { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ name: "Subagent Test" }));
+
+    // 1. Claude Code: Agent with run_in_background, nested parent_tool_use_id tool calls, isolated subagent prose, and task_started/progress/notification.
+    const claudeScript = path.join(temp, "subagent-claude.mjs");
+    writeFileSync(
+      claudeScript,
+      `import readline from "node:readline";
+if (process.argv.includes("auth")) { process.stdout.write(JSON.stringify({ loggedIn: true, email: "t@e" }) + "\\n"); process.exit(0); }
+if (process.argv.includes("--version")) { process.stdout.write("2.1.337\\n"); process.exit(0); }
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request") {
+    return send({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+  }
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "init", session_id: "cl-sub-1" });
+    send({ type: "assistant", uuid: "u-main-1", message: { id: "m1", content: [{ type: "tool_use", id: "toolu_agent_1", name: "Agent", input: { description: "Inspect physics", subagent_type: "Explore", run_in_background: true } }] } });
+    send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_agent_1", content: "Async agent launched" }] } });
+    send({ type: "system", subtype: "task_started", task_id: "bg-1", tool_use_id: "toolu_agent_1", description: "Inspect physics" });
+    // Subagent stream_event & assistant text must NOT leak into main chat reply.
+    send({ type: "stream_event", parent_tool_use_id: "toolu_agent_1", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "INTERNAL SUBAGENT PROSE" } } });
+    send({ type: "assistant", parent_tool_use_id: "toolu_agent_1", uuid: "u-sub-1", message: { id: "m-sub-1", content: [{ type: "text", text: "MORE INTERNAL PROSE" }, { type: "tool_use", id: "toolu_read_1", name: "Read", input: { file_path: "src/physics.ts" } }] } });
+    send({ type: "user", parent_tool_use_id: "toolu_agent_1", message: { content: [{ type: "tool_result", tool_use_id: "toolu_read_1", content: "export const g = 9.8;" }] } });
+    send({ type: "system", subtype: "task_progress", task_id: "bg-1", tool_use_id: "toolu_agent_1", last_tool_name: "Read", description: "Reading physics" });
+    send({ type: "system", subtype: "task_notification", task_id: "bg-1", tool_use_id: "toolu_agent_1", status: "completed", summary: "Physics check complete" });
+    send({ type: "assistant", uuid: "u-main-2", message: { id: "m2", content: [{ type: "text", text: "All done." }] } });
+    send({ type: "result", subtype: "success", is_error: false, result: "All done." });
+  }
+});
+`,
+    );
+
+    // 2. Codex: collabAgentToolCall (spawnAgent + wait) unified with subAgentActivity on one helper item.
+    const codexScript = path.join(temp, "subagent-codex.mjs");
+    writeFileSync(
+      codexScript,
+      `import readline from "node:readline";
+if (process.argv.includes("login")) { process.stderr.write("Logged in using ChatGPT\\n"); process.exit(0); }
+if (process.argv.includes("--version")) { process.stdout.write("codex-cli 0.172.0\\n"); process.exit(0); }
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ id: msg.id, result: { userAgent: "codex-test" } });
+  if (msg.method === "config/read") return send({ id: msg.id, result: { config: {} } });
+  if (msg.method === "thread/start") return send({ id: msg.id, result: { thread: { id: "thr-main" } } });
+  if (msg.method === "turn/start") {
+    send({ id: msg.id, result: { turn: { id: "turn-1" } } });
+    send({ method: "turn/started", params: { turn: { id: "turn-1" } } });
+    send({ method: "item/started", params: { threadId: "thr-main", item: { type: "collabAgentToolCall", id: "collab-1", tool: "spawnAgent", status: "inProgress", senderThreadId: "thr-main", receiverThreadIds: [], prompt: "Audit collision code", model: null, reasoningEffort: null, agentsStates: {} } } });
+    send({ method: "item/completed", params: { threadId: "thr-main", item: { type: "subAgentActivity", id: "act-1", kind: "started", agentThreadId: "thr-sub-1", agentPath: "/root/researcher", model: null, reasoningEffort: null } } });
+    send({ method: "item/completed", params: { threadId: "thr-main", item: { type: "collabAgentToolCall", id: "collab-1", tool: "spawnAgent", status: "completed", senderThreadId: "thr-main", receiverThreadIds: ["thr-sub-1"], prompt: "Audit collision code", model: null, reasoningEffort: null, agentsStates: { "thr-sub-1": { status: "running", message: null } } } } });
+    // Subagent thread's own commentary/final_answer must NOT leak into main chat, while its tool calls nest under the helper.
+    send({ method: "turn/started", params: { threadId: "thr-sub-1", turn: { id: "turn-sub-1", status: "inProgress" } } });
+    send({ method: "item/agentMessage/delta", params: { threadId: "thr-sub-1", itemId: "sub-msg-1", delta: "SUBAGENT INTERNAL COMMENTARY" } });
+    send({ method: "item/completed", params: { threadId: "thr-sub-1", item: { type: "commandExecution", id: "sub-cmd-1", command: "grep -n collision game.js", status: "completed", exitCode: 0, aggregatedOutput: "1:collision", commandActions: [{ type: "search", command: "grep -n collision game.js", query: "collision", path: "game.js" }] } } });
+    send({ method: "item/completed", params: { threadId: "thr-sub-1", item: { type: "agentMessage", id: "sub-msg-2", text: "Found 2 bugs", phase: "final_answer" } } });
+    send({ method: "turn/completed", params: { threadId: "thr-sub-1", turn: { id: "turn-sub-1", status: "completed" } } });
+    send({ method: "item/completed", params: { threadId: "thr-main", item: { type: "subAgentActivity", id: "act-2", kind: "completed", agentThreadId: "thr-sub-1", agentPath: "/root/researcher", model: null, reasoningEffort: null } } });
+    send({ method: "item/completed", params: { threadId: "thr-main", item: { type: "collabAgentToolCall", id: "collab-2", tool: "wait", status: "completed", senderThreadId: "thr-main", receiverThreadIds: [], prompt: null, model: null, reasoningEffort: null, agentsStates: {} } } });
+    send({ method: "item/completed", params: { threadId: "thr-main", item: { type: "agentMessage", id: "msg-1", text: "Audit finished." } } });
+    send({ method: "turn/completed", params: { threadId: "thr-main", turn: { id: "turn-1", status: "completed" } } });
+    return;
+  }
+  if (msg.id !== undefined) return send({ id: msg.id, result: {} });
+});
+`,
+    );
+
+    // 3. ACP (AGY): invoke_subagent mapped to helper + child session tool_call nested under it + unrelated session ignored.
+    const acpScript = path.join(temp, "subagent-acp.mjs");
+    writeFileSync(
+      acpScript,
+      `import readline from "node:readline";
+if (process.argv.includes("--version")) { process.stdout.write("1.0.0\\n"); process.exit(0); }
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "agy-main", models: { currentModelId: "agy/m1", availableModels: [{ id: "agy/m1", name: "M1" }] } } });
+  if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-main", update: { sessionUpdate: "tool_call", toolCallId: "sub-1", name: "invoke_subagent", title: "invoke_subagent", kind: "other", status: "in_progress", rawInput: { TypeName: "research", Role: "Codebase Researcher", Prompt: "Check shaders" } } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-main", update: { sessionUpdate: "tool_call_update", toolCallId: "sub-1", status: "completed", rawOutput: { conversationId: "agy-child-1" }, content: [{ type: "text", text: "Launched research subagent" }] } } });
+    // Child session tool call should nest under sub-1.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-child-1", update: { sessionUpdate: "tool_call", toolCallId: "c-read-1", name: "read_file", title: "Read shaders/water.glsl", kind: "read", status: "completed", rawInput: { path: "shaders/water.glsl" } } } });
+    // Unrelated session update must remain ignored.
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "unrelated-session", update: { sessionUpdate: "tool_call", toolCallId: "x-1", name: "read_file", title: "Should not appear", kind: "read", status: "completed" } } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "agy-main", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Shaders checked." } } } });
+    return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+  if (msg.id !== undefined) return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+});
+`,
+    );
+
+    const engine = await startEngine({
+      home,
+      modules: [
+        projectModule(),
+        chatModule({
+          drivers: {
+            claude: claudeDriver({ command: [process.execPath, claudeScript] }),
+            codex: codexDriver({ command: [process.execPath, codexScript] }),
+            antigravity: acpDriver({ id: "antigravity", title: "Antigravity CLI", driver: "acp", command: process.execPath, args: [acpScript] }, { program: process.execPath }),
+          },
+        }),
+      ],
+    });
+    const client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+    try {
+      // Claude Code check
+      const claudeSend = await client.run("chat_send", { agent: "claude", text: "Check physics" });
+      const claudeChatId = (claudeSend.data as { chat: { id: string } }).chat.id;
+      const claudeShown = await client.run("chat_show", { chat: claudeChatId });
+      const claudeItems = (claudeShown.data as { items: ChatItem[] }).items;
+      const claudeHelper = claudeItems.find((i): i is ChatItem & { kind: "tool" } => i.kind === "tool" && i.step?.action === "helper");
+      const claudeChild = claudeItems.find((i): i is ChatItem & { kind: "tool" } => i.kind === "tool" && i.step?.action === "read");
+      expect(claudeHelper).toMatchObject({ status: "done", detail: "Physics check complete", step: { action: "helper", name: "Explore", target: "Inspect physics" } });
+      expect(claudeChild).toMatchObject({ status: "done", parentId: claudeHelper!.id, step: { action: "read", target: "src/physics.ts" } });
+      expect(claudeItems.filter((i) => i.kind === "agent").map((i) => (i as { text: string }).text).join("")).toBe("All done.");
+      expect(claudeShown.text).toContain("    · Read src/physics.ts");
+
+      // Codex check
+      const codexSend = await client.run("chat_send", { agent: "codex", text: "Audit collision" });
+      const codexChatId = (codexSend.data as { chat: { id: string } }).chat.id;
+      const codexItems = ((await client.run("chat_show", { chat: codexChatId })).data as { items: ChatItem[] }).items;
+      const codexHelpers = codexItems.filter((i): i is ChatItem & { kind: "tool" } => i.kind === "tool" && i.step?.action === "helper");
+      const codexChild = codexItems.find((i): i is ChatItem & { kind: "tool" } => i.kind === "tool" && i.step?.action === "search");
+      expect(codexHelpers).toHaveLength(1);
+      expect(codexHelpers[0]).toMatchObject({
+        status: "done",
+        detail: "Found 2 bugs",
+        step: { action: "helper", name: "researcher", target: "researcher: Audit collision code" },
+      });
+      expect(codexChild).toMatchObject({ status: "done", parentId: codexHelpers[0]!.id, step: { action: "search", target: "collision" } });
+      expect(codexItems.filter((i) => i.kind === "agent").map((i) => (i as { text: string }).text).join("")).toBe("Audit finished.");
+
+      // ACP / AGY check
+      const acpSend = await client.run("chat_send", { agent: "antigravity", text: "Check shaders" });
+      const acpChatId = (acpSend.data as { chat: { id: string } }).chat.id;
+      const acpItems = ((await client.run("chat_show", { chat: acpChatId })).data as { items: ChatItem[] }).items;
+      const acpHelper = acpItems.find((i): i is ChatItem & { kind: "tool" } => i.kind === "tool" && i.step?.action === "helper");
+      const acpChild = acpItems.find((i): i is ChatItem & { kind: "tool" } => i.kind === "tool" && i.step?.action === "read");
+      expect(acpHelper).toMatchObject({ status: "done", step: { action: "helper", name: "research", target: "Codebase Researcher: Check shaders" } });
+      expect(acpChild).toMatchObject({ status: "done", parentId: acpHelper!.id, step: { action: "read", target: "shaders/water.glsl" } });
+      expect(acpItems.some((i) => i.kind === "tool" && i.title === "Should not appear")).toBe(false);
+    } finally {
+      await engine.close();
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
 });

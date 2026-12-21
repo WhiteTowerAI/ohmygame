@@ -26,9 +26,10 @@ export interface DriverSink {
   text(item: string, delta: string): void;
   /**
    * A tool call started or changed; `title` is one line a person reads, `step` the same for a page to word. `detail`:
-   * what it returned, whole: the engine shortens it, and finds the project's files it names.
+   * what it returned, whole: the engine shortens it, and finds the project's files it names. `parent`: the driver's
+   * item id of the enclosing helper step when this tool ran inside a subagent.
    */
-  tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
+  tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep, parent?: string): void;
   /** Optional: the plan a turn in plan mode proposes (Markdown), as an item of its own (`item` as for `text`). */
   plan?(item: string, text: string): void;
   /** Optional: the agent's to-do list, whole, each time it changes; one `item` a turn. */

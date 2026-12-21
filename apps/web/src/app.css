@@ -522,6 +522,35 @@ textarea.prompt-editor {
   font-size: var(--text-sm);
 }
 
+.tool-subagent-count {
+  flex-shrink: 0;
+  margin-left: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tool-subagent-role {
+  display: inline-block;
+  margin-right: var(--space-1);
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--color-hover);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+.tool-subagent-children {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px 0 4px 10px;
+  padding-left: 10px;
+  border-left: 1px solid var(--color-border);
+}
+
 /* Signing in and pairing, before the app: the mark and a line in the middle of the page. */
 .gate-page {
   display: flex;

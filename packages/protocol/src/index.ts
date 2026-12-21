@@ -445,8 +445,9 @@ export type ChatItem = { id: string; at: string } & (
    * A step the agent took. `detail`: what it returned, shortened. `files`: the project's pictures, models, sounds and
    * videos it named once done (what an entry made, a picture the agent read), project-relative, at most 8.
    * `generation`: the matched job whose lifecycle determines this step's status, even after the shell returns.
+   * `parentId`: the enclosing `helper` tool item's id when this step ran inside a subagent.
    */
-  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> } }
+  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; parentId?: string; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> } }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
   | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
   /**

@@ -275,7 +275,7 @@ function phrase(category: string, tools: Tool[]): string {
     const key = category.slice(6);
     return lowerFirst(tools.length > 1 ? t(`steps.tools.${key}.doneMany`, { count: tools.length }) : t(`steps.tools.${key}.done`));
   }
-  if (category === "tool:helper") return lowerFirst(stepLine(tools.at(-1)!).label);
+  if (category === "tool:helper") return tools.length > 1 ? t("steps.summary.helpedMany", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
   const name = category.slice(5);
   return name ? t("steps.summary.usedTool", { name }) : t("steps.summary.usedTools");
 }

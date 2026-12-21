@@ -118,8 +118,11 @@ export function toolStep(name: string, input: Message, cwd: string): ChatStep {
     case "TodoWrite":
       return step("todo");
     case "Task":
-    case "Agent":
-      return step("helper", text(input.description));
+    case "Agent": {
+      const subagent = text(input.subagent_type);
+      const target = text(input.description);
+      return { action: "helper", ...(subagent ? { name: subagent } : {}), ...(target ? { target } : {}) };
+    }
     default: {
       const mcp = mcpName(name);
       return mcp ? mcpStep(mcp.server, mcp.name, input) : { action: "other", name };
@@ -517,7 +520,13 @@ class ClaudeSession {
   readonly #start: StartOptions;
   readonly #cwd: string;
   /** Titles of tool calls by id, to report them done. */
-  readonly #tools = new Map<string, { title: string; step: ChatStep }>();
+  readonly #tools = new Map<string, { title: string; step: ChatStep; parentId?: string }>();
+  /** Active top-level helper steps (`Agent`/`Task`) by driver tool id, for task_progress / task_notification updates. */
+  readonly #helpers = new Map<string, { title: string; step: ChatStep }>();
+  /** Claude Code background `task_id` → helper tool id. */
+  readonly #bgTasks = new Map<string, string>();
+  /** Top-level `Agent`/`Task` tool ids running in background, kept running until `task_notification` or turn end. */
+  readonly #bgToolIds = new Set<string>();
   /** Messages whose text was streamed. Their complete copy counts blocks differently (no thinking), so it is skipped whole. */
   readonly #streamed = new Set<string>();
   /** Pending `"manual"` permission-mode probes, so `"manual"` can fall back to `"default"` before sending a turn. */
@@ -601,6 +610,9 @@ class ClaudeSession {
     this.#lastErrorModel = undefined;
     this.#pendingPlanWrites.clear();
     this.#pendingTasks.clear();
+    this.#helpers.clear();
+    this.#bgTasks.clear();
+    this.#bgToolIds.clear();
     // Claude Code takes requests in order, so the turn runs on the new model.
     if (message.model && message.model !== this.#model) {
       this.#model = message.model;
@@ -706,8 +718,13 @@ class ClaudeSession {
           return this.#sink.retrying?.(`retry-${this.#sends}`, detail || "Claude Code");
         }
         if (message.subtype === "compact_boundary") this.#request = { prompt: 0, output: 0 };
+        if (message.subtype === "task_started" || message.subtype === "task_progress" || message.subtype === "task_notification") {
+          this.#handleTaskEvent(message);
+        }
         return;
       case "stream_event": {
+        // Subagent partial text streams belong to their helper task, never the main reply or main context count.
+        if (typeof message.parent_tool_use_id === "string" && message.parent_tool_use_id) return;
         const event = message.event ?? {};
         if (event.type === "message_start") this.#message = event.message?.id ?? "";
         // A request's reply as it ends: its whole length, which the message's own usage doesn't have yet.
@@ -720,33 +737,40 @@ class ClaudeSession {
         return;
       }
       case "assistant": {
-        // Each request's prompt and reply, on its model: the context the next one starts from.
-        const request: Message = message.message?.usage ?? {};
-        const prompt = count(request.input_tokens) + count(request.cache_read_input_tokens) + count(request.cache_creation_input_tokens);
-        if (prompt) this.#request = { prompt, output: Math.max(count(request.output_tokens), message.message?.id === this.#message ? this.#request.output : 0), ...(typeof message.message?.model === "string" ? { model: message.message.model } : {}) };
+        const parentId = typeof message.parent_tool_use_id === "string" && message.parent_tool_use_id ? message.parent_tool_use_id : undefined;
+        // Each main-turn request's prompt and reply, on its model: the context the next one starts from.
+        if (!parentId) {
+          const request: Message = message.message?.usage ?? {};
+          const prompt = count(request.input_tokens) + count(request.cache_read_input_tokens) + count(request.cache_creation_input_tokens);
+          if (prompt) this.#request = { prompt, output: Math.max(count(request.output_tokens), message.message?.id === this.#message ? this.#request.output : 0), ...(typeof message.message?.model === "string" ? { model: message.message.model } : {}) };
+        }
         // An API error comes as a made-up reply and again as the turn's result: said once, there.
         if (message.is_api_error_message) {
-          if (message.error === "authentication_failed") this.#signedOut = true;
-          if (typeof message.error === "string" && message.error) this.#lastErrorCode = message.error;
-          if (typeof message.message?.model === "string" && message.message.model) this.#lastErrorModel = message.message.model;
+          if (!parentId) {
+            if (message.error === "authentication_failed") this.#signedOut = true;
+            if (typeof message.error === "string" && message.error) this.#lastErrorCode = message.error;
+            if (typeof message.message?.model === "string" && message.message.model) this.#lastErrorModel = message.message.model;
+          }
           return;
         }
         // The turn's last reply is where a fork goes through to.
-        if (typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
+        if (!parentId && typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         content.forEach((block, index) => {
-          // Without partial messages, the whole text arrives here only.
-          if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) {
+          // Without partial messages, the whole text arrives here only (never leak subagent prose into the main reply).
+          if (!parentId && block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) {
             this.#lastText += String(block.text);
             this.#sink.text(`${message.message?.id}:${index}`, block.text);
           }
+          if (block.type !== "tool_use") return;
           // Sync Claude Code's self-initiated `EnterPlanMode` so the next non-plan turn restores permission mode.
-          if (block.type === "tool_use" && block.name === "EnterPlanMode") {
-            this.#mode = "plan";
+          if (block.name === "EnterPlanMode") {
+            if (!parentId) this.#mode = "plan";
             return;
           }
           // The plan it proposes in plan mode is an item of its own; `#answer` refuses the switch out of plan mode.
-          if (block.type === "tool_use" && block.name === PLAN_TOOL) {
+          if (block.name === PLAN_TOOL) {
+            if (parentId) return;
             const inline = typeof block.input?.plan === "string" && block.input.plan.trim() ? block.input.plan : undefined;
             const fromFile = !inline && this.#planFile ? readClaudePlanFile(this.#planFile, this.#cwd) : undefined;
             const text = inline ?? fromFile ?? (this.#lastText.trim() || undefined);
@@ -754,20 +778,24 @@ class ClaudeSession {
             return;
           }
           // Its to-do list is the turn's progress, one item a turn (TodoWrite or newer TaskCreate/TaskUpdate).
-          if (block.type === "tool_use" && block.name === "TodoWrite") {
-            this.#sink.todos?.(`todos-${this.#sends}`, todoList(block.input?.todos, "content"));
-          } else if (block.type === "tool_use" && (block.name === "TaskCreate" || block.name === "TaskUpdate")) {
-            this.#pendingTasks.set(block.id, { kind: block.name === "TaskCreate" ? "create" : "update", input: (block.input ?? {}) as Message });
-          } else if (block.type === "tool_use" && (block.name === "TaskList" || block.name === "TaskGet")) {
+          if (block.name === "TodoWrite") {
+            if (!parentId) this.#sink.todos?.(`todos-${this.#sends}`, todoList(block.input?.todos, "content"));
+          } else if (block.name === "TaskCreate" || block.name === "TaskUpdate") {
+            if (!parentId) this.#pendingTasks.set(block.id, { kind: block.name === "TaskCreate" ? "create" : "update", input: (block.input ?? {}) as Message });
+          } else if (block.name === "TaskList" || block.name === "TaskGet") {
             return;
-          } else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
-            if (this.#mode === "plan" && block.name === "Write" && typeof block.input?.file_path === "string" && /\.md$/i.test(block.input.file_path)) {
+          } else if (block.name !== QUESTION_TOOL) {
+            if (!parentId && this.#mode === "plan" && block.name === "Write" && typeof block.input?.file_path === "string" && /\.md$/i.test(block.input.file_path)) {
               this.#pendingPlanWrites.set(block.id, block.input.file_path);
             }
             const title = describeTool(block.name, block.input ?? {}, this.#cwd);
             const step = toolStep(block.name, block.input ?? {}, this.#cwd);
-            this.#tools.set(block.id, { title, step });
-            this.#sink.tool(block.id, title, "running", undefined, step);
+            this.#tools.set(block.id, { title, step, ...(parentId ? { parentId } : {}) });
+            if (!parentId && (block.name === "Task" || block.name === "Agent")) {
+              this.#helpers.set(block.id, { title, step });
+              if (block.input?.run_in_background === true) this.#bgToolIds.add(block.id);
+            }
+            this.#sink.tool(block.id, title, "running", undefined, step, parentId);
           }
         });
         return;
@@ -787,9 +815,17 @@ class ClaudeSession {
             if (!block.is_error) this.#commitTask(pendingTask.kind, pendingTask.input, resultText(block.content));
           }
           if (this.#tools.has(block.tool_use_id)) {
-            const { title, step } = this.#tools.get(block.tool_use_id)!;
+            const { title, step, parentId } = this.#tools.get(block.tool_use_id)!;
             this.#tools.delete(block.tool_use_id);
-            this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", resultText(block.content) || undefined, step);
+            // A background Agent/Task acknowledges launch right away; keep it running until task_notification or turn end.
+            if (!block.is_error && this.#bgToolIds.has(block.tool_use_id)) {
+              const note = resultText(block.content) || undefined;
+              this.#sink.tool(block.tool_use_id, title, "running", note, step, parentId);
+              continue;
+            }
+            this.#bgToolIds.delete(block.tool_use_id);
+            this.#helpers.delete(block.tool_use_id);
+            this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", resultText(block.content) || undefined, step, parentId);
           }
         }
         return;
@@ -860,6 +896,39 @@ class ClaudeSession {
         return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.`, diagnostics, ...spent });
       }
     }
+  }
+
+  #handleTaskEvent(message: Message): void {
+    const taskId = typeof message.task_id === "string" && message.task_id ? message.task_id : undefined;
+    const toolId = typeof message.tool_use_id === "string" && message.tool_use_id ? message.tool_use_id : undefined;
+    if (message.subtype === "task_started") {
+      const itemId = toolId ?? (taskId ? `task-${taskId}` : undefined);
+      if (!itemId) return;
+      if (taskId) this.#bgTasks.set(taskId, itemId);
+      if (toolId) this.#bgToolIds.add(toolId);
+      const existing = this.#helpers.get(itemId);
+      const desc = typeof message.description === "string" && message.description.trim() ? message.description.trim().slice(0, 300) : undefined;
+      const title = existing?.title ?? (desc ? `Asked a helper: ${desc.slice(0, 60)}` : "Asked a helper");
+      const step: ChatStep = existing?.step ?? { action: "helper", ...(desc ? { target: desc } : {}) };
+      this.#helpers.set(itemId, { title, step });
+      this.#sink.tool(itemId, title, "running", undefined, step);
+      return;
+    }
+    const itemId = toolId ?? (taskId ? this.#bgTasks.get(taskId) : undefined);
+    const existing = itemId ? this.#helpers.get(itemId) : undefined;
+    if (!itemId || !existing) return;
+    if (message.subtype === "task_progress") {
+      const lastTool = typeof message.last_tool_name === "string" && message.last_tool_name.trim() ? message.last_tool_name.trim() : undefined;
+      const desc = typeof message.description === "string" && message.description.trim() ? message.description.trim() : undefined;
+      const progress = [lastTool, desc].filter(Boolean).join(" · ") || undefined;
+      this.#sink.tool(itemId, existing.title, "running", progress, existing.step);
+      return;
+    }
+    if (taskId) this.#bgTasks.delete(taskId);
+    this.#bgToolIds.delete(itemId);
+    this.#helpers.delete(itemId);
+    const summary = typeof message.summary === "string" && message.summary.trim() ? message.summary.trim() : undefined;
+    this.#sink.tool(itemId, existing.title, message.status === "completed" ? "done" : "failed", summary, existing.step);
   }
 
   #commitTask(kind: "create" | "update", input: Message, result: string): void {

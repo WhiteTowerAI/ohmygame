@@ -1997,7 +1997,7 @@ export class Chats {
         this.#publishItem(chat, this.#remember(chat, note));
         chat.turn.progress(oneLine(message, 80));
       },
-      tool: (item, title, status, detail, step) => {
+      tool: (item, title, status, detail, step, parent) => {
         if (!live()) return;
         this.#clearRetrying(chat);
         this.#flush(chat);
@@ -2006,6 +2006,7 @@ export class Chats {
         const started = chat.turn?.toolStarted.get(id);
         if (status !== "running") chat.turn?.toolStarted.delete(id);
         const existing = chat.items.get(id);
+        const parentId = parent ? ids.get(parent) : existing?.kind === "tool" ? existing.parentId : undefined;
         const cleanDetail = detail ? stripEncodedMedia(detail) : undefined;
         const receipt = status !== "running" && cleanDetail && generationReceipt(step, cleanDetail);
         const job = receipt && this.#generationJob(chat, receipt);
@@ -2018,7 +2019,7 @@ export class Chats {
             : [];
         const viewed = !job && status === "done" ? readImageFiles(chat.project, step) : [];
         const merged = uniqueLimited([...prevFiles, ...pending, ...produced, ...viewed], MAX_STEP_MEDIA);
-        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(cleanDetail ? { detail: shortened(cleanDetail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
+        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(cleanDetail ? { detail: shortened(cleanDetail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}), ...(parentId && parentId !== id ? { parentId } : {}) };
         const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
         const shouldReconcile = tool.files?.length || (status !== "running" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0);
         const changed = shouldReconcile ? (this.#reconcileTurnMedia(chat, tool) ?? tool) : tool;
@@ -2030,6 +2031,7 @@ export class Chats {
           changed.status === "running" &&
           existing.title === changed.title &&
           existing.detail === changed.detail &&
+          existing.parentId === changed.parentId &&
           sameStringList(existing.files, changed.files) &&
           JSON.stringify(existing.step) === JSON.stringify(changed.step) &&
           JSON.stringify(existing.generation) === JSON.stringify(changed.generation)

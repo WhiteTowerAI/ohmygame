@@ -16,7 +16,7 @@ import { language, t } from "../i18n.ts";
 import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
-import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
+import { coalesceSteps, type StepDisplay, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { useMediaThumbnail } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
@@ -210,7 +210,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
   const activityKey = !lastEntry
     ? ""
     : Array.isArray(lastEntry)
-      ? `tools:${lastEntry.length}:${lastEntry.filter((step) => step.status === "running").length}:${lastEntry.at(-1)?.id}:${lastEntry.at(-1)?.status}`
+      ? `tools:${lastEntry.length}:${lastEntry.filter((step) => step.status === "running").length}:${lastEntry.at(-1)?.id}:${lastEntry.at(-1)?.status}:${lastEntry.reduce((sum, step) => sum + (step.detail?.length ?? 0), 0)}`
       : lastEntry.kind === "agent"
         ? `agent:${lastEntry.id}:${lastEntry.text.length}`
         : `item:${lastEntry.id}`;
@@ -1222,38 +1222,82 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
 
 /** Tool calls in a row, folded into one stable line (morphing smoothly with "Thinking" while live) so expanded turns stay scannable. */
 function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, fileVersions, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
-  const steps = foldGenerationWaits(rawSteps);
+  // Partition subagent child steps under their enclosing helper step when both exist in this group.
+  const allIds = new Set(rawSteps.map((step) => step.id));
+  const childrenByParent = new Map<string, Tool[]>();
+  const topRaw: Tool[] = [];
+  for (const step of rawSteps) {
+    if (step.parentId && allIds.has(step.parentId)) {
+      const list = childrenByParent.get(step.parentId) ?? [];
+      list.push(step);
+      childrenByParent.set(step.parentId, list);
+    } else {
+      topRaw.push(step);
+    }
+  }
+  const steps = foldGenerationWaits(topRaw);
   const merged = coalesceSteps(steps);
   const running = steps.findLast((step) => step.status === "running");
-  // On the active frontier: show the running step, or briefly keep the just-finished step visible so fast tools don't
-  // vanish in one frame, then morph into "Thinking" after silence (`thinking`). Once the phase ends, show the group summary.
-  const shown = running ? stepLine(running) : latest && !thinking ? stepLine(steps.at(-1)!) : undefined;
+  const runningHelpers = steps.filter((step) => step.status === "running" && step.step?.action === "helper");
+  const liveHelperDisplay = (): StepDisplay | undefined => {
+    if (runningHelpers.length > 1) {
+      return { icon: stepLine(runningHelpers[0]!).icon, label: t("steps.helpersWorking", { count: runningHelpers.length }) };
+    }
+    if (runningHelpers.length === 1) {
+      const helper = runningHelpers[0]!;
+      const helperLine = stepLine(helper);
+      const children = childrenByParent.get(helper.id);
+      const activeChild = children?.findLast((child) => child.status === "running") ?? children?.at(-1);
+      if (activeChild) return { icon: helperLine.icon, label: `${helperLine.label} · ${stepLine(activeChild).label}` };
+      const liveHint = helper.detail?.split("\n")[0]?.trim();
+      if (liveHint) return { icon: helperLine.icon, label: `${helperLine.label} · ${liveHint.slice(0, 60)}` };
+      return helperLine;
+    }
+    return undefined;
+  };
+  // On the active frontier: show the running step (with live subagent activity when a helper is active), or briefly keep
+  // the just-finished step visible so fast tools don't vanish in one frame, then morph into "Thinking" after silence.
+  const shown = liveHelperDisplay() ?? (running ? stepLine(running) : latest && !thinking && steps.length ? stepLine(steps.at(-1)!) : undefined);
   const showThinking = !running && thinking;
   const label = showThinking ? t("chat.thinking") : shown?.label ?? stepsSummary(steps);
-  const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
+  const Icon = shown?.icon ?? stepLine((steps.at(-1) ?? rawSteps.at(-1))!).icon;
   const { files: made, times: madeTimes } = collectStepFiles(rawSteps);
-  const renderRows = () =>
-    merged.map(({ step, count }) => {
-      const { icon: StepIcon, label: line, parts } = stepLine(step);
-      const expandable = hasStepDetails(step, Boolean(onOpenFile), Boolean(root));
-      const row = (
-        <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${expandable ? " tool-row-expandable" : ""}`}>
-          <StepIcon size={13} aria-hidden="true" />
-          <StepLabel label={line} parts={parts} count={count} active={step.status === "running"} />
-          {expandable ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
-          <span className="tool-result" aria-label={step.status}>
-            {step.status === "failed" ? <X size="xs" /> : step.status === "running" ? <Spinner size="xs" /> : null}
-          </span>
-        </div>
-      );
-      return expandable ? (
-        <LazyDetails key={step.id} className="tool-activity-details" summary={<summary>{row}</summary>}>
-          {() => stepDetails(step, root, fileVersions, onOpenFile)}
-        </LazyDetails>
-      ) : (
-        <div key={step.id}>{row}</div>
-      );
-    });
+  const renderStepRow = (step: Tool, count: number, depth = 0) => {
+    const children = depth < 4 ? (childrenByParent.get(step.id) ?? []) : [];
+    const { icon: StepIcon, label: line, parts } = stepLine(step);
+    const expandable = children.length > 0 || hasStepDetails(step, Boolean(onOpenFile), Boolean(root));
+    const showDetailsBelowChildren = children.length === 0 || Boolean(step.detail || step.step?.name || step.generation?.error?.provider);
+    const row = (
+      <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${expandable ? " tool-row-expandable" : ""}`}>
+        <StepIcon size={13} aria-hidden="true" />
+        <StepLabel label={line} parts={parts} count={count} active={step.status === "running"} />
+        {children.length > 0 ? (
+          <span className="tool-subagent-count">{t(children.length === 1 ? "steps.helperStep" : "steps.helperSteps", { count: children.length })}</span>
+        ) : null}
+        {expandable ? <ChevronRight className="tool-detail-chevron" size="xs" aria-hidden="true" /> : null}
+        <span className="tool-result" aria-label={step.status}>
+          {step.status === "failed" ? <X size="xs" /> : step.status === "running" ? <Spinner size="xs" /> : null}
+        </span>
+      </div>
+    );
+    return expandable ? (
+      <LazyDetails key={step.id} className="tool-activity-details" summary={<summary>{row}</summary>}>
+        {() => (
+          <>
+            {children.length > 0 ? (
+              <div className="tool-subagent-children">
+                {coalesceSteps(children).map(({ step: child, count: childCount }) => renderStepRow(child, childCount, depth + 1))}
+              </div>
+            ) : null}
+            {showDetailsBelowChildren ? stepDetails(step, root, fileVersions, onOpenFile) : null}
+          </>
+        )}
+      </LazyDetails>
+    ) : (
+      <div key={step.id}>{row}</div>
+    );
+  };
+  const renderRows = () => merged.map(({ step, count }) => renderStepRow(step, count));
   return (
     <>
       {/* A single finished non-live step lists directly without a redundant 1-item group wrapper. */}
@@ -1287,9 +1331,10 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
 /** Whether `stepDetails` would render an expandable disclosure drawer for `step`. */
 function hasStepDetails(step: Tool, hasOpenFile: boolean, hasRoot: boolean): boolean {
   if (step.detail || step.generation?.error?.provider) return true;
-  const { action, target } = step.step ?? {};
+  const { action, target, name } = step.step ?? {};
+  if (action === "helper" && (target || name)) return true;
   if (!target) return false;
-  if (action === "command" || action === "web_search" || action === "helper") return true;
+  if (action === "command" || action === "web_search") return true;
   if (action === "web_fetch") return /^https?:\/\//.test(target);
   const file = stepProjectFile(step.step);
   return Boolean(file && (hasOpenFile || (hasRoot && action === "read" && PICTURE.test(file))));
@@ -1321,8 +1366,11 @@ function stepDetails(step: Tool, root: string, fileVersions?: ReadonlyMap<string
         <span className="tool-detail-label">{t("chat.searchedFor")}</span>
         <span className="tool-detail-link">{target}</span>
       </div>
-    ) : action === "helper" && target ? (
-      <span className="tool-detail-link">{target}</span>
+    ) : action === "helper" && (target || name) ? (
+      <span className="tool-detail-link">
+        {name ? <span className="tool-subagent-role">{name}</span> : null}
+        {target}
+      </span>
     ) : action === "mcp" && server && name && step.detail ? (
       <span className="tool-detail-label">
         {server} · {name}
@@ -2151,20 +2199,40 @@ function useSettled(key: string, ms: number): boolean {
   return settled === key;
 }
 
-/** Items in order; tool calls in a row become one group, and duplicate "always allowed" rows in one turn collapse. */
+/** Items in order; tool calls in a row become one group, nested subagent steps stay with their parent group, and duplicate "always allowed" rows in one turn collapse. */
 function group(items: ChatItem[]): (ChatItem | Tool[])[] {
   const out: (ChatItem | Tool[])[] = [];
   const seenAlways = new Set<string>();
+  const toolGroupById = new Map<string, Tool[]>();
   for (const item of items) {
-    if (item.kind === "user" || item.kind === "rewound") seenAlways.clear();
+    if (item.kind === "user" || item.kind === "rewound") {
+      seenAlways.clear();
+      toolGroupById.clear();
+    }
     if (item.kind === "confirm" && item.answer === "always") {
       const key = item.step ? `${item.step.action}:${item.step.server ?? ""}:${item.step.name ?? ""}:${item.step.target ?? item.title}` : item.title;
       if (seenAlways.has(key)) continue;
       seenAlways.add(key);
     }
-    const last = out.at(-1);
-    if (item.kind === "tool" && Array.isArray(last)) last.push(item);
-    else out.push(item.kind === "tool" ? [item] : item);
+    if (item.kind === "tool") {
+      const parentGroup = item.parentId ? toolGroupById.get(item.parentId) : undefined;
+      if (parentGroup) {
+        parentGroup.push(item);
+        toolGroupById.set(item.id, parentGroup);
+        continue;
+      }
+      const last = out.at(-1);
+      if (Array.isArray(last)) {
+        last.push(item);
+        toolGroupById.set(item.id, last);
+      } else {
+        const next: Tool[] = [item];
+        out.push(next);
+        toolGroupById.set(item.id, next);
+      }
+    } else {
+      out.push(item);
+    }
   }
   // The turn's file changes are noted after its usage; the usage line closes the turn under them.
   for (let index = 0; index < out.length - 1; index++) {

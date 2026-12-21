@@ -2407,6 +2407,30 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(steeredTurns).toHaveLength(1);
     expect(steeredTurns[0]?.user?.id).toBe("u1");
     expect(steeredTurns[0]?.entries).toHaveLength(3);
+
+    // Nested subagent child steps stay attached to their parent helper's tool group even if prose appeared in between.
+    const subagentTurns = chatTurns(
+      [
+        { id: "1", at: switchAt, kind: "user", text: "investigate" },
+        { id: "2", at: switchAt, kind: "tool", title: "Asked a helper: Inspect physics", status: "done", step: { action: "helper", name: "Explore", target: "Inspect physics" } },
+        { id: "3", at: switchAt, kind: "agent", text: "Waiting on helper..." },
+        { id: "4", at: switchAt, kind: "tool", title: "Read physics.ts", status: "done", parentId: "2", step: { action: "read", target: "physics.ts" } },
+        { id: "5", at: switchAt, kind: "agent", text: "All done." },
+      ],
+      new Set(),
+    );
+    expect(subagentTurns).toHaveLength(1);
+    const firstGroup = subagentTurns[0]?.entries[0];
+    expect(Array.isArray(firstGroup)).toBe(true);
+    expect((firstGroup as ChatItem[]).map((item) => item.id)).toEqual(["2", "4"]);
+
+    const { stepsSummary } = await loadTsx<{ stepsSummary: (tools: (ChatItem & { kind: "tool" })[]) => string }>("../apps/web/src/pages/steps.ts");
+    expect(
+      stepsSummary([
+        { id: "h1", at: switchAt, kind: "tool", title: "Asked a helper: A", status: "done", step: { action: "helper", target: "A" } },
+        { id: "h2", at: switchAt, kind: "tool", title: "Asked a helper: B", status: "done", step: { action: "helper", target: "B" } },
+      ]),
+    ).toBe("2 helpers finished tasks");
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

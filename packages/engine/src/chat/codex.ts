@@ -574,6 +574,10 @@ class CodexSession {
   #finishing = false;
   readonly #pendingImages = new Map<string, Promise<void>>();
   readonly #asyncQuestions = new Map<string, { item: Message; text: string; state: "pending" | "open" | "answered" | "fallback"; delivery?: Promise<void> }>();
+  /** Subagents spawned or seen in this thread, keyed by Codex `agentThreadId`, so spawn/activity/wait update one row. */
+  readonly #subagents = new Map<string, { itemId: string; label?: string; role?: string; summary?: string; parent?: string }>();
+  /** In-flight `spawnAgent` calls awaiting their `receiverThreadId`, so an early `subAgentActivity` adopts the same row. */
+  readonly #pendingSpawns = new Map<string, { itemId: string; label?: string }>();
   /** The thread's token total as Codex last reported it, and what it was when this turn started. */
   #total: ChatUsage | undefined;
   #base: ChatUsage | undefined;
@@ -926,6 +930,15 @@ class CodexSession {
     // A request from Codex: it waits for our answer.
     if (message.id !== undefined) return void this.#answer(message);
     const params: Message = message.params ?? {};
+    const threadId = typeof params.threadId === "string" ? params.threadId : undefined;
+    const isSubagentThread = Boolean(threadId && this.#threadId && threadId !== this.#threadId);
+    if (isSubagentThread) {
+      if (message.method === "item/started" || message.method === "item/completed") {
+        const sub = this.#subagents.get(threadId!);
+        if (sub) this.#item(params.item ?? {}, message.method === "item/completed", sub);
+      }
+      return;
+    }
     switch (message.method) {
       case "item/agentMessage/delta": {
         const asyncEntry = this.#asyncQuestions.get(params.itemId);
@@ -1008,6 +1021,7 @@ class CodexSession {
     }
     this.#asyncQuestions.clear();
     this.#pendingImages.clear();
+    this.#pendingSpawns.clear();
     this.#turn = undefined;
     this.#ended = turn.id;
     this.#finishing = false;
@@ -1156,15 +1170,21 @@ class CodexSession {
     this.#pendingImages.set(id, saving);
   }
 
-  #item(item: Message, completed: boolean): void {
+  #item(item: Message, completed: boolean, subagent?: { itemId: string; label?: string; role?: string; summary?: string }): void {
+    const parent = subagent?.itemId;
     const status = (value: unknown): "running" | "done" | "failed" =>
       !completed || value === "inProgress" ? "running" : value === "completed" ? "done" : "failed";
     switch (item.type) {
       case "agentMessage":
+        if (subagent) {
+          if (completed && typeof item.text === "string" && item.text.trim()) subagent.summary = item.text.trim();
+          return;
+        }
         if (this.#showAsyncQuestion(item, completed)) return;
         if (completed && item.text && !this.#streamed.has(item.id)) this.#sink.text(item.id, String(item.text));
         return;
       case "imageGeneration":
+        if (subagent) return;
         return this.#imageGeneration(item, completed);
       case "imageView": {
         const rawPath = typeof item.path === "string" ? item.path : undefined;
@@ -1172,17 +1192,19 @@ class CodexSession {
         const step: ChatStep = shown ? { action: "read", target: shown } : { action: "read" };
         // Codex's `imageView` item carries no `status` field (only `id` and `path`); fall back to completion state.
         const viewStatus = item.status == null ? (completed ? "done" : "running") : status(item.status);
-        return this.#sink.tool(item.id, shown ? `Read ${shown}` : "Read an image", viewStatus, undefined, step);
+        return this.#sink.tool(item.id, shown ? `Read ${shown}` : "Read an image", viewStatus, undefined, step, parent);
       }
       // What a review found.
       case "exitedReviewMode":
-        if (completed && typeof item.review === "string" && item.review.trim()) this.#sink.text(item.id, item.review);
+        if (!subagent && completed && typeof item.review === "string" && item.review.trim()) this.#sink.text(item.id, item.review);
         return;
       case "contextCompaction":
+        if (subagent) return;
         if (completed) this.#context = undefined;
         return this.#sink.tool(item.id, "Summarized the conversation to free up context", completed ? "done" : "running", undefined, { action: "other" });
       // The plan it proposes in plan mode.
       case "plan": {
+        if (subagent) return;
         const text = typeof item.text === "string" && item.text.trim() ? item.text : this.#planText.trim();
         if (completed && text) this.#sink.plan?.(item.id, text);
         return;
@@ -1191,17 +1213,155 @@ class CodexSession {
         const done = status(item.status);
         const failedExit = done === "done" && typeof item.exitCode === "number" && item.exitCode !== 0;
         const output = completed ? String(item.aggregatedOutput ?? "").trim() : "";
-        return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined, commandStep(item.command, item.commandActions, this.#cwd));
+        return this.#sink.tool(item.id, `Ran ${command(item.command)}`, failedExit ? "failed" : done, output || undefined, commandStep(item.command, item.commandActions, this.#cwd), parent);
       }
       case "fileChange": {
         const change = codexFileChange(item, this.#cwd, completed);
-        return this.#sink.tool(item.id, change.title, change.status, change.detail, change.step);
+        return this.#sink.tool(item.id, change.title, change.status, change.detail, change.step, parent);
       }
       case "mcpToolCall":
-        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), mcpResult(item) || undefined, mcpStep(String(item.server), String(item.tool), item.arguments));
+        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), mcpResult(item) || undefined, mcpStep(String(item.server), String(item.tool), item.arguments), parent);
+      case "collabAgentToolCall":
+        return this.#collabAgent(item, completed, status(item.status), parent);
+      case "subAgentActivity":
+        return this.#subAgentActivity(item, parent);
       case "webSearch":
-        return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running", undefined, item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" });
+        return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running", undefined, item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" }, parent);
     }
+  }
+
+  /** Maps a Codex `collabAgentToolCall` (`spawnAgent`, `wait`, `sendInput`, etc.) into live helper steps. */
+  #collabAgent(item: Message, completed: boolean, callStatus: "running" | "done" | "failed", parent?: string): void {
+    const id = typeof item.id === "string" ? item.id : undefined;
+    if (!id) return;
+    const tool = typeof item.tool === "string" ? item.tool : "";
+    const receivers = Array.isArray(item.receiverThreadIds) ? item.receiverThreadIds.filter((each): each is string => typeof each === "string" && Boolean(each)) : [];
+    const states = item.agentsStates && typeof item.agentsStates === "object" ? (item.agentsStates as Record<string, Message | undefined>) : {};
+    const promptLine = typeof item.prompt === "string" ? item.prompt.replace(/\s+/g, " ").trim().slice(0, 120) || undefined : undefined;
+    const stateStatus = (agentStatus: unknown): "running" | "done" | "failed" => {
+      if (agentStatus === "completed" || agentStatus === "shutdown") return "done";
+      if (agentStatus === "errored" || agentStatus === "interrupted" || agentStatus === "notFound") return "failed";
+      return "running";
+    };
+    const detailOf = (threadIds: string[]): string | undefined => {
+      const ids = threadIds.length ? threadIds : Object.keys(states);
+      const lines: string[] = [];
+      for (const tid of ids) {
+        const st = states[tid];
+        if (!st) continue;
+        const msg = typeof st.message === "string" && st.message.trim() ? st.message.trim() : undefined;
+        const statusWord = typeof st.status === "string" ? st.status : undefined;
+        const prefix = ids.length > 1 ? this.#subagentTarget(this.#subagents.get(tid)) ?? tid.slice(0, 8) : undefined;
+        if (msg) lines.push(prefix ? `${prefix}: ${msg}` : msg);
+        else if (prefix && statusWord) lines.push(`${prefix} (${statusWord})`);
+      }
+      return lines.join("\n") || undefined;
+    };
+
+    if (tool === "spawnAgent") {
+      const receiverId = receivers[0];
+      if (!receiverId && !completed) this.#pendingSpawns.set(id, { itemId: id, ...(promptLine ? { label: promptLine } : {}) });
+      else this.#pendingSpawns.delete(id);
+      const existing = receiverId ? this.#subagents.get(receiverId) : undefined;
+      const entry = {
+        itemId: existing?.itemId ?? id,
+        ...(promptLine ?? existing?.label ? { label: promptLine ?? existing?.label } : {}),
+        ...(existing?.role ? { role: existing.role } : {}),
+        ...(existing?.summary ? { summary: existing.summary } : {}),
+        ...(parent ?? existing?.parent ? { parent: parent ?? existing?.parent } : {}),
+      };
+      if (receiverId) this.#subagents.set(receiverId, entry);
+      const receiverState = receiverId ? states[receiverId] : undefined;
+      const stepStatus: "running" | "done" | "failed" =
+        callStatus === "failed"
+          ? "failed"
+          : receiverState
+            ? stateStatus(receiverState.status)
+            : completed && !receiverId
+              ? "done"
+              : "running";
+      this.#emitSubagent(entry, stepStatus, detailOf(receiverId ? [receiverId] : []) ?? entry.summary);
+      return;
+    }
+
+    if (tool === "wait") {
+      if (receivers.length === 0 && this.#subagents.size > 0 && callStatus !== "failed") return;
+      let allTracked = receivers.length > 0;
+      for (const tid of receivers) {
+        const sub = this.#subagents.get(tid);
+        if (!sub) {
+          allTracked = false;
+          continue;
+        }
+        const st = states[tid];
+        if (!st && !completed) continue;
+        const nextStatus = callStatus === "failed" ? "failed" : st ? stateStatus(st.status) : "done";
+        const msg = typeof st?.message === "string" && st.message.trim() ? st.message.trim() : sub.summary;
+        this.#emitSubagent(sub, nextStatus, msg);
+      }
+      if (allTracked && callStatus !== "failed") return;
+      const names = receivers.map((tid) => this.#subagentTarget(this.#subagents.get(tid))).filter((value): value is string => Boolean(value));
+      const target = names.length ? names.join(", ").slice(0, 120) : receivers.length > 1 ? `${receivers.length} helpers` : undefined;
+      this.#sink.tool(id, target ? `Waited for helper: ${target.slice(0, 60)}` : "Waited for helpers", callStatus, detailOf(receivers), { action: "helper", ...(target ? { target } : {}) }, parent);
+      return;
+    }
+
+    if ((tool === "closeAgent" || tool === "interruptAgent") && completed) {
+      for (const tid of receivers) {
+        const sub = this.#subagents.get(tid);
+        if (sub) this.#emitSubagent(sub, tool === "interruptAgent" ? "failed" : "done", detailOf([tid]) ?? sub.summary);
+      }
+      if (receivers.length && receivers.every((tid) => this.#subagents.has(tid)) && callStatus !== "failed") return;
+    }
+
+    const receiverNames = receivers.map((tid) => this.#subagentTarget(this.#subagents.get(tid))).filter((value): value is string => Boolean(value));
+    const target = promptLine ?? (receiverNames.length ? receiverNames.join(", ").slice(0, 120) : undefined);
+    const verb =
+      tool === "sendInput" || tool === "sendMessage" || tool === "followupTask"
+        ? "Messaged a helper"
+        : tool === "resumeAgent"
+          ? "Resumed a helper"
+          : tool === "closeAgent"
+            ? "Closed a helper"
+            : tool === "interruptAgent"
+              ? "Stopped a helper"
+              : tool === "listAgents"
+                ? "Checked helpers"
+                : "Asked a helper";
+    this.#sink.tool(id, target ? `${verb}: ${target.slice(0, 60)}` : verb, callStatus, detailOf(receivers), { action: "helper", ...(target ? { target } : {}) }, parent);
+  }
+
+  /** Tracks Codex `subAgentActivity` lifecycle updates (`started`, `interacted`, `interrupted`, `completed`). */
+  #subAgentActivity(item: Message, parent?: string): void {
+    const threadId = typeof item.agentThreadId === "string" && item.agentThreadId ? item.agentThreadId : undefined;
+    if (!threadId) return;
+    const rawPath = typeof item.agentPath === "string" ? item.agentPath.trim() : "";
+    const role = rawPath ? rawPath.split("/").filter(Boolean).at(-1) : undefined;
+    const existing = this.#subagents.get(threadId);
+    const adopted = !existing && this.#pendingSpawns.size === 1 ? this.#pendingSpawns.values().next().value : undefined;
+    if (adopted) this.#pendingSpawns.delete(adopted.itemId);
+    const entry = {
+      itemId: existing?.itemId ?? adopted?.itemId ?? `subagent-${threadId}`,
+      ...(existing?.label ?? adopted?.label ? { label: existing?.label ?? adopted?.label } : {}),
+      ...(role ?? existing?.role ? { role: role ?? existing?.role } : {}),
+      ...(existing?.summary ? { summary: existing.summary } : {}),
+      ...(parent ?? existing?.parent ? { parent: parent ?? existing?.parent } : {}),
+    };
+    this.#subagents.set(threadId, entry);
+    const stepStatus: "running" | "done" | "failed" = item.kind === "completed" ? "done" : item.kind === "interrupted" ? "failed" : "running";
+    this.#emitSubagent(entry, stepStatus, stepStatus === "done" ? entry.summary : undefined);
+  }
+
+  #subagentTarget(entry: { label?: string; role?: string } | undefined): string | undefined {
+    if (!entry) return undefined;
+    if (entry.role && entry.label && !entry.label.toLowerCase().includes(entry.role.toLowerCase())) return `${entry.role}: ${entry.label}`;
+    return entry.label ?? entry.role;
+  }
+
+  #emitSubagent(entry: { itemId: string; label?: string; role?: string; parent?: string }, status: "running" | "done" | "failed", detail?: string): void {
+    const target = this.#subagentTarget(entry);
+    const title = target ? `Asked a helper: ${target.slice(0, 60)}` : "Asked a helper";
+    this.#sink.tool(entry.itemId, title, status, detail, { action: "helper", ...(entry.role ? { name: entry.role } : {}), ...(target ? { target } : {}) }, entry.parent);
   }
 
   async #answer(message: Message): Promise<void> {

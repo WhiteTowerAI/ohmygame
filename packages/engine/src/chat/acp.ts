@@ -149,6 +149,10 @@ class AcpSession {
   #tools = new Map<string, ToolDetails>();
   /** Last emitted running tool signature per id, to avoid writing identical duplicate running updates. */
   #toolSnapshots = new Map<string, string>();
+  /** Subagent child ACP `sessionId` → parent helper tool item key, so child session tool calls nest under it. */
+  #childSessions = new Map<string, string>();
+  /** Most recently launched helper tool item key in this turn, as fallback when `_meta.parentSessionId` matches. */
+  #activeHelper: string | undefined;
   /** Whether `#open` fell back from a requested `resume` to a brand-new session. */
   #resumeLost = false;
   /** The process quit or never ran: the chat is told by `exited`. */
@@ -419,6 +423,8 @@ class AcpSession {
     this.#wroteText = false;
     this.#tools.clear();
     this.#toolSnapshots.clear();
+    this.#childSessions.clear();
+    this.#activeHelper = undefined;
     if (message.permission) this.#permission = message.permission;
     void (async () => {
       try {
@@ -658,7 +664,18 @@ class AcpSession {
 
   #update(params: Message): void {
     const update: Message = params.update ?? {};
-    if (params.sessionId !== this.#session && this.#session) return;
+    const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
+    const isChildSession = Boolean(sessionId && this.#session && sessionId !== this.#session);
+    if (isChildSession) {
+      if (this.#loading || !this.#busy) return;
+      const metaParentSession = nonEmpty(update._meta?.parentSessionId) ?? nonEmpty(params.parentSessionId);
+      const parentItem = this.#childSessions.get(sessionId!) ?? (metaParentSession === this.#session ? this.#activeHelper : undefined);
+      if (!parentItem) return;
+      if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+        this.#handleToolUpdate(update, `${this.#prefix}-${this.#sends}-child-${sessionId}-tool-${update.toolCallId}`, parentItem);
+      }
+      return;
+    }
     switch (update.sessionUpdate) {
       case "config_option_update":
         if (Array.isArray(update.configOptions)) {
@@ -699,33 +716,45 @@ class AcpSession {
       case "tool_call_update": {
         if (typeof update.toolCallId !== "string") return;
         const id = `${this.#prefix}-${this.#sends}-tool-${update.toolCallId}`;
-        const known = this.#tools.get(id);
-        const details = mergeTool(known, update);
-        // Structured questions shown via `elicitation/create` are already rendered as a Questions card.
-        if (isQuestionTool(details)) return;
-        // Internal checklist tools duplicate ACP `plan` updates (which drive the TodoProgress bar).
-        if (isTodoTool(details)) return;
-        if (this.#planning && details.path && /\.md$/i.test(details.path)) this.#planFile = details.path;
-        const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
-        // The reply goes on in an item of its own after any tool start or completion that follows text.
-        if (!known || this.#wroteText) {
-          this.#segment++;
-          this.#wroteText = false;
-        }
-        const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
-        if (status === "running") {
-          this.#tools.set(id, details);
-          const snap = JSON.stringify([described.title, described.step]);
-          if (this.#toolSnapshots.get(id) === snap) return;
-          this.#toolSnapshots.set(id, snap);
-        } else {
-          this.#tools.delete(id);
-          this.#toolSnapshots.delete(id);
-        }
-        this.#sink.tool(id, described.title, status, status === "running" ? undefined : outputOf(update.content), described.step);
+        const rawParent = nonEmpty(update.parentToolCallId) ?? nonEmpty(update._meta?.parentToolCallId) ?? nonEmpty(update._meta?.parent_tool_use_id);
+        const parentItem = rawParent ? `${this.#prefix}-${this.#sends}-tool-${rawParent}` : undefined;
+        this.#handleToolUpdate(update, id, parentItem);
         return;
       }
     }
+  }
+
+  #handleToolUpdate(update: Message, id: string, parentItem?: string): void {
+    if (typeof update.toolCallId !== "string") return;
+    const known = this.#tools.get(id);
+    const details = mergeTool(known, update);
+    // Structured questions shown via `elicitation/create` are already rendered as a Questions card.
+    if (isQuestionTool(details)) return;
+    // Internal checklist tools duplicate ACP `plan` updates (which drive the TodoProgress bar).
+    if (isTodoTool(details)) return;
+    if (!parentItem && this.#planning && details.path && /\.md$/i.test(details.path)) this.#planFile = details.path;
+    const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
+    // The reply goes on in an item of its own after any top-level tool start or completion that follows text.
+    if (!parentItem && (!known || this.#wroteText)) {
+      this.#segment++;
+      this.#wroteText = false;
+    }
+    const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
+    if (!parentItem && described.step.action === "helper") this.#activeHelper = id;
+    if (status === "running") {
+      this.#tools.set(id, details);
+      const snap = JSON.stringify([described.title, described.step, parentItem]);
+      if (this.#toolSnapshots.get(id) === snap) return;
+      this.#toolSnapshots.set(id, snap);
+    } else {
+      this.#tools.delete(id);
+      this.#toolSnapshots.delete(id);
+      if (!parentItem && described.step.action === "helper" && status === "done") {
+        const childId = extractChildSessionId(update.rawOutput, update.content);
+        if (childId && childId !== this.#session) this.#childSessions.set(childId, id);
+      }
+    }
+    this.#sink.tool(id, described.title, status, status === "running" ? undefined : outputOf(update.content), described.step, parentItem);
   }
 }
 
@@ -770,6 +799,22 @@ function isQuestionTool(call: ToolDetails): boolean {
 
 const TODO_TOOL_NAMES = new Set(["update_steps", "todo_write", "todowrite", "update_plan", "task_create", "task_update", "task_list", "task_get"]);
 
+/** Subagent / delegation tools across ACP agents (Antigravity CLI, OpenCode, etc.). */
+const HELPER_TOOL_NAMES = new Set(["invoke_subagent", "subagent", "spawn_agent", "agent", "task", "run_workflow", "swarm"]);
+
+/** Extracts a child conversation/session id from an ACP subagent tool output when present. */
+function extractChildSessionId(rawOutput: unknown, content: unknown): string | undefined {
+  if (rawOutput && typeof rawOutput === "object") {
+    const record = rawOutput as Message;
+    const direct = nonEmpty(record.conversationId) ?? nonEmpty(record.conversation_id) ?? nonEmpty(record.sessionId) ?? nonEmpty(record.session_id);
+    if (direct) return direct;
+  }
+  const text = outputOf(content);
+  if (!text) return undefined;
+  const match = /"(?:conversationId|conversation_id|sessionId|session_id)"\s*:\s*"([^"]+)"/.exec(text);
+  return match?.[1];
+}
+
 /** Internal checklist/plan bookkeeping calls that duplicate ACP `plan` updates and shouldn't clutter the step list. */
 function isTodoTool(call: ToolDetails): boolean {
   if (call.kind && call.kind !== "other" && call.kind !== "plan") return false;
@@ -799,6 +844,23 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
   }
   const rawAction: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
   const normalizedTool = normalizeToolName(nonEmpty(call.name) ?? suppliedTitle);
+  if (rawAction === "other" && normalizedTool && HELPER_TOOL_NAMES.has(normalizedTool)) {
+    const role = oneLine(inputString(call.rawInput, ["Role", "role", "subagent_type", "agent_type", "name"]));
+    const task = oneLine(inputString(call.rawInput, ["description", "Description", "Prompt", "prompt", "brief", "task"]));
+    const typeName = nonEmpty(inputString(call.rawInput, ["TypeName", "type_name", "subagent_type", "agent_type"]));
+    const fallbackTitle = suppliedTitle && !HELPER_TOOL_NAMES.has(normalizeToolName(suppliedTitle) ?? "") ? suppliedTitle : undefined;
+    const rawTarget =
+      role && task && role.toLowerCase() !== task.toLowerCase()
+        ? role.length <= 40
+          ? `${role}: ${task}`
+          : role
+        : (role ?? task ?? fallbackTitle ?? typeName);
+    const target = rawTarget?.slice(0, 120);
+    return {
+      title: target ? `Asked a helper: ${target.slice(0, 60)}` : "Asked a helper",
+      step: { action: "helper", ...(typeName ? { name: typeName } : {}), ...(target ? { target } : {}) },
+    };
+  }
   const action: ChatStep["action"] =
     rawAction === "other" && where && normalizedTool && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)
       ? "read"

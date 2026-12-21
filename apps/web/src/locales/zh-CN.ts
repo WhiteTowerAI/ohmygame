@@ -1561,6 +1561,9 @@ const zhCN: typeof en = {
     generationCancelled: "已取消生成",
     generationModel: "模型：{{model}}",
     generationRequest: "请求 ID：{{id}}",
+    helpersWorking: "{{count}} 个助手正在协同处理",
+    helperStep: "1 步",
+    helperSteps: "{{count}} 步",
     tools: {
       generateImage: { failed: "图片生成失败", running: "正在生成图片", done: "生成了图片", doneMany: "生成了 {{count}} 张图片" },
       generateVideo: { failed: "视频生成失败", running: "正在生成视频", done: "生成了视频", doneMany: "生成了 {{count}} 段视频" },
@@ -1600,6 +1603,7 @@ const zhCN: typeof en = {
       ranCommands: "运行了 {{count}} 个命令",
       searchedWeb: "联网搜索了 1 次",
       searchedWebMultiple: "联网搜索了 {{count}} 次",
+      helpedMany: "{{count}} 个助手完成了任务",
       usedTool: "使用了 {{name}}",
     },
   },

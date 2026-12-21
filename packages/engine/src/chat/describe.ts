@@ -52,7 +52,7 @@ export function describeItem(item: ChatItem, agent: string, titleOf: (name: stri
     case "agent":
       return `${agent}: ${item.text}`;
     case "tool":
-      return `  · ${item.title}${item.status === "running" ? " (running)" : item.status === "failed" ? " (failed)" : ""}`;
+      return `${item.parentId ? "    " : "  "}· ${item.title}${item.status === "running" ? " (running)" : item.status === "failed" ? " (failed)" : ""}`;
     case "confirm":
       return `  ? [${item.id}] ${item.title}${item.detail ? ` (${item.detail})` : ""}: ${item.answer ?? "waiting"}`;
     case "questions":
