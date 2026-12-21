@@ -102,7 +102,7 @@ const subListeners = new Set<() => void>();
 let stopSubAccountEvents: (() => void) | undefined;
 let stopSubResync: (() => void) | undefined;
 
-let cachedPlans: { plans: AccountPlan[]; fetchedAt: number } | undefined;
+let cachedPlans: { plansUrl: string; plans: AccountPlan[]; fetchedAt: number } | undefined;
 
 function emitSubState(): void {
   for (const listener of subListeners) listener();
@@ -111,6 +111,7 @@ function emitSubState(): void {
 function resetSubStore(nextUserId?: string): void {
   subSeq += 1;
   subInFlight = undefined;
+  cachedPlans = undefined;
   subState = { ...EMPTY_SUB_STATE, userId: nextUserId };
   emitSubState();
 }
@@ -123,6 +124,7 @@ export function refreshAccountSubscription(
   if (subState.userId !== userId) {
     subSeq += 1;
     subInFlight = undefined;
+    cachedPlans = undefined;
     subState = { ...EMPTY_SUB_STATE, userId };
   }
   const force = Boolean(options.refresh || options.reconcile);
@@ -192,6 +194,7 @@ function subscribeSubStore(listener: () => void): () => void {
       }
     });
     stopSubResync = onResync(() => {
+      cachedPlans = undefined;
       if (subState.userId) void refreshAccountSubscription(subState.userId, { silent: true });
     });
   }
@@ -443,7 +446,9 @@ function PlansDialog({
   onCheckoutStarted: () => void;
   onActivationDetected: () => void;
 }) {
-  const [plans, setPlans] = useState<AccountPlan[] | undefined>(() => cachedPlans?.plans);
+  const [plans, setPlans] = useState<AccountPlan[] | undefined>(() =>
+    cachedPlans && cachedPlans.plansUrl === plansUrl ? cachedPlans.plans : undefined,
+  );
   const [plansError, setPlansError] = useState<string>();
   const [checkoutNotice, setCheckoutNotice] = useState<BillingNotice>();
   const [checkingOut, setCheckingOut] = useState<string>();
@@ -459,30 +464,33 @@ function PlansDialog({
     };
   }, []);
 
-  const loadPlans = useCallback(async (force = false) => {
-    if (!force && cachedPlans && Date.now() - cachedPlans.fetchedAt < PLANS_CACHE_TTL_MS) {
-      setPlans(cachedPlans.plans);
-      setPlansError(undefined);
-      return;
-    }
-    const requestId = ++plansSeqRef.current;
-    setPlansError(undefined);
-    try {
-      const result = await engine.run("account_plans", {});
-      const list = (result.data as { plans: AccountPlan[] }).plans;
-      cachedPlans = { plans: list, fetchedAt: Date.now() };
-      if (dialogAliveRef.current && requestId === plansSeqRef.current) setPlans(list);
-    } catch (cause) {
-      if (!dialogAliveRef.current || requestId !== plansSeqRef.current) return;
-      if (errorCode(cause) === "not_found") {
-        cachedPlans = { plans: [], fetchedAt: Date.now() };
-        setPlans([]);
+  const loadPlans = useCallback(
+    async (force = false) => {
+      if (!force && cachedPlans && cachedPlans.plansUrl === plansUrl && Date.now() - cachedPlans.fetchedAt < PLANS_CACHE_TTL_MS) {
+        setPlans(cachedPlans.plans);
         setPlansError(undefined);
-      } else {
-        setPlansError(failure(cause));
+        return;
       }
-    }
-  }, []);
+      const requestId = ++plansSeqRef.current;
+      setPlansError(undefined);
+      try {
+        const result = await engine.run("account_plans", {});
+        const list = (result.data as { plans: AccountPlan[] }).plans;
+        cachedPlans = { plansUrl, plans: list, fetchedAt: Date.now() };
+        if (dialogAliveRef.current && requestId === plansSeqRef.current) setPlans(list);
+      } catch (cause) {
+        if (!dialogAliveRef.current || requestId !== plansSeqRef.current) return;
+        if (errorCode(cause) === "not_found") {
+          cachedPlans = { plansUrl, plans: [], fetchedAt: Date.now() };
+          setPlans([]);
+          setPlansError(undefined);
+        } else {
+          setPlansError(failure(cause));
+        }
+      }
+    },
+    [plansUrl],
+  );
 
   const refreshRef = useRef(onRefreshSubscription);
   refreshRef.current = onRefreshSubscription;
@@ -501,12 +509,18 @@ function PlansDialog({
     void loadPlans(false);
   }, [open, loadPlans]);
 
-  // Clear stale checkout alerts once subscription state settles to an active/pending/issue state.
+  // Allow re-subscribing when payment_issue is `incomplete` so Checkout can auto-cancel an abandoned attempt.
+  const blockingPaymentIssue = subscription?.payment_issue && subscription.payment_issue.status !== "incomplete"
+    ? subscription.payment_issue
+    : undefined;
+
+  // Clear stale checkout alerts once subscription state settles to a blocking/active state.
+  // Keep checkout notices visible for `incomplete` payment issues since users can retry checkout from that state.
   useEffect(() => {
-    if (subscription?.current || subscription?.activation || subscription?.payment_issue || subscription?.paused) {
+    if (subscription?.current || subscription?.activation || blockingPaymentIssue || subscription?.paused) {
       setCheckoutNotice(undefined);
     }
-  }, [subscription?.current, subscription?.activation, subscription?.payment_issue, subscription?.paused]);
+  }, [subscription?.current, subscription?.activation, blockingPaymentIssue, subscription?.paused]);
 
   const startCheckout = async (planKey: string) => {
     setCheckingOut(planKey);
@@ -527,10 +541,7 @@ function PlansDialog({
     }
   };
 
-  // Allow re-subscribing when payment_issue is `incomplete` so Checkout can auto-cancel an abandoned attempt.
-  const blockingIssueKey = subscription?.payment_issue && subscription.payment_issue.status !== "incomplete"
-    ? subscription.payment_issue.plan_key
-    : undefined;
+  const blockingIssueKey = blockingPaymentIssue?.plan_key;
   const currentPlanKey = subscription?.current?.plan_key ?? blockingIssueKey ?? subscription?.activation?.plan_key ?? subscription?.paused?.plan_key;
   const subscribed = currentPlanKey !== undefined;
   const granted = subscription?.current?.managed_by === "admin";
