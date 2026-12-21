@@ -1,0 +1,738 @@
+// OhMyGame media catalog entries (`ohmygame-media` group):
+// - `ohmygame_image`: relay image generation & editing respecting per-model aspect ratios, resolutions, and reference limits
+// - `ohmygame_video`: extensible relay video generation
+// - `ohmygame_audio`: extensible relay audio generation
+// - `ohmygame_3d`: Cloud Hyper3D Rodin free daily 3D jobs (`/api/v1/cloud/jobs`) with receipt persistence
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
+import type { RelayModel } from "@omg/protocol";
+import { Type } from "typebox";
+import type { CloudClient } from "../../account/cloud-client.ts";
+import type { AccountState } from "../../account/state.ts";
+import { defineEntry, type Entry } from "../../core/entry.ts";
+import { EngineError } from "../../core/errors.ts";
+import { netFetch, readResponseBytes, ResponseTooLargeError } from "../../core/network.ts";
+import { buildRelayErrorMeta, extractRelayErrorFields, recentRelayErrors, relayError } from "../../gateway/errors.ts";
+import { pictureType } from "../../image/picture.ts";
+import { projectRoot } from "../../project/module.ts";
+import {
+  entitled3DModels,
+  entitledAudioModels,
+  entitledImageModels,
+  entitledVideoModels,
+} from "../../relay-catalog/project.ts";
+import { MAX_PICTURE_BYTES, readReferencePictures, saveGeneratedPicture } from "../codex-image.ts";
+import { deleteReceipt, findReceipt, saveReceipt } from "./receipts.ts";
+
+export const OHMYGAME_MEDIA_GROUP = "ohmygame-media";
+
+const DEFAULT_SIZES: Record<string, string> = {
+  "1:1": "1024x1024",
+  "3:2": "1536x1024",
+  "2:3": "1024x1536",
+  "16:9": "1536x864",
+  "9:16": "864x1536",
+  "4:3": "1152x896",
+  "3:4": "896x1152",
+};
+
+const DEFAULT_ASPECT_RATIOS = ["1:1", "3:2", "2:3"] as const;
+const IMAGE_TIMEOUT_MS = 5 * 60_000;
+const VIDEO_POLL_MS = 2_000;
+const VIDEO_TIMEOUT_MS = 10 * 60_000;
+const AUDIO_TIMEOUT_MS = 3 * 60_000;
+const CLOUD_3D_POLL_MS = 2_000;
+const CLOUD_3D_TIMEOUT_MS = 10 * 60_000;
+const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
+
+export interface RelayInvoker {
+  relay(rest: string, init?: RequestInit, signal?: AbortSignal): Promise<Response>;
+  accountUrl(): string;
+}
+
+interface BuildOhMyGameMediaOptions {
+  home: string;
+  gateway: RelayInvoker;
+  cloud: CloudClient;
+  accountState?: AccountState;
+  models: readonly RelayModel[];
+  findModel?: (id: string) => RelayModel | undefined;
+}
+
+function assertLiveRoutable(model: string, findModel: (id: string) => RelayModel | undefined): void {
+  const spec = findModel(model);
+  if (spec && !spec.routable) {
+    throw new EngineError("unavailable", `${model} is temporarily unavailable upstream. Your subscription is active; try again or switch models.`, {
+      reason: "model_temporarily_unavailable",
+      retryable: true,
+    });
+  }
+}
+
+async function waitAbortablePoll(delayMs: number, signal: AbortSignal): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new EngineError("cancelled", "Cancelled."));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function identifier(value: unknown): string | undefined {
+  return typeof value === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) ? value : undefined;
+}
+
+async function saveGeneratedMediaFile(root: string, kind: "video" | "audio" | "3d", ext: string, bytes: Buffer): Promise<string> {
+  const folder = path.join(root, ".ohmygame", "media", "ohmygame");
+  await mkdir(folder, { recursive: true });
+  const day = new Date().toISOString().slice(0, 10);
+  const name = `${kind}-${day}-${randomBytes(5).toString("hex")}.${ext}`;
+  const file = path.join(folder, name);
+  await writeFile(file, bytes);
+  return file;
+}
+
+async function pictureFrom(answer: { data?: { b64_json?: unknown; url?: unknown }[] }, signal: AbortSignal): Promise<Buffer> {
+  const first = answer.data?.[0];
+  if (typeof first?.b64_json === "string" && first.b64_json) {
+    if (first.b64_json.length > Math.ceil(MAX_PICTURE_BYTES / 3) * 4) {
+      throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
+    }
+    return Buffer.from(first.b64_json, "base64");
+  }
+  if (typeof first?.url === "string" && (first.url.startsWith("https://") || first.url.startsWith("http://127.0.0.1") || first.url.startsWith("http://localhost"))) {
+    const response = await netFetch(first.url, { signal, redirect: "follow" });
+    if (!response.ok) throw new EngineError("failed", `Couldn't download the picture (${response.status}).`);
+    try {
+      const bytes = await readResponseBytes(response, MAX_PICTURE_BYTES, "The picture OhMyGame's relay sent");
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    } catch (cause) {
+      if (cause instanceof ResponseTooLargeError) throw new EngineError("failed", "The picture OhMyGame's relay sent is too large.");
+      throw cause;
+    }
+  }
+  throw new EngineError("failed", "OhMyGame's relay answered without a picture.");
+}
+
+function attachRelayFailure(
+  home: string,
+  accountState: AccountState | undefined,
+  model: string,
+  response: Response,
+  answer: unknown,
+  accountUrl: string,
+): never {
+  const retryHeader = response.headers.get("retry-after");
+  const error = relayError(response.status, answer, accountUrl, retryHeader, response.headers);
+  const fields = extractRelayErrorFields(answer, response.headers);
+  const code = error.reason ?? fields.code;
+  const meta = buildRelayErrorMeta(code, retryHeader, accountState);
+  recentRelayErrors(home).record({
+    status: response.status,
+    code,
+    model,
+    requestId: fields.requestId,
+    message: error.message,
+    ...(meta ? { meta } : {}),
+  });
+  error.provider = {
+    model,
+    httpStatus: response.status,
+    code: identifier(fields.code),
+    type: identifier(fields.type),
+    requestId: identifier(fields.requestId),
+  };
+  throw error;
+}
+
+function imageEntry(
+  home: string,
+  accountState: AccountState | undefined,
+  gateway: RelayInvoker,
+  models: readonly RelayModel[],
+  findModel: (id: string) => RelayModel | undefined,
+): Entry {
+  const byId = new Map(models.map((model) => [model.id, model]));
+  const allAspectRatios = [...new Set(models.flatMap((model) => model.capabilities.aspect_ratios ?? [...DEFAULT_ASPECT_RATIOS]))];
+  const allResolutions = [...new Set(models.flatMap((model) => model.capabilities.resolutions ?? []))];
+  const maxRef = Math.max(0, ...models.map((model) => model.capabilities.max_reference_images ?? 8));
+
+  const perModelBranches = models.map((model) => {
+    const ratios = model.capabilities.aspect_ratios ?? [...DEFAULT_ASPECT_RATIOS];
+    const resolutions = model.capabilities.resolutions;
+    const refs = model.capabilities.max_reference_images ?? 8;
+    const thenProps: Record<string, unknown> = {
+      aspectRatio: { enum: ratios },
+      ...(resolutions?.length ? { resolution: { enum: resolutions } } : {}),
+      ...(refs > 0 ? { images: { maxItems: refs } } : {}),
+    };
+    const forbidden = [
+      ...(resolutions?.length ? [] : ["resolution"]),
+      ...(refs === 0 ? ["images"] : []),
+    ];
+    return {
+      if: { properties: { model: { const: model.id } } },
+      // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema conditional keyword, not a Promise
+      then: {
+        properties: thenProps,
+        ...(forbidden.length ? { not: { required: forbidden } } : {}),
+      },
+    };
+  });
+
+  const baseSchema = Type.Object({
+    prompt: Type.String({ minLength: 1, description: "What to draw" }),
+    model: Type.Union(
+      models.map((model) => Type.Literal(model.id, { title: model.name || model.id })),
+      { default: models[0]!.id, description: "The relay's image model" },
+    ),
+    aspectRatio: Type.Optional(
+      Type.Union(
+        allAspectRatios.map((ratio) => Type.Literal(ratio)),
+        { description: "Width to height" },
+      ),
+    ),
+    ...(allResolutions.length
+      ? {
+          resolution: Type.Optional(
+            Type.Union(
+              allResolutions.map((res) => Type.Literal(res)),
+              { description: "Output resolution" },
+            ),
+          ),
+        }
+      : {}),
+    ...(maxRef > 0
+      ? {
+          images: Type.Optional(
+            Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxRef, description: "Reference pictures in the project" }),
+          ),
+        }
+      : {}),
+  });
+
+  const schema = perModelBranches.length > 1 ? { ...baseSchema, allOf: perModelBranches } : baseSchema;
+
+  return defineEntry({
+    name: "ohmygame_image",
+    command: ["ohmygame", "image"],
+    summary: "Make a picture with OhMyGame's models, included in your OhMyGame subscription",
+    description:
+      "Draws with an image model OhMyGame's relay has for your subscription. Reference pictures (--images) go to its edits API. Saves the picture in the project's .ohmygame/media/ohmygame/.",
+    risk: "paid",
+    scope: "project",
+    provides: "image",
+    positional: ["prompt"],
+    input: schema as typeof baseSchema,
+    async cost(input) {
+      const modelId = (input.model as string | undefined) ?? models[0]!.id;
+      const spec = findModel(modelId) ?? byId.get(modelId);
+      return { model: modelId, free: spec?.billing_type === "free_daily_credits" };
+    },
+    async run(input, context) {
+      const cwd = context.cwd ?? process.cwd();
+      const root = await projectRoot(cwd);
+      const model = (input.model as string | undefined) ?? models[0]!.id;
+      assertLiveRoutable(model, findModel);
+      const given = await readReferencePictures(input.images as string[] | undefined, cwd, root);
+      const ratio = input.aspectRatio as string | undefined;
+      const size = ratio ? (DEFAULT_SIZES[ratio] ?? ratio) : undefined;
+      const resolution = (input as { resolution?: string }).resolution;
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
+      context.progress(`${model} is drawing`);
+      let response: Response;
+      if (given.length) {
+        const form = new FormData();
+        form.set("model", model);
+        form.set("prompt", input.prompt as string);
+        if (size) form.set("size", size);
+        if (resolution) form.set("quality", resolution);
+        for (const picture of given) {
+          form.append(
+            "image[]",
+            new Blob([picture.bytes], { type: picture.type === "jpg" ? "image/jpeg" : `image/${picture.type}` }),
+            path.basename(picture.file),
+          );
+        }
+        response = await gateway.relay("/images/edits", { method: "POST", body: form }, signal);
+      } else {
+        response = await gateway.relay(
+          "/images/generations",
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              model,
+              prompt: input.prompt,
+              n: 1,
+              ...(size ? { size } : {}),
+              ...(resolution ? { resolution } : {}),
+            }),
+          },
+          signal,
+        );
+      }
+      const answer = (await response.json().catch(() => undefined)) as { data?: { b64_json?: unknown; url?: unknown }[]; error?: unknown } | undefined;
+      if (!response.ok) attachRelayFailure(home, accountState, model, response, answer, gateway.accountUrl());
+      const bytes = await pictureFrom(answer ?? {}, signal);
+      const type = pictureType(bytes);
+      if (!type) throw new EngineError("failed", "OhMyGame's relay sent something that isn't a PNG, JPEG or WebP picture.");
+      const file = await saveGeneratedPicture(root, "ohmygame", "image", bytes, type);
+      return { text: `Drew it with ${model}, on your OhMyGame subscription:`, data: { model }, files: [file] };
+    },
+  });
+}
+
+function videoEntry(
+  home: string,
+  accountState: AccountState | undefined,
+  gateway: RelayInvoker,
+  cloud: CloudClient,
+  models: readonly RelayModel[],
+  findModel: (id: string) => RelayModel | undefined,
+): Entry {
+  const byId = new Map(models.map((model) => [model.id, model]));
+  const aspectRatios = [...new Set(models.flatMap((model) => model.capabilities.aspect_ratios ?? ["16:9", "9:16", "1:1"]))];
+  const resolutions = [...new Set(models.flatMap((model) => model.capabilities.resolutions ?? ["720p", "1080p"]))];
+  const durations = [...new Set(models.flatMap((model) => model.capabilities.durations ?? [4, 8]))].sort((a, b) => a - b);
+
+  return defineEntry({
+    name: "ohmygame_video",
+    command: ["ohmygame", "video"],
+    summary: "Make a video with OhMyGame's models, included in your OhMyGame subscription",
+    description: "Generates a video clip via OhMyGame's model relay (`/v1/videos`) and saves it in .ohmygame/media/ohmygame/.",
+    risk: "paid",
+    scope: "project",
+    provides: "video",
+    positional: ["prompt"],
+    input: Type.Object({
+      prompt: Type.String({ minLength: 1, description: "What happens in the video" }),
+      model: Type.Union(
+        models.map((model) => Type.Literal(model.id, { title: model.name || model.id })),
+        { default: models[0]!.id, description: "The relay's video model" },
+      ),
+      aspectRatio: Type.Optional(Type.Union(aspectRatios.map((ratio) => Type.Literal(ratio)))),
+      resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)))),
+      seconds: Type.Optional(Type.Union(durations.map((sec) => Type.Literal(sec)))),
+      images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 4 })),
+    }),
+    async cost(input) {
+      const modelId = input.model ?? models[0]!.id;
+      const spec = findModel(modelId) ?? byId.get(modelId);
+      return { model: modelId, free: spec?.billing_type === "free_daily_credits" };
+    },
+    async run(input, context) {
+      const cwd = context.cwd ?? process.cwd();
+      const root = await projectRoot(cwd);
+      const model = input.model ?? models[0]!.id;
+      assertLiveRoutable(model, findModel);
+      const given = await readReferencePictures(input.images, cwd, root);
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(VIDEO_TIMEOUT_MS)]);
+
+      const scopeCloud = cloud.cloudUrl() ?? "";
+      const scopeUser = cloud.userId() ?? "";
+      const receiptKey = createHash("sha256")
+        .update(
+          JSON.stringify({
+            cloud: scopeCloud,
+            user: scopeUser,
+            root,
+            model,
+            prompt: input.prompt,
+            aspectRatio: input.aspectRatio ?? null,
+            resolution: input.resolution ?? null,
+            seconds: input.seconds ?? null,
+            images: given.map((p) => createHash("sha256").update(p.bytes).digest("hex")),
+          }),
+        )
+        .digest("hex");
+
+      interface VideoResponseBody {
+        id?: string;
+        task_id?: string;
+        status?: string;
+        url?: string;
+        video_url?: string;
+        poll_after_ms?: number;
+        pollAfterMs?: number;
+        data?: { url?: string; b64_json?: string; task_id?: string }[] | { task_id?: string; url?: string };
+        error?: { message?: string; code?: string } | string;
+        message?: string;
+      }
+
+      const downloadDirect = async (urlStr: string): Promise<{ bytes: Buffer; ext: string }> => {
+        const res = await netFetch(urlStr, { signal, redirect: "follow" });
+        if (!res.ok) throw new EngineError("failed", `Couldn't download the video (${res.status}).`);
+        const raw = await readResponseBytes(res, MAX_MEDIA_BYTES, "The video OhMyGame's relay sent");
+        const ct = res.headers.get("content-type") ?? "";
+        return { bytes: Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength), ext: ct.includes("webm") ? "webm" : "mp4" };
+      };
+
+      let remoteJobId = findReceipt(home, receiptKey)?.remoteJobId;
+      let directBytes: Buffer | undefined;
+      let directExt = "mp4";
+
+      if (!remoteJobId) {
+        context.progress(`Submitting ${model} video job`);
+        let response: Response;
+        if (given.length) {
+          const form = new FormData();
+          form.set("model", model);
+          form.set("prompt", input.prompt);
+          if (input.aspectRatio) form.set("aspect_ratio", input.aspectRatio);
+          if (input.resolution) form.set("resolution", input.resolution);
+          if (input.seconds !== undefined) form.set("seconds", String(input.seconds));
+          for (const picture of given) {
+            form.append(
+              "input_reference",
+              new Blob([picture.bytes], { type: picture.type === "jpg" ? "image/jpeg" : `image/${picture.type}` }),
+              path.basename(picture.file),
+            );
+          }
+          response = await gateway.relay("/videos", { method: "POST", body: form }, signal);
+        } else {
+          response = await gateway.relay(
+            "/videos",
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                model,
+                prompt: input.prompt,
+                ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
+                ...(input.resolution ? { resolution: input.resolution } : {}),
+                ...(input.seconds !== undefined ? { seconds: input.seconds } : {}),
+              }),
+            },
+            signal,
+          );
+        }
+        const answer = (await response.json().catch(() => undefined)) as VideoResponseBody | undefined;
+        if (!response.ok) attachRelayFailure(home, accountState, model, response, answer, gateway.accountUrl());
+        const listData = Array.isArray(answer?.data) ? answer.data[0] : undefined;
+        const objData = answer?.data && !Array.isArray(answer.data) ? answer.data : undefined;
+        const b64 = listData?.b64_json;
+        const immediateUrl = listData?.url ?? objData?.url ?? answer?.video_url ?? answer?.url;
+        const status = (answer?.status ?? "").toLowerCase();
+        const taskId = answer?.id ?? answer?.task_id ?? objData?.task_id ?? listData?.task_id;
+        if (typeof b64 === "string" && b64) {
+          directBytes = Buffer.from(b64, "base64");
+        } else if (
+          typeof immediateUrl === "string" &&
+          (immediateUrl.startsWith("https://") || immediateUrl.startsWith("http://127.0.0.1") || immediateUrl.startsWith("http://localhost")) &&
+          (!status || status === "completed" || status === "succeeded")
+        ) {
+          const downloaded = await downloadDirect(immediateUrl);
+          directBytes = downloaded.bytes;
+          directExt = downloaded.ext;
+        } else if (typeof taskId === "string" && taskId.trim()) {
+          remoteJobId = taskId.trim();
+          saveReceipt(home, { key: receiptKey, kind: "video", remoteJobId, model, createdAt: Date.now() });
+        } else {
+          throw new EngineError("failed", "OhMyGame's relay answered without a video or task ID.");
+        }
+      } else {
+        context.progress(`Resuming ${model} video job ${remoteJobId}`);
+      }
+
+      try {
+        if (!directBytes && remoteJobId) {
+          let downloadUrl: string | undefined;
+          for (;;) {
+            signal.throwIfAborted();
+            const pollRes = await gateway.relay(`/videos/${encodeURIComponent(remoteJobId)}`, { method: "GET" }, signal);
+            const pollBody = (await pollRes.json().catch(() => undefined)) as VideoResponseBody | undefined;
+            if (!pollRes.ok) attachRelayFailure(home, accountState, model, pollRes, pollBody, gateway.accountUrl());
+            const status = (pollBody?.status ?? "").toLowerCase();
+            if (status === "completed" || status === "succeeded") {
+              const listData = Array.isArray(pollBody?.data) ? pollBody.data[0] : undefined;
+              const objData = pollBody?.data && !Array.isArray(pollBody.data) ? pollBody.data : undefined;
+              downloadUrl = listData?.url ?? objData?.url ?? pollBody?.video_url ?? pollBody?.url;
+              break;
+            }
+            if (status === "failed" || status === "error" || status === "cancelled") {
+              deleteReceipt(home, receiptKey);
+              const errMsg =
+                (typeof pollBody?.error === "object" && pollBody.error?.message) ||
+                (typeof pollBody?.error === "string" ? pollBody.error : undefined) ||
+                pollBody?.message ||
+                `Video generation ${status}.`;
+              throw new EngineError("failed", errMsg, { retryable: false });
+            }
+            const rawPollMs = pollBody?.pollAfterMs ?? pollBody?.poll_after_ms;
+            const delayMs =
+              typeof rawPollMs === "number" && Number.isFinite(rawPollMs)
+                ? Math.min(Math.max(rawPollMs, 50), 30_000)
+                : VIDEO_POLL_MS;
+            context.progress(`${model} is generating video (${status || "in_progress"})`);
+            await waitAbortablePoll(delayMs, signal);
+          }
+
+          if (
+            typeof downloadUrl === "string" &&
+            (downloadUrl.startsWith("https://") || downloadUrl.startsWith("http://127.0.0.1") || downloadUrl.startsWith("http://localhost"))
+          ) {
+            const downloaded = await downloadDirect(downloadUrl);
+            directBytes = downloaded.bytes;
+            directExt = downloaded.ext;
+          } else {
+            const contentRes = await gateway.relay(`/videos/${encodeURIComponent(remoteJobId)}/content`, { method: "GET" }, signal);
+            if (!contentRes.ok) {
+              const errBody = await contentRes.json().catch(() => undefined);
+              attachRelayFailure(home, accountState, model, contentRes, errBody, gateway.accountUrl());
+            }
+            const raw = await readResponseBytes(contentRes, MAX_MEDIA_BYTES, "The video OhMyGame's relay sent");
+            const ct = contentRes.headers.get("content-type") ?? "";
+            directBytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+            directExt = ct.includes("webm") ? "webm" : "mp4";
+          }
+          deleteReceipt(home, receiptKey);
+        }
+
+        const file = await saveGeneratedMediaFile(root, "video", directExt, directBytes!);
+        return {
+          text: `Generated video with ${model}, on your OhMyGame subscription:`,
+          data: { model, ...(remoteJobId ? { jobId: remoteJobId } : {}) },
+          files: [file],
+        };
+      } catch (cause) {
+        if (cause instanceof EngineError && cause.code !== "cancelled" && !cause.retryable) {
+          deleteReceipt(home, receiptKey);
+        }
+        throw cause;
+      }
+    },
+  });
+}
+
+function audioEntry(
+  home: string,
+  accountState: AccountState | undefined,
+  gateway: RelayInvoker,
+  models: readonly RelayModel[],
+  findModel: (id: string) => RelayModel | undefined,
+): Entry {
+  const byId = new Map(models.map((model) => [model.id, model]));
+  return defineEntry({
+    name: "ohmygame_audio",
+    command: ["ohmygame", "audio"],
+    summary: "Make audio or speech with OhMyGame's models, included in your OhMyGame subscription",
+    description: "Generates audio via OhMyGame's model relay and saves it in .ohmygame/media/ohmygame/.",
+    risk: "paid",
+    scope: "project",
+    provides: "audio",
+    positional: ["prompt"],
+    input: Type.Object({
+      prompt: Type.String({ minLength: 1, description: "What to speak or generate" }),
+      model: Type.Union(
+        models.map((model) => Type.Literal(model.id, { title: model.name || model.id })),
+        { default: models[0]!.id, description: "The relay's audio model" },
+      ),
+      voice: Type.Optional(Type.String({ minLength: 1, description: "Optional voice preset" })),
+    }),
+    async cost(input) {
+      const modelId = input.model ?? models[0]!.id;
+      const spec = findModel(modelId) ?? byId.get(modelId);
+      return { model: modelId, free: spec?.billing_type === "free_daily_credits" };
+    },
+    async run(input, context) {
+      const cwd = context.cwd ?? process.cwd();
+      const root = await projectRoot(cwd);
+      const model = input.model ?? models[0]!.id;
+      assertLiveRoutable(model, findModel);
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(AUDIO_TIMEOUT_MS)]);
+      context.progress(`${model} is generating audio`);
+      const response = await gateway.relay(
+        "/audio/speech",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model, input: input.prompt, ...(input.voice ? { voice: input.voice } : {}) }),
+        },
+        signal,
+      );
+      if (!response.ok) {
+        const answer = await response.json().catch(() => undefined);
+        attachRelayFailure(home, accountState, model, response, answer, gateway.accountUrl());
+      }
+      const raw = await readResponseBytes(response, MAX_MEDIA_BYTES, "The audio OhMyGame's relay sent");
+      const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+      const contentType = response.headers.get("content-type") ?? "";
+      const ext = contentType.includes("wav") ? "wav" : contentType.includes("ogg") ? "ogg" : "mp3";
+      const file = await saveGeneratedMediaFile(root, "audio", ext, bytes);
+      return { text: `Generated audio with ${model}, on your OhMyGame subscription:`, data: { model }, files: [file] };
+    },
+  });
+}
+
+function splitCloud3DModelId(catalogModelId: string): { provider: string; modelId: string } {
+  const slash = catalogModelId.indexOf("/");
+  if (slash > 0 && slash < catalogModelId.length - 1) {
+    return {
+      provider: catalogModelId.slice(0, slash),
+      modelId: catalogModelId.slice(slash + 1),
+    };
+  }
+  return { provider: "cloud-hyper3d", modelId: catalogModelId };
+}
+
+function cloud3DEntry(
+  home: string,
+  cloud: CloudClient,
+  accountState: AccountState | undefined,
+  models: readonly RelayModel[],
+  findModel: (id: string) => RelayModel | undefined,
+): Entry {
+  const byId = new Map(models.map((model) => [model.id, model]));
+  return defineEntry({
+    name: "ohmygame_3d",
+    command: ["ohmygame", "3d"],
+    summary: "Make a 3D model from reference images with OhMyGame Cloud (Hyper3D Rodin free daily credits)",
+    description:
+      "Generates a 3D mesh from PNG or JPEG reference images via OhMyGame Cloud (`/api/v1/cloud/jobs`) using your free daily 3D credits and saves it in .ohmygame/media/ohmygame/.",
+    risk: "paid",
+    scope: "project",
+    provides: "3d",
+    input: Type.Object({
+      model: Type.Union(
+        models.map((model) => Type.Literal(model.id, { title: model.name || model.id })),
+        { default: models[0]!.id, description: "OhMyGame Cloud 3D model" },
+      ),
+      images: Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 4, description: "PNG or JPEG reference pictures in the project" }),
+      targetPolycount: Type.Optional(Type.Integer({ minimum: 1000, maximum: 500_000, description: "Optional target polygon count" })),
+      texture: Type.Optional(Type.Boolean({ description: "Whether to generate textures" })),
+      pbr: Type.Optional(Type.Boolean({ description: "Whether to generate PBR materials" })),
+    }),
+    async cost(input) {
+      const modelId = input.model ?? models[0]!.id;
+      const spec = findModel(modelId) ?? byId.get(modelId);
+      return { model: modelId, free: spec?.billing_type === "free_daily_credits" };
+    },
+    async run(input, context) {
+      const cwd = context.cwd ?? process.cwd();
+      const root = await projectRoot(cwd);
+      const model = input.model ?? models[0]!.id;
+      assertLiveRoutable(model, findModel);
+      const given = await readReferencePictures(input.images, cwd, root);
+      if (!given.length) {
+        throw new EngineError("invalid_input", "Give at least one PNG or JPEG reference image for OhMyGame Cloud 3D generation.");
+      }
+      const images: { mediaType: "image/png" | "image/jpeg"; data: string }[] = [];
+      for (const picture of given) {
+        if (picture.type !== "png" && picture.type !== "jpg") {
+          throw new EngineError(
+            "invalid_input",
+            `OhMyGame Cloud 3D requires PNG or JPEG reference images (${picture.file} is ${picture.type.toUpperCase()}).`,
+          );
+        }
+        images.push({
+          mediaType: picture.type === "jpg" ? "image/jpeg" : "image/png",
+          data: picture.bytes.toString("base64"),
+        });
+      }
+      const { provider, modelId } = splitCloud3DModelId(model);
+      const signal = AbortSignal.any([context.signal, AbortSignal.timeout(CLOUD_3D_TIMEOUT_MS)]);
+      const receiptKey = createHash("sha256")
+        .update(
+          JSON.stringify({
+            cloud: cloud.cloudUrl() ?? "",
+            user: cloud.userId() ?? "",
+            root,
+            provider,
+            modelId,
+            targetPolycount: input.targetPolycount ?? null,
+            texture: input.texture ?? null,
+            pbr: input.pbr ?? null,
+            images: given.map((p) => createHash("sha256").update(p.bytes).digest("hex")),
+          }),
+        )
+        .digest("hex");
+
+      const existing = findReceipt(home, receiptKey);
+      let remoteJobId = existing?.remoteJobId;
+      if (!remoteJobId) {
+        // Fresh per-attempt UUID so new user generations/retries never collide with completed jobs.
+        const idempotencyKey = `omg3d_${randomUUID()}`;
+        context.progress(`Submitting ${model} 3D job`);
+        const created = await cloud.createCloudJob(
+          {
+            provider,
+            modelId,
+            images,
+            ...(input.targetPolycount !== undefined ? { targetPolycount: input.targetPolycount } : {}),
+            ...(input.texture !== undefined ? { texture: input.texture } : {}),
+            ...(input.pbr !== undefined ? { pbr: input.pbr } : {}),
+          },
+          { idempotencyKey, signal },
+        );
+        remoteJobId = created.id;
+        saveReceipt(home, { key: receiptKey, kind: "3d", remoteJobId, model, createdAt: Date.now() });
+      } else {
+        context.progress(`Resuming ${model} 3D job ${remoteJobId}`);
+      }
+
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          const job = await cloud.getCloudJob(remoteJobId, signal);
+          if (job.status === "succeeded") break;
+          if (job.status === "failed") {
+            deleteReceipt(home, receiptKey);
+            throw new EngineError("failed", job.message || "3D generation failed.", {
+              retryable: false,
+            });
+          }
+          if (job.status === "submission_unknown") {
+            deleteReceipt(home, receiptKey);
+            const detail = job.message ? ` ${job.message}` : "";
+            throw new EngineError(
+              "unavailable",
+              `3D job ${remoteJobId} submission status is unknown.${detail} Check your Cloud usage or retry.`,
+              { reason: "submission_unknown", retryable: false },
+            );
+          }
+          const delayMs =
+            typeof job.pollAfterMs === "number" && Number.isFinite(job.pollAfterMs)
+              ? Math.min(Math.max(job.pollAfterMs, 50), 30_000)
+              : CLOUD_3D_POLL_MS;
+          context.progress(`${model} is generating 3D (${job.status})`);
+          await waitAbortablePoll(delayMs, signal);
+        }
+        const download = await cloud.getCloudJobResult(remoteJobId, signal);
+        const raw = await readResponseBytes(download, MAX_MEDIA_BYTES, "The 3D model OhMyGame Cloud sent");
+        const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+        const file = await saveGeneratedMediaFile(root, "3d", "glb", bytes);
+        deleteReceipt(home, receiptKey);
+        void accountState?.getQuotas({ fresh: true }).catch(() => {});
+        return { text: `Generated 3D model with ${model}:`, data: { model, jobId: remoteJobId }, files: [file] };
+      } catch (cause) {
+        if (cause instanceof EngineError && cause.code !== "cancelled" && !cause.retryable) {
+          deleteReceipt(home, receiptKey);
+        }
+        throw cause;
+      }
+    },
+  });
+}
+
+/** Builds all entitled OhMyGame media entries (`image`, `video`, `audio`, `3d`) from the canonical `RelayModel[]` list. */
+export function buildOhMyGameMediaEntries(options: BuildOhMyGameMediaOptions): Entry[] {
+  const byId = new Map(options.models.map((model) => [model.id, model]));
+  const findModel = options.findModel ?? ((id: string) => byId.get(id));
+  const images = entitledImageModels(options.models);
+  const videos = entitledVideoModels(options.models);
+  const audios = entitledAudioModels(options.models);
+  const models3D = entitled3DModels(options.models);
+  return [
+    ...(images.length ? [imageEntry(options.home, options.accountState, options.gateway, images, findModel)] : []),
+    ...(videos.length ? [videoEntry(options.home, options.accountState, options.gateway, options.cloud, videos, findModel)] : []),
+    ...(audios.length ? [audioEntry(options.home, options.accountState, options.gateway, audios, findModel)] : []),
+    ...(models3D.length ? [cloud3DEntry(options.home, options.cloud, options.accountState, models3D, findModel)] : []),
+  ];
+}

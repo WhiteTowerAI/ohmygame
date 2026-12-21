@@ -492,9 +492,9 @@ describe("account", () => {
     const startWithCloud = () =>
       start(async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (url.includes("/api/profile")) {
+        if (new URL(url).pathname === "/api/v1/me") {
           profileHits++;
-          if (rejectProfileWith401) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+          if (rejectProfileWith401) return new Response(JSON.stringify({ error: { code: "unauthorized", message: "unauthorized" } }), { status: 401 });
         }
         return fetch(input, init);
       });

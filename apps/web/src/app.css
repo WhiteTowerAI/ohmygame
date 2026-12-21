@@ -8557,3 +8557,149 @@ textarea.skill-builder-textarea {
   font-size: var(--text-sm);
   line-height: 1.55;
 }
+
+/* Subscription plans comparison matrix, plan change preview, OhMyGame provider rows, tombstone banners */
+.settings-plan-card.is-highlighted {
+  border-color: var(--color-accent);
+}
+
+.settings-plan-change-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.settings-plan-change-summary {
+  margin: 0;
+  color: var(--color-text);
+  line-height: 1.5;
+}
+
+.settings-plan-change-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.settings-plans-matrix-wrap {
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-3);
+}
+
+.settings-plans-matrix-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.settings-plans-matrix-toggle:hover {
+  color: var(--color-text);
+}
+
+.settings-plans-matrix-scroll {
+  margin-top: var(--space-3);
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.settings-plans-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.settings-plans-matrix th,
+.settings-plans-matrix td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.settings-plans-matrix th {
+  color: var(--color-text-muted);
+  font-weight: 500;
+  background: var(--color-surface-2);
+}
+
+.settings-plans-matrix tr:last-child td {
+  border-bottom: 0;
+}
+
+.settings-plans-matrix tr.is-highlighted td {
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+
+.settings-plans-matrix-name {
+  font-weight: 500;
+  color: var(--color-text);
+}
+
+.settings-plans-matrix-vendor {
+  margin-left: var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.settings-ohmygame-model-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.settings-ohmygame-model-meta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.model-picker-tombstone {
+  padding: var(--space-2) var(--space-3);
+  margin: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-2);
+  border: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.model-picker-tombstone p {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-muted);
+}
+
+.model-picker-tombstone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.canvas-node-error-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.canvas-node-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.onboarding-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}

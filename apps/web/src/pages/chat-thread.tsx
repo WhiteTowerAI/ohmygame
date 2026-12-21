@@ -7,6 +7,8 @@ import type { ChatAnswer, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } 
 import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { classifyRelayError, money, openPlansDialog } from "../relay-store.ts";
+import { openSignIn } from "./account.tsx";
 import { projectPath, refreshProjects } from "../shell.tsx";
 import { copyImageUrl, useCopied } from "../clipboard.ts";
 import { download } from "../download.ts";
@@ -1908,32 +1910,116 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
   const [open, setOpen] = useState(false);
   const { copied, copy } = useCopied();
   const hasDiagnostics = Boolean(item.diagnostics);
+  const relayClassified = classifyRelayError(
+    item.diagnostics?.code,
+    item.diagnostics?.status,
+    item.diagnostics?.meta,
+    item.diagnostics?.model,
+    item.diagnostics?.provider,
+  );
   const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
-  const [title, hint] = ENDED[kind];
-  const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
+  const [defaultTitle, defaultHint] = ENDED[kind];
+  const resetsIso = relayClassified?.kind === "quota_exhausted" ? relayClassified.resetsAt : item.resets;
+  const resets = resetsIso ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(resetsIso)) : "";
   const scheduled = afterLimitScheduled;
-  const limitReset = kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
+  const limitReset = relayClassified?.kind !== "quota_exhausted" && kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
   const urlMatch = /https:\/\/[^\s<>()]+/i.exec(item.text);
   const rawUrl = urlMatch?.[0].replace(/["'`}\]).,;:!?]+$/, "");
   const billingUrl =
-    rawUrl && /^https:\/\/[^/]+/.test(rawUrl) && (kind === "limit" || /\/(?:billing|plans|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
+    !relayClassified && rawUrl && /^https:\/\/[^/]+/.test(rawUrl) && (kind === "limit" || /\/(?:billing|plans|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
       ? rawUrl
       : undefined;
+
+  const titleText =
+    relayClassified?.kind === "subscription_required"
+      ? t("chat.relayError.subscriptionRequiredTitle")
+      : relayClassified?.kind === "model_not_entitled"
+        ? t("chat.relayError.modelNotEntitledTitle")
+        : relayClassified?.kind === "quota_exhausted"
+          ? t("chat.relayError.quotaExhaustedTitle")
+          : relayClassified?.kind === "route_unavailable"
+            ? t("chat.relayError.routeUnavailableTitle")
+            : relayClassified?.kind === "rate_limited"
+              ? t("chat.relayError.rateLimitedTitle")
+              : relayClassified?.kind === "account_suspended"
+                ? t("chat.relayError.accountSuspendedTitle")
+                : relayClassified?.kind === "auth_required"
+                  ? t("chat.relayError.authRequiredTitle")
+                  : relayClassified?.kind === "provider_disabled"
+                    ? t("chat.relayError.providerDisabledTitle")
+                    : relayClassified?.kind === "model_not_found"
+                      ? t("chat.relayError.modelNotFoundTitle")
+                      : t(defaultTitle);
+
+  const hintText =
+    relayClassified?.kind === "subscription_required"
+      ? t("chat.relayError.subscriptionRequiredHint")
+      : relayClassified?.kind === "model_not_entitled"
+        ? t("chat.relayError.modelNotEntitledHint")
+        : relayClassified?.kind === "quota_exhausted"
+          ? [
+              relayClassified.totalUsd !== undefined && relayClassified.usedUsd !== undefined
+                ? t("settings.account.includedUsageUsed", { used: money(relayClassified.usedUsd), total: money(relayClassified.totalUsd) })
+                : undefined,
+              resets ? t("chat.relayError.quotaResetsHint", { time: resets }) : t("chat.relayError.quotaExhaustedHint"),
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : relayClassified?.kind === "route_unavailable"
+            ? t("chat.relayError.routeUnavailableHint")
+            : relayClassified?.kind === "rate_limited"
+              ? relayClassified.retryAfterSeconds
+                ? t("chat.relayError.rateLimitedWaitHint", { seconds: relayClassified.retryAfterSeconds })
+                : t("chat.relayError.rateLimitedHint")
+              : relayClassified?.kind === "account_suspended"
+                ? t("chat.relayError.accountSuspendedHint")
+                : relayClassified?.kind === "auth_required"
+                  ? t("chat.relayError.authRequiredHint")
+                  : relayClassified?.kind === "provider_disabled"
+                    ? t("chat.relayError.providerDisabledHint")
+                    : relayClassified?.kind === "model_not_found"
+                      ? t("chat.relayError.modelNotFoundHint")
+                      : t(defaultHint, { time: resets });
+
   const recovery: { label: string; to: string } | undefined =
-    kind === "signedOut"
-      ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
-      : kind === "failed" && /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(item.text)
-        ? { label: t("chat.openProviders"), to: "/settings/providers" }
-        : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(item.text)
-          ? { label: t("chat.openNetwork"), to: "/settings/network" }
-          : kind === "failed" && /isn't installed|could not run|program not found|didn't answer|closed output|quit \(/i.test(item.text)
-            ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
-            : undefined;
+    relayClassified
+      ? relayClassified.kind === "quota_exhausted" || relayClassified.kind === "account_suspended"
+        ? { label: t("settings.account.manageBilling"), to: "/settings/account" }
+        : relayClassified.kind === "provider_disabled"
+          ? { label: t("chat.openProviders"), to: "/settings/providers/ohmygame" }
+          : undefined
+      : kind === "signedOut"
+        ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
+        : kind === "failed" && /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(item.text)
+          ? { label: t("chat.openProviders"), to: "/settings/providers" }
+          : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(item.text)
+            ? { label: t("chat.openNetwork"), to: "/settings/network" }
+            : kind === "failed" && /isn't installed|could not run|program not found|didn't answer|closed output|quit \(/i.test(item.text)
+              ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
+              : undefined;
+
+  const showPlansButton = relayClassified?.kind === "subscription_required" || relayClassified?.kind === "model_not_entitled";
+  const showSwitchModel =
+    relayClassified?.kind === "model_not_entitled" ||
+    relayClassified?.kind === "quota_exhausted" ||
+    relayClassified?.kind === "route_unavailable" ||
+    relayClassified?.kind === "model_not_found";
+  const showSignIn = relayClassified?.kind === "auth_required";
+  const allowRetry = Boolean(
+    retry &&
+      (!relayClassified ||
+        relayClassified.kind === "route_unavailable" ||
+        relayClassified.kind === "rate_limited"),
+  );
+
+  const focusModelPicker = () => {
+    document.querySelector<HTMLButtonElement>(".model-selector-trigger")?.click();
+  };
   return (
     <div className="agent-error-card" role="alert">
       <div className="agent-error-head">
         <DangerCircle size="sm" aria-hidden="true" />
-        <strong>{t(title)}</strong>
+        <strong>{titleText}</strong>
         <span className="agent-error-spacer" />
         {!hasDiagnostics ? (
           <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
@@ -1941,12 +2027,12 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
           </Button>
         ) : null}
       </div>
-      {kind === "failed" || kind === "signedOut" ? (
+      {(kind === "failed" || kind === "signedOut") && !relayClassified ? (
         <p className="agent-error-preview" title={item.text}>
           {item.text.replace(/\s+/g, " ").trim()}
         </p>
       ) : null}
-      <p className="agent-error-text">{t(hint, { time: resets })}</p>
+      <p className="agent-error-text">{hintText}</p>
       {item.diagnostics ? (
         <ChatDiagnostics text={item.text} diagnostics={item.diagnostics} />
       ) : open ? (
@@ -1957,11 +2043,26 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
           </div>
         </dl>
       ) : null}
-      {retry || (!hasDiagnostics && open) || recovery || billingUrl ? (
+      {allowRetry || showPlansButton || showSwitchModel || showSignIn || (!hasDiagnostics && open) || recovery || billingUrl ? (
         <div className="agent-error-actions">
-          {retry ? (
+          {showPlansButton ? (
+            <Button size="sm" variant="primary" onClick={() => openPlansDialog({ highlightModel: relayClassified?.model })}>
+              {t("settings.account.viewPlans")}
+            </Button>
+          ) : null}
+          {showSignIn ? (
+            <Button size="sm" variant="primary" onClick={openSignIn}>
+              {t("sidebar.signIn")}
+            </Button>
+          ) : null}
+          {allowRetry && retry ? (
             <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} onClick={retry}>
               {t("common.retry")}
+            </Button>
+          ) : null}
+          {showSwitchModel ? (
+            <Button size="sm" variant="secondary" onClick={focusModelPicker}>
+              {t("chat.relayError.switchModel")}
             </Button>
           ) : null}
           {limitReset && retry ? (

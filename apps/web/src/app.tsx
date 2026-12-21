@@ -11,6 +11,7 @@ import { Home } from "./pages/home.tsx";
 import { Login } from "./pages/login.tsx";
 import { NewGameHost } from "./pages/new-game.tsx";
 import { EngineConnectionBanner } from "./pages/parts.tsx";
+import { PlansDialogHost } from "./pages/plans-dialog.tsx";
 import { Projects } from "./pages/projects.tsx";
 import { isPluginSection, isSettingsSection, rememberOutsideSettings } from "./pages/settings-shared.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
@@ -273,6 +274,7 @@ export function App() {
           </Suspense>
         </ErrorBoundary>
         <SignInHost />
+        <PlansDialogHost />
       </>
     );
   }
@@ -318,6 +320,7 @@ export function App() {
         </Suspense>
       </ErrorBoundary>
       <SignInHost />
+      <PlansDialogHost />
       <UpdateLetter ready={isLocal() && choicesSync === "synced" && onboardingDone} />
       <WhatsNew ready={isLocal() && choicesSync === "synced" && onboardingDone} />
       <CommandMenuHost />

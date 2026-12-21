@@ -25,7 +25,8 @@ import { insideProjectFile } from "../project/edit.ts";
 import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
 import { disabledProviderOwners } from "../providers/module.ts";
-import { readHiddenModels } from "../providers/custom.ts";
+import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../providers/custom.ts";
+import { isOwnModel, recentRelayErrors, relayCatalogFor } from "../gateway/module.ts";
 import { GEN_MEDIA, type GenMedia, recordMediaUsage } from "./usage.ts";
 
 export { GEN_MEDIA, type GenMedia };
@@ -176,8 +177,33 @@ interface Choice {
   id?: string;
 }
 
+function extractFailureMeta(
+  cause: unknown,
+  home?: string,
+): { errorCode?: string; errorMeta?: import("@omg/protocol").ChatErrorDiagnostics["meta"] } {
+  if (!(cause instanceof EngineError)) return {};
+  const errorCode = cause.reason ?? cause.provider?.code ?? (cause.code === "auth_required" ? "authentication_required" : undefined);
+  const recent =
+    home && (cause.provider?.model || cause.provider?.requestId)
+      ? recentRelayErrors(home).match(cause.provider?.model, cause.provider?.requestId)
+      : undefined;
+  const errorMeta = recent?.meta;
+  return {
+    ...(errorCode ? { errorCode } : {}),
+    ...(errorMeta && Object.keys(errorMeta).length ? { errorMeta } : {}),
+  };
+}
+
 /** Which entry runs `model` (or the default set) for `media`, from `ours`, the models there are. */
-function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: string | undefined, set: Chosen | undefined): Choice {
+function choose(
+  catalog: EntryCatalog,
+  ours: Model[],
+  media: GenMedia,
+  model: string | undefined,
+  set: Chosen | undefined,
+  home?: string,
+  signedIn?: boolean,
+): Choice {
   if (!model && isMediaOff(set?.name)) {
     const where = set!.project ? "Project Settings → Models" : "Settings → Providers";
     const next = set!.project ? `omg project models ${media} --clear` : `omg config unset gen.${media}`;
@@ -195,6 +221,61 @@ function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: st
     const alone = asked.includes("/") ? [] : ours.filter((candidate) => candidate.name.endsWith(`/${asked}`));
     const found = ours.find((candidate) => candidate.name === asked) ?? (alone.length === 1 ? alone[0] : undefined);
     if (found) return pick(found);
+    // Explicit `ohmygame/*` model missing or unroutable: surface a structured error rather than falling back to a BYOK paid provider.
+    if (isOwnModel(asked) && home) {
+      if (readDisabledProviders(home).has(OHMYGAME_PROVIDER)) {
+        throw new EngineError("unavailable", `OhMyGame is disabled in Settings → Providers, so ${asked} cannot run.`, {
+          reason: "provider_disabled",
+          next: "omg provider enable ohmygame",
+          retryable: false,
+        });
+      }
+      if (signedIn === false) {
+        throw new EngineError("auth_required", `Sign in to OhMyGame to use ${asked}.`, {
+          reason: "authentication_required",
+          next: "omg account login",
+          retryable: false,
+        });
+      }
+      const relay = relayCatalogFor(home);
+      const spec = relay?.findModel(asked);
+      if (spec) {
+        if (!spec.entitled) {
+          const hasPlan = Boolean(relay?.snapshot().currentPlanKey);
+          throw new EngineError(
+            "failed",
+            hasPlan
+              ? `${asked} is not included in your current OhMyGame subscription.`
+              : `An OhMyGame subscription is required to use ${asked}.`,
+            {
+              reason: hasPlan ? "subscription_model_unavailable" : "subscription_required",
+              next: "omg account plans",
+              retryable: false,
+            },
+          );
+        }
+        if (!spec.routable) {
+          throw new EngineError("unavailable", `${asked} is temporarily unavailable upstream. Your subscription is active; try again or switch models.`, {
+            reason: "model_temporarily_unavailable",
+            retryable: true,
+          });
+        }
+      } else if (relay) {
+        const hasPlan = Boolean(relay.snapshot().currentPlanKey);
+        if (hasPlan) {
+          throw new EngineError("not_found", `${asked} was not found in OhMyGame's model catalog.`, {
+            reason: "model_not_found",
+            next: `omg models ${media}`,
+            retryable: false,
+          });
+        }
+        throw new EngineError("failed", `An OhMyGame subscription is required to use ${asked}.`, {
+          reason: "subscription_required",
+          next: "omg account plans",
+          retryable: false,
+        });
+      }
+    }
     const names = ours.map((candidate) => candidate.name);
     throw new EngineError("not_found", `No ${media} model ${asked}${model ? "" : ` (set as ${set!.from})`}.${names.length ? ` Models: ${names.join(", ")}.` : ""}`, { next: `omg models ${media}` });
   }
@@ -351,7 +432,7 @@ async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string,
   try {
     result = await finish(await choice.entry.run(call, context), value, context);
   } catch (cause) {
-    if (run) await finishRun(run, { error: message(cause), cancelled: context.signal.aborted }).catch(() => {});
+    if (run) await finishRun(run, { error: message(cause), ...extractFailureMeta(cause, context.home), cancelled: context.signal.aborted }).catch(() => {});
     throw cause;
   }
   const billed = effectiveModel(choice, call);
@@ -657,7 +738,7 @@ export interface GenerateOptions {
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
-  return ({ home, catalog, config, publish }) => {
+  return ({ home, catalog, config, publish, account }) => {
     // Looked for each time: CLIs installed while the engine runs count at once.
     const codex = () => codexFound(options.codex ?? {});
     const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
@@ -684,7 +765,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       const saved = model ? undefined : await chosenDefault(config, media, cwd);
       // Explicit models and saved defaults still resolve even when hidden from pickers; automatic fallback uses visible models.
       const pool = model || saved ? listed(media, true) : listed(media, false);
-      return choose(catalog, pool, media, model, saved);
+      return choose(catalog, pool, media, model, saved, home, Boolean(account.user()));
     };
     // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
     const running = new Set<Promise<unknown>>();
@@ -900,7 +981,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
                 } catch (cause) {
                   if (cause instanceof Skipped) throw cause;
                   if (!context.signal.aborted) {
-                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined).catch(() => {});
+                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined, extractFailureMeta(cause, home)).catch(() => {});
                     publish("canvas.changed", { project: root, board: boardId });
                   }
                   throw cause;

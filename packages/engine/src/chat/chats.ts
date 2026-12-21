@@ -2,7 +2,7 @@
 // says and does on the event stream, so the web UI, a phone and `omg chat` all follow the same chat and any of them
 // can answer the agent's questions. One agent process per chat, started when the chat is, stopped after a while
 // with nothing to do; the next message resumes the agent's own session.
-import { isOwnModel } from "../gateway/module.ts";
+import { isOwnModel, readRelaySnapshot, recentRelayErrors, relayCatalogFor, relayModel } from "../gateway/module.ts";
 import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../providers/custom.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -398,10 +398,29 @@ export class Chats {
 
   /** A provider key changed: agents that read them list their models again, and their processes start over (now, or after the turn). */
   #keysChanged(id: string): void {
+    // Health-only updates are overlaid dynamically in `#visibleModels()` from RelayCatalog;
+    // keep cached model lists warm so health-only updates never respawn Pi or other agent CLIs.
+    if (id === "ohmygame-health") return;
     // OhMyGame's models are in every agent's list.
     const drivers = this.#drivers;
     for (const [agent, driver] of Object.entries(drivers)) if (driver.providerKeys || id === OHMYGAME_PROVIDER) this.#models.delete(agent);
     this.#restartAgents((agent) => drivers[agent]?.providerKeys === true);
+    if (id === OHMYGAME_PROVIDER) {
+      // Also restart idle/post-turn Claude Code or Codex sessions bound to an `ohmygame/*` model
+      // when OhMyGame is disabled, signed out, or their bound model was removed from the catalog.
+      const disabled = readDisabledProviders(this.#context.home).has(OHMYGAME_PROVIDER);
+      const liveCatalog = relayCatalogFor(this.#context.home);
+      const entitledIds = new Set(liveCatalog?.entitledModels().map((m) => m.id) ?? []);
+      for (const chat of this.#chats.values()) {
+        if (!chat.agent || drivers[chat.meta.agent]?.providerKeys) continue;
+        if (!isOwnModel(chat.meta.model ?? undefined)) continue;
+        const bare = relayModel(chat.meta.model!);
+        if (disabled || !entitledIds.has(bare)) {
+          if (chat.turn) chat.restart = true;
+          else void this.#closeAgent(chat);
+        }
+      }
+    }
     if (id === "pi-catalog") this.#context.publish("providers.changed", { provider: "pi-catalog" });
   }
 
@@ -855,15 +874,34 @@ export class Chats {
 
   #visibleModels(driver: AgentDriver, raw: ChatModel[], all: boolean): ChatModel[] {
     const hidden = all ? undefined : readHiddenModels(this.#context.home);
+    let filtered: ChatModel[];
     if (!driver.providerKeys) {
-      return hidden?.size ? raw.filter((model) => !(isOwnModel(model.id) && hidden.has(model.id))) : raw;
+      filtered = hidden?.size ? raw.filter((model) => !(isOwnModel(model.id) && hidden.has(model.id))) : raw;
+    } else {
+      const disabledPi = disabledProviderOwners(this.#context.home, "pi");
+      filtered = raw.filter((model) => {
+        const owner = model.id.slice(0, model.id.indexOf("/"));
+        if (owner && disabledPi.has(owner)) return false;
+        if (hidden?.has(model.id)) return false;
+        return true;
+      });
     }
-    const disabledPi = disabledProviderOwners(this.#context.home, "pi");
-    return raw.filter((model) => {
-      const owner = model.id.slice(0, model.id.indexOf("/"));
-      if (owner && disabledPi.has(owner)) return false;
-      if (hidden?.has(model.id)) return false;
-      return true;
+    if (!filtered.some((model) => isOwnModel(model.id))) return filtered;
+    const relayModels = relayCatalogFor(this.#context.home)?.models() ?? readRelaySnapshot(this.#context.home)?.models;
+    if (!relayModels?.length) return filtered;
+    const byId = new Map(relayModels.map((spec) => [spec.id, spec]));
+    return filtered.map((model) => {
+      if (!isOwnModel(model.id)) return model;
+      const spec = byId.get(relayModel(model.id));
+      if (!spec) return model;
+      const { multiplier: _prevMultiplier, ...rest } = model;
+      return {
+        ...rest,
+        ...(spec.active_multiplier !== null ? { multiplier: spec.active_multiplier } : {}),
+        health: spec.health,
+        routable: spec.routable,
+        vendor: spec.vendor,
+      };
     });
   }
 
@@ -2302,16 +2340,20 @@ export class Chats {
     const provider = driverDiag?.provider ?? inferredProvider ?? chat.meta.agent;
     const totalRetries = Math.max(driverDiag?.retries ?? 0, retries);
     const detail = driverDiag?.detail && redactDiagnosticText(driverDiag.detail, 1_000, secrets) !== redactDiagnosticText(error, 1_000, secrets) ? driverDiag.detail : undefined;
+    const relayMatch = isOwnModel(model)
+      ? recentRelayErrors(this.#context.home).match(model, driverDiag?.requestId ?? fromText.requestId)
+      : undefined;
     const diagnostics = sanitizeDiagnostics(
       {
-        status: driverDiag?.status ?? fromText.status,
+        status: driverDiag?.status ?? relayMatch?.status ?? fromText.status,
         provider,
         model,
-        requestId: driverDiag?.requestId ?? fromText.requestId,
+        requestId: driverDiag?.requestId ?? relayMatch?.requestId ?? fromText.requestId,
         proxy: driverDiag?.proxy ?? proxyRaw,
         retries: totalRetries || undefined,
-        code: driverDiag?.code ?? fromText.code,
+        code: driverDiag?.code ?? relayMatch?.code ?? fromText.code,
         detail,
+        ...(driverDiag?.meta || relayMatch?.meta ? { meta: { ...relayMatch?.meta, ...driverDiag?.meta } } : {}),
       },
       secrets,
     );

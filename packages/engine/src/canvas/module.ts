@@ -231,6 +231,8 @@ export async function readCanvas(root: string, boardId?: string): Promise<Canvas
       status,
       at,
       ...(status === "failed" && typeof job.error === "string" ? { error: job.error } : {}),
+      ...(status === "failed" && typeof job.errorCode === "string" ? { errorCode: job.errorCode } : {}),
+      ...(status === "failed" && isObject(job.errorMeta) ? { errorMeta: job.errorMeta as CanvasBoardData["runs"][string]["errorMeta"] } : {}),
       ...(status === "running" && typeof job.jobId === "string" ? { jobId: job.jobId } : {}),
       ...(by ? { by } : {}),
     };

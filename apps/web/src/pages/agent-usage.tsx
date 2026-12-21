@@ -1,7 +1,8 @@
 // An agent's subscription windows (`omg chat limits`), as OhMyGame's agent-usage.tsx shows them: a short label, a bar
 // that turns amber near the limit and red at it, and the share used; a window whose reset passed counts as empty.
-import type { AgentLimit } from "@omg/protocol";
-import { t } from "../i18n.ts";
+import type { AgentLimit, QuotaBucket } from "@omg/protocol";
+import { language, t } from "../i18n.ts";
+import { money, usdBucketAmounts } from "../relay-store.ts";
 
 /** "5-hour", "Weekly": what a window covers, from its length; a bucket other than the agent's own is named. */
 function windowLabel(limit: AgentLimit, agent: string): string {
@@ -51,6 +52,39 @@ export function AgentUsageInline({ limits, agent, compact = false, now = Date.no
           </span>
         );
       })}
+    </span>
+  );
+}
+
+/** Compact OhMyGame subscription quota row shown inside the Chat ModelPicker when an `ohmygame/*` model is selected. */
+export function OhMyGameQuotaInline({ bucket, planName }: { bucket: QuotaBucket; planName?: string }) {
+  const { totalUsd, remainingUsd, usedPct } = usdBucketAmounts(bucket);
+  const percent = Math.round(usedPct);
+  const resetText = bucket.resets_at
+    ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric" }).format(new Date(bucket.resets_at))
+    : undefined;
+  const label = planName ? `OhMyGame · ${planName}` : "OhMyGame";
+  const tooltip = [
+    t("settings.account.includedUsage", { amount: money(remainingUsd), total: money(totalUsd) }),
+    ...(resetText ? [t("settings.account.quotaResets", { time: resetText })] : []),
+  ].join(" · ");
+  return (
+    <span className="agent-usage-inline">
+      <span data-tooltip={tooltip}>
+        <small>{label}</small>
+        <span
+          className={`cloud-quota-meter agent-usage-meter${percent >= 95 ? " is-danger" : percent >= 80 ? " is-warning" : ""}`}
+          role="meter"
+          aria-label={label}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          aria-valuetext={tooltip}
+        >
+          <span style={{ width: `${percent}%` }} />
+        </span>
+        <small>{money(remainingUsd)}</small>
+      </span>
     </span>
   );
 }

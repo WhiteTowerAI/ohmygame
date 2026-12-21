@@ -800,7 +800,7 @@ export function mergeModelConfigs(
 }
 
 /** Formats one custom language model entry for Pi's models.json. */
-function toPiModel(id: string, providerUrl: string, providerApi: CustomLanguageApi, config?: CustomModelConfig): Record<string, unknown> {
+export function toPiModel(id: string, providerUrl: string, providerApi: CustomLanguageApi, config?: CustomModelConfig): Record<string, unknown> {
   const entry: Record<string, unknown> = { id };
   const effectiveApi = config?.api ?? providerApi;
   if (config) {
@@ -1050,12 +1050,6 @@ export function piProvider(home: string, id: string): Record<string, unknown> | 
   } catch {
     return undefined;
   }
-}
-
-/** Whether Pi's models.json has provider `id` with at least one model. */
-export function piProviderHasModels(home: string, id: string): boolean {
-  const provider = piProvider(home, id);
-  return Array.isArray(provider?.models) && provider.models.length > 0;
 }
 
 /** Puts Pi's provider `id` into models.json as `value`, or takes it out, leaving everything else as it is. */

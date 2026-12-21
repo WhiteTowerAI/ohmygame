@@ -17,12 +17,13 @@ import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRi
 import { PluginTile } from "../plugin-tile.tsx";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
-import type { Mention } from "./chat.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
 import { formatBytes } from "../format.ts";
-import { AgentUsageInline } from "./agent-usage.tsx";
+import { AgentUsageInline, OhMyGameQuotaInline } from "./agent-usage.tsx";
+import { includedUsdBucket, useAccountBilling } from "../relay-store.ts";
+import { useUser } from "./account.tsx";
 import { ModelPicker } from "./model-picker.tsx";
-import { type PickedElement, type ChatState, pickLabel, useChatStructuralItems } from "./chat.tsx";
+import { type ChatState, type Mention, type PickedElement, pickLabel, useChatStructuralItems } from "./chat.tsx";
 import { chatDraftKey, clearChatDraftText, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
 import { type ChatDropItem, dropItemToComposer, registerDropTarget } from "./chat-drop.ts";
 
@@ -1338,6 +1339,18 @@ function MessageQueue({ items, steers, shortcut, onEdit, onSendNow, onRemove }: 
 /** The composer's model picker: a new chat's lists every ready agent's models, a chat's only its agent's. */
 function ModelSelector({ state }: { state: ChatState }) {
   const { picker } = state;
+  const user = useUser();
+  const isOhMyGame = Boolean(picker.value?.id.startsWith("ohmygame/"));
+  const { billing, quotas } = useAccountBilling(isOhMyGame ? user?.id : undefined);
+  const usdBucket = isOhMyGame ? includedUsdBucket(quotas) : undefined;
+  // When an `ohmygame/*` model is selected, show OhMyGame period quota and HIDE Claude Code / Codex native 5h/7d windows.
+  const extra = isOhMyGame
+    ? usdBucket
+      ? <OhMyGameQuotaInline bucket={usdBucket} planName={billing?.current?.plan_name} />
+      : undefined
+    : state.limits.length && state.agent
+      ? <AgentUsageInline limits={state.limits} agent={state.agent} compact />
+      : undefined;
   return (
     <ModelPicker
       models={picker.models}
@@ -1350,8 +1363,7 @@ function ModelSelector({ state }: { state: ChatState }) {
       // The model's own level is its default, so the agent goes on choosing it.
       onEffort={(level) => state.chooseEffort(level === picker.value?.defaultEffort ? "default" : level)}
       onSpeed={state.chooseSpeed}
-      // The subscription's windows, as OhMyGame's composer shows them: what's left before the agent stops.
-      extra={state.limits.length && state.agent ? <AgentUsageInline limits={state.limits} agent={state.agent} compact /> : undefined}
+      extra={extra}
     />
   );
 }

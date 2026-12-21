@@ -480,7 +480,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     async models(start) {
       const [program, ...first] = options.command ?? [claudePath()];
       // OhMyGame's Claude models after its own: paid from the OhMyGame account, through the engine's gateway.
-      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "anthropic")];
+      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "claude")];
     },
     commands(start) {
       const [program, ...first] = options.command ?? [claudePath()];

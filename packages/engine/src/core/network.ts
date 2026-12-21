@@ -211,6 +211,8 @@ export const netFetch: typeof fetch = async (input, init) => {
       headers.delete("authorization");
       headers.delete("cookie");
       headers.delete("proxy-authorization");
+      headers.delete("x-api-key");
+      headers.delete("x-goog-api-key");
     }
     if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
       method = "GET";

@@ -190,13 +190,16 @@ describe("before the engine runs", () => {
       expect(JSON.parse((await runAsync({ home: other, env }, ["account", "status", "--json"])).stdout).result.data.user).toMatchObject({ id: FAKE_USER.id, name: "Captain Pat 🧑‍🚀" });
       expect(await runAsync({ home: other, env }, ["account", "rename", "Official Bot"])).toMatchObject({ stderr: expect.stringContaining("reserved") });
       const usageData = JSON.parse((await runAsync({ home: other, env }, ["account", "usage", "--json"])).stdout).result.data;
-      expect(usageData.subscription).toMatchObject({ current: { plan_name: "Plus" }, quota: { total: 30, used: 4.5 } });
-      // Subscription, plans, checkout, and billing portal entries end-to-end through the Rust CLI.
+      expect(usageData.billing).toMatchObject({ current: { plan_name: "Plus" } });
+      expect(usageData.quotas.buckets[0]).toMatchObject({ total_usd: 30, used_usd: 4.5 });
+      // Subscription, reconcile, plans, checkout, and billing portal entries end-to-end through the Rust CLI.
       expect(await runAsync({ home: other, env }, ["account", "subscription"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
-      expect(await runAsync({ home: other, env }, ["account", "subscription", "--reconcile"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
+      expect((await runAsync({ home: other, env }, ["account", "subscription", "--reconcile"])).code).not.toBe(0);
+      expect(await runAsync({ home: other, env }, ["account", "reconcile", "--session-id", "cs_test_cli"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
       expect(cloud.reconcileCalls).toBeGreaterThanOrEqual(1);
+      expect(cloud.lastReconcileSessionId).toBe("cs_test_cli");
       expect(await runAsync({ home: other, env }, ["account", "plans"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus") });
-      expect(await runAsync({ home: other, env }, ["account", "checkout", "7", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://checkout.stripe.com/c/pay/cs_test_7" });
+      expect(await runAsync({ home: other, env }, ["account", "checkout", "plus", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://checkout.stripe.com/c/pay/cs_test_plus" });
       expect(await runAsync({ home: other, env }, ["account", "billing", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://billing.stripe.com/p/session/bps_test_123" });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
@@ -233,8 +236,10 @@ describe("before the engine runs", () => {
         args: ["-p", "--help"],
         env: { ANTHROPIC_BASE_URL: `${url}/gateway`, ANTHROPIC_AUTH_TOKEN: token, ANTHROPIC_MODEL: "claude-sonnet-4-5", ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-sonnet-4-5", ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-4-5", ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-sonnet-4-5", ANTHROPIC_SMALL_FAST_MODEL: "claude-sonnet-4-5" },
       });
-      // Codex: a provider for this run only, before its own arguments; the key in the environment.
-      expect(await runAsync({ home: other, env }, ["codex", "--model", "ohmygame/gpt-5.1", "exec", "hi"])).toMatchObject({ code: 3, stdout: expect.stringContaining('200 {"id":"resp-1"') });
+      // Codex: a provider for this run only, before its own arguments; the key in the environment. `--refresh` refreshes catalog first.
+      const readsBeforeRefresh = cloud.relay.catalogReads;
+      expect(await runAsync({ home: other, env }, ["codex", "--refresh", "--model", "ohmygame/gpt-5.1", "exec", "hi"])).toMatchObject({ code: 3, stdout: expect.stringContaining('200 {"id":"resp-1"') });
+      expect(cloud.relay.catalogReads).toBeGreaterThan(readsBeforeRefresh);
       expect(JSON.parse(readFileSync(out, "utf8"))).toEqual({
         args: ["-c", `model_providers.ohmygame={ name = "OhMyGame", base_url = "${url}/gateway/v1", env_key = "OMG_GATEWAY_KEY", wire_api = "responses" }`, "-c", 'model_provider="ohmygame"', "-c", 'model="gpt-5.1"', "exec", "hi"],
         env: { OMG_GATEWAY_KEY: token, ANTHROPIC_API_KEY: "sk-ant-mine" },

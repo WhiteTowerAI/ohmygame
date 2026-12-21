@@ -15,10 +15,9 @@ import os from "node:os";
 import path from "node:path";
 import { PROJECT_SKILLS, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatHelperMeta, type ChatHelperStep, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
-import { oneLine } from "./describe.ts";
+import { formatTokens, oneLine } from "./describe.ts";
 import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
-import { formatTokens } from "./describe.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
 import { readCodexPicture, saveCodexPicture } from "../generate/codex-image.ts";
 
@@ -625,7 +624,7 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     async models(start) {
       const [program, ...first] = options.command ?? [codexPath()];
       // OhMyGame's OpenAI models after its own: paid from the OhMyGame account, through the engine's gateway.
-      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "openai")];
+      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "codex")];
     },
     commands(start) {
       const [program, ...first] = options.command ?? [codexPath()];

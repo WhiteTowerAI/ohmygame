@@ -1455,24 +1455,33 @@ describe("Pi", () => {
       const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
       writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
       await start();
-      // The engine writes Pi's OhMyGame provider once it has the account's models: the chat ones, at its gateway.
+      // The engine writes Pi's OhMyGame provider once it has the account's models: accurate per-model wire APIs at its gateway.
       const provider = async () => (JSON.parse(readFileSync(path.join(settings, "models.json"), "utf8")) as { providers: Record<string, any> }).providers.ohmygame;
       for (let tries = 0; !(await provider()) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(await provider()).toEqual({ name: "OhMyGame", baseUrl: `${engine.url}/gateway/v1`, api: "openai-completions", apiKey: "$OMG_GATEWAY_KEY", models: [{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }] });
+      expect(await provider()).toMatchObject({
+        name: "OhMyGame",
+        baseUrl: `${engine.url}/gateway/v1`,
+        api: "openai-completions",
+        apiKey: "$OMG_GATEWAY_KEY",
+        models: [
+          expect.objectContaining({ id: "gpt-5.1", api: "openai-responses", baseUrl: `${engine.url}/gateway/v1` }),
+          expect.objectContaining({ id: "claude-sonnet-4-5", api: "anthropic-messages", baseUrl: `${engine.url}/gateway` }),
+        ],
+      });
       expect((await client.run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, models: ["gpt-5.1", "claude-sonnet-4-5"] } });
 
       const { models } = (await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] };
       // With no other key and nothing chosen, Pi starts on the first of them.
       expect(models.map((each) => [each.id, each.default ?? false])).toEqual([["ohmygame/gpt-5.1", true], ["ohmygame/claude-sonnet-4-5", false]]);
       await client.run("chat_start", { agent: "pi", model: "ohmygame/gpt-5.1" });
-      expect(texts((await send("hello")).items)).toEqual(["user:hello", "agent:You said: hello"]);
-      // Pi sent the engine's token to the gateway; the relay got the account's key, never the token.
-      const chats = cloud.relay.seen.filter((seen) => seen.path === "/chat/completions");
+      expect(texts((await send("hello")).items)).toEqual(["user:hello", "agent:Hello from the relay."]);
+      // Pi sent the engine's token to the gateway; the relay got the account's key via Responses API, never the token.
+      const chats = cloud.relay.seen.filter((seen) => seen.path === "/responses");
       expect(chats.length).toBeGreaterThan(0);
       expect(chats.every((seen) => seen.key === "sk-relay-1" && seen.body?.model === "gpt-5.1")).toBe(true);
       expect(JSON.stringify(cloud.relay.seen)).not.toContain(engine.token);
       expect(readFileSync(path.join(settings, "models.json"), "utf8")).not.toContain(engine.token);
-      // The monthly subscription quota runs out: the chat says so, and where to manage the plan.
+      // The monthly subscription quota runs out: the chat says so, preserves diagnostics.code, and where to manage the plan.
       cloud.relay.broke = true;
       const broke = await client.run("chat_send", { text: "hello again" }).catch((cause: EngineCallError) => cause.body);
       expect(broke).toMatchObject({ code: "failed", message: expect.stringContaining("Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.") });

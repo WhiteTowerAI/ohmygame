@@ -1,31 +1,51 @@
-// The gateway to OhMyGame's model relay (M29): agents send requests in the relay's formats to <engine>/gateway/v1
-// with the engine's token, and the engine sends them on with the account's relay key, which it trades for at the
-// cloud, keeps, trades again when refused and forgets on signing out. Against the fake cloud and its fake relay.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+// Gateway, RelayCatalog, CloudClient, AccountState, and OhMyGame media tests against the `/api/v1/*` fake cloud.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { EventType, RelayModel } from "../packages/protocol/src/index.ts";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { canvasModule, generateModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { CloudClient } from "../packages/engine/src/account/cloud-client.ts";
+import { fetchWithTokenRetry } from "../packages/engine/src/account/module.ts";
+import { AccountState } from "../packages/engine/src/account/state.ts";
 import { EntryCatalog } from "../packages/engine/src/core/catalog.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
-import { Gateway, gatewayEntries, ownModels, parseRetryAfterMs, relayError } from "../packages/engine/src/gateway/module.ts";
-import { syncOhMyGameMedia } from "../packages/engine/src/generate/ohmygame.ts";
+import {
+  Gateway,
+  gatewayEntries,
+  ownModels,
+  parseRetryAfterMs,
+  recentRelayErrors,
+  RelayCatalog,
+  relayCatalogFor,
+  RelayCredentials,
+  relayError,
+} from "../packages/engine/src/gateway/module.ts";
+import { canvasModule, chatModule, generateModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { OHMYGAME_PROVIDER, piProvider } from "../packages/engine/src/providers/custom.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
+import { piWireApiForModel, projectModelsForAgent, projectPiProvider } from "../packages/engine/src/relay-catalog/project.ts";
 import { fakeCloud, FAKE_USER, linkIfAllowed, RELAY_MODELS, type FakeCloud } from "./fakes.ts";
 
 let home: string;
-let engine: RunningEngine;
+let engine: RunningEngine | undefined;
 let cloud: FakeCloud;
 const previous = { cloud: process.env.OMG_CLOUD_URL, auth: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY };
 
-const signIn = () => {
-  const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
+const signIn = (user = FAKE_USER) => {
+  const account = {
+    version: 1,
+    service: "http://auth.invalid",
+    accessToken: "access-1",
+    refreshToken: "refresh-1",
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    user: { id: user.id, name: user.name },
+  };
   writeFileSync(path.join(home, "account.json"), JSON.stringify(account), { mode: 0o600 });
 };
 
 beforeEach(async () => {
+  engine = undefined;
   home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-gateway-")));
   cloud = await fakeCloud();
   process.env.OMG_CLOUD_URL = cloud.url;
@@ -37,53 +57,128 @@ afterEach(async () => {
   await engine?.close();
   await cloud.close();
   rmSync(home, { recursive: true, force: true, maxRetries: 20 });
-  for (const [name, value] of [["OMG_CLOUD_URL", previous.cloud], ["OMG_AUTH_URL", previous.auth], ["OMG_AUTH_KEY", previous.key]] as const)
+  for (const [name, value] of [
+    ["OMG_CLOUD_URL", previous.cloud],
+    ["OMG_AUTH_URL", previous.auth],
+    ["OMG_AUTH_KEY", previous.key],
+  ] as const) {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
+  }
 });
 
-const client = () => new EngineClient({ url: engine.url, token: engine.token });
-const ask = (pathname: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}) =>
-  fetch(`${engine.url}/gateway/v1${pathname}`, {
+const client = () => new EngineClient({ url: engine!.url, token: engine!.token });
+const ask = (pathname: string, init: { method?: string; body?: unknown; headers?: Record<string, string>; prefix?: string } = {}) =>
+  fetch(`${engine!.url}${init.prefix ?? "/gateway/v1"}${pathname}`, {
     method: init.method ?? (init.body ? "POST" : "GET"),
-    headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json", ...init.headers },
+    headers: { authorization: `Bearer ${engine!.token}`, "content-type": "application/json", ...init.headers },
     ...(init.body ? { body: JSON.stringify(init.body) } : {}),
   });
 
+const makeAccount = (userId: string | undefined) => {
+  let current = userId ? { id: userId, name: userId } : undefined;
+  return {
+    setUser(next: string | undefined) {
+      current = next ? { id: next, name: next } : undefined;
+    },
+    user: () => current,
+    accessToken: async () => {
+      if (!current) throw new Error("not signed in");
+      return "access-1";
+    },
+  };
+};
+
 describe("the gateway to OhMyGame's models", () => {
-  test("signed out, it says to sign in; without the engine's token it refuses before anything", async () => {
+  test("signed out refuses cleanly; bad engine tokens and traversal segments are rejected; Gemini strips caller keys", async () => {
     engine = await startEngine({ home, modules: [] });
     const signedOut = await ask("/models");
     expect(signedOut.status).toBe(401);
-    expect(await signedOut.json()).toEqual({ type: "error", error: { type: "authentication_error", message: "Using OhMyGame's models needs you signed in to OhMyGame. Run `omg account login`." } });
+    expect(await signedOut.json()).toMatchObject({
+      type: "error",
+      error: {
+        type: "authentication_error",
+        code: "authentication_required",
+        message: "Using OhMyGame's models needs you signed in to OhMyGame. Run `omg account login`.",
+      },
+    });
     await expect(client().run("gateway_status", {})).rejects.toMatchObject({ body: { code: "auth_required" } });
 
     signIn();
-    for (const headers of [{ authorization: "Bearer wrong" }, { authorization: "" }, { cookie: "omg_session=x", authorization: "" }] as Record<string, string>[]) {
+    for (const headers of [
+      { authorization: "Bearer wrong" },
+      { authorization: "" },
+      { cookie: "omg_session=x", authorization: "" },
+    ] as Record<string, string>[]) {
       const refused = await ask("/models", { headers });
       expect(refused.status).toBe(401);
       expect(((await refused.json()) as { error: { message: string } }).error.message).toBe("Use the OhMyGame engine's token as the API key.");
     }
     expect((await fetch(`${engine.url}/gateway/models`, { headers: { authorization: `Bearer ${engine.token}` } })).status).toBe(404);
+    for (const bad of ["/%2e%2e/admin", "/..%5cadmin", "/%ZZ"]) {
+      expect((await ask(bad, { method: "GET" })).status).toBe(404);
+    }
     expect(cloud.relay.credentials).toBe(0);
+
+    // Restart signed in to verify Gemini `/gateway/v1beta/models/*` strips incoming `x-goog-api-key` and `?key=`.
+    await engine.close();
+    engine = await startEngine({ home, modules: [] });
+    const gem = await fetch(`${engine.url}/gateway/v1beta/models/gemini-2.5-pro:generateContent?key=caller-secret&alt=sse`, {
+      method: "POST",
+      headers: { "x-goog-api-key": engine.token, "content-type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Hi" }] }] }),
+    });
+    expect(gem.status).toBe(200);
+    expect(await gem.json()).toMatchObject({ candidates: [{ content: { parts: [{ text: "Hello from Gemini relay." }] } }] });
+    const gemSeen = cloud.relay.seen.at(-1)!;
+    expect(gemSeen.path).toBe("/v1beta/models/gemini-2.5-pro:generateContent");
+    expect(gemSeen.key).toBe("sk-relay-1");
+    expect(gemSeen.search).toBe("?alt=sse");
+    expect(gemSeen.headers?.["x-goog-api-key"]).toBe("sk-relay-1");
+    expect(gemSeen.headers?.["x-goog-api-key"]).not.toBe(engine.token);
+
+    // Exact `/gateway/v1beta/models` (list endpoint) is also routed to `/v1beta/models`.
+    const gemList = await fetch(`${engine.url}/gateway/v1beta/models`, {
+      headers: { "x-goog-api-key": engine.token },
+    });
+    expect(gemList.status).toBe(200);
+    expect(await gemList.json()).toMatchObject({ models: expect.arrayContaining([{ name: "models/gpt-5.1" }]) });
+
+    // Anthropic `GET /gateway/v1/models` with `anthropic-version` forwards `x-api-key` as well as `Authorization: Bearer` and strips `sec-websocket-protocol`.
+    const anthModels = await fetch(`${engine.url}/gateway/v1/models`, {
+      headers: { "x-api-key": engine.token, "anthropic-version": "2023-06-01", "sec-websocket-protocol": "secret-proto" },
+    });
+    expect(anthModels.status).toBe(200);
+    const anthSeen = cloud.relay.seen.at(-1)!;
+    expect(anthSeen.path).toBe("/models");
+    expect(anthSeen.headers?.["x-api-key"]).toBe("sk-relay-1");
+    expect(anthSeen.headers?.authorization).toBe("Bearer sk-relay-1");
+    expect(anthSeen.headers?.["sec-websocket-protocol"]).toBeUndefined();
   });
 
-  test("signed in, it trades for the relay key once, keeps it, and passes each format on, streamed", async () => {
+  test("signed in trades relay credentials once, streams all formats, and persists across restarts", async () => {
     signIn();
     engine = await startEngine({ home, modules: [] });
-    const status = await client().run("gateway_status", {});
-    // `chat`: the ones an agent talks to, without the picture model; endpoint-typed subsets for Claude Code, Codex, and images.
-    expect(status.data).toEqual({
+    const status = await client().run("gateway_status", { ensureFresh: true });
+    expect(status.data).toMatchObject({
       url: `${engine.url}/gateway/v1`,
-      models: RELAY_MODELS,
-      chat: ["gpt-5.1", "claude-sonnet-4-5"],
-      anthropic: ["claude-sonnet-4-5"],
-      openai: ["gpt-5.1"],
-      image: ["gpt-image-1"],
+      revision: cloud.relay.catalogRevision,
+      healthRevision: cloud.relay.healthRevision,
+      agents: {
+        pi: ["gpt-5.1", "claude-sonnet-4-5"],
+        claude: ["claude-sonnet-4-5"],
+        codex: ["gpt-5.1"],
+      },
+      media: {
+        image: ["gpt-image-1"],
+        video: [],
+        audio: [],
+        "3d": [],
+      },
     });
-    expect(cloud.relay.credentials).toBe(1);
+    expect(cloud.relay.credentials).toBe(0);
 
-    // OpenAI's Chat Completions, streamed: the words come as the relay sends them, more than one read.
+    // OpenAI Chat Completions, streamed.
     const chat = await ask("/chat/completions", { body: { model: "gpt-5.1", stream: true, messages: [{ role: "user", content: "Hi" }] } });
     expect(chat.status).toBe(200);
     expect(chat.headers.get("content-type")).toBe("text/event-stream");
@@ -94,10 +189,11 @@ describe("the gateway to OhMyGame's models", () => {
     expect(reads.join("")).toContain('"content":"relay."');
     expect(reads.join("")).toMatch(/data: \[DONE\]\n\n$/);
 
-    // OpenAI's Responses, whole.
+    // OpenAI Responses, whole.
     const responses = await ask("/responses", { body: { model: "gpt-5.1", input: "Hi" } });
     expect(((await responses.json()) as { output: { content: { text: string }[] }[] }).output[0]!.content[0]!.text).toBe("Hello from the relay.");
-    // Anthropic's Messages, as Claude Code sends them: its key as x-api-key, a query, streamed.
+
+    // Anthropic Messages, streamed with x-api-key + query.
     const messages = await fetch(`${engine.url}/gateway/v1/messages?beta=true`, {
       method: "POST",
       headers: { "x-api-key": engine.token, "anthropic-version": "2023-06-01", "content-type": "application/json" },
@@ -107,17 +203,14 @@ describe("the gateway to OhMyGame's models", () => {
     expect(text).toContain("event: message_start");
     expect(text).toContain('"text":"relay."');
 
-    // The relay saw the relay key on every request: never the engine's token or the account's sign-in.
     expect(cloud.relay.seen.map((seen) => [seen.method, seen.path, seen.key])).toEqual([
-      ["GET", "/models", "sk-relay-1"],
       ["POST", "/chat/completions", "sk-relay-1"],
       ["POST", "/responses", "sk-relay-1"],
       ["POST", "/messages", "sk-relay-1"],
     ]);
-    expect(cloud.relay.seen[1]!.body).toMatchObject({ model: "gpt-5.1", stream: true });
     expect(cloud.relay.credentials).toBe(1);
 
-    // Kept for the account: an engine started again doesn't trade again. Nothing shown has the key.
+    // Persisted across restart: engine reuses relay.json and relay-catalog.json without re-trading credentials.
     await engine.close();
     engine = await startEngine({ home, modules: [] });
     expect((await ask("/models")).status).toBe(200);
@@ -127,69 +220,230 @@ describe("the gateway to OhMyGame's models", () => {
     expect(shown).not.toContain("access-1");
   });
 
-  test("a key the relay stops taking is traded again once; a spent balance says the credits ran out; signing out forgets the key", async () => {
+  test("key rotation, structured relay error codes + headers + ring buffer, and sign-out wipe", async () => {
     signIn();
     engine = await startEngine({ home, modules: [] });
     expect((await ask("/models")).status).toBe(200);
     cloud.relay.key = "sk-relay-2";
-    const again = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
-    expect(again.status).toBe(200);
+    const rotated = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
+    expect(rotated.status).toBe(200);
     expect(cloud.relay.credentials).toBe(2);
-    expect(cloud.relay.seen.slice(-2).map((seen) => seen.key)).toEqual(["sk-relay-1", "sk-relay-2"]);
 
+    // 402 insufficient_user_quota preserves error code, headers, and populates recentRelayErrors.
     cloud.relay.broke = true;
     const broke = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
-    expect(broke.status).toBe(403);
-    expect(((await broke.json()) as { error: { message: string } }).error.message).toBe("Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.");
+    expect(broke.status).toBe(402);
+    expect(broke.headers.get("x-omg-error-code")).toBe("insufficient_user_quota");
+    expect(broke.headers.get("x-omg-request-id")).toBe("req-quota-0");
+    expect(await broke.json()).toMatchObject({
+      type: "error",
+      error: {
+        code: "insufficient_user_quota",
+        message: "Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.",
+      },
+    });
+    expect(recentRelayErrors(home).match("gpt-5.1")).toMatchObject({
+      code: "insufficient_user_quota",
+      status: 402,
+      requestId: "req-quota-0",
+    });
 
-    // Distinct New API subscription error codes surface accurate messages pointing at the deployment's dashboard_url.
+    // Distinct error codes on staging dashboard_url across OpenAI and Anthropic envelopes.
     cloud.relay.broke = false;
     cloud.dashboardUrl = "https://account-staging.ohmygame.ai";
     cloud.relay.key = "sk-relay-3";
     expect((await ask("/models")).status).toBe(200);
+
     cloud.relay.deny = "subscription_required";
     const noSub = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
     expect(noSub.status).toBe(403);
-    expect(((await noSub.json()) as { error: { message: string } }).error.message).toBe("An OhMyGame subscription is required to use OhMyGame's models. View plans at https://account-staging.ohmygame.ai/plans.");
+    expect(noSub.headers.get("x-omg-error-code")).toBe("subscription_required");
+    expect(await noSub.json()).toMatchObject({
+      error: {
+        code: "subscription_required",
+        message: "An OhMyGame subscription is required to use OhMyGame's models. View plans at https://account-staging.ohmygame.ai/plans.",
+      },
+    });
+
     cloud.relay.deny = "subscription_model_unavailable";
-    const wrongModel = await ask("/chat/completions", { body: { model: "o3-pro", messages: [{ role: "user", content: "Hi" }] } });
+    const wrongModel = await ask("/messages", {
+      headers: { "x-api-key": engine.token, "anthropic-version": "2023-06-01" },
+      body: { model: "o3-pro", max_tokens: 16, messages: [{ role: "user", content: "Hi" }] },
+    });
     expect(wrongModel.status).toBe(403);
-    expect(((await wrongModel.json()) as { error: { message: string } }).error.message).toBe("Model o3-pro is not included in your subscription. View plans at https://account-staging.ohmygame.ai/plans.");
+    expect(wrongModel.headers.get("x-omg-error-code")).toBe("subscription_model_unavailable");
+    expect(await wrongModel.json()).toMatchObject({
+      type: "error",
+      error: {
+        code: "subscription_model_unavailable",
+        message: "Model o3-pro is not included in your subscription. View plans at https://account-staging.ohmygame.ai/plans.",
+      },
+    });
+
+    cloud.relay.deny = "model_temporarily_unavailable";
+    const out503 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
+    expect(out503.status).toBe(503);
+    expect(out503.headers.get("x-omg-error-code")).toBe("model_temporarily_unavailable");
+
+    cloud.relay.deny = "rate_limited";
+    const out429 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
+    expect(out429.status).toBe(429);
+    expect(out429.headers.get("retry-after")).toBe("5");
+    expect(out429.headers.get("x-omg-error-code")).toBe("rate_limited");
+    expect(recentRelayErrors(home).match("gpt-5.1")).toMatchObject({
+      code: "rate_limited",
+      status: 429,
+      meta: { retryAfterSeconds: 5 },
+    });
+
+    // Upstream 401 preserves `X-OMG-Error-Code: credential_expired` instead of hardcoding `authentication_required`.
+    cloud.relay.deny = "credential_expired";
+    const out401 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
+    expect(out401.status).toBe(401);
+    expect(out401.headers.get("x-omg-error-code")).toBe("credential_expired");
+    expect(await out401.json()).toMatchObject({ error: { code: "credential_expired" } });
     cloud.relay.deny = undefined;
 
     const kept = path.join(home, "relay.json");
-    expect(JSON.parse(readFileSync(kept, "utf8"))).toMatchObject({ user: FAKE_USER.id, apiKey: "sk-relay-3", dashboardUrl: "https://account-staging.ohmygame.ai" });
+    expect(JSON.parse(readFileSync(kept, "utf8"))).toMatchObject({
+      version: 2,
+      user: FAKE_USER.id,
+      apiKey: "sk-relay-3",
+      dashboardUrl: "https://account-staging.ohmygame.ai",
+    });
+    expect(existsSync(path.join(home, "relay-catalog.json"))).toBe(true);
+
     await client().run("account_logout", {});
     expect(existsSync(kept)).toBe(false);
+    expect(existsSync(path.join(home, "relay-catalog.json"))).toBe(false);
     expect((await ask("/models")).status).toBe(401);
   });
 
-  test("excludes image and other non-chat models from chat pickers even when they also advertise chat endpoints", async () => {
-    cloud.relay.models = [
+  test("projects mixed Pi wire APIs accurately and excludes non-chat models from chat pickers", async () => {
+    const mixed: RelayModel[] = [
       ...RELAY_MODELS,
-      { id: "gemini-nano-banana-3-2k", owned_by: "openai", supported_endpoint_types: ["openai", "image-generation"] },
-      { id: "dual-image-responses", owned_by: "openai", supported_endpoint_types: ["openai-response", "anthropic", "image-generation"] },
-      { id: "veo-3", owned_by: "google", supported_endpoint_types: ["openai", "openai-video"] },
-      { id: "legacy-nano-banana-2k", owned_by: "openai" },
+      {
+        id: "gemini-2.5-pro",
+        name: "Gemini 2.5 Pro",
+        vendor: "Google",
+        tags: [],
+        modalities: { input: ["text", "image"], output: ["text"] },
+        endpoints: ["gemini", "openai"],
+        capabilities: { context_length: 1_000_000, max_output_tokens: 65_536, vision: true, tools: true, reasoning: true },
+        billing_type: "plan_quota",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 1,
+        upgrade_plans: [],
+      },
+      {
+        id: "deepseek-v3",
+        name: "DeepSeek V3",
+        vendor: "DeepSeek",
+        tags: [],
+        modalities: { input: ["text"], output: ["text"] },
+        endpoints: ["openai"],
+        capabilities: { context_length: 128_000, max_output_tokens: 16_384, vision: false, tools: true, reasoning: false },
+        billing_type: "plan_quota",
+        routable: true,
+        health: "degraded",
+        entitled: true,
+        active_multiplier: 0.5,
+        upgrade_plans: [],
+      },
+      {
+        id: "dual-image-responses",
+        name: "Dual Image",
+        vendor: "OpenAI",
+        tags: [],
+        modalities: { input: ["text", "image"], output: ["image"] },
+        endpoints: ["openai-response", "anthropic", "image-generation"],
+        capabilities: { aspect_ratios: ["1:1"] },
+        billing_type: "plan_quota",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 1,
+        upgrade_plans: [],
+      },
+      {
+        id: "veo-3",
+        name: "Veo 3",
+        vendor: "Google",
+        tags: [],
+        modalities: { input: ["text"], output: ["video"] },
+        endpoints: ["openai", "openai-video"],
+        capabilities: {},
+        billing_type: "plan_quota",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 2,
+        upgrade_plans: [],
+      },
+      {
+        id: "hyper3d-rodin-v2",
+        name: "Hyper3D Rodin v2",
+        vendor: "Hyper3D",
+        tags: ["free"],
+        modalities: { input: ["text", "image"], output: ["3d"] },
+        endpoints: ["3d-generation"],
+        capabilities: {},
+        billing_type: "free_daily_credits",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 0,
+        upgrade_plans: [],
+      },
     ];
+    cloud.relay.models = mixed;
     signIn();
     engine = await startEngine({ home, modules: [] });
-    const status = await client().run("gateway_status", {});
+    const status = await client().run("gateway_status", { ensureFresh: true });
     expect(status.data).toMatchObject({
-      chat: ["gpt-5.1", "claude-sonnet-4-5"],
-      anthropic: ["claude-sonnet-4-5"],
-      openai: ["gpt-5.1"],
-      image: ["gpt-image-1", "gemini-nano-banana-3-2k", "dual-image-responses", "legacy-nano-banana-2k"],
+      agents: {
+        pi: ["gpt-5.1", "claude-sonnet-4-5", "gemini-2.5-pro", "deepseek-v3"],
+        claude: ["claude-sonnet-4-5"],
+        codex: ["gpt-5.1"],
+      },
+      media: {
+        image: ["gpt-image-1", "dual-image-responses"],
+        video: ["veo-3"],
+        audio: [],
+        "3d": ["hyper3d-rodin-v2"],
+      },
     });
-    expect(ownModels(home, "openai").map((model) => model.id)).toEqual(["ohmygame/gpt-5.1"]);
-    expect(ownModels(home, "anthropic").map((model) => model.id)).toEqual(["ohmygame/claude-sonnet-4-5"]);
-    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }]);
+    expect(ownModels(home, "codex")).toMatchObject([
+      { id: "ohmygame/gpt-5.1", multiplier: 1, health: "operational", routable: true, vendor: "OpenAI", efforts: ["low", "medium", "high"] },
+    ]);
+    expect(ownModels(home, "claude")).toMatchObject([
+      { id: "ohmygame/claude-sonnet-4-5", multiplier: 1.5, health: "operational", routable: true, vendor: "Anthropic" },
+    ]);
+
+    // Check per-model Pi wire APIs and base URLs in pi/models.json projection.
+    const provider = piProvider(home, OHMYGAME_PROVIDER) as {
+      api: string;
+      baseUrl: string;
+      models: { id: string; api?: string; baseUrl?: string; contextWindow?: number }[];
+    };
+    expect(provider.api).toBe("openai-completions");
+    expect(provider.baseUrl).toBe(`${engine.url}/gateway/v1`);
+    const byId = new Map(provider.models.map((m) => [m.id, m]));
+    expect(byId.get("gpt-5.1")).toMatchObject({ api: "openai-responses", baseUrl: `${engine.url}/gateway/v1`, contextWindow: 400_000 });
+    expect(byId.get("claude-sonnet-4-5")).toMatchObject({ api: "anthropic-messages", baseUrl: `${engine.url}/gateway`, contextWindow: 200_000 });
+    expect(byId.get("gemini-2.5-pro")).toMatchObject({ api: "google-generative-ai", baseUrl: `${engine.url}/gateway/v1beta`, contextWindow: 1_000_000 });
+    expect(byId.get("deepseek-v3")).toMatchObject({ id: "deepseek-v3", contextWindow: 128_000 });
+    expect(byId.get("deepseek-v3")?.api).toBeUndefined();
+    expect(byId.has("gpt-image-1")).toBe(false);
+    expect(byId.has("veo-3")).toBe(false);
+    expect(byId.has("hyper3d-rodin-v2")).toBe(false);
   });
 });
 
-describe("omg gen on the account: the relay's pictures", () => {
+describe("omg gen on the account: images, cloud 3D, and explicit tombstone errors", () => {
   const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-  // No local CLI image generators here, whatever this computer has (they're looked for on every call): OhMyGame's models are the defaults.
   let codex: string | undefined;
   let agy: string | undefined;
   beforeEach(() => {
@@ -205,7 +459,7 @@ describe("omg gen on the account: the relay's pictures", () => {
     else process.env.OMG_ANTIGRAVITY = agy;
   });
   const start = async () => {
-    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
+    engine = await startEngine({ home, modules: [projectModule(), providersModule(), canvasModule(), generateModule()] });
   };
   const game = () => {
     const root = path.join(home, "game");
@@ -214,42 +468,43 @@ describe("omg gen on the account: the relay's pictures", () => {
     writeFileSync(path.join(root, "ship.png"), PNG);
     return root;
   };
-  const settled = async (present: boolean) => {
-    for (let tries = 0; tries < 100 && Boolean(engine.catalog.get("ohmygame_image")) !== present; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+  const settled = async (name: string, present: boolean) => {
+    for (let tries = 0; tries < 100 && Boolean(engine!.catalog.get(name)) !== present; tries++) await new Promise((resolve) => setTimeout(resolve, 20));
   };
 
-  test("signed out there are none; signed in, gen makes pictures from the account, and they go on signing out", async () => {
+  test("images, edits, symlink guards, 402 quota error, and explicit missing ohmygame/* tombstone (no silent BYOK fallback)", async () => {
     const root = game();
     await start();
-    expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
-    await engine.close();
+    expect(engine!.catalog.get("ohmygame_image")).toBeUndefined();
+    await engine!.close();
 
     signIn();
     await start();
-    await settled(true);
-    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: root });
-    // The relay's image model, by the name `gen` takes.
+    await settled("ohmygame_image", true);
+    const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
     const listed = (await inGame.run("models", {})).text;
-    expect(listed).toContain("ohmygame/gpt-image-1  gpt-image-1  (default)");
+    expect(listed).toContain("ohmygame/gpt-image-1  GPT Image 1  (default)");
 
-    // A picture: included in the subscription, so a chat asks first.
-    const cost = (media: string, input: Record<string, unknown>) => engine.catalog.get(`gen_${media}`)!.cost!(input, { home, cwd: root, signal: new AbortController().signal, progress: () => {} });
+    const cost = (media: string, input: Record<string, unknown>) =>
+      engine!.catalog.get(`gen_${media}`)!.cost!(input, { home, cwd: root, signal: new AbortController().signal, progress: () => {} });
     expect(await cost("image", { prompt: "a ship" })).toEqual({ model: "gpt-image-1", free: false });
     const drawn = await inGame.run("gen_image", { prompt: "a ship", aspectRatio: "3:2" }, { yes: true });
     expect(drawn.text).toContain("Drew it with gpt-image-1, on your OhMyGame subscription:");
     const drawnFile = (drawn as { files?: string[] }).files?.[0] ?? "";
     expect(drawnFile).toMatch(/\.ohmygame[\\/]media[\\/]ohmygame[\\/]image-\d{4}-\d{2}-\d{2}-[0-9a-f]{10}\.png$/);
     expect(readFileSync(drawnFile)).toEqual(PNG);
-    // With a reference: the edits API, as a form.
+
+    // Edit with reference image.
     await inGame.run("gen_image", { prompt: "the ship, red", images: ["ship.png"] }, { yes: true });
     expect(cloud.relay.seen.filter((seen) => seen.path.startsWith("/images/")).map((seen) => [seen.path, seen.key, seen.body?.model, seen.body?.size ?? seen.body?.images])).toEqual([
       ["/images/generations", "sk-relay-1", "gpt-image-1", "1536x1024"],
       ["/images/edits", "sk-relay-1", "gpt-image-1", 1],
     ]);
-    // Reference resolution handles symlinked project cwd and blocks symlink escapes outside the project.
+
+    // Symlink handling + escape protection.
     const linkedRoot = path.join(home, "game-link");
     if (linkIfAllowed(root, linkedRoot)) {
-      const viaLink = new EngineClient({ url: engine.url, token: engine.token, cwd: linkedRoot });
+      const viaLink = new EngineClient({ url: engine!.url, token: engine!.token, cwd: linkedRoot });
       expect((await viaLink.run("gen_image", { prompt: "the ship, blue", images: ["ship.png"] }, { yes: true })).text).toContain("Drew it with gpt-image-1");
     }
     const outsidePng = path.join(home, "outside.png");
@@ -257,433 +512,897 @@ describe("omg gen on the account: the relay's pictures", () => {
     if (linkIfAllowed(outsidePng, path.join(root, "escape.png"))) {
       await expect(inGame.run("gen_image", { prompt: "escape", images: ["escape.png"] }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     }
-    // The monthly subscription quota runs out: it says so, and where to manage the plan.
-    cloud.relay.broke = true;
-    await expect(inGame.run("gen_image", { prompt: "a ship" }, { yes: true })).rejects.toMatchObject({ body: { code: "failed", provider: { model: "gpt-image-1", httpStatus: 403, code: "insufficient_user_quota" }, message: "Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.", next: "https://account.ohmygame.ai/billing" } });
 
-    // Signed out: it goes.
+    // Explicit missing ohmygame/* model throws structured model_not_found instead of falling back to BYOK.
+    await expect(inGame.run("gen_image", { prompt: "a ship", model: "ohmygame/removed-image-model" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "not_found", reason: "model_not_found" },
+    });
+
+    // 402 quota error reports structured code & billing URL.
+    cloud.relay.broke = true;
+    await expect(inGame.run("gen_image", { prompt: "a ship" }, { yes: true })).rejects.toMatchObject({
+      body: {
+        code: "failed",
+        reason: "insufficient_user_quota",
+        provider: { model: "gpt-image-1", httpStatus: 402, code: "insufficient_user_quota" },
+        next: "https://account.ohmygame.ai/billing",
+      },
+    });
+    cloud.relay.broke = false;
+
+    // Sign out removes media entries.
     await client().run("account_logout", {});
-    await settled(false);
-    expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
+    await settled("ohmygame_image", false);
+    expect(engine!.catalog.get("ohmygame_image")).toBeUndefined();
+  }, 30_000);
+
+  test("Cloud Hyper3D Rodin (`ohmygame_3d`) splits provider/modelId, sends Idempotency-Key + PNG/JPEG images, handles failed & submission_unknown", async () => {
+    cloud.relay.models = [
+      ...RELAY_MODELS,
+      {
+        id: "cloud-hyper3d/Gen-2.5-Medium",
+        name: "Hyper3D Rodin Gen 2.5",
+        vendor: "Hyper3D",
+        tags: ["free"],
+        modalities: { input: ["image"], output: ["3d"] },
+        endpoints: ["3d-generation"],
+        capabilities: {},
+        billing_type: "free_daily_credits",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 0,
+        pricing: { credits_per_request: 5 },
+        upgrade_plans: [],
+      },
+    ];
+    const root = game();
+    signIn();
+    await start();
+    await settled("ohmygame_3d", true);
+
+    const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
+    expect((await inGame.run("models", { media: "3d" })).text).toContain("ohmygame/cloud-hyper3d/Gen-2.5-Medium");
+    const cost = await engine!.catalog.get("gen_3d")!.cost!({ images: ["ship.png"] }, { home, cwd: root, signal: new AbortController().signal, progress: () => {} });
+    expect(cost).toEqual({ model: "cloud-hyper3d/Gen-2.5-Medium", free: true });
+
+    const generated = await inGame.run("gen_3d", { images: ["ship.png"], options: { targetPolycount: 15000, pbr: true } }, { yes: true });
+    expect(generated.text).toContain("cloud-hyper3d/Gen-2.5-Medium");
+    const glbPath = (generated as { files?: string[] }).files?.[0] ?? "";
+    expect(glbPath).toMatch(/\.glb$/);
+    expect(readFileSync(glbPath)).toEqual(cloud.cloudJobs.glbBytes);
+    expect(cloud.cloudJobs.created).toHaveLength(1);
+    expect(cloud.cloudJobs.created[0]).toMatchObject({
+      provider: "cloud-hyper3d",
+      modelId: "Gen-2.5-Medium",
+      images: [{ mediaType: "image/png" }],
+      targetPolycount: 15000,
+      pbr: true,
+    });
+    expect(cloud.cloudJobs.created[0]!.idempotencyKey).toMatch(/^[A-Za-z0-9_-]{16,100}$/);
+
+    // `submission_unknown` stops polling cleanly and returns an actionable error naming the job ID.
+    cloud.cloudJobs.nextStatus = "submission_unknown";
+    cloud.cloudJobs.nextMessage = "Provider timed out confirming submission.";
+    await expect(inGame.run("gen_3d", { images: ["ship.png"], options: { texture: false } }, { yes: true })).rejects.toMatchObject({
+      body: {
+        code: "unavailable",
+        reason: "submission_unknown",
+        message: expect.stringMatching(/cjob_2.*Provider timed out confirming submission/),
+      },
+    });
+
+    // `failed` surfaces `job.message`.
+    cloud.cloudJobs.nextStatus = "failed";
+    cloud.cloudJobs.nextMessage = "Reference image was blank.";
+    await expect(inGame.run("gen_3d", { images: ["ship.png"], options: { texture: true } }, { yes: true })).rejects.toMatchObject({
+      body: {
+        code: "failed",
+        message: "Reference image was blank.",
+      },
+    });
+    cloud.cloudJobs.nextStatus = undefined;
+    cloud.cloudJobs.nextMessage = undefined;
   }, 30_000);
 });
 
-describe("the account's subscription and usage", () => {
-  test("account_subscription, plans, checkout, billing, usage, and post-subscribe model refresh", async () => {
+describe("account billing, plans, upgrades/downgrades, and provider toggling", () => {
+  test("account_plans works signed out; billing, quotas, plan change preview/apply/cancel, usage, and reconcile work end-to-end", async () => {
     engine = await startEngine({ home, modules: [] });
     await expect(client().run("account_usage", {})).rejects.toMatchObject({ body: { code: "auth_required" } });
     await expect(client().run("account_subscription", {})).rejects.toMatchObject({ body: { code: "auth_required" } });
-    // Public plans work even while signed out.
+    await expect(client().run("account_reconcile", {})).rejects.toMatchObject({ body: { code: "auth_required" } });
+
+    // Clean read/write risk separation: `account_subscription` is read-only without reconcile; `account_reconcile` is an explicit write entry excluded from agents.
+    const subDescriptor = engine.catalog.get("account_subscription")!.descriptor;
+    const reconcileDescriptor = engine.catalog.get("account_reconcile")!.descriptor;
+    expect(subDescriptor.risk).toBe("read");
+    expect(Object.keys((subDescriptor.input.properties as Record<string, unknown>) ?? {})).toEqual(["refresh"]);
+    expect(reconcileDescriptor).toMatchObject({
+      name: "account_reconcile",
+      command: ["account", "reconcile"],
+      risk: "write",
+      agents: false,
+    });
+    expect(Object.keys((reconcileDescriptor.input.properties as Record<string, unknown>) ?? {})).toEqual(["sessionId"]);
+
     const plans = await client().run("account_plans", {});
     expect(plans.text).toContain("Plus");
-    expect((plans.data as { plans: { key: string }[] }).plans.map((plan) => plan.key)).toEqual(["7", "8"]);
+    expect(plans.data).toMatchObject({
+      plans: [{ key: "plus" }, { key: "pro" }],
+      freeTier: {
+        cloud_3d_daily_credits: 20,
+        models: [{ id: "cloud-hyper3d/Gen-2.5-Medium", provider: "cloud-hyper3d", capability: "3d", estimated_credits: 5 }],
+      },
+    });
     await engine.close();
 
-    // Start signed in without a subscription: relay returns no models until subscription activates.
     cloud.dashboardUrl = "https://account-staging.ohmygame.ai";
-    cloud.subscription = { account_status: "unavailable", currency: "USD", current: null, payment_issue: null, activation: null, quota: null };
+    cloud.billing = {
+      account_status: "active",
+      state: "none",
+      currency: "USD",
+      has_billing_portal: false,
+      current: null,
+      fulfillment: null,
+      payment_issue: null,
+      paused: null,
+      allowed_actions: ["subscribe"],
+      catalog_revision: cloud.relay.catalogRevision,
+    };
     cloud.relay.models = [];
     signIn();
     engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
+
     const unsub = await client().run("account_subscription", {});
     expect(unsub.text).toBe("Not subscribed. View plans at https://account-staging.ohmygame.ai/plans.");
     expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
-    const checkout = await client().run("account_checkout", { plan: "7", browser: false });
-    expect(checkout.data).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_7", opened: false });
 
-    // Once Stripe activates the subscription, checking subscription automatically refreshes relay models.
-    cloud.subscription = {
+    const checkout = await client().run("account_checkout", { plan: "plus", browser: false });
+    expect(checkout.data).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_plus", opened: false });
+
+    // Activation -> subscription read automatically syncs relay models.
+    cloud.billing = {
       account_status: "active",
+      state: "active",
       currency: "USD",
-      current: { plan_key: "7", plan_name: "Plus", price: 20, duration_unit: "month", duration_value: 1, status: "active", renews_at: "2027-01-05T00:00:00.000Z", cancel_at_period_end: false, managed_by: "stripe" },
+      has_billing_portal: true,
+      current: {
+        id: "sub_test_1",
+        plan_key: "plus",
+        plan_name: "Plus",
+        price_minor: 2000,
+        price: 20,
+        interval: "month",
+        interval_count: 1,
+        status: "active",
+        managed_by: "stripe",
+        period: { started_at: "2026-12-05T00:00:00.000Z", ends_at: "2027-01-05T00:00:00.000Z", renews_at: "2027-01-05T00:00:00.000Z" },
+        cancel_at_period_end: false,
+        pending_change: null,
+      },
+      fulfillment: null,
       payment_issue: null,
-      activation: null,
-      quota: { total: 30, used: 4.5, resets_at: "2027-01-05T00:00:00.000Z" },
+      paused: null,
+      allowed_actions: ["change_plan", "manage_billing"],
+      catalog_revision: cloud.relay.catalogRevision,
     };
     cloud.relay.models = RELAY_MODELS;
     const active = await client().run("account_subscription", {});
     expect(active.text).toBe("Plus · $25.50 of $30.00 left · renews 2027-01-05. Manage at https://account-staging.ohmygame.ai/billing.");
     expect(engine.catalog.get("ohmygame_image")).toBeDefined();
 
+    // Portal, plan change preview, schedule downgrade, cancel downgrade.
     const portal = await client().run("account_billing", { browser: false });
     expect(portal.data).toEqual({ url: "https://billing.stripe.com/p/session/bps_test_123", opened: false });
 
-    // Concurrent `account_subscription` and `account_usage` share one upstream `/api/billing/subscription` request.
-    const hitsBefore = cloud.subscriptionReads;
-    cloud.subscriptionDelayMs = 40;
+    const preview = await client().run("account_plan_change_preview", { plan: "pro" });
+    expect(preview.data).toMatchObject({ kind: "upgrade", current_plan_key: "plus", target_plan_key: "pro", quote_token: "qt_plus_to_pro" });
+
+    // Stale quote_token returns structured 409 quote_mismatch.
+    await expect(client().run("account_plan_change", { plan: "pro", quoteToken: "qt_stale" })).rejects.toMatchObject({
+      body: { code: "conflict", reason: "quote_mismatch" },
+    });
+
+    const quotasBeforeUpgrade = cloud.quotaReads;
+    const upgraded = await client().run("account_plan_change", { plan: "pro", quoteToken: "qt_plus_to_pro" });
+    expect((upgraded.data as { billing: { current: { plan_key: string } } }).billing.current.plan_key).toBe("pro");
+    // Only a single fresh quota read happens on plan change (no duplicate background fetch).
+    expect(cloud.quotaReads - quotasBeforeUpgrade).toBe(1);
+
+    const downgraded = await client().run("account_plan_change", { plan: "plus" });
+    expect((downgraded.data as { billing: { current: { pending_change: { plan_key: string } | null } } }).billing.current.pending_change?.plan_key).toBe("plus");
+
+    const canceled = await client().run("account_plan_change_cancel", {});
+    expect((canceled.data as { billing: { current: { pending_change: unknown } } }).billing.current.pending_change).toBeNull();
+
+    // Restart with empty in-memory billing cache: concurrent `account_subscription` and `account_usage` share one upstream `/api/v1/me/billing` read.
+    await engine.close();
+    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
+    const hitsBefore = cloud.billingReads;
+    cloud.billingDelayMs = 40;
     const [, usage] = await Promise.all([client().run("account_subscription", {}), client().run("account_usage", {})]);
-    cloud.subscriptionDelayMs = 0;
-    expect(cloud.subscriptionReads - hitsBefore).toBe(1);
-    expect(usage.text).toBe(
-      [
-        "Plus · $25.50 of $30.00 left · renews 2027-01-05. Manage at https://account-staging.ohmygame.ai/billing.",
-        "Last 30 days: $0.04 over 2 requests.",
-        "  2026-12-05 10:30  gpt-5.1  1,200 in, 300 out  $0.0042",
-        "  2026-12-04 09:00  gpt-image-1  40 in, 0 out  $0.04",
-      ].join("\n"),
-    );
+    cloud.billingDelayMs = 0;
+    expect(cloud.billingReads - hitsBefore).toBe(1);
     expect(usage.data).toMatchObject({
-      summary: { total_requests: 2, currency: "USD" },
-      logs: [{ model: "gpt-5.1", key_name: "ohmygame" }, { model: "gpt-image-1", key_name: "ohmygame" }],
-      subscription: { current: { plan_name: "Plus" }, quota: { total: 30, used: 4.5 } },
+      summary: { total_requests: 2 },
+      currency: "USD",
+      billing: { current: { plan_key: "pro" } },
+      quotas: { buckets: expect.any(Array) },
       dashboardUrl: "https://account-staging.ohmygame.ai",
       billingUrl: "https://account-staging.ohmygame.ai/billing",
     });
-    // More than a page: it says how to see the rest.
-    cloud.usage.logs = Array.from({ length: 25 }, (_, index) => ({ model: "gpt-5.1", in: 10, out: 10, amount: 0.001, at: `2026-12-0${(index % 5) + 1}T00:00:00.000Z` }));
+
+    // Pagination.
+    cloud.usage.logs = Array.from({ length: 25 }, (_, index) => ({
+      model: "gpt-5.1",
+      in: 10,
+      out: 10,
+      amount: 0.001,
+      at: `2026-12-0${(index % 5) + 1}T00:00:00.000Z`,
+    }));
     const second = await client().run("account_usage", { page: 2 });
-    expect(second.text.split("\n")).toHaveLength(1 + 5 + 1);
     expect(second.text).toContain("Page 2 of 2: --page for another.");
 
-    // Quota exhausted: every agent reads this error (OpenAI's shape and Anthropic's), and says it.
-    cloud.relay.broke = true;
-    for (const [pathname, body] of [["/chat/completions", { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] }], ["/messages", { model: "claude-sonnet-4-5", max_tokens: 10, messages: [{ role: "user", content: "Hi" }] }]] as const) {
-      const refused = await ask(pathname, { body });
-      expect(refused.status).toBe(403);
-      expect(await refused.json()).toEqual({ type: "error", error: { type: "permission_error", message: "Your OhMyGame subscription quota has run out. Manage your plan at https://account-staging.ohmygame.ai/billing." } });
-    }
+    // Explicit `account_reconcile` (write) calls POST /api/v1/billing/reconcile and only refreshes RelayCatalog when revision or entitlement changes.
+    const reconcileBefore = cloud.reconcileCalls;
+    const catalogReadsBeforeSameRev = cloud.relay.catalogReads;
+    const reconciledSameRev = await client().run("account_reconcile", {});
+    expect(cloud.reconcileCalls).toBe(reconcileBefore + 1);
+    expect(cloud.lastReconcileSessionId).toBeUndefined();
+    expect(cloud.relay.catalogReads).toBe(catalogReadsBeforeSameRev);
+    expect(reconciledSameRev.data).toMatchObject({
+      billing: { current: { plan_key: "pro" } },
+      quotas: { buckets: expect.any(Array) },
+      dashboardUrl: "https://account-staging.ohmygame.ai",
+      plansUrl: "https://account-staging.ohmygame.ai/plans",
+      billingUrl: "https://account-staging.ohmygame.ai/billing",
+    });
 
-    // Encoded traversal segments are rejected before forwarding to the relay.
-    for (const bad of ["/%2e%2e/admin", "/..%5cadmin", "/%ZZ"]) {
-      const denied = await ask(bad, { method: "GET" });
-      expect(denied.status).toBe(404);
-    }
+    // When `catalog_revision` drifts during reconcile, `account_reconcile` forwards `sessionId` and refreshes RelayCatalog.
+    cloud.relay.catalogRevision = "sha256:cat-v2";
+    const catalogReadsBeforeDrift = cloud.relay.catalogReads;
+    await client().run("account_reconcile", { sessionId: "cs_test_reconcile_1" });
+    expect(cloud.reconcileCalls).toBe(reconcileBefore + 2);
+    expect(cloud.lastReconcileSessionId).toBe("cs_test_reconcile_1");
+    expect(cloud.relay.catalogReads).toBeGreaterThan(catalogReadsBeforeDrift);
+    expect((await client().run("gateway_status", {})).data).toMatchObject({ revision: "sha256:cat-v2" });
+
+    // Structured 409 checkout conflict propagates cleanly.
+    cloud.checkoutError = { status: 409, code: "subscription_activating", message: "Payment received and activating." };
+    await expect(client().run("account_checkout", { plan: "plus", browser: false })).rejects.toMatchObject({
+      body: { code: "conflict", reason: "subscription_activating", retryable: true },
+    });
+    cloud.checkoutError = undefined;
   });
 
-  test("disabling the built-in ohmygame provider hides its language and media models without signing out", async () => {
+  test("disabling the built-in ohmygame provider hides language and media models without signing out", async () => {
     signIn();
     engine = await startEngine({ home, modules: [projectModule(), providersModule(), generateModule()] });
     expect((await client().run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, enabled: true } });
     expect(piHasKey(home)).toBe(true);
-    expect(ownModels(home, "anthropic").map((model) => model.id)).toContain("ohmygame/claude-sonnet-4-5");
+    expect(ownModels(home, "claude").map((model) => model.id)).toContain("ohmygame/claude-sonnet-4-5");
     expect((await client().run("models", { media: "image" })).text).toContain("ohmygame/gpt-image-1");
 
-    const off = await client().run("provider_enable", { provider: "ohmygame", enabled: false });
-    expect(off.data).toEqual({ provider: "ohmygame", enabled: false });
+    await client().run("provider_enable", { provider: "ohmygame", enabled: false });
     expect((await client().run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, enabled: false } });
     expect(piHasKey(home)).toBe(false);
-    expect(ownModels(home, "anthropic")).toEqual([]);
-    expect(ownModels(home, "openai")).toEqual([]);
+    expect(ownModels(home, "claude")).toEqual([]);
+    expect(ownModels(home, "codex")).toEqual([]);
     expect((await client().run("models", { media: "image" })).text).not.toContain("ohmygame/");
-    expect((await client().run("models", { media: "3d" })).text).not.toContain("ohmygame/");
+    expect((await client().run("gateway_status", {})).data).toMatchObject({
+      agents: { pi: [], claude: [], codex: [] },
+      media: { image: [], video: [], audio: [], "3d": [] },
+    });
 
-    // Re-enabling restores both language and media models without re-signing in.
     await client().run("provider_enable", { provider: "ohmygame", enabled: true });
     expect(piHasKey(home)).toBe(true);
-    expect(ownModels(home, "openai").map((model) => model.id)).toContain("ohmygame/gpt-5.1");
+    expect(ownModels(home, "codex").map((model) => model.id)).toContain("ohmygame/gpt-5.1");
     expect((await client().run("models", { media: "image" })).text).toContain("ohmygame/gpt-image-1");
   });
 });
 
-describe("gateway races, caching, errors, and LAN locality", () => {
-  const makeAccount = (userId: string | undefined) => {
-    let current = userId ? { id: userId, name: userId } : undefined;
-    return {
-      setUser(next: string | undefined) {
-        current = next ? { id: next, name: next } : undefined;
-      },
-      user: () => current,
-      accessToken: async () => {
-        if (!current) throw new Error("not signed in");
-        return "access-1";
-      },
-    };
-  };
+describe("RelayCatalog races, conditional 304, health-only updates, and LAN safety", () => {
+  test("conditional If-None-Match returns 304, and provider_fetch_models bypasses ETag without Stripe reconcile", async () => {
+    signIn();
+    engine = await startEngine({ home, modules: [projectModule(), providersModule(), generateModule()] });
+    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_image"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
 
-  test("forget() ignores in-flight credential, model, Pi, and media syncs and removes persisted caches", async () => {
-    const config = new Config(home);
-    const account = makeAccount(FAKE_USER.id);
-    let releaseModels: (() => void) | undefined;
-    const modelsGate = new Promise<void>((resolve) => {
-      releaseModels = resolve;
-    });
-    const interceptedFetch: typeof fetch = async (input, init) => {
-      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (target.endsWith("/relay/v1/models")) await modelsGate;
-      return fetch(input, init);
-    };
-    const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: interceptedFetch });
-    const catalog = new EntryCatalog("0.0.0-test");
+    // Conditional force refresh with unchanged catalog -> 304 Not Modified via `If-None-Match`.
+    const hitsBefore304 = cloud.relay.catalogReads;
+    const threeOhFourBefore = cloud.relay.catalog304s;
+    const result304 = await relayCatalogFor(home)!.refresh({ force: true });
+    expect(cloud.relay.catalogReads).toBe(hitsBefore304 + 1);
+    expect(cloud.relay.catalog304s).toBe(threeOhFourBefore + 1);
+    expect(result304.status).toBe("not_modified");
+    expect((await client().run("gateway_status", {})).data).toMatchObject({ syncStatus: "not_modified" });
 
-    // Start Pi and media syncs while signed in; they pause waiting on relay models.
-    const piPromise = gateway.syncPi(home, "http://127.0.0.1:4321");
-    const mediaPromise = syncOhMyGameMedia(catalog, gateway);
-    await new Promise((resolve) => setTimeout(resolve, 40));
-
-    // Sign out mid-flight: forget() increments generation and clears all persisted files & Pi provider.
-    account.setUser(undefined);
-    gateway.forget();
-    releaseModels?.();
-    expect(await piPromise).toBe(false);
-    expect(await mediaPromise).toEqual([]);
-
-    expect(existsSync(path.join(home, "relay.json"))).toBe(false);
-    expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
-    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
-    expect(catalog.get("ohmygame_image")).toBeUndefined();
+    // `provider_fetch_models --provider ohmygame --refresh` ignores ETag and NEVER calls Stripe reconcile!
+    const fetched = await client().run("provider_fetch_models", { provider: "ohmygame", refresh: true });
+    expect(cloud.reconcileCalls).toBe(0);
+    expect(cloud.relay.catalog304s).toBe(threeOhFourBefore + 1);
+    expect(fetched.data).toMatchObject({ status: "fresh", total: 3 });
   });
 
-  test("staggered 401 retries reuse an already-rotated relay key instead of re-trading twice", async () => {
+  test("monotonic syncSeq prevents slow earlier refresh from overwriting a newer fast refresh", async () => {
     const config = new Config(home);
     const account = makeAccount(FAKE_USER.id);
-    const gateway = new Gateway({ home, config, account, token: "engine-tok" });
-    const first = await gateway.credential();
+    let releaseFirst: (() => void) | undefined;
+    let calls = 0;
+    const racedFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.endsWith("/api/v1/me/catalog")) {
+        const callIndex = ++calls;
+        if (callIndex === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return new Response(
+            JSON.stringify({
+              data: {
+                catalog_revision: "rev-old",
+                health_revision: "h-old",
+                entitlement_revision: 1,
+                current_plan_key: "plus",
+                models: [RELAY_MODELS[0]!],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json", etag: 'W/"old"' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              catalog_revision: "rev-new",
+              health_revision: "h-new",
+              entitlement_revision: 2,
+              current_plan_key: "pro",
+              models: RELAY_MODELS,
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json", etag: 'W/"new"' } },
+        );
+      }
+      return fetch(input, init);
+    };
+
+    const cloudClient = new CloudClient({ config, account, fetch: racedFetch });
+    const credentials = new RelayCredentials({ home, cloud: cloudClient });
+    const catalog = new EntryCatalog("0.0.0-test");
+    const gateway = new Gateway({ home, cloud: cloudClient, credentials, token: "tok", fetch: racedFetch });
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud: cloudClient,
+      catalog,
+      gateway,
+      engineUrl: () => "http://127.0.0.1:4321",
+    });
+
+    const slowFirst = relayCatalog.refresh({ force: true, ignoreEtag: true });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const fastSecond = await relayCatalog.refresh({ force: true, ignoreEtag: true });
+    expect(fastSecond.revision).toBe("rev-new");
+    expect(relayCatalog.models().map((m) => m.id)).toEqual(["gpt-5.1", "claude-sonnet-4-5", "gpt-image-1"]);
+
+    // Release slow first response: its syncSeq < commitSeq so it MUST NOT overwrite rev-new!
+    releaseFirst?.();
+    await slowFirst;
+    expect(relayCatalog.snapshot().revision).toBe("rev-new");
+    expect(relayCatalog.models().map((m) => m.id)).toEqual(["gpt-5.1", "claude-sonnet-4-5", "gpt-image-1"]);
+    relayCatalog.dispose();
+  });
+
+  test("health-only catalog update emits relay.health.changed without rewriting Pi or emitting providers.changed/catalog.changed", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const cloudClient = new CloudClient({ config, account });
+    const credentials = new RelayCredentials({ home, cloud: cloudClient });
+    const catalog = new EntryCatalog("0.0.0-test");
+    const gateway = new Gateway({ home, cloud: cloudClient, credentials, token: "tok" });
+    const events: EventType[] = [];
+    let topologyCallbacks = 0;
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud: cloudClient,
+      catalog,
+      gateway,
+      engineUrl: () => "http://127.0.0.1:4321",
+      publish: (type) => events.push(type),
+      onTopologyChanged: () => {
+        topologyCallbacks += 1;
+      },
+    });
+
+    try {
+      await relayCatalog.refresh({ force: true });
+      expect(events).toContain("relay.catalog.changed");
+      expect(topologyCallbacks).toBe(1);
+      const piModelsFile = path.join(home, "pi", "models.json");
+      const piContentBefore = readFileSync(piModelsFile, "utf8");
+      const piMtimeBefore = statSync(piModelsFile).mtimeMs;
+
+      // Now change ONLY health (`operational` -> `degraded`) and `healthRevision`.
+      events.length = 0;
+      let catalogChanges = 0;
+      catalog.onChange = () => {
+        catalogChanges += 1;
+      };
+      cloud.relay.healthRevision = "health-rev-2";
+      cloud.relay.models = RELAY_MODELS.map((model) => (model.id === "gpt-5.1" ? { ...model, health: "degraded" as const } : model));
+      const result = await relayCatalog.refresh({ force: true });
+      expect(result.status).toBe("fresh");
+      expect(events).toEqual(["relay.health.changed"]);
+      expect(catalogChanges).toBe(0);
+      expect(topologyCallbacks).toBe(1);
+      expect(readFileSync(piModelsFile, "utf8")).toBe(piContentBefore);
+      expect(statSync(piModelsFile).mtimeMs).toBe(piMtimeBefore);
+      expect(relayCatalog.modelsForAgent("codex")[0]?.health).toBe("degraded");
+    } finally {
+      relayCatalog.dispose();
+    }
+  });
+
+  test("forget() discards in-flight syncs and clears persisted files; transient 503 keeps state while 401/403 clears it", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    let mode: "ok" | "gate" | "503" | "403" | "401" = "gate";
+    let releaseGate: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    const flakyFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.endsWith("/api/v1/me/catalog")) {
+        if (mode === "gate") await gate;
+        if (mode === "503" || mode === "403" || mode === "401") {
+          return new Response(JSON.stringify({ error: { code: `err_${mode}`, message: mode } }), {
+            status: Number(mode),
+            headers: { "content-type": "application/json" },
+          });
+        }
+      }
+      return fetch(input, init);
+    };
+
+    const cloudClient = new CloudClient({ config, account, fetch: flakyFetch });
+    const credentials = new RelayCredentials({ home, cloud: cloudClient });
+    const catalog = new EntryCatalog("0.0.0-test");
+    const gateway = new Gateway({ home, cloud: cloudClient, credentials, token: "tok", fetch: flakyFetch });
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud: cloudClient,
+      catalog,
+      gateway,
+      engineUrl: () => "http://127.0.0.1:4321",
+    });
+
+    // Mid-flight forget() discards in-flight sync.
+    const inFlight = relayCatalog.refresh({ force: true });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    account.setUser(undefined);
+    credentials.forget();
+    relayCatalog.forget();
+    releaseGate?.();
+    await inFlight;
+    expect(existsSync(path.join(home, "relay.json"))).toBe(false);
+    expect(existsSync(path.join(home, "relay-catalog.json"))).toBe(false);
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    expect(catalog.get("ohmygame_image")).toBeUndefined();
+
+    // Sign back in and sync cleanly.
+    account.setUser(FAKE_USER.id);
+    mode = "ok";
+    expect((await relayCatalog.refresh({ force: true })).status).toBe("fresh");
+    expect(catalog.get("ohmygame_image")).toBeDefined();
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
+
+    // Transient 503 preserves entries and returns status: "stale".
+    mode = "503";
+    const stale = await relayCatalog.refresh({ force: true, ignoreEtag: true });
+    expect(stale.status).toBe("stale");
+    expect(catalog.get("ohmygame_image")).toBeDefined();
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
+
+    // Non-retryable 403 clears entries and persisted catalog.
+    mode = "403";
+    const denied = await relayCatalog.refresh({ force: true, ignoreEtag: true });
+    expect(denied.status).toBe("failed");
+    expect(catalog.get("ohmygame_image")).toBeUndefined();
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    expect(existsSync(path.join(home, "relay-catalog.json"))).toBe(false);
+
+    // Restore, then verify 401 also clears.
+    mode = "ok";
+    await relayCatalog.refresh({ force: true, ignoreEtag: true });
+    expect(catalog.get("ohmygame_image")).toBeDefined();
+    mode = "401";
+    await relayCatalog.refresh({ force: true, ignoreEtag: true });
+    expect(catalog.get("ohmygame_image")).toBeUndefined();
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    relayCatalog.dispose();
+  });
+
+  test("staggered 401 retries reuse an already-rotated relay key; LAN checkout/billing never open host browser; relayError parses Retry-After", async () => {
+    expect(parseRetryAfterMs("12")).toBe(12_000);
+    const err402 = relayError(402, { error: { code: "insufficient_user_quota", message: "Quota empty" } }, "https://account.ohmygame.ai");
+    expect(err402.code).toBe("failed");
+    expect(err402.reason).toBe("insufficient_user_quota");
+    expect(err402.retryable).toBe(false);
+    expect(err402.next).toBe("https://account.ohmygame.ai/billing");
+
+    const err429 = relayError(429, { error: { code: "rate_limited", message: "Slow down" } }, "https://account.ohmygame.ai", "7");
+    expect(err429.code).toBe("unavailable");
+    expect(err429.reason).toBe("rate_limited");
+    expect(err429.retryable).toBe(true);
+    expect(err429.message).toContain("7s");
+
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const cloudClient = new CloudClient({ config, account });
+    const credentials = new RelayCredentials({ home, cloud: cloudClient });
+    const first = await credentials.get();
     expect(first.apiKey).toBe("sk-relay-1");
     expect(cloud.relay.credentials).toBe(1);
 
     cloud.relay.key = "sk-relay-2";
-    const rotated = await gateway.credential(undefined, first.apiKey);
+    const rotated = await credentials.get(undefined, first.apiKey);
     expect(rotated.apiKey).toBe("sk-relay-2");
     expect(cloud.relay.credentials).toBe(2);
 
-    // A staggered caller still holding the old key reuses sk-relay-2 without hitting /api/credential again.
-    const reused = await gateway.credential(undefined, first.apiKey);
+    const reused = await credentials.get(undefined, first.apiKey);
     expect(reused.apiKey).toBe("sk-relay-2");
     expect(cloud.relay.credentials).toBe(2);
-  });
 
-  test("persisted relay-models.json survives restart within TTL and bypasses on --refresh", async () => {
-    signIn();
-    engine = await startEngine({ home, modules: [projectModule(), generateModule()] });
-    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_image"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
-    const modelHitsAfterFirst = cloud.relay.seen.filter((seen) => seen.path === "/models").length;
-    expect(modelHitsAfterFirst).toBe(1);
-
-    const savedRelay = JSON.parse(readFileSync(path.join(home, "relay-models.json"), "utf8")) as { user?: string; cloud?: string; syncedAt?: number };
-    expect(savedRelay.user).toBe(FAKE_USER.id);
-    expect(savedRelay.cloud).toBe(cloud.url);
-    expect(typeof savedRelay.syncedAt).toBe("number");
-
-    // Restart within TTL: models and media entries load from persisted cache with zero upstream requests.
-    await engine.close();
-    engine = await startEngine({ home, modules: [projectModule(), generateModule()] });
-    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_image"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
-    expect(cloud.relay.seen.filter((seen) => seen.path === "/models").length).toBe(modelHitsAfterFirst);
-
-    // Explicit --refresh bypasses persisted cache.
-    await client().run("gateway_status", { refresh: true });
-    expect(cloud.relay.seen.filter((seen) => seen.path === "/models").length).toBe(modelHitsAfterFirst + 1);
-  });
-
-  test("402, 429 (Retry-After), and post-retry 401 are handled cleanly in relayError and gateway.handle", async () => {
-    expect(parseRetryAfterMs("12")).toBe(12_000);
-    const err402 = relayError(402, { error: { message: "Payment required" } }, "https://account.ohmygame.ai");
-    expect(err402.code).toBe("failed");
-    expect(err402.retryable).toBe(false);
-    expect(err402.next).toBe("https://account.ohmygame.ai/billing");
-
-    const err429 = relayError(429, { error: { message: "Slow down" } }, "https://account.ohmygame.ai", "7");
-    expect(err429.code).toBe("unavailable");
-    expect(err429.retryable).toBe(true);
-    expect(err429.message).toContain("7s");
-
-    // Verify gateway.handle() surfaces 402, 429 (preserving Retry-After), and post-retry 401.
-    signIn();
-    let mode: "402" | "429" | "401-always" | "normal" = "normal";
-    const mockFetch: typeof fetch = async (input, init) => {
-      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (target.includes("/relay/v1/chat/completions")) {
-        if (mode === "402") return new Response(JSON.stringify({ error: { message: "Quota empty" } }), { status: 402, headers: { "content-type": "application/json" } });
-        if (mode === "429") return new Response(JSON.stringify({ error: { message: "Too many requests" } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "5" } });
-        if (mode === "401-always") return new Response(JSON.stringify({ error: { message: "Bad key" } }), { status: 401, headers: { "content-type": "application/json" } });
-      }
-      return fetch(input, init);
-    };
-    engine = await startEngine({ home, modules: [], fetch: mockFetch });
-
-    mode = "402";
-    const res402 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
-    expect(res402.status).toBe(402);
-    expect(await res402.json()).toMatchObject({ type: "error", error: { type: "insufficient_quota" } });
-
-    mode = "429";
-    const res429 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
-    expect(res429.status).toBe(429);
-    expect(res429.headers.get("retry-after")).toBe("5");
-    expect(await res429.json()).toMatchObject({ type: "error", error: { type: "rate_limit_error" } });
-
-    mode = "401-always";
-    const res401 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
-    expect(res401.status).toBe(401);
-    expect(await res401.json()).toEqual({ type: "error", error: { type: "authentication_error", message: "OhMyGame's model relay didn't take the account's key. Run `omg account login`." } });
-  });
-
-  test("syncOhMyGameMedia and syncPi preserve entries on transient errors and clear them on 401/403", async () => {
-    const config = new Config(home);
-    const account = makeAccount(FAKE_USER.id);
-    let failMode: "none" | "503" | "401" | "403" = "none";
-    const flakyFetch: typeof fetch = async (input, init) => {
-      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (failMode !== "none" && target.includes("/relay/v1/models")) {
-        return new Response(JSON.stringify({ error: { message: failMode } }), { status: Number(failMode), headers: { "content-type": "application/json" } });
-      }
-      return fetch(input, init);
-    };
-    const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: flakyFetch });
+    // LAN checkout/billing must never launch host browser.
+    const accountState = new AccountState({ cloud: cloudClient });
     const catalog = new EntryCatalog("0.0.0-test");
-    const piUrl = "http://127.0.0.1:4321";
-
-    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image"]);
-    expect(await gateway.syncPi(home, piUrl)).toBe(true);
-    expect(existsSync(path.join(home, "relay-models.json"))).toBe(true);
-    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
-
-    // Transient 503 after cache invalidation preserves media entries and Pi models (syncPi reports no change).
-    failMode = "503";
-    gateway.clearModels();
-    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image"]);
-    expect(catalog.get("ohmygame_image")).toBeDefined();
-    expect(await gateway.syncPi(home, piUrl)).toBe(false);
-    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
-
-    // Non-retryable 403 (subscription/entitlement refusal) clears media entries, Pi provider, and cached relay models.
-    failMode = "403";
-    gateway.clearModels();
-    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual([]);
-    expect(catalog.get("ohmygame_image")).toBeUndefined();
-    expect(await gateway.syncPi(home, piUrl)).toBe(true);
-    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
-    expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
-
-    // Restore, then verify 401 auth_required also clears both.
-    failMode = "none";
-    gateway.clearModels();
-    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual(["ohmygame_image"]);
-    expect(await gateway.syncPi(home, piUrl)).toBe(true);
-
-    failMode = "401";
-    gateway.clearModels();
-    expect(await syncOhMyGameMedia(catalog, gateway)).toEqual([]);
-    expect(catalog.get("ohmygame_image")).toBeUndefined();
-    expect(await gateway.syncPi(home, piUrl)).toBe(true);
-    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
-    expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
-  });
-
-  test("initial subscription read syncs models when active subscription disagrees with empty local snapshot", async () => {
-    // Engine starts signed in with no relay models yet, then user subscribes before the first account_subscription call.
-    cloud.subscription = { account_status: "unavailable", currency: "USD", current: null, payment_issue: null, activation: null, quota: null };
-    cloud.relay.models = [];
-    signIn();
-    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
-    expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
-
-    cloud.subscription = {
-      account_status: "active",
-      currency: "USD",
-      current: { plan_key: "7", plan_name: "Plus", price: 20, duration_unit: "month", duration_value: 1, status: "active", renews_at: "2027-01-05T00:00:00.000Z", cancel_at_period_end: false, managed_by: "stripe" },
-      payment_issue: null,
-      activation: null,
-      quota: { total: 30, used: 0, resets_at: "2027-01-05T00:00:00.000Z" },
-    };
-    cloud.relay.models = RELAY_MODELS;
-    await client().run("account_subscription", {});
-    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
-  });
-
-  test("GET /api/usage attaches a timeout signal and gateway.cloud classifies timeouts as retryable unavailable", async () => {
-    const config = new Config(home);
-    const account = makeAccount(FAKE_USER.id);
-    let usageHadSignal = false;
-    const inspectingFetch: typeof fetch = async (input, init) => {
-      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (target.includes("/api/usage")) {
-        usageHadSignal = Boolean(init?.signal);
-      }
-      if (target.includes("/api/slow")) {
-        return new Promise((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
-        });
-      }
-      return fetch(input, init);
-    };
-    const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: inspectingFetch });
-    const entries = gatewayEntries(gateway, () => "http://127.0.0.1:4321", { openBrowser: () => true, refreshModels: async () => {} });
-    const usageEntry = entries.find((entry) => entry.descriptor.name === "account_usage")!;
-    await usageEntry.run({}, { home, signal: new AbortController().signal, progress: () => {} });
-    expect(usageHadSignal).toBe(true);
-
-    await expect(gateway.cloud("/api/slow", {}, AbortSignal.timeout(25))).rejects.toMatchObject({ code: "unavailable", retryable: true });
-  });
-
-  test("account_checkout and account_billing honor lan, noBrowser, and browser flags when deciding to launch the host browser", async () => {
-    const previousNoBrowser = process.env.OMG_NO_BROWSER;
-    delete process.env.OMG_NO_BROWSER;
+    const gateway = new Gateway({ home, cloud: cloudClient, credentials, token: "tok" });
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud: cloudClient,
+      catalog,
+      gateway,
+      engineUrl: () => "http://127.0.0.1:4321",
+    });
+    const openedUrls: string[] = [];
+    const entries = gatewayEntries({
+      cloud: cloudClient,
+      accountState,
+      relayCatalog,
+      openBrowser: (target) => {
+        openedUrls.push(target);
+        return true;
+      },
+    });
+    const checkout = entries.find((entry) => entry.descriptor.name === "account_checkout")!;
+    const billing = entries.find((entry) => entry.descriptor.name === "account_billing")!;
     try {
-      const config = new Config(home);
-      const account = makeAccount(FAKE_USER.id);
-      const gateway = new Gateway({ home, config, account, token: "engine-tok" });
-      const openedUrls: string[] = [];
-      const entries = gatewayEntries(gateway, () => "http://127.0.0.1:4321", {
-        openBrowser: (target) => {
-          openedUrls.push(target);
-          return true;
-        },
-        refreshModels: async () => {},
-      });
-      const checkout = entries.find((entry) => entry.descriptor.name === "account_checkout")!;
-      const billing = entries.find((entry) => entry.descriptor.name === "account_billing")!;
-
-      const remoteCheckout = await checkout.run({ plan: "7", browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
+      const remoteCheckout = await checkout.run({ plan: "plus", browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
       const remoteBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
       expect(openedUrls).toEqual([]);
-      expect(remoteCheckout.data).toMatchObject({ opened: false });
-      expect(remoteBilling.data).toMatchObject({ opened: false });
+      expect(remoteCheckout.data).toMatchObject({ opened: false, url: "https://checkout.stripe.com/c/pay/cs_test_plus" });
+      expect(remoteBilling.data).toMatchObject({ opened: false, url: "https://billing.stripe.com/p/session/bps_test_123" });
 
-      const suppressedCheckout = await checkout.run({ plan: "7", browser: true }, { home, signal: new AbortController().signal, progress: () => {}, noBrowser: true });
+      const suppressedCheckout = await checkout.run({ plan: "plus", browser: true }, { home, signal: new AbortController().signal, progress: () => {}, noBrowser: true });
       const suppressedBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {}, noBrowser: true });
       expect(openedUrls).toEqual([]);
       expect(suppressedCheckout.data).toMatchObject({ opened: false });
       expect(suppressedBilling.data).toMatchObject({ opened: false });
 
-      const localCheckout = await checkout.run({ plan: "7", browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
-      const localBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
-      expect(localCheckout.data).toMatchObject({ opened: true });
-      expect(localBilling.data).toMatchObject({ opened: true });
-      expect(openedUrls).toHaveLength(2);
+      // Local `opened: true` opens the browser and omits the raw sensitive Stripe URL from text & data.
+      const prevNoBrowser = process.env.OMG_NO_BROWSER;
+      delete process.env.OMG_NO_BROWSER;
+      try {
+        const localCheckout = await checkout.run({ plan: "plus", browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
+        const localBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
+        expect(openedUrls).toHaveLength(2);
+        expect(localCheckout.data).toEqual({ opened: true });
+        expect(localCheckout.text).not.toContain("stripe.com");
+        expect(localBilling.data).toEqual({ opened: true });
+        expect(localBilling.text).not.toContain("stripe.com");
+      } finally {
+        if (prevNoBrowser !== undefined) process.env.OMG_NO_BROWSER = prevNoBrowser;
+      }
     } finally {
-      if (previousNoBrowser === undefined) delete process.env.OMG_NO_BROWSER;
-      else process.env.OMG_NO_BROWSER = previousNoBrowser;
+      accountState.stopActivationPolling();
+      relayCatalog.dispose();
     }
   });
 
-  test("preserves structured 409 billing reasons, supports --reconcile with 404 fallback, and bypasses dedup on refresh", async () => {
+  test("regression: cross-account 401 abort, redirect manual non-leak, async video protocol, AccountState seq & polling cap, and stale 304 non-regression", async () => {
+    // 1. Cross-account 401 retry aborts instead of retrying with the newly signed-in account's token.
+    let activeUser = "user-a";
+    const sentTokens: string[] = [];
+    const switchingAccount = {
+      user: () => ({ id: activeUser, name: activeUser }),
+      accessToken: async () => `tok-${activeUser}`,
+    };
+    await expect(
+      fetchWithTokenRetry(switchingAccount, async (tok) => {
+        sentTokens.push(tok);
+        activeUser = "user-b";
+        return new Response("unauthorized", { status: 401 });
+      }),
+    ).rejects.toMatchObject({ code: "auth_required" });
+    expect(sentTokens).toEqual(["tok-user-a"]);
+
+    // 2. Gateway passes `redirect: "manual"` so cross-origin 302 from relay never leaks the relay API key.
+    let seenRedirectMode: string | undefined;
+    const redirectFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.includes("/relay/v1/chat/completions")) {
+        seenRedirectMode = init?.redirect;
+        return new Response(null, { status: 302, headers: { location: "https://evil.example/steal" } });
+      }
+      return fetch(input, init);
+    };
     signIn();
-    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()] });
-
-    // Structured 409 reason propagates as EngineError("conflict") with reason (retryable for activating).
-    cloud.checkoutError = { status: 409, error: "subscription_activating", message: "Your payment was received and your subscription is being activated. Refresh in a moment." };
-    await expect(client().run("account_checkout", { plan: "7", browser: false })).rejects.toMatchObject({
-      body: { code: "conflict", reason: "subscription_activating", retryable: true },
+    engine = await startEngine({ home, modules: [], fetch: redirectFetch });
+    const redir = await fetch(`${engine.url}/gateway/v1/chat/completions`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { authorization: `Bearer ${engine.token}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] }),
     });
+    expect(seenRedirectMode).toBe("manual");
+    expect(redir.status).toBe(302);
+    await engine.close();
+    engine = undefined;
 
-    // Legacy 400 English prose without a sub-code still maps to a structured reason.
-    cloud.checkoutError = { status: 400, error: "invalid_request", message: "Your payment was received and your subscription is being activated. Refresh in a moment." };
-    await expect(client().run("account_checkout", { plan: "7", browser: false })).rejects.toMatchObject({
-      body: { code: "invalid_input", reason: "subscription_activating", retryable: true },
+    // 3. Async `ohmygame_video` submits POST /v1/videos (with reference image), polls GET /v1/videos/:id, and downloads /content.
+    cloud.relay.models = [
+      ...RELAY_MODELS,
+      {
+        id: "veo-3",
+        name: "Veo 3",
+        vendor: "Google",
+        tags: [],
+        modalities: { input: ["text", "image"], output: ["video"] },
+        endpoints: ["openai-video"],
+        capabilities: { aspect_ratios: ["16:9"], resolutions: ["720p"], durations: [4] },
+        billing_type: "plan_quota",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 2,
+        upgrade_plans: [],
+      },
+    ];
+    const gameRoot = path.join(home, "vid-game");
+    mkdirSync(gameRoot, { recursive: true });
+    writeFileSync(path.join(gameRoot, "ohmygame.json"), "{}\n");
+    writeFileSync(path.join(gameRoot, "frame.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+    engine = await startEngine({ home, modules: [projectModule(), providersModule(), canvasModule(), generateModule()] });
+    await client().run("gateway_status", { refresh: true });
+    for (let tries = 0; tries < 100 && !engine.catalog.get("ohmygame_video"); tries++) await new Promise((resolve) => setTimeout(resolve, 20));
+    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: gameRoot });
+    const videoRes = await inGame.run("gen_video", { prompt: "ocean waves", images: ["frame.png"], aspectRatio: "16:9", seconds: 4 }, { yes: true });
+    const mp4File = (videoRes as { files?: string[] }).files?.[0] ?? "";
+    expect(mp4File).toMatch(/\.mp4$/);
+    expect(readFileSync(mp4File).toString("utf8")).toBe("ftypmp42testvideo");
+    expect(cloud.relay.seen.map((s) => `${s.method} ${s.path}`)).toEqual(
+      expect.arrayContaining(["POST /videos", "GET /videos/vid_test_1", "GET /videos/vid_test_1/content"]),
+    );
+    await engine.close();
+    engine = undefined;
+
+    // 4. AccountState monotonic billing seq guard prevents slow earlier read from overwriting a newer applyChange, and startActivationPolling is idempotent.
+    const config = new Config(home);
+    const acc = makeAccount(FAKE_USER.id);
+    let releaseSlowBilling: (() => void) | undefined;
+    let billingCall = 0;
+    const seqFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.endsWith("/api/v1/me/billing") && init?.method !== "PUT") {
+        if (++billingCall === 1) {
+          await new Promise<void>((resolve) => {
+            releaseSlowBilling = resolve;
+          });
+          return new Response(JSON.stringify({ data: { ...cloud.billing, current: { ...cloud.billing.current!, plan_key: "plus", plan_name: "Plus" } } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+      }
+      return fetch(input, init);
+    };
+    const seqCloud = new CloudClient({ config, account: acc, fetch: seqFetch });
+    const seqState = new AccountState({ cloud: seqCloud });
+    try {
+      const slowRead = seqState.getBilling({ fresh: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await seqState.applyChange("pro");
+      expect(seqState.cachedBilling()?.current?.plan_key).toBe("pro");
+      releaseSlowBilling?.();
+      await slowRead;
+      expect(seqState.cachedBilling()?.current?.plan_key).toBe("pro");
+      // Repeated startActivationPolling calls remain idempotent and cleanly stoppable.
+      seqState.startActivationPolling();
+      seqState.startActivationPolling();
+    } finally {
+      seqState.stopActivationPolling();
+    }
+
+    // 5. Stale 304 Not Modified never regresses a newer concurrent 200 snapshot.
+    let releaseSlow304: (() => void) | undefined;
+    let catCall = 0;
+    const stale304Fetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.endsWith("/api/v1/me/catalog")) {
+        const idx = ++catCall;
+        if (idx === 1) {
+          return new Response(
+            JSON.stringify({ data: { catalog_revision: "rev-1", health_revision: "h-1", entitlement_revision: 1, current_plan_key: "plus", models: [RELAY_MODELS[0]!] } }),
+            { status: 200, headers: { "content-type": "application/json", etag: 'W/"v1"' } },
+          );
+        }
+        if (idx === 2) {
+          await new Promise<void>((resolve) => {
+            releaseSlow304 = resolve;
+          });
+          return new Response(null, { status: 304, headers: { etag: 'W/"v1"' } });
+        }
+        return new Response(
+          JSON.stringify({ data: { catalog_revision: "rev-2", health_revision: "h-2", entitlement_revision: 2, current_plan_key: "pro", models: RELAY_MODELS } }),
+          { status: 200, headers: { "content-type": "application/json", etag: 'W/"v2"' } },
+        );
+      }
+      return fetch(input, init);
+    };
+    const catCloud = new CloudClient({ config, account: acc, fetch: stale304Fetch });
+    const catCreds = new RelayCredentials({ home, cloud: catCloud });
+    const catEntries = new EntryCatalog("0.0.0-test");
+    const catGateway = new Gateway({ home, cloud: catCloud, credentials: catCreds, token: "tok", fetch: stale304Fetch });
+    const catRelay = new RelayCatalog({ home, cloud: catCloud, catalog: catEntries, gateway: catGateway, engineUrl: () => "http://127.0.0.1:4321" });
+    try {
+      await catRelay.refresh({ force: true, ignoreEtag: true });
+      expect(catRelay.snapshot().revision).toBe("rev-1");
+      const slow304 = catRelay.refresh({ force: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const fast200 = await catRelay.refresh({ force: true, ignoreEtag: true });
+      expect(fast200.revision).toBe("rev-2");
+      releaseSlow304?.();
+      const staleResult = await slow304;
+      expect(staleResult.status).toBe("stale");
+      expect(catRelay.snapshot().revision).toBe("rev-2");
+      expect(catRelay.models().map((m) => m.id)).toEqual(["gpt-5.1", "claude-sonnet-4-5", "gpt-image-1"]);
+    } finally {
+      catRelay.dispose();
+    }
+  });
+
+  test("piWireApiForModel picks openai-completions for DeepSeek/Qwen with [openai, anthropic] while still projecting to Claude Code", () => {
+    const base = {
+      tags: [],
+      modalities: { input: ["text"], output: ["text"] },
+      capabilities: { context_length: 128_000, max_output_tokens: 8192 },
+      billing_type: "plan_quota" as const,
+      routable: true,
+      health: "operational" as const,
+      entitled: true,
+      active_multiplier: 0.5,
+      upgrade_plans: [],
+    };
+    const models: RelayModel[] = [
+      { ...base, id: "deepseek-chat", name: "DeepSeek V3", vendor: "DeepSeek", endpoints: ["openai", "anthropic"] },
+      { ...base, id: "qwen3-coder-plus", name: "Qwen3 Coder Plus", vendor: "Qwen", endpoints: ["openai", "anthropic"] },
+      { ...base, id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", vendor: "Anthropic", endpoints: ["openai", "anthropic"] },
+      { ...base, id: "gpt-5.1", name: "GPT-5.1", vendor: "OpenAI", endpoints: ["openai", "openai-response"] },
+      { ...base, id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", vendor: "Google", endpoints: ["openai", "gemini"] },
+    ];
+
+    expect(piWireApiForModel(models[0]!)).toBe("openai-completions");
+    expect(piWireApiForModel(models[1]!)).toBe("openai-completions");
+    expect(piWireApiForModel(models[2]!)).toBe("anthropic-messages");
+    expect(piWireApiForModel(models[3]!)).toBe("openai-responses");
+    expect(piWireApiForModel(models[4]!)).toBe("google-generative-ai");
+
+    const pi = projectPiProvider(models, "http://127.0.0.1:4321");
+    const piModels = (pi?.models as { id: string; api?: string; baseUrl?: string }[] | undefined) ?? [];
+    // Provider default api is `openai-completions`, so DeepSeek & Qwen omit per-model api override while Claude/GPT/Gemini set theirs.
+    expect(piModels.find((m) => m.id === "deepseek-chat")?.api).toBeUndefined();
+    expect(piModels.find((m) => m.id === "qwen3-coder-plus")?.api).toBeUndefined();
+    expect(piModels.find((m) => m.id === "claude-sonnet-4-5")?.api).toBe("anthropic-messages");
+    expect(piModels.find((m) => m.id === "gpt-5.1")?.api).toBe("openai-responses");
+    expect(piModels.find((m) => m.id === "gemini-2.5-pro")?.api).toBe("google-generative-ai");
+
+    // DeepSeek and Qwen still appear in Claude Code because they advertise `"anthropic"`.
+    const claudeIds = projectModelsForAgent(models, "claude").map((m) => m.id);
+    expect(claudeIds).toContain("ohmygame/deepseek-chat");
+    expect(claudeIds).toContain("ohmygame/qwen3-coder-plus");
+    expect(claudeIds).toContain("ohmygame/claude-sonnet-4-5");
+  });
+
+  test("Pi ohmygame/* models overlay live RelayCatalog metadata and reflect health-only updates without respawning Pi", async () => {
+    signIn();
+    let piModelCalls = 0;
+    const fakePiDriver = {
+      title: "OhMyGame",
+      providerKeys: true,
+      installed: () => true,
+      async models() {
+        piModelCalls += 1;
+        return [
+          { id: "ohmygame/gpt-5.1", title: "GPT-5.1", description: "ohmygame" },
+          { id: "openai/gpt-4o", title: "GPT-4o", description: "openai" },
+        ];
+      },
+      start() {
+        throw new Error("not used");
+      },
+    };
+    engine = await startEngine({
+      home,
+      modules: [providersModule(), chatModule({ drivers: { pi: fakePiDriver } })],
     });
-    cloud.checkoutError = undefined;
+    await client().run("gateway_status", { refresh: true });
 
-    // Explicit reconcile calls POST /api/billing/reconcile, and gracefully falls back to GET on 404 clouds.
-    const reconciled = await client().run("account_subscription", { reconcile: true });
-    expect(cloud.reconcileCalls).toBe(1);
-    expect(reconciled.text).toContain("Plus");
+    const first = (await client().run("chat_models", { agent: "pi" })).data as { models: { id: string; multiplier?: number; health?: string; routable?: boolean; vendor?: string }[] };
+    expect(piModelCalls).toBe(1);
+    const firstOwn = first.models.find((m) => m.id === "ohmygame/gpt-5.1");
+    expect(firstOwn).toMatchObject({ multiplier: 1, health: "operational", routable: true, vendor: "OpenAI" });
 
-    cloud.reconcileUnsupported = true;
-    const readsBeforeFallback = cloud.subscriptionReads;
-    const fallback = await client().run("account_subscription", { reconcile: true });
-    expect(cloud.reconcileCalls).toBe(2);
-    expect(cloud.subscriptionReads).toBe(readsBeforeFallback + 1);
-    expect(fallback.text).toContain("Plus");
-    cloud.reconcileUnsupported = false;
+    // Health-only catalog change updates overlaid health & routable immediately without re-invoking Pi's `models()`.
+    cloud.relay.healthRevision = "health-rev-overlay-2";
+    cloud.relay.models = RELAY_MODELS.map((m) => (m.id === "gpt-5.1" ? { ...m, health: "degraded" as const, routable: false } : m));
+    await client().run("gateway_status", { refresh: true });
 
-    // Explicit refresh bypasses an already in-flight subscription lookup instead of reusing its stale snapshot.
-    const readsBefore = cloud.subscriptionReads;
-    cloud.subscriptionDelayMs = 40;
-    await Promise.all([client().run("account_subscription", {}), client().run("account_subscription", { refresh: true })]);
-    cloud.subscriptionDelayMs = 0;
-    expect(cloud.subscriptionReads - readsBefore).toBe(2);
+    const second = (await client().run("chat_models", { agent: "pi" })).data as { models: { id: string; multiplier?: number; health?: string; routable?: boolean; vendor?: string }[] };
+    expect(piModelCalls).toBe(1);
+    const secondOwn = second.models.find((m) => m.id === "ohmygame/gpt-5.1");
+    expect(secondOwn).toMatchObject({ multiplier: 1, health: "degraded", routable: false, vendor: "OpenAI" });
+  });
+
+  test("generate choose() classifies signed-out ohmygame/* as auth_required and missing catalog model while subscribed as model_not_found", async () => {
+    const gameRoot = path.join(home, "err-game");
+    mkdirSync(gameRoot, { recursive: true });
+    writeFileSync(path.join(gameRoot, "ohmygame.json"), "{}\n");
+
+    // Signed out -> auth_required / authentication_required pointing to `omg account login`.
+    engine = await startEngine({ home, modules: [projectModule(), providersModule(), canvasModule(), generateModule()] });
+    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: gameRoot });
+    await expect(inGame.run("gen_image", { prompt: "knight", model: "ohmygame/gpt-image-1" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "auth_required", reason: "authentication_required", next: "omg account login" },
+    });
+    await engine.close();
+    engine = undefined;
+
+    // Signed in & subscribed -> unknown `ohmygame/nonexistent` yields `model_not_found`.
+    signIn();
+    engine = await startEngine({ home, modules: [projectModule(), providersModule(), canvasModule(), generateModule()] });
+    await client().run("gateway_status", { refresh: true });
+    const authedInGame = new EngineClient({ url: engine.url, token: engine.token, cwd: gameRoot });
+    await expect(authedInGame.run("gen_image", { prompt: "knight", model: "ohmygame/does-not-exist" }, { yes: true })).rejects.toMatchObject({
+      body: { code: "not_found", reason: "model_not_found" },
+    });
+  });
+
+  test("AccountState fires onCatalogStale at most once per commit when revision and entitlement change together", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const cloudClient = new CloudClient({ config, account });
+    let staleCalls = 0;
+    const state = new AccountState({
+      cloud: cloudClient,
+      onCatalogStale: () => {
+        staleCalls += 1;
+      },
+    });
+    try {
+      await state.getBilling({ fresh: true });
+      expect(staleCalls).toBe(0);
+      // Change BOTH catalog_revision AND plan_key simultaneously.
+      cloud.billing.catalog_revision = "rev-next-99";
+      cloud.billing.current = { ...cloud.billing.current!, plan_key: "pro", plan_name: "Pro" };
+      await state.getBilling({ fresh: true });
+      expect(staleCalls).toBe(1);
+      // notifyCatalogStale: false suppresses the callback when caller refreshes explicitly.
+      cloud.billing.catalog_revision = "rev-next-100";
+      await state.getBilling({ fresh: true, notifyCatalogStale: false });
+      expect(staleCalls).toBe(1);
+    } finally {
+      state.stopActivationPolling();
+    }
   });
 });

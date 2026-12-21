@@ -26,6 +26,11 @@
   color: var(--color-success);
 }
 
+.ui-badge-warning {
+  background: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  color: var(--color-warning);
+}
+
 .ui-badge-danger {
   background: color-mix(in srgb, var(--color-danger) 16%, transparent);
   color: var(--color-danger);
