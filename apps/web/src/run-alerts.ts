@@ -10,6 +10,7 @@ import { engine, isHistoricalEvent, onEvents, onResync, pageSettled } from "./en
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import { IS_MAC, runNotifications, runSound } from "./preferences.ts";
+import { createRunAlertTracker, type ReadBroadcast, sameAlertPath } from "./run-alert-state.ts";
 import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
 
 export interface ProjectAlerts {
@@ -147,94 +148,72 @@ function claim(id: number): boolean {
 }
 
 const READ_KEY = "omg.runAlertRead";
+const READ_BROADCAST_MAX_AGE_MS = 5_000;
 
-function normalizePath(path: string): string {
-  const trimmed = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
-  try {
-    return decodeURIComponent(trimmed);
-  } catch {
-    return trimmed;
-  }
+function isProjectRoute(route: string): boolean {
+  return route.startsWith("/p/") && route.length > 3;
 }
 
-function samePath(a: string, b: string): boolean {
-  return normalizePath(a) === normalizePath(b);
-}
-
-function broadcastRead(where: string): void {
+function broadcastRead(read: ReadBroadcast): void {
   try {
-    localStorage.setItem(READ_KEY, JSON.stringify({ where, at: Date.now() }));
+    localStorage.setItem(READ_KEY, JSON.stringify({ ...read, at: Date.now() }));
   } catch {
     // Storage refused: this window still clears its own badge.
   }
 }
 
+function readLatestBroadcast(): (ReadBroadcast & { at: number }) | undefined {
+  try {
+    const raw = localStorage.getItem(READ_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { where?: unknown; id?: unknown; at?: unknown };
+    if (typeof parsed.where !== "string" || typeof parsed.at !== "number") return undefined;
+    if (Date.now() - parsed.at > READ_BROADCAST_MAX_AGE_MS) return undefined;
+    return {
+      where: parsed.where,
+      at: parsed.at,
+      ...(typeof parsed.id === "number" ? { id: parsed.id } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Listens for the page's whole life. */
 export function watchRuns(): () => void {
-  const last = new Map<string, string>();
-  const planned = new Set<string>();
-  const failed = new Set<string>();
-  const working = new Map<string, string>();
-  const waiting = new Map<string, string>();
-  const seenWaiting = new Set<string>();
-  const unread = new Map<string, { where: string; project: string }>();
+  const tracker = createRunAlertTracker((project) => projectPath({ name: pathName(project) }));
   let lastBadge = -1;
   let stopped = false;
   let readSeq = 0;
   let statusBuffer: ChatStatusEvent[] | undefined;
 
-  const applyStatus = ({ chat, project, status }: ChatStatusEvent) => {
-    if (status === "working") {
-      working.set(chat, project);
-      waiting.delete(chat);
-      seenWaiting.delete(chat);
-    } else if (status === "waiting") {
-      waiting.set(chat, project);
-      working.delete(chat);
-    } else {
-      working.delete(chat);
-      waiting.delete(chat);
-      seenWaiting.delete(chat);
-    }
-  };
-
   const sync = () => {
-    publishAlerts(working, waiting, unread);
+    publishAlerts(tracker.working, tracker.waiting, tracker.unread);
     if (!inShell()) return;
-    let unseenWaiting = 0;
-    for (const chat of waiting.keys()) {
-      if (!seenWaiting.has(chat)) unseenWaiting++;
-    }
-    const count = unseenWaiting + unread.size;
+    const count = tracker.badgeCount();
     if (count === lastBadge) return;
     lastBadge = count;
     void shellInvoke("set_badge", { count }).catch(() => {});
   };
 
-  const clearPath = (target: string, notifyOthers: boolean) => {
-    let changed = false;
-    for (const [chat, entry] of unread) {
-      if (samePath(entry.where, target)) {
-        unread.delete(chat);
-        changed = true;
-      }
-    }
-    for (const [chat, project] of waiting) {
-      if (!seenWaiting.has(chat) && samePath(projectPath({ name: pathName(project) }), target)) {
-        seenWaiting.add(chat);
-        changed = true;
-      }
-    }
-    if (changed) {
-      sync();
-      if (notifyOthers) broadcastRead(target);
+  const lookingAt = (assumeFocused = false): string | undefined => {
+    if (document.visibilityState !== "visible") return undefined;
+    if (!assumeFocused && !document.hasFocus()) return undefined;
+    return location.pathname;
+  };
+
+  const clearPath = (target: string, notifyOthers: boolean, alwaysBroadcast = false, eventId?: number) => {
+    const changed = tracker.clearPath(target, eventId);
+    if (changed) sync();
+    if (notifyOthers && (changed || (alwaysBroadcast && isProjectRoute(target)))) {
+      const watermark = tracker.lastEventId();
+      broadcastRead({ where: target, ...(watermark !== undefined ? { id: watermark } : {}) });
     }
   };
 
-  const clearHere = (assumeFocused = false) => {
-    if (document.visibilityState !== "visible") return;
-    if (!assumeFocused && !document.hasFocus()) return;
-    clearPath(location.pathname, true);
+  const clearHere = (assumeFocused = false, alwaysBroadcast = false) => {
+    const here = lookingAt(assumeFocused);
+    if (here !== undefined) clearPath(here, true, alwaysBroadcast);
   };
 
   // Seeds working/waiting chats from the engine on cold load and SSE resync in case earlier `chat.status` events left the ring buffer.
@@ -249,44 +228,32 @@ export function watchRuns(): () => void {
     const data = (await engine.run("status", {}).catch(() => undefined))?.data as { activeChats?: ChatStatusEvent[] } | undefined;
     if (statusBuffer === buffer) statusBuffer = undefined;
     if (stopped || seq !== readSeq || !data) return;
-    const active = data.activeChats ?? [];
-    working.clear();
-    waiting.clear();
-    seenWaiting.clear();
-    for (const entry of active) {
-      applyStatus(entry);
-      last.set(entry.chat, entry.status);
-    }
-    for (const entry of buffer) {
-      applyStatus(entry);
-      last.set(entry.chat, entry.status);
-    }
-    if (document.visibilityState === "visible" && document.hasFocus()) {
-      for (const [chat, project] of waiting) {
-        if (samePath(projectPath({ name: pathName(project) }), location.pathname)) {
-          seenWaiting.add(chat);
-        }
-      }
-    }
+    const here = lookingAt(false);
+    tracker.hydrate(data.activeChats ?? [], buffer, here);
     sync();
+    if (here && isProjectRoute(here)) {
+      const watermark = tracker.lastEventId();
+      broadcastRead({ where: here, ...(watermark !== undefined ? { id: watermark } : {}) });
+    }
   };
 
-  const onFocused = () => clearHere(true);
-  const onPassiveCheck = () => clearHere(false);
+  const onWindowFocus = () => clearHere(true, true);
+  const onInteraction = () => clearHere(true, false);
+  const onPassiveCheck = () => clearHere(false, true);
   const onStorage = (event: StorageEvent) => {
     if (event.key !== READ_KEY || !event.newValue) return;
     try {
-      const { where } = JSON.parse(event.newValue) as { where?: string };
-      if (where) clearPath(where, false);
+      const parsed = JSON.parse(event.newValue) as { where?: unknown; id?: unknown };
+      if (typeof parsed.where === "string") clearPath(parsed.where, false, false, typeof parsed.id === "number" ? parsed.id : undefined);
     } catch {
       // Ignore malformed payloads.
     }
   };
 
-  addEventListener("focus", onFocused);
-  addEventListener("omg-window-focus", onFocused);
-  addEventListener("pointerdown", onFocused, true);
-  addEventListener("keydown", onFocused, true);
+  addEventListener("focus", onWindowFocus);
+  addEventListener("omg-window-focus", onWindowFocus);
+  addEventListener("pointerdown", onInteraction, true);
+  addEventListener("keydown", onInteraction, true);
   addEventListener("popstate", onPassiveCheck);
   addEventListener("storage", onStorage);
   document.addEventListener("visibilitychange", onPassiveCheck);
@@ -295,12 +262,7 @@ export function watchRuns(): () => void {
   void hydrateActiveChats(true);
 
   const stopResync = onResync(() => {
-    last.clear();
-    planned.clear();
-    failed.clear();
-    working.clear();
-    waiting.clear();
-    seenWaiting.clear();
+    tracker.onResync();
     statusBuffer = undefined;
     sync();
     void hydrateActiveChats(false);
@@ -311,78 +273,30 @@ export function watchRuns(): () => void {
     if (event.type === "project.renamed") {
       if (historical) return;
       const { from, to } = event.data as ProjectRenamedEvent;
-      const oldWhere = projectPath({ name: pathName(from) });
-      const newWhere = projectPath({ name: pathName(to) });
-      let changed = false;
-      for (const [chat, project] of working) {
-        if (project === from) {
-          working.set(chat, to);
-          changed = true;
-        }
-      }
-      for (const [chat, project] of waiting) {
-        if (project === from) {
-          waiting.set(chat, to);
-          changed = true;
-        }
-      }
-      for (const [chat, entry] of unread) {
-        if (entry.project === from || samePath(entry.where, oldWhere)) {
-          unread.set(chat, { where: newWhere, project: to });
-          changed = true;
-        }
-      }
-      if (changed) {
-        clearHere(false);
-        sync();
-      }
+      if (tracker.onProjectRenamed(from, to, lookingAt(false))) sync();
       return;
     }
     if (event.type === "chat.item") {
       if (historical) return;
-      const { chat, item } = event.data as ChatItemEvent;
-      // A turn that proposed a plan ends with "a plan is ready" rather than "finished".
-      if (item.kind === "plan") planned.add(chat);
-      if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) failed.add(chat);
+      tracker.onItem(event.data as ChatItemEvent);
       return;
     }
     if (event.type !== "chat.status") return;
     const statusEvent = event.data as ChatStatusEvent;
-    const { chat, project, status } = statusEvent;
-    const before = last.get(chat);
-    last.set(chat, status);
-    if (!historical) statusBuffer?.push(statusEvent);
-    applyStatus(statusEvent);
-    if (historical) {
-      sync();
-      return;
-    }
-    const finished = status === "idle" && before === "working";
-    const crashed = status === "off" && before === "working" && failed.has(chat);
-    const kind = status === "waiting" ? "question" : (finished && failed.has(chat)) || crashed ? "failed" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
-    if (status === "idle" || status === "off") {
-      planned.delete(chat);
-      failed.delete(chat);
-    }
-    if (!kind) {
-      if (status === "working" || status === "off" || (status === "idle" && before === "waiting")) {
-        unread.delete(chat);
+    const { chat, project } = statusEvent;
+    if (!historical) {
+      statusBuffer?.push(statusEvent);
+      // Catch recent same-project reads broadcast by a focused window before our `storage` listener fired.
+      const latestRead = readLatestBroadcast();
+      if (latestRead?.id !== undefined && latestRead.id >= event.id && sameAlertPath(latestRead.where, projectPath({ name: pathName(project) }))) {
+        tracker.clearPath(latestRead.where, latestRead.id);
       }
-      sync();
-      return;
     }
-    const name = pathName(project);
-    const where = projectPath({ name });
-    const lookingHere = document.visibilityState === "visible" && document.hasFocus() && samePath(location.pathname, where);
-    if (lookingHere) {
-      unread.delete(chat);
-      if (kind === "question") seenWaiting.add(chat);
-      sync();
-      return;
-    }
-    if (kind === "question") seenWaiting.delete(chat);
-    else unread.set(chat, { where, project });
+    const outcome = tracker.onStatus(statusEvent, { historical, eventId: event.id, lookingAt: lookingAt(false) });
+    if (outcome.readBroadcast) broadcastRead(outcome.readBroadcast);
     sync();
+    const { kind, where } = outcome;
+    if (!kind || !where) return;
     if (usesNativeNotifications()) {
       const wantNotify = runNotifications();
       if ((!wantNotify && !runSound()) || !claim(event.id)) return;
@@ -424,7 +338,7 @@ export function watchRuns(): () => void {
           note.onclick = () => {
             if (inShell()) void shellInvoke("focus_window").catch(() => {});
             window.focus();
-            if (!samePath(location.pathname, where)) navigate(where);
+            if (!sameAlertPath(location.pathname, where)) navigate(where);
             note.close();
           };
         };
@@ -438,19 +352,16 @@ export function watchRuns(): () => void {
     stopped = true;
     stop();
     stopResync();
-    removeEventListener("focus", onFocused);
-    removeEventListener("omg-window-focus", onFocused);
-    removeEventListener("pointerdown", onFocused, true);
-    removeEventListener("keydown", onFocused, true);
+    removeEventListener("focus", onWindowFocus);
+    removeEventListener("omg-window-focus", onWindowFocus);
+    removeEventListener("pointerdown", onInteraction, true);
+    removeEventListener("keydown", onInteraction, true);
     removeEventListener("popstate", onPassiveCheck);
     removeEventListener("storage", onStorage);
     document.removeEventListener("visibilitychange", onPassiveCheck);
-    working.clear();
-    waiting.clear();
-    seenWaiting.clear();
-    unread.clear();
+    tracker.clearAll();
     statusBuffer = undefined;
-    publishAlerts(working, waiting, unread);
+    publishAlerts(tracker.working, tracker.waiting, tracker.unread);
     if (inShell() && lastBadge > 0) void shellInvoke("set_badge", { count: 0 }).catch(() => {});
   };
 }
