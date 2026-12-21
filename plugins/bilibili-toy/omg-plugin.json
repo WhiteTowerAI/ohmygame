@@ -1,0 +1,44 @@
+{
+  "name": "bilibili-toy",
+  "displayName": { "en": "Bilibili Toy", "zh-CN": "B 站 Toy" },
+  "version": "0.1.0",
+  "description": {
+    "en": "Pack, check, preview, and publish web games to Bilibili Toy with the official toy CLI and Toy JS SDK guide",
+    "zh-CN": "用 B 站官方 toy 命令行打包、预检、预览并发布网页游戏到 B 站 Toy，内置 Toy JS SDK 接入指南"
+  },
+  "about": {
+    "en": "Prepares and publishes HTML5 web games and interactive experiences for Bilibili Toy (bilibili.com/toy). Packs and validates web builds offline against Toy container rules (relative asset paths, <= 1 MB index.html, < 10000 px images, allowed file types), then uses Bilibili's official toy CLI for preview links, review submission, updates, review feedback, stats, and video binding. Includes a Skill for integrating the Toy JS SDK (window.toy) with graceful local fallback.",
+    "zh-CN": "用于把 HTML5 网页游戏和互动作品打包、预检并发布到 B 站 Toy（bilibili.com/toy）。未安装命令行时也可离线完成打包与规则校验（相对路径、index.html <= 1 MB、图片单边 < 10000 px、白名单文件类型）；安装官方 toy CLI 后支持生成预览链接、提审发布、版本更新、查看审核回执、访问统计与视频绑定，并附带 Toy JS SDK（window.toy）接入与本地降级 Skill。"
+  },
+  "homepage": "https://www.bilibili.com/toy/publish/sdk",
+  "try": [
+    {
+      "en": "Pack this game for Bilibili Toy, fix any issues, and create a preview link.",
+      "zh-CN": "把这个游戏打包检查后生成 B 站 Toy 预览链接。"
+    },
+    {
+      "en": "Integrate the Bilibili Toy SDK (cloud save and leaderboard) with local fallback.",
+      "zh-CN": "给这个游戏接入 B 站 Toy SDK（云存档和排行榜），并做好本地降级。"
+    }
+  ],
+  "icon": "assets/icon.svg",
+  "categories": ["publishing"],
+  "uses": ["project_export"],
+  "programs": {
+    "toy": {
+      "about": {
+        "en": "Bilibili Toy CLI (github.com/bilibili/toy): install with curl -fsSL https://boss.hdslb.com/toy-cli/toy/install.sh | bash (macOS/Linux) or irm https://boss.hdslb.com/toy-cli/toy/install.ps1 | iex (Windows), then sign in once in a terminal with toy login",
+        "zh-CN": "B 站 Toy 官方命令行（github.com/bilibili/toy）：macOS/Linux 用 curl -fsSL https://boss.hdslb.com/toy-cli/toy/install.sh | bash，Windows 用 irm https://boss.hdslb.com/toy-cli/toy/install.ps1 | iex 安装，然后在终端运行一次 toy login 登录"
+      },
+      "find": [
+        "toy",
+        "~/.local/bin/toy",
+        "/opt/homebrew/bin/toy",
+        "/usr/local/bin/toy",
+        "%LOCALAPPDATA%/Programs/toy/toy.exe"
+      ]
+    }
+  },
+  "skills": "skills",
+  "entries": "./entries.mjs"
+}
