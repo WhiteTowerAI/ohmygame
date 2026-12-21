@@ -5067,7 +5067,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .provider-model-pill.is-active:hover:not(:disabled) {
-  opacity: 0.88;
+  background: color-mix(in srgb, var(--color-ink) 88%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-ink) 88%, var(--color-surface));
 }
 
 .provider-model-pill:disabled {
@@ -5480,6 +5481,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   position: absolute;
   left: 10px;
   bottom: 10px;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -5657,7 +5659,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 
 .example-player-actions .example-player-remix:hover:not(:disabled) {
-  filter: brightness(1.06);
+  background: color-mix(in srgb, var(--color-accent) 90%, white);
 }
 
 .example-player-actions button:disabled {
