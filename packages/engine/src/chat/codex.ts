@@ -1559,14 +1559,16 @@ class CodexSession {
         if (goal.status === "paused" && !this.#stopWanted) {
           if (this.#goalSetting) return;
           if (this.#goal?.status === "active" && goal.objective !== this.#goal.objective) return;
-          // A delayed pause notification from a prior stop can arrive after a new goal is active; verify live status
-          // via `thread/goal/get` before ending an active goal wait without a user stop.
-          if (this.#goal?.status === "active" && this.#goalLastTurn && !this.#turn && this.#threadId) {
+          // A delayed pause notification from a prior stop can arrive while a new or resumed goal is active
+          // (either before or during its turn); verify live status via `thread/goal/get` before mutating `#goal`.
+          if (this.#goal?.status === "active" && this.#inTurn && this.#threadId) {
             const seq = this.#turnSeq;
             const waitGen = this.#goalWaitGen;
+            const hadTurn = Boolean(this.#turn);
             void this.#request("thread/goal/get", { threadId: this.#threadId })
               .then((reply) => {
-                if (this.#turnSeq !== seq || this.#goalWaitGen !== waitGen || !this.#inTurn || this.#turn || this.#finishing || !this.#goalLastTurn) return;
+                if (this.#turnSeq !== seq || !this.#inTurn || this.#finishing) return;
+                if (!hadTurn && this.#goalWaitGen !== waitGen) return;
                 const live = parseCodexGoal(reply.goal);
                 if (live?.status === "active") {
                   this.#goal = live;
@@ -1574,7 +1576,9 @@ class CodexSession {
                 }
                 this.#goal = live;
                 if (live) this.#updateGoalStep(live);
-                this.#finishWaitingGoal(this.#stopWanted ? "interrupted" : undefined);
+                if (!this.#turn && this.#goalLastTurn) {
+                  this.#finishWaitingGoal(this.#stopWanted ? "interrupted" : undefined);
+                }
               })
               .catch(() => {});
             return;
