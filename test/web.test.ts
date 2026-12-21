@@ -39,7 +39,9 @@ import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoint
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
 import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
-import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { acpDriver } from "../packages/engine/src/chat/acp.ts";
+import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
+import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
 let home: string;
@@ -995,10 +997,97 @@ describe("web UI", () => {
     }
   });
 
-  test("Home loads only its entry and active locale chunk, then lazily fetches route and language chunks on demand", async () => {
+  function buildWeb() {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const appDir = path.join(home, "app");
     execFileSync("bun", ["run", "--cwd", webRoot, "build", "--", "--outDir", appDir, "--emptyOutDir", "--sourcemap=false", "--minify=false"], { stdio: "pipe" });
+  }
+
+  test("first run keeps install and sign-in in setup, shares provider keys and only finishes on the assets step", async () => {
+    buildWeb();
+    await engine.close();
+    let installed = false;
+    const codex = { ...codexDriver({ command: [process.execPath] }), installed: () => installed, auth: async () => ({ signedIn: false }) };
+    const antigravity = acpDriver({ id: "antigravity", title: "Antigravity CLI", driver: "acp", command: "agy", install: ANTIGRAVITY_INSTALL }, { program: path.join(home, "no-agy") });
+    engine = await startEngine({
+      home,
+      modules: [projectModule(), pluginsModule(), providersModule(), chatModule({ drivers: { codex, antigravity } }), generateModule({ codex: { command: [process.execPath] } })],
+    });
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ locale: "en-US" });
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const row = (name: string) => page.getByRole("group", { name, exact: true });
+      const images = page.getByRole("radio", { name: "Image", exact: true });
+      const completion = async () => (await (await page.request.get(`${engine.url}/v1/ui`)).json()).values["omg.onboarding"];
+      await page.goto((data as { url: string }).url);
+      await button("Continue").click();
+      await page.getByRole("button", { name: /Agents on this computer/ }).click();
+      await row("Codex").getByRole("button", { name: "Install guide" }).click();
+      expect(await page.getByRole("dialog").textContent()).toContain(codex.install!.command);
+      await page.keyboard.press("Escape");
+      await button("Skip this step").click();
+      await images.click();
+      await row("Codex Image").getByText("Install guide").waitFor();
+      await row("Antigravity Image").getByText("Install guide").waitFor();
+      await row("Gemini Image").getByText("Add key").waitFor();
+
+      // An audio key enables assets but is not a connection for the game agent.
+      await page.getByRole("radio", { name: "Audio" }).click();
+      await row("ElevenLabs").getByText("Add key").click();
+      await page.getByLabel("API key", { exact: true }).fill("test-audio");
+      await button("Save").click();
+      await row("ElevenLabs").getByText("Ready").waitFor();
+      await button("Enter OhMyGame").waitFor();
+      await images.click();
+
+      // A local install does not imply a sign-in. Neither inspecting the instructions nor leaving
+      // them cancels the setup or writes the completion flag.
+      installed = true;
+      const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_000); // Past the engine's two-second installation cache.
+      try {
+        await page.evaluate("window.dispatchEvent(new Event('focus'))");
+        await row("Codex Image").getByRole("button", { name: "Sign in" }).click();
+      } finally {
+        later.mockRestore();
+      }
+      expect(await page.getByRole("dialog").textContent()).toContain(codex.install!.signIn);
+      await page.keyboard.press("Escape");
+      expect(await completion()).toBeUndefined();
+
+      await button("Back").click();
+      await row("Google Gemini").getByText("Add key").click();
+      await page.getByLabel("API key", { exact: true }).fill("test-gemini");
+      await button("Save").click();
+      await row("Google Gemini").getByText("Ready").waitFor();
+      await button("Continue").click();
+      expect(await images.getAttribute("aria-checked")).toBe("true");
+      await row("Gemini Image").getByText("Ready").waitFor();
+      await tokenClient().run("config_set", { key: "gen.image", value: "off" });
+      await button("Enable").click();
+      await page.getByRole("dialog").waitFor();
+      await page.keyboard.press("Escape");
+      expect(await row("Gemini Image").getByText("Ready").count()).toBe(0);
+      expect((await tokenClient().run("models")).data).toMatchObject({ media: expect.arrayContaining([expect.objectContaining({ media: "image", off: true })]) });
+      expect(await completion()).toBeUndefined();
+      await button("Start creating").click();
+      await page.waitForSelector(".home-page");
+      await expect.poll(completion).toBe("done");
+
+      await page.goto(`${engine.url}/welcome?replay=1`);
+      await button("Continue").click();
+      await button("Continue").click();
+      await button("Done").click();
+      await page.waitForURL("**/settings/about");
+      expect(await completion()).toBe("done");
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  test("Home loads only its entry and active locale chunk, then lazily fetches route and language chunks on demand", async () => {
+    buildWeb();
     const cookie = await signIn();
     const putUi = await fetch(`${engine.url}/v1/ui`, {
       method: "PUT",

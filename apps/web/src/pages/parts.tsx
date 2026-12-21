@@ -5,7 +5,8 @@ import { BrandLogo } from "../brand/brand-logo.tsx";
 import { isLocal, reconnectEngine, useEngineConnection, useGenerating } from "../engine.ts";
 import { useCopied } from "../clipboard.ts";
 import { t } from "../i18n.ts";
-import { Check, Copy, TriangleAlert } from "../icons.ts";
+import { Check, Copy, ExternalLink, TriangleAlert } from "../icons.ts";
+import type { AgentRow } from "./settings-agents.tsx";
 import { Button, Empty, IconButton, Spinner } from "../ui/index.ts";
 
 /** "2 generating", while paid jobs run anywhere. */
@@ -51,6 +52,26 @@ export function CopyCommand({ command }: { command: string }) {
       <IconButton size="sm" className={copied ? "is-copied" : undefined} label={copied ? t("common.copied") : t("common.copy")} onClick={() => void copy(command)}>
         {copied ? <Check size="md" /> : <Copy size="md" />}
       </IconButton>
+    </div>
+  );
+}
+
+/** A program set in Settings may not be on the PATH: sign in with it. */
+export function agentSignInCommand(agent: AgentRow) {
+  return agent.programSet ? agent.install?.signIn.replace(/^\S+/, agent.programSet) : agent.install?.signIn;
+}
+
+export function AgentInstall({ title, install }: { title: string; install: NonNullable<AgentRow["install"]> }) {
+  return (
+    <div className="agent-install-row">
+      <div className="agent-install-head">
+        <strong>{title}</strong>
+        <a href={install.url} target="_blank" rel="noreferrer">
+          {t("chat.installGuide")}
+          <ExternalLink size="sm" />
+        </a>
+      </div>
+      <CopyCommand command={install.command} />
     </div>
   );
 }
