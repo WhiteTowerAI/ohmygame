@@ -1139,6 +1139,31 @@ test("canvas edit stages asset writes atomically, rejects malformed edits, sprea
   const afterUndo = (await board()).data.board!.nodes.find((node) => node.id === "hero")!;
   expect(afterUndo.title).toBe("Old title");
   expect(afterUndo.data.assetId).toBe("generated-asset-1");
+
+  // Audio starts without params. Undoing its first setting must leave another editor's later settings intact.
+  await edit([
+    { op: "add", id: "sound", type: "audio" },
+    { op: "add", id: "unset", type: "audio" },
+    { op: "add", id: "empty", type: "audio", data: { params: {} } },
+  ]);
+  const timed = await edit(["sound", "unset", "empty"].map((id) => ({ op: "update", id, data: { params: { seconds: 4 } } })));
+  await edit([
+    { op: "update", id: "sound", data: { params: { loop: true } } },
+    { op: "update", id: "unset", title: "Rain" },
+    { op: "update", id: "empty", title: "Thunder" },
+  ]);
+  const undone = await edit((timed.data as { undo: unknown[] }).undo);
+  const sounds = (await board()).data.board!.nodes;
+  expect(sounds.find((node) => node.id === "sound")!.data.params).toEqual({ loop: true });
+  expect(sounds.find((node) => node.id === "unset")!.data).not.toHaveProperty("params");
+  expect(sounds.find((node) => node.id === "empty")!.data.params).toEqual({});
+  // A setting added between undo and redo must survive too.
+  await edit([{ op: "update", id: "unset", data: { params: { loop: true } } }]);
+  await edit((undone.data as { undo: unknown[] }).undo);
+  const redone = (await board()).data.board!.nodes;
+  for (const id of ["sound", "unset"]) {
+    expect(redone.find((node) => node.id === id)!.data.params).toEqual({ seconds: 4, loop: true });
+  }
 });
 
 test("canvas_import references large in-project files without hitting the 200 MB copy cap", async () => {

@@ -56,10 +56,16 @@ function revertRecord(current: Json, expected: Json, before: Json): Json {
   const keys = new Set([...Object.keys(expected), ...Object.keys(before)]);
   for (const key of keys) {
     if (isDeepStrictEqual(before[key], expected[key])) continue;
-    if (isObject(before[key]) && isObject(expected[key]) && isObject(next[key])) {
-      next[key] = revertRecord(next[key], expected[key], before[key]);
-    } else if (Object.hasOwn(before, key)) {
-      next[key] = structuredClone(before[key]);
+    const existed = Object.hasOwn(before, key);
+    // A container created or removed by this edit may now hold another editor's fields.
+    const prior = existed ? before[key] : {};
+    const applied = Object.hasOwn(expected, key) ? expected[key] : {};
+    if (isObject(prior) && isObject(applied) && isObject(next[key])) {
+      const restored = revertRecord(next[key], applied, prior);
+      if (existed || Object.keys(restored).length) next[key] = restored;
+      else delete next[key];
+    } else if (existed) {
+      next[key] = structuredClone(prior);
     } else {
       delete next[key];
     }
