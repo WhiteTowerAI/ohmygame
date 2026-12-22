@@ -256,9 +256,7 @@ export function PublishDialog({
   if (user === null)
     return (
       <Dialog open onClose={close} size="sm" className="publish-dialog" title={t("signIn.title")}>
-        <div className="share-sign-in">
-          <SignInForm />
-        </div>
+        <SignInForm />
       </Dialog>
     );
   if (!preview || user === undefined)

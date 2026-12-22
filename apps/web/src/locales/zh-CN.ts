@@ -143,7 +143,6 @@ const zhCN: typeof en = {
   },
   signIn: {
     title: "登录 OhMyGame",
-    close: "关闭登录",
     description: "登录后可以发布游戏。",
     completeInBrowser: "请在浏览器中完成 {{provider}} 登录。",
     continueWith: "使用 {{provider}} 继续",

@@ -142,7 +142,6 @@ export default {
   },
   signIn: {
     title: "Sign in to OhMyGame",
-    close: "Close sign in",
     description: "Sign in to publish games.",
     completeInBrowser: "Complete {{provider}} sign-in in your browser.",
     continueWith: "Continue with {{provider}}",
