@@ -51,6 +51,16 @@ export function linuxMuslTarget(platform: NodeJS.Platform, arch: string): string
   return undefined;
 }
 
+/** Checks via `rustup` (when available) that `target` is installed before compiling a musl Linux CLI binary. */
+export function ensureRustTarget(target: string, probe: () => { status: number | null; stdout?: string } = () => spawnSync("rustup", ["target", "list", "--installed"], { encoding: "utf8" })): void {
+  const result = probe();
+  if (result.status !== 0) return;
+  const installed = new Set((result.stdout ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+  if (!installed.has(target)) {
+    throw new Error(`Rust target ${target} is not installed. Run \`rustup target add ${target}\` and retry.`);
+  }
+}
+
 /** Verifies that a packaged Linux ELF64 binary has no `PT_INTERP` dynamic linker (i.e. is statically linked). */
 export function assertStaticElf(file: string): void {
   const bytes = readFileSync(file);
@@ -115,8 +125,12 @@ async function main() {
 
   step("Building the web UI and the CLI");
   run("bun", ["run", "build:web"]);
-  if (cliTarget) run("cargo", ["build", "--release", "--manifest-path", "crates/omg/Cargo.toml", "--target", cliTarget]);
-  else run("bun", ["run", "build:cli"]);
+  if (cliTarget) {
+    ensureRustTarget(cliTarget);
+    run("cargo", ["build", "--release", "--manifest-path", "crates/omg/Cargo.toml", "--target", cliTarget]);
+  } else {
+    run("bun", ["run", "build:cli"]);
+  }
 
   rmSync(root, { recursive: true, force: true });
   mkdirSync(path.join(root, "bin"), { recursive: true });

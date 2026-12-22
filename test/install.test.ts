@@ -6,9 +6,9 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { createTarGz, TAR } from "../packages/engine/src/core/process.ts";
+import { createTarGz, linuxTarOwnerFlags, TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { assertNoSourceMaps, assertStaticElf, linuxMuslTarget, noSourceMaps } from "../scripts/package.ts";
+import { assertNoSourceMaps, assertStaticElf, ensureRustTarget, linuxMuslTarget, noSourceMaps } from "../scripts/package.ts";
 import { macBundleVersion, type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
@@ -494,6 +494,15 @@ describe("scripts/package.ts, sourcemap exclusion", () => {
     expect(linuxMuslTarget("linux", "arm64")).toBe("aarch64-unknown-linux-musl");
     expect(linuxMuslTarget("darwin", "arm64")).toBeUndefined();
     expect(linuxMuslTarget("win32", "x64")).toBeUndefined();
+
+    expect(linuxTarOwnerFlags("tar (GNU tar) 1.35\n")).toEqual(["--owner=0", "--group=0", "--numeric-owner"]);
+    expect(linuxTarOwnerFlags("bsdtar 3.7.4 - libarchive 3.7.4\n")).toEqual(["--uid", "0", "--gid", "0", "--uname", "", "--gname", ""]);
+    expect(linuxTarOwnerFlags("tar (busybox) 1.36.1\n")).toEqual([]);
+    expect(linuxTarOwnerFlags("")).toEqual([]);
+
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: 0, stdout: "x86_64-unknown-linux-gnu\nx86_64-unknown-linux-musl\n" }))).not.toThrow();
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: 0, stdout: "x86_64-unknown-linux-gnu\n" }))).toThrow(/rustup target add x86_64-unknown-linux-musl/);
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: null }))).not.toThrow();
 
     const makeElf = (programHeaderTypes: number[]): Buffer => {
       const phoff = 64;

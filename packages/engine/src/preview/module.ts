@@ -267,37 +267,49 @@ export class Previews {
         request,
       }).catch(() => response.destroy());
     };
-    const server = createServer(handle);
-    const servers: Server[] = [server];
-    let host = address;
-    let port: number;
     if (address === "localhost") {
-      try {
-        port = await listenHttp(server, "localhost");
-        // `localhost` resolves to both 127.0.0.1 and ::1 on dual-stack hosts, while Node binds only one family.
-        // Bind the sibling loopback address on the same port (best-effort) so IPv4- and IPv6-only clients
-        // (such as `curl` in Linux containers) both reach `http://localhost:<port>/`.
-        const bound = (server.address() as AddressInfo | null)?.address;
-        const sibling = bound === "127.0.0.1" ? "::1" : bound === "::1" ? "127.0.0.1" : undefined;
-        if (sibling) {
-          const companion = createServer(handle);
-          try {
-            await listenHttp(companion, sibling, port);
-            servers.push(companion);
-          } catch {
-            // Single-stack host or port already busy on the other family: keep the primary listener.
-          }
+      // `localhost` resolves to both 127.0.0.1 and ::1 on dual-stack hosts, while Node binds only one family.
+      // Bind the sibling loopback address on the same port so IPv4- and IPv6-only clients (such as `curl` in Linux
+      // containers) both reach `http://localhost:<port>/`. Retry with a fresh port on EADDRINUSE so a busy sibling
+      // address never silently routes one family to a different local service.
+      let lastCollision: unknown;
+      for (let attempt = 0; attempt < MAX_LOCALHOST_BIND_ATTEMPTS; attempt++) {
+        const primary = createServer(handle);
+        let port: number;
+        try {
+          port = await listenHttp(primary, "localhost");
+        } catch (cause) {
+          const code = (cause as NodeJS.ErrnoException).code;
+          if (!code || !UNSUPPORTED_FAMILY_CODES.has(code)) throw cause;
+          const fallback = createServer(handle);
+          port = await listenHttp(fallback, "127.0.0.1");
+          return { servers: [fallback], url: `http://${formatHost("127.0.0.1", port)}/` };
         }
-      } catch (cause) {
-        const code = (cause as NodeJS.ErrnoException).code;
-        if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT" && code !== "ENOTFOUND") throw cause;
-        host = "127.0.0.1";
-        port = await listenHttp(server, host);
+        const bound = (primary.address() as AddressInfo | null)?.address;
+        const sibling = bound === "127.0.0.1" ? "::1" : bound === "::1" ? "127.0.0.1" : undefined;
+        if (!sibling) return { servers: [primary], url: `http://${formatHost("localhost", port)}/` };
+        const companion = createServer(handle);
+        try {
+          await listenHttp(companion, sibling, port);
+          return { servers: [primary, companion], url: `http://${formatHost("localhost", port)}/` };
+        } catch (cause) {
+          const code = (cause as NodeJS.ErrnoException).code;
+          if (code && UNSUPPORTED_FAMILY_CODES.has(code)) {
+            return { servers: [primary], url: `http://${formatHost("localhost", port)}/` };
+          }
+          await stop({ servers: [primary], url: "" });
+          if (code === "EADDRINUSE" || code === "EACCES") {
+            lastCollision = cause;
+            continue;
+          }
+          throw cause;
+        }
       }
-    } else {
-      port = await listenHttp(server, address);
+      throw lastCollision;
     }
-    return { servers, url: `http://${formatHost(host, port)}/` };
+    const server = createServer(handle);
+    const port = await listenHttp(server, address);
+    return { servers: [server], url: `http://${formatHost(address, port)}/` };
   }
 
   /** On the network, only paired devices, and only at this address (not another name resolving here). */
@@ -333,6 +345,9 @@ export class Previews {
     if (this.#lan?.address()) await Promise.all([...this.#servers.keys()].map((root) => this.#openOnLan(root).catch(() => {})));
   }
 }
+
+const MAX_LOCALHOST_BIND_ATTEMPTS = 8;
+const UNSUPPORTED_FAMILY_CODES = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "ENOTFOUND"]);
 
 function stop({ servers }: Listening): Promise<void> {
   return Promise.all(
