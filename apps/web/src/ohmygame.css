@@ -6121,7 +6121,7 @@ button {
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
 }
-.canvas-media-empty span {
+.canvas-media-empty > span {
   font-size: var(--text-xs);
 }
 .canvas-media-generation {

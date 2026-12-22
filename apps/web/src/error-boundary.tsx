@@ -53,21 +53,23 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     console.error(this.props.label ? `[ErrorBoundary:${this.props.label}]` : "[ErrorBoundary]", error, componentStack);
   }
 
+  private startRecovery(error: Error, componentStack: string | undefined, force: boolean): boolean {
+    const recovering = recoverChunkLoad({
+      force,
+      onFailed: () => {
+        if (!this.mounted || !this.state.reloading) return;
+        this.setState({ reloading: false });
+        if (!force) this.report(error, componentStack);
+      },
+    });
+    if (!recovering) return false;
+    this.setState({ reloading: true, ...(componentStack ? { componentStack } : {}) });
+    return true;
+  }
+
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     const componentStack = info.componentStack ?? undefined;
-    if (isChunkLoadError(error)) {
-      const recovering = recoverChunkLoad({
-        onFailed: () => {
-          if (!this.mounted || !this.state.reloading) return;
-          this.setState({ reloading: false });
-          this.report(error, componentStack);
-        },
-      });
-      if (recovering) {
-        this.setState({ reloading: true, ...(componentStack ? { componentStack } : {}) });
-        return;
-      }
-    }
+    if (isChunkLoadError(error) && this.startRecovery(error, componentStack, false)) return;
     if (componentStack) this.setState({ componentStack });
     this.report(error, componentStack);
   }
@@ -88,7 +90,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   private retry = (): void => {
     if (this.state.error && isChunkLoadError(this.state.error)) {
-      location.reload();
+      this.startRecovery(this.state.error, this.state.componentStack, true);
       return;
     }
     this.clear();

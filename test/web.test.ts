@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { freshId } from "../apps/web/src/fresh-id.ts";
-import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest, type ChunkRecoveryTarget } from "../apps/web/src/chunk-recovery.ts";
+import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest } from "../apps/web/src/chunk-recovery.ts";
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
@@ -125,7 +125,7 @@ describe("web UI", () => {
     writeFileSync(path.join(home, "app", "index.html"), readFileSync(path.join(import.meta.dirname, "../apps/web/index.html"), "utf8"));
     const browser = await launchBrowser();
     try {
-      const page = await browser.newPage({ colorScheme: "light" });
+      const page = await browser.newPage({ colorScheme: "light", locale: "zh-CN" });
       // Every value data-appearance takes, from before the page's own scripts. (Strings: these tests have no DOM types.)
       await page.addInitScript({
         content: `window.seen = []; new MutationObserver(() => window.seen.push(document.documentElement.dataset.appearance)).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-appearance"] });`,
@@ -133,9 +133,11 @@ describe("web UI", () => {
       const seen = () => page.evaluate("window.seen") as Promise<string[]>;
       await page.goto(`${engine.url}/login`);
       expect(await seen()).toEqual(["light"]);
-      await page.evaluate(`localStorage.setItem("omg.appearance", "dark")`);
+      expect(await page.evaluate(`document.documentElement.lang`)).toBe("zh-CN");
+      await page.evaluate(`localStorage.setItem("omg.appearance", "dark"); localStorage.setItem("omg.language", "en")`);
       await page.reload();
       expect(await seen()).toEqual(["dark"]);
+      expect(await page.evaluate(`document.documentElement.lang`)).toBe("en");
       // Headless `omg plugin shot` ignores persisted appearance/palette choices so Playwright's colorScheme stays authoritative.
       await page.evaluate(`localStorage.setItem("omg.palette", "warm")`);
       await page.goto(`${engine.url}/shot/plugin/demo/panel`);
@@ -1082,11 +1084,14 @@ describe("web UI", () => {
       await row("Gemini Image").getByText("Add key").waitFor();
 
       // An audio key enables assets but is not a connection for the game agent.
+      // Wrap the Save button's label before clicking so inserting its conditional spinner exercises Button text resilience.
       await page.getByRole("radio", { name: "Audio" }).click();
       await row("ElevenLabs").getByText("Add key").click();
       await page.getByLabel("API key", { exact: true }).fill("test-audio");
+      await wrapButtonText('.onboarding-key-form button[type="submit"]');
       await button("Save").click();
       await row("ElevenLabs").getByText("Ready").waitFor();
+      expect(pageErrors).toEqual([]);
       await button("Enter OhMyGame").waitFor();
       await images.click();
 
@@ -1350,10 +1355,10 @@ void initLanguage().then(() => {
 });
 `,
     );
-    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--outdir", path.join(home, "app", "assets")], { cwd: webRoot, stdio: "pipe" });
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--outdir", path.join(home, "app", "assets")], { cwd: webRoot, stdio: "pipe" });
     writeFileSync(
       path.join(home, "app", "index.html"),
-      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];"}}</script></head><body><div id="root"></div><script type="module" src="/assets/chunk-entry.js"></script></body></html>`,
+      `<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/assets/chunk-entry.js"></script></body></html>`,
     );
 
     const browser = await launchBrowser();
@@ -1680,7 +1685,7 @@ test("web IDs work without randomUUID and keep distinct prefixes for canvas copi
   }
 });
 
-test("chunk recovery detects dynamic-import errors, probes past transient 503s, enforces cooldown, and keeps preload rejections intact", async () => {
+test("chunk recovery probes past transient 503s, bounds hangs, requires persisted cooldown, and supports forced retry", async () => {
   expect(isChunkLoadError(new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1:4321/assets/settings-abc.js"))).toBe(true);
   expect(isChunkLoadError(new TypeError("Importing a module script failed."))).toBe(true);
   expect(isChunkLoadError(new TypeError("error loading dynamically imported module: http://127.0.0.1/assets/x.js"))).toBe(true);
@@ -1694,10 +1699,11 @@ test("chunk recovery detects dynamic-import errors, probes past transient 503s, 
     getItem: (key: string) => backing.get(key) ?? null,
     setItem: (key: string, value: string) => void backing.set(key, value),
   };
+  const okFetch = (async () => new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })) as unknown as typeof fetch;
   let now = 10_000;
   let reloads = 0;
   let probeCount = 0;
-  const fetchFn = (async () => {
+  const flakyFetch = (async () => {
     probeCount++;
     if (probeCount < 3) return new Response("temporarily unavailable", { status: 503, headers: { "content-type": "text/plain" } });
     return new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
@@ -1705,20 +1711,30 @@ test("chunk recovery detects dynamic-import errors, probes past transient 503s, 
 
   resetChunkRecoveryForTest();
   // Retries past transient 503 responses during an in-place update, then reloads once HTML is back.
-  expect(recoverChunkLoad({ storage, fetchFn, reload: () => { reloads++; }, now: () => now, sleep: async () => {}, probeAttempts: 4 })).toBe(true);
+  expect(recoverChunkLoad({ storage, fetchFn: flakyFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {}, probeAttempts: 4 })).toBe(true);
   // A concurrent failure in the same page load joins the active recovery instead of starting a second probe.
-  expect(recoverChunkLoad({ storage, fetchFn, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  expect(recoverChunkLoad({ storage, fetchFn: flakyFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(probeCount).toBe(3);
   expect(reloads).toBe(1);
 
-  // A subsequent load within the cooldown window refuses to loop.
+  // A subsequent load within the cooldown window refuses to loop; manual force retry bypasses cooldown while still probing.
   resetChunkRecoveryForTest();
   now += 5_000;
-  expect(recoverChunkLoad({ storage, fetchFn, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(false);
-  expect(reloads).toBe(1);
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(false);
+  expect(recoverChunkLoad({ force: true, storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(2);
 
-  // After cooldown expires, exhausted probes notify onFailed instead of reloading into a broken 503 page.
+  // Clock rollback does not permanently lock out automatic recovery.
+  resetChunkRecoveryForTest();
+  now -= 10_000;
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(3);
+
+  // Exhausted probes notify onFailed WITHOUT burning the cooldown, so recovery still works once the engine returns.
+  resetChunkRecoveryForTest();
   now += 20_000;
   let failed = 0;
   const downFetch = (async () => new Response("unavailable", { status: 503, headers: { "content-type": "text/plain" } })) as unknown as typeof fetch;
@@ -1735,34 +1751,96 @@ test("chunk recovery detects dynamic-import errors, probes past transient 503s, 
   ).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 10));
   expect(failed).toBe(1);
-  expect(reloads).toBe(1);
+  expect(reloads).toBe(3);
+  // Immediately afterward, engine is back: automatic recovery succeeds because the failed attempt did not consume cooldown.
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(4);
 
-  // installChunkRecovery leaves vite:preloadError defaultPrevented=false so import() rejects instead of resolving undefined,
-  // while preventing unhandledrejection noise for chunk errors when recovery is claimed.
+  // Hanging probe aborts via probeTimeoutMs and notifies onFailed instead of leaving the UI stuck.
+  resetChunkRecoveryForTest();
   now += 20_000;
-  const listeners = new Map<string, Set<(event: Event) => void>>();
-  const target: ChunkRecoveryTarget = {
-    addEventListener: (type, fn) => {
-      const set = listeners.get(type) ?? new Set();
-      set.add(fn);
-      listeners.set(type, set);
-    },
-    removeEventListener: (type, fn) => {
-      listeners.get(type)?.delete(fn);
-    },
-  };
-  const stop = installChunkRecovery(target, { storage, fetchFn: async () => new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } }), reload: () => { reloads++; }, now: () => now, sleep: async () => {} });
-  try {
-    const preloadEvent = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
-      payload: new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1/assets/a.js"),
-    });
-    for (const fn of listeners.get("vite:preloadError") ?? []) fn(preloadEvent);
-    expect(preloadEvent.defaultPrevented).toBe(false);
+  let aborted = 0;
+  const hangingFetch = ((_url: string, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        aborted++;
+        reject(new Error("aborted"));
+      });
+    })) as unknown as typeof fetch;
+  expect(
+    recoverChunkLoad({
+      storage,
+      fetchFn: hangingFetch,
+      reload: () => { reloads++; },
+      now: () => now,
+      sleep: async () => {},
+      probeAttempts: 1,
+      probeTimeoutMs: 25,
+      maxDurationMs: 100,
+      onFailed: () => { failed++; },
+    }),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(aborted).toBe(1);
+  expect(failed).toBe(2);
+  expect(reloads).toBe(4);
 
+  // Broken, blocked, or silently no-op storage refuses automatic reload so restricted webviews cannot enter a reload loop.
+  for (const badStorage of [
+    { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } },
+    { getItem: () => null, setItem: () => {} },
+  ]) {
+    resetChunkRecoveryForTest();
+    now += 20_000;
+    expect(
+      recoverChunkLoad({
+        storage: badStorage,
+        fetchFn: okFetch,
+        reload: () => { reloads++; },
+        now: () => now,
+        sleep: async () => {},
+        onFailed: () => { failed++; },
+      }),
+    ).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  expect(failed).toBe(4);
+  expect(reloads).toBe(4);
+
+  // A probe that resolves after maxDurationMs has already elapsed is rejected instead of reloading late.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  const lateFetch = (async () => {
+    now += 500;
+    return new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } });
+  }) as unknown as typeof fetch;
+  expect(
+    recoverChunkLoad({
+      storage,
+      fetchFn: lateFetch,
+      reload: () => { reloads++; },
+      now: () => now,
+      sleep: async () => {},
+      probeAttempts: 1,
+      maxDurationMs: 100,
+      onFailed: () => { failed++; },
+    }),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(failed).toBe(5);
+  expect(reloads).toBe(4);
+
+  // installChunkRecovery handles unhandled chunk rejections using native EventTarget while ignoring unrelated errors.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  const target = new EventTarget();
+  const stop = installChunkRecovery(target, { storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} });
+  try {
     const rejectionEvent = Object.assign(new Event("unhandledrejection", { cancelable: true }), {
       reason: new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1/assets/a.js"),
     });
-    for (const fn of listeners.get("unhandledrejection") ?? []) fn(rejectionEvent);
+    target.dispatchEvent(rejectionEvent);
     expect(rejectionEvent.defaultPrevented).toBe(true);
   } finally {
     stop();

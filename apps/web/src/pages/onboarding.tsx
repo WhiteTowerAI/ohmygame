@@ -317,11 +317,9 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
 
       <footer className="onboarding-footer">
         <Button key={step} variant={step === "connect" && !ready ? "secondary" : "primary"} className="onboarding-cta" onClick={next} disabled={saving}>
-          <span>
-            {media
-              ? replaying ? t("common.done") : ready ? t("onboarding.start") : t("onboarding.enter")
-              : step === "connect" && !ready ? t("onboarding.skip") : t("onboarding.continue")}
-          </span>
+          {media
+            ? replaying ? t("common.done") : ready ? t("onboarding.start") : t("onboarding.enter")
+            : step === "connect" && !ready ? t("onboarding.skip") : t("onboarding.continue")}
           {!media ? <ArrowRight size="sm" aria-hidden="true" /> : null}
         </Button>
         <span className="onboarding-progress" role="progressbar" aria-label={t("onboarding.gettingStarted")} aria-valuemin={1} aria-valuemax={STEPS.length} aria-valuenow={STEPS.indexOf(step) + 1}>

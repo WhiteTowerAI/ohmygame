@@ -14,7 +14,6 @@ import "./ohmygame.css";
 import "./app.css";
 
 followAppearance();
-installChunkRecovery();
 watchFocusModality();
 // Opened at Home: the last project instead, when Settings › General asks for it (only as the page loads).
 const start = location.pathname === "/" ? startPath() : undefined;
@@ -41,7 +40,9 @@ function Localized() {
 }
 
 // Start redeeming `/login#<code>` in parallel with fetching the active locale chunk so cold sign-in avoids a serial round trip.
-if (location.pathname === "/login") void preflightLogin();
+const loginFlight = location.pathname === "/login" ? preflightLogin() : undefined;
+if (loginFlight) void loginFlight.finally(() => installChunkRecovery());
+else installChunkRecovery();
 
 void initLanguage().finally(() => {
   createRoot(document.getElementById("root")!).render(

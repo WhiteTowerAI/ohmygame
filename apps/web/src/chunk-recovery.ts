@@ -4,6 +4,8 @@ const RELOAD_KEY = "omg.chunkReloadAt";
 const RELOAD_COOLDOWN_MS = 15_000;
 const PROBE_ATTEMPTS = 6;
 const PROBE_DELAY_MS = 500;
+const PROBE_TIMEOUT_MS = 2_000;
+const MAX_DURATION_MS = 5_000;
 
 const CHUNK_LOAD_ERROR =
   /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS for|Loading(?: CSS)? chunk [\w-]+ failed/i;
@@ -27,7 +29,11 @@ export interface ChunkRecoveryOptions {
   cooldownMs?: number;
   probeAttempts?: number;
   probeDelayMs?: number;
+  probeTimeoutMs?: number;
+  maxDurationMs?: number;
   probeUrl?: string;
+  /** Explicit user retry bypasses the automatic cooldown while still checking HTML readiness first. */
+  force?: boolean;
   onFailed?: () => void;
 }
 
@@ -77,34 +83,57 @@ function readTimestamp(storage: ChunkRecoveryStorage | undefined): number {
   }
 }
 
-function writeTimestamp(storage: ChunkRecoveryStorage | undefined, value: number): void {
-  if (!storage) return;
+function writeTimestamp(storage: ChunkRecoveryStorage | undefined, value: number): boolean {
+  if (!storage) return false;
+  const encoded = String(value);
   try {
-    storage.setItem(RELOAD_KEY, String(value));
+    storage.setItem(RELOAD_KEY, encoded);
+    return storage.getItem(RELOAD_KEY) === encoded;
   } catch {
-    // Restricted webviews may block sessionStorage; the in-memory guard still deduplicates this page load.
+    return false;
   }
 }
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+async function probeHtml(fetchFn: typeof fetch, url: string, timeoutMs: number): Promise<boolean> {
+  const controller = typeof AbortController === "function" ? new AbortController() : undefined;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
+  try {
+    const response = await fetchFn(url, {
+      cache: "no-store",
+      headers: { accept: "text/html" },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    return response.ok && (response.headers.get("content-type") ?? "").toLowerCase().includes("text/html");
+  } catch {
+    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
  * Triggers a loop-safe reload after verifying the app shell responds with HTML (so an in-progress update's
  * transient 503 never replaces the page with plain text). Returns `true` when recovery is claimed or already
- * running; returns `false` if a reload already ran within the cooldown window.
+ * running; returns `false` if a reload already ran within the cooldown window or cooldown storage is unavailable.
  */
 export function recoverChunkLoad(options: ChunkRecoveryOptions = {}): boolean {
   if (reloading) {
     if (options.onFailed) failureListeners.add(options.onFailed);
     return true;
   }
+  const force = Boolean(options.force);
   const now = options.now ?? Date.now;
   const cooldownMs = options.cooldownMs ?? RELOAD_COOLDOWN_MS;
   const storage = options.storage ?? defaultStorage();
-  const last = readTimestamp(storage);
-  if (Number.isFinite(last) && now() - last < cooldownMs) return false;
+  if (!force) {
+    if (!storage) return false;
+    const last = readTimestamp(storage);
+    const elapsed = now() - last;
+    if (Number.isFinite(last) && elapsed >= 0 && elapsed < cooldownMs) return false;
+  }
 
-  writeTimestamp(storage, now());
   reloading = true;
   if (options.onFailed) failureListeners.add(options.onFailed);
 
@@ -114,23 +143,24 @@ export function recoverChunkLoad(options: ChunkRecoveryOptions = {}): boolean {
   const probeUrl = options.probeUrl ?? "/";
   const probeAttempts = Math.max(1, options.probeAttempts ?? PROBE_ATTEMPTS);
   const probeDelayMs = options.probeDelayMs ?? PROBE_DELAY_MS;
+  const probeTimeoutMs = Math.max(1, options.probeTimeoutMs ?? PROBE_TIMEOUT_MS);
+  const maxDurationMs = Math.max(1, options.maxDurationMs ?? MAX_DURATION_MS);
+  const deadline = now() + maxDurationMs;
 
   void (async () => {
     for (let attempt = 0; attempt < probeAttempts; attempt++) {
-      if (!fetchFn) {
-        reload();
-        return;
-      }
-      try {
-        const response = await fetchFn(probeUrl, { cache: "no-store", headers: { accept: "text/html" } });
-        if (response.ok && (response.headers.get("content-type") ?? "").toLowerCase().includes("text/html")) {
+      const remaining = deadline - now();
+      if (attempt > 0 && remaining <= 0) break;
+      const ready = !fetchFn || (await probeHtml(fetchFn, probeUrl, Math.max(1, Math.min(probeTimeoutMs, remaining))));
+      if (ready && now() <= deadline) {
+        if (force || writeTimestamp(storage, now())) {
           reload();
           return;
         }
-      } catch {
-        // Engine restarting or transiently unreachable; keep probing briefly before giving up.
+        break;
       }
-      if (attempt + 1 < probeAttempts) await sleep(probeDelayMs);
+      const left = deadline - now();
+      if (attempt + 1 < probeAttempts && left > 0) await sleep(Math.min(probeDelayMs, left));
     }
     reloading = false;
     const listeners = [...failureListeners];
@@ -142,28 +172,21 @@ export function recoverChunkLoad(options: ChunkRecoveryOptions = {}): boolean {
 }
 
 /**
- * Installs global listeners for Vite preload failures and unhandled dynamic-import rejections.
- * Deliberately does NOT preventDefault on `vite:preloadError` so failed `import()` calls reject with
- * their original chunk error (for ErrorBoundary handling) instead of resolving to `undefined`.
+ * Installs a global `unhandledrejection` listener for uncaught dynamic-import chunk failures.
+ * Optional imports with their own `catch` fallbacks (telemetry, locale fallback) stay untouched,
+ * while `React.lazy` route/panel failures are handled by `ErrorBoundary`.
  */
 export function installChunkRecovery(
   target: ChunkRecoveryTarget = globalThis as unknown as ChunkRecoveryTarget,
   options: ChunkRecoveryOptions = {},
 ): () => void {
-  const onPreloadError = (event: Event) => {
-    const payload = (event as Event & { payload?: unknown }).payload;
-    if (payload !== undefined && !isChunkLoadError(payload)) return;
-    recoverChunkLoad(options);
-  };
   const onUnhandledRejection = (event: Event) => {
     const reason = (event as Event & { reason?: unknown }).reason;
     if (!isChunkLoadError(reason)) return;
     if (recoverChunkLoad(options)) event.preventDefault();
   };
-  target.addEventListener("vite:preloadError", onPreloadError);
   target.addEventListener("unhandledrejection", onUnhandledRejection);
   return () => {
-    target.removeEventListener("vite:preloadError", onPreloadError);
     target.removeEventListener("unhandledrejection", onUnhandledRejection);
   };
 }

@@ -4875,7 +4875,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   font-weight: var(--weight-semibold);
 }
-.canvas-reference-mode span {
+.canvas-reference-mode > div > span {
   overflow: hidden;
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
