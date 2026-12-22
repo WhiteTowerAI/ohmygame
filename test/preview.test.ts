@@ -2086,6 +2086,13 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
         window.__messages = [];
         window.__chunks = [];
         window.__nextAudioContextMode = null;
+        // Keeps the recorder the bridge makes, so the test can ask it for the data it has so far.
+        window.MediaRecorder = class extends window.MediaRecorder {
+          constructor(...args) {
+            super(...args);
+            window.__recorder = this;
+          }
+        };
         const NativeAudioContext = window.AudioContext;
         if (NativeAudioContext) {
           window.AudioContext = class extends NativeAudioContext {
@@ -2142,7 +2149,8 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await page.evaluate(`window.__nextAudioContextMode = "blocked"`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
-      await page.waitForTimeout(300);
+      // A browser's first recorder can take over a second to give data: ask it until it does, or the recording is empty.
+      await page.waitForFunction(`(window.__recorder.requestData(), window.__messages.some((m) => m.type === "record-data" && m.size > 0))`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
       const videoOnly = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
