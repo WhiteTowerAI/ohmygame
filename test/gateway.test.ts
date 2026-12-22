@@ -808,17 +808,22 @@ describe("gateway races, caching, errors, and LAN locality", () => {
     expect((failedSub.data as { modelsError?: string }).modelsError).toMatch(/503/);
 
     // A stale aborted refresh returning a late 403 must not wipe models restored by a newer refresh.
+    let slow403Entered!: () => void;
+    const slow403Started = new Promise<void>((resolve) => {
+      slow403Entered = resolve;
+    });
     let releaseSlow403!: () => void;
     const slow403 = new Promise<void>((resolve) => {
       releaseSlow403 = resolve;
     });
-    let holdNext403 = true;
+    let holdNext403 = false;
     const baseFetch = flakyFetch;
     await engine.close();
     const raceFetch: typeof fetch = async (input, init) => {
       const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (target.includes("/relay/v1/models") && holdNext403) {
         holdNext403 = false;
+        slow403Entered();
         await slow403;
         return new Response(JSON.stringify({ error: { code: "subscription_required", message: "Subscription required" } }), {
           status: 403,
@@ -829,20 +834,26 @@ describe("gateway races, caching, errors, and LAN locality", () => {
     };
     failMode = "none";
     engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()], fetch: raceFetch });
-    const abortCtrl = new AbortController();
-    const abortedRun = client().run("gateway_status", { refresh: true }, { signal: abortCtrl.signal });
-    setTimeout(() => abortCtrl.abort(), 30);
-    await expect(abortedRun).rejects.toBeDefined();
+    try {
+      holdNext403 = true;
+      const abortCtrl = new AbortController();
+      const abortedRun = client().run("gateway_status", { refresh: true }, { signal: abortCtrl.signal });
+      await slow403Started;
+      abortCtrl.abort();
+      await expect(abortedRun).rejects.toBeDefined();
 
-    // Newer refresh succeeds while the stale 403 is still in flight.
-    await client().run("gateway_status", { refresh: true });
-    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }, { id: "gpt-5.4" }]);
+      // Newer refresh succeeds while the stale 403 is still in flight.
+      await client().run("gateway_status", { refresh: true });
+      expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }, { id: "gpt-5.4" }]);
 
-    // Now release the stale 403; Pi, media, and persisted models must remain intact.
-    releaseSlow403();
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }, { id: "gpt-5.4" }]);
-    expect(existsSync(path.join(home, "relay-models.json"))).toBe(true);
-    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+      // Now release the stale 403; Pi, media, and persisted models must remain intact.
+      releaseSlow403();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }, { id: "gpt-5.4" }]);
+      expect(existsSync(path.join(home, "relay-models.json"))).toBe(true);
+      expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+    } finally {
+      releaseSlow403();
+    }
   });
 });
