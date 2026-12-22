@@ -8,7 +8,6 @@ export default {
     clear: "Clear",
     close: "Close",
     back: "Back",
-    forward: "Forward",
     previous: "Previous",
     next: "Next",
     copied: "Copied",

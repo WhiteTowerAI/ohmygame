@@ -9,7 +9,6 @@ const zhCN: typeof en = {
     clear: "清除",
     close: "关闭",
     back: "返回",
-    forward: "前进",
     previous: "上一个",
     next: "下一个",
     copied: "已复制",
