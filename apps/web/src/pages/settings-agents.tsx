@@ -9,6 +9,7 @@ import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FileText, FolderOpen, Plug, RefreshCw, TriangleAlert } from "../icons.ts";
 import { displayModelName } from "../providers/icons.ts";
 import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
+import { describeAcpInitTimeout } from "./acp-error.ts";
 import { agentSignInCommand, CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
 import type { AgentLimit, ChatModel } from "@omg/protocol";
@@ -347,7 +348,13 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <AgentUsageRows limits={limits} agent={agent.name} />
         </Group>
       ) : null}
-      {agent.name !== "pi" && agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels key={`${agent.name}:${agent.program ?? ""}`} agent={agent.name} /> : null}
+      {agent.name !== "pi" && agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? (
+        <AgentModels
+          key={`${agent.name}:${agent.program ?? ""}`}
+          agent={agent}
+          onOpenTerminal={inShell() ? (command) => void run(() => shellInvoke("open_terminal", { command })) : undefined}
+        />
+      ) : null}
       {hasOptions ? (
         <Group title={t("settings.agentOptions")}>
           {agent.identifyAsOhMyGame !== undefined ? (
@@ -389,16 +396,35 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
   );
 }
 
+/** Renders a translated sentence with named `{{token}}` values wrapped in inline `<code>` tags. */
+function withInlineCode(key: string, values: Record<string, string>) {
+  const names = Object.keys(values);
+  const placeholders = Object.fromEntries(names.map((name, index) => [name, `\uE000${index}\uE000`]));
+  return t(key, placeholders)
+    .split(/\uE000(\d+)\uE000/)
+    .map((part, index) => (index % 2 === 1 ? <code key={index}>{values[names[Number(part)]!]}</code> : part));
+}
+
 /** Models offered by an agent (`omg chat models`), with a manual refresh button that bypasses the engine's cache. */
 const FEW_AGENT_MODELS = 8;
 
-function AgentModels({ agent }: { agent: string }) {
+function AgentModels({ agent, onOpenTerminal }: { agent: AgentRow; onOpenTerminal?: (command: string) => void }) {
   const [models, setModels] = useState<ChatModel[]>();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string>();
   const [showAll, setShowAll] = useState(false);
+  const [copiedCommand, setCopiedCommand] = useState(false);
+  const copiedTimer = useRef<number | undefined>(undefined);
   const seq = useRef(0);
+
+  useEffect(() => () => window.clearTimeout(copiedTimer.current), []);
+  const copyCommand = async (command: string) => {
+    if (!(await copyText(command))) return;
+    setCopiedCommand(true);
+    window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopiedCommand(false), 1800);
+  };
 
   const load = useCallback(
     async (refresh = false) => {
@@ -407,7 +433,7 @@ function AgentModels({ agent }: { agent: string }) {
       else setLoading(true);
       setError(undefined);
       try {
-        const data = (await engine.run("chat_models", { agent, ...(refresh ? { refresh: true } : {}) })).data as { models: ChatModel[] };
+        const data = (await engine.run("chat_models", { agent: agent.name, ...(refresh ? { refresh: true } : {}) })).data as { models: ChatModel[] };
         if (id !== seq.current) return;
         setModels(data.models);
       } catch (cause) {
@@ -420,7 +446,7 @@ function AgentModels({ agent }: { agent: string }) {
         }
       }
     },
-    [agent],
+    [agent.name],
   );
 
   useEffect(() => {
@@ -431,6 +457,25 @@ function AgentModels({ agent }: { agent: string }) {
 
   const list = models ?? [];
   const shown = showAll ? list : list.slice(0, FEW_AGENT_MODELS);
+  const initTimeout = error
+    ? describeAcpInitTimeout(error, t, {
+        title: agent.title,
+        updateCommand: agent.updateCommand,
+        signInCommand: agentSignInCommand(agent),
+      })
+    : undefined;
+  const actionCommand = initTimeout && isLocal() ? (initTimeout.updateCommand ?? initTimeout.signInCommand) : undefined;
+  const alertAction = actionCommand ? (
+    onOpenTerminal ? (
+      <Button size="sm" onClick={() => onOpenTerminal(actionCommand)}>
+        {t(initTimeout?.updateCommand ? "settings.agentUpdateRun" : "settings.agentSignInOpen")}
+      </Button>
+    ) : (
+      <Button size="sm" onClick={() => void copyCommand(actionCommand)}>
+        {copiedCommand ? t("common.copied") : t("common.copy")}
+      </Button>
+    )
+  ) : undefined;
   return (
     <Group
       title={t("settings.providerModelsTitle")}
@@ -440,7 +485,21 @@ function AgentModels({ agent }: { agent: string }) {
         </IconButton>
       }
     >
-      {error ? <Alert tone="danger" title={error} /> : null}
+      {initTimeout ? (
+        <Alert tone="danger" title={initTimeout.title} action={alertAction}>
+          {withInlineCode("settings.agentInitTimeoutBody", { command: initTimeout.command })}
+          {initTimeout.updateCommand && initTimeout.signInCommand ? (
+            <> {withInlineCode("settings.agentInitTimeoutFixBoth", { update: initTimeout.updateCommand, signIn: initTimeout.signInCommand })}</>
+          ) : initTimeout.updateCommand ? (
+            <> {withInlineCode("settings.agentInitTimeoutFixUpdate", { update: initTimeout.updateCommand })}</>
+          ) : initTimeout.signInCommand ? (
+            <> {withInlineCode("settings.agentInitTimeoutFixSignIn", { signIn: initTimeout.signInCommand })}</>
+          ) : null}
+          {initTimeout.output ? <> {withInlineCode("settings.agentInitTimeoutOutput", { output: initTimeout.output })}</> : null}
+        </Alert>
+      ) : error ? (
+        <Alert tone="danger" title={error} />
+      ) : null}
       {loading && !models ? (
         <div className="settings-row">
           <span className="settings-row-text">

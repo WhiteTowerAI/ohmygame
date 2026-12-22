@@ -22,6 +22,7 @@ import { stripChatDirectives } from "../markdown-blocks.ts";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
 import { Button, CategoryMark, Disclosure, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
+import { describeAcpInitTimeout } from "./acp-error.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
 import { type OpenFile } from "./project.tsx";
@@ -1737,6 +1738,7 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
   const hasDiagnostics = Boolean(item.diagnostics);
   const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
   const [title, hint] = ENDED[kind];
+  const acpInitTimeout = kind === "failed" ? describeAcpInitTimeout(item.text, t) : undefined;
   const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
   const scheduled = afterLimitScheduled;
   const limitReset = kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
@@ -1749,18 +1751,20 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
   const recovery: { label: string; to: string } | undefined =
     kind === "signedOut"
       ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
-      : kind === "failed" && /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(item.text)
-        ? { label: t("chat.openProviders"), to: "/settings/providers" }
-        : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(item.text)
-          ? { label: t("chat.openNetwork"), to: "/settings/network" }
-          : kind === "failed" && /isn't installed|could not run|program not found/i.test(item.text)
-            ? { label: t("chat.openAgents"), to: "/settings/agents" }
-            : undefined;
+      : kind === "failed" && acpInitTimeout
+        ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
+        : kind === "failed" && /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(item.text)
+          ? { label: t("chat.openProviders"), to: "/settings/providers" }
+          : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(item.text)
+            ? { label: t("chat.openNetwork"), to: "/settings/network" }
+            : kind === "failed" && /isn't installed|could not run|program not found/i.test(item.text)
+              ? { label: t("chat.openAgents"), to: "/settings/agents" }
+              : undefined;
   return (
     <div className="agent-error-card" role="alert">
       <div className="agent-error-head">
         <DangerCircle size="sm" aria-hidden="true" />
-        <strong>{t(title)}</strong>
+        <strong>{acpInitTimeout ? acpInitTimeout.title : t(title)}</strong>
         <span className="agent-error-spacer" />
         {!hasDiagnostics ? (
           <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
@@ -1768,12 +1772,12 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
           </Button>
         ) : null}
       </div>
-      {kind === "failed" ? (
+      {kind === "failed" && !acpInitTimeout ? (
         <p className="agent-error-preview" title={item.text}>
           {item.text.replace(/\s+/g, " ").trim()}
         </p>
       ) : null}
-      <p className="agent-error-text">{t(hint, { time: resets })}</p>
+      <p className="agent-error-text">{acpInitTimeout ? acpInitTimeout.summaryText : t(hint, { time: resets })}</p>
       {item.diagnostics ? (
         <ChatDiagnostics text={item.text} diagnostics={item.diagnostics} />
       ) : open ? (

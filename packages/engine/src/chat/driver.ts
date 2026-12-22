@@ -8,7 +8,8 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { envValue, execProgram, killProcessTree, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
+import { stripVTControlCharacters } from "node:util";
+import { envValue, execProgram, killProcessTree, type Lines, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatErrorDiagnostics, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { imageMime } from "../image/picture.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
@@ -479,17 +480,40 @@ export function agentQuestions(value: unknown, agent: "claude" | "codex"): ChatQ
 const STOP_GRACE_MS = 3_000;
 const REQUEST_TIMEOUT_MS = 60_000;
 
+function stripControlChars(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || (code >= 0x20 && code !== 0x7f)) out += text[i];
+  }
+  return out;
+}
+
+/** Strips ANSI escape codes and control characters from CLI output and condenses the last 3 non-empty lines. */
+export function cleanTerminalOutput(text: string, maxLength = 200): string | undefined {
+  const lines = stripControlChars(stripVTControlCharacters(text))
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (!lines.length) return undefined;
+  const joined = lines.slice(-3).join(" ");
+  return joined.length > maxLength ? `${joined.slice(0, maxLength - 1)}…` : joined;
+}
+
 /**
- * An agent's process, spoken to in JSON records a line each way. It keeps the end of what the agent says on stderr,
- * says once why it couldn't start or quit (or nothing, when it was closed), and fails the requests still waiting with it.
+ * An agent's process, spoken to in JSON records a line each way. It keeps the end of what the agent says on stderr
+ * (and non-JSON lines on stdout), says once why it couldn't start or quit (or nothing, when it was closed), and fails
+ * the requests still waiting with it.
  */
 export class AgentProcess {
   readonly child: ChildProcess;
   readonly exited: Promise<void>;
   readonly #title: string;
   readonly #pending = new Map<string | number, { resolve(result: Message): void; reject(error: Error): void }>();
+  readonly #stdoutLines: Lines;
   #closing = false;
   #stderr = "";
+  #stdout = "";
 
   constructor(child: ChildProcess, options: { title: string; notRun(cause: Error): string; record(record: Message): void; exited(why?: string): void }) {
     this.child = child;
@@ -498,7 +522,9 @@ export class AgentProcess {
     child.stderr!.on("data", (chunk: Buffer) => {
       this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
     });
-    readRecords(child.stdout!, options.record);
+    this.#stdoutLines = readRecords(child.stdout!, options.record, (line) => {
+      this.#stdout = (this.#stdout + "\n" + line).slice(-2_000);
+    });
     let failed = false;
     this.exited = new Promise((resolve) => {
       child.once("error", (cause) => {
@@ -514,7 +540,7 @@ export class AgentProcess {
           this.#failPending(`${this.#title} stopped.`);
           options.exited();
         } else {
-          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
+          const said = this.recentOutput();
           const why = `${this.#title} quit (${code ?? signal})${said ? `: ${said}` : "."}`;
           this.#failPending(why);
           options.exited(why);
@@ -526,6 +552,13 @@ export class AgentProcess {
 
   get closing(): boolean {
     return this.#closing;
+  }
+
+  /** Latest cleaned diagnostic lines printed on stderr or non-JSON stdout while the process ran. */
+  recentOutput(): string | undefined {
+    const trailing = this.#stdoutLines.pending().trim();
+    const stdout = trailing && !trailing.startsWith("{") ? `${this.#stdout}\n${trailing}` : this.#stdout;
+    return cleanTerminalOutput(this.#stderr) ?? cleanTerminalOutput(stdout);
   }
 
   write(record: Message): void {

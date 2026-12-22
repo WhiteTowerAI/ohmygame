@@ -1242,6 +1242,11 @@ export class Lines {
     if (start < text.length) this.#pieces.push(text.slice(start));
   }
 
+  /** Unterminated text buffered since the last "\n" (e.g. an interactive CLI prompt waiting without a newline). */
+  pending(): string {
+    return this.#pieces.join("").replace(/\r$/, "");
+  }
+
   /** The text is all there: a last line without "\n" is one too. */
   end(): void {
     if (this.#pieces.length) this.#take();
@@ -1254,14 +1259,15 @@ export class Lines {
   }
 }
 
-/** Calls `record` with each JSON record a program writes, one a line; lines that aren't one are skipped. */
-export function readRecords(stream: Readable, record: (record: Message) => void): void {
+/** Calls `record` with each JSON record a program writes, one a line; non-JSON lines go to `other` when given. */
+export function readRecords(stream: Readable, record: (record: Message) => void, other?: (line: string) => void): Lines {
   const decoder = new StringDecoder("utf8");
   const lines = new Lines((line) => {
     let parsed: Message;
     try {
       parsed = JSON.parse(line);
     } catch {
+      other?.(line);
       return;
     }
     record(parsed);
@@ -1271,4 +1277,5 @@ export function readRecords(stream: Readable, record: (record: Message) => void)
     lines.push(decoder.end());
     lines.end();
   });
+  return lines;
 }

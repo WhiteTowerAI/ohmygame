@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, chatApprovalInstructions, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, agentUpdateCommand, chatApprovalInstructions, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -20,6 +20,8 @@ import { isWithinPath, relativePath } from "../core/relative.ts";
 const PROTOCOL_VERSION = 1;
 /** How long an `omg` command the agent runs may wait for a person's answer or a job. */
 const TOOL_WAIT_S = 540;
+/** How long the initial ACP `initialize` handshake waits before diagnosing a hung or outdated local CLI. */
+const INIT_TIMEOUT_MS = 15_000;
 /** ACP's error for a session that needs signing in first. */
 const AUTH_REQUIRED = -32000;
 
@@ -33,10 +35,33 @@ const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in 
 /** The variable that says where an agent's program is, as OMG_CLAUDE does for Claude Code: OMG_OPENCODE for "opencode". */
 export const agentSetting = (id: string) => `OMG_${id.toUpperCase().replaceAll("-", "_")}`;
 
+/** Actionable error message when a local ACP CLI hangs without answering the initial `initialize` handshake. */
+export function acpInitializeTimeoutMessage(spec: AgentSpec, program?: string, output?: string): string {
+  const baseCommand = spec.command || (program ? path.basename(program) : spec.id);
+  const cliCommand = [baseCommand, ...(spec.args ?? [])].join(" ").trim();
+  const update = agentUpdateCommand(spec.id, program, spec.install) ?? spec.install?.update ?? spec.install?.command;
+  const signIn = spec.install?.signIn;
+  const steps =
+    update && signIn
+      ? ` Run \`${update}\` in a terminal to update it, then run \`${signIn}\` to sign in.`
+      : update
+        ? ` Run \`${update}\` in a terminal to update it.`
+        : signIn
+          ? ` Run \`${signIn}\` in a terminal to check and sign in.`
+          : "";
+  const said = output?.trim();
+  return (
+    `Local ${spec.title} CLI (\`${cliCommand}\`) timed out waiting for ACP initialize — the CLI installed on this computer may be outdated or waiting on a terminal prompt.` +
+    steps +
+    ` Reinstalling the OhMyGame plugin does not update the local CLI.` +
+    (said ? ` CLI output: ${said}` : "")
+  );
+}
+
 /** The driver for `spec`, an agent a plugin declares. `program` overrides where its program is (tests). */
 export function acpDriver(
   spec: AgentSpec,
-  options: { program?: string; plugin?: string; icon?: () => Promise<string | undefined> } = {},
+  options: { program?: string; plugin?: string; icon?: () => Promise<string | undefined>; initTimeoutMs?: number } = {},
 ): AgentDriver {
   const program = () => options.program ?? findProgram(spec.command!, process.env[agentSetting(spec.id)] || undefined);
   const args = spec.args ?? [];
@@ -53,22 +78,30 @@ export function acpDriver(
     program,
     version: () => programVersion(program(), ["--version"]),
     async models(start) {
-      return (await listed(program(), args, title, start, false)).models;
+      return (await listed(program(), args, spec, start, false, options.initTimeoutMs)).models;
     },
     async commands(start) {
-      return (await listed(program(), args, title, start, true)).commands;
+      return (await listed(program(), args, spec, start, true, options.initTimeoutMs)).commands;
     },
     start(start, sink) {
-      const child = spawnProgram(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
-      return new AcpSession(child, spec, start, sink);
+      const resolved = program();
+      const child = spawnProgram(resolved, args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+      return new AcpSession(child, spec, start, sink, false, options.initTimeoutMs, resolved);
     },
   };
 }
 
 /** What the agent offers in a session made only to ask, then closed (deleted when it can be): no model request. */
-async function listed(program: string, args: string[], title: string, start: Omit<StartOptions, "resume" | "fork" | "model">, needCommands: boolean): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
+async function listed(
+  program: string,
+  args: string[],
+  spec: AgentSpec,
+  start: Omit<StartOptions, "resume" | "fork" | "model">,
+  needCommands: boolean,
+  initTimeoutMs?: number,
+): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
   const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
-  const session = new AcpSession(child, { id: "list", title, driver: "acp" }, { ...start, mcp: [] }, QUIET, true);
+  const session = new AcpSession(child, spec, { ...start, mcp: [] }, QUIET, true, initTimeoutMs, program);
   try {
     await session.ready;
     const commands = needCommands ? (await session.commands()) ?? [] : [];
@@ -104,6 +137,8 @@ class AcpSession {
   readonly #spec: AgentSpec;
   readonly #start: StartOptions;
   readonly #sink: DriverSink;
+  readonly #initTimeoutMs: number;
+  readonly #program: string | undefined;
   /** Ids this process gives items: unique in the chat across processes. */
   readonly #prefix = randomBytes(3).toString("hex");
   /** Settles once the session is made, resumed or loaded; with what went wrong, if anything. */
@@ -153,10 +188,20 @@ class AcpSession {
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
 
-  constructor(child: ChildProcess, spec: AgentSpec, start: StartOptions, sink: DriverSink, listing = false) {
+  constructor(
+    child: ChildProcess,
+    spec: AgentSpec,
+    start: StartOptions,
+    sink: DriverSink,
+    listing = false,
+    initTimeoutMs = INIT_TIMEOUT_MS,
+    program?: string,
+  ) {
     this.#spec = spec;
     this.#start = start;
     this.#sink = sink;
+    this.#initTimeoutMs = initTimeoutMs;
+    this.#program = program;
     this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
     this.#commandsReady = new Promise((resolve) => {
       this.#resolveCommands = resolve;
@@ -178,10 +223,21 @@ class AcpSession {
   }
 
   async #open(listing: boolean): Promise<void> {
-    const init = await this.#request("initialize", {
-      protocolVersion: PROTOCOL_VERSION,
-      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
-      clientInfo: { name: "ohmygame", title: "OhMyGame", version: "1" },
+    const init = await this.#request(
+      "initialize",
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
+        clientInfo: { name: "ohmygame", title: "OhMyGame", version: "1" },
+      },
+      this.#initTimeoutMs,
+    ).catch((cause: unknown) => {
+      if (cause instanceof Error && cause.message === `${this.#spec.title} didn't answer initialize`) {
+        throw Object.assign(new Error(acpInitializeTimeoutMessage(this.#spec, this.#program, this.#process.recentOutput())), {
+          startupTimeout: true,
+        });
+      }
+      throw cause;
     });
     this.#capabilities = init.agentCapabilities ?? {};
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
@@ -502,7 +558,7 @@ class AcpSession {
         this.#busy = false;
         if (this.#gone) return;
         if (this.#stopped) return this.#sink.ended({ stopped: true });
-        const error = cause as Error & { code?: number; data?: unknown };
+        const error = cause as Error & { code?: number; data?: unknown; startupTimeout?: boolean };
         const detail =
           typeof error.data === "string"
             ? error.data
@@ -515,6 +571,11 @@ class AcpSession {
           ...(error.code !== undefined ? { code: String(error.code) } : {}),
           ...(detail ? { detail } : {}),
         };
+        if (error.startupTimeout) {
+          this.#sink.ended({ error: error.message, diagnostics });
+          void this.#process.close().catch(() => {});
+          return;
+        }
         const signIn = this.#spec.install?.signIn;
         if (error.code === AUTH_REQUIRED || /auth|sign.?in|log.?in|api key/i.test(error.message))
           return this.#sink.ended({
