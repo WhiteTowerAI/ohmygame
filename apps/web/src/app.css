@@ -338,6 +338,13 @@
   color: var(--color-text);
 }
 
+.file-content-meta {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .file-content-badge {
   flex: none;
   padding: 1px 6px;

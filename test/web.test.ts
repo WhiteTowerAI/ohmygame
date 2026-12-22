@@ -3698,6 +3698,8 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     createCoalescedLoader,
     createDeferredReloader,
     fileChangeTouchesPath,
+    hasPathPrefix,
+    reconcileSelectedPath,
     shouldReloadPluginBuilder,
     shouldReloadSkillContent,
     shouldReloadSkillStudio,
@@ -3809,6 +3811,61 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(fileChangeTouchesPath({ files: ["src/game.ts"] }, "src/game.ts")).toBe(true);
   expect(fileChangeTouchesPath({ files: ["src"] }, "src/game.ts")).toBe(true);
   expect(fileChangeTouchesPath({ truncated: true }, "src/game.ts")).toBe(true);
+
+  // Direct-open reconciliation detects newly created hidden roots and stale expanded hidden ancestors.
+  const visibleFiles = new Set(["src/main.ts", "index.html"]);
+  const hiddenRoots = new Set(["dist", "src/.tmp"]);
+  expect(hasPathPrefix("dist/open/README.html", hiddenRoots)).toBe(true);
+  expect(hasPathPrefix("dist2/open/README.html", hiddenRoots)).toBe(false);
+  expect(hasPathPrefix("src/.tmp/cache/a.txt", hiddenRoots)).toBe(true);
+  // Already visible in default scan -> no refresh needed.
+  expect(reconcileSelectedPath("src/main.ts", visibleFiles, hiddenRoots, new Map())).toEqual({ needsRootRefresh: false });
+  // Newly created top-level hidden folder not yet in `hiddenSet` -> trigger root scan once.
+  expect(reconcileSelectedPath("dist/open/README.html", visibleFiles, new Set(), new Map())).toEqual({ needsRootRefresh: true });
+  // Known hidden root not yet loaded -> normal lazy expansion handles it.
+  expect(reconcileSelectedPath("dist/open/README.html", visibleFiles, hiddenRoots, new Map())).toEqual({ needsRootRefresh: false });
+  // Expanded hidden root missing newly created subfolder -> reload that stale dir.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([["dist", { files: [{ path: "dist/index.html" }], folders: [] }]]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "dist" });
+  // Expanded hidden subfolder missing newly created file -> reload the deeper stale dir.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([
+        ["dist", { files: [], folders: ["dist/open"] }],
+        ["dist/open", { files: [], folders: [] }],
+      ]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "dist/open" });
+  // Expanded hidden subfolder already contains target -> no reload needed.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([
+        ["dist", { files: [], folders: ["dist/open"] }],
+        ["dist/open", { files: [{ path: "dist/open/README.html" }], folders: [] }],
+      ]),
+    ),
+  ).toEqual({ needsRootRefresh: false });
+  // Nested hidden folder skips non-hidden parent (`src`) when checking loaded lazy dirs.
+  expect(
+    reconcileSelectedPath(
+      "src/.tmp/sub/file.txt",
+      visibleFiles,
+      hiddenRoots,
+      new Map([["src/.tmp", { files: [], folders: [] }]]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "src/.tmp" });
 
   // Skill Studio and PluginBuilder filters skip unrelated changes while keeping renames, sandbox, and truncated updates.
   expect(shouldReloadSkillStudio({ files: ["README.md"] }, "skills")).toBe(false);

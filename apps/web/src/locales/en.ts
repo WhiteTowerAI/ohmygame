@@ -2369,6 +2369,7 @@ export default {
     dirTruncated: "More items not shown",
     readOnly: "Read-only",
     hiddenFile: "Hidden file",
+    showInTree: "Show in tree",
     gitFirstCommit: "Before the first commit",
     gitFailed: "Couldn't read Git changes",
     gitUnsupported: "Diff preview is unavailable for links and submodules.",
