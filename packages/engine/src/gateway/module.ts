@@ -23,6 +23,11 @@ import { readStored, writeStored } from "../core/stored.ts";
 import { mayOpenBrowser } from "../core/web.ts";
 import { OHMYGAME_PROVIDER, piProvider, readDisabledProviders, setPiProvider } from "../providers/custom.ts";
 
+/** True when the relay definitively rejected the account or subscription (401/402/403), rather than a transient failure. */
+export function isRelayRefusal(cause: unknown): boolean {
+  return cause instanceof EngineError && (cause.code === "auth_required" || (cause.code === "failed" && cause.retryable === false));
+}
+
 /** Where the gateway answers on the engine's address. */
 export const GATEWAY_PATH = "/gateway";
 /** The variable an agent the engine starts reads the gateway's key (the engine's token) from. */
@@ -777,7 +782,7 @@ export class Gateway {
    * GATEWAY_KEY_VARIABLE; signed out or unsubscribed, gone. When the relay can't be asked, previous models stay at the
    * new address. True when the models changed.
    */
-  async syncPi(home: string, engineUrl: string): Promise<boolean> {
+  async syncPi(home: string, engineUrl: string, options?: { signal?: AbortSignal; error?: unknown }): Promise<boolean> {
     const before = JSON.stringify(piProvider(home, OHMYGAME_PROVIDER)?.models ?? null);
     const beforeRelay = JSON.stringify(readSyncedModels(home));
     const generation = this.#generation;
@@ -794,10 +799,10 @@ export class Gateway {
     }
     let synced: RelayModel[] | undefined;
     try {
-      synced = (await this.models()).filter(isChatModel);
+      if (options?.error !== undefined) throw options.error;
+      synced = (await this.models(options?.signal)).filter(isChatModel);
     } catch (cause) {
-      const refused = cause instanceof EngineError && (cause.code === "auth_required" || (cause.code === "failed" && cause.retryable === false));
-      if (refused) {
+      if (isRelayRefusal(cause)) {
         if (!this.#isCurrent(cloud, user, generation)) return false;
         rmSync(path.join(home, RELAY_MODELS_FILE), { force: true });
         synced = undefined;
@@ -935,14 +940,14 @@ function subscriptionFingerprint(userId: string | undefined, sub: AccountSubscri
 
 export interface GatewayEntryOptions {
   openBrowser: (url: string) => boolean;
-  /** Re-syncs Pi and OhMyGame media entries after a subscription change or explicit refresh. */
-  refreshModels: () => Promise<void>;
+  /** Re-syncs Pi and OhMyGame media entries after a subscription change or explicit refresh. Returns false only on transient relay failures; throws when `strict` is set. */
+  refreshModels: (options?: { signal?: AbortSignal; strict?: boolean }) => Promise<boolean>;
 }
 
 export function gatewayEntries(gateway: Gateway, engineUrl: () => string, options: GatewayEntryOptions): Entry[] {
   let lastFingerprint: string | undefined;
   let lastGeneration = gateway.generation();
-  const maybeSyncFor = async (subscription: AccountSubscription | undefined, force = false) => {
+  const maybeSyncFor = async (subscription: AccountSubscription | undefined, force = false, signal?: AbortSignal) => {
     const generation = gateway.generation();
     if (lastGeneration !== generation) {
       lastGeneration = generation;
@@ -961,13 +966,14 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       const disagrees = modelsDisagree();
       changed = lastFingerprint === undefined ? disagrees : lastFingerprint !== next || disagrees;
     }
+    let synced = true;
     if (force || changed) {
       gateway.clearModels();
-      await options.refreshModels();
+      synced = await options.refreshModels({ signal });
     }
-    // Commit fingerprint only when the local model snapshot matches the subscription state, so transient relay errors retry on next read.
-    if (next !== undefined && gateway.generation() === generation) {
-      lastFingerprint = modelsDisagree() ? undefined : next;
+    // Commit fingerprint only when the relay sync succeeded and matches the subscription state, so transient relay errors retry on next read (including plan changes).
+    if (next !== undefined && gateway.generation() === generation && synced && !modelsDisagree()) {
+      lastFingerprint = next;
     }
   };
   return [
@@ -986,7 +992,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
         const subscription = input.reconcile
           ? await gateway.reconcile(context.signal)
           : await gateway.subscription(context.signal, { fresh: Boolean(input.refresh) });
-        await maybeSyncFor(subscription, Boolean(input.refresh));
+        await maybeSyncFor(subscription, Boolean(input.refresh), context.signal);
         const dashboardUrl = gateway.accountUrl();
         return {
           text: describeSubscription(subscription, dashboardUrl),
@@ -1108,7 +1114,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
           const msg = cloudErrorMessage(body);
           throw new EngineError("unavailable", `OhMyGame's cloud couldn't say the usage (${response.status}${msg ? `: ${msg}` : ""}).`);
         }
-        await maybeSyncFor(subscription, Boolean(input.refresh));
+        await maybeSyncFor(subscription, Boolean(input.refresh), context.signal);
         const { summary, pagination = { page, total: 0, total_pages: 1 } } = body.data;
         const logs: Usage["logs"] = (body.data.logs ?? []).map((log) => ({
           id: log.id,
@@ -1163,7 +1169,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       async run(input, context) {
         if (input.refresh) {
           gateway.clearModels();
-          await options.refreshModels();
+          await options.refreshModels({ signal: context.signal, strict: true });
         }
         const address = `${engineUrl()}${GATEWAY_PATH}/v1`;
         const models = await gateway.models(context.signal);

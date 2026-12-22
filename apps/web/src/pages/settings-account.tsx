@@ -128,7 +128,7 @@ function resetSubStore(nextUserId?: string): void {
 /** Fetches or revalidates the signed-in account's subscription and broadcasts it to all Settings pages. */
 export function refreshAccountSubscription(
   userId: string,
-  options: { refresh?: boolean; reconcile?: boolean; silent?: boolean; throwOnError?: boolean } = {},
+  options: { refresh?: boolean; reconcile?: boolean; silent?: boolean } = {},
 ): Promise<AccountSubscription | undefined> {
   if (subState.userId !== userId) {
     subSeq += 1;
@@ -158,10 +158,7 @@ export function refreshAccountSubscription(
       return data;
     })
     .catch((cause) => {
-      if (requestId !== subSeq || subState.userId !== userId) {
-        if (options.throwOnError) throw cause;
-        return undefined;
-      }
+      if (requestId !== subSeq || subState.userId !== userId) return undefined;
       if (errorCode(cause) === "not_found") {
         subState = { userId, subscription: undefined, fetchedAt: Date.now(), plansEpoch: plansCacheEpoch, error: undefined, unsupported: true, loading: false };
       } else {
@@ -174,7 +171,6 @@ export function refreshAccountSubscription(
         };
       }
       emitSubState();
-      if (options.throwOnError) throw cause;
       return undefined;
     })
     .finally(() => {
