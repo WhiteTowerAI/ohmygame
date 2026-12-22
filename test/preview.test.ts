@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -2155,7 +2155,8 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.evaluate(`window.__stopLate = window.startLateAudio()`);
-      await page.waitForTimeout(450);
+      // A machine's first recording with sound can take over 450 ms to start taking any: stop once its MP4 data lists a sound track.
+      await vi.waitFor(async () => expect(await page.evaluate(`new Blob(window.__chunks).text().then((data) => data.includes("soun"))`)).toBe(true), 15_000);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
       await page.evaluate(`window.__stopLate && window.__stopLate()`);
