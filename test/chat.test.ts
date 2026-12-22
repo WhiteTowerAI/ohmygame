@@ -1,7 +1,7 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -1197,7 +1197,9 @@ describe("chats", () => {
 
     // Commands/MCP tools skip pre-existing untouched files, empty files, playtest/browser/chats/.tmp screenshots,
     // and keep newly created assets (including .mov videos) and .ohmygame/media/ outputs.
-    const detail = [oldAsset, freshMedia, freshAsset, freshClip, emptyAsset, playShot, browserShot, chatUpload, tmpScratch].join("\n");
+    // A filename in tool output can exceed even Windows' extended path limit.
+    const tooLong = `assets/${"x".repeat(32_768)}.png`;
+    const detail = [oldAsset, tooLong, freshMedia, freshAsset, freshClip, emptyAsset, playShot, browserShot, chatUpload, tmpScratch].join("\n");
     expect(producedMediaFiles(project, { action: "command", target: "omg gen image hero" }, detail, now - 5_000, now)).toEqual([
       ".ohmygame/media/gen/hero.png",
       "assets/boss.png",
@@ -1393,7 +1395,7 @@ describe("chats", () => {
     const kept = reconcileMediaFiles(
       project,
       [
-        { id: "1", files: [raw, "assets/deleted.png", uniqueMedia] },
+        { id: "1", files: [raw, "assets/deleted.png", "assets/invalid\0name.png", uniqueMedia] },
         { id: "2", files: [saved, uniqueMedia, sameSizeDifferent] },
       ],
       cache,
@@ -2300,6 +2302,13 @@ describe("chats", () => {
     expect(readImageFiles(project, { action: "read", target: "assets/existing.png" })).toEqual(["assets/existing.png"]);
     expect(readImageFiles(project, { action: "read", target: "assets/icon.svg" })).toEqual(["assets/icon.svg"]);
     expect(readImageFiles(project, { action: "read", target: "assets/empty.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "assets/invalid\0name.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "assets/existing.png/child.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "assets/bad:name?.png" })).toEqual([]);
+    if (process.platform !== "win32") {
+      symlinkSync("loop.png", path.join(project, "assets/loop.png"));
+      expect(readImageFiles(project, { action: "read", target: "assets/loop.png" })).toEqual([]);
+    }
     expect(readImageFiles(project, { action: "read", target: "src/game.ts" })).toEqual([]);
     expect(readImageFiles(project, { action: "read", target: ".tmp/scratch.png" })).toEqual([]);
     expect(readImageFiles(project, { action: "read", target: ".ohmygame/chats/c1/a.png" })).toEqual([]);

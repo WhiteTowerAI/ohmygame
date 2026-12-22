@@ -1787,7 +1787,7 @@ export class Chats {
       const item = turn.items.get(id);
       if (!item || item.kind !== "tool" || !item.files?.length) continue;
       for (const file of item.files) {
-        if (!statSync(path.join(chat.project, file), { throwIfNoEntry: false })?.isFile()) return true;
+        if (!mediaFileStat(path.join(chat.project, file))) return true;
       }
     }
     return false;
@@ -2475,6 +2475,18 @@ function mediaFiles(project: string, files: readonly string[]): string[] {
   return uniqueLimited(files.map((raw) => resolveMediaFile(project, roots, raw)).filter((file): file is string => Boolean(file)), MAX_STEP_MEDIA);
 }
 
+/** Tool output can contain media-like names that the filesystem cannot represent. */
+export function mediaFileStat(file: string) {
+  try {
+    const info = statSync(file, { throwIfNoEntry: false });
+    return info?.isFile() ? info : undefined;
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENAMETOOLONG" || code === "ENOTDIR" || code === "EINVAL" || code === "ELOOP" || code === "ERR_INVALID_ARG_VALUE") return undefined;
+    throw cause;
+  }
+}
+
 /** Validates a candidate path as an existing non-empty project media file (excluding ephemeral internal folders). */
 function resolveMediaFile(project: string, roots: readonly string[], named: string, since?: number, pattern: RegExp = MEDIA): string | undefined {
   if (!pattern.test(named)) return undefined;
@@ -2485,8 +2497,8 @@ function resolveMediaFile(project: string, roots: readonly string[], named: stri
   const lower = normalized.toLowerCase();
   // Inside .ohmygame/, only .ohmygame/media/ holds generated assets; playtest/browser/chats/checkpoints are ephemeral or internal.
   if ((lower.startsWith(".ohmygame/") && !lower.startsWith(".ohmygame/media/")) || lower.startsWith(".tmp/")) return undefined;
-  const st = statSync(full, { throwIfNoEntry: false });
-  if (!st?.isFile() || st.size === 0 || (since !== undefined && st.mtimeMs < since)) return undefined;
+  const st = mediaFileStat(full);
+  if (!st || st.size === 0 || (since !== undefined && st.mtimeMs < since)) return undefined;
   return normalized;
 }
 
@@ -2583,8 +2595,8 @@ export function reconcileMediaFiles(
   for (const entry of entries) {
     for (const relPath of entry.files) {
       if (seenPaths.has(relPath)) continue;
-      const st = statSync(path.join(project, relPath), { throwIfNoEntry: false });
-      if (!st?.isFile() || st.size === 0) continue;
+      const st = mediaFileStat(path.join(project, relPath));
+      if (!st || st.size === 0) continue;
       seenPaths.add(relPath);
       const record: SeenFile = { itemId: entry.id, relPath, size: st.size, mtimeMs: st.mtimeMs };
       kept.push(record);
