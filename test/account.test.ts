@@ -615,4 +615,68 @@ describe("account", () => {
     await expect(pending).rejects.toMatchObject({ code: "cancelled" });
     await expect(account.accessToken()).rejects.toMatchObject({ code: "cancelled" });
   });
+
+  test("aborting a browser sign-in caller after the session is kept still finishes profile sync", async () => {
+    const prevCloud = process.env.OMG_CLOUD_URL;
+    process.env.OMG_CLOUD_URL = "https://cloud.example.test";
+    let profileAborted = false;
+    try {
+      await engine.close();
+      engine = await start(async (input, init) => {
+        const address = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (address.endsWith("/api/profile")) {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, 60);
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                profileAborted = true;
+                reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+              },
+              { once: true },
+            );
+          });
+          return new Response(JSON.stringify({ data: { displayName: "Cloud Pat", avatarUrl: "https://example.com/pat.png" } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return fetch(input, init);
+      });
+
+      const login = accountEntries(account as unknown as Account, () => engine.url, () => false).find((entry) => entry.descriptor.name === "account_login")!;
+      const caller = new AbortController();
+      let authorizeUrl: string | undefined;
+      // Mirror a sign-in dialog unmounting and aborting its caller as soon as account.changed fires from #keep().
+      (account as unknown as Account).onChange.push(() => caller.abort());
+      const run = login.run(
+        { with: "github", browser: false },
+        {
+          home,
+          signal: caller.signal,
+          progress: (message) => {
+            const match = /https?:\/\/\S+/.exec(message);
+            if (match) authorizeUrl = match[0];
+          },
+        },
+      );
+      expect(authorizeUrl).toBeDefined();
+      const page = await fetch(authorizeUrl!);
+      expect(page.status).toBe(200);
+      const result = await run;
+      expect(profileAborted).toBe(false);
+      expect(result.data).toEqual({
+        signedIn: true,
+        user: { id: "user-1", email: "pat@example.com", name: "Cloud Pat", avatarUrl: "https://example.com/pat.png" },
+      });
+      expect((await client().run("account_whoami", {})).data).toMatchObject({
+        signedIn: true,
+        user: { id: "user-1", name: "Cloud Pat", avatarUrl: "https://example.com/pat.png" },
+      });
+    } finally {
+      if (prevCloud === undefined) delete process.env.OMG_CLOUD_URL;
+      else process.env.OMG_CLOUD_URL = prevCloud;
+    }
+  });
 });

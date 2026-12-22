@@ -35,6 +35,7 @@
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .ui-field-error {
