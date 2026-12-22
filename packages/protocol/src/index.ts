@@ -778,6 +778,8 @@ export const CHAT_HEADER = "x-omg-chat";
 export const PAGE_HEADER = "x-omg-page";
 /** Names the outside MCP client `omg mcp` serves (its `clientInfo.name`), percent-encoded: Settings › MCP Server lists them. */
 export const MCP_CLIENT_HEADER = "x-omg-mcp-client";
+/** Set to `"1"` when the caller set `OMG_NO_BROWSER=1` so an already-running engine skips launching the host browser. */
+export const NO_BROWSER_HEADER = "x-omg-no-browser";
 /** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */
 export const WEB_HEADER = "x-omg-web";
 /** On `GET /v1/events`: this run of the engine (event ids start again at 1 in the next), the oldest event id it still

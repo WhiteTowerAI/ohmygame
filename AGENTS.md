@@ -75,8 +75,9 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
 - `cargo test` does not rebuild `target/debug/omg`; run `cargo build` before
   trying the binary by hand. A stale binary can start a stray engine.
 - Try things against real agents in a folder under the system temp
-  directory, never inside a git repository, with `OMG_KEYCHAIN=file` and
-  `OMG_LAN_ADDRESS=127.0.0.1`; stop the engine and delete the folder
+  directory, never inside a git repository, with `OMG_KEYCHAIN=file`,
+  `OMG_LAN_ADDRESS=127.0.0.1` and `OMG_NO_BROWSER=1` (and pass `--no-browser`
+  to `omg open` / `bun run dev`); stop the engine and delete the folder
   afterwards (it may hold copied credentials). A real Claude Code run there
   also leaves `~/.claude/projects/<temp folder's name>`: delete it. Programs
   that keep data in `~/Library` (WebKit, so the desktop shell) get a profile

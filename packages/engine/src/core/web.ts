@@ -14,7 +14,7 @@ import { WEB_HEADER } from "@omg/protocol";
 import { isLockedFsError, readFileForServe, responseGone, statForServe, streamFile } from "./files.ts";
 import { readStored, writeStored } from "./stored.ts";
 import { Type } from "typebox";
-import { defineEntry, type Entry } from "./entry.ts";
+import { defineEntry, type CallContext, type Entry } from "./entry.ts";
 
 export const SESSION_COOKIE = "omg_session";
 const CODE_TTL_MS = 2 * 60_000;
@@ -326,6 +326,11 @@ export function openBrowser(url: string): boolean {
   }
 }
 
+/** Whether an entry may open the host OS browser for this call. */
+export function mayOpenBrowser(context: Pick<CallContext, "lan" | "noBrowser">, browser = true): boolean {
+  return Boolean(browser && !context.lan && !context.noBrowser && process.env.OMG_NO_BROWSER !== "1");
+}
+
 export function webEntries(access: WebAccess, engineUrl: () => string): Entry[] {
   return [
     defineEntry({
@@ -340,9 +345,9 @@ export function webEntries(access: WebAccess, engineUrl: () => string): Entry[] 
       input: Type.Object({
         browser: Type.Boolean({ default: true, description: "Open the browser; --no-browser only prints the address" }),
       }),
-      async run(input) {
+      async run(input, context) {
         const url = `${engineUrl()}/login#${access.newCode()}`;
-        const opened = input.browser && process.env.OMG_NO_BROWSER !== "1" && openBrowser(url);
+        const opened = mayOpenBrowser(context, input.browser) && openBrowser(url);
         return { text: opened ? `Opened ${engineUrl()} in the browser.` : url, data: { url, opened } };
       },
     }),
