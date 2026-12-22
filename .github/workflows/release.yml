@@ -144,6 +144,9 @@ jobs:
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    concurrency:
+      group: release-r2-mirror
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -183,6 +186,10 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release-body.md" "$RUNNER_TEMP"/release/*
         env:
           GH_TOKEN: ${{ github.token }}
+      # Keep latest/ and the newest three version folders (always protecting this tag and live latest/ pointers),
+      # well within R2's 10 GB-month free tier.
+      - name: Prune old releases on the mirror
+        run: node scripts/release.ts prune-r2 --tag "$GITHUB_REF_NAME"
   # A download mirror for mainland China, where R2 downloads are slow: the DMGs and the Windows installer, taken from
   # this version's folder on R2. Its own job, after the release, so a slow upload neither holds up nor cancels the
   # draft, and a failed one can be re-run alone (or started by hand for a tag: Actions › Release › Run workflow).
@@ -252,6 +259,9 @@ jobs:
     if: github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: release-r2-mirror
+      cancel-in-progress: false
     env:
       TAG: ${{ github.event.release.tag_name }}
       R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
@@ -262,6 +272,10 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: auto
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - name: Make it the mirror's latest
         run: |
           set -eu
@@ -272,3 +286,5 @@ jobs:
           r2 --exclude "*.version" --exclude "macos-update.json"
           r2 --exclude "*" --include "*.version" --include "macos-update.json"
           curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/latest/SHA256SUMS?run=$GITHUB_RUN_ID" | cmp - <(curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/$TAG/SHA256SUMS?run=$GITHUB_RUN_ID")
+      - name: Prune old releases on the mirror
+        run: node scripts/release.ts prune-r2 --tag "$TAG"
