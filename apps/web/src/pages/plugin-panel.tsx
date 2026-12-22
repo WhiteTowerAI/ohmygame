@@ -20,6 +20,7 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
 import { fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
+import { freshId } from "../fresh-id.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
 import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
@@ -133,7 +134,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   const attachRef = useRef(onAttach);
   attachRef.current = onAttach;
   // This frame, for what it says it shows: the same page open twice says what each shows.
-  const [instance] = useState(() => crypto.randomUUID());
+  const [instance] = useState(freshId);
   // The events the page asked for (`subscribe`).
   const heard = useRef(new Set<PluginEvent>());
   const [confirm, confirmDialog] = useConfirm();

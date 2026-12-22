@@ -3,6 +3,7 @@
 import { type CanvasCell, type CanvasTable, parseDelimited, TABLE_LIMITS } from "@omg/protocol";
 import type { NodeProps } from "@xyflow/react";
 import { memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { freshId } from "../fresh-id.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Columns2, Download, Plus, Trash2, Upload } from "../icons.ts";
@@ -12,7 +13,6 @@ import { Actions, handles, Resizer, type Shown } from "./canvas-nodes.tsx";
 
 /** Fixed height of a table row and sticky header (matches `.canvas-table-scroll :is(th, td)` in `app.css`). */
 const TABLE_ROW_HEIGHT = 32;
-const freshId = () => ("randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
 type Spot = { row: string; column: string };
 
 /** What a person typed, as the column keeps it: numbers and true/false where the column says (the engine checks it). */

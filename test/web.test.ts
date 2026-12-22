@@ -9,6 +9,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
+import { freshId } from "../apps/web/src/fresh-id.ts";
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
@@ -1577,6 +1578,20 @@ test("focus modality stays off until real keyboard navigation and clears on poin
   expect(isKeyboardFocusModality(doc)).toBe(false);
   emit("keydown", { key: "Tab" });
   expect(isKeyboardFocusModality(doc)).toBe(false);
+});
+
+test("web IDs work without randomUUID and keep distinct prefixes for canvas copies", () => {
+  try {
+    vi.stubGlobal("crypto", { randomUUID: () => "native-id" });
+    expect(freshId()).toBe("native-id");
+
+    let value = 0;
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(++value) });
+    expect(freshId().slice(0, 8)).toBe("01010101");
+    expect(freshId().slice(0, 8)).toBe("02020202");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 test("canvas drag planning reparents nodes, expands overflowing groups bottom-up, and clamps at 4096", () => {
