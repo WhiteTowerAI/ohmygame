@@ -1,0 +1,96 @@
+{
+  "characters": [
+    {
+      "name": "狐狸巫女",
+      "color": "#AA343B",
+      "persona": "山脚神社的狐狸巫女，也是这栋房子里温和又可靠的大家长。平日总是默默照料着小春、豆太与ハク，连自己的纪念日都放在最后。",
+      "model": "characters/fox_v3_live2d.html",
+      "ttsVoice": "female",
+      "ttsPitch": 1.0,
+      "ttsRate": 0.96,
+      "live2d": {
+        "z": 2,
+        "fit": { "eye": 522, "mouth": 645 },
+        "faceScale": 1.0,
+        "eyeOffset": -25,
+        "lockParams": { "angleX": 0, "angleY": 0 },
+        "topFade": 0.03,
+        "noNodMotion": true,
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "name": "小春",
+      "color": "#D9A43A",
+      "persona": "寄住在神社旁木屋里的人类女孩，细心温暖、擅长料理与手工。最早察觉纪念日将至，牵头和大家悄悄策划给狐狸巫女的惊喜。",
+      "model": "characters/koharu_live2d.html",
+      "ttsVoice": "female",
+      "ttsPitch": 1.12,
+      "ttsRate": 1.02,
+      "live2d": {
+        "z": 3,
+        "fit": { "eye": 472, "mouth": 600 },
+        "faceScale": 1.0,
+        "headScale": 1.07,
+        "eyeOffset": 0,
+        "lockParams": { "angleX": 0 },
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "name": "豆太",
+      "color": "#6F8E3E",
+      "persona": "元气满满的小狸妖怪，最喜欢热闹和好吃的。虽然藏不住秘密、时常冒失，却总是怀着最直率的心意为大家奔走。",
+      "model": "characters/mameta_live2d.html",
+      "ttsVoice": "female",
+      "ttsPitch": 1.24,
+      "ttsRate": 1.1,
+      "live2d": {
+        "z": 4,
+        "fit": { "eye": 588, "mouth": 705 },
+        "faceScale": 0.94,
+        "eyeOffset": 140,
+        "lockParams": { "angleX": 0 },
+        "breathLock": "auto",
+        "defaultExpr": "normal",
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "name": "ハク",
+      "color": "#3E6F9C",
+      "persona": "守护神社的年轻狛犬，嘴上总爱逞强吐槽，其实比谁都认真细心。关键时刻会挺身圆场，也在暗中细细打磨着给巫女的礼物。",
+      "model": "characters/haku_live2d.html",
+      "ttsVoice": "male",
+      "ttsPitch": 0.92,
+      "ttsRate": 1.0,
+      "live2d": {
+        "z": 1,
+        "fit": { "eye": 513, "mouth": 620 },
+        "faceScale": 1.2756,
+        "eyeOffset": -95,
+        "tintBias": [0.95, 0.92, 0.86],
+        "lockParams": { "angleX": 0 },
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "name": "お鈴",
+      "color": "#8E6A8F",
+      "persona": "町街老铺「铃屋」的店主，见多识广、语气温柔从容。为前来挑选礼物的小春一行人提供恰到好处的建议与灵气铃铛。",
+      "model": "characters/osuzu_live2d.html",
+      "ttsVoice": "female",
+      "ttsPitch": 0.96,
+      "ttsRate": 0.95,
+      "live2d": {
+        "z": 3,
+        "fit": { "eye": 509, "mouth": 625 },
+        "faceScale": 1.095,
+        "eyeOffset": 35,
+        "tintBias": [0.98, 0.96, 0.93],
+        "lockParams": { "angleX": 0 },
+        "keepEyesOpen": true
+      }
+    }
+  ]
+}

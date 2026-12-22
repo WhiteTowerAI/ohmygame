@@ -1,0 +1,155 @@
+{
+  "id": "suzu-no-ne-media",
+  "version": 2,
+  "viewport": {
+    "width": 1280,
+    "height": 720
+  },
+  "nodes": [
+    {
+      "id": "bg-living-day",
+      "type": "image",
+      "position": { "x": 80, "y": 80 },
+      "title": "客厅 · 昼 (living_day.webp)",
+      "description": "日间客厅背景，导出至 assets/bg/living_day.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-living-day"
+      }
+    },
+    {
+      "id": "bg-living-dusk",
+      "type": "image",
+      "position": { "x": 640, "y": 80 },
+      "title": "客厅 · 夕 (living_dusk.webp)",
+      "description": "傍晚客厅背景，导出至 assets/bg/living_dusk.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-living-dusk"
+      }
+    },
+    {
+      "id": "bg-living-night",
+      "type": "image",
+      "position": { "x": 1200, "y": 80 },
+      "title": "客厅 · 夜 (living_night.webp)",
+      "description": "夜晚客厅背景，导出至 assets/bg/living_night.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-living-night"
+      }
+    },
+    {
+      "id": "bg-shrine-day",
+      "type": "image",
+      "position": { "x": 80, "y": 500 },
+      "title": "神社 · 昼 (shrine_day.webp)",
+      "description": "日间神社境内背景，导出至 assets/bg/shrine_day.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-shrine-day"
+      }
+    },
+    {
+      "id": "bg-shrine-dusk",
+      "type": "image",
+      "position": { "x": 640, "y": 500 },
+      "title": "神社 · 夕 (shrine_dusk.webp)",
+      "description": "傍晚神社境内与标题主视觉背景，导出至 assets/bg/shrine_dusk.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-shrine-dusk"
+      }
+    },
+    {
+      "id": "bg-shrine-night",
+      "type": "image",
+      "position": { "x": 1200, "y": 500 },
+      "title": "神社 · 夜 (shrine_night.webp)",
+      "description": "夜晚神社境内背景，导出至 assets/bg/shrine_night.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-shrine-night"
+      }
+    },
+    {
+      "id": "bg-street-day",
+      "type": "image",
+      "position": { "x": 80, "y": 920 },
+      "title": "街道 · 昼 (street_day.webp)",
+      "description": "日间商店街背景，导出至 assets/bg/street_day.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-street-day"
+      }
+    },
+    {
+      "id": "bg-street-dusk",
+      "type": "image",
+      "position": { "x": 640, "y": 920 },
+      "title": "街道 · 夕 (street_dusk.webp)",
+      "description": "傍晚商店街背景，导出至 assets/bg/street_dusk.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-street-dusk"
+      }
+    },
+    {
+      "id": "bg-street-night",
+      "type": "image",
+      "position": { "x": 1200, "y": 920 },
+      "title": "街道 · 夜 (street_night.webp)",
+      "description": "夜晚商店街背景，导出至 assets/bg/street_night.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-street-night"
+      }
+    },
+    {
+      "id": "bg-kitchen-day",
+      "type": "image",
+      "position": { "x": 80, "y": 1340 },
+      "title": "厨房 · 昼 (kitchen_day.webp)",
+      "description": "日间厨房背景，导出至 assets/bg/kitchen_day.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-kitchen-day"
+      }
+    },
+    {
+      "id": "bg-shrine-back-day",
+      "type": "image",
+      "position": { "x": 640, "y": 1340 },
+      "title": "神社后院 · 昼 (shrine_back_day.webp)",
+      "description": "日间神社后院背景，导出至 assets/bg/shrine_back_day.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-shrine-back-day"
+      }
+    },
+    {
+      "id": "bg-suzuya-dusk",
+      "type": "image",
+      "position": { "x": 1200, "y": 1340 },
+      "title": "铃屋店内 · 夕 (suzuya_dusk.webp)",
+      "description": "傍晚铃屋店内背景，导出至 assets/bg/suzuya_dusk.webp。",
+      "data": {
+        "params": { "resolution": "2K", "aspectRatio": "16:9" },
+        "images": [],
+        "assetId": "bg-suzuya-dusk"
+      }
+    }
+  ],
+  "edges": []
+}

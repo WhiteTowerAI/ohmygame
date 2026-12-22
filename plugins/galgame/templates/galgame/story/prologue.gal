@@ -1,0 +1,116 @@
+# 第1场前段　厨房・白天
+=== scene: scene_01_kitchen ===
+@hide 狐狸巫女 fade=0
+@hide 小春 fade=0
+@hide 豆太 fade=0
+@hide ハク fade=0
+@hide お鈴 fade=0
+@hud place="厨房" time="白天"
+@bg kitchen_day light=day
+@bgm BGM-1_hidamari.ogg
+
+山脚下，小小的神社旁边，有一栋有点特别的房子。
+狐狸巫女、小狸、狛犬，还有一个人类女孩。四个人热热闹闹的早晨，今天也开始了。
+小春一早打开厨房的窗，微凉的风便拂过她的手腕。
+@show 小春 pos=0
+小春: 鸡蛋有四个。咦，昨天不是只剩三个了吗？
+@show ハク pos=-0.30
+@move 小春 pos=0.30 duration=360
+ハク: 今早我往篮子里添了一个。得做四人份吧。
+小春: 嗯。就算边上有点焦，今天我也会好好留一份给自己。
+ハク: 你昨天也这么说。最后只吃了边角。
+小春[smile]: 边角明明也很好吃嘛。那今天我们把中间那块分着吃吧。
+ハク没答话，只拿出了四只盘子。
+@move ハク pos=-0.52 duration=360
+@move 小春 pos=0 duration=360
+@show 豆太 pos=0.52
+豆太: 我来负责端盘子！今天可是要让小春姐姐坐着歇息的日子。
+小春: 今天？
+豆太[surprised]: 从、从今天开始！我每天都来！
+@hide ハク
+@show 狐狸巫女 pos=-0.52
+狐狸巫女: 那第一只盘子就跟我一起端吧。记得从底下托住哦。
+豆太双手捧着盘子，每走一步都要看看脚下。
+小春: 对了，关火前先把昆布泡上吧。我想晚上煮汤喝。
+狐狸巫女: 晚饭能交给我们吗？早饭已经劳烦小春做了。
+小春: 那我回来时就买个味噌。剩下的拜托您啦，大厨。
+狐狸巫女[shy]: 大、大厨吗？那得先从别把菜烧焦做起呢。
+@hide 豆太
+@show ハク pos=-0.52
+@move 狐狸巫女 pos=0 duration=360
+@move 小春 pos=0.52 duration=360
+ハク: 我可以负责看锅。
+小春[smile]: 真可靠。啊，豆太，最后一只盘子也能拜托你吗？
+@hide 狐狸巫女
+@move 小春 pos=0 duration=360
+@show 豆太 pos=0.52 expr=happy
+豆太[happy]: 那是我的活儿！小春姐姐先去坐吧！
+四只盘子都端出厨房之前，小春一直等在豆太身后，没有伸手帮忙。
+
+-> scene_02_living
+
+# 第1场　客厅・白天
+=== scene: scene_02_living ===
+@hide 狐狸巫女 fade=0
+@hide 小春 fade=0
+@hide 豆太 fade=0
+@hide ハク fade=0
+@hide お鈴 fade=0
+@hud place="客厅" time="白天"
+@bg living_day light=day
+@bgm BGM-1_hidamari.ogg
+
+@show 小春 pos=0 expr=happy
+小春[happy]: 久等啦。多亏豆太帮着端盘子，今天我们四个可以一起说「我开动了」呢。
+@move 小春 pos=-0.30 duration=360
+@show 豆太 pos=0.30 expr=happy
+豆太[happy]: 我开动啦！啊，是我最喜欢的甜口！
+豆太拿起筷子后，ハク照先前说好的，和小春分了中间那块玉子烧。
+@show 狐狸巫女 pos=-0.52 expr=happy
+@move 小春 pos=0 duration=360
+@move 豆太 pos=0.52 duration=360
+狐狸巫女[happy]: 呵呵，豆太一大早就这么有精神呢。
+@hide 小春
+@show ハク pos=-0.52
+@move 狐狸巫女 pos=0 duration=360
+ハク: ……巫女大人，境内的扫除，早饭后再做可以吗？
+狐狸巫女: 嗯，拜托你了。今天我也来帮忙。
+@hide 豆太
+@show 小春 pos=0.52
+小春: 我下午要去商店街买东西，傍晚就回来。
+@hide ハク
+@move 狐狸巫女 pos=-0.52 duration=360
+@move 小春 pos=0 duration=360
+@show 豆太 pos=0.52 expr=surprised
+豆太[surprised]: 诶，傍晚？……啊，没、没什么！
+@hide 狐狸巫女
+@show ハク pos=-0.52
+ハク: （小声）豆太，全写在脸上了。
+@hide 小春
+@show 狐狸巫女 pos=0
+狐狸巫女: 路上小心哦，小春。
+@hide 豆太
+@show 小春 pos=0.52
+小春: 啊，今天用大一点的购物袋吧。我还想顺便给大家带点东西。
+狐狸巫女: 也别忘了给自己带一份哦。
+小春[smile]: 和早上的玉子烧一样呢。嗯，今天不会忘啦。
+小春放下筷子后，豆太照约定一只只收走盘子。小春的盘子里还剩一小块玉子烧。
+@hide ハク
+@move 狐狸巫女 pos=-0.52 duration=360
+@move 小春 pos=0 duration=360
+@show 豆太 pos=0.52
+豆太: 那是小春姐姐的。不是给我添的，我记得可清楚了。
+小春[smile]: 谢谢。那我再喝口茶就吃。
+@hide 小春
+@show ハク pos=-0.52
+@move 狐狸巫女 pos=0 duration=360
+小春起身去找购物袋后，巫女从茶叶罐底下抽出一张小纸条。
+豆太: 巫女姐姐，这是什么时候写的呀？
+狐狸巫女: 去年的今天。怕忘了给小春买饭碗，就写了下来。
+ハク: 日期下面还写了「黄色」。
+狐狸巫女[happy]: 我问她喜欢什么颜色，她就指了指那枚黄色发夹。
+豆太: 已经一年啦。那这次我想送个能让她吓一跳的东西，不送碗了！
+狐狸巫女: 嘘。剩下的话等扫地时再说吧。
+小春还没有发现——今天，正好是她来到这个家的第一年。
+
+-> scene_03_shrine

@@ -1,0 +1,456 @@
+/* The Story panel: the scene graph on a stage, and the selected scene beside
+   it. Edges line up with the panel's tab strip as the Characters panel's do
+   (8px in). */
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+html {
+  /* plugin-ui.css keeps room for a page scrollbar; this page doesn't scroll
+     (the graph and the scene do), and the empty strip read as a second one. */
+  scrollbar-gutter: auto;
+}
+body {
+  /* plugin-ui.css pads a page for a centred column; this one fills the panel. */
+  padding: 0;
+}
+#app {
+  height: 100%;
+}
+
+.story {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  height: 100%;
+  min-height: 0;
+}
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-2) 0 var(--space-2) var(--space-2);
+}
+
+/* The graph ---------------------------------------------------------------- */
+
+.graph-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  /* A canvas: story.js moves the graph; clip, so focus can't scroll it too. */
+  overflow: clip;
+  border-radius: var(--radius-lg);
+  background: var(--color-stage);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.graph-wrap.panning {
+  cursor: grabbing;
+}
+.graph {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+}
+.graph.easing {
+  transition: transform 240ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  .graph.easing {
+    transition: none;
+  }
+}
+.edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.edge {
+  fill: none;
+  stroke: var(--color-border-strong);
+  stroke-width: 1.25;
+}
+.edge.if {
+  stroke-dasharray: 5 4;
+}
+.edge.next {
+  stroke-dasharray: 1.5 3.5;
+}
+.edge-label {
+  position: absolute;
+  max-width: 150px;
+  padding: 1px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  background: var(--color-stage);
+  border-radius: var(--radius-sm);
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+}
+.edge-label.side {
+  transform: translateY(-50%);
+}
+
+.node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 var(--space-3);
+  font: inherit;
+  text-align: left;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 0;
+  border-radius: var(--radius-md);
+  box-shadow: inset 0 0 0 1px var(--color-border);
+  cursor: pointer;
+  transition: box-shadow var(--duration-fast), background var(--duration-fast);
+}
+.node:hover {
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
+}
+.node.selected {
+  background: color-mix(in srgb, var(--omg-accent, var(--color-accent)) 12%, var(--color-surface));
+  box-shadow: inset 0 0 0 1.5px var(--omg-accent, var(--color-accent));
+}
+.node:focus-visible,
+.go:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+}
+.node.unreached {
+  opacity: 0.5;
+}
+.node-head,
+.node-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.node-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+}
+.start {
+  flex: none;
+  padding: 0 5px;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  background: var(--color-hover);
+  border-radius: var(--radius-sm);
+}
+.dot-bad {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--color-danger);
+}
+.faces {
+  display: flex;
+  flex: none;
+}
+.faces .portrait + .portrait {
+  margin-left: -4px;
+}
+.portrait {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  overflow: hidden;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--color-surface);
+  background: color-mix(in srgb, var(--who) 22%, var(--color-surface));
+  color: var(--who);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+}
+.portrait img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+.node-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.end-node {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--color-text);
+  background: var(--color-hover);
+  border-radius: var(--radius-pill);
+}
+.end-mark {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+.end-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The selected scene ---------------------------------------------------------- */
+
+.detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-2) var(--space-2) var(--space-6) var(--space-4);
+  overflow-y: auto;
+}
+.scene-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.scene-name {
+  margin: 0;
+  padding-top: 2px;
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scene-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.scene-btn {
+  height: 24px;
+  padding: 0 9px;
+  font: inherit;
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  background: var(--color-hover);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background var(--duration-fast), color var(--duration-fast), border-color var(--duration-fast);
+}
+.scene-btn:hover {
+  background: var(--color-selected);
+  color: var(--color-text);
+}
+.scene-btn.primary {
+  color: #fff;
+  background: var(--omg-accent, var(--color-accent));
+  border-color: transparent;
+}
+.scene-btn.primary:hover {
+  filter: brightness(1.06);
+}
+.scene-btn:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+.quiet {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--color-text-tertiary);
+}
+.problems {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.script {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--text-md);
+  line-height: 1.55;
+}
+.say {
+  display: flex;
+  flex-direction: column;
+}
+.who {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.expr {
+  margin-left: 6px;
+  font-weight: var(--weight-regular);
+  color: var(--color-text-tertiary);
+}
+.narration .text {
+  color: var(--color-text-secondary);
+}
+.editable-text {
+  border-radius: 5px;
+  padding: 2px 5px;
+  margin: -2px -5px;
+  cursor: text;
+  transition: background var(--duration-fast);
+}
+.editable-text:hover {
+  background: var(--color-hover);
+}
+.inline-edit {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 4px 7px;
+  margin: 2px 0;
+  font: inherit;
+  line-height: 1.5;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1.5px solid var(--omg-accent, var(--color-accent));
+  border-radius: 6px;
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--omg-accent, var(--color-accent)) 16%, transparent);
+  resize: vertical;
+}
+.source-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex: 1;
+  min-height: 260px;
+}
+.source-editor {
+  width: 100%;
+  flex: 1;
+  min-height: 260px;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  outline: none;
+  resize: vertical;
+}
+.source-editor:focus {
+  border-color: var(--omg-accent, var(--color-accent));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--omg-accent, var(--color-accent)) 16%, transparent);
+}
+.source-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.direction {
+  font-size: var(--text-sm);
+  color: var(--color-text-tertiary);
+}
+.mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+.flow,
+.option-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+}
+.cond {
+  color: var(--color-text-secondary);
+}
+.go {
+  padding: 0 6px;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--color-text);
+  background: var(--color-hover);
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.go:hover {
+  background: var(--color-selected);
+}
+.go.missing {
+  color: var(--color-danger);
+  background: none;
+  cursor: default;
+}
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+}
+.option {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.option-text::before {
+  content: "? ";
+  color: var(--color-text-tertiary);
+}
+.ending {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  align-self: flex-start;
+  font-size: var(--text-sm);
+  background: var(--color-hover);
+  border-radius: var(--radius-pill);
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  max-width: 420px;
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-4);
+}
+
+/* Narrower: the scene stays on the right, in a narrower column. */
+@media (max-width: 760px) {
+  .story {
+    grid-template-columns: minmax(0, 1fr) minmax(220px, 42%);
+  }
+  .detail {
+    padding-left: var(--space-3);
+  }
+}

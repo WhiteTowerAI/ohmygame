@@ -1,0 +1,54 @@
+{
+  "name": "galgame",
+  "displayName": "Galgame",
+  "version": "0.1.0",
+  "minAppVersion": "0.0.0-beta.6",
+  "description": {
+    "en": "Make galgames and visual novels: live characters that breathe, blink and lip-sync, branching scripts, saves and a backlog, published as a web page",
+    "zh-CN": "制作 Galgame / 视觉小说：会呼吸、眨眼、对口型的动态角色，分支剧本，存读档和回看，做完即可发布成网页"
+  },
+  "try": [
+    {
+      "en": "Add a new festival side-story scene at the shrine at night where Koharu, Mameta and Haku watch lanterns with the Fox Miko.",
+      "zh-CN": "在夜晚的神社加一段番外剧情，让小春、豆太和ハク陪狐狸巫女一起看灯笼。"
+    },
+    {
+      "en": "Give Osuzu a warm dusk close-up when she hands over the bell at Suzuya, and add a subtle chime sound.",
+      "zh-CN": "在铃屋店里お鈴递出铃铛那段加个镜头推近，再配上一声清脆的铃铛音效。"
+    },
+    {
+      "en": "Play every ending and check no branch or route is unreachable.",
+      "zh-CN": "把所有结局都跑一遍，检查分支变量和路线有没有走不到的地方。"
+    }
+  ],
+  "icon": "assets/icon.svg",
+  "categories": [
+    "engine",
+    "story"
+  ],
+  "pages": [
+    {
+      "id": "characters",
+      "place": "project",
+      "area": "center",
+      "file": "panel/index.html",
+      "title": {
+        "en": "Characters",
+        "zh-CN": "角色"
+      }
+    },
+    {
+      "id": "story",
+      "place": "project",
+      "area": "center",
+      "file": "panel/story.html",
+      "title": {
+        "en": "Story",
+        "zh-CN": "剧情"
+      }
+    }
+  ],
+  "templates": "./templates",
+  "skills": "./skills",
+  "entries": "./entries.mjs"
+}

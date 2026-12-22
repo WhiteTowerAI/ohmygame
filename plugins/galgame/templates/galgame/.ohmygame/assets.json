@@ -1,0 +1,107 @@
+{
+  "version": 2,
+  "assets": {
+    "bg-living-day": {
+      "name": "living_day.webp",
+      "path": "assets/bg/living_day.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-living-dusk": {
+      "name": "living_dusk.webp",
+      "path": "assets/bg/living_dusk.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-living-night": {
+      "name": "living_night.webp",
+      "path": "assets/bg/living_night.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-shrine-day": {
+      "name": "shrine_day.webp",
+      "path": "assets/bg/shrine_day.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-shrine-dusk": {
+      "name": "shrine_dusk.webp",
+      "path": "assets/bg/shrine_dusk.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-shrine-night": {
+      "name": "shrine_night.webp",
+      "path": "assets/bg/shrine_night.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-street-day": {
+      "name": "street_day.webp",
+      "path": "assets/bg/street_day.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-street-dusk": {
+      "name": "street_dusk.webp",
+      "path": "assets/bg/street_dusk.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-street-night": {
+      "name": "street_night.webp",
+      "path": "assets/bg/street_night.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-kitchen-day": {
+      "name": "kitchen_day.webp",
+      "path": "assets/bg/kitchen_day.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-shrine-back-day": {
+      "name": "shrine_back_day.webp",
+      "path": "assets/bg/shrine_back_day.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bg-suzuya-dusk": {
+      "name": "suzuya_dusk.webp",
+      "path": "assets/bg/suzuya_dusk.webp",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bgm-title": {
+      "name": "BGM-title.ogg",
+      "path": "assets/bgm/BGM-title.ogg",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bgm-1-hidamari": {
+      "name": "BGM-1_hidamari.ogg",
+      "path": "assets/bgm/BGM-1_hidamari.ogg",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bgm-2-keidai": {
+      "name": "BGM-2_keidai.ogg",
+      "path": "assets/bgm/BGM-2_keidai.ogg",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "bgm-3-yuyake": {
+      "name": "BGM-3_yuyake.ogg",
+      "path": "assets/bgm/BGM-3_yuyake.ogg",
+      "origin": "workspace",
+      "purpose": "asset"
+    },
+    "se-ending-bell": {
+      "name": "ending_bell.wav",
+      "path": "assets/se/ending_bell.wav",
+      "origin": "workspace",
+      "purpose": "asset"
+    }
+  }
+}

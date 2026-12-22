@@ -1,0 +1,191 @@
+{
+  "credit": "角色：OhMyGame 和风 Live2D 角色 & LivLiv（livliv.ai）",
+  "characters": [
+    {
+      "id": "fox_v3",
+      "name": "狐狸巫女",
+      "type": "html",
+      "modelUrl": "../templates/galgame/characters/fox_v3_live2d.html",
+      "color": "#AA343B",
+      "persona": "山脚神社的狐狸巫女，也是这栋房子里温和又可靠的大家长。",
+      "ttsVoice": "female",
+      "ttsPitch": 1.0,
+      "ttsRate": 0.96,
+      "live2d": {
+        "z": 2,
+        "fit": {
+          "eye": 522,
+          "mouth": 645
+        },
+        "faceScale": 1.0,
+        "eyeOffset": -25,
+        "lockParams": {
+          "angleX": 0,
+          "angleY": 0
+        },
+        "topFade": 0.03,
+        "noNodMotion": true,
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "id": "koharu",
+      "name": "小春",
+      "type": "html",
+      "modelUrl": "../templates/galgame/characters/koharu_live2d.html",
+      "color": "#D9A43A",
+      "persona": "寄住在神社旁木屋里的人类女孩，细心温暖、擅长料理与手工。",
+      "ttsVoice": "female",
+      "ttsPitch": 1.12,
+      "ttsRate": 1.02,
+      "live2d": {
+        "z": 3,
+        "fit": {
+          "eye": 472,
+          "mouth": 600
+        },
+        "faceScale": 1.0,
+        "headScale": 1.07,
+        "eyeOffset": 0,
+        "lockParams": {
+          "angleX": 0
+        },
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "id": "mameta",
+      "name": "豆太",
+      "type": "html",
+      "modelUrl": "../templates/galgame/characters/mameta_live2d.html",
+      "color": "#6F8E3E",
+      "persona": "元气满满的小狸妖怪，最喜欢热闹和好吃的。",
+      "ttsVoice": "female",
+      "ttsPitch": 1.24,
+      "ttsRate": 1.1,
+      "live2d": {
+        "z": 4,
+        "fit": {
+          "eye": 588,
+          "mouth": 705
+        },
+        "faceScale": 0.94,
+        "eyeOffset": 140,
+        "lockParams": {
+          "angleX": 0
+        },
+        "breathLock": "auto",
+        "defaultExpr": "normal",
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "id": "haku",
+      "name": "ハク",
+      "type": "html",
+      "modelUrl": "../templates/galgame/characters/haku_live2d.html",
+      "color": "#3E6F9C",
+      "persona": "守护神社的年轻狛犬，嘴上总爱逞强吐槽，其实比谁都认真细心。",
+      "ttsVoice": "male",
+      "ttsPitch": 0.92,
+      "ttsRate": 1.0,
+      "live2d": {
+        "z": 1,
+        "fit": {
+          "eye": 513,
+          "mouth": 620
+        },
+        "faceScale": 1.2756,
+        "eyeOffset": -95,
+        "tintBias": [
+          0.95,
+          0.92,
+          0.86
+        ],
+        "lockParams": {
+          "angleX": 0
+        },
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "id": "osuzu",
+      "name": "お鈴",
+      "type": "html",
+      "modelUrl": "../templates/galgame/characters/osuzu_live2d.html",
+      "color": "#8E6A8F",
+      "persona": "町街老铺「铃屋」的店主，见多识广、语气温柔从容。",
+      "ttsVoice": "female",
+      "ttsPitch": 0.96,
+      "ttsRate": 0.95,
+      "live2d": {
+        "z": 3,
+        "fit": {
+          "eye": 509,
+          "mouth": 625
+        },
+        "faceScale": 1.095,
+        "eyeOffset": 35,
+        "tintBias": [
+          0.98,
+          0.96,
+          0.93
+        ],
+        "lockParams": {
+          "angleX": 0
+        },
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "id": "d03ft",
+      "name": "Nana",
+      "fullBody": false
+    },
+    {
+      "id": "k02",
+      "name": "Elio",
+      "fullBody": false
+    },
+    {
+      "id": "v05",
+      "name": "Lilith",
+      "fullBody": false
+    },
+    {
+      "id": "v06",
+      "name": "Usa",
+      "fullBody": false
+    },
+    {
+      "id": "d01",
+      "name": "Yui",
+      "fullBody": false
+    },
+    {
+      "id": "v04",
+      "name": "Kai",
+      "fullBody": false
+    },
+    {
+      "id": "d02",
+      "name": "Leo",
+      "fullBody": false
+    },
+    {
+      "id": "f06",
+      "name": "Neve",
+      "fullBody": true
+    },
+    {
+      "id": "f07",
+      "name": "Juno",
+      "fullBody": true
+    },
+    {
+      "id": "f08",
+      "name": "Viola",
+      "fullBody": true
+    }
+  ]
+}
