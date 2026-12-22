@@ -494,6 +494,7 @@ export default {
     agentShowToggle: "Show {{name}} in pickers",
     agentProgram: "Program",
     agentProgramEnv: "Set by {{name}}",
+    agentProgramRunning: "Running {{program}}",
     agentUpdate: "Update",
     agentUpdateRun: "Update in terminal",
     chats: "Chats",

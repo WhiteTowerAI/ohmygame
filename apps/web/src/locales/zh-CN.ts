@@ -495,6 +495,7 @@ const zhCN: typeof en = {
     agentShowToggle: "在选择器里显示 {{name}}",
     agentProgram: "程序位置",
     agentProgramEnv: "由 {{name}} 指定",
+    agentProgramRunning: "当前运行：{{program}}",
     agentUpdate: "更新",
     agentUpdateRun: "在终端更新",
     chats: "对话",

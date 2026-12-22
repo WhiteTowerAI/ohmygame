@@ -767,7 +767,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     const lists = listedAgents.map((each) => ({ each, list: models[each.name] }));
     const loaded = lists.flatMap(({ each, list }) => (Array.isArray(list) ? pickerModels(each, list) : []));
     const pending = lists.some(({ list }) => list === "loading" || list === undefined);
-    return { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && lists.length > 0 && lists.every(({ list }) => list === "failed") };
+    return { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && !pending && lists.some(({ list }) => list === "failed") };
   }, [listedAgents, models]);
   const ownModels = agent ? models[agent] : undefined;
   const ownList = Array.isArray(ownModels) ? ownModels : [];
@@ -795,8 +795,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         commandsSeq.current += 1;
         setMentions(undefined);
         setCommands({});
+        if (event.type === "plugin.changed") void loadList().catch(() => {});
       }),
-    [root],
+    [root, loadList],
   );
   const loadMentions = useCallback(() => {
     if (mentions) return;
@@ -826,9 +827,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     );
   }, [client, agent, commands]);
   const agentReady = Boolean(agent && ready.some((candidate) => candidate.name === agent));
+  const nativeAgent = agent === "pi" || agent === "claude" || agent === "codex";
   useEffect(() => {
-    if (agentReady && !commands[agent!]) loadCommands();
-  }, [agentReady, agent, commands, loadCommands]);
+    // Only preload `/` commands eagerly for built-in agents or an already-live session; cold ACP CLIs load on `/` so
+    // opening a chat does not spawn a second parallel ACP subprocess alongside `chat_models`.
+    if (agentReady && !commands[agent!] && (nativeAgent || (current && status !== "off"))) loadCommands();
+  }, [agentReady, nativeAgent, current, status, agent, commands, loadCommands]);
 
   /**
    * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
