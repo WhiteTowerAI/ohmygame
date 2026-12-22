@@ -1168,6 +1168,13 @@ describe("web UI", () => {
       expect(await decorations.count()).toBe(0);
       await page.clock.fastForward(60_000);
       await expect.poll(() => decorations.count()).toBe(2);
+      // Sleeping across midnight without a foreground event still clears on the bounded recheck.
+      await page.clock.setSystemTime(new Date("2026-12-26T00:00:00+08:00"));
+      await page.clock.fastForward(60_000);
+      await expect.poll(() => decorations.count()).toBe(0);
+      await page.clock.setSystemTime(new Date("2026-12-25T23:59:00+08:00"));
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await expect.poll(() => decorations.count()).toBe(2);
       await page.clock.setSystemTime(new Date("2026-12-26T00:00:00+08:00"));
       await page.evaluate("window.dispatchEvent(new Event('focus'))");
       await expect.poll(() => decorations.count()).toBe(0);

@@ -18,7 +18,8 @@ export function Christmas2026({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       const { active, next } = period();
       setActive(active);
-      if (next > 0) timer = window.setTimeout(update, Math.min(next, 2_147_483_647));
+      // Bound the delay because monotonic timers pause during sleep on macOS.
+      if (next > 0) timer = window.setTimeout(update, Math.min(next, 60_000));
     }
     update();
     window.addEventListener("focus", update);
