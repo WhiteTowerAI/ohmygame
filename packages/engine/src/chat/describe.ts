@@ -51,8 +51,24 @@ export function describeItem(item: ChatItem, agent: string, titleOf: (name: stri
       return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.files?.length ? ` [${item.files.length === 1 ? "a file" : `${item.files.length} files`}: ${item.files.join(", ")}]` : ""}${item.folders?.length ? ` [${item.folders.length === 1 ? "a folder" : `${item.folders.length} folders`}: ${item.folders.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.document ? ` [document "${item.document}"]` : ""}${item.skill ? (item.style ? " [save the style as a Skill]" : " [save as a Skill]") : ""}${item.plan ? " [plan mode]" : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
-    case "tool":
+    case "tool": {
+      if (item.step?.action === "helper") {
+        const parts: string[] = [];
+        if (item.status === "running") {
+          parts.push("running");
+          if (item.helperProgress?.steps) parts.push(`${item.helperProgress.steps} ${item.helperProgress.steps === 1 ? "step" : "steps"}`);
+          if (item.helperProgress?.activityTitle) parts.push(oneLine(item.helperProgress.activityTitle, 60));
+        } else if (item.status === "failed") {
+          parts.push(item.step.helper?.outcome === "interrupted" ? "stopped" : "failed");
+          if (item.step.helper?.steps) parts.push(`${item.step.helper.steps} ${item.step.helper.steps === 1 ? "step" : "steps"}`);
+        } else {
+          if (item.step.helper?.outcome === "unknown") parts.push("still running in background");
+          else if (item.step.helper?.steps) parts.push(`${item.step.helper.steps} ${item.step.helper.steps === 1 ? "step" : "steps"}`);
+        }
+        return `  · ${item.title}${parts.length ? ` (${parts.join(" · ")})` : ""}`;
+      }
       return `  · ${item.title}${item.status === "running" ? " (running)" : item.status === "failed" ? " (failed)" : ""}`;
+    }
     case "confirm":
       return `  ? [${item.id}] ${item.title}${item.detail ? ` (${item.detail})` : ""}: ${item.answer ?? "waiting"}`;
     case "questions":

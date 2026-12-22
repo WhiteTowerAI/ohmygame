@@ -2,7 +2,7 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatHelperEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { useChoiceValue } from "../choices.ts";
@@ -226,8 +226,10 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
       this.#removed.delete(item.id);
       this.#touched.set(item.id, this.#epoch);
     }
-    const nextRaw = upsert(this.#raw, item);
-    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, item) : this.#standIn;
+    const existing = item.kind === "tool" && item.status === "running" && !item.helperProgress ? this.#raw.find((each) => each.id === item.id) : undefined;
+    const preserved = existing?.kind === "tool" && existing.helperProgress ? { ...item, helperProgress: existing.helperProgress } : item;
+    const nextRaw = upsert(this.#raw, preserved);
+    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, preserved) : this.#standIn;
     if (nextRaw === this.#raw && nextStandIn === this.#standIn) return;
     this.#raw = nextRaw;
     this.#standIn = nextStandIn;
@@ -247,6 +249,53 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
       changed = true;
     }
     if (changed) this.#commit(true);
+  }
+
+  clearHelperProgress(): void {
+    let changed = false;
+    const strip = (list: ChatItem[]) => {
+      let next = list;
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i]!;
+        if (item.kind === "tool" && item.helperProgress) {
+          if (next === list) next = [...list];
+          const { helperProgress: _dropped, ...rest } = item;
+          next[i] = rest;
+          changed = true;
+        }
+      }
+      return next;
+    };
+    this.#raw = strip(this.#raw);
+    if (this.#standIn) this.#standIn = strip(this.#standIn);
+    if (changed) this.#commit(false);
+  }
+
+  applyHelperProgress(event: ChatHelperEvent, activeChat: string | undefined): void {
+    if (event.chat !== activeChat) return;
+    let index = -1;
+    for (let i = this.#raw.length - 1; i >= 0; i--) {
+      if (this.#raw[i]!.id === event.item && this.#raw[i]!.kind === "tool") {
+        index = i;
+        break;
+      }
+    }
+    if (index === -1) return;
+    const item = this.#raw[index] as ChatItem & { kind: "tool" };
+    if (event.progress === null) {
+      if (!item.helperProgress) return;
+      const next = [...this.#raw];
+      const { helperProgress: _dropped, ...rest } = item;
+      next[index] = rest;
+      this.#raw = next;
+      this.#commit(false);
+      return;
+    }
+    if (item.status !== "running") return;
+    const next = [...this.#raw];
+    next[index] = { ...item, helperProgress: event.progress };
+    this.#raw = next;
+    this.#commit(false);
   }
 
   applyDeltas(batch: ChatDeltaEvent[], activeChat: string | undefined, onMissing: (chatId: string) => void): void {
@@ -581,7 +630,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         return;
       }
       if (!event.type.startsWith("chat.")) return;
-      const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent | ChatLaterEvent;
+      const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatHelperEvent | ChatQueueEvent | ChatLaterEvent;
       if (data.project !== root) return;
       if (event.type === "chat.changed") {
         flushDeltas();
@@ -631,7 +680,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           statusEpoch.current += 1;
           clearStarting();
           setStatus(next);
-          if (next === "idle" || next === "off") itemsStore.clearRetryingNotes();
+          if (next === "idle" || next === "off") {
+            itemsStore.clearRetryingNotes();
+            itemsStore.clearHelperProgress();
+          }
         }
         // A turn that ended may have found the agent signed out: what it needs is asked again.
         if (next === "idle") void loadList().catch(() => {});
@@ -656,6 +708,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           return changed ? updated : list;
         });
         if (data.chat === currentRef.current) itemsStore.upsert(item);
+        return;
+      }
+      if (event.type === "chat.helper") {
+        itemsStore.applyHelperProgress(data as ChatHelperEvent, currentRef.current);
         return;
       }
       if (event.type !== "chat.delta" || data.chat !== currentRef.current) return;

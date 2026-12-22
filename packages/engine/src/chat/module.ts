@@ -1294,12 +1294,17 @@ export function chatModule(options: ChatOptions): EngineModule {
           const said = speakers(chat.items.values(), chat.meta.agent);
           const items = [...chat.items.values()].map((item) => {
             if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
-            if (item.kind === "tool" && item.files?.length) {
-              const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
-              if (existing.length !== item.files.length) {
-                const { files: _dropped, ...rest } = item;
-                return existing.length ? { ...rest, files: existing } : rest;
+            if (item.kind === "tool") {
+              const liveProgress = item.status === "running" ? chat.turn?.helperProgress.get(item.id) : undefined;
+              let next = item;
+              if (item.files?.length) {
+                const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
+                if (existing.length !== item.files.length) {
+                  const { files: _dropped, ...rest } = item;
+                  next = existing.length ? { ...rest, files: existing } : rest;
+                }
               }
+              return liveProgress ? { ...next, helperProgress: liveProgress } : next;
             }
             return item;
           });

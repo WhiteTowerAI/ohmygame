@@ -2894,10 +2894,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     // and chatTurns keeps steered user messages inside their active turn instead of splitting into a synthetic turn.
     const { ChatItemsStoreImpl } = await loadTsx<{
       ChatItemsStoreImpl: new (standIn?: ChatItem[]) => {
+        subscribe(listener: () => void): () => void;
+        subscribeStructure(listener: () => void): () => void;
         upsert(item: ChatItem): void;
         beginSync(): number;
         mergeFromServer(serverItems: ChatItem[], sinceEpoch?: number): void;
         getSnapshot(): ChatItem[];
+        applyHelperProgress(event: { chat: string; project: string; item: string; progress: unknown }, activeChat: string | undefined): void;
       };
     }>("../apps/web/src/pages/chat.tsx");
     const store = new ChatItemsStoreImpl();
@@ -2946,12 +2949,41 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(steeredTurns[0]?.user?.id).toBe("u1");
     expect(steeredTurns[0]?.entries).toHaveLength(3);
 
+    // Helper steps stay grouped separately from regular tools so running helpers never collapse into "N steps running".
+    const mixedHelperTurns = chatTurns(
+      [
+        { id: "u1", at: "2026-12-20T00:00:00Z", kind: "user", text: "build" },
+        { id: "r1", at: "2026-12-20T00:00:01Z", kind: "tool", title: "Read a.ts", status: "running", step: { action: "read", target: "a.ts" } },
+        { id: "h1", at: "2026-12-20T00:00:02Z", kind: "tool", title: "Art", status: "running", step: { action: "helper", target: "Art", helper: { mode: "tracked" } } },
+        { id: "h2", at: "2026-12-20T00:00:03Z", kind: "tool", title: "Audio", status: "running", step: { action: "helper", target: "Audio", helper: { mode: "tracked" } } },
+        { id: "r2", at: "2026-12-20T00:00:04Z", kind: "tool", title: "Read b.ts", status: "running", step: { action: "read", target: "b.ts" } },
+      ],
+      new Set(),
+    );
+    expect(mixedHelperTurns).toHaveLength(1);
+    const mixedEntries = mixedHelperTurns[0]!.entries as ChatItem[][];
+    expect(mixedEntries).toHaveLength(3);
+    expect(mixedEntries[0]!.map((i) => i.id)).toEqual(["r1"]);
+    expect(mixedEntries[1]!.map((i) => i.id)).toEqual(["h1", "h2"]);
+    expect(mixedEntries[2]!.map((i) => i.id)).toEqual(["r2"]);
+
     // Parallel running step counts, helper failure/plural summaries, async invoke_subagent launch wording,
-    // and approval/questionnaire card keyboard shortcut guards.
-    const { runningStepsSummary, stepsSummary } = await loadTsx<{
+    // distinct role icons, ephemeral helper progress store updates, and approval/questionnaire card keyboard shortcut guards.
+    const { helperActivityLabel, helperIcon, runningStepsSummary, stepsSummary } = await loadTsx<{
+      helperActivityLabel: (tool: ChatItem & { kind: "tool" }) => string | undefined;
+      helperIcon: (step: Extract<ChatItem, { kind: "tool" }>["step"]) => unknown;
       runningStepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => { label: string } | undefined;
       stepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => string;
     }>("../apps/web/src/pages/steps.ts");
+    const { Bot, Code2, Compass, Image, Music2, Rocket, ShieldCheck } = await loadTsx<{
+      Bot: unknown;
+      Code2: unknown;
+      Compass: unknown;
+      Image: unknown;
+      Music2: unknown;
+      Rocket: unknown;
+      ShieldCheck: unknown;
+    }>("../apps/web/src/icons.ts");
     const { shouldHandleCardShortcut } = await loadTsx<{
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
     }>("../apps/web/src/pages/chat-thread.tsx");
@@ -2984,7 +3016,49 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       ])?.label,
     ).toBe("Starting 2 helpers");
     expect(stepLine(mkTool("hf", "failed", { action: "helper", target: "Art" })).label).toBe("A helper couldn't finish: Art");
+    expect(stepLine(mkTool("hs", "failed", { action: "helper", target: "Art", helper: { mode: "tracked", outcome: "interrupted" } })).label).toBe("Helper stopped: Art");
+    expect(stepLine(mkTool("hu", "done", { action: "helper", target: "Art", helper: { mode: "tracked", outcome: "unknown" } })).label).toBe("Helper still running in background: Art");
     expect(stepLine(mkTool("hl", "done", { action: "helper", name: "start", target: "Quick Echo" })).label).toBe("Started a helper: Quick Echo");
+    // Pure monochrome semantic icons differentiate helpers by role/assignment (`Rocket` for launch-only, `Bot` fallback).
+    expect(helperIcon({ action: "helper", target: "Explore codebase", helper: { mode: "tracked", role: "research" } })).toBe(Compass);
+    expect(helperIcon({ action: "helper", target: "Audit security", helper: { mode: "tracked", role: "reviewer" } })).toBe(ShieldCheck);
+    expect(helperIcon({ action: "helper", target: "Character sprites", helper: { mode: "tracked", role: "art" } })).toBe(Image);
+    expect(helperIcon({ action: "helper", target: "Sound effects", helper: { mode: "tracked", role: "audio" } })).toBe(Music2);
+    expect(helperIcon({ action: "helper", target: "Fix physics engine", helper: { mode: "tracked", role: "engineer" } })).toBe(Code2);
+    expect(helperIcon({ action: "helper", name: "start", target: "Quick Echo", helper: { mode: "launch" } })).toBe(Rocket);
+    expect(helperIcon({ action: "helper", target: "Misc task", helper: { mode: "tracked" } })).toBe(Bot);
+    // Live helper activity localizes structured inner steps and starting/waiting states.
+    expect(
+      helperActivityLabel({
+        ...mkTool("h-live", "running", { action: "helper", target: "Audit" }),
+        helperProgress: { state: "running", activity: { action: "read", target: "src/game.ts" }, steps: 3 },
+      }),
+    ).toBe("Reading src/game.ts");
+    expect(
+      helperActivityLabel({
+        ...mkTool("h-start", "running", { action: "helper", target: "Audit" }),
+        helperProgress: { state: "starting" },
+      }),
+    ).toBe("Starting…");
+    // Ephemeral `chat.helper` updates mutate only live subscribers (not structural subscribers) and survive running `upsert`.
+    const helperStore = new ChatItemsStoreImpl();
+    let liveTicks = 0;
+    let structTicks = 0;
+    helperStore.subscribe(() => liveTicks++);
+    helperStore.subscribeStructure(() => structTicks++);
+    helperStore.upsert(mkTool("h1", "running", { action: "helper", target: "Art", helper: { mode: "tracked" } }));
+    expect(structTicks).toBe(1);
+    helperStore.applyHelperProgress(
+      { chat: "c1", project: "/p", item: "h1", progress: { state: "running", activityTitle: "Generating sprite", steps: 2 } },
+      "c1",
+    );
+    expect(liveTicks).toBe(2);
+    expect(structTicks).toBe(1);
+    expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Generating sprite", steps: 2 });
+    helperStore.upsert(mkTool("h1", "running", { action: "helper", target: "Art", helper: { mode: "tracked" } }));
+    expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Generating sprite", steps: 2 });
+    helperStore.applyHelperProgress({ chat: "c1", project: "/p", item: "h1", progress: null }, "c1");
+    expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toBeUndefined();
     expect(
       stepsSummary([
         mkTool("h1", "done", { action: "helper", target: "Art" }),

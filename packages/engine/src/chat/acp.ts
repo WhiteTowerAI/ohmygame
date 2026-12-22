@@ -146,6 +146,8 @@ class AcpSession {
   /** Messages sent, for turn-scoped tool and to-do item ids. */
   #sends = 0;
   #tools = new Map<string, ToolDetails>();
+  /** Settled tool descriptors kept for the active turn so duplicate/sparse terminal updates never lose metadata or split text. */
+  #finishedTools = new Map<string, ToolDetails>();
   /** Last emitted running tool signature per id, to avoid writing identical duplicate running updates. */
   #toolSnapshots = new Map<string, string>();
   /** Whether `#open` fell back from a requested `resume` to a brand-new session. */
@@ -416,6 +418,7 @@ class AcpSession {
     this.#sends++;
     this.#segment++;
     this.#tools.clear();
+    this.#finishedTools.clear();
     this.#toolSnapshots.clear();
     if (message.permission) this.#permission = message.permission;
     void (async () => {
@@ -695,7 +698,9 @@ class AcpSession {
       case "tool_call_update": {
         if (typeof update.toolCallId !== "string") return;
         const id = `${this.#prefix}-${this.#sends}-tool-${update.toolCallId}`;
-        const known = this.#tools.get(id);
+        const activeKnown = this.#tools.get(id);
+        const finishedKnown = !activeKnown ? this.#finishedTools.get(id) : undefined;
+        const known = activeKnown ?? finishedKnown;
         const details = mergeTool(known, update);
         // Structured questions shown via `elicitation/create` are already rendered as a Questions card.
         if (isQuestionTool(details)) return;
@@ -704,18 +709,38 @@ class AcpSession {
         if (this.#planning && details.path && /\.md$/i.test(details.path)) this.#planFile = details.path;
         const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
         const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
+        // Ignore a late running tick for an already-settled tool call.
+        if (finishedKnown && status === "running") return;
         if (status === "running") {
           this.#tools.set(id, details);
           const snap = JSON.stringify([described.title, described.step]);
-          if (this.#toolSnapshots.get(id) === snap) return;
-          this.#toolSnapshots.set(id, snap);
-        } else {
-          this.#tools.delete(id);
-          this.#toolSnapshots.delete(id);
+          if (this.#toolSnapshots.get(id) !== snap) {
+            this.#toolSnapshots.set(id, snap);
+            // Only start a new text segment when introducing a new tool call; updating or completing a known tool must not split streaming text.
+            if (!known) this.#segment++;
+            this.#sink.tool(id, described.title, status, undefined, described.step);
+          }
+          if (described.step.action === "helper" && described.step.helper?.mode === "tracked") {
+            const liveText = oneLine(nonEmpty(update.title) ?? outputOf(update.content));
+            this.#sink.helperProgress?.(id, {
+              state: "running",
+              ...(liveText ? { activityTitle: liveText } : {}),
+              lastActivityAt: new Date().toISOString(),
+            });
+          }
+          return;
         }
+        this.#tools.delete(id);
+        this.#toolSnapshots.delete(id);
+        this.#finishedTools.set(id, details);
+        if (described.step.action === "helper") this.#sink.helperProgress?.(id, null);
         // Only start a new text segment when introducing a new tool call; updating or completing a known tool must not split streaming text.
         if (!known) this.#segment++;
-        this.#sink.tool(id, described.title, status, status === "running" ? undefined : outputOf(update.content), described.step);
+        const finalStep: ChatStep =
+          described.step.action === "helper" && described.step.helper?.mode === "tracked"
+            ? { ...described.step, helper: { ...described.step.helper, outcome: status === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
+            : described.step;
+        this.#sink.tool(id, described.title, status, outputOf(update.content), finalStep);
         return;
       }
     }
@@ -803,8 +828,27 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
     const role = oneLine(inputString(call.rawInput, ["Role", "role", "description", "TypeName", "typeName"]));
     return {
       title: role ? `Started a helper: ${role}` : "Started a helper",
-      step: { action: "helper", name: "start", ...(role ? { target: role } : {}) },
+      step: {
+        action: "helper",
+        name: "start",
+        ...(role ? { target: role } : {}),
+        helper: { mode: "launch", ...(role ? { role: role.slice(0, 80) } : {}) },
+      },
     };
+  }
+  if (rawAction === "other" && (normalizedTool === "subagent" || normalizedTool === "run_subagent" || normalizedTool === "task" || normalizedTool === "agent")) {
+    const role = oneLine(inputString(call.rawInput, ["subagent_type", "role", "Role", "agent", "type"]));
+    const target = oneLine(inputString(call.rawInput, ["description", "prompt", "task"])) ?? role;
+    if (role || target) {
+      return {
+        title: target ? `Asked a helper: ${target}` : "Asked a helper",
+        step: {
+          action: "helper",
+          ...(target ? { target } : {}),
+          helper: { mode: "tracked", ...(role ? { role: role.slice(0, 80) } : {}) },
+        },
+      };
+    }
   }
   const action: ChatStep["action"] =
     rawAction === "other" && where && normalizedTool && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)
@@ -822,12 +866,13 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
 }
 
 /** Builds a scoped permission key for an ACP tool call instead of hashing raw input payloads. */
-function acpPermissionKey(agentId: string, kind: string, details: ToolDetails, cwd: string, allowLabelFallback = true): string | undefined {
+function acpPermissionKey(agentId: string, kind: string, details: ToolDetails, cwd: string, sameSession = true): string | undefined {
+  // Never offer "always" on foreign or unscoped session requests whose tool context belongs to a child/other session.
+  if (!sameSession) return undefined;
   const mcp = parseMcpTool(details.title, details.name);
   if (mcp.tool) return mcpPermissionKey(mcp.server, mcp.tool);
   if (kind === "execute" && details.command) return commandPermissionKey(agentId, details.command, cwd);
   if (details.path) return pathPermissionKey(agentId, kind || "file", details.path);
-  if (!allowLabelFallback) return undefined;
   const label = nonEmpty(details.name) ?? nonEmpty(details.title);
   return label ? `acp\0${agentId}\0${kind}\0${label}` : undefined;
 }

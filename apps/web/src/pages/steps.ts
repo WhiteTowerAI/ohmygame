@@ -7,19 +7,26 @@ import { formatTargetPath } from "../paths.ts";
 import { titleIcon } from "./step-icons.ts";
 import {
   Bolt,
+  Bot,
   Box,
+  Code2,
+  Compass,
   Cpu,
   FileText,
   Film,
   Gamepad2,
   Globe2,
+  Image,
   ClipboardList,
   LayoutGrid,
+  Lightbulb,
   Music2,
   Pencil,
   Plug,
+  Rocket,
   Search,
   Share2,
+  ShieldCheck,
   Terminal,
   UsersGroupRounded,
   WandSparkles,
@@ -150,6 +157,49 @@ function targetedPath(key: string, target: string | undefined): { label: string;
   };
 }
 
+function isLaunchHelperStep(step?: ChatStep): boolean {
+  if (!step || step.action !== "helper") return false;
+  return step.helper ? step.helper.mode === "launch" : step.name === "start";
+}
+
+/** True when a helper step only represents an async launch (e.g. ACP `invoke_subagent`) rather than tracked execution. */
+export function isLaunchHelper(tool: Tool): boolean {
+  return isLaunchHelperStep(tool.step);
+}
+
+function matchHelperIcon(hint: string): IconComponent | undefined {
+  if (!hint) return undefined;
+  const lower = hint.toLowerCase();
+  if (/(?:explore|research|search|inspect|discover|survey|find|调研|探索|搜索|检索)/.test(lower)) return Compass;
+  if (/(?:review|audit|critic|security|verify|check|qa\b|test|审查|评审|检查|测试|验证)/.test(lower)) return ShieldCheck;
+  if (/(?:art|ui\b|ux\b|design|visual|sprite|asset|style|shader|canvas|icon|美术|视觉|界面|设计|贴图|画布)/.test(lower)) return Image;
+  if (/(?:audio|sound|music|sfx|voice|音频|音效|音乐|配音)/.test(lower)) return Music2;
+  if (/(?:game|level|playtest|physics|gameplay|combat|游戏|关卡|试玩|玩法|物理)/.test(lower)) return Gamepad2;
+  if (/(?:code|engineer|build|fix|refactor|debug|engine|protocol|arch|backend|frontend|api\b|代码|架构|引擎|协议|开发|修复)/.test(lower)) return Code2;
+  if (/(?:plan|doc|guide|spec|strategy|write|文档|策划|方案|规划)/.test(lower)) return Lightbulb;
+  return undefined;
+}
+
+/** Pure monochrome icon for one helper based on its role/assignment (`Rocket` for launch-only, `Bot` fallback). */
+export function helperIcon(step?: ChatStep): IconComponent {
+  if (!step || step.action !== "helper") return Bot;
+  if (isLaunchHelperStep(step)) return Rocket;
+  return matchHelperIcon(step.helper?.role ?? "") ?? matchHelperIcon(step.target ?? "") ?? Bot;
+}
+
+/** Concise localized live activity line for a running helper, when reported by the driver. */
+export function helperActivityLabel(tool: Tool): string | undefined {
+  const progress = tool.helperProgress;
+  if (!progress) return undefined;
+  if (progress.activity) {
+    return stepLine({ id: tool.id, at: tool.at, kind: "tool", title: progress.activityTitle ?? "", status: "running", step: progress.activity }).label;
+  }
+  if (progress.activityTitle) return progress.activityTitle;
+  if (progress.state === "starting") return t("steps.helperState.starting");
+  if (progress.state === "waiting") return t("steps.helperState.waiting");
+  return undefined;
+}
+
 /** One step's icon and line, running or done, as OhMyGame's toolPresentation and completedToolPresentation. */
 export function stepLine(tool: Tool): StepDisplay {
   const step = tool.step;
@@ -187,9 +237,23 @@ export function stepLine(tool: Tool): StepDisplay {
     case "todo":
       return { icon: ClipboardList, label: t(`steps.tools.updatePlan.${done ? "done" : "running"}`) };
     case "helper": {
-      const launchOnly = step.name === "start";
-      const key = tool.status === "failed" ? "helperFailed" : done ? (launchOnly ? "startedHelper" : "helped") : launchOnly ? "startingHelper" : "helping";
-      return { icon: UsersGroupRounded, label: targeted(key, target) };
+      const launchOnly = isLaunchHelper(tool);
+      const outcome = step.helper?.outcome;
+      const key =
+        tool.status === "failed"
+          ? outcome === "interrupted"
+            ? "helperStopped"
+            : "helperFailed"
+          : done
+            ? outcome === "unknown"
+              ? "helperBackground"
+              : launchOnly
+                ? "startedHelper"
+                : "helped"
+            : launchOnly
+              ? "startingHelper"
+              : "helping";
+      return { icon: helperIcon(step), label: targeted(key, target) };
     }
     case "mcp": {
       const toolName = words(step.name ?? "");
@@ -209,8 +273,8 @@ export function runningStepsSummary(steps: Tool[]): StepDisplay | undefined {
   if (!running.length) return undefined;
   if (running.length === 1) return stepLine(running[0]!);
   if (running.every((step) => step.step?.action === "helper")) {
-    const allStart = running.every((step) => step.step?.name === "start");
-    return { icon: UsersGroupRounded, label: t(allStart ? "steps.helpersStarting" : "steps.helpersRunning", { count: running.length }) };
+    const allStart = running.every(isLaunchHelper);
+    return { icon: allStart ? Rocket : UsersGroupRounded, label: t(allStart ? "steps.helpersStarting" : "steps.helpersRunning", { count: running.length }) };
   }
   return { icon: Bolt, label: t("steps.runningMany", { count: running.length }) };
 }
@@ -271,7 +335,7 @@ function categoryOf(step: ChatStep): string {
   if (step.action === "web_search") return "web";
   if (step.action === "web_fetch") return "entry:webFetch";
   if (step.action === "todo") return "entry:updatePlan";
-  if (step.action === "helper") return step.name === "start" ? "tool:helper_started" : "tool:helper";
+  if (step.action === "helper") return isLaunchHelperStep(step) ? "tool:helper_started" : "tool:helper";
   return `tool:${step.action === "mcp" ? (!step.server || step.server === "ohmygame" ? "" : `${step.server}: `) : ""}${words(step.name ?? "")}`;
 }
 

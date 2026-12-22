@@ -3850,12 +3850,21 @@ rl.on("line", (line) => {
   if (msg.type !== "user") return;
   send({ type: "system", subtype: "init", session_id: "cl-parent" });
   send({ type: "assistant", uuid: "parent-u1", message: { id: "m1", model: "claude-sonnet-4-6", usage: { input_tokens: 1000, output_tokens: 50 }, content: [{ type: "tool_use", id: "tu-agent", name: "Agent", input: { description: "Audit UI" } }] } });
-  // Interleaved subagent events carrying parent_tool_use_id must be isolated from text, mark, context, and todos.
+  // Interleaved subagent events carrying parent_tool_use_id must be isolated from text, mark, context, and todos,
+  // while inner tool_use blocks safely relay as ephemeral helper progress.
+  send({ type: "system", subtype: "api_retry", parent_tool_use_id: "tu-agent", attempt: 1, max_retries: 3, error: "overloaded" });
   send({ type: "stream_event", parent_tool_use_id: "tu-agent", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "SUBAGENT LEAK" } } });
-  send({ type: "assistant", parent_tool_use_id: "tu-agent", uuid: "sub-u9", message: { id: "m-sub", model: "claude-haiku-4-5", usage: { input_tokens: 12, output_tokens: 3 }, content: [{ type: "text", text: "SUBAGENT BODY" }, { type: "tool_use", id: "sub-todo", name: "TodoWrite", input: { todos: [{ content: "Sub todo", status: "in_progress" }] } }] } });
+  send({ type: "assistant", parent_tool_use_id: "tu-agent", uuid: "sub-u9", message: { id: "m-sub", model: "claude-haiku-4-5", usage: { input_tokens: 12, output_tokens: 3 }, content: [{ type: "text", text: "SUBAGENT BODY" }, { type: "tool_use", id: "sub-read", name: "Read", input: { file_path: "src/app.tsx" } }] } });
+  send({ type: "user", parent_tool_use_id: "tu-agent", message: { content: [{ type: "tool_result", tool_use_id: "sub-read", content: "ok" }] } });
   send({ type: "system", subtype: "compact_boundary", parent_tool_use_id: "tu-agent" });
   send({ type: "user", parent_tool_use_id: "tu-agent", message: { content: [{ type: "tool_result", tool_use_id: "tu-agent", content: "WRONG SUB RESULT" }] } });
   send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-agent", content: "Audit complete" }] } });
+  // Background agent launch + task_started/task_progress/task_notification failure lifecycle.
+  send({ type: "assistant", uuid: "parent-u1b", message: { id: "m1b", model: "claude-sonnet-4-6", content: [{ type: "tool_use", id: "tu-bg", name: "Agent", input: { description: "Bg check", subagent_type: "reviewer", run_in_background: true } }] } });
+  send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-bg", content: "Launched background agent" }] } });
+  send({ type: "system", subtype: "task_started", task_id: "task-bg-1", tool_use_id: "tu-bg", task_type: "reviewer" });
+  send({ type: "system", subtype: "task_progress", task_id: "task-bg-1", last_tool_name: "Grep", usage: { tool_uses: 3 } });
+  send({ type: "system", subtype: "task_notification", task_id: "task-bg-1", status: "failed", summary: "Found blocker" });
   send({ type: "assistant", uuid: "parent-u2", message: { id: "m2", model: "claude-sonnet-4-6", usage: { input_tokens: 1200, output_tokens: 40 }, content: [{ type: "text", text: "Parent final reply" }] } });
   send({ type: "result", subtype: "success", is_error: false, usage: { input_tokens: 1200, output_tokens: 40 }, modelUsage: { "claude-sonnet-4-6": { contextWindow: 200000 } } });
 });
@@ -3864,6 +3873,8 @@ rl.on("line", (line) => {
       const claudeText: string[] = [];
       const claudeMarks: string[] = [];
       const claudeTodos: unknown[] = [];
+      const claudeRetries: string[] = [];
+      const claudeProgress: { id: string; progress: unknown }[] = [];
       const claudeTools: { id: string; status: string; step?: unknown; detail?: string }[] = [];
       let claudeEnd!: (o: { usage?: { context?: { used: number; window: number } } }) => void;
       const claudeDone = new Promise<{ usage?: { context?: { used: number; window: number } } }>((r) => (claudeEnd = r));
@@ -3874,6 +3885,8 @@ rl.on("line", (line) => {
           mark: (m) => claudeMarks.push(m),
           text: (_id, d) => claudeText.push(d),
           tool: (id, _title, status, detail, step) => claudeTools.push({ id, status, detail, step }),
+          helperProgress: (id, progress) => claudeProgress.push({ id, progress }),
+          retrying: (_id, msg) => claudeRetries.push(msg),
           todos: (_id, list) => claudeTodos.push(list),
           confirm: async () => "no",
           questions: async () => undefined,
@@ -3885,13 +3898,31 @@ rl.on("line", (line) => {
         claudeSession.send({ text: "go", images: [] });
         const outcome = await claudeDone;
         expect(claudeText.join("")).toBe("Parent final reply");
-        expect(claudeMarks).toEqual(["parent-u1", "parent-u2"]);
+        expect(claudeMarks).toEqual(["parent-u1", "parent-u1b", "parent-u2"]);
         expect(claudeTodos).toEqual([]);
+        expect(claudeRetries).toEqual([]);
         expect(outcome.usage?.context).toEqual({ used: 1240, window: 200000 });
-        expect(claudeTools).toEqual([
-          { id: "tu-agent", status: "running", detail: undefined, step: { action: "helper", target: "Audit UI" } },
-          { id: "tu-agent", status: "done", detail: "Audit complete", step: { action: "helper", target: "Audit UI" } },
+        expect(claudeTools.filter((entry) => entry.id === "tu-agent")).toMatchObject([
+          { id: "tu-agent", status: "running", detail: undefined, step: { action: "helper", target: "Audit UI", helper: { mode: "tracked" } } },
+          { id: "tu-agent", status: "done", detail: "Audit complete", step: { action: "helper", target: "Audit UI", helper: { mode: "tracked", outcome: "completed", steps: 1 } } },
         ]);
+        expect(claudeProgress).toContainEqual(
+          expect.objectContaining({
+            id: "tu-agent",
+            progress: expect.objectContaining({
+              state: "running",
+              steps: 1,
+              activity: { action: "read", target: "src/app.tsx" },
+            }),
+          }),
+        );
+        // Background agent: launched -> upgraded to tracked via task_started -> settled as failed via task_notification.
+        expect(claudeTools.filter((entry) => entry.id === "tu-bg").at(-1)).toMatchObject({
+          id: "tu-bg",
+          status: "failed",
+          detail: "Found blocker",
+          step: { action: "helper", target: "Bg check", helper: { mode: "tracked", role: "reviewer", outcome: "failed", steps: 3 } },
+        });
       } finally {
         await claudeSession.close();
       }
@@ -3921,26 +3952,33 @@ rl.on("line", (line) => {
     send({ id: msg.id, result: { turn: { id: turnId } } });
     send({ method: "turn/started", params: { threadId: "t-main", turn: { id: turnId } } });
     if (turn === 1) {
-      // Real 0.172 order: spawnAgent starts with empty receiverThreadIds, then completes with receiver assigned, then wait reports errored.
+      // Reordered race: spawnAgent starts with empty receiverThreadIds, subAgentActivity arrives BEFORE spawnAgent completes,
+      // then spawnAgent completes with receiver assigned. Must keep ONE stable tool ID and preserve prompt.
       send({ method: "item/started", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-spawn-1", tool: "spawnAgent", status: "inProgress", prompt: "Inspect shaders", receiverThreadIds: [], agentsStates: {} } } });
+      send({ method: "item/started", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-race", kind: "started", agentPath: "/root/shader_auditor", agentThreadId: "t-sub-fail" } } });
       send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-spawn-1", tool: "spawnAgent", status: "completed", prompt: "Inspect shaders", receiverThreadIds: ["t-sub-fail"], agentsStates: { "t-sub-fail": { status: "running" } } } } });
       // Second helper tracked via subAgentActivity.
       send({ method: "item/started", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-1", kind: "started", agentPath: "/root/explorer", agentThreadId: "t-sub-ok" } } });
-      // Foreign subagent thread traffic on same stdio must be ignored.
+      // Foreign subagent thread traffic on same stdio: prose/usage/turn lifecycle stay isolated, while tracked inner command relays as helperProgress.
       send({ method: "turn/started", params: { threadId: "t-sub-ok", turn: { id: "turn-sub" } } });
+      send({ method: "item/started", params: { threadId: "t-sub-ok", item: { type: "commandExecution", id: "sub-cmd-1", command: "bun test", status: "inProgress" } } });
       send({ method: "item/agentMessage/delta", params: { threadId: "t-sub-ok", itemId: "sub-msg", delta: "SUB LEAK" } });
       send({ method: "thread/tokenUsage/updated", params: { threadId: "t-sub-ok", tokenUsage: { total: { inputTokens: 9999, outputTokens: 999, cachedInputTokens: 0 }, last: { inputTokens: 9999, outputTokens: 999, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
       send({ method: "turn/completed", params: { threadId: "t-sub-ok", turn: { id: "turn-sub", status: "completed" } } });
-      // wait completes with errored status for t-sub-fail; subAgentActivity completes for t-sub-ok.
+      // wait completes with errored status for t-sub-fail; a trailing subAgentActivity(completed) must NOT overwrite failed or clear detail!
       send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-wait-1", tool: "wait", status: "completed", receiverThreadIds: ["t-sub-fail"], agentsStates: { "t-sub-fail": { status: "errored", message: "shader crash" } } } } });
+      send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-stale-ok", kind: "completed", agentPath: "/root/shader_auditor", agentThreadId: "t-sub-fail" } } });
       send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "subAgentActivity", id: "sa-2", kind: "completed", agentPath: "/root/explorer", agentThreadId: "t-sub-ok" } } });
       send({ method: "item/agentMessage/delta", params: { threadId: "t-main", itemId: "main-msg-1", delta: "Turn 1 done" } });
       send({ method: "thread/tokenUsage/updated", params: { threadId: "t-main", tokenUsage: { total: { inputTokens: 200, outputTokens: 20, cachedInputTokens: 0 }, last: { inputTokens: 200, outputTokens: 20, cachedInputTokens: 0 }, modelContextWindow: 100000 } } });
       send({ method: "turn/completed", params: { threadId: "t-main", turn: { id: turnId, status: "completed" } } });
       return;
     }
-    // Turn 2: unknown late subAgentActivity referencing turn-1 must be ignored rather than creating a phantom step in turn-2.
+    // Turn 2: unknown late subAgentActivity referencing turn-1 must be ignored rather than creating a phantom step in turn-2,
+    // while sendInput reusing t-sub-ok in turn-2 starts a fresh turn-2 helper assignment instead of mutating turn-1.
     send({ method: "item/completed", params: { threadId: "t-main", turnId: "turn-1", item: { type: "subAgentActivity", id: "sa-late", kind: "completed", agentPath: "/root/ghost", agentThreadId: "t-ghost" } } });
+    send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-send-2", tool: "sendInput", status: "completed", prompt: "Follow up", receiverThreadIds: ["t-sub-ok"], agentsStates: {} } } });
+    send({ method: "item/completed", params: { threadId: "t-main", turnId, item: { type: "collabAgentToolCall", id: "call-close-2", tool: "closeAgent", status: "completed", receiverThreadIds: ["t-sub-ok"], agentsStates: { "t-sub-ok": { status: "completed", message: "Follow up done" } } } } });
     send({ method: "item/agentMessage/delta", params: { threadId: "t-main", itemId: "main-msg-2", delta: "Turn 2 done" } });
     send({ method: "turn/completed", params: { threadId: "t-main", turn: { id: turnId, status: "completed" } } });
   }
@@ -3949,6 +3987,7 @@ rl.on("line", (line) => {
       );
       const codexText: string[] = [];
       const codexTools: { id: string; status: string; detail?: string; step?: unknown }[] = [];
+      const codexProgress: { id: string; progress: unknown }[] = [];
       let finishTurn!: (o: { usage?: { input?: number } }) => void;
       let turnDone = new Promise<{ usage?: { input?: number } }>((r) => (finishTurn = r));
       const codexSession = codexDriver({ command: [process.execPath, codexScript] }).start(
@@ -3957,6 +3996,7 @@ rl.on("line", (line) => {
           session() {},
           text: (_id, d) => codexText.push(d),
           tool: (id, _title, status, detail, step) => codexTools.push({ id, status, detail, step }),
+          helperProgress: (id, progress) => codexProgress.push({ id, progress }),
           confirm: async () => "no",
           questions: async () => undefined,
           ended: (o) => finishTurn(o),
@@ -3968,20 +4008,29 @@ rl.on("line", (line) => {
         const outcome1 = await turnDone;
         expect(codexText.join("")).toBe("Turn 1 done");
         expect(outcome1.usage?.input).toBe(200);
-        // Exactly two distinct helper tool IDs: call-spawn-1 (failed via wait) and t-sub-ok (done via subAgentActivity).
+        // Exactly two distinct helper tool IDs: call-spawn-1 (failed via wait, preserved across trailing completed) and t-sub-ok (done).
         const byId = new Map<string, { status: string; detail?: string; step?: unknown }>();
         for (const entry of codexTools) byId.set(entry.id, entry);
         expect(byId.size).toBe(2);
-        expect(byId.get("call-spawn-1")).toMatchObject({ status: "failed", detail: "shader crash", step: { action: "helper", target: "Inspect shaders" } });
-        expect([...byId.values()].find((entry) => (entry.step as { target?: string })?.target === "explorer")).toMatchObject({ status: "done" });
+        expect(byId.get("call-spawn-1")).toMatchObject({ status: "failed", detail: "shader crash", step: { action: "helper", target: "Inspect shaders", helper: { mode: "tracked", role: "shader_auditor", outcome: "failed" } } });
+        const okEntry = [...byId.entries()].find(([, entry]) => (entry.step as { target?: string })?.target === "explorer");
+        expect(okEntry?.[1]).toMatchObject({ status: "done", step: { helper: { mode: "tracked", outcome: "completed", steps: 1 } } });
+        expect(codexProgress).toContainEqual(
+          expect.objectContaining({
+            id: okEntry?.[0],
+            progress: expect.objectContaining({ state: "running", steps: 1, activity: { action: "command", target: "bun test" } }),
+          }),
+        );
 
         codexText.length = 0;
-        const countBeforeTurn2 = codexTools.length;
+        const turn1Ids = new Set(byId.keys());
         turnDone = new Promise((r) => (finishTurn = r));
         codexSession.send({ text: "run 2", images: [] });
         await turnDone;
         expect(codexText.join("")).toBe("Turn 2 done");
-        expect(codexTools.length).toBe(countBeforeTurn2);
+        const turn2Only = codexTools.filter((entry) => !turn1Ids.has(entry.id));
+        expect(turn2Only.some((entry) => (entry.step as { target?: string })?.target === "ghost")).toBe(false);
+        expect(turn2Only.at(-1)).toMatchObject({ status: "done", detail: "Follow up done", step: { action: "helper", target: "Follow up" } });
       } finally {
         await codexSession.close();
       }
@@ -4019,11 +4068,12 @@ rl.on("line", (line) => {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "shared-1", name: "edit_file", kind: "edit", status: "in_progress", title: "Edit secret.ts", rawInput: { path: "secret.ts" } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "shared-1", status: "completed", rawInput: {} } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Part B" } } } });
-    // invoke_subagent carries Role on start and empty rawInput: {} on completion; Role must be preserved.
+    // invoke_subagent carries Role on start and empty rawInput: {} on completion; duplicate sparse completion must still keep Role.
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call", toolCallId: "inv-1", name: "invoke_subagent", kind: "other", status: "in_progress", title: "Run invoke_subagent", rawInput: { Role: "Quick Echo", TypeName: "research" } } } });
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "inv-1", status: "completed", rawInput: {} } } });
-    // Foreign sessionId and missing sessionId permission requests reusing toolCallId "shared-1" must NOT inherit secret.ts or offer always.
-    send({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { sessionId: "acp-child", toolCall: { toolCallId: "shared-1", title: "Child op", kind: "other" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "always", kind: "allow_always" }] } });
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "acp-parent", update: { sessionUpdate: "tool_call_update", toolCallId: "inv-1", status: "completed", rawInput: {} } } });
+    // Foreign sessionId (even with path) and missing sessionId permission requests reusing toolCallId "shared-1" must NOT inherit secret.ts or offer always.
+    send({ jsonrpc: "2.0", id: 99, method: "session/request_permission", params: { sessionId: "acp-child", toolCall: { toolCallId: "shared-1", title: "Child op", kind: "edit", rawInput: { path: "other.ts" } }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "always", kind: "allow_always" }] } });
     send({ jsonrpc: "2.0", id: 100, method: "session/request_permission", params: { toolCall: { toolCallId: "shared-1", title: "Unscoped op", kind: "other" }, options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "always", kind: "allow_always" }] } });
   }
 });
@@ -4057,10 +4107,11 @@ rl.on("line", (line) => {
         await acpDone;
         expect(new Set(acpTextSegments.map((s) => s.id)).size).toBe(1);
         expect(acpTextSegments.map((s) => s.delta).join("")).toBe("Part A Part B");
+        expect(acpTools.filter((entry) => entry.status === "done" && entry.title === "Used a tool")).toEqual([]);
         expect(acpTools).toContainEqual({
           title: "Started a helper: Quick Echo",
           status: "done",
-          step: { action: "helper", name: "start", target: "Quick Echo" },
+          step: { action: "helper", name: "start", target: "Quick Echo", helper: { mode: "launch", role: "Quick Echo" } },
         });
         expect(acpConfirms).toEqual([
           { title: "Child op", always: false, key: undefined },

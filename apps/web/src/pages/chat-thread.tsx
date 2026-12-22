@@ -13,10 +13,10 @@ import { download } from "../download.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Bot, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
-import { coalesceSteps, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
+import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
 import { stripChatDirectives } from "../markdown-blocks.ts";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
@@ -566,7 +566,11 @@ const Turn = memo(function Turn({
   // settles, saving the group summary for when that phase finishes.
   const entry = (item: Entry, live = false, latest = false, thinking = false) =>
     Array.isArray(item) ? (
-      <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+      item[0]?.step?.action === "helper" ? (
+        <HelperGroup key={item[0]!.id} helpers={item} live={live} latest={latest} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+      ) : (
+        <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+      )
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
         <Markdown text={item.text} root={root} onFile={onOpenFile} directives />
@@ -657,6 +661,17 @@ const Turn = memo(function Turn({
   const stopped = turn.entries.some((each) => !Array.isArray(each) && each.kind === "note" && each.about === "stopped");
   const took = duration(since, lastAt(turn.entries));
   const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
+  const workHelpers = workTools.filter((step) => step.step?.action === "helper");
+  const failedHelpers = workHelpers.filter((step) => step.status === "failed").length;
+  const helperSummaryTag =
+    workHelpers.length > 0 ? (
+      <span className="work-summary-helpers">
+        <span>·</span>
+        <UsersGroupRounded size="xs" aria-hidden="true" />
+        <span>{t(workHelpers.length === 1 ? "steps.summary.helpersCount" : "steps.summary.helpersCountMany", { count: workHelpers.length })}</span>
+        {failedHelpers > 0 ? <span className="work-summary-helpers-failed">· {t("steps.summary.helpersFailed", { count: failedHelpers })}</span> : null}
+      </span>
+    ) : null;
   const { files: made, times: madeTimes } = collectStepFiles(workTools);
   // Keep terminal error/limit outcomes visible below folded work when a long interrupted turn is collapsed.
   const isTerminalNote = (each: Entry) => !Array.isArray(each) && each.kind === "note" && Boolean(each.about) && each.about !== "stopped" && each.about !== "retrying";
@@ -676,7 +691,10 @@ const Turn = memo(function Turn({
       ) : work.length > 0 && !final.length && workTools.length <= 40 ? (
         <section className="work-activity work-activity-stopped">
           <div className="work-summary work-summary-stopped">
-            <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+            <span className="work-summary-main">
+              <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+              {helperSummaryTag}
+            </span>
           </div>
           <div className="work-items">{work.map((each) => entry(each, false))}</div>
         </section>
@@ -686,7 +704,10 @@ const Turn = memo(function Turn({
             className="work-activity"
             summary={
               <summary className="work-summary">
-                <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                <span className="work-summary-main">
+                  <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                  {helperSummaryTag}
+                </span>
                 <ChevronRight className="work-chevron" size="sm" />
               </summary>
             }
@@ -1263,6 +1284,158 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
       )}
       {count > 1 ? <span className="tool-count">×{count}</span> : null}
     </span>
+  );
+}
+
+/** Inline subagent ("helper") cluster: single aligned 13px header icon with a borderless native tree on expand. */
+function HelperGroup({ helpers, live = false, latest = false, root, fileVersions, onOpenFile, onOpenMedia }: { helpers: Tool[]; live?: boolean; latest?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+  const allLaunch = helpers.every(isLaunchHelper);
+  const running = helpers.filter((step) => step.status === "running");
+  const failedCount = helpers.filter((step) => step.status === "failed").length;
+  const anyRunning = running.length > 0;
+  const userToggled = useRef(false);
+  const [open, setOpen] = useState(() => !allLaunch && helpers.length > 1 && (!live || (latest && anyRunning)));
+  useEffect(() => {
+    if (userToggled.current || allLaunch || helpers.length <= 1) return;
+    if (live) setOpen(latest && anyRunning);
+  }, [allLaunch, helpers.length, live, latest, anyRunning]);
+  const { files: made, times: madeTimes } = collectStepFiles(helpers);
+  const toggle = () => {
+    userToggled.current = true;
+    setOpen((prev) => !prev);
+  };
+
+  // Single helper (tracked or launch-only): borderless single line matching OhMyGame's native step rows.
+  if (helpers.length === 1) {
+    return (
+      <>
+        <div className="helper-single">
+          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} />
+        </div>
+        {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
+      </>
+    );
+  }
+
+  // Multiple helpers: single aligned 13px icon + concise label + borderless native tree (launch-only stays collapsed with Rocket).
+  const headerLabel = anyRunning
+    ? allLaunch
+      ? t("steps.helpersStarting", { count: running.length })
+      : t(running.length === 1 ? "steps.helpersRunningOne" : "steps.helpersRunning", { count: running.length })
+    : stepsSummary(helpers);
+  const GroupIcon = allLaunch ? Rocket : running.length === 1 ? Bot : UsersGroupRounded;
+
+  return (
+    <>
+      <div className="helper-group">
+        <button type="button" className="helper-group-head" aria-expanded={open} onClick={toggle}>
+          <GroupIcon size={13} className={`helper-group-icon${!anyRunning && failedCount > 0 ? " is-failed" : ""}`} aria-hidden="true" />
+          <span className="helper-group-label">
+            <Shimmer text={headerLabel} active={anyRunning} title={headerLabel} />
+          </span>
+          {!open && anyRunning && failedCount > 0 ? (
+            <span className="helper-group-failed">· {t("steps.summary.helpersFailed", { count: failedCount })}</span>
+          ) : null}
+          <ChevronRight size="sm" className={`helper-group-chevron${open ? " is-open" : ""}`} aria-hidden="true" />
+        </button>
+        {open && (
+          <div className="helper-tree">
+            {helpers.map((helper) => (
+              <HelperRow key={helper.id} helper={helper} root={root} onOpenFile={onOpenFile} />
+            ))}
+          </div>
+        )}
+      </div>
+      {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
+    </>
+  );
+}
+
+/** One borderless helper row: 13px monochrome semantic icon, concise task title, quiet sub-line activity while running, and expandable details. */
+function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; onOpenFile?: (file: string) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const { copied, copy } = useCopied();
+  const step = helper.step;
+  const launchOnly = isLaunchHelper(helper);
+  const Icon = helperIcon(step);
+  const running = helper.status === "running";
+  const target = step?.target?.trim();
+  const title = launchOnly ? stepLine(helper).label : target || stepLine(helper).label;
+  const activity = !launchOnly && running ? helperActivityLabel(helper) : undefined;
+  const recent = launchOnly ? [] : (helper.helperProgress?.recent ?? []);
+  const subline = running
+    ? activity
+    : !launchOnly && helper.status === "done" && step?.helper?.outcome === "unknown"
+      ? t("steps.target.helperBackground.without")
+      : undefined;
+  const hasBody = recent.length > 0 || Boolean(helper.detail);
+  const stateClass = helper.status === "failed" ? "is-failed" : running ? "is-running" : "is-done";
+
+  const content = (
+    <span className="helper-row-inner">
+      <span className="helper-row-head">
+        <Icon size={13} className="helper-row-icon" aria-hidden="true" />
+        <span className="helper-row-title" title={title}>{title}</span>
+        {hasBody ? <ChevronRight size="xs" className={`helper-row-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" /> : null}
+        <span className="helper-row-status" aria-label={helper.status}>
+          {helper.status === "failed" ? <X size="xs" /> : running ? <Spinner size="xs" /> : <Check size="xs" />}
+        </span>
+      </span>
+      {subline ? (
+        <span className="helper-row-activity" title={subline}>
+          {running ? <Shimmer text={subline} /> : subline}
+        </span>
+      ) : null}
+    </span>
+  );
+
+  return (
+    <div className={`helper-row ${stateClass}`}>
+      {hasBody ? (
+        <button type="button" className="helper-row-trigger" aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
+          {content}
+        </button>
+      ) : (
+        <div className="helper-row-static">{content}</div>
+      )}
+      {hasBody && expanded ? (
+        <div className="helper-row-body">
+          {recent.length > 0 ? (
+            <ul className="helper-recent-steps">
+              {recent.map((each, idx) => {
+                const sub = each.step
+                  ? stepLine({ id: `${helper.id}-sub-${idx}`, at: helper.at, kind: "tool", title: each.title, status: each.status, step: each.step })
+                  : { icon: Terminal, label: each.title };
+                const SubIcon = sub.icon;
+                return (
+                  <li key={`${idx}-${each.title}`} className={`is-${each.status}`}>
+                    <SubIcon size={12} aria-hidden="true" />
+                    <span title={sub.label}>{sub.label}</span>
+                    <span className="helper-recent-status" aria-hidden="true">
+                      {each.status === "running" ? <Spinner size="xs" /> : each.status === "failed" ? <X size="xs" /> : <Check size="xs" />}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {helper.detail ? (
+            <div className="helper-detail-markdown">
+              <button
+                type="button"
+                className={`tool-details-copy${copied ? " is-copied" : ""}`}
+                aria-label={t(copied ? "common.copied" : "common.copy")}
+                title={t(copied ? "common.copied" : "common.copy")}
+                onClick={() => void copy(helper.detail!)}
+              >
+                {copied ? <Check size="xs" /> : <Copy size="xs" />}
+              </button>
+              <Markdown text={helper.detail} root={root} onFile={onOpenFile} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -2241,10 +2414,11 @@ function useSettled(key: string, ms: number): boolean {
   return settled === key;
 }
 
-/** Items in order; tool calls in a row become one group, and duplicate "always allowed" rows in one turn collapse. */
+/** Items in order; consecutive helper steps stay grouped separately from regular tools so helpers are never erased into generic step counts. */
 function group(items: ChatItem[]): (ChatItem | Tool[])[] {
   const out: (ChatItem | Tool[])[] = [];
   const seenAlways = new Set<string>();
+  const isHelper = (item: ChatItem) => item.kind === "tool" && item.step?.action === "helper";
   for (const item of items) {
     if (item.kind === "user" || item.kind === "rewound") seenAlways.clear();
     if (item.kind === "confirm" && item.answer === "always") {
@@ -2253,7 +2427,7 @@ function group(items: ChatItem[]): (ChatItem | Tool[])[] {
       seenAlways.add(key);
     }
     const last = out.at(-1);
-    if (item.kind === "tool" && Array.isArray(last)) last.push(item);
+    if (item.kind === "tool" && Array.isArray(last) && isHelper(item) === isHelper(last[0]!)) last.push(item);
     else out.push(item.kind === "tool" ? [item] : item);
   }
   // The turn's file changes are noted after its usage; the usage line closes the turn under them.
