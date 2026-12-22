@@ -11,7 +11,7 @@ import path from "node:path";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { normalizeProxyUrl, proxyInUse } from "../core/network.ts";
-import { inheritedPath, refreshUserPath } from "../core/process.ts";
+import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
@@ -21,6 +21,7 @@ import { chosenSkillSync, PROJECT_FILE, projectFileText } from "../project/paths
 import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
+import { invalidatePluginAgents } from "./agents.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChatSummaries, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
@@ -278,7 +279,7 @@ export class Chats {
   readonly #stopForceMs: number;
   readonly #context: ChatContext;
   readonly #chats = new Map<string, Chat>();
-  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[] }>();
+  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
   readonly #limits = new Map<string, AgentLimit[]>();
@@ -317,6 +318,8 @@ export class Chats {
         return;
       }
       if (event.type === "plugin.changed") {
+        invalidatePluginAgents(this.#context.home);
+        this.#evictPluginAgents();
         if ((event.data as { startup?: boolean }).startup) return;
         this.#lastPlugins = this.#pluginInstructions();
         this.#clearCommands();
@@ -361,11 +364,28 @@ export class Chats {
     }
   }
 
+  /** Drops cached discovery/auth/model/limit state for plugin-contributed agents after a plugin install, removal, or reload. */
+  #evictPluginAgents(): void {
+    const isPluginAgent = (agent: string) => !(agent in this.#builtIn);
+    for (const agent of this.#installed.keys()) if (isPluginAgent(agent)) this.#installed.delete(agent);
+    for (const agent of this.#auth.keys()) if (isPluginAgent(agent)) this.#auth.delete(agent);
+    for (const agent of this.#asking.keys()) if (isPluginAgent(agent)) this.#asking.delete(agent);
+    for (const [agent, entry] of this.#models.entries()) {
+      if (!isPluginAgent(agent)) continue;
+      entry.controller?.abort();
+      this.#models.delete(agent);
+    }
+    for (const agent of this.#limits.keys()) if (isPluginAgent(agent)) this.#limits.delete(agent);
+    for (const agent of this.#limitsAt.keys()) if (isPluginAgent(agent)) this.#limitsAt.delete(agent);
+    for (const agent of this.#limitsAsked.keys()) if (isPluginAgent(agent)) this.#limitsAsked.delete(agent);
+  }
+
   /** An agent's program changed: drop its cached auth, models, limits and commands, and restart its processes. */
   programChanged(agent: string): void {
     this.#installed.delete(agent);
     this.#auth.delete(agent);
     this.#asking.delete(agent);
+    this.#models.get(agent)?.controller?.abort();
     this.#models.delete(agent);
     this.#limits.delete(agent);
     this.#limitsAt.delete(agent);
@@ -414,7 +434,8 @@ export class Chats {
     const known = this.#installed.get(agent);
     const pathNow = inheritedPath();
     if (!again && known && known.path === pathNow && Date.now() - known.at < 2_000) return known.value;
-    const value = this.#drivers[agent]?.installed?.() ?? true;
+    const driver = this.#drivers[agent];
+    const value = driver ? (driver.installed?.() ?? true) : false;
     this.#installed.set(agent, { at: Date.now(), path: pathNow, value });
     return value;
   }
@@ -429,7 +450,10 @@ export class Chats {
    */
   async auth(agent: string): Promise<import("./driver.ts").AgentAuth | undefined> {
     const driver = this.#drivers[agent];
-    if (!driver?.auth) return undefined;
+    if (!driver?.auth) {
+      const recorded = this.#auth.get(agent)?.value;
+      return recorded?.signedIn === false ? recorded : undefined;
+    }
     if (!this.installed(agent)) {
       await refreshUserPath();
       if (!this.installed(agent, true)) return undefined;
@@ -497,7 +521,15 @@ export class Chats {
    * project and nothing kept: a plugin's `ai_answer`.
    */
   async answerOnce(prompt: string, options: { agent?: string; signal: AbortSignal }): Promise<{ agent: string; text: string }> {
-    const agent = options.agent ?? this.defaultAgent;
+    let agent = options.agent ?? this.defaultAgent;
+    if (!options.agent && (!agent || !this.#drivers[agent]?.answer)) {
+      const hidden = this.hidden;
+      const shown = this.agents.filter((each) => !hidden.has(each) && this.#drivers[each]?.answer);
+      const order = [...shown.filter((each) => each !== "pi"), ...shown.filter((each) => each === "pi")];
+      const pick = (list: string[]) => list.find((each) => this.installed(each) && !this.signedOut(each)) ?? list.find((each) => this.installed(each));
+      const fallback = pick(order) ?? pick(this.agents.filter((each) => hidden.has(each) && this.#drivers[each]?.answer));
+      if (fallback) agent = fallback;
+    }
     const driver = this.#driver(agent);
     if (!driver.answer) {
       const can = this.agents.filter((each) => this.#drivers[each]?.answer && this.installed(each)).map((each) => this.#drivers[each]!.title);
@@ -745,15 +777,24 @@ export class Chats {
   }
 
   /** The agent's models, asked once in a while: listing starts the agent's program. Hidden models and disabled providers are omitted unless `all` is true; `refresh` bypasses the cache. */
-  async models(agent: string, all = false, refresh = false): Promise<ChatModel[]> {
+  async models(agent: string, all = false, refresh = false, signal?: AbortSignal): Promise<ChatModel[]> {
+    if (signal?.aborted) throw abortError(signal);
     const driver = this.#driver(agent);
     const previous = this.#models.get(agent);
     let known = previous;
+    const dropFailed = (entry: NonNullable<typeof known>) => {
+      if (this.#models.get(agent) !== entry) return;
+      if (entry.resolved) this.#models.set(agent, { at: 0, models: Promise.resolve(entry.resolved), resolved: entry.resolved });
+      else this.#models.delete(agent);
+    };
     if (refresh || !known || Date.now() - known.at >= MODELS_TTL_MS) {
-      const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
-      const entry: { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[] } = {
+      const controller = new AbortController();
+      const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: controller.signal });
+      const entry: { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number } = {
         at: Date.now(),
         models,
+        controller,
+        waiters: 0,
         ...(previous?.resolved ? { resolved: previous.resolved } : {}),
       };
       known = entry;
@@ -762,16 +803,47 @@ export class Chats {
       models.then(
         (list) => {
           entry.resolved = list;
+          entry.controller = undefined;
+          // Listing succeeded: clear any stale runtime signed-out flag on drivers without a dedicated auth probe.
+          if (!driver.auth && this.#auth.get(agent)?.value?.signedIn === false) this.#auth.delete(agent);
         },
         () => {
-          if (this.#models.get(agent) === entry) {
-            if (previous?.resolved) this.#models.set(agent, { at: 0, models: Promise.resolve(previous.resolved), resolved: previous.resolved });
-            else this.#models.delete(agent);
-          }
+          entry.controller = undefined;
+          dropFailed(entry);
         },
       );
     }
-    return this.#visibleModels(driver, await known.models, all);
+    if (!known.controller) return this.#visibleModels(driver, await known.models, all);
+    known.waiters = (known.waiters ?? 0) + 1;
+    let decremented = false;
+    const release = () => {
+      if (decremented) return;
+      decremented = true;
+      known.waiters = Math.max(0, (known.waiters ?? 1) - 1);
+    };
+    let onAbort: (() => void) | undefined;
+    try {
+      const list = signal
+        ? await Promise.race([
+            known.models,
+            new Promise<never>((_resolve, reject) => {
+              onAbort = () => {
+                release();
+                if ((known.waiters ?? 0) === 0 && known.controller) {
+                  known.controller.abort();
+                  dropFailed(known);
+                }
+                reject(abortError(signal));
+              };
+              signal.addEventListener("abort", onAbort, { once: true });
+            }),
+          ])
+        : await known.models;
+      return this.#visibleModels(driver, list, all);
+    } finally {
+      if (onAbort && signal) signal.removeEventListener("abort", onAbort);
+      release();
+    }
   }
 
   /** Models last listed for `agent`, without spawning its program (stale entries still apply). */
@@ -2127,7 +2199,13 @@ export class Chats {
           });
         }
         // Known at once, not at the next minute's asking: the composer says how to sign in.
-        if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
+        if (outcome.signedOut) {
+          this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
+          chat.restart = true;
+        } else if (!outcome.error && !outcome.stopped && !this.#drivers[chat.meta.agent]?.auth && this.#auth.get(chat.meta.agent)?.value?.signedIn === false) {
+          this.#auth.delete(chat.meta.agent);
+        }
+        if (outcome.error && !chat.meta.session) chat.restart = true;
         if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
         if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
         if (pendingRestore && outcome.error && MISSING_SESSION.test(outcome.error)) {

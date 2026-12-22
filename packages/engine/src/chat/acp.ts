@@ -1,7 +1,7 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
 // `agents`, driver "acp"): Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn).
-import { spawnProgram, type Message } from "../core/process.ts";
+import { abortError, spawnProgram, type Message } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, chatApprovalInstructions, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -22,6 +22,28 @@ const PROTOCOL_VERSION = 1;
 const TOOL_WAIT_S = 540;
 /** ACP's error for a session that needs signing in first. */
 const AUTH_REQUIRED = -32000;
+/** Short limit for deleting/closing a temporary listing session so cleanup never stalls shutdown. */
+const DISCARD_TIMEOUT_MS = 2_000;
+const AUTH_ERROR = /\b(?:auth(?:entication|oriz(?:ed|ation))?|unauthenticated|unauthorized|sign[\s-]?in|log[\s-]?in|logged\s+out|api[\s-]?key)\b/i;
+
+function isAuthError(cause: unknown): boolean {
+  const error = cause as { code?: unknown; message?: unknown } | undefined;
+  if (error?.code === AUTH_REQUIRED) return true;
+  return typeof error?.message === "string" && AUTH_ERROR.test(error.message);
+}
+
+function formatAuthError(spec: AgentSpec, message: string, context: "send" | "list"): string {
+  const signIn = spec.install?.signIn;
+  const retry = context === "send" ? ", then send the message again" : ", then try again";
+  return `${spec.title} isn't signed in${signIn ? `: run \`${signIn}\` in a terminal${retry}` : ""}. (${message})`;
+}
+
+/** Whether a `session/resume` or `session/load` error should fall back to creating a fresh session. */
+function isRecoverableSessionError(cause: unknown): boolean {
+  if (isAuthError(cause)) return false;
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return !/(?:didn't answer |quit \(|stopped\.|closed output|input is closed)/i.test(message);
+}
 
 /** Said before a message in plan mode to an agent that has no plan mode of its own. */
 const PLAN_ONLY = "[Plan mode: read what you need, change nothing and run nothing that changes anything; reply with a plan for the person to approve.]\n\n";
@@ -53,29 +75,61 @@ export function acpDriver(
     program,
     version: () => programVersion(program(), ["--version"]),
     async models(start) {
-      return (await listed(program(), args, title, start, false)).models;
+      return (await listed(program(), args, spec, start, false)).models;
     },
     async commands(start) {
-      return (await listed(program(), args, title, start, true)).commands;
+      return (await listed(program(), args, spec, start, true)).commands;
     },
     start(start, sink) {
-      const child = spawnProgram(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
-      return new AcpSession(child, spec, start, sink);
+      const resolved = program();
+      const child = spawnProgram(resolved, args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+      return new AcpSession(child, resolved, spec, start, sink);
     },
   };
 }
 
 /** What the agent offers in a session made only to ask, then closed (deleted when it can be): no model request. */
-async function listed(program: string, args: string[], title: string, start: Omit<StartOptions, "resume" | "fork" | "model">, needCommands: boolean): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
+async function listed(
+  program: string,
+  args: string[],
+  spec: AgentSpec,
+  start: Omit<StartOptions, "resume" | "fork" | "model"> & { signal?: AbortSignal },
+  needCommands: boolean,
+): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
+  const signal = start.signal;
+  if (signal?.aborted) throw abortError(signal);
   const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
-  const session = new AcpSession(child, { id: "list", title, driver: "acp" }, { ...start, mcp: [] }, QUIET, true);
+  const session = new AcpSession(child, program, spec, { ...start, mcp: [] }, QUIET, true);
+  let abortReject: ((cause: Error) => void) | undefined;
+  const aborted = signal
+    ? new Promise<never>((_resolve, reject) => {
+        abortReject = reject;
+      })
+    : undefined;
+  aborted?.catch(() => {});
+  const onAbort = () => {
+    void session.close();
+    abortReject?.(abortError(signal));
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    await session.ready;
-    const commands = needCommands ? (await session.commands()) ?? [] : [];
+    await (aborted ? Promise.race([session.ready, aborted]) : session.ready);
+    const commands = needCommands ? ((await (aborted ? Promise.race([session.commands(), aborted]) : session.commands())) ?? []) : [];
     return { models: session.models(), commands };
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    if (isAuthError(cause)) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw Object.assign(new Error(formatAuthError(spec, message, "list")), { code: AUTH_REQUIRED });
+    }
+    throw cause;
   } finally {
-    await session.discard();
-    await session.close();
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      if (!signal?.aborted) await session.discard();
+    } finally {
+      await session.close();
+    }
   }
 }
 
@@ -154,8 +208,10 @@ class AcpSession {
   #resumeLost = false;
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
+  /** Skills copied into `start.skills.staging` once before opening the session. */
+  #stagedSkills: string[] | undefined;
 
-  constructor(child: ChildProcess, spec: AgentSpec, start: StartOptions, sink: DriverSink, listing = false) {
+  constructor(child: ChildProcess, program: string, spec: AgentSpec, start: StartOptions, sink: DriverSink, listing = false) {
     this.#spec = spec;
     this.#start = start;
     this.#sink = sink;
@@ -165,7 +221,7 @@ class AcpSession {
     });
     this.#process = new AgentProcess(child, {
       title: spec.title,
-      notRun: (cause) => `Could not run ${spec.title}: ${cause.message}.${spec.install ? ` Install it with \`${spec.install.command}\`.` : ""}`,
+      notRun: (cause) => couldNotRun(spec.title, program, cause, spec.install, agentSetting(spec.id)),
       record: (record) => this.#handle(record),
       // The chat ends a turn the process quit in, with what it said.
       exited: (why) => {
@@ -187,14 +243,33 @@ class AcpSession {
     });
     this.#capabilities = init.agentCapabilities ?? {};
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
-    const params = { cwd: this.#start.cwd, mcpServers: listing ? [] : this.#mcpServers(), ...(sessions.additionalDirectories && this.#skillsFolder() ? { additionalDirectories: [this.#skillsFolder()] } : {}) };
+    const skillsDir = sessions.additionalDirectories && this.#stageSkillsOnce().length ? this.#start.skills!.staging : undefined;
+    const params = { cwd: this.#start.cwd, mcpServers: listing ? [] : this.#mcpServers(), ...(skillsDir ? { additionalDirectories: [skillsDir] } : {}) };
     const resume = this.#start.resume;
     let opened: Message | undefined;
-    if (resume && sessions.resume) opened = await this.#request("session/resume", { sessionId: resume, ...params }).catch(() => undefined);
+    if (resume && sessions.resume) {
+      opened = await this.#request("session/resume", { sessionId: resume, ...params }).catch((cause) => {
+        if (!isRecoverableSessionError(cause)) throw cause;
+        return undefined;
+      });
+    }
     if (!opened && resume && this.#capabilities.loadSession) {
       this.#loading = true;
-      opened = await this.#request("session/load", { sessionId: resume, ...params }).catch(() => undefined);
-      this.#loading = false;
+      try {
+        opened = await this.#request("session/load", { sessionId: resume, ...params }).catch((cause) => {
+          if (!isRecoverableSessionError(cause)) throw cause;
+          // Drop any partial state emitted during a failed replay before falling back to a fresh session.
+          this.#config = [];
+          this.#modes = undefined;
+          this.#models = undefined;
+          this.#cost = undefined;
+          this.#context = undefined;
+          this.#commands = undefined;
+          return undefined;
+        });
+      } finally {
+        this.#loading = false;
+      }
     }
     if (opened) this.#session = resume;
     else {
@@ -223,16 +298,18 @@ class AcpSession {
     ];
   }
 
-  /** The chat's Skills, copied to a folder of the engine's the agent is told about (and may read, when it takes more folders). */
-  #skillsFolder(): string | undefined {
+  /** Copies the chat's Skills into `staging` once so both `additionalDirectories` and `#instructions` see an existing folder. */
+  #stageSkillsOnce(): string[] {
+    if (this.#stagedSkills !== undefined) return this.#stagedSkills;
     const skills = this.#start.skills;
-    return skills?.folders.length ? skills.staging : undefined;
+    this.#stagedSkills = skills?.folders.length ? stageSkills(skills.folders, skills.staging) : [];
+    return this.#stagedSkills;
   }
 
   /** What the agent is told once, with the first message of a new session. */
   #instructions(): string {
     const skills = this.#start.skills;
-    const staged = skills?.folders.length ? stageSkills(skills.folders, skills.staging) : [];
+    const staged = this.#stageSkillsOnce();
     const listedSkills = staged.flatMap((name) => {
       const folder = path.join(skills!.staging, name);
       const skill = readSkill(folder);
@@ -254,7 +331,7 @@ class AcpSession {
   }
 
   #option(category: string): ConfigOption | undefined {
-    return this.#config.find((option) => option.category === category);
+    return this.#config.find((option) => option.category === category) ?? this.#config.find((option) => option.id === category);
   }
 
   #currentModel(): string | undefined {
@@ -274,7 +351,7 @@ class AcpSession {
     if (this.#commands) return this.#commands;
     if (this.#gone) return undefined;
     await this.ready.catch(() => {});
-    if (!this.#commands && !this.#gone) {
+    if (!this.#commands && !this.#gone && this.#session) {
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([
         this.#commandsReady,
@@ -394,7 +471,7 @@ class AcpSession {
   /** Sets a session option to `value` unless it already is (`force` confirms an unchanged default). Returns whether it sent a request. */
   async #choose(category: string, value: string | undefined, force = false): Promise<boolean> {
     const option = this.#option(category);
-    if (!option) {
+    if (!option || (category === "model" && !option.options.length && this.#models)) {
       if (category !== "model" || !this.#models || !this.#session) return false;
       const valid = (candidate: string | undefined) => Boolean(candidate && this.#models!.availableModels.some((each) => each.id === candidate));
       const chosen = valid(value) ? value : force && valid(this.#models.currentModelId) ? this.#models.currentModelId : undefined;
@@ -518,14 +595,18 @@ class AcpSession {
           ...(error.code !== undefined ? { code: String(error.code) } : {}),
           ...(detail ? { detail } : {}),
         };
-        const signIn = this.#spec.install?.signIn;
-        if (error.code === AUTH_REQUIRED || /auth|sign.?in|log.?in|api key/i.test(error.message))
-          return this.#sink.ended({
-            error: `${this.#spec.title} isn't signed in${signIn ? `: run \`${signIn}\` in a terminal, then send the message again` : ""}. (${error.message})`,
+        const failedOpen = !this.#session;
+        if (isAuthError(error)) {
+          this.#sink.ended({
+            error: formatAuthError(this.#spec, error.message, "send"),
             signedOut: true,
             diagnostics,
           });
-        this.#sink.ended({ error: `${this.#spec.title} couldn't take the message: ${error.message}`, diagnostics });
+        } else {
+          this.#sink.ended({ error: `${this.#spec.title} couldn't take the message: ${error.message}`, diagnostics });
+        }
+        // Tear down an unusable process whose `#open()` failed while staying alive so the next retry starts fresh.
+        if (failedOpen && !this.#gone) void this.close();
       }
     })();
   }
@@ -571,9 +652,9 @@ class AcpSession {
   /** Removes a session made only to list what the agent offers, when the agent can. */
   async discard(): Promise<void> {
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
-    if (!this.#session) return;
-    if (sessions.delete) await this.#request("session/delete", { sessionId: this.#session }).catch(() => {});
-    else if (sessions.close) await this.#request("session/close", { sessionId: this.#session }).catch(() => {});
+    if (!this.#session || this.#gone) return;
+    if (sessions.delete) await this.#request("session/delete", { sessionId: this.#session }, DISCARD_TIMEOUT_MS).catch(() => {});
+    else if (sessions.close) await this.#request("session/close", { sessionId: this.#session }, DISCARD_TIMEOUT_MS).catch(() => {});
   }
 
   close(): Promise<void> {
@@ -591,9 +672,10 @@ class AcpSession {
   }
 
   #handle(record: Message): void {
-    if (record.method !== undefined && record.id !== undefined) return void this.#answer(record);
+    const hasId = record.id !== undefined && record.id !== null;
+    if (record.method !== undefined && hasId) return void this.#answer(record);
     if (record.method === "session/update") return this.#update(record.params ?? {});
-    if (record.id === undefined) return;
+    if (!hasId) return;
     this.#process.settle(
       record.id,
       record.error

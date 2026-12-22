@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { readSkill, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatHelperMeta, type ChatHelperStep, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, diagnosticTail, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -292,22 +292,35 @@ function initialize(program: string, first: string[], start: Omit<StartOptions, 
     });
     let stderr = "";
     let done = false;
+    let exitDrain: NodeJS.Timeout | undefined;
     const finish = (error?: Error, answer?: Message) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(exitDrain);
       child.stdin?.end();
       void killProcessTree(child, { graceMs: 1_500 }).finally(() => (error ? reject(error) : resolve(answer!)));
     };
     let listed: Message | undefined;
-    const timer = setTimeout(
-      () => finish(new Error(listed && need === "usage" ? "Claude Code didn't read usage limits in time." : "Claude Code didn't list its models in time.")),
-      MODELS_TIMEOUT_MS,
-    );
+    const timer = setTimeout(() => {
+      const said = diagnosticTail(stderr, 2);
+      const base = listed && need === "usage" ? "Claude Code didn't read usage limits in time" : "Claude Code didn't list its models in time";
+      finish(new Error(`${base}${said ? `: ${said}` : "."}`));
+    }, MODELS_TIMEOUT_MS);
+    timer.unref();
     child.once("error", (cause) => finish(new Error(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"))));
     child.stdin!.on("error", () => {});
-    child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1_000)));
-    child.once("exit", (code) => finish(new Error(`Claude Code quit (${code}) before listing its models${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)}` : "."}`)));
+    child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-2_000)));
+    const onClosed = (code: number | null) => {
+      const said = diagnosticTail(stderr, 2);
+      finish(new Error(`Claude Code quit (${code}) before listing its models${said ? `: ${said}` : "."}`));
+    };
+    child.once("close", onClosed);
+    child.once("exit", (code) => {
+      if (done) return;
+      exitDrain = setTimeout(() => onClosed(code), 250);
+      exitDrain.unref();
+    });
     readRecords(child.stdout!, (message) => {
       if (message.type !== "control_response") return;
       const requestId = message.response?.request_id;

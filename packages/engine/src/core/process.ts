@@ -1152,16 +1152,17 @@ export interface Ran {
   code: number | null;
 }
 
+/** The `Error` an aborted `AbortSignal` carries, or a standard `AbortError` when it carried none. */
+export const abortError = (signal?: AbortSignal): Error =>
+  signal?.reason instanceof Error ? signal.reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+
 /**
  * Runs `command` to the end and gives what it printed, as `execFile` would; rejects only when it couldn't start.
  * `timeout` kills it after that many milliseconds; output past `maxBuffer` bytes is dropped.
  */
 export function execProgram(command: string, args: readonly string[], options: SpawnOptions & { timeout?: number; maxBuffer?: number; input?: string } = {}): Promise<Ran> {
   const { timeout, maxBuffer = 1024 * 1024, input, signal, ...spawnOptions } = options;
-  if (signal?.aborted) {
-    const reason = signal.reason instanceof Error ? signal.reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
-    return Promise.reject(reason);
-  }
+  if (signal?.aborted) return Promise.reject(abortError(signal));
   return new Promise((resolve, reject) => {
     const detached = process.platform !== "win32" ? (spawnOptions.detached ?? true) : spawnOptions.detached;
     const child = spawnProgram(command, args, { ...spawnOptions, ...(detached !== undefined ? { detached } : {}), stdio: ["pipe", "pipe", "pipe"] });
@@ -1183,8 +1184,7 @@ export function execProgram(command: string, args: readonly string[], options: S
       if (settled) return;
       settled = true;
       cleanup();
-      const reason = signal?.reason instanceof Error ? signal.reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
-      reject(reason);
+      reject(abortError(signal));
     };
     child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout = (stdout + chunk).slice(0, maxBuffer)));
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr = (stderr + chunk).slice(0, maxBuffer)));
@@ -1247,28 +1247,41 @@ export class Lines {
     if (this.#pieces.length) this.#take();
   }
 
+  /** Unterminated text buffered since the last newline, for diagnostics if a stream stalls. */
+  tail(): string {
+    return this.#pieces.join("").replace(/^\uFEFF/, "").replace(/\r$/, "");
+  }
+
   #take(): void {
-    const line = this.#pieces.join("").replace(/\r$/, "");
+    const line = this.#pieces.join("").replace(/^\uFEFF/, "").replace(/\r$/, "");
     this.#pieces = [];
     if (line.trim()) this.#line(line);
   }
 }
 
-/** Calls `record` with each JSON record a program writes, one a line; lines that aren't one are skipped. */
-export function readRecords(stream: Readable, record: (record: Message) => void): void {
+/** Calls `record` with each JSON object a program writes, one a line; non-object lines go to `onText` when given. */
+export function readRecords(
+  stream: Readable,
+  record: (record: Message) => void,
+  options?: { onText?: (line: string) => void; onEnd?: () => void },
+): { tail(): string } {
   const decoder = new StringDecoder("utf8");
   const lines = new Lines((line) => {
-    let parsed: Message;
+    let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
+      options?.onText?.(line);
       return;
     }
-    record(parsed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) record(parsed as Message);
+    else options?.onText?.(line);
   });
   stream.on("data", (chunk: Buffer) => lines.push(decoder.write(chunk)));
   stream.on("end", () => {
     lines.push(decoder.end());
     lines.end();
+    options?.onEnd?.();
   });
+  return { tail: () => lines.tail() };
 }

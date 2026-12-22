@@ -2262,7 +2262,13 @@ describe("ACP agent", () => {
   test("signed out, the chat says how to sign in; not installed, how to install", async () => {
     process.env.FAKE_ACP_SIGNED_OUT = "1";
     await client.run("chat_start", { agent: "fake" });
+    expect(await failure(client.run("chat_models", { agent: "fake" }))).toMatchObject({ code: "unavailable", message: expect.stringContaining("Fake ACP isn't signed in: run `fake-acp --login` in a terminal") });
     expect(await failure(client.run("chat_send", { text: "hi" }))).toMatchObject({ code: "failed", message: expect.stringContaining("Fake ACP isn't signed in: run `fake-acp --login` in a terminal") });
+    // Runtime signed-out is surfaced in `agents` (needs: "signIn") and cleared once a retry succeeds in the same chat.
+    expect(((await client.run("agents", {})).data as { agents: { name: string; needs?: string }[] }).agents.find((a) => a.name === "fake")?.needs).toBe("signIn");
+    delete process.env.FAKE_ACP_SIGNED_OUT;
+    expect(texts((await send("back online")).items)).toContain("agent:You said: back online");
+    expect(((await client.run("agents", {})).data as { agents: { name: string; needs?: string }[] }).agents.find((a) => a.name === "fake")?.needs).toBeUndefined();
 
     await engine.close();
     await start({ fake: acpDriver(SPEC, { program: path.join(temp, "no-agent") }) });
@@ -4121,6 +4127,141 @@ rl.on("line", (line) => {
         await acpSession.close();
       }
     } finally {
+      rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("AgentProcess reports redacted stderr/non-JSON stdout on timeout, survives null/BOM JSON, and rejects after exit or EOF", async () => {
+    // 1. Timeout includes ANSI-stripped, secret-redacted stderr (and falls back to unterminated non-JSON stdout).
+    const stderrChild = Object.assign(new ChildProcess(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const stderrAgent = new AgentProcess(stderrChild, { title: "Demo", notRun: (e) => e.message, record: () => {}, exited: () => {} });
+    stderrChild.stderr.write("\x1b[31mLogin failed with Bearer sk-ant-secret12345678\x1b[0m\n");
+    await expect(stderrAgent.request(1, { jsonrpc: "2.0", id: 1, method: "initialize" }, "initialize", 30)).rejects.toThrow(/Demo didn't answer initialize: Login failed with Bearer \[redacted\]/);
+
+    const promptChild = Object.assign(new ChildProcess(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const promptAgent = new AgentProcess(promptChild, { title: "Demo", notRun: (e) => e.message, record: () => {}, exited: () => {} });
+    promptChild.stdout.write("Select login method > "); // unterminated interactive prompt without trailing newline
+    await expect(promptAgent.request(1, { jsonrpc: "2.0", id: 1, method: "initialize" }, "initialize", 30)).rejects.toThrow(/Demo didn't answer initialize: Select login method >/);
+
+    // 2. readRecords skips `null` without crashing, strips leading UTF-8 BOM, and fails pending requests on early stdout EOF.
+    const seen: Record<string, unknown>[] = [];
+    const eofChild = Object.assign(new ChildProcess(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+    const eofAgent = new AgentProcess(eofChild, { title: "Demo", notRun: (e) => e.message, record: (rec) => seen.push(rec), exited: () => {} });
+    eofChild.stdout.write("null\n\uFEFF{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(seen).toEqual([{ jsonrpc: "2.0", id: 1, result: { ok: true } }]);
+    const pending = eofAgent.request(2, { jsonrpc: "2.0", id: 2, method: "ping" }, "ping", 5_000);
+    eofChild.stdout.end();
+    await expect(pending).rejects.toThrow(/Demo closed output without answering/);
+    // Subsequent requests after exit reject immediately rather than waiting for timeout.
+    eofChild.emit("close", 1, null);
+    await expect(eofAgent.request(3, { jsonrpc: "2.0", id: 3, method: "ping" }, "ping", 5_000)).rejects.toThrow(/Demo quit \(1\)/);
+  });
+
+  test("ACP stages additionalDirectories before session/new, supports id-only model config, clears model cache on plugin.changed, and ai_answer falls back from ACP default", async () => {
+    const temp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-acp-harden-")));
+    const game = path.join(temp, "game");
+    const home = path.join(temp, "home");
+    mkdirSync(path.join(game, ".agents/skills/hero-kit"), { recursive: true });
+    writeFileSync(path.join(game, "ohmygame.json"), "{}\n");
+    writeFileSync(path.join(game, ".agents/skills/hero-kit/SKILL.md"), "---\nname: hero-kit\ndescription: Hero.\n---\n");
+    const acpScript = path.join(temp, "harden-acp.mjs");
+    writeFileSync(
+      acpScript,
+      `import { existsSync } from "node:fs";
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let modelId = "m1";
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { additionalDirectories: true } } } });
+  }
+  if (msg.method === "session/new") {
+    const dirs = msg.params?.additionalDirectories ?? [];
+    if (dirs.length && !dirs.every((d) => existsSync(d))) {
+      return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "missing additionalDirectory" } });
+    }
+    return send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        sessionId: "s-1",
+        // No category field, only id: "model" with empty options; legacy models should work for both listing and switching.
+        configOptions: [{ id: "model", type: "select", currentValue: "", options: [] }],
+        models: { currentModelId: modelId, availableModels: [{ id: "m1", name: "M1" }, { id: "m2", name: "M2" }] },
+      },
+    });
+  }
+  if (msg.method === "session/set_model") {
+    modelId = msg.params.modelId;
+    return send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+  if (msg.method === "session/prompt") {
+    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "s-1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "used:" + modelId } } } });
+    return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    );
+    let modelVer = 1;
+    const dynamicDriver = (): AgentDriver => ({
+      title: "Dynamic ACP",
+      installed: () => true,
+      models: async () => [{ id: `dyn-v${modelVer}`, title: `Dyn v${modelVer}` }],
+      start: () => {
+        throw new Error("unused");
+      },
+    });
+    const fallbackDriver: AgentDriver = {
+      title: "Fallback",
+      installed: () => true,
+      models: async () => [{ id: "fb-1", title: "FB 1" }],
+      answer: async ({ prompt }) => `answered:${prompt}`,
+      start: () => {
+        throw new Error("unused");
+      },
+    };
+    const acpSpec = { id: "harden", title: "Harden ACP", driver: "acp" as const, command: process.execPath, args: [acpScript] };
+    let emitPluginChanged!: (name: string) => void;
+    let engine: Awaited<ReturnType<typeof startEngine>> | undefined;
+    try {
+      engine = await startEngine({
+        home,
+        modules: [
+          projectModule(),
+          providersModule(),
+          ({ publish }) => {
+            emitPluginChanged = (name) => publish("plugin.changed", { name });
+            return { stop: async () => {} };
+          },
+          chatModule({
+            drivers: { fallback: fallbackDriver },
+            more: () => ({ harden: acpDriver(acpSpec, { program: process.execPath }), dyn: dynamicDriver() }),
+          }),
+        ],
+      });
+      const c = new EngineClient({ url: engine.url, token: engine.token, cwd: game });
+      // ACP stages skills before session/new (additionalDirectories exists) and switches legacy model even with empty configOptions[model].
+      expect(((await c.run("chat_models", { agent: "harden" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["m1", "m2"]);
+      await c.run("chat_start", { agent: "harden", model: "m2" });
+      const turn = (await c.run("chat_send", { text: "go" })).data as Turn;
+      expect(turn.items.some((item) => item.kind === "agent" && item.text.includes("used:m2"))).toBe(true);
+
+      // ai_answer without explicit agent falls back to an installed driver that implements `answer`.
+      const answered = (await c.run("ai_answer", { prompt: "hi" })).data as { agent: string; answer: string };
+      expect(answered).toEqual({ agent: "fallback", answer: "answered:hi" });
+
+      // plugin.changed evicts cached models for plugin agents.
+      expect(((await c.run("chat_models", { agent: "dyn" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["dyn-v1"]);
+      modelVer = 2;
+      expect(((await c.run("chat_models", { agent: "dyn" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["dyn-v1"]);
+      emitPluginChanged("dyn");
+      expect(((await c.run("chat_models", { agent: "dyn" })).data as { models: ChatModel[] }).models.map((m) => m.id)).toEqual(["dyn-v2"]);
+    } finally {
+      await engine?.close();
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
     }
   });

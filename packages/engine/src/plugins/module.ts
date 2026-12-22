@@ -24,7 +24,7 @@ import { BUNDLED_NAME, bundledFolder, bundledPlugins } from "./bundled.ts";
 import { checkEntry, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
 import { ManagedProcesses } from "./processes.ts";
-import { pluginProgram, setProgram } from "../chat/agents.ts";
+import { agentPrograms, invalidatePluginAgents, pluginAgents, pluginProgram, setProgram } from "../chat/agents.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
 import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex, refreshIntervalMs } from "./market.ts";
@@ -78,6 +78,7 @@ interface PluginLogEntry {
 const MAX_PLUGIN_LOGS = 200;
 const SPEC_CACHE_VERSION = 1;
 const SHA256 = /^[0-9a-f]{64}$/;
+const BUILT_IN_AGENTS = new Set(["pi", "claude", "codex"]);
 
 interface CachedPluginSpecs {
   version: string;
@@ -691,8 +692,8 @@ export function pluginsModule(): EngineModule {
       source: string;
       /** Set when there's a newer version to put in place. */
       staged?: Staged;
-      /** New keys, keys sent to more hosts than before (key → the new hosts), and new programs. */
-      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[]; uses: string[] };
+      /** New keys, keys sent to more hosts than before (key → the new hosts), new programs, and added/changed agents. */
+      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[]; uses: string[]; agents: string[] };
       /** Why there's nothing to do, when there isn't. */
       note: string;
     }
@@ -813,7 +814,7 @@ export function pluginsModule(): EngineModule {
           if (only ? name !== only : installed.source !== name && !installed.source.startsWith("market:") && !githubRepo) continue;
           const official = isOfficialSource(name, installed.source);
           let source = updateSource(name, installed);
-          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [], uses: [] } };
+          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [], uses: [], agents: [] } };
           if (installed.studio && !only) continue;
           if (installed.dev) {
             plans.push({ ...unchanged, note: `${name} is linked from ${installed.source} (omg plugin dev): it loads again as its files change.` });
@@ -898,6 +899,12 @@ export function pluginsModule(): EngineModule {
                 ),
                 programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
                 uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
+                agents: (next.agents ?? [])
+                  .filter((agent) => {
+                    const prev = earlier?.agents?.find((each) => each.id === agent.id);
+                    return !prev || prev.command !== agent.command || JSON.stringify(prev.args ?? []) !== JSON.stringify(agent.args ?? []);
+                  })
+                  .map((agent) => `${agent.title} (${agent.id}, runs ${[agent.command, ...(agent.args ?? [])].join(" ")})`),
               },
               note: "",
             });
@@ -916,13 +923,14 @@ export function pluginsModule(): EngineModule {
 
     const describeUpdate = (plan: UpdatePlan) => {
       if (!plan.staged) return plan.note;
-      const { secrets, keyHosts, programs, uses } = plan.changes;
+      const { secrets, keyHosts, programs, uses, agents } = plan.changes;
       const keys = plan.staged.manifest.secrets;
       return [
         `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with OhMyGame" : ` from ${plan.source}`}: ${wordsIn(plan.staged.manifest.description)}`,
         ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${wordsIn(keys[key]!.about)}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
         ...Object.entries(keyHosts).map(([key, hosts]) => `${key} is now also sent to ${hosts.join(", ")}`),
         ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
+        ...(agents.length ? [`Now adds agents: ${agents.join("; ")}`] : []),
         ...(uses.length ? [`Now calls: ${uses.map((wanted) => { const entry = catalog.get(wanted)?.descriptor; return entry ? `omg ${entry.command.join(" ")}` : wanted; }).join(", ")}`] : []),
         "Its keys and settings stay.",
       ].join("\n");
@@ -1055,6 +1063,10 @@ export function pluginsModule(): EngineModule {
       const { problems, files, bytes, templates, skills } = await folderProblems(root, manifest);
       const taken = nameTaken(manifest.name);
       if (taken) problems.unshift(taken);
+      for (const agent of manifest.agents ?? []) {
+        if (agent.driver !== "acp") problems.push(`Agent "${agent.id}" must use driver "acp" (got "${agent.driver}")`);
+        if (BUILT_IN_AGENTS.has(agent.id)) problems.push(`Agent "${agent.id}" belongs to OhMyGame and can't be overridden by a plugin`);
+      }
       const missing = (file: string) => !existsSync(path.join(root, file));
       let entries: Entry[] = [];
       if (manifest.entries && !missing(manifest.entries)) {
@@ -1428,7 +1440,11 @@ export function pluginsModule(): EngineModule {
             if (!plans.some((plan) => plan.staged)) return { unchanged: await noPluginUpdates(plans.map((plan) => plan.note)) };
             return {
               text: plans.map(describeUpdate).join("\n\n"),
-              data: { updates: plans.filter((plan) => plan.staged).map(({ name, from, to, source, changes }) => ({ name, from, to, source, ...changes })) },
+              data: {
+                updates: plans
+                  .filter((plan) => plan.staged)
+                  .map(({ name, from, to, source, changes: { agents, ...rest } }) => ({ name, from, to, source, ...rest, ...(agents.length ? { agents } : {}) })),
+              },
             };
           } finally {
             await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
@@ -1750,9 +1766,11 @@ export function pluginsModule(): EngineModule {
               }
             }
           }
+          const agents = manifest.agents?.length ?? 0;
           const parts = [
             `${entries.length} entr${entries.length === 1 ? "y" : "ies"}`,
             `${pages} page${pages === 1 ? "" : "s"}`,
+            ...(agents ? [`${agents} agent${agents === 1 ? "" : "s"}`] : []),
             ...(templates ? [`${templates} template${templates === 1 ? "" : "s"}`] : []),
             ...(skills ? [`${skills} Skill${skills === 1 ? "" : "s"}`] : []),
             size,
@@ -1769,7 +1787,7 @@ export function pluginsModule(): EngineModule {
               ...notes.map((note) => `Note: ${note}`),
               `Next: omg plugin dev ${shellPath(input.folder)} to use it as you work on it.`,
             ].join("\n"),
-            data: { name: manifest.name, version: manifest.version, entries, examples, pages, templates, skills, files: files.length, bytes, ...(notes.length ? { notes } : {}) },
+            data: { name: manifest.name, version: manifest.version, entries, examples, pages, ...(agents ? { agents: manifest.agents!.map((agent) => agent.id) } : {}), templates, skills, files: files.length, bytes, ...(notes.length ? { notes } : {}) },
           };
         },
       }),
@@ -2268,6 +2286,7 @@ export function pluginsModule(): EngineModule {
           const state = stored.value;
           const previous = state.plugins[input.name];
           if (!previous) throw new EngineError("not_found", `No plugin ${input.name}`, { next: "omg plugin list" });
+          const removing = loaded.get(input.name)?.manifest ?? (await readManifest(previous.dev ? previous.source : path.join(folder, input.name)).catch(() => undefined));
           delete state.plugins[input.name];
           if (input.keepData) {
             (state.retained ??= {})[input.name] = previous.source;
@@ -2280,7 +2299,15 @@ export function pluginsModule(): EngineModule {
           }
           await writeState(state);
           if (!input.keepData) {
-            for (const program of Object.keys(loaded.get(input.name)?.manifest.programs ?? {})) if (pluginProgram(home, input.name, program)) setProgram(home, `${input.name}/${program}`, undefined);
+            for (const program of Object.keys(removing?.programs ?? {})) if (pluginProgram(home, input.name, program)) setProgram(home, `${input.name}/${program}`, undefined);
+            if (removing?.agents?.length) {
+              invalidatePluginAgents(home);
+              const remainingAgents = pluginAgents(home);
+              const savedAgents = agentPrograms(home);
+              for (const agent of removing.agents) {
+                if (savedAgents[agent.id] && !BUILT_IN_AGENTS.has(agent.id) && !(agent.id in remainingAgents)) setProgram(home, agent.id, undefined);
+              }
+            }
           }
           await unload(input.name);
           pluginLogs.delete(input.name);
@@ -2302,7 +2329,8 @@ export function pluginsModule(): EngineModule {
               }
             }
           }
-          publish("plugin.changed", { name: input.name, removed: true });
+          const removedAgents = removing?.agents?.map((agent) => agent.id) ?? [];
+          publish("plugin.changed", { name: input.name, removed: true, ...(removedAgents.length ? { agents: removedAgents } : {}) });
           return { text: input.keepData ? `Removed ${input.name} (kept its keys and data)` : `Removed ${input.name} with its downloads and keys` };
         }),
       }),
@@ -2332,12 +2360,13 @@ export function pluginsModule(): EngineModule {
             if (!result) throw new EngineError("cancelled", "OhMyGame is stopping.");
             if (installed.dev && existsSync(installed.source)) watchDev(input.name, installed.source);
             publish("plugin.changed", { name: input.name, enabled: true, problems: result.problems });
-            return { text: `Enabled ${input.name} (${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"}).`, data: { name: input.name, enabled: true, entries: result.entries, problems: result.problems } };
+            return { text: `Enabled ${input.name} (${result.entries.length === 0 && result.manifest.agents?.length ? installedSummary(result.manifest, 0) : `${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"}`}).`, data: { name: input.name, enabled: true, entries: result.entries, problems: result.problems } };
           }
+          const disabledAgents = loaded.get(input.name)?.manifest.agents?.map((agent) => agent.id) ?? [];
           installed.disabled = true;
           await writeState(state);
           await unload(input.name);
-          publish("plugin.changed", { name: input.name, enabled: false });
+          publish("plugin.changed", { name: input.name, enabled: false, ...(disabledAgents.length ? { agents: disabledAgents } : {}) });
           return { text: `Disabled ${input.name}. Its files, data, and keys were kept.`, data: { name: input.name, enabled: false } };
         }),
       }),
