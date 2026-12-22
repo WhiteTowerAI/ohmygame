@@ -898,15 +898,16 @@ function isTodoTool(call: ToolDetails): boolean {
   return TODO_TOOL_NAMES.has(normalizeToolName(call.name) ?? "") || TODO_TOOL_NAMES.has(normalizeToolName(call.title) ?? "");
 }
 
-/** Infers a structured step action when an ACP agent reports `kind: "other"` (or omits `kind`) for a known tool. */
-function inferOtherAction(normalizedTool: string | undefined, call: ToolDetails, where: string | undefined): ChatStep["action"] {
-  if (!normalizedTool) return "other";
+/** Resolves a structured step action when an ACP agent reports `kind: "other"` (or `search` for web search). */
+function resolveAction(rawAction: ChatStep["action"], normalizedTool: string | undefined, call: ToolDetails, where: string | undefined): ChatStep["action"] {
+  if (!normalizedTool) return rawAction;
+  if (call.query && (rawAction === "other" || rawAction === "search") && /^(?:web_?search|search_?web)$/.test(normalizedTool)) return "web_search";
+  if (rawAction !== "other") return rawAction;
   if (where && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)) return "read";
   if (where && /^(?:write|write_?file|write_to_file)$/.test(normalizedTool)) return "write";
   if (where && /^(?:edit|edit_?file|replace_file_content|multi_replace_file_content|notebook_?edit)$/.test(normalizedTool)) return "edit";
   if (where && /^(?:ls|list_?dir|list_?directory)$/.test(normalizedTool)) return "list";
   if ((call.query || where) && /^(?:grep|grep_?search|glob|find_by_name|find_files|search_files)$/.test(normalizedTool)) return "search";
-  if (call.query && /^(?:web_?search|search_?web)$/.test(normalizedTool)) return "web_search";
   if (call.url && /^(?:web_?fetch|fetch_?url|read_url_content)$/.test(normalizedTool)) return "web_fetch";
   if (call.command && /^(?:bash|shell|run_?command|execute_?command|terminal)$/.test(normalizedTool)) return "command";
   return "other";
@@ -965,12 +966,7 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
       };
     }
   }
-  const action: ChatStep["action"] =
-    rawAction === "other"
-      ? inferOtherAction(normalizedTool, call, where)
-      : rawAction === "search" && call.query && normalizedTool && /^(?:web_?search|search_?web)$/.test(normalizedTool)
-        ? "web_search"
-        : rawAction;
+  const action = resolveAction(rawAction, normalizedTool, call, where);
   if (action === "command") return { title, step: shellStep(call.command ?? suppliedTitle ?? "") };
   const target =
     action === "search" || action === "web_search"

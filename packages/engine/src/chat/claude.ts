@@ -720,9 +720,9 @@ class ClaudeSession {
     return `omg-${++this.#requests}`;
   }
 
-  #finishCompaction(status: "done" | "failed"): void {
-    if (!this.#compactingId) return;
-    const id = this.#compactingId;
+  #finishCompaction(status: "done" | "failed", create = false): void {
+    const id = this.#compactingId ?? (create ? `compact-${++this.#compactions}` : undefined);
+    if (!id) return;
     this.#compactingId = undefined;
     this.#sink.tool(id, COMPACTION_TITLE, status, undefined, COMPACTION_STEP);
   }
@@ -756,10 +756,7 @@ class ClaudeSession {
         }
         if (message.subtype === "compact_boundary" && !isSubagent) {
           this.#request = { prompt: 0, output: 0 };
-          const id = this.#compactingId ?? `compact-${++this.#compactions}`;
-          this.#compactingId = undefined;
-          this.#sink.tool(id, COMPACTION_TITLE, "done", undefined, COMPACTION_STEP);
-          return;
+          return this.#finishCompaction("done", true);
         }
         if (
           message.subtype === "task_started" ||
