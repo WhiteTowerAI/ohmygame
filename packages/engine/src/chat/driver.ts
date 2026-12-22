@@ -9,7 +9,7 @@ import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { envValue, execProgram, killProcessTree, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
-import type { AgentLimit, ChatAnswer, ChatCommand, ChatErrorDiagnostics, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
+import type { AgentLimit, ChatAnswer, ChatCommand, ChatErrorDiagnostics, ChatHelperProgress, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { imageMime } from "../image/picture.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
 
@@ -29,6 +29,11 @@ export interface DriverSink {
    * what it returned, whole: the engine shortens it, and finds the project's files it names.
    */
   tool(item: string, title: string, status: "running" | "done" | "failed", detail?: string, step?: ChatStep): void;
+  /**
+   * Optional: ephemeral live progress for a running helper tool (`item` matching `tool()`), never written to `.jsonl`.
+   * Pass `null` to clear any active progress early; settling the tool item or ending the turn also clears it.
+   */
+  helperProgress?(item: string, progress: ChatHelperProgress | null): void;
   /** Optional: the plan a turn in plan mode proposes (Markdown), as an item of its own (`item` as for `text`). */
   plan?(item: string, text: string): void;
   /** Optional: the agent's to-do list, whole, each time it changes; one `item` a turn. */

@@ -2603,6 +2603,307 @@ button.project-name > svg {
   background: var(--color-stage);
 }
 
+/* Inline subagent ("helper") group: borderless OhMyGame timeline tree with subtle hover highlight. */
+.helper-group,
+.helper-single {
+  width: 100%;
+  max-width: min(100%, 520px);
+  margin: 0;
+  font-family: var(--font-sans);
+}
+
+.helper-group-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.helper-group-head:hover {
+  color: var(--color-text);
+}
+
+.helper-group-icon {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.helper-group-icon.is-failed {
+  color: color-mix(in srgb, var(--color-danger) 85%, var(--color-text-secondary));
+}
+
+.helper-group-label {
+  flex: none;
+  white-space: nowrap;
+}
+
+.helper-group-failed {
+  flex: none;
+  color: color-mix(in srgb, var(--color-danger) 85%, var(--color-text-secondary));
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.helper-group-chevron,
+.helper-row-chevron {
+  flex: none;
+  color: var(--color-text-tertiary);
+  opacity: 0;
+  transition:
+    opacity 140ms var(--ease-out),
+    transform 140ms var(--ease-out);
+}
+
+.helper-group-head:hover .helper-group-chevron,
+.helper-group-head:focus-visible .helper-group-chevron,
+.helper-row-trigger:hover .helper-row-chevron,
+.helper-row-trigger:focus-visible .helper-row-chevron,
+.helper-group-chevron.is-open,
+.helper-row-chevron.is-open {
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .helper-group-chevron,
+  .helper-row-chevron {
+    opacity: 0.85;
+  }
+}
+
+.helper-group-chevron.is-open,
+.helper-row-chevron.is-open {
+  transform: rotate(90deg);
+}
+
+.helper-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  margin: 2px 0 0 8px;
+  padding: 2px 6px 2px 13px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  border-left: 1px solid var(--color-hairline);
+  animation: tool-details-reveal 140ms var(--ease-out);
+}
+
+.helper-row {
+  min-width: 0;
+}
+
+.helper-row-trigger,
+.helper-row-static {
+  display: block;
+  width: calc(100% + 12px);
+  min-width: 0;
+  margin: 0 -6px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: var(--weight-normal);
+  text-align: left;
+  transition:
+    background-color 120ms var(--ease-out),
+    color 120ms var(--ease-out);
+}
+
+.helper-single .helper-row-trigger,
+.helper-single .helper-row-static {
+  font-size: var(--text-sm);
+}
+
+.helper-row-trigger {
+  cursor: pointer;
+}
+
+.helper-row-trigger:hover {
+  background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.helper-row.is-running > .helper-row-trigger,
+.helper-row.is-running > .helper-row-static {
+  color: var(--color-text-secondary);
+}
+
+.helper-row.is-done > .helper-row-trigger,
+.helper-row.is-done > .helper-row-static {
+  color: var(--color-text-tertiary);
+}
+
+.helper-row.is-done > .helper-row-trigger:hover {
+  color: var(--color-text-secondary);
+}
+
+.helper-row.is-failed > .helper-row-trigger,
+.helper-row.is-failed > .helper-row-static {
+  color: color-mix(in srgb, var(--color-danger) 85%, var(--color-text-secondary));
+}
+
+.helper-row-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.helper-row-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 22px;
+  min-width: 0;
+}
+
+.helper-row-icon {
+  flex: none;
+  color: currentColor;
+  opacity: 0.78;
+}
+
+.helper-row-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helper-row-activity {
+  padding-left: 20px;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: 11.5px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helper-row-status {
+  display: inline-grid;
+  flex: none;
+  margin-left: auto;
+  place-items: center;
+  color: var(--color-text-tertiary);
+}
+
+.helper-row.is-failed .helper-row-status {
+  color: inherit;
+}
+
+.helper-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 2px 0 4px 10px;
+  padding: 2px 0 2px 12px;
+  border-left: 1px solid var(--color-hairline);
+  animation: tool-details-reveal 140ms var(--ease-out);
+}
+
+.helper-recent-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11.5px;
+  color: var(--color-text-tertiary);
+}
+
+.helper-recent-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 18px;
+}
+
+.helper-recent-steps li > svg:first-child {
+  flex: none;
+  opacity: 0.75;
+}
+
+.helper-recent-steps li > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.helper-recent-steps li.is-running {
+  color: var(--color-text);
+}
+
+.helper-recent-steps li.is-failed {
+  color: var(--color-danger);
+}
+
+.helper-recent-status {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+}
+
+.helper-detail-markdown {
+  position: relative;
+  max-height: 240px;
+  padding: 6px 28px 6px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--color-stage);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.helper-detail-markdown p:first-child {
+  margin-top: 0;
+}
+
+.helper-detail-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.work-summary-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.work-summary-helpers {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.work-summary-helpers-failed {
+  color: var(--color-danger);
+}
+
 /* A phone has no hover: the queue's actions stay shown. */
 @media (hover: none) {
   .message-queue-actions {

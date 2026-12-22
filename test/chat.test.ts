@@ -2758,4 +2758,73 @@ describe("chats", () => {
     expect(tools[0]).toMatchObject({ title: "Read a.ts", status: "failed", detail: "late error" });
     expect(chat.items.indexOf(tools[0]!)).toBeLessThan(chat.items.indexOf(agents[1]!));
   });
+
+  test("ephemeral helper progress streams on SSE and chat_show without bloating JSONL, preserves failures, and marks unresolved helpers unknown", async () => {
+    await engine.close();
+    let releaseTurn!: () => void;
+    const hold = new Promise<void>((r) => (releaseTurn = r));
+    const helperDriver: AgentDriver = {
+      title: "HelperDriver",
+      models: async () => [],
+      start(_options, sink) {
+        return {
+          send() {
+            sink.tool("h1", "Asked a helper: Audit audio", "running", undefined, { action: "helper", target: "Audit audio", helper: { mode: "tracked", role: "audio" } });
+            sink.tool("h2", "Asked a helper: Inspect shaders", "running", undefined, { action: "helper", target: "Inspect shaders", helper: { mode: "tracked" } });
+            sink.helperProgress?.("h1", {
+              state: "running",
+              activity: { action: "read", target: "src/audio.ts" },
+              activityTitle: "Read src/audio.ts",
+              steps: 2,
+              recent: [{ title: "Read src/audio.ts", status: "running", step: { action: "read", target: "src/audio.ts" } }],
+              lastActivityAt: "2026-12-22T00:00:01.000Z",
+            });
+            // Failure on h2 must NOT be downgraded or stripped of detail by a trailing bare `done` update.
+            sink.tool("h2", "Asked a helper: Inspect shaders", "failed", "shader compile error", { action: "helper", target: "Inspect shaders", helper: { mode: "tracked", outcome: "failed" } });
+            sink.tool("h2", "Asked a helper: Inspect shaders", "done", undefined, { action: "helper", target: "Inspect shaders", helper: { mode: "tracked" } });
+            void hold.then(() => {
+              // End turn while h1 is STILL running -> engine must mark outcome "unknown", not "completed".
+              sink.text("m1", "Parent finished early");
+              sink.ended({});
+            });
+          },
+          stop() {
+            releaseTurn();
+          },
+          close: async () => {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { helperDriver }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const runningCall = client.run("chat_send", { text: "go" });
+    const helperEvents = await eventsUntil((event) => event.type === "chat.helper" && (event.data as { progress: unknown }).progress !== null);
+    const liveEvent = helperEvents.find((event) => event.type === "chat.helper")!.data as { chat: string; item: string; progress: { steps?: number; activityTitle?: string } };
+    expect(liveEvent.progress).toMatchObject({ steps: 2, activityTitle: "Read src/audio.ts" });
+
+    // `chat_show` while working overlays live ephemeral `helperProgress` and surfaces it in CLI text.
+    const liveShow = await client.run("chat_show", { chat: liveEvent.chat });
+    expect(liveShow.text).toContain("running · 2 steps · Read src/audio.ts");
+    const liveItems = (liveShow.data as { items: ChatItem[] }).items;
+    const liveH1 = liveItems.find((each): each is ChatItem & { kind: "tool" } => each.kind === "tool" && each.title.includes("Audit audio"));
+    expect(liveH1?.helperProgress).toMatchObject({ steps: 2, activityTitle: "Read src/audio.ts" });
+
+    // Verify `.jsonl` transcript never persisted ephemeral `helperProgress`.
+    const rawLines = readFileSync(path.join(project, ".ohmygame", "chats", `${liveEvent.chat}.jsonl`), "utf8").trim().split("\n");
+    expect(rawLines.some((line) => line.includes("helperProgress"))).toBe(false);
+
+    releaseTurn();
+    await runningCall;
+
+    const after = readChat(project, liveEvent.chat)!;
+    const tools = after.items.filter((i): i is ChatItem & { kind: "tool" } => i.kind === "tool");
+    const h1 = tools.find((t) => t.title.includes("Audit audio"));
+    const h2 = tools.find((t) => t.title.includes("Inspect shaders"));
+    expect(h1?.step?.helper).toMatchObject({ mode: "tracked", role: "audio", outcome: "unknown", steps: 2 });
+    expect(h1?.helperProgress).toBeUndefined();
+    expect(h2).toMatchObject({ status: "failed", detail: "shader compile error" });
+    const finalShow = await client.run("chat_show", { chat: liveEvent.chat });
+    expect(finalShow.text).toContain("still running in background");
+  });
 });
