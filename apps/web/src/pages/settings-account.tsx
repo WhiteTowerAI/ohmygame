@@ -61,6 +61,8 @@ export interface AccountSubscription {
   quota?: { total: number; used: number; resets_at?: string } | null;
   /** compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-11. Older production cloud exposes `wallet_credits` instead of `quota`. */
   wallet_credits?: number;
+  /** Set when `account_subscription` attempted to sync relay models and the relay or apply step failed. */
+  modelsError?: string;
   dashboardUrl?: string;
   plansUrl?: string;
   billingUrl?: string;
@@ -151,15 +153,15 @@ export function refreshAccountSubscription(
   const promise = engine
     .run("account_subscription", input)
     .then((result) => {
-      if (requestId !== subSeq || subState.userId !== userId) return undefined;
       const data = result.data as AccountSubscription;
+      if (requestId !== subSeq || subState.userId !== userId) return data;
       subState = { userId, subscription: data, fetchedAt: Date.now(), plansEpoch: plansCacheEpoch, error: undefined, unsupported: false, loading: false };
       emitSubState();
       return data;
     })
     .catch((cause) => {
       if (requestId !== subSeq || subState.userId !== userId) {
-        if (options.throwOnError) throw cause;
+        if (options.throwOnError && errorCode(cause) !== "not_found") throw cause;
         return undefined;
       }
       if (errorCode(cause) === "not_found") {
@@ -174,7 +176,7 @@ export function refreshAccountSubscription(
         };
       }
       emitSubState();
-      if (options.throwOnError) throw cause;
+      if (options.throwOnError && errorCode(cause) !== "not_found") throw cause;
       return undefined;
     })
     .finally(() => {

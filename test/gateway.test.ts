@@ -608,7 +608,7 @@ describe("gateway races, caching, errors, and LAN locality", () => {
       return fetch(input, init);
     };
     const gateway = new Gateway({ home, config, account, token: "engine-tok", fetch: inspectingFetch });
-    const entries = gatewayEntries(gateway, () => "http://127.0.0.1:4321", { openBrowser: () => true, refreshModels: async () => {} });
+    const entries = gatewayEntries(gateway, () => "http://127.0.0.1:4321", { openBrowser: () => true, refreshModels: async () => ({ synced: true }) });
     const usageEntry = entries.find((entry) => entry.descriptor.name === "account_usage")!;
     await usageEntry.run({}, { home, signal: new AbortController().signal, progress: () => {} });
     expect(usageHadSignal).toBe(true);
@@ -629,7 +629,7 @@ describe("gateway races, caching, errors, and LAN locality", () => {
           openedUrls.push(target);
           return true;
         },
-        refreshModels: async () => {},
+        refreshModels: async () => ({ synced: true }),
       });
       const checkout = entries.find((entry) => entry.descriptor.name === "account_checkout")!;
       const billing = entries.find((entry) => entry.descriptor.name === "account_billing")!;
@@ -693,5 +693,156 @@ describe("gateway races, caching, errors, and LAN locality", () => {
     await Promise.all([client().run("account_subscription", {}), client().run("account_subscription", { refresh: true })]);
     cloud.subscriptionDelayMs = 0;
     expect(cloud.subscriptionReads - readsBefore).toBe(2);
+  });
+
+  test("gateway_status --refresh surfaces relay errors in a single fetch and plan upgrades retry after transient relay failures", async () => {
+    signIn();
+    let failMode: "none" | "503" | "403" = "none";
+    let modelsCalls = 0;
+    const flakyFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.includes("/relay/v1/models")) {
+        modelsCalls += 1;
+        if (failMode === "503") {
+          return new Response(JSON.stringify({ error: { message: "relay down" } }), { status: 503, headers: { "content-type": "application/json" } });
+        }
+        if (failMode === "403") {
+          return new Response(JSON.stringify({ error: { code: "subscription_required", message: "Subscription required" } }), {
+            status: 403,
+            headers: { "content-type": "application/json" },
+          });
+        }
+      }
+      return fetch(input, init);
+    };
+    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()], fetch: flakyFetch });
+    await fetch(`${engine.url}/v1/catalog?settle=3000`, { headers: { authorization: `Bearer ${engine.token}` } });
+    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }]);
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+
+    // Transient 503 on explicit gateway refresh: one relay request, preserves cached models, surfaces the relay error.
+    failMode = "503";
+    let before = modelsCalls;
+    await expect(client().run("gateway_status", { refresh: true })).rejects.toMatchObject({ body: { code: "unavailable", retryable: true } });
+    expect(modelsCalls - before).toBe(1);
+    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }]);
+    expect(existsSync(path.join(home, "relay-models.json"))).toBe(true);
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+
+    // Non-retryable 403 refusal on explicit gateway refresh: one relay request, clears stale local models, surfaces the refusal.
+    failMode = "403";
+    before = modelsCalls;
+    await expect(client().run("gateway_status", { refresh: true })).rejects.toMatchObject({ body: { code: "failed", retryable: false } });
+    expect(modelsCalls - before).toBe(1);
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    expect(existsSync(path.join(home, "relay-models.json"))).toBe(false);
+    expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
+
+    // Recovery restores models in a single relay fetch.
+    failMode = "none";
+    before = modelsCalls;
+    const restored = await client().run("gateway_status", { refresh: true });
+    expect(modelsCalls - before).toBe(1);
+    expect((restored.data as { chat: string[] }).chat).toEqual(["gpt-5.1", "claude-sonnet-4-5"]);
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+
+    // Commit Plus subscription fingerprint, then upgrade to Pro while the relay is transiently failing.
+    await client().run("account_subscription", {});
+    cloud.subscription = {
+      account_status: "active",
+      currency: "USD",
+      current: { plan_key: "8", plan_name: "Pro", price: 60, duration_unit: "month", duration_value: 1, status: "active", renews_at: "2027-01-05T00:00:00.000Z", cancel_at_period_end: false, managed_by: "stripe" },
+      payment_issue: null,
+      activation: null,
+      quota: { total: 100, used: 0, resets_at: "2027-01-05T00:00:00.000Z" },
+    };
+    cloud.relay.models = [...RELAY_MODELS, { id: "gpt-5.4", owned_by: "openai", supported_endpoint_types: ["openai", "openai-response"] }];
+    failMode = "503";
+    const upgraded = await client().run("account_subscription", {});
+    expect(upgraded.text).toContain("Pro");
+    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }]);
+
+    // Once the relay recovers, the next subscription read retries model sync automatically because the Pro fingerprint was not committed.
+    failMode = "none";
+    before = modelsCalls;
+    await client().run("account_subscription", {});
+    expect(modelsCalls - before).toBe(1);
+    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }, { id: "gpt-5.4" }]);
+
+    // Subsequent steady-state subscription reads do not hit the relay again.
+    before = modelsCalls;
+    await client().run("account_subscription", {});
+    expect(modelsCalls - before).toBe(0);
+
+    // Image-only relay model change still emits `providers.changed` (beforeRelay captured prior to disk write).
+    const countProviderEvents = async () => {
+      const stop = new AbortController();
+      let count = 0;
+      const timer = setTimeout(() => stop.abort(), 150);
+      try {
+        for await (const event of client().events({ since: 0, signal: stop.signal })) {
+          if (event.type === "providers.changed" && (event.data as { provider?: string }).provider === OHMYGAME_PROVIDER) count += 1;
+        }
+      } catch {
+        // Abort after draining buffered events.
+      } finally {
+        clearTimeout(timer);
+      }
+      return count;
+    };
+    const eventsBefore = await countProviderEvents();
+    cloud.relay.models = [
+      ...cloud.relay.models,
+      { id: "gpt-image-2", owned_by: "openai", supported_endpoint_types: ["image-generation"] },
+    ];
+    before = modelsCalls;
+    await client().run("gateway_status", { refresh: true });
+    expect(modelsCalls - before).toBe(1);
+    expect(await countProviderEvents()).toBe(eventsBefore + 1);
+
+    // Explicit `account_subscription({ refresh: true, reconcile: true })` surfaces relay errors in `data.modelsError` in a single fetch.
+    failMode = "503";
+    before = modelsCalls;
+    const failedSub = await client().run("account_subscription", { refresh: true, reconcile: true });
+    expect(modelsCalls - before).toBe(1);
+    expect((failedSub.data as { modelsError?: string }).modelsError).toMatch(/503/);
+
+    // A stale aborted refresh returning a late 403 must not wipe models restored by a newer refresh.
+    let releaseSlow403!: () => void;
+    const slow403 = new Promise<void>((resolve) => {
+      releaseSlow403 = resolve;
+    });
+    let holdNext403 = true;
+    const baseFetch = flakyFetch;
+    await engine.close();
+    const raceFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.includes("/relay/v1/models") && holdNext403) {
+        holdNext403 = false;
+        await slow403;
+        return new Response(JSON.stringify({ error: { code: "subscription_required", message: "Subscription required" } }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return baseFetch(input, init);
+    };
+    failMode = "none";
+    engine = await startEngine({ home, modules: [projectModule(), canvasModule(), generateModule()], fetch: raceFetch });
+    const abortCtrl = new AbortController();
+    const abortedRun = client().run("gateway_status", { refresh: true }, { signal: abortCtrl.signal });
+    setTimeout(() => abortCtrl.abort(), 30);
+    await expect(abortedRun).rejects.toBeDefined();
+
+    // Newer refresh succeeds while the stale 403 is still in flight.
+    await client().run("gateway_status", { refresh: true });
+    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }, { id: "gpt-5.4" }]);
+
+    // Now release the stale 403; Pi, media, and persisted models must remain intact.
+    releaseSlow403();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(piProvider(home, OHMYGAME_PROVIDER)?.models).toEqual([{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }, { id: "gpt-5.4" }]);
+    expect(existsSync(path.join(home, "relay-models.json"))).toBe(true);
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
   });
 });

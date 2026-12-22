@@ -18,7 +18,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
-import { money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
+import { type AccountSubscription, money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
 import {
   ALL_CUSTOM_APIS,
   AddCustomModelDialog,
@@ -496,24 +496,25 @@ function OhMyGameProviderDetail() {
   const [refreshing, setRefreshing] = useState(false);
   const seq = useRef(0);
 
-  const load = useCallback(async (): Promise<string[]> => {
+  const load = useCallback(async (): Promise<string[] | undefined> => {
     const id = ++seq.current;
     try {
       const [offered, listed] = await Promise.all([engine.run("providers", {}), engine.run("models", { all: true })]);
-      if (id !== seq.current) return [];
       const offeredData = offered.data as { ohmygame?: OwnModels; hiddenModels?: string[] };
       const ownData = offeredData.ohmygame ?? { signedIn: Boolean(userId), enabled: true, models: [] };
       const nextMedia = Object.fromEntries(
         (listed.data as { media: { media: string; models: PageModel[] }[] }).media.map((list) => [list.media, list.models.filter((model) => model.name.startsWith("ohmygame/"))]),
       );
-      setOwn(ownData);
-      setHiddenModels(new Set(offeredData.hiddenModels ?? []));
-      setMedia(nextMedia);
-      setFailed(undefined);
+      if (id === seq.current) {
+        setOwn(ownData);
+        setHiddenModels(new Set(offeredData.hiddenModels ?? []));
+        setMedia(nextMedia);
+        setFailed(undefined);
+      }
       return [...ownData.models.map((model) => `ohmygame/${model}`), ...Object.values(nextMedia).flat().map((model) => model.name)];
     } catch (cause) {
       if (id === seq.current) setFailed(failure(cause));
-      return [];
+      return undefined;
     }
   }, [userId]);
 
@@ -530,12 +531,30 @@ function OhMyGameProviderDetail() {
     setFailed(undefined);
     const before = new Set([...(own?.models ?? []).map((id) => `ohmygame/${id}`), ...Object.values(media).flat().map((model) => model.name)]);
     try {
-      if (user?.id) await refreshAccountSubscription(user.id, { refresh: true, reconcile: true, throwOnError: true });
-      else await engine.run("account_subscription", { refresh: true, reconcile: true });
+      let sub: AccountSubscription | undefined;
+      if (user?.id) {
+        sub = await refreshAccountSubscription(user.id, { refresh: true, reconcile: true, throwOnError: true });
+      } else {
+        try {
+          sub = (await engine.run("account_subscription", { refresh: true, reconcile: true })).data as AccountSubscription;
+        } catch (cause) {
+          if ((cause as { body?: { code?: string } } | undefined)?.body?.code !== "not_found") throw cause;
+        }
+      }
+      if (!sub) {
+        await engine.run("gateway_status", { refresh: true });
+      } else if (sub.modelsError) {
+        throw new Error(sub.modelsError);
+      }
       const after = await load();
-      const added = after.filter((name) => !before.has(name)).length;
-      toast({ title: added ? t("settings.providerNewModels", { count: added }) : t("settings.providerNoNewModels") });
+      if (after) {
+        const afterSet = new Set(after);
+        const added = [...afterSet].filter((name) => !before.has(name)).length;
+        const removed = [...before].filter((name) => !afterSet.has(name)).length;
+        toast({ title: refreshToastTitle(added, removed) });
+      }
     } catch (cause) {
+      await load();
       toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
     } finally {
       setRefreshing(false);
