@@ -8390,32 +8390,6 @@ textarea.skill-builder-textarea {
   height: 100%;
 }
 
-/* Compact history back/forward buttons inside Windows frameless .window-controls. */
-.desktop-windows:has(.titlebar-nav-btn) {
-  --window-controls-width: calc(3 * var(--window-button-width) + 68px);
-}
-
-.window-controls .titlebar-nav-btn {
-  width: 32px;
-  height: var(--window-titlebar-height);
-  border-radius: 0;
-  app-region: no-drag;
-  -webkit-app-region: no-drag;
-}
-
-.desktop-windows:has(.project-frame) .window-controls .titlebar-nav-btn {
-  height: var(--titlebar-height, 42px);
-}
-
-.window-controls .titlebar-nav-btn:nth-of-type(2) {
-  margin-inline-end: 4px;
-}
-
-.window-controls .titlebar-nav-btn:disabled {
-  opacity: 0.35;
-  pointer-events: none;
-}
-
 /* Compact collapsible failure diagnostics in chat error cards. */
 .chat-diagnostics {
   margin-top: var(--space-2);
