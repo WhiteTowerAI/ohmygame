@@ -14,7 +14,7 @@ export interface FakeRepo {
   html_url: string;
   head?: string;
   files: Map<string, Buffer>;
-  releases: { tag: string; commit?: string; assets: { id?: number; name: string; type: string; bytes: Buffer; state?: string }[] }[];
+  releases: { tag: string; commit?: string; draft?: boolean; assets: { id?: number; name: string; type: string; bytes: Buffer; state?: string }[] }[];
 }
 
 /**
@@ -43,7 +43,12 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     const latest = /^\/repos\/([^/]+)\/([^/]+)\/releases\/(?:latest|tags\/(.+))$/.exec(url.pathname);
     if (method === "GET" && latest && !authorization) {
       const repo = repos.get(`${latest[1]}/${latest[2]}`.toLowerCase());
-      const at = repo && !repo.private ? (latest[3] ? repo.releases.findIndex((each) => each.tag === decodeURIComponent(latest[3]!)) : repo.releases.length - 1) : -1;
+      const at =
+        repo && !repo.private
+          ? latest[3]
+            ? repo.releases.findIndex((each) => !each.draft && each.tag === decodeURIComponent(latest[3]!))
+            : repo.releases.findLastIndex((each) => !each.draft)
+          : -1;
       return repo && at >= 0 ? json(200, release(repo, at)) : json(404, { message: "Not Found" });
     }
     if (url.pathname === "/login/device/code") return json(200, { device_code: "device", user_code: "ABCD-1234", verification_uri: "https://github.com/login/device", expires_in: expiresIn, interval });
@@ -75,7 +80,7 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
     if (method === "GET" && part.startsWith("git/ref/") && !repo.head) return json(409, { message: "Git Repository is empty." });
     if (part === `git/ref/heads/${repo.default_branch}`) return json(200, { object: { sha: repo.head } });
     if (method === "GET" && part.startsWith("git/ref/tags/")) {
-      const tagged = repo.releases.find((release) => release.tag === part.slice("git/ref/tags/".length));
+      const tagged = repo.releases.find((release) => !release.draft && release.tag === part.slice("git/ref/tags/".length));
       return tagged ? json(200, { object: { sha: tagged.commit ?? "tagged" } }) : json(404, { message: "Not Found" });
     }
     if (part.startsWith("contents/")) {
@@ -123,11 +128,15 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       repo.head = body.sha;
       return json(200, {});
     }
+    if (method === "GET" && part === "releases") return json(200, repo.releases.map((_, index) => release(repo, index)));
     if (method === "GET" && part.startsWith("releases/tags/")) {
-      const at = repo.releases.findIndex((each) => each.tag === decodeURIComponent(part.slice("releases/tags/".length)));
+      const at = repo.releases.findIndex((each) => !each.draft && each.tag === decodeURIComponent(part.slice("releases/tags/".length)));
       return at >= 0 ? json(200, release(repo, at)) : json(404, { message: "Not Found" });
     }
-    if (method === "GET" && part === "releases/latest") return repo.releases.length ? json(200, release(repo, repo.releases.length - 1)) : json(404, { message: "Not Found" });
+    if (method === "GET" && part === "releases/latest") {
+      const at = repo.releases.findLastIndex((each) => !each.draft);
+      return at >= 0 ? json(200, release(repo, at)) : json(404, { message: "Not Found" });
+    }
     if (method === "PUT" && part === "topics") {
       repo.topics = body.names;
       return json(200, { names: body.names });
@@ -143,9 +152,16 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
       }
       return json(404, { message: "Not Found" });
     }
+    if (method === "PATCH" && /^releases\/\d+$/.test(part)) {
+      const id = Number(part.slice("releases/".length));
+      const target = repo.releases[id];
+      if (!target) return json(404, { message: "Not Found" });
+      if (typeof body.draft === "boolean") target.draft = body.draft;
+      return json(200, release(repo, id));
+    }
     if (method === "POST" && part === "releases") {
       if (repo.releases.some((each) => each.tag === body.tag_name)) return json(422, { message: "Validation Failed", errors: [{ resource: "Release", code: "already_exists", field: "tag_name" }] });
-      repo.releases.push({ tag: body.tag_name, commit: body.target_commitish, assets: [] });
+      repo.releases.push({ tag: body.tag_name, commit: body.target_commitish, draft: body.draft === true, assets: [] });
       return json(201, release(repo, repo.releases.length - 1));
     }
     return json(500, { message: `Unexpected request: ${route}` });
@@ -163,6 +179,7 @@ export async function startFakeGitHub(login = "Octo", answers: Record<string, un
   const release = (repo: FakeRepo, id: number) => ({
     id,
     tag_name: repo.releases[id]!.tag,
+    draft: Boolean(repo.releases[id]!.draft),
     html_url: `${repo.html_url}/releases/tag/${repo.releases[id]!.tag}`,
     upload_url: `${origin}/uploads/repos/${repo.full_name}/releases/${id}/assets{?name,label}`,
     assets: repo.releases[id]!.assets.map((asset) => ({

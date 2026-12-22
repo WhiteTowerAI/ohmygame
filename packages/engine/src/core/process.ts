@@ -14,8 +14,13 @@ import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { EngineError } from "./errors.ts";
 
-/** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
-export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+/** Windows' own tar (10 1803 and later) and macOS's Apple bsdtar: avoids Git for Windows tar (`C:` as remote host) and Homebrew GNU tar rejecting BSD flags. */
+export const TAR =
+  process.platform === "win32"
+    ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+    : process.platform === "darwin"
+      ? "/usr/bin/tar"
+      : "tar";
 const POWERSHELL = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 const REG = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe") : "reg.exe";
 const WINDOWS_MSIX_PACKAGES_KEY = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
@@ -429,6 +434,21 @@ export function tarFailure(result: { error?: NodeJS.ErrnoException; status: numb
 }
 
 /**
+ * Packs `entries` under `cwd` into a portable `.tar.gz` at `archive`: suppresses macOS AppleDouble (`._*`) sidecars
+ * and extended-attribute/flag/ACL PAX headers so Linux and Windows unpack the exact file tree without extra roots
+ * or xattr warnings, while keeping standard PAX path support for long and UTF-8 names.
+ */
+export function createTarGz(cwd: string, archive: string, entries: readonly string[]) {
+  const darwinFlags = process.platform === "darwin" ? ["--no-mac-metadata", "--no-xattrs", "--no-fflags", "--no-acls"] : [];
+  return spawnSync(TAR, [...darwinFlags, "-czf", tarPath(cwd, archive), ...entries], {
+    cwd,
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+    encoding: "utf8",
+    windowsHide: true,
+  });
+}
+
+/**
  * Safely extracts a `.tar.gz` archive into `out`: validates entry types (files and directories only; no symlinks,
  * hardlinks, or special files), rejects absolute or `..` paths, enforces entry and unpacked-size limits, and verifies
  * that every extracted path resolves inside `out`.
@@ -454,11 +474,11 @@ export async function extractTarGz(
   const nameLines = names.stdout.split(/\r?\n/).filter((line) => line.length > 0);
   if (nameLines.length !== lines.length) throw new EngineError("invalid_input", `${label} contains an unsafe path`);
   for (const raw of nameLines) {
-    const clean = raw.replace(/^\.\//, "");
+    const clean = raw.replace(/^(?:\.\/)+/, "");
     if (clean.startsWith("/") || /^[A-Za-z]:/.test(clean) || clean.split(/[\\/]/).includes(".."))
       throw new EngineError("invalid_input", `${label} contains an unsafe path (${raw})`);
   }
-  const result = spawnSync(TAR, ["-xzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true });
+  const result = spawnSync(TAR, ["-xzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   if (result.status !== 0) throw new EngineError("invalid_input", `${label} didn't unpack: ${tarFailure(result)}`);
   const realOut = await realpath(out);
   const realPrefix = `${realOut}${path.sep}`;

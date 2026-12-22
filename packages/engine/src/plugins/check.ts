@@ -4,23 +4,45 @@
 import { existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
-import { CATEGORIES, type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
+import { SEMVER_TAG } from "./archive.ts";
+import { CATEGORIES, MANIFEST, type Manifest, MAX_ICON_BYTES } from "./manifest.ts";
 import { type IndexedPlugin, MAX_ARCHIVE_BYTES } from "./market.ts";
 import { readTemplate, templatesOf } from "../project/templates.ts";
 import { readSkill, skillsOf } from "../skills/library.ts";
 import { pluginFiles } from "./scaffold.ts";
 
+/** Matches the v3 plugin index's entry cap (files + folders, including the wrapper folder). */
+const MAX_INDEX_ENTRIES = 5_000;
+
+const normalizeRef = (file: string): string => path.posix.normalize(file.replace(/\\/g, "/"));
+
 export async function folderProblems(root: string, manifest: Manifest): Promise<{ problems: string[]; files: string[]; bytes: number; templates: number; skills: number }> {
   const problems: string[] = [];
   let templates = 0;
   let skills = 0;
+  const { files, bytes, dirs, symlinks } = await pluginFiles(root);
+  const published = new Set(files);
   const missing = (file: string) => !existsSync(path.join(root, file));
-  if (manifest.entries && missing(manifest.entries)) problems.push(`"entries" names ${manifest.entries}, which isn't there`);
-  for (const page of manifest.pages ?? []) if (missing(page.file)) problems.push(`Page ${page.id}'s file ${page.file} isn't there`);
-  if (manifest.icon) {
+  const checkPublishedRef = (subject: string, file: string, missingSuffix = ", which isn't there") => {
+    if (published.has(normalizeRef(file))) return true;
+    problems.push(
+      missing(file)
+        ? `${subject} ${file}${missingSuffix}`
+        : `${subject} ${file} isn't a publishable file with that exact path (check filename casing, hidden folders, node_modules, and symlinks)`,
+    );
+    return false;
+  };
+  if (!SEMVER_TAG.test(manifest.version)) problems.push(`${MANIFEST} "version" (${manifest.version}) must be a semantic version, such as "0.1.0"`);
+  if (symlinks.length) {
+    const sample = symlinks.slice(0, 3).join(", ");
+    problems.push(`A plugin can't contain symlinks (${sample}${symlinks.length > 3 ? `, and ${symlinks.length - 3} more` : ""})`);
+  }
+  if (!published.has(MANIFEST)) problems.push(`${MANIFEST} must be a regular file at the top of the plugin folder`);
+  if (manifest.entries) checkPublishedRef(`"entries" names`, manifest.entries);
+  for (const page of manifest.pages ?? []) checkPublishedRef(`Page ${page.id}'s file`, page.file, " isn't there");
+  if (manifest.icon && checkPublishedRef(`"icon" names`, manifest.icon)) {
     const size = await stat(path.join(root, manifest.icon)).then((info) => info.size, () => undefined);
-    if (size === undefined) problems.push(`"icon" names ${manifest.icon}, which isn't there`);
-    else if (size > MAX_ICON_BYTES) problems.push(`The icon ${manifest.icon} is larger than ${MAX_ICON_BYTES / 1024} KB`);
+    if (size !== undefined && size > MAX_ICON_BYTES) problems.push(`The icon ${manifest.icon} is larger than ${MAX_ICON_BYTES / 1024} KB`);
   }
   for (const [field, marker] of [["templates", "template.json"], ["skills", "SKILL.md"]] as const) {
     const named = manifest[field];
@@ -39,7 +61,8 @@ export async function folderProblems(root: string, manifest: Manifest): Promise<
           problems.push(`${named}/${item.name}/SKILL.md needs YAML front matter (--- ... ---) with "name"`);
       }
   }
-  const { files, bytes } = await pluginFiles(root);
+  const totalEntries = files.length + dirs + 1;
+  if (totalEntries > MAX_INDEX_ENTRIES) problems.push(`Its files and folders come to ${totalEntries}; a plugin can hold at most ${MAX_INDEX_ENTRIES}`);
   if (bytes > MAX_ARCHIVE_BYTES) problems.push(`Its files come to ${Math.round(bytes / 1024 / 1024)} MB; a plugin can be at most ${MAX_ARCHIVE_BYTES / 1024 / 1024} MB`);
   return { problems, files, bytes, templates, skills };
 }

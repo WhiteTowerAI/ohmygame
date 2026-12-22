@@ -194,7 +194,7 @@ async function main() {
 
     const archiveName = `${baseName}.app.tar.gz`;
     const archive = path.join(out, archiveName);
-    run("tar", ["-czf", archive, "-C", root, "OhMyGame.app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    run("/usr/bin/tar", ["--no-mac-metadata", "--no-xattrs", "--no-fflags", "--no-acls", "-czf", archive, "-C", root, "OhMyGame.app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
     const archiveSha = sha256(archive);
     writeFileSync(`${archive}.sha256`, `${archiveSha}  ${archiveName}\n`);
     writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
