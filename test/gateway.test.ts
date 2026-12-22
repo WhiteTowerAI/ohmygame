@@ -479,15 +479,20 @@ describe("gateway races, caching, errors, and LAN locality", () => {
     expect(err429.retryable).toBe(true);
     expect(err429.message).toContain("7s");
 
-    // Verify gateway.handle() surfaces 402, 429 (preserving Retry-After), and post-retry 401.
+    const err422 = relayError(422, { message: "Model group unavailable", type: "gateway_error", code: "gateway_model_group_unavailable" }, "https://account.ohmygame.ai");
+    expect(err422.code).toBe("unavailable");
+    expect(err422.retryable).toBe(true);
+    expect(err422.reason).toBe("gateway_model_group_unavailable");
+
+    // Verify gateway.handle() surfaces 402, 429 (preserving Retry-After and correlation headers), and post-retry 401.
     signIn();
     let mode: "402" | "429" | "401-always" | "normal" = "normal";
     const mockFetch: typeof fetch = async (input, init) => {
       const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (target.includes("/relay/v1/chat/completions")) {
-        if (mode === "402") return new Response(JSON.stringify({ error: { message: "Quota empty" } }), { status: 402, headers: { "content-type": "application/json" } });
-        if (mode === "429") return new Response(JSON.stringify({ error: { message: "Too many requests" } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "5" } });
-        if (mode === "401-always") return new Response(JSON.stringify({ error: { message: "Bad key" } }), { status: 401, headers: { "content-type": "application/json" } });
+        if (mode === "402") return new Response(JSON.stringify({ error: { message: "Quota empty" } }), { status: 402, headers: { "content-type": "application/json", "x-request-id": "req_402_trace" } });
+        if (mode === "429") return new Response(JSON.stringify({ error: { message: "Too many requests" } }), { status: 429, headers: { "content-type": "application/json", "retry-after": "5", "cf-ray": "a6dd1e796d6d1950-LAX" } });
+        if (mode === "401-always") return new Response(JSON.stringify({ error: { message: "Bad key" } }), { status: 401, headers: { "content-type": "application/json", "x-request-id": "req_401_trace" } });
       }
       return fetch(input, init);
     };
@@ -496,17 +501,20 @@ describe("gateway races, caching, errors, and LAN locality", () => {
     mode = "402";
     const res402 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
     expect(res402.status).toBe(402);
+    expect(res402.headers.get("x-request-id")).toBe("req_402_trace");
     expect(await res402.json()).toMatchObject({ type: "error", error: { type: "insufficient_quota" } });
 
     mode = "429";
     const res429 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
     expect(res429.status).toBe(429);
     expect(res429.headers.get("retry-after")).toBe("5");
+    expect(res429.headers.get("cf-ray")).toBe("a6dd1e796d6d1950-LAX");
     expect(await res429.json()).toMatchObject({ type: "error", error: { type: "rate_limit_error" } });
 
     mode = "401-always";
     const res401 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
     expect(res401.status).toBe(401);
+    expect(res401.headers.get("x-request-id")).toBe("req_401_trace");
     expect(await res401.json()).toEqual({ type: "error", error: { type: "authentication_error", message: "OhMyGame's model relay didn't take the account's key. Run `omg account login`." } });
   });
 

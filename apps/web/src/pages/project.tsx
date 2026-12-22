@@ -152,6 +152,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
       <PageFrame active="projects">
         <Empty
           fill
+          tone="error"
           title={error}
           action={
             <Button variant="primary" onClick={retry}>
@@ -861,7 +862,7 @@ function Workspace({
     onReference: handleReference,
     onQuote: handleQuote,
     onAskAgent: (text) => {
-      void chat.send(text);
+      void chat.send(text).catch(() => {});
       if (narrow) show("chat");
     },
     onOpenFile: openCodeFile,
@@ -1095,7 +1096,7 @@ function Workspace({
             { plugin: ownPluginSlug ?? project.name, id, title: id, icon: project.pluginInfo?.icon },
             () =>
               ownPlugin?.problem !== undefined ? (
-                <Empty fill title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
+                <Empty fill tone="error" title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
               ) : (
                 <Loading />
               ),

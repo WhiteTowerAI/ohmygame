@@ -11,7 +11,7 @@ import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
 import { onNewEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { ArrowDown, DangerCircle, MessageSquarePlus } from "../icons.ts";
+import { ArrowDown, DangerCircle, MessageSquarePlus, RefreshCw } from "../icons.ts";
 import { AgentInstall, CopyCommand } from "./parts.tsx";
 import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
@@ -24,6 +24,21 @@ import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
 import { chatDraftKey, deleteChatDraft, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
 import type { OpenFile } from "./project.tsx";
+
+/** True when the latest turn already carries a terminal error note (so the timeline must not duplicate it as a raw `failed` event). */
+export function hasTurnErrorNote(items: readonly ChatItem[], message?: string): boolean {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.kind === "user") return false;
+    if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) {
+      if (!message) return true;
+      const a = item.text.trim();
+      const b = message.trim();
+      if (!a || !b || a === b || a.includes(b) || b.includes(a)) return true;
+    }
+  }
+  return false;
+}
 
 interface Agent {
   name: string;
@@ -470,11 +485,17 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       void client
         .job(jobId, 0)
         .then((result) => {
-          if (!result.ok && "error" in result) fail(new EngineCallError(result.error));
+          if (!result.ok && "error" in result) {
+            // Removing a message from the queue or cancelling a job is user-initiated, not an error.
+            if (result.error.code === "cancelled" || result.error.reason === "unqueued") return;
+            // Turn errors are already persisted as a terminal `note` item and rendered by `<TurnError>`.
+            if (hasTurnErrorNote(itemsStore.getSnapshot(), result.error.message)) return;
+            fail(new EngineCallError(result.error));
+          }
         })
         .catch(() => {});
     },
-    [client, fail],
+    [client, fail, itemsStore],
   );
   const syncSeq = useRef(0);
   const statusEpoch = useRef(0);
@@ -707,7 +728,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           });
           return changed ? updated : list;
         });
-        if (data.chat === currentRef.current) itemsStore.upsert(item);
+        if (data.chat === currentRef.current) {
+          itemsStore.upsert(item);
+          if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) {
+            setFailed(undefined);
+          }
+        }
         return;
       }
       if (event.type === "chat.helper") {
@@ -936,6 +962,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     open: (id: string | undefined) => {
       userChose.current = true;
       currentRef.current = id;
+      setFailed(undefined);
       setCurrent(id);
       setFocusRequest((count) => count + 1);
     },
@@ -943,6 +970,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     startNew: () => {
       userChose.current = true;
       currentRef.current = undefined;
+      setFailed(undefined);
       setCurrent(undefined);
       // Back to the model chosen last.
       setNewAgent(undefined);
@@ -1275,7 +1303,17 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
 
   if (chats === undefined)
     return failed ? (
-      <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} />
+      <Empty
+        fill
+        tone="error"
+        title={t("chat.loadFailed")}
+        description={failed}
+        action={
+          <Button size="sm" variant="secondary" icon={<RefreshCw size="sm" />} onClick={state.checkAgain}>
+            {t("common.retry")}
+          </Button>
+        }
+      />
     ) : (
       <section className="agent-pane" aria-label={t("panels.chat")}>
         <div className="chat-empty-loading">
@@ -1344,7 +1382,7 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
               <Loading />
             </div>
           ) : null}
-          {failed && <Event icon={DangerCircle} error wrap text={failed} />}
+          {failed && !hasTurnErrorNote(items, failed) && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
       </div>
       <div ref={inputRef} className="chat-input">

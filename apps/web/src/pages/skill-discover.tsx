@@ -113,6 +113,7 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
     return (
       <Empty
         fill
+        tone="error"
         title={t("skillDiscover.unavailable")}
         description={t("skillDiscover.unavailableHint")}
         details={failed}

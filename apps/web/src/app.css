@@ -975,24 +975,49 @@ input.canvas-node-rename.canvas-group-name {
   z-index: 5;
   top: var(--space-3);
   left: 50%;
-  display: grid;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
   max-width: min(480px, calc(100% - 24px));
-  gap: 2px;
-  padding: var(--space-2) var(--space-3);
+  padding: 8px 10px 8px 12px;
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+  line-height: 1.45;
   transform: translate3d(-50%, 0, 0);
+}
+
+[data-appearance="light"] .canvas-issues {
+  background: var(--color-surface);
+}
+
+.canvas-issues-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--color-danger);
+}
+
+.canvas-issues-body {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
 }
 
 .canvas-issues p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .canvas-issues .is-error {
-  color: var(--color-danger);
+  color: var(--color-text);
+}
+
+.canvas-issues-dismiss {
+  flex: none;
+  margin: -2px -4px -2px 0;
 }
 
 /* A plugin's panel: its page fills the panel, on the panel's own surface. */
@@ -6259,17 +6284,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   background: var(--color-danger);
 }
 
-.publish-contents-notice {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-danger) 8%, transparent);
-  color: var(--color-danger);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-}
-
 .publish-contents ul {
   display: grid;
   gap: 2px;
@@ -7995,10 +8009,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   top: 46px;
 }
 
-.engine-banner.is-disconnected {
-  border: 1px solid color-mix(in srgb, var(--color-danger) 28%, transparent);
-}
-
 .engine-banner-icon {
   display: grid;
   flex: none;
@@ -8381,6 +8391,11 @@ textarea.skill-builder-textarea {
   color: var(--color-text-secondary);
 }
 
+.skill-lab-verdict.is-error {
+  background: var(--color-stage);
+  color: var(--color-danger);
+}
+
 .skill-lab-verdict-text {
   display: inline-flex;
   align-items: center;
@@ -8429,17 +8444,15 @@ textarea.skill-builder-textarea {
   pointer-events: none;
 }
 
-/* Compact collapsible failure diagnostics in chat error cards. */
+/* Compact collapsible failure diagnostics on non-turn chat notes. */
 .chat-diagnostics {
-  margin-top: var(--space-2);
+  margin-top: var(--space-1);
+  padding-left: 21px;
   font-size: var(--text-xs);
 }
 
-.ui-disclosure.is-inline.chat-diagnostics > .chat-diagnostics-pre {
-  margin: var(--space-1) 0 var(--space-2);
-  max-height: 200px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
+.settings-inline-error {
+  color: var(--color-danger);
 }
 
 /* Inline preview for an image read by a tool step inside its expanded .tool-details drawer. */

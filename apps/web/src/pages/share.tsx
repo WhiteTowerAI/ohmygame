@@ -13,7 +13,7 @@ import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { pathName } from "../paths.ts";
 import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
-import { Button, Dialog, DropdownMenu, Field, IconButton, Input, Select, Switch, Textarea } from "../ui/index.ts";
+import { Alert, Button, Dialog, DropdownMenu, Field, IconButton, Input, Select, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
 import { invalidateCommunityCache } from "./community.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
@@ -428,7 +428,7 @@ function PublishContentsReport({ preview }: { preview: Preview }) {
         <span style={{ width: `${Math.min(100, (preview.bytes / MAX_SHARE_BYTES) * 100)}%` }} />
       </div>
       {preview.source === "build" ? <p className="publish-cover-status">{t("share.contentsFromBuild", { tool: preview.build ?? "" })}</p> : null}
-      {over ? <p className="publish-contents-notice">{t("share.contentsOverLimit", { limit: formatBytes(MAX_SHARE_BYTES) })}</p> : null}
+      {over ? <Alert tone="danger" title={t("share.contentsOverLimit", { limit: formatBytes(MAX_SHARE_BYTES) })} /> : null}
       {largest.length ? (
         <details className="publish-contents-details">
           <summary>

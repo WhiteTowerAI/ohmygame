@@ -3251,9 +3251,64 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       Rocket: unknown;
       ShieldCheck: unknown;
     }>("../apps/web/src/icons.ts");
-    const { shouldHandleCardShortcut } = await loadTsx<{
+    const { parseTurnError, shouldHandleCardShortcut } = await loadTsx<{
+      parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
+        category: string;
+        status?: number;
+        code?: string;
+        badge?: string;
+        cleanMessage?: string;
+        prettyRaw: string;
+      };
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
     }>("../apps/web/src/pages/chat-thread.tsx");
+    const { hasTurnErrorNote } = await loadTsx<{
+      hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
+    }>("../apps/web/src/pages/chat.tsx");
+
+    // TurnError parser extracts structured gateway JSON errors cleanly and suppresses duplicate timeline `failed` banners.
+    const parsed422 = parseTurnError({
+      about: "error",
+      text: '422: {"message":"请求未能完成，请稍后重试。 ","type":"gateway_error","param":"","code":"gateway_model_group_unavailable"}',
+      diagnostics: { status: 422, provider: "ohmygame", model: "ohmygame/claude-opus-5-6", requestId: "a6dd1e796d6d1950-LAX" },
+    });
+    expect(parsed422.category).toBe("modelUnavailable");
+    expect(parsed422.status).toBe(422);
+    expect(parsed422.code).toBe("gateway_model_group_unavailable");
+    expect(parsed422.badge).toBe("HTTP 422");
+    expect(parsed422.cleanMessage).toBe("请求未能完成，请稍后重试。");
+    expect(parsed422.prettyRaw).toContain('\n  "code": "gateway_model_group_unavailable"');
+    expect(
+      parseTurnError({
+        about: "error",
+        text: '400: {"error":{"code":"context_length_exceeded","message":"prompt is too long"}}',
+      }).category,
+    ).toBe("context");
+    expect(
+      parseTurnError({
+        about: "error",
+        text: "fetch failed: connect ECONNREFUSED 127.0.0.1:7897",
+      }).category,
+    ).toBe("network");
+    expect(
+      hasTurnErrorNote(
+        [
+          { id: "1", at: switchAt, kind: "user", text: "hi" },
+          { id: "2", at: switchAt, kind: "note", about: "error", text: "422: gateway_model_group_unavailable" },
+        ],
+        "422: gateway_model_group_unavailable",
+      ),
+    ).toBe(true);
+    expect(
+      hasTurnErrorNote(
+        [
+          { id: "1", at: switchAt, kind: "user", text: "hi" },
+          { id: "2", at: switchAt, kind: "note", about: "error", text: "old error" },
+          { id: "3", at: switchAt, kind: "user", text: "retry" },
+        ],
+        "old error",
+      ),
+    ).toBe(false);
 
     const mkTool = (id: string, status: "running" | "done" | "failed", step: Extract<ChatItem, { kind: "tool" }>["step"]): ChatItem & { kind: "tool" } => ({
       id,
