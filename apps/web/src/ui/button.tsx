@@ -25,7 +25,7 @@ export function Button({
       {...props}
     >
       {icon ? <span className="ui-button-icon">{icon}</span> : null}
-      {children}
+      {typeof children === "string" || typeof children === "number" ? <span>{children}</span> : children}
     </button>
   );
 }

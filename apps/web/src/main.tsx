@@ -2,6 +2,7 @@ import { StrictMode, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
 import { followAppearance } from "./appearance.ts";
+import { installChunkRecovery } from "./chunk-recovery.ts";
 import { onResync } from "./engine.ts";
 import { ErrorBoundary } from "./error-boundary.tsx";
 import { initLanguage, language, onLanguage } from "./i18n.ts";
@@ -13,6 +14,7 @@ import "./ohmygame.css";
 import "./app.css";
 
 followAppearance();
+installChunkRecovery();
 watchFocusModality();
 // Opened at Home: the last project instead, when Settings › General asks for it (only as the page loads).
 const start = location.pathname === "/" ? startPath() : undefined;

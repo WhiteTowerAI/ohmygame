@@ -1,10 +1,11 @@
 // React error boundary isolating route and Dock panel render failures with a localized recovery card and crash reporting.
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { isChunkLoadError, recoverChunkLoad } from "./chunk-recovery.ts";
 import { copyText } from "./clipboard.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, RefreshCw } from "./icons.ts";
 import { captureWebException } from "./telemetry.ts";
-import { Button, Empty } from "./ui/index.ts";
+import { Button, Empty, Loading } from "./ui/index.ts";
 
 export interface ErrorBoundaryProps {
   /** Resets the caught error automatically when the route, project, or panel changes. */
@@ -20,6 +21,7 @@ interface ErrorBoundaryState {
   error?: Error;
   componentStack?: string;
   copied: boolean;
+  reloading: boolean;
 }
 
 /** Formats non-sensitive error details for disclosure and clipboard copy (omits query/hash which may carry auth codes). */
@@ -34,27 +36,44 @@ export function formatErrorDetails(error: Error, componentStack?: string, label?
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
-  override state: ErrorBoundaryState = { copied: false };
+  override state: ErrorBoundaryState = { copied: false, reloading: false };
   private copyTimer: ReturnType<typeof setTimeout> | undefined;
   private mounted = false;
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
-    return { error, componentStack: undefined, copied: false };
+    return { error, componentStack: undefined, copied: false, reloading: false };
   }
 
   override componentDidMount(): void {
     this.mounted = true;
   }
 
+  private report(error: Error, componentStack?: string): void {
+    captureWebException(error, componentStack ? { componentStack } : undefined);
+    console.error(this.props.label ? `[ErrorBoundary:${this.props.label}]` : "[ErrorBoundary]", error, componentStack);
+  }
+
   override componentDidCatch(error: Error, info: ErrorInfo): void {
     const componentStack = info.componentStack ?? undefined;
+    if (isChunkLoadError(error)) {
+      const recovering = recoverChunkLoad({
+        onFailed: () => {
+          if (!this.mounted || !this.state.reloading) return;
+          this.setState({ reloading: false });
+          this.report(error, componentStack);
+        },
+      });
+      if (recovering) {
+        this.setState({ reloading: true, ...(componentStack ? { componentStack } : {}) });
+        return;
+      }
+    }
     if (componentStack) this.setState({ componentStack });
-    captureWebException(error, componentStack ? { componentStack } : undefined);
-    console.error(this.props.label ? `[ErrorBoundary:${this.props.label}]` : "[ErrorBoundary]", error, info.componentStack);
+    this.report(error, componentStack);
   }
 
   override componentDidUpdate(prevProps: ErrorBoundaryProps): void {
-    if (this.state.error && prevProps.resetKey !== this.props.resetKey) this.reset();
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) this.clear();
   }
 
   override componentWillUnmount(): void {
@@ -62,9 +81,17 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     clearTimeout(this.copyTimer);
   }
 
-  private reset = (): void => {
+  private clear = (): void => {
     clearTimeout(this.copyTimer);
-    this.setState({ error: undefined, componentStack: undefined, copied: false });
+    this.setState({ error: undefined, componentStack: undefined, copied: false, reloading: false });
+  };
+
+  private retry = (): void => {
+    if (this.state.error && isChunkLoadError(this.state.error)) {
+      location.reload();
+      return;
+    }
+    this.clear();
   };
 
   private copyDetails = async (details: string): Promise<void> => {
@@ -78,9 +105,17 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   };
 
   override render(): ReactNode {
-    const { error, componentStack, copied } = this.state;
+    const { error, componentStack, copied, reloading } = this.state;
     if (!error) return this.props.children;
     const { label, className } = this.props;
+    if (reloading) {
+      const loading = (
+        <div className="route-fallback">
+          <Loading />
+        </div>
+      );
+      return className ? <div className={className}>{loading}</div> : loading;
+    }
     const details = formatErrorDetails(error, componentStack, label);
     const card = (
       <Empty
@@ -90,7 +125,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         description={error.message || t("errorBoundary.description")}
         action={
           <>
-            <Button variant="primary" size="sm" icon={<RefreshCw size="sm" />} onClick={this.reset}>
+            <Button variant="primary" size="sm" icon={<RefreshCw size="sm" />} onClick={this.retry}>
               {t("common.retry")}
             </Button>
             <Button
