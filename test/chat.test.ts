@@ -1,7 +1,7 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -2304,6 +2304,11 @@ describe("chats", () => {
     expect(readImageFiles(project, { action: "read", target: "assets/empty.png" })).toEqual([]);
     expect(readImageFiles(project, { action: "read", target: "assets/invalid\0name.png" })).toEqual([]);
     expect(readImageFiles(project, { action: "read", target: "assets/existing.png/child.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "assets/bad:name?.png" })).toEqual([]);
+    if (process.platform !== "win32") {
+      symlinkSync("loop.png", path.join(project, "assets/loop.png"));
+      expect(readImageFiles(project, { action: "read", target: "assets/loop.png" })).toEqual([]);
+    }
     expect(readImageFiles(project, { action: "read", target: "src/game.ts" })).toEqual([]);
     expect(readImageFiles(project, { action: "read", target: ".tmp/scratch.png" })).toEqual([]);
     expect(readImageFiles(project, { action: "read", target: ".ohmygame/chats/c1/a.png" })).toEqual([]);

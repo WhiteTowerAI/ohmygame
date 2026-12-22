@@ -2482,7 +2482,7 @@ export function mediaFileStat(file: string) {
     return info?.isFile() ? info : undefined;
   } catch (cause) {
     const code = (cause as NodeJS.ErrnoException).code;
-    if (code === "ENAMETOOLONG" || code === "ENOTDIR" || code === "ERR_INVALID_ARG_VALUE") return undefined;
+    if (code === "ENAMETOOLONG" || code === "ENOTDIR" || code === "EINVAL" || code === "ELOOP" || code === "ERR_INVALID_ARG_VALUE") return undefined;
     throw cause;
   }
 }
