@@ -188,7 +188,7 @@ function readStoredRelayModels(home: string): StoredRelayModels | undefined {
   }).value;
 }
 
-function readSyncedModels(home: string): RelayModel[] {
+export function readSyncedModels(home: string): RelayModel[] {
   const stored = readStoredRelayModels(home);
   if (stored) return stored.models;
   // Fallback if relay-models.json hasn't been written yet (e.g. upgraded home).
@@ -381,12 +381,13 @@ export class Gateway {
   readonly #token: Buffer;
   readonly #secret: Secret;
   #generation = 0;
+  #modelsRev = 0;
   #forgottenPiModels = false;
   #modelsStale = false;
   #credential: Credential | undefined;
   #trading: { for: string; generation: number; promise: Promise<Credential> } | undefined;
   #models: { at: number; ttl: number; for: string; models: RelayModel[] } | undefined;
-  #listing: { for: string; generation: number; promise: Promise<RelayModel[]> } | undefined;
+  #listing: { for: string; generation: number; modelsRev: number; promise: Promise<RelayModel[]> } | undefined;
   #readingSubscription: { for: string; generation: number; promise: Promise<AccountSubscription> } | undefined;
   #dashboardUrl: string | undefined;
 
@@ -402,6 +403,11 @@ export class Gateway {
   /** Monotonic generation incremented on every `forget()` to guard in-flight async syncs against account changes. */
   generation(): number {
     return this.#generation;
+  }
+
+  /** Monotonic revision incremented on every `clearModels()` and `forget()` to prevent stale relay fetches from clobbering newer refreshes. */
+  modelsRevision(): number {
+    return this.#modelsRev;
   }
 
   /** The engine's home directory. */
@@ -670,6 +676,7 @@ export class Gateway {
 
   /** Drops the cached model list and any stale in-flight listing so the next sync asks the relay again (e.g. after subscribing). */
   clearModels(): void {
+    this.#modelsRev += 1;
     this.#models = undefined;
     this.#listing = undefined;
     this.#modelsStale = true;
@@ -679,6 +686,7 @@ export class Gateway {
   forget(): void {
     if (piProvider(this.#home, OHMYGAME_PROVIDER) || readSyncedModels(this.#home).length > 0) this.#forgottenPiModels = true;
     this.#generation += 1;
+    this.#modelsRev += 1;
     this.#credential = undefined;
     this.#trading = undefined;
     this.#models = undefined;
@@ -782,9 +790,13 @@ export class Gateway {
    * GATEWAY_KEY_VARIABLE; signed out or unsubscribed, gone. When the relay can't be asked, previous models stay at the
    * new address. True when the models changed.
    */
-  async syncPi(home: string, engineUrl: string, options?: { signal?: AbortSignal; error?: unknown }): Promise<boolean> {
+  async syncPi(
+    home: string,
+    engineUrl: string,
+    options?: { signal?: AbortSignal; models?: RelayModel[]; error?: unknown; beforeRelay?: string },
+  ): Promise<boolean> {
     const before = JSON.stringify(piProvider(home, OHMYGAME_PROVIDER)?.models ?? null);
-    const beforeRelay = JSON.stringify(readSyncedModels(home));
+    const beforeRelay = options?.beforeRelay ?? JSON.stringify(readSyncedModels(home));
     const generation = this.#generation;
     const cloud = this.cloudUrl();
     const user = this.#account.user()?.id;
@@ -800,7 +812,7 @@ export class Gateway {
     let synced: RelayModel[] | undefined;
     try {
       if (options?.error !== undefined) throw options.error;
-      synced = (await this.models(options?.signal)).filter(isChatModel);
+      synced = (options?.models ?? (await this.models(options?.signal))).filter(isChatModel);
     } catch (cause) {
       if (isRelayRefusal(cause)) {
         if (!this.#isCurrent(cloud, user, generation)) return false;
@@ -832,6 +844,7 @@ export class Gateway {
   async models(signal?: AbortSignal): Promise<RelayModel[]> {
     const credential = await this.credential(signal);
     const generation = this.#generation;
+    const modelsRev = this.#modelsRev;
     const key = `${credential.cloud}\0${credential.user}\0${credential.apiKey}`;
     if (this.#models && this.#models.for === key && Date.now() - this.#models.at < this.#models.ttl) return this.#models.models;
     if (!this.#models && !this.#modelsStale) {
@@ -842,16 +855,16 @@ export class Gateway {
       }
     }
     // Asked twice at once (the engine starting, a page opening): one request. Decoupled from one caller's AbortSignal.
-    if (this.#listing?.for !== key || this.#listing.generation !== generation) {
-      const promise = this.#list(credential, generation).finally(() => {
+    if (this.#listing?.for !== key || this.#listing.generation !== generation || this.#listing.modelsRev !== modelsRev) {
+      const promise = this.#list(credential, generation, modelsRev).finally(() => {
         if (this.#listing?.promise === promise) this.#listing = undefined;
       });
-      this.#listing = { for: key, generation, promise };
+      this.#listing = { for: key, generation, modelsRev, promise };
     }
     return withAbort(this.#listing.promise, signal);
   }
 
-  async #list(credential: Credential, generation: number): Promise<RelayModel[]> {
+  async #list(credential: Credential, generation: number, modelsRev: number): Promise<RelayModel[]> {
     const read = async (held: Credential) =>
       this.#fetch(`${held.baseUrl}/models`, { headers: { authorization: `Bearer ${held.apiKey}` }, signal: AbortSignal.timeout(CREDENTIAL_TIMEOUT_MS) }).catch((cause: unknown) => {
         throw new EngineError("unavailable", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
@@ -860,7 +873,13 @@ export class Gateway {
     let response = await read(held);
     if (response.status === 401) {
       await response.body?.cancel().catch(() => {});
+      if (!this.#isCurrent(credential.cloud, credential.user, generation) || this.#modelsRev !== modelsRev) {
+        throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
+      }
       held = await this.credential(undefined, held.apiKey);
+      if (held.cloud !== credential.cloud || !this.#isCurrent(credential.cloud, credential.user, generation) || this.#modelsRev !== modelsRev) {
+        throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
+      }
       response = await read(held);
     }
     const body = (await response.json().catch(() => undefined)) as { data?: unknown; error?: unknown } | undefined;
@@ -876,9 +895,10 @@ export class Gateway {
       const endpoints = Array.isArray(item.supported_endpoint_types) ? item.supported_endpoint_types.filter((value): value is string => typeof value === "string" && value.length > 0) : undefined;
       return [{ id: item.id, ...(typeof item.owned_by === "string" ? { owned_by: item.owned_by } : {}), ...(endpoints?.length ? { supported_endpoint_types: endpoints } : {}) }];
     });
-    if (!this.#isCurrent(held.cloud, held.user, generation)) {
+    if (!this.#isCurrent(credential.cloud, credential.user, generation)) {
       throw new EngineError("auth_required", "Your sign-in has ended. Sign in again.", { next: "omg account login" });
     }
+    if (this.#modelsRev !== modelsRev) return models;
     const syncedAt = Date.now();
     this.#models = { at: syncedAt, ttl: MODELS_TTL_MS, for: `${held.cloud}\0${held.user}\0${held.apiKey}`, models };
     this.#modelsStale = false;
@@ -940,14 +960,14 @@ function subscriptionFingerprint(userId: string | undefined, sub: AccountSubscri
 
 export interface GatewayEntryOptions {
   openBrowser: (url: string) => boolean;
-  /** Re-syncs Pi and OhMyGame media entries after a subscription change or explicit refresh. Returns false only on transient relay failures; throws when `strict` is set. */
-  refreshModels: (options?: { signal?: AbortSignal; strict?: boolean }) => Promise<boolean>;
+  /** Re-syncs Pi and OhMyGame media entries after a subscription change or explicit refresh. `synced` is false on transient or apply failures; throws when `strict` is set. */
+  refreshModels: (options?: { signal?: AbortSignal; strict?: boolean }) => Promise<{ synced: boolean; error?: string }>;
 }
 
 export function gatewayEntries(gateway: Gateway, engineUrl: () => string, options: GatewayEntryOptions): Entry[] {
   let lastFingerprint: string | undefined;
   let lastGeneration = gateway.generation();
-  const maybeSyncFor = async (subscription: AccountSubscription | undefined, force = false, signal?: AbortSignal) => {
+  const maybeSyncFor = async (subscription: AccountSubscription | undefined, force = false, signal?: AbortSignal): Promise<string | undefined> => {
     const generation = gateway.generation();
     if (lastGeneration !== generation) {
       lastGeneration = generation;
@@ -967,14 +987,18 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       changed = lastFingerprint === undefined ? disagrees : lastFingerprint !== next || disagrees;
     }
     let synced = true;
+    let modelsError: string | undefined;
     if (force || changed) {
       gateway.clearModels();
-      synced = await options.refreshModels({ signal });
+      const outcome = await options.refreshModels({ signal });
+      synced = outcome.synced;
+      modelsError = outcome.error;
     }
     // Commit fingerprint only when the relay sync succeeded and matches the subscription state, so transient relay errors retry on next read (including plan changes).
     if (next !== undefined && gateway.generation() === generation && synced && !modelsDisagree()) {
       lastFingerprint = next;
     }
+    return modelsError;
   };
   return [
     defineEntry({
@@ -992,12 +1016,13 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
         const subscription = input.reconcile
           ? await gateway.reconcile(context.signal)
           : await gateway.subscription(context.signal, { fresh: Boolean(input.refresh) });
-        await maybeSyncFor(subscription, Boolean(input.refresh), context.signal);
+        const modelsError = await maybeSyncFor(subscription, Boolean(input.refresh), context.signal);
         const dashboardUrl = gateway.accountUrl();
         return {
           text: describeSubscription(subscription, dashboardUrl),
           data: {
             ...subscription,
+            ...(modelsError ? { modelsError } : {}),
             dashboardUrl,
             plansUrl: `${dashboardUrl}/plans`,
             billingUrl: `${dashboardUrl}/billing`,

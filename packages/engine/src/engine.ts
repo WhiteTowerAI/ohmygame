@@ -5,7 +5,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor, type JobFinishedEvent } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
-import { Account, accountEntries } from "./account/module.ts";
+import { Account, accountEntries, withAbort } from "./account/module.ts";
 import { EntryCatalog } from "./core/catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./core/config.ts";
 import { coreEntries, othersRunning } from "./core/status.ts";
@@ -28,7 +28,7 @@ import { createEngineServer, type RouteHandler } from "./core/server.ts";
 import { archiveCacheDir, clearStaleArchives } from "./project/archive.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./core/web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
-import { Gateway, gatewayEntries, isRelayRefusal } from "./gateway/module.ts";
+import { Gateway, gatewayEntries, isRelayRefusal, readSyncedModels, type RelayModel } from "./gateway/module.ts";
 import { syncOhMyGameMedia } from "./generate/ohmygame.ts";
 import { OHMYGAME_PROVIDER } from "./providers/custom.ts";
 import { providerKeys } from "./providers/module.ts";
@@ -245,35 +245,74 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
     // Pi's OhMyGame provider and `omg gen`'s OhMyGame media entries follow the account; Pi's address follows this engine's.
     // Chats with Pi that wait start again with them, and the pages that list models read them again.
-    const applyModels = async (error?: unknown) => {
-      const failed = error === undefined ? undefined : { error };
-      await Promise.all([
-        gateway
-          .syncPi(home, url, failed)
-          .then((changed) => {
-            if (!changed) return;
-            providerKeys(home).changed(OHMYGAME_PROVIDER);
-            events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
-          })
-          .catch((cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`)),
-        syncOhMyGameMedia(catalog, gateway, undefined, failed).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`)),
-      ]);
-    };
-    const refreshModels = async (refreshOptions?: { signal?: AbortSignal; strict?: boolean }): Promise<boolean> => {
-      if (!gateway.signedIn()) {
-        await applyModels();
+    const applyModels = async (outcome?: { models?: RelayModel[]; error?: unknown; beforeRelay?: string }, strict = false): Promise<boolean> => {
+      let ok = true;
+      const syncPiPromise = gateway.syncPi(home, url, outcome).then((changed) => {
+        if (!changed) return;
+        providerKeys(home).changed(OHMYGAME_PROVIDER);
+        events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
+      });
+      const syncMediaPromise = syncOhMyGameMedia(catalog, gateway, undefined, outcome);
+      if (strict) {
+        await Promise.all([syncPiPromise, syncMediaPromise]);
         return true;
+      }
+      await Promise.all([
+        syncPiPromise.catch((cause: unknown) => {
+          ok = false;
+          log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }),
+        syncMediaPromise.catch((cause: unknown) => {
+          ok = false;
+          log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }),
+      ]);
+      return ok;
+    };
+    let refreshSeq = 0;
+    const refreshModels = async (refreshOptions?: { signal?: AbortSignal; strict?: boolean }): Promise<{ synced: boolean; error?: string }> => {
+      const seq = ++refreshSeq;
+      if (!gateway.signedIn()) {
+        const applied = await applyModels(undefined, Boolean(refreshOptions?.strict));
+        return { synced: applied, ...(applied ? {} : { error: "Couldn't apply OhMyGame models." }) };
       }
       const generation = gateway.generation();
+      const cloudUrl = gateway.cloudUrl();
+      const modelsRev = gateway.modelsRevision();
+      const isCurrent = () =>
+        gateway.generation() === generation &&
+        gateway.cloudUrl() === cloudUrl &&
+        gateway.modelsRevision() === modelsRev &&
+        refreshSeq === seq;
+      // Capture the prior snapshot before `gateway.models()` updates `relay-models.json` on disk so image-only or
+      // capability changes still report `changed = true` and publish `providers.changed`.
+      const beforeRelay = JSON.stringify(readSyncedModels(home));
+      const pending = gateway.models();
+      let models: RelayModel[];
       try {
-        await gateway.models(refreshOptions?.signal);
-        if (gateway.generation() === generation) await applyModels();
-        return true;
+        models = await withAbort(pending, refreshOptions?.signal);
       } catch (cause) {
-        if (gateway.generation() === generation) await applyModels(cause);
+        if (refreshOptions?.signal?.aborted) {
+          // The shared relay fetch is decoupled from one caller's signal; reconcile Pi and media when it settles only
+          // if no newer refresh or account/cloud change has superseded this revision.
+          void pending.then(
+            (settled) => {
+              if (isCurrent()) void applyModels({ models: settled, beforeRelay });
+            },
+            (err) => {
+              if (isCurrent()) void applyModels({ error: err, beforeRelay });
+            },
+          );
+          if (refreshOptions.strict) throw cause;
+          return { synced: false, error: cause instanceof Error ? cause.message : String(cause) };
+        }
+        const applied = isCurrent() ? await applyModels({ error: cause, beforeRelay }) : false;
         if (refreshOptions?.strict) throw cause;
-        return isRelayRefusal(cause);
+        return { synced: applied && isRelayRefusal(cause), error: cause instanceof Error ? cause.message : String(cause) };
       }
+      if (!isCurrent()) return { synced: false };
+      const applied = await applyModels({ models, beforeRelay }, Boolean(refreshOptions?.strict));
+      return { synced: applied, ...(applied ? {} : { error: "Couldn't apply OhMyGame models." }) };
     };
     activeTelemetry.setAccount(account.user()?.id ?? null);
     account.onChange.push(({ user, previous, switched }) => {

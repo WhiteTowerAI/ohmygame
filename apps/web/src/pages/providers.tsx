@@ -18,7 +18,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
-import { money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
+import { type AccountSubscription, money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
 import {
   ALL_CUSTOM_APIS,
   AddCustomModelDialog,
@@ -531,9 +531,21 @@ function OhMyGameProviderDetail() {
     setFailed(undefined);
     const before = new Set([...(own?.models ?? []).map((id) => `ohmygame/${id}`), ...Object.values(media).flat().map((model) => model.name)]);
     try {
-      if (user?.id) await refreshAccountSubscription(user.id, { reconcile: true });
-      else await engine.run("account_subscription", { reconcile: true }).catch(() => {});
-      await engine.run("gateway_status", { refresh: true });
+      let sub: AccountSubscription | undefined;
+      if (user?.id) {
+        sub = await refreshAccountSubscription(user.id, { refresh: true, reconcile: true, throwOnError: true });
+      } else {
+        try {
+          sub = (await engine.run("account_subscription", { refresh: true, reconcile: true })).data as AccountSubscription;
+        } catch (cause) {
+          if ((cause as { body?: { code?: string } } | undefined)?.body?.code !== "not_found") throw cause;
+        }
+      }
+      if (!sub) {
+        await engine.run("gateway_status", { refresh: true });
+      } else if (sub.modelsError) {
+        throw new Error(sub.modelsError);
+      }
       const after = await load();
       if (after) {
         const afterSet = new Set(after);
