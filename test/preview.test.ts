@@ -72,7 +72,15 @@ describe("preview", () => {
     const { url, root } = data as { url: string; root: string };
     expect(root).toBe(game);
     expect(url).toMatch(/^http:\/\/localhost:\d+\/$/);
+    const port = new URL(url).port;
     expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/bridge.js"></script><h1>hi</h1>' });
+    // Dual-stack localhost: IPv4 loopback must answer directly, and IPv6 loopback too whenever the host supports ::1.
+    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    const probe = createServer();
+    const hasIpv6 = await new Promise<boolean>((resolve) => {
+      probe.once("error", () => resolve(false)).listen(0, "::1", () => probe.close(() => resolve(true)));
+    });
+    if (hasIpv6) expect((await fetch(`http://[::1]:${port}/`)).status).toBe(200);
     expect(await get(url, "/src/main.js")).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
     expect((await get(url, "/../secret.txt")).status).toBe(404);
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);

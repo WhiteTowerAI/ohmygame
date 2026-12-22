@@ -37,7 +37,10 @@ Command…** (or the button in **Settings › External agents**) links them in
 
 On Linux and Windows, `bun run package` builds one folder and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
-nothing else installed. Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
+nothing else installed. On Linux, `bin/omg` links statically with musl so it runs
+across older glibc distributions; install the host target once before packaging
+locally (`rustup target add x86_64-unknown-linux-musl` or
+`aarch64-unknown-linux-musl`). Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
 (a release includes the desktop shell on both macOS and Windows). Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
 `OMG_DEFAULT_GAMES_URL` while building to give the package defaults for the

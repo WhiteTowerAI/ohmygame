@@ -433,14 +433,36 @@ export function tarFailure(result: { error?: NodeJS.ErrnoException; status: numb
   return result.signal ? `tar was stopped (${result.signal})` : `tar exited with code ${result.status} and said nothing`;
 }
 
+/** Selects `0:0` tar ownership flags supported by a Linux `tar --version` banner (omitting them for BusyBox tar). */
+export function linuxTarOwnerFlags(versionOutput: string): readonly string[] {
+  if (/\bGNU tar\b/i.test(versionOutput)) return ["--owner=0", "--group=0", "--numeric-owner"];
+  if (/\b(?:bsdtar|libarchive)\b/i.test(versionOutput)) return ["--uid", "0", "--gid", "0", "--uname", "", "--gname", ""];
+  return [];
+}
+
+let cachedLinuxTarFlags: readonly string[] | undefined;
+
+function detectLinuxTarOwnerFlags(): readonly string[] {
+  if (cachedLinuxTarFlags) return cachedLinuxTarFlags;
+  const probe = spawnSync(TAR, ["--version"], { encoding: "utf8", windowsHide: true });
+  const banner = probe.status === 0 ? `${probe.stdout ?? ""}\n${probe.stderr ?? ""}` : "";
+  cachedLinuxTarFlags = linuxTarOwnerFlags(banner);
+  return cachedLinuxTarFlags;
+}
+
 /**
  * Packs `entries` under `cwd` into a portable `.tar.gz` at `archive`: suppresses macOS AppleDouble (`._*`) sidecars
- * and extended-attribute/flag/ACL PAX headers so Linux and Windows unpack the exact file tree without extra roots
- * or xattr warnings, while keeping standard PAX path support for long and UTF-8 names.
+ * and extended-attribute/flag/ACL PAX headers, and normalizes ownership to `0:0` when the host `tar` supports it
+ * (GNU tar / bsdtar) so Linux containers and Windows unpack cleanly without `chown` errors or xattr warnings.
  */
 export function createTarGz(cwd: string, archive: string, entries: readonly string[]) {
-  const darwinFlags = process.platform === "darwin" ? ["--no-mac-metadata", "--no-xattrs", "--no-fflags", "--no-acls"] : [];
-  return spawnSync(TAR, [...darwinFlags, "-czf", tarPath(cwd, archive), ...entries], {
+  const platformFlags =
+    process.platform === "darwin"
+      ? ["--no-mac-metadata", "--no-xattrs", "--no-fflags", "--no-acls", "--uid", "0", "--gid", "0", "--uname", "", "--gname", ""]
+      : process.platform === "linux"
+        ? detectLinuxTarOwnerFlags()
+        : [];
+  return spawnSync(TAR, [...platformFlags, "-czf", tarPath(cwd, archive), ...entries], {
     cwd,
     env: { ...process.env, COPYFILE_DISABLE: "1" },
     encoding: "utf8",

@@ -203,7 +203,11 @@ export function createEngineServer(options: ServerOptions): Server {
         response,
         options.lan
           ? new EngineError("unauthorized", "This device isn't paired. Run `omg device pair` on the computer and scan the code.")
-          : new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }),
+          : new EngineError(
+              "unauthorized",
+              "Missing or wrong engine token. The engine may have restarted; read its URL and token from run/endpoint.json under OMG_HOME (default ~/.ohmygame/run/endpoint.json).",
+              { retryable: true },
+            ),
       );
     options.onActivity?.();
 

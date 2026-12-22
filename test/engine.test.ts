@@ -114,7 +114,10 @@ describe("protocol", () => {
     expect((await fetch(`${engine.url}/v1/health`)).status).toBe(200);
     const response = await fetch(`${engine.url}/v1/catalog`);
     expect(response.status).toBe(401);
-    expect(await response.json()).toMatchObject({ ok: false, error: { code: "unauthorized", retryable: true } });
+    const body = (await response.json()) as { ok: boolean; error: { code: string; retryable: boolean; message: string } };
+    expect(body).toMatchObject({ ok: false, error: { code: "unauthorized", retryable: true } });
+    expect(body.error.message).toContain("run/endpoint.json");
+    expect(body.error.message).not.toContain(engine.token);
   });
 
   test("the catalog lists descriptors sorted by command, with JSON schemas", async () => {
