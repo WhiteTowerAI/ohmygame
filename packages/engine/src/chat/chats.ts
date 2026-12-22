@@ -1167,7 +1167,7 @@ export class Chats {
           if (go === true) resolve(undefined);
           // Wrapped: a promise resolved with a promise would wait for it.
           else if (go) resolve({ into: go });
-          else reject(new EngineError("failed", "Taken out of the queue before it was sent."));
+          else reject(new EngineError("failed", "Taken out of the queue before it was sent.", { reason: "unqueued" }));
         },
       };
       const cancel = () => {
@@ -2087,11 +2087,12 @@ export class Chats {
         chat.turn.retries++;
         this.#flush(chat);
         const id = ours(item);
-        const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: message, about: "retrying" };
+        const safe = redactDiagnosticText(message, 500, activeProxySecrets(activeProxyRaw())) ?? message;
+        const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: safe, about: "retrying" };
         chat.turn.retrying = { id, key: item };
         // Transient notice: emitted on SSE and held in memory while retrying, never written to `.jsonl`.
         this.#publishItem(chat, this.#remember(chat, note));
-        chat.turn.progress(oneLine(message, 80));
+        chat.turn.progress(oneLine(safe, 80));
       },
       tool: (item, title, status, detail, step) => {
         if (!live()) return;

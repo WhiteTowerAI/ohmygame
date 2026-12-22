@@ -13,7 +13,7 @@ import { download } from "../download.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Bot, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Bot, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
 import { stepProjectFile } from "../paths.ts";
 import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
@@ -135,6 +135,7 @@ interface TurnActions {
   branch: (itemId: string) => void;
   carryOutPlan: () => void;
   scheduleLimit: () => void;
+  compact: () => void;
 }
 
 export function Thread({ state, items, onOpenFile, fileVersions }: { state: ChatState; items: ChatItem[]; onOpenFile?: OpenFile; fileVersions?: ReadonlyMap<string, string> }) {
@@ -250,8 +251,11 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     state.edit(id, text, conflicts).then(
       () => setEditing(undefined),
       (cause: unknown) => {
-        if (cause instanceof EngineCallError && cause.body.code === "conflict" && cause.body.message.includes("changed after the turn")) setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
-        else state.fail(cause);
+        if (cause instanceof EngineCallError && cause.body.code === "conflict" && (cause.body.message.includes("changed after the turn") || /--conflicts/.test(cause.body.message))) {
+          setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
+        } else {
+          state.fail(cause);
+        }
       },
     );
   };
@@ -275,6 +279,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
       void state.send(CARRY_OUT_PLAN).catch(() => {});
     },
     scheduleLimit: () => void state.schedule("limit").catch(state.fail),
+    compact: () => void state.send("/compact").catch(() => {}),
   };
   const actions = useMemo<TurnActions>(
     () => ({
@@ -290,6 +295,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
       branch: (itemId) => actionsRef.current.branch(itemId),
       carryOutPlan: () => actionsRef.current.carryOutPlan(),
       scheduleLimit: () => actionsRef.current.scheduleLimit(),
+      compact: () => actionsRef.current.compact(),
     }),
     [],
   );
@@ -341,6 +347,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
             latestChangesId={latestChangesId}
             activePlanId={activePlanId}
             afterLimitScheduled={afterLimitScheduled}
+            canCompact={state.canCompact}
             agent={state.agent}
             mentions={state.mentions}
             editing={hasUserId(editing?.id) ? editing : undefined}
@@ -370,6 +377,7 @@ interface TurnProps {
   latestChangesId: number;
   activePlanId: string | undefined;
   afterLimitScheduled: boolean;
+  canCompact: boolean;
   agent: string | undefined;
   mentions: ChatState["mentions"];
   editing: { id: string; draft: string } | undefined;
@@ -395,6 +403,7 @@ const Turn = memo(function Turn({
   latestChangesId,
   activePlanId,
   afterLimitScheduled,
+  canCompact,
   agent,
   mentions,
   editing,
@@ -597,7 +606,7 @@ const Turn = memo(function Turn({
       </section>
     ) : item.kind === "note" ? (
       item.about === "stopped" ? null : item.about === "retrying" ? (
-        live && item.text ? <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: item.text })} /> : null
+        live && item.text ? <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: cleanRetryingDetail(item.text) })} /> : null
       ) : item.about ? (
         <TurnError
           key={item.id}
@@ -608,6 +617,9 @@ const Turn = memo(function Turn({
               : undefined
           }
           agent={agent}
+          busy={busy}
+          canCompact={canCompact && !busy}
+          onCompact={actions.compact}
           afterLimitScheduled={afterLimitScheduled}
           onScheduleLimit={actions.scheduleLimit}
         />
@@ -673,22 +685,21 @@ const Turn = memo(function Turn({
       </span>
     ) : null;
   const { files: made, times: madeTimes } = collectStepFiles(workTools);
-  // Keep terminal error/limit outcomes visible below folded work when a long interrupted turn is collapsed.
+  // Always lift trailing terminal error/limit notes out of the `.work-items` vertical rail so instant 0-step failures
+  // never sit under an empty "Worked for 3s" rail and multi-step failures render cleanly below the work list.
   const isTerminalNote = (each: Entry) => !Array.isArray(each) && each.kind === "note" && Boolean(each.about) && each.about !== "stopped" && each.about !== "retrying";
-  const foldLongInterrupted = work.length > 0 && !final.length && workTools.length > 40;
   let splitErrorAt = work.length;
-  if (foldLongInterrupted) {
-    while (splitErrorAt > 0 && isTerminalNote(work[splitErrorAt - 1]!)) splitErrorAt -= 1;
-  }
-  const foldedWork = foldLongInterrupted ? work.slice(0, splitErrorAt) : work;
-  const trailingErrors = foldLongInterrupted ? work.slice(splitErrorAt) : [];
+  while (splitErrorAt > 0 && isTerminalNote(work[splitErrorAt - 1]!)) splitErrorAt -= 1;
+  const priorWork = work.slice(0, splitErrorAt);
+  const trailingErrors = work.slice(splitErrorAt);
+  const hasVisiblePriorWork = priorWork.some((each) => Array.isArray(each) || each.kind !== "note" || each.about !== "stopped");
   return (
     <article className="agent-turn">
       {turn.user && userMessage(turn.user)}
-      {/* No answer at the end (stopped, failed): keep short work open, but fold huge interrupted turns so thousands of steps don't flood the DOM while preserving terminal errors. */}
-      {stopped && work.every((each) => !Array.isArray(each) && each.kind === "note") ? (
-        <div className="stopped-work-note">{t("chat.stoppedBefore")}</div>
-      ) : work.length > 0 && !final.length && workTools.length <= 40 ? (
+      {/* No answer at the end (stopped, failed): keep short prior work open, fold huge interrupted turns so thousands of steps don't flood the DOM. */}
+      {!hasVisiblePriorWork ? (
+        stopped && trailingErrors.length === 0 ? <div className="stopped-work-note">{t("chat.stoppedBefore")}</div> : null
+      ) : !final.length && workTools.length <= 40 ? (
         <section className="work-activity work-activity-stopped">
           <div className="work-summary work-summary-stopped">
             <span className="work-summary-main">
@@ -696,27 +707,25 @@ const Turn = memo(function Turn({
               {helperSummaryTag}
             </span>
           </div>
-          <div className="work-items">{work.map((each) => entry(each, false))}</div>
+          <div className="work-items">{priorWork.map((each) => entry(each, false))}</div>
         </section>
       ) : (
-        foldedWork.length > 0 && (
-          <LazyDetails
-            className="work-activity"
-            summary={
-              <summary className="work-summary">
-                <span className="work-summary-main">
-                  <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
-                  {helperSummaryTag}
-                </span>
-                <ChevronRight className="work-chevron" size="sm" />
-              </summary>
-            }
-          >
-            {() => <div className="work-items">{foldedWork.map((each) => entry(each, false))}</div>}
-          </LazyDetails>
-        )
+        <LazyDetails
+          className="work-activity"
+          summary={
+            <summary className="work-summary">
+              <span className="work-summary-main">
+                <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+                {helperSummaryTag}
+              </span>
+              <ChevronRight className="work-chevron" size="sm" />
+            </summary>
+          }
+        >
+          {() => <div className="work-items">{priorWork.map((each) => entry(each, false))}</div>}
+        </LazyDetails>
       )}
-      {trailingErrors.length > 0 && <div className="work-items">{trailingErrors.map((each) => entry(each, false))}</div>}
+      {trailingErrors.length > 0 && trailingErrors.map((each) => entry(each, false))}
       {made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia} />}
       {final.length > 0 ? (
         <FinalResponse
@@ -1860,132 +1869,325 @@ function StepFiles({
   );
 }
 
-/** What a turn that ended on an error says, by why it ended. */
-const ENDED = {
-  failed: ["chat.endedFailed", "chat.endedFailedHint"],
-  limit: ["chat.endedLimit", "chat.endedLimitHint"],
-  signedOut: ["chat.endedSignedOut", "chat.endedSignedOutHint"],
-} as const;
+/** Strips duplicated leading "Retrying" / "Reconnecting..." prefixes already stated by `chat.modelRetrying`. */
+function cleanRetryingDetail(text: string): string {
+  return text.replace(/^(?:retrying|reconnecting\.{0,3})\s*:?\s*/i, "").trim() || text.trim();
+}
 
-function formatDiagnostics(text: string, diagnostics: ChatErrorDiagnostics): string {
-  const lines: string[] = [];
-  if (diagnostics.status !== undefined) lines.push(`status: ${diagnostics.status}`);
-  if (diagnostics.provider) lines.push(`provider: ${diagnostics.provider}`);
-  if (diagnostics.model) lines.push(`model: ${diagnostics.model}`);
-  if (diagnostics.requestId) lines.push(`request_id: ${diagnostics.requestId}`);
-  if (diagnostics.proxy) lines.push(`proxy: ${diagnostics.proxy}`);
-  if (diagnostics.retries !== undefined) lines.push(`retries: ${diagnostics.retries}`);
-  if (diagnostics.code) lines.push(`code: ${diagnostics.code}`);
-  if (diagnostics.detail) lines.push(`detail: ${diagnostics.detail}`);
-  else if (text.trim()) lines.push(`message: ${text.trim()}`);
+export type TurnErrorCategory = "signedOut" | "limit" | "modelUnavailable" | "upstream" | "auth" | "network" | "context" | "failed";
+
+export interface ParsedTurnError {
+  category: TurnErrorCategory;
+  status?: number;
+  code?: string;
+  badge?: string;
+  cleanMessage?: string;
+  prettyRaw: string;
+}
+
+/** Parses upstream JSON error payloads and classifies a failed chat turn into a clear recovery category. */
+export function parseTurnError(item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">): ParsedTurnError {
+  const raw = (item.diagnostics?.detail ?? item.text ?? "").trim();
+  const text = (item.text ?? "").trim();
+  let status = item.diagnostics?.status;
+  let code = item.diagnostics?.code;
+  let cleanMessage: string | undefined;
+  let prettyRaw = raw || text;
+
+  const jsonStart = raw.indexOf("{");
+  const jsonEnd = raw.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1)) as {
+        status?: unknown;
+        code?: unknown;
+        type?: unknown;
+        message?: unknown;
+        error?: { code?: unknown; type?: unknown; message?: unknown };
+      };
+      const inner = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
+      if (status === undefined && typeof parsed?.status === "number") status = parsed.status;
+      if (!code && typeof inner?.code === "string" && inner.code.trim()) code = inner.code.trim();
+      if (!code && typeof inner?.type === "string" && inner.type.trim() && inner.type !== "error") code = inner.type.trim();
+      if (typeof inner?.message === "string" && inner.message.trim()) cleanMessage = inner.message.trim();
+      prettyRaw = JSON.stringify(parsed, null, 2);
+    } catch {
+      // Fall back to plain text below.
+    }
+  }
+
+  if (status === undefined) {
+    const statusMatch = /\b(?:HTTP|status(?:[\s_-]*code)?)\s*[:=]?\s*([45]\d\d)\b/i.exec(text) ?? /^([45]\d\d)(?::|\s)/.exec(text);
+    if (statusMatch) status = Number(statusMatch[1]);
+  }
+  if (!cleanMessage && text) {
+    cleanMessage = text.replace(/\s+/g, " ").trim();
+  }
+
+  const combined = `${code ?? ""} ${text} ${raw}`;
+  let category: TurnErrorCategory;
+  if (item.about === "signedOut") {
+    category = "signedOut";
+  } else if (item.about === "limit") {
+    category = "limit";
+  } else if (code === "context_length_exceeded" || /context.?length|prompt is too long|too many tokens|maximum context/i.test(combined)) {
+    category = "context";
+  } else if (
+    status === 422 ||
+    status === 503 ||
+    status === 529 ||
+    code === "gateway_model_group_unavailable" ||
+    code === "overloaded_error" ||
+    /gateway_model_group_unavailable|model.+unavailable|at capacity|overloaded/i.test(combined)
+  ) {
+    category = "modelUnavailable";
+  } else if (
+    status === 401 ||
+    code === "authentication_error" ||
+    code === "invalid_api_key" ||
+    /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(combined)
+  ) {
+    category = "auth";
+  } else if (
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
+    code === "ENOTFOUND" ||
+    code === "ETIMEDOUT" ||
+    code === "EAI_AGAIN" ||
+    code === "EHOSTUNREACH" ||
+    /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(combined)
+  ) {
+    category = "network";
+  } else if (status !== undefined && status >= 500 && status < 600) {
+    category = "upstream";
+  } else {
+    category = "failed";
+  }
+
+  const badge =
+    status !== undefined
+      ? `HTTP ${status}`
+      : code && /^[A-Z0-9_]{3,32}$/.test(code)
+        ? code
+        : undefined;
+
+  return { category, status, code, badge, cleanMessage, prettyRaw };
+}
+
+function diagnosticRows(diagnostics?: ChatErrorDiagnostics, parsed?: ParsedTurnError): [string, string, string][] {
+  const rows: [string, string, string][] = [];
+  const status = diagnostics?.status ?? parsed?.status;
+  const code = diagnostics?.code ?? parsed?.code;
+  if (status !== undefined) rows.push(["Status", "status", String(status)]);
+  if (diagnostics?.provider) rows.push(["Provider", "provider", diagnostics.provider]);
+  if (diagnostics?.model) rows.push(["Model", "model", diagnostics.model]);
+  if (code) rows.push(["Code", "code", code]);
+  if (diagnostics?.requestId) rows.push(["Request ID", "request_id", diagnostics.requestId]);
+  if (diagnostics?.proxy) rows.push(["Proxy", "proxy", diagnostics.proxy]);
+  if (diagnostics?.retries !== undefined) rows.push(["Retries", "retries", String(diagnostics.retries)]);
+  return rows;
+}
+
+function formatDiagnostics(text: string, rows: readonly [string, string, string][], diagnostics?: ChatErrorDiagnostics, parsed?: ParsedTurnError): string {
+  const lines = rows.map(([, key, value]) => `${key}: ${value}`);
+  const raw = parsed?.prettyRaw || diagnostics?.detail || text.trim();
+  if (raw) lines.push(`message: ${raw}`);
   return lines.join("\n");
 }
 
-function ChatDiagnostics({ text, diagnostics }: { text: string; diagnostics: ChatErrorDiagnostics }) {
+function DiagnosticsBody({ text, diagnostics, parsed }: { text: string; diagnostics?: ChatErrorDiagnostics; parsed?: ParsedTurnError }) {
   const { copied, copy } = useCopied();
-  const formatted = useMemo(() => formatDiagnostics(text, diagnostics), [text, diagnostics]);
+  const metaRows = useMemo(() => diagnosticRows(diagnostics, parsed), [diagnostics, parsed]);
+  const formatted = useMemo(() => formatDiagnostics(text, metaRows, diagnostics, parsed), [text, metaRows, diagnostics, parsed]);
+  const rawBody = parsed?.prettyRaw || diagnostics?.detail || text.trim();
+
   return (
-    <Disclosure className="chat-diagnostics" summary={t("chat.showDetails")}>
-      <pre className="chat-diagnostics-pre">{formatted}</pre>
-      <Button
+    <div className="turn-error-details">
+      <IconButton
         size="sm"
-        variant="ghost"
-        className={copied ? "is-copied" : undefined}
-        icon={copied ? <Check size="xs" /> : <Copy size="xs" />}
+        className={`turn-error-copy${copied ? " is-copied" : ""}`}
+        label={t(copied ? "common.copied" : "chat.copyDetails")}
         onClick={() => void copy(formatted)}
       >
-        {t(copied ? "common.copied" : "chat.copyDetails")}
-      </Button>
+        {copied ? <Check size="xs" /> : <Copy size="xs" />}
+      </IconButton>
+      {metaRows.length > 0 ? (
+        <dl className="turn-error-meta">
+          {metaRows.map(([label, , value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {rawBody ? (
+        <div className={metaRows.length > 0 ? "turn-error-raw-wrap" : undefined}>
+          {metaRows.length > 0 ? <span className="turn-error-raw-label">{t("chat.rawResponse")}</span> : null}
+          <pre className="turn-error-raw">{rawBody}</pre>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ChatDiagnostics({ text, diagnostics }: { text: string; diagnostics: ChatErrorDiagnostics }) {
+  return (
+    <Disclosure className="chat-diagnostics" summary={t("chat.showDetails")}>
+      <DiagnosticsBody text={text} diagnostics={diagnostics} />
     </Disclosure>
   );
 }
 
 /**
- * A turn that ended on an error, as OhMyGame shows one: what happened and what to do; the agent's own words behind
- * Details. The latest turn's can send its message again, and one at a usage limit go on once it resets.
+ * A turn that ended on an error: borderless native timeline entry matching `.helper-group` and `.tool-row`,
+ * with parsed human copy, contextual recovery actions, and a unified collapsible diagnostics drawer.
  */
-function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }: { item: ChatItem & { kind: "note" }; retry?: () => void; agent?: string; afterLimitScheduled: boolean; onScheduleLimit: () => void }) {
+function TurnError({
+  item,
+  retry,
+  agent,
+  busy,
+  canCompact,
+  onCompact,
+  afterLimitScheduled,
+  onScheduleLimit,
+}: {
+  item: ChatItem & { kind: "note" };
+  retry?: () => void;
+  agent?: string;
+  busy?: boolean;
+  canCompact?: boolean;
+  onCompact?: () => void;
+  afterLimitScheduled: boolean;
+  onScheduleLimit: () => void;
+}) {
   const [open, setOpen] = useState(false);
-  const { copied, copy } = useCopied();
-  const hasDiagnostics = Boolean(item.diagnostics);
-  const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
-  const [title, hint] = ENDED[kind];
+  const parsed = useMemo(() => parseTurnError(item), [item]);
   const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
-  const scheduled = afterLimitScheduled;
-  const limitReset = kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
-  const urlMatch = /https:\/\/[^\s<>()]+/i.exec(item.text);
+  const limitReset = parsed.category === "limit" && Boolean(item.resets && Date.parse(item.resets) > Date.now());
+  const urlMatch = /https?:\/\/[^\s<>()]+/i.exec(item.text);
   const rawUrl = urlMatch?.[0].replace(/["'`}\]).,;:!?]+$/, "");
+  const isSafeBillingOrigin = (url: string) => /^https:\/\/[^/]+/.test(url) || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//.test(url);
   const billingUrl =
-    rawUrl && /^https:\/\/[^/]+/.test(rawUrl) && (kind === "limit" || /\/(?:billing|plans|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
+    rawUrl && isSafeBillingOrigin(rawUrl) && (parsed.category === "limit" || /\/(?:billing|plans|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
       ? rawUrl
       : undefined;
+
+  const isOhMyGameProvider = item.diagnostics?.provider === "ohmygame" || Boolean(item.diagnostics?.model?.startsWith("ohmygame/"));
   const recovery: { label: string; to: string } | undefined =
-    kind === "signedOut"
+    parsed.category === "signedOut"
       ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
-      : kind === "failed" && /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(item.text)
-        ? { label: t("chat.openProviders"), to: "/settings/providers" }
-        : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(item.text)
+      : parsed.category === "auth"
+        ? isOhMyGameProvider
+          ? { label: t("chat.openAccount"), to: "/settings/account" }
+          : { label: t("chat.openProviders"), to: "/settings/providers" }
+        : parsed.category === "network"
           ? { label: t("chat.openNetwork"), to: "/settings/network" }
-          : kind === "failed" && /isn't installed|could not run|program not found|didn't answer|closed output|quit \(/i.test(item.text)
+          : /isn't installed|could not run|program not found|didn't answer|closed output|quit \(/i.test(item.text)
             ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
             : undefined;
+
+  let title: string;
+  let description: string;
+  switch (parsed.category) {
+    case "signedOut":
+      title = t("chat.endedSignedOut");
+      description = t("chat.endedSignedOutHint");
+      break;
+    case "limit":
+      title = t("chat.endedLimit");
+      description = resets ? t("chat.endedLimitHint", { time: resets }) : t("chat.endedLimitHintNoTime");
+      break;
+    case "modelUnavailable":
+      title = t("chat.endedModelUnavailable");
+      description = t("chat.endedModelUnavailableHint");
+      break;
+    case "upstream":
+      title = t("chat.endedUpstream");
+      description = t("chat.endedUpstreamHint");
+      break;
+    case "auth":
+      title = t("chat.endedAuth");
+      description = t("chat.endedAuthHint");
+      break;
+    case "network":
+      title = t("chat.endedNetwork");
+      description = item.diagnostics?.proxy ? t("chat.endedNetworkProxyHint", { proxy: item.diagnostics.proxy }) : t("chat.endedNetworkHint");
+      break;
+    case "context":
+      title = t("chat.endedContext");
+      description = t("chat.endedContextHint");
+      break;
+    default:
+      title = t("chat.endedFailed");
+      description = parsed.cleanMessage && parsed.cleanMessage.length <= 180 && !parsed.cleanMessage.startsWith("{") ? parsed.cleanMessage : t("chat.endedFailedHint");
+      break;
+  }
+
+  const showSwitchModel =
+    !busy &&
+    (parsed.category === "modelUnavailable" ||
+      parsed.category === "limit" ||
+      parsed.category === "context" ||
+      parsed.category === "upstream" ||
+      parsed.category === "auth");
+  const openModelPicker = (event: MouseEvent<HTMLButtonElement>) => {
+    const trigger = event.currentTarget.closest(".agent-pane")?.querySelector<HTMLButtonElement>(".model-selector-trigger");
+    if (trigger && !trigger.disabled) trigger.click();
+  };
+
   return (
-    <div className="agent-error-card" role="alert">
-      <div className="agent-error-head">
-        <DangerCircle size="sm" aria-hidden="true" />
-        <strong>{t(title)}</strong>
-        <span className="agent-error-spacer" />
-        {!hasDiagnostics ? (
-          <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-            {t("chat.showDetails")}
-          </Button>
-        ) : null}
-      </div>
-      {kind === "failed" || kind === "signedOut" ? (
-        <p className="agent-error-preview" title={item.text}>
-          {item.text.replace(/\s+/g, " ").trim()}
-        </p>
-      ) : null}
-      <p className="agent-error-text">{t(hint, { time: resets })}</p>
-      {item.diagnostics ? (
-        <ChatDiagnostics text={item.text} diagnostics={item.diagnostics} />
-      ) : open ? (
-        <dl className="agent-error-rows">
-          <div>
-            <dt>{t("chat.agentSaid")}</dt>
-            <dd>{item.text}</dd>
-          </div>
-        </dl>
-      ) : null}
-      {retry || (!hasDiagnostics && open) || recovery || billingUrl ? (
-        <div className="agent-error-actions">
-          {retry ? (
-            <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} onClick={retry}>
-              {t("common.retry")}
-            </Button>
-          ) : null}
-          {limitReset && retry ? (
-            <Button size="sm" disabled={scheduled} onClick={onScheduleLimit}>
-              {t(scheduled ? "chat.continuesAtReset" : "chat.continueAtReset")}
-            </Button>
-          ) : null}
-          {billingUrl ? (
-            <Button size="sm" variant="secondary" icon={<ExternalLink size="sm" />} onClick={() => window.open(billingUrl, "_blank", "noopener,noreferrer")}>
-              {t("chat.openBilling")}
-            </Button>
-          ) : null}
-          {recovery ? (
-            <Button size="sm" variant="secondary" onClick={() => navigate(recovery.to)}>
-              {recovery.label}
-            </Button>
-          ) : null}
-          {!hasDiagnostics && open ? (
-            <Button size="sm" variant="ghost" className={copied ? "is-copied" : undefined} onClick={() => void copy(item.text)}>
-              {t(copied ? "common.copied" : "chat.copyDetails")}
-            </Button>
-          ) : null}
+    <div className="turn-error" role="alert">
+      <div className="turn-error-head">
+        <DangerCircle className="turn-error-icon" size="sm" aria-hidden="true" />
+        <div className="turn-error-title-wrap">
+          <span className="turn-error-title">{title}</span>
+          {parsed.badge ? <span className="turn-error-badge">{parsed.badge}</span> : null}
         </div>
-      ) : null}
+        <button type="button" className="turn-error-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          <ChevronRight size="xs" aria-hidden="true" />
+          <span>{t("chat.showDetails")}</span>
+        </button>
+      </div>
+      <div className="turn-error-body">
+        <p className="turn-error-text">{description}</p>
+        {retry || (parsed.category === "context" && canCompact && onCompact) || showSwitchModel || recovery || billingUrl ? (
+          <div className="turn-error-actions">
+            {limitReset && retry ? (
+              <Button size="sm" variant="secondary" icon={<Clock size="sm" />} disabled={afterLimitScheduled} onClick={onScheduleLimit}>
+                {t(afterLimitScheduled ? "chat.continuesAtReset" : "chat.continueAtReset")}
+              </Button>
+            ) : null}
+            {parsed.category === "context" && canCompact && onCompact ? (
+              <Button size="sm" variant="secondary" icon={<Minimize size="sm" />} onClick={onCompact}>
+                {t("chat.compactContext")}
+              </Button>
+            ) : null}
+            {retry ? (
+              <Button size="sm" variant={limitReset || (parsed.category === "context" && canCompact) ? "ghost" : "secondary"} icon={<RefreshCw size="sm" />} onClick={retry}>
+                {t("common.retry")}
+              </Button>
+            ) : null}
+            {showSwitchModel ? (
+              <Button size="sm" variant="ghost" icon={<Cpu size="sm" />} onClick={openModelPicker}>
+                {t("chat.switchModel")}
+              </Button>
+            ) : null}
+            {recovery ? (
+              <Button size="sm" variant={retry ? "ghost" : "secondary"} icon={<SettingsMinimal size="sm" />} onClick={() => navigate(recovery.to)}>
+                {recovery.label}
+              </Button>
+            ) : null}
+            {billingUrl ? (
+              <Button size="sm" variant="ghost" icon={<ExternalLink size="sm" />} onClick={() => window.open(billingUrl, "_blank", "noopener,noreferrer")}>
+                {t("chat.openBilling")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {open ? <DiagnosticsBody text={item.text} diagnostics={item.diagnostics} parsed={parsed} /> : null}
+      </div>
     </div>
   );
 }

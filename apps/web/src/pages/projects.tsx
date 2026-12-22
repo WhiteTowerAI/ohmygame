@@ -174,6 +174,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
           projectsError ? (
             <Empty
               fill
+              tone="error"
               title={projectsError}
               action={
                 <Button variant="primary" onClick={retryProjects}>
