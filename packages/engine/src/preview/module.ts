@@ -3,7 +3,8 @@
 // (project/web.ts) is served from its build, made first when the project changed.
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { Type } from "typebox";
 import type { PreviewChangedEvent } from "@omg/protocol";
@@ -42,7 +43,7 @@ export interface Preview {
 }
 
 interface Listening {
-  server: Server;
+  servers: Server[];
   url: string;
 }
 
@@ -241,7 +242,7 @@ export class Previews {
   }
 
   async #listen(root: string, address: string, allows?: (request: IncomingMessage) => boolean): Promise<Listening> {
-    const server = createServer((request, response) => {
+    const handle = (request: IncomingMessage, response: ServerResponse) => {
       if (allows && !allows(request)) {
         response.writeHead(401, { "content-type": "text/plain; charset=utf-8" });
         response.end("This device isn't paired. Run `omg device pair` on the computer.");
@@ -265,12 +266,28 @@ export class Previews {
         ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
         request,
       }).catch(() => response.destroy());
-    });
+    };
+    const server = createServer(handle);
+    const servers: Server[] = [server];
     let host = address;
     let port: number;
     if (address === "localhost") {
       try {
         port = await listenHttp(server, "localhost");
+        // `localhost` resolves to both 127.0.0.1 and ::1 on dual-stack hosts, while Node binds only one family.
+        // Bind the sibling loopback address on the same port (best-effort) so IPv4- and IPv6-only clients
+        // (such as `curl` in Linux containers) both reach `http://localhost:<port>/`.
+        const bound = (server.address() as AddressInfo | null)?.address;
+        const sibling = bound === "127.0.0.1" ? "::1" : bound === "::1" ? "127.0.0.1" : undefined;
+        if (sibling) {
+          const companion = createServer(handle);
+          try {
+            await listenHttp(companion, sibling, port);
+            servers.push(companion);
+          } catch {
+            // Single-stack host or port already busy on the other family: keep the primary listener.
+          }
+        }
       } catch (cause) {
         const code = (cause as NodeJS.ErrnoException).code;
         if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT" && code !== "ENOTFOUND") throw cause;
@@ -280,7 +297,7 @@ export class Previews {
     } else {
       port = await listenHttp(server, address);
     }
-    return { server, url: `http://${formatHost(host, port)}/` };
+    return { servers, url: `http://${formatHost(host, port)}/` };
   }
 
   /** On the network, only paired devices, and only at this address (not another name resolving here). */
@@ -317,9 +334,13 @@ export class Previews {
   }
 }
 
-function stop({ server }: Listening): Promise<void> {
-  server.closeAllConnections();
-  return new Promise<void>((resolve) => server.close(() => resolve()));
+function stop({ servers }: Listening): Promise<void> {
+  return Promise.all(
+    servers.map((server) => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => server.close(() => resolve()));
+    }),
+  ).then(() => {});
 }
 
 export function previewModule(): EngineModule {

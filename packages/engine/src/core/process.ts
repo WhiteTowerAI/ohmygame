@@ -435,12 +435,17 @@ export function tarFailure(result: { error?: NodeJS.ErrnoException; status: numb
 
 /**
  * Packs `entries` under `cwd` into a portable `.tar.gz` at `archive`: suppresses macOS AppleDouble (`._*`) sidecars
- * and extended-attribute/flag/ACL PAX headers so Linux and Windows unpack the exact file tree without extra roots
- * or xattr warnings, while keeping standard PAX path support for long and UTF-8 names.
+ * and extended-attribute/flag/ACL PAX headers, and normalizes ownership to `0:0` so Linux containers (including root
+ * or user-namespace unpacks) and Windows unpack cleanly without `chown` errors or xattr warnings.
  */
 export function createTarGz(cwd: string, archive: string, entries: readonly string[]) {
-  const darwinFlags = process.platform === "darwin" ? ["--no-mac-metadata", "--no-xattrs", "--no-fflags", "--no-acls"] : [];
-  return spawnSync(TAR, [...darwinFlags, "-czf", tarPath(cwd, archive), ...entries], {
+  const platformFlags =
+    process.platform === "darwin"
+      ? ["--no-mac-metadata", "--no-xattrs", "--no-fflags", "--no-acls", "--uid", "0", "--gid", "0", "--uname", "", "--gname", ""]
+      : process.platform === "linux"
+        ? ["--owner=0", "--group=0", "--numeric-owner"]
+        : [];
+  return spawnSync(TAR, [...platformFlags, "-czf", tarPath(cwd, archive), ...entries], {
     cwd,
     env: { ...process.env, COPYFILE_DISABLE: "1" },
     encoding: "utf8",
