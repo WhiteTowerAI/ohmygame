@@ -365,6 +365,8 @@ Across browsers and the desktop shell alike, buttons, tabs, menus, options, drag
 
 `apps/web/src/ui/`, icons, fonts, and shared page classes (`apps/web/src/ohmygame.css`) carry over from the legacy app (dropping dead indirection), with web-specific rules in `apps/web/src/app.css` and localized copy through `t()`. Flat surfaces without soft drop shadows, outlined inputs, and motion used only where it clarifies state transitions.
 
+For December 22–25, 2026 only, show a small hat on the navigation and Welcome marks and a pixel scene on Home and Welcome. The device's local calendar owns the window, including across sleep. Keep the artwork out of the game, exported cards and icon picker. Remove the seasonal code after December 25.
+
 ### Empty states use a single clear heading, keeping legacy illustrations where established (2026-12-09)
 
 Eliminates redundant instructional sub-captions beneath empty-state headings when the primary action button already states what to do—keeping secondary text strictly for error explanations or required prerequisites (such as an unsigned-in agent), and retaining the gamepad and book illustrations on Projects, Game, and Design Doc empty states.

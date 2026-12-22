@@ -350,7 +350,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
           <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} title={collapsed ? t("sidebar.brandHome") : undefined} onClick={(event) => follow(event, "/")}>
             {/* Collapsed, the logo stands alone above the project icons, at their size. */}
-            <BrandLogo size={collapsed ? 32 : 22} />
+            <BrandLogo seasonal size={collapsed ? 32 : 22} />
             <span>OhMyGame</span>
           </a>
           {/* Expanded, search is an icon at the brand row's end; collapsed, it heads the icons. */}

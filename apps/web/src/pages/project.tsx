@@ -1513,7 +1513,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           title={backLabel}
           onClick={(event) => follow(event, backHref)}
         >
-          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo size={windowsWindow() ? 24 : 32} />}
+          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo seasonal size={windowsWindow() ? 24 : 32} />}
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">

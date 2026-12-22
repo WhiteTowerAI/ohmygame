@@ -18,6 +18,7 @@ import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestF
 import { usePluginPages } from "../plugin-pages.tsx";
 import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
+import { HomeChristmasPup } from "./onboarding-pup.tsx";
 import { failure } from "./settings-shared.tsx";
 
 const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
@@ -69,6 +70,7 @@ export function Home() {
           <section className="home-section home-new" aria-labelledby="home-new-heading">
             <header className="home-section-head">
               <h2 id="home-new-heading">{t("home.newGame")}</h2>
+              <HomeChristmasPup />
               {/* + opens the dialog on a general game (also ⌘N); plugins can add kinds, which the mark only says. */}
               <span className="home-section-actions">
                 <Tooltip content={t("projectTypeChoice.pluginsAddTypes")}>

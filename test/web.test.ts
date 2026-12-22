@@ -1045,7 +1045,7 @@ describe("web UI", () => {
     const { data } = await tokenClient().run("web_open", { browser: false });
     const browser = await launchBrowser();
     try {
-      const page = await browser.newPage({ locale: "en-US" });
+      const page = await browser.newPage({ locale: "en-US", timezoneId: "Asia/Shanghai" });
       const pageErrors: string[] = [];
       page.on("pageerror", (error) => pageErrors.push(error.message));
       const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -1159,7 +1159,26 @@ describe("web UI", () => {
       await page.waitForSelector(".home-page");
       await expect.poll(completion).toBe("done");
 
+      // A window kept open overnight or resumed after Christmas keeps the same controls.
+      await page.clock.install({ time: new Date("2026-12-21T23:59:00+08:00") });
       await page.goto(`${engine.url}/welcome?replay=1`);
+      const pup = button("Pet the Shiba pup");
+      await pup.focus();
+      const decorations = page.locator(".christmas-hat, .christmas-scene");
+      expect(await decorations.count()).toBe(0);
+      await page.clock.fastForward(60_000);
+      await expect.poll(() => decorations.count()).toBe(2);
+      // Sleeping across midnight without a foreground event still clears on the bounded recheck.
+      await page.clock.setSystemTime(new Date("2026-12-26T00:00:00+08:00"));
+      await page.clock.fastForward(60_000);
+      await expect.poll(() => decorations.count()).toBe(0);
+      await page.clock.setSystemTime(new Date("2026-12-25T23:59:00+08:00"));
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await expect.poll(() => decorations.count()).toBe(2);
+      await page.clock.setSystemTime(new Date("2026-12-26T00:00:00+08:00"));
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await expect.poll(() => decorations.count()).toBe(0);
+      expect(await pup.and(page.locator(":focus")).count()).toBe(1);
       await button("Continue").click();
       await button("Continue").click();
       await button("Done").click();

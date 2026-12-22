@@ -7354,6 +7354,201 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   }
 }
 
+/* Christmas 2026. Draw outside the tiles without moving controls or changing hit targets. */
+.brand-logo:has(.christmas-hat) {
+  overflow: visible;
+}
+
+.christmas-hat,
+.christmas-scene {
+  pointer-events: none;
+}
+
+/* Compact rails without a macOS title bar have only 5–8px above the tile. */
+:root:not(.desktop-macos) .is-sidebar-collapsed .brand-logo:has(.christmas-hat) {
+  transform: translateY(3px) scale(.81);
+}
+
+:root.desktop-windows .project-rail .brand-logo:has(.christmas-hat) {
+  transform: translateY(1px);
+}
+
+/* Move padding inside the scroll ports so the top of the hat stays visible. */
+.desktop-macos .page-frame.is-sidebar-collapsed > .sidebar:has(.christmas-hat) {
+  margin-top: -14px;
+  padding-top: 14px;
+}
+
+.onboarding:has(.christmas-hat) {
+  padding-top: 28px;
+}
+
+.onboarding-content:has(.christmas-hat) {
+  padding-top: 24px;
+}
+
+@media (max-width: 520px), (max-height: 710px) {
+  .onboarding:has(.christmas-hat) {
+    padding-top: 12px;
+  }
+}
+
+.home-section-head:has(.christmas-perch) h2 {
+  flex: none;
+}
+
+.christmas-perch {
+  position: relative;
+  flex: 0 1 110px;
+  align-self: stretch;
+  margin: -10px auto calc(-1 * var(--space-3)) clamp(0px, 8cqi - 18px, 20px);
+}
+
+.christmas-scene {
+  --flake: #aeceda;
+  --snow: #bfd1cf;
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  overflow: visible;
+}
+
+:root[data-appearance="dark"] .christmas-scene {
+  --flake: #cbe4ee;
+  --snow: #456760;
+}
+
+.onboarding-pup:has(.christmas-scene) {
+  --pixel: 2px;
+}
+
+.onboarding-pup .christmas-scene {
+  left: auto;
+  right: calc(-3 * var(--pixel));
+  bottom: 1px;
+  width: calc(55 * var(--pixel));
+  transform: scaleX(-1);
+}
+
+.onboarding-pup:has(.christmas-scene) .onboarding-pup-shadow {
+  display: none;
+}
+
+.onboarding-pup:has(.christmas-scene) .onboarding-pup-hop {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  width: calc(16 * var(--pixel));
+  height: calc(11 * var(--pixel));
+}
+
+.onboarding-pup:has(.christmas-scene) :is(.onboarding-pup-sprite, .onboarding-pup-sprite svg) {
+  width: 100%;
+  height: 100%;
+}
+
+@media (max-width: 520px) {
+  .onboarding-pup:has(.christmas-scene) {
+    --pixel: 1.4px;
+  }
+}
+
+@media (max-width: 420px) {
+  .onboarding-pup:has(.christmas-scene) {
+    --pixel: 1.2px;
+  }
+}
+
+.christmas-heart,
+.christmas-wag {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.sidebar-brand, .onboarding-hero):is(:hover, :focus-visible) .christmas-cap {
+    transform-origin: 103px 23px;
+    animation: christmas-nod 720ms ease-out;
+  }
+
+  :is(.sidebar-brand, .onboarding-hero):is(:hover, :focus-visible) .christmas-tassel {
+    transform-origin: 67px -55px;
+    animation: christmas-bobble 760ms ease-out;
+  }
+
+  .christmas-flakes {
+    animation: christmas-flurry 1.35s ease-in-out;
+  }
+
+  .christmas-perch:hover,
+  .home-section-head:focus-within,
+  .onboarding-pup:is(:hover, :focus-within) {
+    .christmas-pup {
+      transform-origin: 8px 11px;
+      animation: christmas-hop 670ms ease-out;
+    }
+
+    .christmas-sit { animation: christmas-tail 360ms steps(1) 4; }
+    .christmas-wag { animation: christmas-tail 360ms steps(1) 4 reverse; }
+
+    .christmas-gift {
+      transform-origin: 4px 8px;
+      animation: christmas-tilt 540ms 320ms ease-out;
+    }
+
+    .christmas-star {
+      transform-origin: 2.5px 2.5px;
+      animation: christmas-twinkle 930ms 550ms ease-in-out;
+    }
+
+    .christmas-heart { animation: christmas-heart 1.08s 320ms ease-out; }
+  }
+}
+
+@keyframes christmas-nod {
+  20% { transform: rotate(-8deg) translateY(-5px); }
+  50% { transform: rotate(5deg); }
+  72% { transform: rotate(-2.5deg); }
+}
+
+@keyframes christmas-bobble {
+  25% { transform: rotate(17deg); }
+  54% { transform: rotate(-10deg); }
+  75% { transform: rotate(4deg); }
+}
+
+@keyframes christmas-hop {
+  14% { transform: scaleY(.88); }
+  42% { transform: translate(1px, -4px); }
+  71% { transform: scaleY(.91); }
+}
+
+@keyframes christmas-tail {
+  0% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+@keyframes christmas-tilt {
+  25% { transform: translateY(-2px) rotate(8deg); }
+  56% { transform: rotate(-8deg); }
+  81% { transform: rotate(4deg); }
+}
+
+@keyframes christmas-heart {
+  0% { transform: translateY(1px); }
+  18%, 68% { opacity: 1; }
+  100% { transform: translateY(-5px); }
+}
+
+@keyframes christmas-twinkle {
+  50% { transform: scale(1.28); }
+}
+
+@keyframes christmas-flurry {
+  44% { transform: translate(1px, 2px); opacity: 0; }
+  50% { transform: translate(-1px, -2px); opacity: 0; }
+}
+
 .project-chat-pill {
   gap: 6px;
 }
