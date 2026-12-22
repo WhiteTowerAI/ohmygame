@@ -235,6 +235,23 @@ describe("installing", () => {
     expect(onlyPreview.text).toContain("It adds coding agents to chats");
     const installedOnly = await client().run("plugin_add", { source: agentOnly }, { yes: true });
     expect(installedOnly.text).toBe("Installed gem-only 0.1.0: 1 agent (gem-only; omg chat agents)");
+    const checkedOnly = await client().run("plugin_check", { folder: agentOnly });
+    expect(checkedOnly.text).toContain("1 agent");
+    expect(checkedOnly.data).toMatchObject({ name: "gem-only", agents: ["gem-only"] });
+    // plugin_check rejects non-acp drivers and built-in agent ids that pluginAgents() would otherwise silently ignore.
+    const badDriver = path.join(home, "gem-claude");
+    writePlugin(badDriver, { name: "gem-claude", version: "0.1.0", description: "Bad driver", agents: [{ id: "gem-c", title: "Gem C", driver: "claude" }] });
+    await expect(client().run("plugin_check", { folder: badDriver })).rejects.toThrow('must use driver "acp"');
+    const reservedId = path.join(home, "gem-reserved");
+    writePlugin(reservedId, { name: "gem-reserved", version: "0.1.0", description: "Reserved", agents: [{ ...agent, id: "codex" }] });
+    await expect(client().run("plugin_check", { folder: reservedId })).rejects.toThrow("belongs to OhMyGame");
+    // Disabling, re-enabling, and removing cleans up agent program overrides in programs.json.
+    await client().run("plugin_enable", { name: "gem-only", enabled: false });
+    const reenabled = await client().run("plugin_enable", { name: "gem-only", enabled: true });
+    expect(reenabled.text).toContain("1 agent (gem-only; omg chat agents)");
+    writeFileSync(path.join(home, "programs.json"), JSON.stringify({ version: 1, "gem-only": process.execPath }));
+    await client().run("plugin_remove", { name: "gem-only" }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(home, "programs.json"), "utf8"))).toEqual({ version: 1 });
     const linkedOnly = await client().run("plugin_dev", { folder: agentOnly }, { yes: true });
     expect(linkedOnly.text).toContain("1 agent (gem-only; omg chat agents)");
   });

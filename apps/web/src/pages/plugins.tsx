@@ -1670,7 +1670,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
               skills={plugin.skills}
               name={titleOf(plugin)}
               agents={plugin.agents}
-              openAgent
+              openAgent={!plugin.disabled}
               onTemplate={local && !plugin.disabled ? (name) => void useTemplate(name) : undefined}
               templateBusy={templateBusy}
               onSkill={!plugin.disabled ? (skill) => setSkillPreview(skill) : undefined}
@@ -1951,7 +1951,7 @@ function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdd
                 </dl>
               </section>
             ) : null}
-            <p className="plugins-note">{t("plugins.codeWarning")}</p>
+            {plugin.code !== false ? <p className="plugins-note">{t("plugins.codeWarning")}</p> : null}
           </div>
           <Information source={plugin.source ?? plugin.name} repository={plugin.repository} homepage={plugin.homepage} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} stars={plugin.stars} />
         </div>

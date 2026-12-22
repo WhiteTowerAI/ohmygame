@@ -8,7 +8,9 @@ import { randomBytes } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { envValue, execProgram, killProcessTree, type Message, onPath, programIn, readRecords, recordLine, runnable, snapshotDescendantGroups } from "../core/process.ts";
+import { redactSecrets } from "../core/redact.ts";
 import type { AgentLimit, ChatAnswer, ChatCommand, ChatErrorDiagnostics, ChatHelperProgress, ChatModel, ChatPermissionMode, ChatQuestion, ChatQuestionAnswers, ChatStep, ChatTodo, ChatUsage } from "@omg/protocol";
 import { imageMime } from "../image/picture.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
@@ -213,12 +215,12 @@ export interface AgentDriver {
   usesMcp?: boolean;
   start(options: StartOptions, sink: DriverSink): DriverSession;
   /** The models the agent offers this person, asked without a model request (so without cost). */
-  models(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<ChatModel[]>;
+  models(options: Omit<StartOptions, "resume" | "fork" | "model"> & { signal?: AbortSignal }): Promise<ChatModel[]>;
   /**
    * Optional: the `/` commands that work in a chat in `options.cwd`, asked without a model request. A message that
    * starts with `/<name>` runs one; the driver passes it as its agent takes it.
    */
-  commands?(options: Omit<StartOptions, "resume" | "fork" | "model">): Promise<ChatCommand[]>;
+  commands?(options: Omit<StartOptions, "resume" | "fork" | "model"> & { signal?: AbortSignal }): Promise<ChatCommand[]>;
   /**
    * Optional: the person's subscription windows (5-hour, weekly), asked without a model request; empty when the
    * account has none (signed in with an API key).
@@ -483,18 +485,38 @@ export function agentQuestions(value: unknown, agent: "claude" | "codex"): ChatQ
 /** A stuck agent is ended this long after it was asked to stop. */
 const STOP_GRACE_MS = 3_000;
 const REQUEST_TIMEOUT_MS = 60_000;
+const EXIT_DRAIN_MS = 250;
+const STDOUT_EOF_GRACE_MS = 100;
+
+/** Last few non-empty lines of process output, ANSI-stripped and secret-redacted, for error diagnostics. */
+export function diagnosticTail(text: string, maxLines = 3, maxChars = 400): string {
+  const clean = redactSecrets(stripVTControlCharacters(text)).replace(/\r/g, "");
+  const joined = clean
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-maxLines)
+    .join(" ");
+  return joined.length > maxChars ? `${joined.slice(0, maxChars - 1)}…` : joined;
+}
 
 /**
- * An agent's process, spoken to in JSON records a line each way. It keeps the end of what the agent says on stderr,
- * says once why it couldn't start or quit (or nothing, when it was closed), and fails the requests still waiting with it.
+ * An agent's process, spoken to in JSON records a line each way. It keeps the end of what the agent says on stderr
+ * and non-JSON stdout, says once why it couldn't start or quit (or nothing, when it was closed), and fails pending
+ * or subsequent requests immediately once the process or its output closes.
  */
 export class AgentProcess {
   readonly child: ChildProcess;
   readonly exited: Promise<void>;
   readonly #title: string;
   readonly #pending = new Map<string | number, { resolve(result: Message): void; reject(error: Error): void }>();
+  readonly #stdoutTail: () => string;
   #closing = false;
   #stderr = "";
+  #stdoutText = "";
+  #exitReason: string | undefined;
+  #stdoutEnded = false;
+  #stdoutEndTimer: NodeJS.Timeout | undefined;
 
   constructor(child: ChildProcess, options: { title: string; notRun(cause: Error): string; record(record: Message): void; exited(why?: string): void }) {
     this.child = child;
@@ -503,28 +525,48 @@ export class AgentProcess {
     child.stderr!.on("data", (chunk: Buffer) => {
       this.#stderr = (this.#stderr + chunk.toString()).slice(-2_000);
     });
-    readRecords(child.stdout!, options.record);
-    let failed = false;
+    const reader = readRecords(child.stdout!, options.record, {
+      onText: (line) => {
+        this.#stdoutText = `${this.#stdoutText}\n${line}`.slice(-2_000);
+      },
+      onEnd: () => {
+        this.#stdoutEnded = true;
+        if (this.#closing || this.#exitReason || !this.#pending.size) return;
+        this.#stdoutEndTimer = setTimeout(() => {
+          this.#stdoutEndTimer = undefined;
+          if (!this.#closing && !this.#exitReason && this.#pending.size) this.#failPending(this.#closedOutputReason());
+        }, STDOUT_EOF_GRACE_MS);
+        this.#stdoutEndTimer.unref();
+      },
+    });
+    this.#stdoutTail = () => reader.tail();
+    let settled = false;
+    let exitDrainTimer: NodeJS.Timeout | undefined;
     this.exited = new Promise((resolve) => {
-      child.once("error", (cause) => {
-        failed = true;
-        const why = options.notRun(cause);
-        this.#failPending(why);
+      const finish = (why?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(exitDrainTimer);
+        clearTimeout(this.#stdoutEndTimer);
+        this.#stdoutEndTimer = undefined;
+        this.#exitReason = why ?? `${this.#title} stopped.`;
+        this.#failPending(this.#exitReason);
         options.exited(why);
         resolve();
-      });
+      };
+      const onClosed = (code: number | null, signal: NodeJS.Signals | null) => {
+        if (this.#closing) return finish();
+        const said = this.#diagnosticTail();
+        finish(`${this.#title} quit (${code ?? signal})${said ? `: ${said}` : "."}`);
+      };
+      child.once("error", (cause) => finish(options.notRun(cause)));
+      child.once("close", onClosed);
       child.once("exit", (code, signal) => {
-        if (failed) return;
-        if (this.#closing) {
-          this.#failPending(`${this.#title} stopped.`);
-          options.exited();
-        } else {
-          const said = this.#stderr.trim().split("\n").slice(-3).join(" ");
-          const why = `${this.#title} quit (${code ?? signal})${said ? `: ${said}` : "."}`;
-          this.#failPending(why);
-          options.exited(why);
-        }
-        resolve();
+        if (settled) return;
+        // Intentional shutdown needs no stderr drain; unexpected exits wait briefly for `close` so trailing output drains.
+        if (this.#closing) return finish();
+        exitDrainTimer = setTimeout(() => onClosed(code, signal), EXIT_DRAIN_MS);
+        exitDrainTimer.unref();
       });
     });
   }
@@ -539,13 +581,18 @@ export class AgentProcess {
 
   /** Writes `record` and waits for `settle(id)`; `what` names it if the agent doesn't answer in time (0: no limit). */
   request(id: string | number, record: Message, what: string, timeout = REQUEST_TIMEOUT_MS, onReply?: (result: Message) => void): Promise<Message> {
+    if (this.#exitReason) return Promise.reject(new Error(this.#exitReason));
+    if (this.#stdoutEnded) return Promise.reject(new Error(this.#closedOutputReason()));
+    if (!this.child.stdin?.writable) return Promise.reject(new Error(`${this.#title} couldn't take ${what}: its input is closed.`));
     return new Promise((resolve, reject) => {
       const timer = timeout
         ? setTimeout(() => {
             this.#pending.delete(id);
-            reject(new Error(`${this.#title} didn't answer ${what}`));
+            const said = this.#diagnosticTail();
+            reject(new Error(`${this.#title} didn't answer ${what}${said ? `: ${said}` : ""}`));
           }, timeout)
         : undefined;
+      timer?.unref();
       this.#pending.set(id, {
         resolve: (result) => {
           clearTimeout(timer);
@@ -576,9 +623,20 @@ export class AgentProcess {
   /** Closes its input and waits for it to end; `kill` ends it at once too, else only when it hasn't ended in a while. */
   async close(kill = true): Promise<void> {
     this.#closing = true;
+    clearTimeout(this.#stdoutEndTimer);
+    this.#stdoutEndTimer = undefined;
     if (kill) {
       this.child.stdin!.end();
-      await Promise.all([killProcessTree(this.child, { graceMs: STOP_GRACE_MS }), this.exited]);
+      await killProcessTree(this.child, { graceMs: STOP_GRACE_MS });
+      await Promise.race([
+        this.exited,
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 1_000);
+          timer.unref();
+        }),
+      ]);
+      this.child.stdout?.destroy();
+      this.child.stderr?.destroy();
       return;
     }
     const earlier = this.child.pid ? await snapshotDescendantGroups(this.child) : undefined;
@@ -597,6 +655,15 @@ export class AgentProcess {
       // Even after a graceful leader exit, clean up any lingering descendants in its tree or captured groups.
       await killProcessTree(this.child, { ...(earlier ? { earlier } : {}), graceMs: STOP_GRACE_MS });
     }
+  }
+
+  #diagnosticTail(): string {
+    return diagnosticTail(this.#stderr) || diagnosticTail(`${this.#stdoutText}\n${this.#stdoutTail()}`);
+  }
+
+  #closedOutputReason(): string {
+    const said = this.#diagnosticTail();
+    return `${this.#title} closed output without answering${said ? `: ${said}` : "."}`;
   }
 
   #failPending(reason: string): void {

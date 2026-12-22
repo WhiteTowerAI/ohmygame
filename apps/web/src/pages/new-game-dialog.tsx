@@ -95,7 +95,7 @@ function useNewChatModel() {
     model: picked?.model,
     effort: picked?.effort,
     speed: validSpeed(value, picked?.speed),
-    picker: { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && lists.length > 0 && lists.every(({ list }) => list === "failed"), value },
+    picker: { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && !pending && lists.some(({ list }) => list === "failed"), value },
     load,
     pick: (option: PickerModel, level?: string, chosenSpeed?: string) =>
       setPicked({

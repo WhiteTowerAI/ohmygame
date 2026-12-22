@@ -168,7 +168,7 @@ const mcpResult = (item: Message): string => {
 
 interface SharedCodexProbe {
   session: CodexSession;
-  failed: Promise<{ spawn?: Error; exit?: number | null }>;
+  failed: Promise<{ why?: string }>;
   refs: number;
 }
 
@@ -289,17 +289,14 @@ async function askingShared<T>(
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
     });
+    let reportExit!: (why?: string) => void;
     const created: SharedCodexProbe = {
       session: undefined as unknown as CodexSession,
-      failed: new Promise<{ spawn?: Error; exit?: number | null }>((resolve) => {
-        child.once("error", (cause) => {
+      failed: new Promise<{ why?: string }>((resolve) => {
+        reportExit = (why) => {
           if (probeKey && sharedProbes.get(probeKey) === created) sharedProbes.delete(probeKey);
-          resolve({ spawn: new Error(couldNotRun("Codex", program, cause, CODEX_INSTALL, "OMG_CODEX")) });
-        });
-        child.once("exit", (code) => {
-          if (probeKey && sharedProbes.get(probeKey) === created) sharedProbes.delete(probeKey);
-          resolve({ exit: code });
-        });
+          resolve({ why });
+        };
       }),
       refs: 0,
     };
@@ -307,7 +304,7 @@ async function askingShared<T>(
       child,
       program,
       start,
-      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended() {}, exited() {} },
+      { session() {}, text() {}, tool() {}, confirm: async () => "no", questions: async () => undefined, ended() {}, exited: (why) => reportExit(why) },
       false,
     );
     if (probeKey) sharedProbes.set(probeKey, created);
@@ -315,7 +312,7 @@ async function askingShared<T>(
   }
   probe.refs++;
   const failForCaller = probe.failed.then((reason): never => {
-    throw reason.spawn ?? new Error(`Codex quit (${reason.exit}) before listing its ${what}.`);
+    throw new Error(reason.why ?? `Codex quit before listing its ${what}.`);
   });
   failForCaller.catch(() => {});
   try {
@@ -1050,6 +1047,7 @@ class CodexSession {
             detail: why,
           },
         });
+        if (!this.#threadId && !this.#process.closing) void this.close();
       }
     })();
   }

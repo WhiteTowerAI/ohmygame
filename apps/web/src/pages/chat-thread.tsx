@@ -1926,8 +1926,8 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
         ? { label: t("chat.openProviders"), to: "/settings/providers" }
         : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(item.text)
           ? { label: t("chat.openNetwork"), to: "/settings/network" }
-          : kind === "failed" && /isn't installed|could not run|program not found/i.test(item.text)
-            ? { label: t("chat.openAgents"), to: "/settings/agents" }
+          : kind === "failed" && /isn't installed|could not run|program not found|didn't answer|closed output|quit \(/i.test(item.text)
+            ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
             : undefined;
   return (
     <div className="agent-error-card" role="alert">
@@ -1941,7 +1941,7 @@ function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }:
           </Button>
         ) : null}
       </div>
-      {kind === "failed" ? (
+      {kind === "failed" || kind === "signedOut" ? (
         <p className="agent-error-preview" title={item.text}>
           {item.text.replace(/\s+/g, " ").trim()}
         </p>
