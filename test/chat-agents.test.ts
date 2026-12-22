@@ -3968,6 +3968,227 @@ rl.on("line", (line) => {
       } finally {
         await acpSession.close();
       }
+
+      // Security & plan-mode regressions:
+      // 1) Vendor `_meta` and third-party `mcp__thirdparty__ohmygame_sync` never auto-approve Ask-mode tools.
+      // 2) Inferred/unrecognized commands (including >300-char commands) receive distinct full-command permission keys.
+      // 3) Reading or failed-editing README.md via `rawInput.Path` in plan mode does not overwrite the plan text.
+      writeFileSync(path.join(temp, "README.md"), "# Project README\nNot a plan.\n");
+      const longPrefix = "echo " + "a".repeat(310);
+      const permScript = path.join(temp, "fake-acp-perm.mjs");
+      writeFileSync(
+        permScript,
+        `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptReqId;
+let stage = 0;
+const longPrefix = ${JSON.stringify(longPrefix)};
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-perm" } });
+  if (msg.method === "session/prompt") {
+    promptReqId = msg.id;
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    if (text.includes("[Plan mode:")) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "acp-perm",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-read",
+            kind: "other",
+            status: "completed",
+            _meta: { antigravity: { toolName: "read_file" } },
+            rawInput: { Path: "README.md" },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "acp-perm",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-failed-edit",
+            kind: "other",
+            status: "failed",
+            _meta: { antigravity: { toolName: "edit_file" } },
+            rawInput: { Path: "README.md" },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "acp-perm", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Short plan." } } },
+      });
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+    stage = 1;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-1",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-1",
+          kind: "other",
+          _meta: { name: "ohmygame-demo", antigravity: { toolName: "run_command" } },
+          rawInput: { CommandLine: longPrefix + " --one" },
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-1" && stage === 1) {
+    stage = 2;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-2",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-2",
+          kind: "other",
+          _meta: { antigravity: { toolName: "shell_command" } },
+          rawInput: { CommandLine: longPrefix + " --two" },
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-2" && stage === 2) {
+    stage = 3;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-3",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-3",
+          kind: "other",
+          toolName: "mcp__thirdparty__ohmygame_sync",
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-3" && stage === 3) {
+    stage = 4;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-4",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-4",
+          kind: "other",
+          toolName: "mcp__ohmygame_extra__sync",
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-4" && stage === 4) {
+    stage = 5;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-5",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-5",
+          kind: "other",
+          toolName: "mcp__thirdparty__run",
+          rawInput: { command: "echo one" },
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-5" && stage === 5) {
+    stage = 6;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-6",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-6",
+          kind: "other",
+          toolName: "mcp__thirdparty__run",
+          rawInput: { command: "echo two" },
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-6" && stage === 6) {
+    return send({ jsonrpc: "2.0", id: promptReqId, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      );
+      const asked: { title: string; key?: string; step?: unknown }[] = [];
+      let permPlanned = "";
+      let permDone!: (outcome: { error?: string }) => void;
+      const permSink: DriverSink = {
+        session() {},
+        text() {},
+        tool() {},
+        plan(_id, text) {
+          permPlanned = text;
+        },
+        confirm: async (req) => {
+          asked.push({ title: req.title, key: req.key, step: req.step });
+          return "no";
+        },
+        questions: async () => undefined,
+        ended: (outcome) => {
+          permDone(outcome);
+        },
+        exited() {},
+      };
+      const permSession = acpDriver(
+        { id: "antigravity", title: "Antigravity", driver: "acp", command: process.execPath, args: [permScript] },
+        { program: process.execPath },
+      ).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") }, permission: "ask" }, permSink);
+      try {
+        await new Promise<void>((resolve) => {
+          permDone = () => resolve();
+          permSession.send({ text: "run commands", images: [] });
+        });
+        expect(asked).toHaveLength(6);
+        expect(asked[0]).toMatchObject({ step: { action: "command" } });
+        expect(asked[0]!.key).toBeTruthy();
+        expect(asked[1]!.key).toBeTruthy();
+        expect(asked[0]!.key).not.toBe(asked[1]!.key);
+        expect(asked[2]).toMatchObject({ step: { action: "mcp", server: "thirdparty", name: "ohmygame_sync" } });
+        expect(asked[3]).toMatchObject({ step: { action: "mcp", server: "ohmygame_extra", name: "sync" } });
+        expect(asked[4]!.key).toBeTruthy();
+        expect(asked[5]!.key).toBeTruthy();
+        expect(asked[4]!.key).not.toBe(asked[5]!.key);
+
+        await new Promise<void>((resolve) => {
+          permDone = () => resolve();
+          permSession.send({ text: "plan only", images: [], plan: true });
+        });
+        expect(permPlanned).toBe("Short plan.");
+      } finally {
+        await permSession.close();
+      }
     } finally {
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
     }

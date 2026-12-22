@@ -235,6 +235,9 @@ export function stepLine(tool: Tool): StepDisplay {
       const label = error?.code === "cancelled" ? t("steps.generationCancelled") : t(`steps.tools.${key}.failed`);
       return { icon, label: status ? `${label} · HTTP ${status}` : label };
     }
+    if (tool.status === "failed" && entry === "context_compaction") {
+      return { icon, label: t("steps.tools.compactContext.failed") };
+    }
     return { icon, label: t(`steps.tools.${key}.${done ? "done" : "running"}`) };
   }
   const target = step.target;
