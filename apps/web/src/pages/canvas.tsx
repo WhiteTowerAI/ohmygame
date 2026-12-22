@@ -11,6 +11,7 @@ import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles, writePngClip
 import { useFileDrop } from "../file-drop.ts";
 import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
+import { freshId } from "../fresh-id.ts";
 import { t } from "../i18n.ts";
 import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
 import { download } from "../download.ts";
@@ -988,7 +989,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       const center = flow.screenToFlowPosition({ x: (box?.left ?? 0) + (box?.width ?? 0) / 2, y: (box?.top ?? 0) + (box?.height ?? 0) / 3 });
       position = { x: center.x - width / 2, y: center.y };
     }
-    const id = `${type}-${crypto.randomUUID().slice(0, 8)}`;
+    const id = `${type}-${freshId().slice(0, 8)}`;
     const edits: unknown[] = [{ op: "add", id, type, ...extra, position: { x: Math.round(position.x), y: Math.round(position.y) }, ...(parentId ? { parentId } : {}) }];
     if (from) edits.push(from.port === "source" ? { op: "connect", from: from.node, to: id } : { op: "connect", from: id, to: from.node });
     const added = await change(edits);
@@ -1392,7 +1393,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   // a node copied with it, else the node on this board, else nothing.
   const place = async (originals: CanvasNode[], at?: { x: number; y: number }) => {
     if (!originals.length) return;
-    const ids = new Map(originals.map((node) => [node.id, `${node.type}-${crypto.randomUUID().slice(0, 8)}`]));
+    const ids = new Map(originals.map((node) => [node.id, `${node.type}-${freshId().slice(0, 8)}`]));
     const roots = originals.filter((node) => !node.parentId || !ids.has(node.parentId));
     const anchor = roots[0] ?? originals[0]!;
     const shift = at ? { x: at.x - anchor.position.x, y: at.y - anchor.position.y } : { x: 40, y: 40 };
@@ -1739,7 +1740,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       const movedById = new Map(moved.map((item) => [item.id, item]));
       const allFlowNodes = flow.getNodes();
       const allFlowById = new Map(allFlowNodes.map((item) => [item.id, item]));
-      const idMap = new Map(originals.map((orig) => [orig.id, `${orig.type}-${crypto.randomUUID().slice(0, 8)}`]));
+      const idMap = new Map(originals.map((orig) => [orig.id, `${orig.type}-${freshId().slice(0, 8)}`]));
       const existingSnapshot: DragNode[] = allFlowNodes.map((item) =>
         toDragNode(item, session.origins.get(item.id) ?? item.position),
       );

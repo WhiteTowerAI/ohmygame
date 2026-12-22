@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { fileUrl, upload } from "../engine.ts";
+import { freshId } from "../fresh-id.ts";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { language, t } from "../i18n.ts";
@@ -243,8 +244,8 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     if (attached.length + others.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
     if (attachedBytes(attached) + others.reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
     setNotice(undefined);
-    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: crypto.randomUUID(), file, name: file.name, url: URL.createObjectURL(file) }))]);
-    setAttached((list) => [...list, ...others.map((file) => ({ id: crypto.randomUUID(), file }))]);
+    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: freshId(), file, name: file.name, url: URL.createObjectURL(file) }))]);
+    setAttached((list) => [...list, ...others.map((file) => ({ id: freshId(), file }))]);
   };
   const addNative = (entries: DroppedEntry[]) => {
     const nextPictures: Extract<Picture, { path: string }>[] = [];
@@ -252,16 +253,16 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     for (const entry of entries) {
       if (entry.dir) {
         if (attached.some((each) => "folder" in each && each.folder === entry.path) || nextAttached.some((each) => "folder" in each && each.folder === entry.path)) continue;
-        nextAttached.push({ id: crypto.randomUUID(), folder: entry.path });
+        nextAttached.push({ id: freshId(), folder: entry.path });
         continue;
       }
       if (entry.preview && entry.size <= MAX_PICTURE_BYTES && pictures.length + nextPictures.length < MAX_PICTURES) {
-        nextPictures.push({ id: crypto.randomUUID(), path: entry.path, name: entry.name, url: entry.preview });
+        nextPictures.push({ id: freshId(), path: entry.path, name: entry.name, url: entry.preview });
         continue;
       }
       if (entry.size > MAX_FILE_BYTES) return setNotice(t("chat.fileTooLarge"));
       if (attached.some((each) => "localFile" in each && each.localFile.path === entry.path) || nextAttached.some((each) => "localFile" in each && each.localFile.path === entry.path)) continue;
-      nextAttached.push({ id: crypto.randomUUID(), localFile: { path: entry.path, name: entry.name, size: entry.size } });
+      nextAttached.push({ id: freshId(), localFile: { path: entry.path, name: entry.name, size: entry.size } });
     }
     if (attached.length + nextAttached.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
     if (attachedBytes(attached) + attachedBytes(nextAttached) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
