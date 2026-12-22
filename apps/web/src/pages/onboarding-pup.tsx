@@ -1,6 +1,7 @@
 // Quiet pixel Shiba pup perched on the Onboarding card and Settings › About card rim: rests calmly, wags when the
 // pointer approaches, naps when idle, and hops + barks when petted. Respects prefers-reduced-motion.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Christmas } from "../christmas.tsx";
 import { t } from "../i18n.ts";
 
 const DOG = {
@@ -84,13 +85,30 @@ const SHIBA_COLORS: Readonly<Record<string, string>> = {
   c: "#c9783c",
 };
 
+function pixels(rows: readonly string[], colors: Readonly<Record<string, string>>, blink = false) {
+  const grouped: Record<string, string> = {};
+  rows.forEach((row, y) => {
+    [...row].forEach((ch, x) => {
+      const fill = colors[blink && ch === "k" ? "c" : ch];
+      if (fill) grouped[fill] = `${grouped[fill] ?? ""}M${x} ${y}h1v1h-1z`;
+    });
+  });
+  return Object.entries(grouped).map(([fill, d]) => <path key={fill} d={d} fill={fill} />);
+}
+
 const NEAR_DISTANCE = 150;
 const SLEEP_AFTER_MS = 18_000;
 
-export function OnboardingPup({ className, excited = false, silent = false }: { className?: string; excited?: boolean; silent?: boolean }) {
+export function OnboardingPup({ className, excited = false, silent = false, seasonal = false }: {
+  className?: string;
+  excited?: boolean;
+  silent?: boolean;
+  seasonal?: boolean;
+}) {
+  const christmas = useContext(Christmas) && seasonal;
   const rootRef = useRef<HTMLDivElement>(null);
   const [mood, setMood] = useState<Mood>("sit");
-  const [flip, setFlip] = useState(false);
+  const [flip, setFlip] = useState<boolean>();
   const [blink, setBlink] = useState(false);
   const [wag, setWag] = useState(false);
   const [hopId, setHopId] = useState<number>();
@@ -184,29 +202,18 @@ export function OnboardingPup({ className, excited = false, silent = false }: { 
 
   const pose: Pose = effectiveMood === "sleep" ? "sleep" : effectiveMood === "alert" ? (wag ? "standWag" : "stand") : wag ? "sitWag" : "sit";
 
-  const paths = useMemo(() => {
-    const grouped: Record<string, string> = {};
-    DOG[pose].forEach((row, y) => {
-      [...row].forEach((ch, x) => {
-        if (ch === ".") return;
-        const fill = SHIBA_COLORS[blink && ch === "k" ? "c" : ch];
-        if (!fill) return;
-        grouped[fill] = `${grouped[fill] ?? ""}M${x} ${y}h1v1h-1z`;
-      });
-    });
-    return Object.entries(grouped);
-  }, [pose, blink]);
+  const sprite = useMemo(() => pixels(DOG[pose], SHIBA_COLORS, blink), [pose, blink]);
 
   return (
     <div ref={rootRef} className={`onboarding-pup${className ? ` ${className}` : ""}`}>
+      {christmas ? <ChristmasScene /> : null}
       <button type="button" className="onboarding-pup-trigger" aria-label={t("onboarding.petPup")} onClick={pet}>
         <span className="onboarding-pup-shadow" aria-hidden="true" />
         <span key={hopId ? `hop-${hopId}` : "hop"} className={`onboarding-pup-hop${hopId ? " is-hopping" : ""}`}>
-          <span className={`onboarding-pup-sprite${flip && !excited ? " is-flipped" : ""}`} aria-hidden="true">
+          <span className={`onboarding-pup-sprite${(flip ?? christmas) && !excited ? " is-flipped" : ""}`} aria-hidden="true">
             <svg width={48} height={33} viewBox="0 0 16 11" shapeRendering="crispEdges">
-              {paths.map(([fill, d]) => (
-                <path key={fill} d={d} fill={fill} />
-              ))}
+              {sprite}
+              {christmas && pose !== "sleep" ? <Scarf /> : null}
             </svg>
           </span>
         </span>
@@ -222,5 +229,78 @@ export function OnboardingPup({ className, excited = false, silent = false }: { 
         </span>
       ) : null}
     </div>
+  );
+}
+
+// Home has a decorative seated pup. Welcome keeps its pet button, poses and keyboard interaction.
+const FESTIVE_COLORS = {
+  ...SHIBA_COLORS,
+  F: "#116147", G: "#17825c", g: "#4ea763", h: "#8acd86", r: "#ef4341", R: "#be2632", p: "#fd7972",
+  o: "#ec951e", y: "#ffd057", a: "#ffeda3", s: "#e0f2f6", c: "#9ec9d9", T: "#944f30",
+};
+
+const TREE = [
+  "........h........",
+  ".......hgG.......",
+  ".......gsGG......",
+  "......ssscFG.....",
+  ".....cgGGrGG.....",
+  "....GGGyGGGFF....",
+  "......hGGFF......",
+  ".....hrrgGGG.....",
+  "....hgGGGyaGG....",
+  "...gssgGGGFGGG...",
+  "..ssccssGGFGGFF..",
+  "....gGcscFFrF....",
+  "...hgyGGGGGGGG...",
+  "..hGGGgGryGGssG..",
+  ".sgGrrGGGGsscGFF.",
+  "ssgGGGFsscFGGGGFF",
+  "..GFGFFFFGGFFFG..",
+  ".......eTT.......",
+  ".......eTT.......",
+];
+
+const SCARF = ["........rr", ".......prrrr", "....prrrrRRrr", "...rrwrr", "...rw.r"];
+const GIFT = ["..yp.yp..", "..oyyo...", "prrryyrrr", "rrrryyrrr", ".RRRooRR.", ".prryyrR.", ".rrryyrR.", ".rrryyrR."];
+const STAR = ["..y..", "..a..", "yyayy", ".yay.", ".o.o."];
+
+function Scarf() {
+  return <g transform="translate(0 4)">{pixels(SCARF, FESTIVE_COLORS)}</g>;
+}
+
+const ChristmasScene = memo(function ChristmasScene({ home = false }: { home?: boolean }) {
+  return (
+    <svg className="christmas-scene" viewBox="0 0 55 25" shapeRendering="crispEdges" aria-hidden="true">
+      <path className="christmas-flakes" fill="var(--flake)" d="M3 11h1v1h-1zM15 5h1v1h-1zM26 9h1v1h-1zM49 8h1v1h-1zM34 2h1v1h-1zM21 16h1v1h-1z" />
+      <path d="M9 24h9v1H9zm16 0h7v1h-7zm9 0h15v1H34z" fill="var(--snow)" />
+      {home ? (
+        <g transform="translate(3 14)">
+          <g className="christmas-pup">
+            <g className="christmas-sit">{pixels(DOG.sit, SHIBA_COLORS)}</g>
+            <g className="christmas-wag">{pixels(DOG.sitWag, SHIBA_COLORS)}</g>
+            <Scarf />
+          </g>
+        </g>
+      ) : null}
+      <g transform="translate(22 17)">
+        <g className="christmas-gift">{pixels(GIFT, FESTIVE_COLORS)}</g>
+      </g>
+      <g transform="translate(33 6)">{pixels(TREE, FESTIVE_COLORS)}</g>
+      <g transform="translate(39 1)">
+        <g className="christmas-star">{pixels(STAR, FESTIVE_COLORS)}</g>
+      </g>
+      <path fill="#fad471" d="M32 10h1v1h1v1h-1v1h-1v-1h-1v-1h1zM8 7h1v1h1v1H9v1H8V9H7V8h1z" />
+      <path fill="#ff544b" className="christmas-heart" d="M19 10h2v1h1v-1h2v3h-1v1h-1v1h-1v-1h-1v-1h-1z" />
+    </svg>
+  );
+});
+
+export function HomeChristmasPup() {
+  if (!useContext(Christmas)) return null;
+  return (
+    <span className="christmas-perch">
+      <ChristmasScene home />
+    </span>
   );
 }

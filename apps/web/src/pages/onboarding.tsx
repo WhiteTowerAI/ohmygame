@@ -156,14 +156,14 @@ export function Onboarding({ replaying = false, onFinish, onClose }: { replaying
         {step === "welcome" ? (
           <div className="onboarding-stage">
             <header className="onboarding-hero">
-              <BrandLogo size={48} />
+              <BrandLogo seasonal size={48} />
               <h1 ref={heading} tabIndex={-1}>
                 {t("onboarding.welcome")}
               </h1>
             </header>
 
             <div className="onboarding-card onboarding-welcome-card">
-              <OnboardingPup />
+              <OnboardingPup seasonal />
               <div className="onboarding-pref-row">
                 <span className="onboarding-pref-label">
                   <Globe2 size="md" aria-hidden="true" />

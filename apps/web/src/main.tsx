@@ -2,6 +2,7 @@ import { StrictMode, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
 import { followAppearance } from "./appearance.ts";
+import { Christmas2026 } from "./christmas.tsx";
 import { installChunkRecovery } from "./chunk-recovery.ts";
 import { onResync } from "./engine.ts";
 import { ErrorBoundary } from "./error-boundary.tsx";
@@ -48,7 +49,9 @@ void initLanguage().finally(() => {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <ToastProvider>
-        <Localized />
+        <Christmas2026>
+          <Localized />
+        </Christmas2026>
         <OpenExternalFailureListener />
         <TooltipLayer />
       </ToastProvider>
