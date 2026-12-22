@@ -2378,6 +2378,7 @@ const zhCN: typeof en = {
     dirTruncated: "其余项目未全部显示",
     readOnly: "只读",
     hiddenFile: "隐藏文件",
+    showInTree: "在文件树中显示",
   },
   share: {
     toCommunity: "发布到 OhMyGame 社区",

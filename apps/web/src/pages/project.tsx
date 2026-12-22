@@ -270,6 +270,7 @@ function Workspace({
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
+  const [codeOpenTick, setCodeOpenTick] = useState(0);
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => {
     setFailed(cause instanceof Error ? cause.message : String(cause));
@@ -668,6 +669,7 @@ function Workspace({
   // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
   const openCodeFile = useCallback((path: string) => {
     setCodeFile(path);
+    setCodeOpenTick((count) => count + 1);
     show("files");
   }, [show]);
   const fileVersions = useMemo(() => {
@@ -998,6 +1000,7 @@ function Workspace({
         git={git}
         actions={fileActions}
         selected={codeFile}
+        openTick={codeOpenTick}
         onSelect={setCodeFile}
         onRefresh={loadContents}
         narrow={narrow}
