@@ -2111,7 +2111,6 @@ export default {
       failed: "Couldn't export image",
     },
     card: {
-      subtitle: "AI game-making usage",
       tokens: "tokens",
       topModels: "Top models",
       cacheHit: "Cache hit",

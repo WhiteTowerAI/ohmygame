@@ -2112,7 +2112,6 @@ const zhCN: typeof en = {
       failed: "导出图片失败",
     },
     card: {
-      subtitle: "AI 做游戏用量统计",
       tokens: "tokens",
       topModels: "常用模型",
       cacheHit: "缓存命中",
