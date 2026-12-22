@@ -3092,7 +3092,11 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(stepsSummary([mkTool("c1", "done", { action: "other", name: "context_compaction" })])).toBe("Compacted conversation context");
     const legacyCompact: ChatItem & { kind: "tool" } = { id: "c-old", at: switchAt, kind: "tool", title: "Summarized the conversation to free up context", status: "done", step: { action: "other" } };
     expect(stepLine(legacyCompact).label).toBe("Summarized the conversation to free up context");
-    expect(stepsSummary([legacyCompact])).toBe("Summarized the conversation to free up context");
+    expect(stepsSummary([legacyCompact, { ...legacyCompact, id: "c-old-2" }])).toBe("Summarized the conversation to free up context");
+    const targetedOther: ChatItem & { kind: "tool" } = { id: "o-target", at: switchAt, kind: "tool", title: "Used a tool", status: "done", step: { action: "other", target: "api.example.com" } };
+    expect(stepLine(targetedOther).label).toBe("api.example.com");
+    expect(stepsSummary([targetedOther])).toBe("Api.example.com");
+    expect(stepsSummary([legacyCompact, targetedOther])).toBe("Summarized the conversation to free up context, api.example.com");
     const genericOther: ChatItem & { kind: "tool" } = { id: "g1", at: switchAt, kind: "tool", title: "Used a tool", status: "done", step: { action: "other" } };
     expect(stepLine(genericOther).label).toBe("Used a tool");
     expect(stepLine(mkTool("m-empty", "done", { action: "mcp", server: "ohmygame", name: "" })).label).toBe("Used a tool");

@@ -129,10 +129,12 @@ export interface StepDisplay {
 const OTHER_ENTRIES = new Set(["codex_image", "antigravity_image", "context_compaction"]);
 const GENERIC_TOOL_TITLE = /^(?:used a tool|using a tool)$/i;
 
-/** Returns a meaningful engine-supplied fallback title when an `other` step has no structured name. */
-function fallbackTitle(title: string | undefined): string | undefined {
-  const trimmed = title?.trim();
-  return trimmed && !GENERIC_TOOL_TITLE.test(trimmed) ? trimmed : undefined;
+/** Returns a meaningful engine-supplied title or target when an `other` step has no structured name. */
+function fallbackTitle(tool: Tool): string | undefined {
+  const trimmed = tool.title?.trim();
+  if (trimmed && !GENERIC_TOOL_TITLE.test(trimmed)) return trimmed;
+  const target = tool.step?.target?.trim();
+  return target || undefined;
 }
 
 /** Formats an MCP step's display label without trailing separators when `name` is empty. */
@@ -281,7 +283,7 @@ export function stepLine(tool: Tool): StepDisplay {
     default: {
       const name = words(step.name ?? "");
       if (name) return { icon: Bolt, label: done ? t("steps.used", { tool: name }) : name };
-      const title = fallbackTitle(tool.title);
+      const title = fallbackTitle(tool);
       return { icon: title ? titleIcon(title) : Bolt, label: title ?? t(done ? "steps.usedTool" : "steps.usingTool") };
     }
   }
@@ -334,7 +336,7 @@ export function stepsSummary(tools: Tool[]): string {
   const categories = new Map<string, Tool[]>();
   for (const tool of tools.filter((each) => each.status !== "failed")) {
     const entry = tool.generation && ENTRIES[tool.generation.entry];
-    const category = entry ? `entry:${entry.key}` : categoryOf(tool.step!);
+    const category = entry ? `entry:${entry.key}` : categoryOf(tool);
     categories.set(category, [...(categories.get(category) ?? []), tool]);
   }
   const order = (category: string) => ["edit", "read", "command"].indexOf(category) + 1 || 4;
@@ -346,7 +348,8 @@ export function stepsSummary(tools: Tool[]): string {
   return summary[0]!.toUpperCase() + summary.slice(1);
 }
 
-function categoryOf(step: ChatStep): string {
+function categoryOf(tool: Tool): string {
+  const step = tool.step!;
   const entry = entryOf(step);
   if (entry) return `entry:${ENTRIES[entry]!.key}`;
   if (step.action === "edit" || step.action === "write") return "edit";
@@ -356,7 +359,11 @@ function categoryOf(step: ChatStep): string {
   if (step.action === "web_fetch") return "entry:webFetch";
   if (step.action === "todo") return "entry:updatePlan";
   if (step.action === "helper") return isLaunchHelperStep(step) ? "tool:helper_started" : "tool:helper";
-  return `tool:${step.action === "mcp" ? mcpDisplayName(step, false) : words(step.name ?? "")}`;
+  if (step.action === "mcp") return `tool:${mcpDisplayName(step, false)}`;
+  const name = words(step.name ?? "");
+  if (name) return `tool:${name}`;
+  const title = fallbackTitle(tool);
+  return title ? `title:${title}` : "tool:";
 }
 
 function phrase(category: string, tools: Tool[]): string {
@@ -381,13 +388,9 @@ function phrase(category: string, tools: Tool[]): string {
   if (category === "tool:helper") {
     return tools.length > 1 ? t("steps.summary.helpersDone", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
   }
+  if (category.startsWith("title:")) return lowerFirst(category.slice(6));
   const name = category.slice(5);
-  if (name) return t("steps.summary.usedTool", { name });
-  if (tools.length === 1) {
-    const title = fallbackTitle(tools[0]!.title);
-    if (title) return lowerFirst(title);
-  }
-  return t("steps.summary.usedTools");
+  return name ? t("steps.summary.usedTool", { name }) : t("steps.summary.usedTools");
 }
 
 /** Joined mid-sentence, as the other phrases are; the summary capitalizes its first. Chinese has no case. */

@@ -170,7 +170,7 @@ export function shellStep(command: string): ChatStep {
   return step;
 }
 
-/** Shared title and structured step for conversation context compaction across drivers (Codex, Pi). */
+/** Shared title and structured step for conversation context compaction across all chat drivers (Codex, Claude Code, Pi, ACP). */
 export const COMPACTION_TITLE = "Summarized the conversation to free up context";
 export const COMPACTION_STEP: ChatStep = { action: "other", name: "context_compaction" };
 

@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -843,6 +843,21 @@ function inputString(rawInput: unknown, keys: readonly string[]): string | undef
   return undefined;
 }
 
+/** Reads a tool name from ACP `_meta` (top-level or 1-level vendor namespace such as `opencode`, `claudeCode`, `antigravity`). */
+function metaToolName(meta: unknown): string | undefined {
+  const bag = meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as Message) : undefined;
+  if (!bag) return undefined;
+  const direct = nonEmpty(bag.toolName) ?? nonEmpty(bag.tool_name) ?? nonEmpty(bag.tool) ?? nonEmpty(bag.name);
+  if (direct) return direct;
+  for (const value of Object.values(bag)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const nested = value as Message;
+    const found = nonEmpty(nested.toolName) ?? nonEmpty(nested.tool_name) ?? nonEmpty(nested.tool);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 /** Merges a `tool_call` or partial `tool_call_update` without wiping previously seen fields on empty payloads. */
 function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
   const locationPath = Array.isArray(call.locations) ? nonEmpty(call.locations[0]?.path) : undefined;
@@ -855,12 +870,12 @@ function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
       : known?.rawInput;
   return {
     title: nonEmpty(call.title)?.slice(0, 300) ?? known?.title,
-    name: nonEmpty(call.name) ?? known?.name,
+    name: nonEmpty(call.name) ?? nonEmpty(call.toolName) ?? metaToolName(call._meta) ?? known?.name,
     kind: nonEmpty(call.kind) ?? known?.kind,
     command: oneLine(inputString(call.rawInput, ["command", "cmd", "commandLine", "CommandLine"])) ?? known?.command,
-    path: locationPath ?? nonEmpty(inputString(call.rawInput, ["path", "file_path", "filePath", "TargetFile", "AbsolutePath"])) ?? known?.path,
-    query: oneLine(inputString(call.rawInput, ["pattern", "query", "Query"])) ?? known?.query,
-    url: nonEmpty(inputString(call.rawInput, ["url", "Url", "uri"])) ?? known?.url,
+    path: locationPath ?? nonEmpty(inputString(call.rawInput, ["path", "Path", "file_path", "filePath", "notebook_path", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath", "dir_path", "directory", "file", "filename"])) ?? known?.path,
+    query: oneLine(inputString(call.rawInput, ["pattern", "query", "Query", "searchTerm", "SearchTerm"])) ?? known?.query,
+    url: nonEmpty(inputString(call.rawInput, ["url", "Url", "TargetUrl", "uri"])) ?? known?.url,
     rawInput,
   };
 }
@@ -883,15 +898,30 @@ function isTodoTool(call: ToolDetails): boolean {
   return TODO_TOOL_NAMES.has(normalizeToolName(call.name) ?? "") || TODO_TOOL_NAMES.has(normalizeToolName(call.title) ?? "");
 }
 
+/** Infers a structured step action when an ACP agent reports `kind: "other"` (or omits `kind`) for a known tool. */
+function inferOtherAction(normalizedTool: string | undefined, call: ToolDetails, where: string | undefined): ChatStep["action"] {
+  if (!normalizedTool) return "other";
+  if (where && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)) return "read";
+  if (where && /^(?:write|write_?file|write_to_file)$/.test(normalizedTool)) return "write";
+  if (where && /^(?:edit|edit_?file|replace_file_content|multi_replace_file_content|notebook_?edit)$/.test(normalizedTool)) return "edit";
+  if (where && /^(?:ls|list_?dir|list_?directory)$/.test(normalizedTool)) return "list";
+  if ((call.query || where) && /^(?:grep|grep_?search|glob|find_by_name|find_files|search_files)$/.test(normalizedTool)) return "search";
+  if (call.query && /^(?:web_?search|search_?web)$/.test(normalizedTool)) return "web_search";
+  if (call.url && /^(?:web_?fetch|fetch_?url|read_url_content)$/.test(normalizedTool)) return "web_fetch";
+  if (call.command && /^(?:bash|shell|run_?command|execute_?command|terminal)$/.test(normalizedTool)) return "command";
+  return "other";
+}
+
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
 function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<string>): { title: string; step: ChatStep } {
   const suppliedTitle = nonEmpty(call.title);
-  const title = suppliedTitle?.slice(0, 200) ?? "Used a tool";
   const where = call.path !== undefined ? (path.isAbsolute(call.path) ? relativePath(cwd, call.path) || "." : call.path.replaceAll("\\", "/")) : undefined;
-  const mcpTitle = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title);
+  const fallbackTarget = where ?? call.command ?? call.query ?? call.url;
+  const title = (suppliedTitle ?? nonEmpty(call.name) ?? fallbackTarget)?.slice(0, 200) ?? "Used a tool";
+  const mcpTitle = suppliedTitle !== undefined && (/^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(suppliedTitle) || /\(ohmygame/.test(suppliedTitle));
   const mcpName = typeof call.name === "string" && /ohmygame/.test(call.name);
   if (mcpTitle || mcpName) {
-    const source = mcpTitle ? title : call.name!;
+    const source = mcpTitle ? suppliedTitle! : call.name!;
     return { title, step: mcpStep("ohmygame", source.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0]!, call.rawInput) };
   }
   if (!call.command) {
@@ -906,6 +936,9 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
   }
   const rawAction: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
   const normalizedTool = normalizeToolName(nonEmpty(call.name) ?? suppliedTitle);
+  if (rawAction === "other" && (normalizedTool === "context_compaction" || normalizedTool === "compact_context")) {
+    return { title: suppliedTitle?.slice(0, 200) ?? COMPACTION_TITLE, step: COMPACTION_STEP };
+  }
   if (rawAction === "other" && normalizedTool === "invoke_subagent") {
     const role = oneLine(inputString(call.rawInput, ["Role", "role", "description", "TypeName", "typeName"]));
     return {
@@ -933,16 +966,20 @@ function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<st
     }
   }
   const action: ChatStep["action"] =
-    rawAction === "other" && where && normalizedTool && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)
-      ? "read"
-      : rawAction;
+    rawAction === "other"
+      ? inferOtherAction(normalizedTool, call, where)
+      : rawAction === "search" && call.query && normalizedTool && /^(?:web_?search|search_?web)$/.test(normalizedTool)
+        ? "web_search"
+        : rawAction;
   if (action === "command") return { title, step: shellStep(call.command ?? suppliedTitle ?? "") };
   const target =
-    action === "search"
+    action === "search" || action === "web_search"
       ? (call.query ?? where)
       : action === "web_fetch"
         ? (call.url ?? where)
-        : where;
+        : action === "other"
+          ? fallbackTarget
+          : where;
   const name = action === "other" ? (nonEmpty(call.name) ?? suppliedTitle) : undefined;
   return { title, step: { action, ...(name ? { name } : {}), ...(target ? { target } : {}) } };
 }

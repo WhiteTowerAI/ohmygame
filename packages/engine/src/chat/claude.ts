@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { readSkill, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatHelperMeta, type ChatHelperStep, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, diagnosticTail, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, agentQuestions, chatApprovalInstructions, diagnosticTail, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -583,6 +583,8 @@ class ClaudeSession {
   /** This turn's API error was that it isn't signed in. */
   #signedOut = false;
   #retries = 0;
+  #compactions = 0;
+  #compactingId: string | undefined;
   #lastErrorStatus: number | undefined;
   #lastErrorCode: string | undefined;
   #lastErrorModel: string | undefined;
@@ -718,6 +720,13 @@ class ClaudeSession {
     return `omg-${++this.#requests}`;
   }
 
+  #finishCompaction(status: "done" | "failed"): void {
+    if (!this.#compactingId) return;
+    const id = this.#compactingId;
+    this.#compactingId = undefined;
+    this.#sink.tool(id, COMPACTION_TITLE, status, undefined, COMPACTION_STEP);
+  }
+
   #handle(message: Message): void {
     const parentId = typeof message.parent_tool_use_id === "string" && message.parent_tool_use_id.length > 0 ? message.parent_tool_use_id : undefined;
     const isSubagent = Boolean(parentId);
@@ -738,7 +747,20 @@ class ClaudeSession {
           ].filter(Boolean).join(" · ");
           return this.#sink.retrying?.(`retry-${this.#sends}`, detail || "Claude Code");
         }
-        if (message.subtype === "compact_boundary" && !isSubagent) this.#request = { prompt: 0, output: 0 };
+        if (message.subtype === "status" && message.status === "compacting" && !isSubagent) {
+          if (!this.#compactingId) {
+            this.#compactingId = `compact-${++this.#compactions}`;
+            this.#sink.tool(this.#compactingId, COMPACTION_TITLE, "running", undefined, COMPACTION_STEP);
+          }
+          return;
+        }
+        if (message.subtype === "compact_boundary" && !isSubagent) {
+          this.#request = { prompt: 0, output: 0 };
+          const id = this.#compactingId ?? `compact-${++this.#compactions}`;
+          this.#compactingId = undefined;
+          this.#sink.tool(id, COMPACTION_TITLE, "done", undefined, COMPACTION_STEP);
+          return;
+        }
         if (
           message.subtype === "task_started" ||
           message.subtype === "task_progress" ||
@@ -780,6 +802,7 @@ class ClaudeSession {
           return;
         }
         // The turn's last reply is where a fork goes through to.
+        this.#finishCompaction("done");
         if (typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         content.forEach((block, index) => {
@@ -908,6 +931,7 @@ class ClaudeSession {
         this.#busy = false;
         const stopped = this.#stopping;
         this.#stopping = false;
+        this.#finishCompaction(stopped || message.is_error || message.subtype !== "success" ? "failed" : "done");
         this.#streamed.clear();
         // The result's usage adds up the turn's requests.
         // The window of the model that made the last request; the result lists each model the turn used.
