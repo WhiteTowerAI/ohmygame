@@ -182,6 +182,33 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release-body.md" "$RUNNER_TEMP"/release/*
         env:
           GH_TOKEN: ${{ github.token }}
+      - name: Prune old releases on the mirror
+        run: |
+          set -euo pipefail
+          endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          prefix="${R2_DESKTOP_UPDATE_PREFIX%/}/omg/"
+          live="v$(curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/latest/omg-darwin-arm64.version?run=$GITHUB_RUN_ID" 2>/dev/null | tr -d '[:space:]' || true)"
+          # Keep latest/ and the newest three version folders (always protecting this tag and the live latest version),
+          # well within R2's 10 GB-month free tier.
+          aws s3api list-objects-v2 --bucket "$R2_BUCKET" --prefix "$prefix" --endpoint-url "$endpoint" --output json |
+            jq -r --arg prefix "$prefix" --arg current "${TAG:-$GITHUB_REF_NAME}" --arg live "$live" '
+              [(.Contents // [])[] | select(.Key | startswith($prefix)) |
+                . + { folder: (.Key | ltrimstr($prefix) | split("/")[0]) } |
+                select(.folder | test("^v[0-9]"))
+              ]
+              | group_by(.folder)
+              | map({ folder: .[0].folder, latest: (map(.LastModified) | max) })
+              | sort_by(.latest) | reverse
+              | map(.folder)
+              | ([$current, (if ($live | test("^v[0-9]")) then $live else empty end)] + .)
+              | reduce .[] as $item ([]; if index($item) then . else . + [$item] end)
+              | .[3:][]
+            ' |
+            while read -r old_tag; do
+              [[ "$old_tag" =~ ^v[0-9][^/]*$ ]] || continue
+              aws s3 rm "s3://$R2_BUCKET/${prefix}${old_tag}/" --recursive --endpoint-url "$endpoint" --no-progress
+              echo "Removed ${prefix}${old_tag}/"
+            done
   # A download mirror for mainland China, where R2 downloads are slow: the DMGs and the Windows installer, taken from
   # this version's folder on R2. Its own job, after the release, so a slow upload neither holds up nor cancels the
   # draft, and a failed one can be re-run alone (or started by hand for a tag: Actions › Release › Run workflow).
@@ -271,3 +298,30 @@ jobs:
           r2 --exclude "*.version" --exclude "macos-update.json"
           r2 --exclude "*" --include "*.version" --include "macos-update.json"
           curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/latest/SHA256SUMS?run=$GITHUB_RUN_ID" | cmp - <(curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/$TAG/SHA256SUMS?run=$GITHUB_RUN_ID")
+      - name: Prune old releases on the mirror
+        run: |
+          set -euo pipefail
+          endpoint="https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com"
+          prefix="${R2_DESKTOP_UPDATE_PREFIX%/}/omg/"
+          live="v$(curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/latest/omg-darwin-arm64.version?run=$GITHUB_RUN_ID" 2>/dev/null | tr -d '[:space:]' || true)"
+          # Keep latest/ and the newest three version folders (always protecting this tag and the live latest version),
+          # well within R2's 10 GB-month free tier.
+          aws s3api list-objects-v2 --bucket "$R2_BUCKET" --prefix "$prefix" --endpoint-url "$endpoint" --output json |
+            jq -r --arg prefix "$prefix" --arg current "${TAG:-$GITHUB_REF_NAME}" --arg live "$live" '
+              [(.Contents // [])[] | select(.Key | startswith($prefix)) |
+                . + { folder: (.Key | ltrimstr($prefix) | split("/")[0]) } |
+                select(.folder | test("^v[0-9]"))
+              ]
+              | group_by(.folder)
+              | map({ folder: .[0].folder, latest: (map(.LastModified) | max) })
+              | sort_by(.latest) | reverse
+              | map(.folder)
+              | ([$current, (if ($live | test("^v[0-9]")) then $live else empty end)] + .)
+              | reduce .[] as $item ([]; if index($item) then . else . + [$item] end)
+              | .[3:][]
+            ' |
+            while read -r old_tag; do
+              [[ "$old_tag" =~ ^v[0-9][^/]*$ ]] || continue
+              aws s3 rm "s3://$R2_BUCKET/${prefix}${old_tag}/" --recursive --endpoint-url "$endpoint" --no-progress
+              echo "Removed ${prefix}${old_tag}/"
+            done
