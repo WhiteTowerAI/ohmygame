@@ -6,7 +6,7 @@ import type { ChatItem } from "@omg/protocol";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { ArrowLeft, Check, CircleCheck, Diskette, Gamepad2, MessageSquarePlus, Play, Plus, RotateCcw, Spinner, Trash2, TriangleAlert } from "../icons.ts";
+import { ArrowLeft, Check, CircleCheck, DangerCircle, Diskette, Gamepad2, MessageSquarePlus, Play, Plus, RotateCcw, Spinner, Trash2, TriangleAlert } from "../icons.ts";
 import { Alert, Button, Dialog, Field, IconButton, Input, SegmentedControl, Textarea, useToast } from "../ui/index.ts";
 import { ChatInput, ChatPane, useChat } from "./chat.tsx";
 import type { OpenFile } from "./project.tsx";
@@ -56,9 +56,13 @@ function detectTurnTrigger(items: readonly ChatItem[], skillNames: readonly stri
   const agentTexts = turnItems
     .filter((item): item is Extract<ChatItem, { kind: "agent" }> => item.kind === "agent" && Boolean(item.text.trim()))
     .map((item) => item.text.trim());
-  const finished = status === "idle" && (agentTexts.length > 0 || turnItems.some((item) => item.kind === "tool"));
+  const errored =
+    status === "idle" &&
+    turnItems.some((item) => item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut"));
+  const finished = status === "idle" && !errored && (agentTexts.length > 0 || turnItems.some((item) => item.kind === "tool"));
   return {
     finished,
+    errored,
     working: status === "working" || status === "waiting",
     triggered: [...triggered],
     prompt: userItem.text,
@@ -324,9 +328,11 @@ export function SkillLab({
                 ? " is-running"
                 : verdict.triggered.length
                   ? " is-hit"
-                  : " is-miss"
+                  : verdict.errored
+                    ? " is-error"
+                    : " is-miss"
           }`}
-          role="status"
+          role={verdict.errored ? "alert" : "status"}
         >
           <span className="skill-lab-verdict-text">
             {mode === "baseline" ? (
@@ -343,6 +349,11 @@ export function SkillLab({
               <>
                 <CircleCheck size="sm" aria-hidden="true" />
                 <span>{t("skillLab.verdictHit", { names: verdict.triggered.join(", ") })}</span>
+              </>
+            ) : verdict.errored ? (
+              <>
+                <DangerCircle size="sm" aria-hidden="true" />
+                <span>{t("skillLab.verdictError")}</span>
               </>
             ) : (
               <>

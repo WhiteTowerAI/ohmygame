@@ -2126,6 +2126,14 @@ describe("chats", () => {
       const jsonError = '{"api_key":"raw_secret","password":"pw","status":429,"request_id":"req_abc"}';
       expect(redactDiagnosticText(jsonError)).toBe('{"api_key":"[redacted]","password":"[redacted]","status":429,"request_id":"req_abc"}');
       expect(extractDiagnosticsFromText(jsonError)).toEqual({ status: 429, requestId: "req_abc" });
+      expect(
+        extractDiagnosticsFromText(
+          '422: {"message":"请求未能完成，请稍后重试。","type":"gateway_error","param":"","code":"gateway_model_group_unavailable"}',
+        ),
+      ).toEqual({
+        status: 422,
+        code: "gateway_model_group_unavailable",
+      });
       expect(extractDiagnosticsFromText("HTTP 502 Bad Gateway (request_id: req_98765432, ECONNRESET)")).toEqual({
         status: 502,
         requestId: "req_98765432",

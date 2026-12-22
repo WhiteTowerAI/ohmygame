@@ -1725,13 +1725,16 @@ class CodexSession {
     const spent = usage && (usage.input || usage.output || usage.cacheRead || usage.cacheWrite) ? { usage } : {};
     if (turn.status === "interrupted") return this.#endTurn({ stopped: true, ...spent });
     if (turn.status === "failed") {
+      const own = isOwnModel(this.#requestedModel ?? this.#start.model ?? this.#model);
       const diagnostics = codexTurnDiagnostics(
         turn.error as Message | undefined,
-        isOwnModel(this.#requestedModel ?? this.#start.model ?? this.#model) ? "ohmygame" : "codex",
+        own ? "ohmygame" : "codex",
         this.#model ?? this.#start.model,
         this.#retries,
       );
-      return this.#endTurn({ error: String(turn.error?.message ?? "Codex couldn't finish."), diagnostics, ...spent });
+      const message = String(turn.error?.message ?? "Codex couldn't finish.");
+      const signedOut = !own && (diagnostics?.status === 401 || diagnostics?.code === "unauthorized" || /\b401\b|unauthorized|not logged in|please log in|authentication/i.test(message));
+      return this.#endTurn({ error: message, ...(signedOut ? { signedOut: true } : {}), diagnostics, ...spent });
     }
     return this.#endTurn(spent);
   }

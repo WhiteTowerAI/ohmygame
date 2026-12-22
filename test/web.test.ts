@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
 import { formatBytes } from "../apps/web/src/format.ts";
 import { freshId } from "../apps/web/src/fresh-id.ts";
+import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest } from "../apps/web/src/chunk-recovery.ts";
 import { resolveUpdateState } from "../apps/web/src/update-state.ts";
 import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
@@ -124,7 +125,7 @@ describe("web UI", () => {
     writeFileSync(path.join(home, "app", "index.html"), readFileSync(path.join(import.meta.dirname, "../apps/web/index.html"), "utf8"));
     const browser = await launchBrowser();
     try {
-      const page = await browser.newPage({ colorScheme: "light" });
+      const page = await browser.newPage({ colorScheme: "light", locale: "zh-CN" });
       // Every value data-appearance takes, from before the page's own scripts. (Strings: these tests have no DOM types.)
       await page.addInitScript({
         content: `window.seen = []; new MutationObserver(() => window.seen.push(document.documentElement.dataset.appearance)).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-appearance"] });`,
@@ -132,9 +133,11 @@ describe("web UI", () => {
       const seen = () => page.evaluate("window.seen") as Promise<string[]>;
       await page.goto(`${engine.url}/login`);
       expect(await seen()).toEqual(["light"]);
-      await page.evaluate(`localStorage.setItem("omg.appearance", "dark")`);
+      expect(await page.evaluate(`document.documentElement.lang`)).toBe("zh-CN");
+      await page.evaluate(`localStorage.setItem("omg.appearance", "dark"); localStorage.setItem("omg.language", "en")`);
       await page.reload();
       expect(await seen()).toEqual(["dark"]);
+      expect(await page.evaluate(`document.documentElement.lang`)).toBe("en");
       // Headless `omg plugin shot` ignores persisted appearance/palette choices so Playwright's colorScheme stays authoritative.
       await page.evaluate(`localStorage.setItem("omg.palette", "warm")`);
       await page.goto(`${engine.url}/shot/plugin/demo/panel`);
@@ -1043,28 +1046,52 @@ describe("web UI", () => {
     const browser = await launchBrowser();
     try {
       const page = await browser.newPage({ locale: "en-US" });
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
       const button = (name: string) => page.getByRole("button", { name, exact: true });
       const row = (name: string) => page.getByRole("group", { name, exact: true });
       const images = page.getByRole("radio", { name: "Image", exact: true });
       const completion = async () => (await (await page.request.get(`${engine.url}/v1/ui`)).json()).values["omg.onboarding"];
       await page.goto((data as { url: string }).url);
+      // Simulate Chrome/Edge Translate wrapping the CTA's text node in nested `<font>` elements (OHMYGAME-7Q).
+      const wrapButtonText = async (selector: string) => {
+        await page.locator(selector).first().waitFor();
+        await page.evaluate(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) throw new Error("missing button");
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const textNode = walker.nextNode();
+          if (!textNode || !textNode.parentNode) throw new Error("missing text node");
+          const outer = document.createElement("font");
+          const inner = document.createElement("font");
+          textNode.parentNode.insertBefore(outer, textNode);
+          outer.appendChild(inner);
+          inner.appendChild(textNode);
+        })()`);
+      };
+      await wrapButtonText("button.onboarding-cta");
       await button("Continue").click();
+      await wrapButtonText("button.onboarding-cta");
       await page.getByRole("button", { name: /Agents on this computer/ }).click();
       await row("Codex").getByRole("button", { name: "Install guide" }).click();
       expect(await page.getByRole("dialog").textContent()).toContain(codex.install!.command);
       await page.keyboard.press("Escape");
       await button("Skip this step").click();
+      expect(pageErrors).toEqual([]);
       await images.click();
       await row("Codex Image").getByText("Install guide").waitFor();
       await row("Antigravity Image").getByText("Install guide").waitFor();
       await row("Gemini Image").getByText("Add key").waitFor();
 
       // An audio key enables assets but is not a connection for the game agent.
+      // Wrap the Save button's label before clicking so inserting its conditional spinner exercises Button text resilience.
       await page.getByRole("radio", { name: "Audio" }).click();
       await row("ElevenLabs").getByText("Add key").click();
       await page.getByLabel("API key", { exact: true }).fill("test-audio");
+      await wrapButtonText('.onboarding-key-form button[type="submit"]');
       await button("Save").click();
       await row("ElevenLabs").getByText("Ready").waitFor();
+      expect(pageErrors).toEqual([]);
       await button("Enter OhMyGame").waitFor();
       await images.click();
 
@@ -1289,6 +1316,70 @@ void initLanguage().then(() => {
       await alert.waitFor();
       await page.click('[data-testid="switch"]');
       await page.waitForSelector('[data-testid="panel-ok"]');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("ErrorBoundary auto-reloads once on a stale dynamic-import chunk, stops looping in cooldown, and reloads on Retry", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "chunk-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const errorBoundaryPath = path.join(webRoot, "src/error-boundary.tsx");
+    const chunkRecoveryPath = path.join(webRoot, "src/chunk-recovery.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, lazy, Suspense } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { ErrorBoundary } from ${JSON.stringify(errorBoundaryPath)};
+import { installChunkRecovery } from ${JSON.stringify(chunkRecoveryPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+installChunkRecovery();
+const count = Number(sessionStorage.getItem("test.loads") || "0") + 1;
+sessionStorage.setItem("test.loads", String(count));
+const staleUrl = "/assets/stale-chunk.js";
+const LazyView = lazy(() => import(/* @vite-ignore */ staleUrl).then((mod) => ({ default: mod.View })));
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    h(
+      ErrorBoundary,
+      { className: "error-boundary-page" },
+      h(Suspense, { fallback: h("div", { "data-testid": "loading" }, "Loading") }, h(LazyView)),
+    ),
+  );
+});
+`,
+    );
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--outdir", path.join(home, "app", "assets")], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/assets/chunk-entry.js"></script></body></html>`,
+    );
+
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ locale: "en-US" });
+      await page.goto(`${engine.url}/p/demo`);
+
+      // Load #1 sees 404 on `/assets/stale-chunk.js`, probes `/` (200 HTML), and reloads once; load #2 stays in cooldown and shows the recovery card.
+      const alert = page.locator('[role="alert"]');
+      await alert.waitFor({ timeout: 10_000 });
+      expect(await page.evaluate(() => Number(sessionStorage.getItem("test.loads")))).toBe(2);
+      expect(await alert.textContent()).toContain("Failed to fetch dynamically imported module");
+
+      // Once the updated asset is in place, clicking Try again reloads the page and renders the recovered view.
+      writeFileSync(
+        path.join(home, "app", "assets", "stale-chunk.js"),
+        `export function View() { return { $$typeof: Symbol.for("react.transitional.element"), type: "div", key: null, props: { "data-testid": "lazy-ok", children: "Recovered" } }; }\n`,
+      );
+      await page.getByRole("button", { name: "Try again" }).click();
+      await page.waitForSelector('[data-testid="lazy-ok"]', { timeout: 10_000 });
+      expect(await page.evaluate(() => Number(sessionStorage.getItem("test.loads")))).toBe(3);
     } finally {
       await browser.close();
     }
@@ -1591,6 +1682,169 @@ test("web IDs work without randomUUID and keep distinct prefixes for canvas copi
     expect(freshId().slice(0, 8)).toBe("02020202");
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+
+test("chunk recovery probes past transient 503s, bounds hangs, requires persisted cooldown, and supports forced retry", async () => {
+  expect(isChunkLoadError(new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1:4321/assets/settings-abc.js"))).toBe(true);
+  expect(isChunkLoadError(new TypeError("Importing a module script failed."))).toBe(true);
+  expect(isChunkLoadError(new TypeError("error loading dynamically imported module: http://127.0.0.1/assets/x.js"))).toBe(true);
+  expect(isChunkLoadError(new Error("Unable to preload CSS for /assets/index.css"))).toBe(true);
+  expect(isChunkLoadError(Object.assign(new Error("missing"), { name: "ChunkLoadError" }))).toBe(true);
+  expect(isChunkLoadError(new TypeError("Failed to fetch"))).toBe(false);
+  expect(isChunkLoadError(new Error("boom"))).toBe(false);
+
+  const backing = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => void backing.set(key, value),
+  };
+  const okFetch = (async () => new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })) as unknown as typeof fetch;
+  let now = 10_000;
+  let reloads = 0;
+  let probeCount = 0;
+  const flakyFetch = (async () => {
+    probeCount++;
+    if (probeCount < 3) return new Response("temporarily unavailable", { status: 503, headers: { "content-type": "text/plain" } });
+    return new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+  }) as unknown as typeof fetch;
+
+  resetChunkRecoveryForTest();
+  // Retries past transient 503 responses during an in-place update, then reloads once HTML is back.
+  expect(recoverChunkLoad({ storage, fetchFn: flakyFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {}, probeAttempts: 4 })).toBe(true);
+  // A concurrent failure in the same page load joins the active recovery instead of starting a second probe.
+  expect(recoverChunkLoad({ storage, fetchFn: flakyFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(probeCount).toBe(3);
+  expect(reloads).toBe(1);
+
+  // A subsequent load within the cooldown window refuses to loop; manual force retry bypasses cooldown while still probing.
+  resetChunkRecoveryForTest();
+  now += 5_000;
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(false);
+  expect(recoverChunkLoad({ force: true, storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(2);
+
+  // Clock rollback does not permanently lock out automatic recovery.
+  resetChunkRecoveryForTest();
+  now -= 10_000;
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(3);
+
+  // Exhausted probes notify onFailed WITHOUT burning the cooldown, so recovery still works once the engine returns.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  let failed = 0;
+  const downFetch = (async () => new Response("unavailable", { status: 503, headers: { "content-type": "text/plain" } })) as unknown as typeof fetch;
+  expect(
+    recoverChunkLoad({
+      storage,
+      fetchFn: downFetch,
+      reload: () => { reloads++; },
+      now: () => now,
+      sleep: async () => {},
+      probeAttempts: 2,
+      onFailed: () => { failed++; },
+    }),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(failed).toBe(1);
+  expect(reloads).toBe(3);
+  // Immediately afterward, engine is back: automatic recovery succeeds because the failed attempt did not consume cooldown.
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(4);
+
+  // Hanging probe aborts via probeTimeoutMs and notifies onFailed instead of leaving the UI stuck.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  let aborted = 0;
+  const hangingFetch = ((_url: string, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        aborted++;
+        reject(new Error("aborted"));
+      });
+    })) as unknown as typeof fetch;
+  expect(
+    recoverChunkLoad({
+      storage,
+      fetchFn: hangingFetch,
+      reload: () => { reloads++; },
+      now: () => now,
+      sleep: async () => {},
+      probeAttempts: 1,
+      probeTimeoutMs: 25,
+      maxDurationMs: 100,
+      onFailed: () => { failed++; },
+    }),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(aborted).toBe(1);
+  expect(failed).toBe(2);
+  expect(reloads).toBe(4);
+
+  // Broken, blocked, or silently no-op storage refuses automatic reload so restricted webviews cannot enter a reload loop.
+  for (const badStorage of [
+    { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } },
+    { getItem: () => null, setItem: () => {} },
+  ]) {
+    resetChunkRecoveryForTest();
+    now += 20_000;
+    expect(
+      recoverChunkLoad({
+        storage: badStorage,
+        fetchFn: okFetch,
+        reload: () => { reloads++; },
+        now: () => now,
+        sleep: async () => {},
+        onFailed: () => { failed++; },
+      }),
+    ).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  expect(failed).toBe(4);
+  expect(reloads).toBe(4);
+
+  // A probe that resolves after maxDurationMs has already elapsed is rejected instead of reloading late.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  const lateFetch = (async () => {
+    now += 500;
+    return new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } });
+  }) as unknown as typeof fetch;
+  expect(
+    recoverChunkLoad({
+      storage,
+      fetchFn: lateFetch,
+      reload: () => { reloads++; },
+      now: () => now,
+      sleep: async () => {},
+      probeAttempts: 1,
+      maxDurationMs: 100,
+      onFailed: () => { failed++; },
+    }),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(failed).toBe(5);
+  expect(reloads).toBe(4);
+
+  // installChunkRecovery handles unhandled chunk rejections using native EventTarget while ignoring unrelated errors.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  const target = new EventTarget();
+  const stop = installChunkRecovery(target, { storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} });
+  try {
+    const rejectionEvent = Object.assign(new Event("unhandledrejection", { cancelable: true }), {
+      reason: new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1/assets/a.js"),
+    });
+    target.dispatchEvent(rejectionEvent);
+    expect(rejectionEvent.defaultPrevented).toBe(true);
+  } finally {
+    stop();
+    resetChunkRecoveryForTest();
   }
 });
 
@@ -2997,9 +3251,64 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       Rocket: unknown;
       ShieldCheck: unknown;
     }>("../apps/web/src/icons.ts");
-    const { shouldHandleCardShortcut } = await loadTsx<{
+    const { parseTurnError, shouldHandleCardShortcut } = await loadTsx<{
+      parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
+        category: string;
+        status?: number;
+        code?: string;
+        badge?: string;
+        cleanMessage?: string;
+        prettyRaw: string;
+      };
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
     }>("../apps/web/src/pages/chat-thread.tsx");
+    const { hasTurnErrorNote } = await loadTsx<{
+      hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
+    }>("../apps/web/src/pages/chat.tsx");
+
+    // TurnError parser extracts structured gateway JSON errors cleanly and suppresses duplicate timeline `failed` banners.
+    const parsed422 = parseTurnError({
+      about: "error",
+      text: '422: {"message":"请求未能完成，请稍后重试。 ","type":"gateway_error","param":"","code":"gateway_model_group_unavailable"}',
+      diagnostics: { status: 422, provider: "ohmygame", model: "ohmygame/claude-opus-5-6", requestId: "a6dd1e796d6d1950-LAX" },
+    });
+    expect(parsed422.category).toBe("modelUnavailable");
+    expect(parsed422.status).toBe(422);
+    expect(parsed422.code).toBe("gateway_model_group_unavailable");
+    expect(parsed422.badge).toBe("HTTP 422");
+    expect(parsed422.cleanMessage).toBe("请求未能完成，请稍后重试。");
+    expect(parsed422.prettyRaw).toContain('\n  "code": "gateway_model_group_unavailable"');
+    expect(
+      parseTurnError({
+        about: "error",
+        text: '400: {"error":{"code":"context_length_exceeded","message":"prompt is too long"}}',
+      }).category,
+    ).toBe("context");
+    expect(
+      parseTurnError({
+        about: "error",
+        text: "fetch failed: connect ECONNREFUSED 127.0.0.1:7897",
+      }).category,
+    ).toBe("network");
+    expect(
+      hasTurnErrorNote(
+        [
+          { id: "1", at: switchAt, kind: "user", text: "hi" },
+          { id: "2", at: switchAt, kind: "note", about: "error", text: "422: gateway_model_group_unavailable" },
+        ],
+        "422: gateway_model_group_unavailable",
+      ),
+    ).toBe(true);
+    expect(
+      hasTurnErrorNote(
+        [
+          { id: "1", at: switchAt, kind: "user", text: "hi" },
+          { id: "2", at: switchAt, kind: "note", about: "error", text: "old error" },
+          { id: "3", at: switchAt, kind: "user", text: "retry" },
+        ],
+        "old error",
+      ),
+    ).toBe(false);
 
     const mkTool = (id: string, status: "running" | "done" | "failed", step: Extract<ChatItem, { kind: "tool" }>["step"]): ChatItem & { kind: "tool" } => ({
       id,
@@ -3444,6 +3753,8 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     createCoalescedLoader,
     createDeferredReloader,
     fileChangeTouchesPath,
+    hasPathPrefix,
+    reconcileSelectedPath,
     shouldReloadPluginBuilder,
     shouldReloadSkillContent,
     shouldReloadSkillStudio,
@@ -3555,6 +3866,61 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(fileChangeTouchesPath({ files: ["src/game.ts"] }, "src/game.ts")).toBe(true);
   expect(fileChangeTouchesPath({ files: ["src"] }, "src/game.ts")).toBe(true);
   expect(fileChangeTouchesPath({ truncated: true }, "src/game.ts")).toBe(true);
+
+  // Direct-open reconciliation detects newly created hidden roots and stale expanded hidden ancestors.
+  const visibleFiles = new Set(["src/main.ts", "index.html"]);
+  const hiddenRoots = new Set(["dist", "src/.tmp"]);
+  expect(hasPathPrefix("dist/open/README.html", hiddenRoots)).toBe(true);
+  expect(hasPathPrefix("dist2/open/README.html", hiddenRoots)).toBe(false);
+  expect(hasPathPrefix("src/.tmp/cache/a.txt", hiddenRoots)).toBe(true);
+  // Already visible in default scan -> no refresh needed.
+  expect(reconcileSelectedPath("src/main.ts", visibleFiles, hiddenRoots, new Map())).toEqual({ needsRootRefresh: false });
+  // Newly created top-level hidden folder not yet in `hiddenSet` -> trigger root scan once.
+  expect(reconcileSelectedPath("dist/open/README.html", visibleFiles, new Set(), new Map())).toEqual({ needsRootRefresh: true });
+  // Known hidden root not yet loaded -> normal lazy expansion handles it.
+  expect(reconcileSelectedPath("dist/open/README.html", visibleFiles, hiddenRoots, new Map())).toEqual({ needsRootRefresh: false });
+  // Expanded hidden root missing newly created subfolder -> reload that stale dir.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([["dist", { files: [{ path: "dist/index.html" }], folders: [] }]]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "dist" });
+  // Expanded hidden subfolder missing newly created file -> reload the deeper stale dir.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([
+        ["dist", { files: [], folders: ["dist/open"] }],
+        ["dist/open", { files: [], folders: [] }],
+      ]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "dist/open" });
+  // Expanded hidden subfolder already contains target -> no reload needed.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([
+        ["dist", { files: [], folders: ["dist/open"] }],
+        ["dist/open", { files: [{ path: "dist/open/README.html" }], folders: [] }],
+      ]),
+    ),
+  ).toEqual({ needsRootRefresh: false });
+  // Nested hidden folder skips non-hidden parent (`src`) when checking loaded lazy dirs.
+  expect(
+    reconcileSelectedPath(
+      "src/.tmp/sub/file.txt",
+      visibleFiles,
+      hiddenRoots,
+      new Map([["src/.tmp", { files: [], folders: [] }]]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "src/.tmp" });
 
   // Skill Studio and PluginBuilder filters skip unrelated changes while keeping renames, sandbox, and truncated updates.
   expect(shouldReloadSkillStudio({ files: ["README.md"] }, "skills")).toBe(false);
