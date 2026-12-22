@@ -20,6 +20,7 @@ import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { Secret } from "../core/secrets.ts";
 import { readStored, writeStored } from "../core/stored.ts";
+import { mayOpenBrowser } from "../core/web.ts";
 import { OHMYGAME_PROVIDER, piProvider, readDisabledProviders, setPiProvider } from "../providers/custom.ts";
 
 /** Where the gateway answers on the engine's address. */
@@ -1043,7 +1044,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       }),
       async run(input, context) {
         const url = await gateway.checkout(input.plan.trim(), context.signal);
-        const opened = !context.lan && input.browser && process.env.OMG_NO_BROWSER !== "1" && options.openBrowser(url);
+        const opened = mayOpenBrowser(context, input.browser) && options.openBrowser(url);
         return {
           text: opened ? `Opened Stripe Checkout in the browser: ${url}` : url,
           data: { url, opened },
@@ -1063,7 +1064,7 @@ export function gatewayEntries(gateway: Gateway, engineUrl: () => string, option
       }),
       async run(input, context) {
         const url = await gateway.portal(context.signal);
-        const opened = !context.lan && input.browser && process.env.OMG_NO_BROWSER !== "1" && options.openBrowser(url);
+        const opened = mayOpenBrowser(context, input.browser) && options.openBrowser(url);
         return {
           text: opened ? `Opened billing management in the browser: ${url}` : url,
           data: { url, opened },

@@ -608,26 +608,45 @@ describe("gateway races, caching, errors, and LAN locality", () => {
     await expect(gateway.cloud("/api/slow", {}, AbortSignal.timeout(25))).rejects.toMatchObject({ code: "unavailable", retryable: true });
   });
 
-  test("account_checkout and account_billing never launch host browser when called over LAN (lan: true)", async () => {
-    const config = new Config(home);
-    const account = makeAccount(FAKE_USER.id);
-    const gateway = new Gateway({ home, config, account, token: "engine-tok" });
-    let openedUrls: string[] = [];
-    const entries = gatewayEntries(gateway, () => "http://127.0.0.1:4321", {
-      openBrowser: (target) => {
-        openedUrls.push(target);
-        return true;
-      },
-      refreshModels: async () => {},
-    });
-    const checkout = entries.find((entry) => entry.descriptor.name === "account_checkout")!;
-    const billing = entries.find((entry) => entry.descriptor.name === "account_billing")!;
+  test("account_checkout and account_billing honor lan, noBrowser, and browser flags when deciding to launch the host browser", async () => {
+    const previousNoBrowser = process.env.OMG_NO_BROWSER;
+    delete process.env.OMG_NO_BROWSER;
+    try {
+      const config = new Config(home);
+      const account = makeAccount(FAKE_USER.id);
+      const gateway = new Gateway({ home, config, account, token: "engine-tok" });
+      const openedUrls: string[] = [];
+      const entries = gatewayEntries(gateway, () => "http://127.0.0.1:4321", {
+        openBrowser: (target) => {
+          openedUrls.push(target);
+          return true;
+        },
+        refreshModels: async () => {},
+      });
+      const checkout = entries.find((entry) => entry.descriptor.name === "account_checkout")!;
+      const billing = entries.find((entry) => entry.descriptor.name === "account_billing")!;
 
-    const remoteCheckout = await checkout.run({ plan: "7", browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
-    const remoteBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
-    expect(openedUrls).toEqual([]);
-    expect(remoteCheckout.data).toMatchObject({ opened: false });
-    expect(remoteBilling.data).toMatchObject({ opened: false });
+      const remoteCheckout = await checkout.run({ plan: "7", browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
+      const remoteBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {}, lan: true });
+      expect(openedUrls).toEqual([]);
+      expect(remoteCheckout.data).toMatchObject({ opened: false });
+      expect(remoteBilling.data).toMatchObject({ opened: false });
+
+      const suppressedCheckout = await checkout.run({ plan: "7", browser: true }, { home, signal: new AbortController().signal, progress: () => {}, noBrowser: true });
+      const suppressedBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {}, noBrowser: true });
+      expect(openedUrls).toEqual([]);
+      expect(suppressedCheckout.data).toMatchObject({ opened: false });
+      expect(suppressedBilling.data).toMatchObject({ opened: false });
+
+      const localCheckout = await checkout.run({ plan: "7", browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
+      const localBilling = await billing.run({ browser: true }, { home, signal: new AbortController().signal, progress: () => {} });
+      expect(localCheckout.data).toMatchObject({ opened: true });
+      expect(localBilling.data).toMatchObject({ opened: true });
+      expect(openedUrls).toHaveLength(2);
+    } finally {
+      if (previousNoBrowser === undefined) delete process.env.OMG_NO_BROWSER;
+      else process.env.OMG_NO_BROWSER = previousNoBrowser;
+    }
   });
 
   test("preserves structured 409 billing reasons, supports --reconcile with 404 fallback, and bypasses dedup on refresh", async () => {

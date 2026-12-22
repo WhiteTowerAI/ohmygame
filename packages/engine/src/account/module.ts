@@ -13,6 +13,7 @@ import { EngineError } from "../core/errors.ts";
 import { Secret } from "../core/secrets.ts";
 import { fetchErrorReason, netFetch } from "../core/network.ts";
 import { redactSecrets } from "../core/redact.ts";
+import { mayOpenBrowser } from "../core/web.ts";
 
 export const CALLBACK_PATH = "/auth/callback/";
 /** Refreshed when less than this is left, so a call never starts with a token about to lapse. */
@@ -669,6 +670,7 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
       input: Type.Object({
         with: Type.Optional(Type.String({ description: "github, google, or your email address" })),
         code: Type.Optional(Type.String({ minLength: 4, maxLength: 12, description: "The code from the email" })),
+        browser: Type.Boolean({ default: true, description: "Open the browser; --no-browser only prints the address" }),
       }),
       async run(input, context) {
         const how = input.with?.trim();
@@ -681,7 +683,7 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
           if (input.code) throw new EngineError("invalid_input", "--code is for email sign-in.");
           const user = await account.signInWithBrowser(how.toLowerCase() as Provider, engineUrl(), {
             signal: context.signal,
-            open: (url) => process.env.OMG_NO_BROWSER !== "1" && openBrowser(url),
+            open: (url) => mayOpenBrowser(context, input.browser) && openBrowser(url),
             progress: (message) => context.progress(message),
           });
           return { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user } };

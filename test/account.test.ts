@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { fetchWithTokenRetry, type Account } from "../packages/engine/src/account/module.ts";
+import { accountEntries, fetchWithTokenRetry, type Account } from "../packages/engine/src/account/module.ts";
 import { startEngine, type AccountAccess, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud, type FakeAuth } from "./fakes.ts";
 
@@ -17,7 +17,7 @@ let home: string;
 let engine: RunningEngine;
 let account: AccountAccess;
 let auth: FakeAuth;
-const previous = { url: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY, browser: process.env.OMG_NO_BROWSER, keychain: process.env.OMG_KEYCHAIN, path: process.env.PATH };
+const previous = { url: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY, keychain: process.env.OMG_KEYCHAIN, path: process.env.PATH };
 
 const start = (fetcher?: typeof fetch) =>
   startEngine({
@@ -36,7 +36,6 @@ beforeEach(async () => {
   auth = await fakeAuth();
   process.env.OMG_AUTH_URL = auth.url;
   process.env.OMG_AUTH_KEY = KEY;
-  process.env.OMG_NO_BROWSER = "1";
   engine = await start();
 });
 
@@ -45,7 +44,7 @@ afterEach(async () => {
   await engine.close();
   await auth.close();
   rmSync(home, { recursive: true, force: true, maxRetries: 20 });
-  for (const [name, value] of [["OMG_AUTH_URL", previous.url], ["OMG_AUTH_KEY", previous.key], ["OMG_NO_BROWSER", previous.browser], ["OMG_KEYCHAIN", previous.keychain], ["PATH", previous.path]] as const)
+  for (const [name, value] of [["OMG_AUTH_URL", previous.url], ["OMG_AUTH_KEY", previous.key], ["OMG_KEYCHAIN", previous.keychain], ["PATH", previous.path]] as const)
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
 });
@@ -137,6 +136,33 @@ describe("account", () => {
     await client().cancel(waiting.job.id);
     expect(await client().job(waiting.job.id, 5000)).toMatchObject({ ok: false, error: { code: "cancelled" } });
     expect((await client().run("account_whoami", {})).data).toEqual({ signedIn: false });
+
+    // Sibling parity: account_login honors --no-browser, lan: true, and caller noBrowser: true.
+    const previousNoBrowser = process.env.OMG_NO_BROWSER;
+    delete process.env.OMG_NO_BROWSER;
+    try {
+      const opened: string[] = [];
+      const login = accountEntries(account as unknown as Account, () => engine.url, (target) => (opened.push(target), true)).find((entry) => entry.descriptor.name === "account_login")!;
+      for (const [input, ctx] of [
+        [{ with: "github", browser: false }, {}],
+        [{ with: "github", browser: true }, { lan: true }],
+        [{ with: "github", browser: true }, { noBrowser: true }],
+      ] as const) {
+        const abort = new AbortController();
+        const run = login.run(input, { home, signal: abort.signal, progress: () => {}, ...ctx });
+        abort.abort();
+        await expect(run).rejects.toMatchObject({ code: "cancelled" });
+      }
+      expect(opened).toEqual([]);
+      const allowedAbort = new AbortController();
+      const allowedRun = login.run({ with: "github", browser: true }, { home, signal: allowedAbort.signal, progress: () => {} });
+      allowedAbort.abort();
+      await expect(allowedRun).rejects.toMatchObject({ code: "cancelled" });
+      expect(opened).toHaveLength(1);
+    } finally {
+      if (previousNoBrowser === undefined) delete process.env.OMG_NO_BROWSER;
+      else process.env.OMG_NO_BROWSER = previousNoBrowser;
+    }
   });
 
   test("tokens refresh before they lapse, once for many callers; a refused refresh signs out", async () => {

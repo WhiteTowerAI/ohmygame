@@ -14,7 +14,10 @@ keys taken out, to send with a problem report.
 From a checkout, `bun run dev` starts the engine on the source in a home of
 its own (`~/.ohmygame-dev`, or `OMG_HOME`) and the web UI's
 dev server against it (`OMG_ENGINE_URL`), and opens the page signed in, with
-hot reload; `--desktop` opens it in the desktop shell, which shows the dev
+hot reload (`--no-browser` or `OMG_NO_BROWSER=1`, or non-interactive stdin,
+prints the address instead of opening a browser; `OMG_NO_BROWSER=1` also
+suppresses browser launches in `omg` calls against an already-running engine);
+`--desktop` opens it in the desktop shell, which shows the dev
 server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Ctrl-C stops the
 services started by that launcher. If the home already has an engine, stop it
 or choose another `OMG_HOME` before starting a new dev session. Without the dev

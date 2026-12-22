@@ -2331,6 +2331,19 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
   vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
   try {
     const loadTsx = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { redeemLogin } = await loadTsx<{ redeemLogin: (code: string, fetcher?: typeof fetch) => Promise<"ok" | "expired" | "stopped"> }>("../apps/web/src/pages/login.tsx");
+    const fakeFetch = (statuses: number[]): typeof fetch => {
+      let index = 0;
+      return (async () => new Response("", { status: statuses[index++] ?? 500 })) as typeof fetch;
+    };
+    expect(await redeemLogin("good", fakeFetch([200]))).toBe("ok");
+    expect(await redeemLogin("used", fakeFetch([401, 200]))).toBe("ok");
+    expect(await redeemLogin("used", fakeFetch([401, 401]))).toBe("expired");
+    expect(await redeemLogin("good", fakeFetch([502]))).toBe("stopped");
+    expect(await redeemLogin("used", fakeFetch([401, 502]))).toBe("stopped");
+    expect(await redeemLogin("", fakeFetch([502]))).toBe("stopped");
+    expect(await redeemLogin("", fakeFetch([401]))).toBe("expired");
+    expect(await redeemLogin("good", (async () => { throw new TypeError("fetch failed"); }) as typeof fetch)).toBe("stopped");
     const { decodeTextPreview } = await loadTsx<{ decodeTextPreview: (bytes: Uint8Array, truncated: boolean, limit?: number) => { content: string; truncated: boolean; binary: boolean } }>("../apps/web/src/pages/project-code.tsx");
     const { codeLanguageLabel, Markdown } = await loadTsx<{
       codeLanguageLabel: (lang: string) => string;
