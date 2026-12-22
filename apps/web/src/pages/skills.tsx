@@ -103,6 +103,15 @@ const skillTabFromQuery = (): SkillsTab | undefined => {
   return value === "discover" || value === "installed" || value === "mine" ? value : undefined;
 };
 
+const chosenSkillFromQuery = (): Chosen | undefined => {
+  const asked = new URLSearchParams(location.search);
+  const name = asked.get("name");
+  const scope = asked.get("scope") as Scope | null;
+  return name && scope
+    ? { kind: "skill", name, scope, ...(asked.get("plugin") ? { plugin: asked.get("plugin")! } : {}), ...(asked.get("root") ? { root: asked.get("root")! } : {}) }
+    : undefined;
+};
+
 export function Skills() {
   // What was read last shows at once (kept.ts) while it is read again.
   const [listed, setListed] = useState(() => kept<Listed>("skills"));
@@ -111,13 +120,8 @@ export function Skills() {
   const pluginName = (slug: string) => wordsIn(pluginMeta(slug)?.name ?? slug);
   const [failed, setFailed] = useState<string>();
   const [query, setQuery] = useState("");
-  // One named in the address (a chat's "View") opens on Installed.
-  const [chosen, setChosen] = useState<Chosen | undefined>(() => {
-    const asked = new URLSearchParams(location.search);
-    const name = asked.get("name");
-    const scope = asked.get("scope") as Scope | null;
-    return name && scope ? { kind: "skill", name, scope, ...(asked.get("plugin") ? { plugin: asked.get("plugin")! } : {}), ...(asked.get("root") ? { root: asked.get("root")! } : {}) } : undefined;
-  });
+  // One named in the address (a chat's "View" or ⌘K) opens on Installed.
+  const [chosen, setChosen] = useState<Chosen | undefined>(chosenSkillFromQuery);
   const [projectsOpen, setProjectsOpen] = useState<boolean>();
   const [bundledOpen, setBundledOpen] = useState<boolean>();
   const [market, setMarket] = useState(() => kept<Market>("skills:market"));
@@ -129,6 +133,21 @@ export function Skills() {
   const projectList = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && isGameProject(project)), [allProjects]);
   const skillStudios = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && projectKind(project) === "skill"), [allProjects]);
   const [tab, setTab] = useState<SkillsTab>(() => (new URLSearchParams(location.search).get("name") ? "installed" : (skillTabFromQuery() ?? "discover")));
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const next = chosenSkillFromQuery();
+      if (next) {
+        setQuery("");
+        setTab("installed");
+        setChosen(next);
+      } else {
+        setChosen(undefined);
+        setTab(skillTabFromQuery() ?? "discover");
+      }
+    };
+    addEventListener("popstate", syncFromLocation);
+    return () => removeEventListener("popstate", syncFromLocation);
+  }, []);
   const [adding, setAdding] = useState<"github" | "computer">();
   const local = isLocal();
   const projectsId = useId();

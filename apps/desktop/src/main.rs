@@ -327,7 +327,7 @@ fn is_page_label(label: &str) -> bool {
     label == MAIN || label.starts_with("page-")
 }
 
-fn current_engine_origin() -> Option<Url> {
+pub(crate) fn current_engine_origin() -> Option<Url> {
     ENGINE_ORIGIN.lock().ok().and_then(|guard| guard.clone())
 }
 
@@ -895,29 +895,78 @@ fn windows_terminal_cmd_args(command: &str) -> String {
     format!(r#"/c start "" cmd /s /k "{}""#, command.trim())
 }
 
-/// A terminal window running `command`, such as an agent's sign-in (`claude auth login`), for the person to finish there.
-/// Only a plain command passes `is_plain_terminal_command`, so nothing is chained or expanded. macOS and Windows.
-#[tauri::command]
-fn open_terminal(webview: tauri::Webview, command: String) -> Result<(), String> {
-    require_page(&webview)?;
-    if !is_plain_terminal_command(&command, cfg!(windows)) {
-        return Err("Only a plain command opens in a terminal.".to_owned());
+/// Validates and normalizes a folder path passed to `open_terminal`: non-empty, no control characters,
+/// absolute, and normalized to backslashes on Windows without adding a `\\?\` verbatim prefix that `cmd.exe` rejects.
+fn normalize_terminal_dir(raw: &str, windows: bool) -> Result<PathBuf, String> {
+    if raw.trim().is_empty() || raw.chars().any(|ch| ch == '\0' || ch == '\r' || ch == '\n') {
+        return Err("Only an existing folder opens in a terminal.".to_owned());
     }
-    #[cfg(target_os = "macos")]
-    let started = Command::new("osascript")
-        .args(["-e", &format!("tell application \"Terminal\" to do script \"{}\"", command.trim()), "-e", "tell application \"Terminal\" to activate"])
-        .spawn();
-    #[cfg(windows)]
-    let started = {
-        use std::os::windows::process::CommandExt;
-        quiet("cmd").raw_arg(windows_terminal_cmd_args(&command)).spawn()
+    let normalized = if windows { raw.replace('/', "\\") } else { raw.to_owned() };
+    let absolute = if windows {
+        let bytes = normalized.as_bytes();
+        bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\'
+    } else {
+        normalized.starts_with('/')
     };
+    if !absolute {
+        return Err("Only an existing folder opens in a terminal.".to_owned());
+    }
+    Ok(PathBuf::from(normalized))
+}
+
+fn resolve_terminal_dir(raw: &str) -> Result<PathBuf, String> {
+    let dir = normalize_terminal_dir(raw, cfg!(windows))?;
+    if !dir.is_dir() {
+        return Err("Only an existing folder opens in a terminal.".to_owned());
+    }
+    Ok(dir)
+}
+
+/// Opens a terminal window either running one plain `command` (such as `claude auth login`) or in an existing folder `cwd`.
+/// Only a plain command passes `is_plain_terminal_command`, and `cwd` is passed natively without shell interpolation. macOS and Windows.
+#[tauri::command]
+fn open_terminal(webview: tauri::Webview, command: Option<String>, cwd: Option<String>) -> Result<(), String> {
+    require_page(&webview)?;
     #[cfg(not(any(target_os = "macos", windows)))]
     {
+        let _ = (command, cwd);
         return Err("No terminal to open here.".to_owned());
     }
     #[cfg(any(target_os = "macos", windows))]
-    started.map(|_| ()).map_err(|cause| cause.to_string())
+    {
+        let started = match (command, cwd) {
+            (Some(command), None) => {
+                if !is_plain_terminal_command(&command, cfg!(windows)) {
+                    return Err("Only a plain command opens in a terminal.".to_owned());
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    Command::new("osascript")
+                        .args(["-e", &format!("tell application \"Terminal\" to do script \"{}\"", command.trim()), "-e", "tell application \"Terminal\" to activate"])
+                        .spawn()
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    quiet("cmd").raw_arg(windows_terminal_cmd_args(&command)).spawn()
+                }
+            }
+            (None, Some(cwd)) => {
+                let dir = resolve_terminal_dir(&cwd)?;
+                #[cfg(target_os = "macos")]
+                {
+                    Command::new("open").args(["-a", "Terminal"]).arg(&dir).spawn()
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    quiet("cmd").current_dir(&dir).raw_arg(r#"/c start "" cmd"#).spawn()
+                }
+            }
+            _ => return Err("Pass either a command or a folder to open in a terminal.".to_owned()),
+        };
+        started.map(|_| ()).map_err(|cause| cause.to_string())
+    }
 }
 
 fn expand_initial_dir(initial: Option<String>) -> Option<PathBuf> {
@@ -1603,15 +1652,37 @@ fn community_game(url: &Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(|host| host.ends_with(".ohmygame.zone"))
 }
 
-/// A game allowed in a standalone Play window: a community game (`https://*.ohmygame.zone`) or a local project preview
-/// on loopback (`http://localhost:<port>` / `http://127.0.0.1:<port>`, never the engine's or page's own origin).
-fn playable_game(url: &Url, engine_origin: Option<&Url>, page_origin: Option<&Url>) -> bool {
+/// A game allowed in a game view or standalone Play window: a community game (`https://*.ohmygame.zone`) or a local
+/// project preview on loopback (`http://localhost:<port>` / `http://127.0.0.1:<port>`, never the engine's or page's own origin).
+pub(crate) fn playable_game(url: &Url, engine_origin: Option<&Url>, page_origin: Option<&Url>) -> bool {
     community_game(url)
         || (url.scheme() == "http"
             && loopback(url)
             && url.port().is_some()
             && engine_origin.is_none_or(|engine| !same_origin(url, engine))
             && page_origin.is_none_or(|page| !same_origin(url, page)))
+}
+
+/// Decides native WebView permission requests by view role: only the engine's own page receives automatic
+/// Notifications; sign-in popups (`popup-*`) are denied sensitive device/privacy permissions; game views and
+/// user-opted-in previews fall through to the platform prompt (`Default`).
+fn decide_permission(label: &str, on_engine_page: bool, kind: PermissionKind) -> PermissionResponse {
+    match kind {
+        PermissionKind::Notifications if on_engine_page => PermissionResponse::Allow,
+        PermissionKind::Notifications => PermissionResponse::Deny,
+        PermissionKind::Camera
+        | PermissionKind::Microphone
+        | PermissionKind::DisplayCapture
+        | PermissionKind::Geolocation
+        | PermissionKind::ClipboardRead
+        | PermissionKind::Midi
+        | PermissionKind::FileSystemAccess
+            if label.starts_with("popup-") =>
+        {
+            PermissionResponse::Deny
+        }
+        _ => PermissionResponse::Default,
+    }
 }
 
 fn game_window_label(url: &Url) -> String {
@@ -1868,6 +1939,9 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
         }
         WindowEvent::Focused(true) => {
             ensure_engine_on_focus(tracked.app_handle());
+            if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
+                let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
+            }
         }
         WindowEvent::Destroyed => {
             MAIN_LOADED.store(false, Ordering::Relaxed);
@@ -2048,6 +2122,9 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                         window.on_window_event(move |event| match event {
                             WindowEvent::Focused(true) => {
                                 ensure_engine_on_focus(tracked.app_handle());
+                                if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
+                                    let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
+                                }
                             }
                             WindowEvent::Destroyed => {
                                 clear_crash_history(tracked.label());
@@ -2073,6 +2150,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                     MAIN_LOADED.store(false, Ordering::Relaxed);
                 }
                 game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
+                update_webview_badge(window.app_handle(), window.label(), None);
             }
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 // The page tells the shell its appearance once it knows the shell is there (appearance.ts).
@@ -2326,6 +2404,8 @@ fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
             #[cfg(target_os = "macos")]
             &MenuItem::with_id(app, "check-updates", say("Check for Updates…", "检查更新…"), true, None::<&str>)?,
             #[cfg(target_os = "macos")]
+            &MenuItem::with_id(app, "whats-new", say("What's New…", "更新日志…"), true, None::<&str>)?,
+            #[cfg(target_os = "macos")]
             &MenuItem::with_id(app, "install-cli", say("Install omg Command…", "安装 omg 命令…"), mac_install::bundled_cli().is_some(), None::<&str>)?,
             &separator()?,
             &item("settings", "Settings…", "设置…", "CmdOrCtrl+,")?,
@@ -2455,6 +2535,7 @@ fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
         "install-cli" => return mac_install::install_cli(app),
         "settings" => return navigate_or_queue(app, "/settings"),
         "check-updates" => return navigate_or_queue(app, "/settings/about?check=1"),
+        "whats-new" => return navigate_or_queue(app, "/settings/about?notes=1"),
         "quit" => return app.exit(0),
         _ => {}
     }
@@ -2656,10 +2737,7 @@ fn main() {
                 forward_file_drop(webview, drop);
             }
         })
-        .on_permission_request(|webview, kind| match kind {
-            PermissionKind::Notifications if require_page(&webview).is_ok() => PermissionResponse::Allow,
-            _ => PermissionResponse::Default,
-        });
+        .on_permission_request(|webview, kind| decide_permission(webview.label(), require_page(&webview).is_ok(), kind));
     #[cfg(target_os = "macos")]
     let builder = builder.on_web_content_process_terminate(|webview| {
         schedule_webview_recovery(
@@ -2869,6 +2947,23 @@ mod tests {
     }
 
     #[test]
+    fn terminal_dir_validation_requires_absolute_clean_paths_and_existing_folders() {
+        assert_eq!(normalize_terminal_dir("/Users/pat/Games/my game's $(dir)", false).unwrap(), PathBuf::from("/Users/pat/Games/my game's $(dir)"));
+        assert_eq!(normalize_terminal_dir("C:/Users/张三/Games/my game", true).unwrap(), PathBuf::from(r"C:\Users\张三\Games\my game"));
+        for bad_posix in ["", "   ", "relative/path", "./local", "/tmp/a\nb", "/tmp/a\0b"] {
+            assert!(normalize_terminal_dir(bad_posix, false).is_err(), "should reject POSIX dir: {bad_posix:?}");
+        }
+        for bad_win in ["", "   ", r"relative\path", "C:relative", r"\\server\share", r"\\?\C:\Games", "C:\\a\nb", "C:\\a\0b"] {
+            assert!(normalize_terminal_dir(bad_win, true).is_err(), "should reject Windows dir: {bad_win:?}");
+        }
+
+        let dir = std::env::temp_dir();
+        assert!(resolve_terminal_dir(&dir.to_string_lossy()).is_ok());
+        let missing = dir.join(format!("ohmygame-missing-terminal-dir-{}", std::process::id()));
+        assert!(resolve_terminal_dir(&missing.to_string_lossy()).is_err());
+    }
+
+    #[test]
     fn playable_game_allows_community_and_local_previews_but_never_engine_or_external_hosts() {
         let engine = Url::parse("http://127.0.0.1:4399/").unwrap();
         let page = Url::parse("http://127.0.0.1:5173/p/demo").unwrap();
@@ -3060,6 +3155,27 @@ mod tests {
                 "open failed: No application knows how to open URL"
             );
             assert_eq!(format_opener_exit_error("open", None, ""), "open terminated unexpectedly.");
+        }
+    }
+
+    #[test]
+    fn permission_policy_scopes_notifications_and_denies_sensitive_popup_requests() {
+        assert!(matches!(decide_permission(MAIN, true, PermissionKind::Notifications), PermissionResponse::Allow));
+        assert!(matches!(decide_permission("game-main", false, PermissionKind::Notifications), PermissionResponse::Deny));
+        assert!(matches!(decide_permission("popup-1", false, PermissionKind::Notifications), PermissionResponse::Deny));
+
+        for kind in [
+            PermissionKind::Camera,
+            PermissionKind::Microphone,
+            PermissionKind::DisplayCapture,
+            PermissionKind::Geolocation,
+            PermissionKind::ClipboardRead,
+            PermissionKind::Midi,
+            PermissionKind::FileSystemAccess,
+        ] {
+            assert!(matches!(decide_permission("popup-1", false, kind), PermissionResponse::Deny));
+            assert!(matches!(decide_permission("game-main", false, kind), PermissionResponse::Default));
+            assert!(matches!(decide_permission("play-abcd1234", false, kind), PermissionResponse::Default));
         }
     }
 }

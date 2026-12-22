@@ -14,7 +14,10 @@ keys taken out, to send with a problem report.
 From a checkout, `bun run dev` starts the engine on the source in a home of
 its own (`~/.ohmygame-dev`, or `OMG_HOME`) and the web UI's
 dev server against it (`OMG_ENGINE_URL`), and opens the page signed in, with
-hot reload; `--desktop` opens it in the desktop shell, which shows the dev
+hot reload (`--no-browser` or `OMG_NO_BROWSER=1`, or non-interactive stdin,
+prints the address instead of opening a browser; `OMG_NO_BROWSER=1` also
+suppresses browser launches in `omg` calls against an already-running engine);
+`--desktop` opens it in the desktop shell, which shows the dev
 server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Ctrl-C stops the
 services started by that launcher. If the home already has an engine, stop it
 or choose another `OMG_HOME` before starting a new dev session. Without the dev
@@ -34,7 +37,10 @@ Command…** (or the button in **Settings › External agents**) links them in
 
 On Linux and Windows, `bun run package` builds one folder and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
-nothing else installed. Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
+nothing else installed. On Linux, `bin/omg` links statically with musl so it runs
+across older glibc distributions; install the host target once before packaging
+locally (`rustup target add x86_64-unknown-linux-musl` or
+`aarch64-unknown-linux-musl`). Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
 (a release includes the desktop shell on both macOS and Windows). Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
 `OMG_DEFAULT_GAMES_URL` while building to give the package defaults for the
@@ -76,9 +82,14 @@ optional desktop shortcut), registers in Settings > Apps with a standard
 General › Auto-update**, and **OhMyGame → Check for Updates…** on macOS all use
 the same engine `update` command (reading the `update.url` setting, or the
 mirror first and GitHub Releases as a fallback). It checks every two hours
-while running (and on startup after a 30-minute cooldown), swaps in
-the new package once no chat or generation is running, and starts the engine
-again (`--download` only fetches it). On macOS, updates stage and swap
+while running (and on startup after a 30-minute cooldown), exposes check and
+progress phases through `omg status`, pins target versions with
+`--expected-version`, swaps in the new package once no chat or generation is
+running, and starts the engine again (`--download` only fetches it). Packaged
+builds also bundle `release-notes.json` (built from `CHANGELOG.md` and
+`packages/engine/src/update/highlights.json`), served offline to every frontend
+via `omg release notes` (`--since`, `--limit`, `--details`) and surfaced once
+per upgrade in the local web UI's What's New dialog. On macOS, updates stage and swap
 `OhMyGame.app` on its own volume (including APFS external drives), verify
 SHA-256, optional minisign signature with signed version binding, and
 `codesign --verify --deep --strict`, then relaunch the app from its original
@@ -179,8 +190,8 @@ Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
 mode (`auto` by default) with `omg` allowed, while publishing still asks in the
 chat whatever flags it passes. Codex (`--agent codex`, or at
 `OMG_CODEX`) runs as `codex app-server` with your own settings, in the
-`workspace-write` sandbox (`never` approvals by default in `auto`, or
-`on-request` / `untrusted` in `accept-edits` / `ask`); its sandbox can't reach
+`workspace-write` sandbox (`on-request` approvals in `auto` and `accept-edits`, or
+`untrusted` in `ask`, and `never` in `bypass`); its sandbox can't reach
 the engine, so it gets `omg mcp` for this chat, and the same questions come
 to the chat. An agent can't answer a chat's questions. Answering `always`
 holds for the rest of the chat, kept with it, whichever agent asks again: the
@@ -235,26 +246,36 @@ Pi's models, taking the models it lists when none are named; an image one
 ## Canvas
 
 The canvas keeps the old app's files in `.ohmygame/canvas/`, apart from the
-game's own. `omg canvas read` summarizes the canvas, `omg canvas
-edit` changes boards, `omg canvas boards` adds, renames, moves and removes
-them, `omg canvas gen` runs nodes, `omg canvas documents` and `omg canvas
-document` read and change its documents and the main design document agents
-follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gives a frontend one board whole
-(nodes, lines, the files they made, each node's latest run), and from then on
-`canvas.changed` says when the project's canvas files change, whoever changed
-them.
+game's own. `omg canvas read` summarizes the canvas, `omg canvas edit` changes
+boards, `omg canvas boards` adds, renames, moves and removes them, `omg canvas
+import` turns files into typed nodes, `omg canvas gen` runs media nodes in
+dependency order, `omg project design` sets the main Markdown design document
+agents follow (referenced directly by canvas `document` nodes), and `omg gen`
+puts what it makes on a board. `omg canvas board` gives a frontend one board
+whole (nodes, lines, the files they made, each node's latest run), and from
+then on `canvas.changed` says when the project's canvas files change, whoever
+changed them.
 
 ## Browser
 
-The engine runs one headless Chrome (the one playtests find) with its sign-ins
-and cookies in `<home>/browser`, shared by every project, and one tab for each
-project. `omg browser open` opens a page or searches, `omg browser look` reads
-it as an accessibility snapshot whose refs `omg browser act` clicks and types
-into. Downloads go to the system's Downloads folder (`OMG_DOWNLOADS`), and
-the click that started one says where. The Browser panel shows the same tab
-through `/v1/browser-frames` and sends the person's input with `browser_input`;
-`browser.changed` says when the tab opens, goes somewhere or closes. `omg
-browser clear` forgets every sign-in. The tab closes after 10 minutes unused.
+The engine runs one headless Chrome (the one playtests find, with Chromium's
+sandbox enabled where the host supports it) with its sign-ins and cookies in
+`<home>/browser`, shared by every project, and one tab for each project.
+`omg browser open` opens a page (and can bring the Browser panel to the front
+with `--show`), `omg browser look` observes it (including bounded screenshots,
+crops, or multi-frame contact sheets), and `omg browser act` clicks, types,
+scrolls, and navigates by ref while refusing password fields. All three share
+`--snapshot full|compact|none`, `--screenshot`, `--save-as`, `--max-width`,
+`--clip video|x,y,w,h`, and `--ready auto|dom`; `omg mcp` returns verified
+screenshots inline as MCP image blocks alongside their file paths. Downloads go
+to the system's Downloads folder (`OMG_DOWNLOADS`) for human/CLI calls, and to
+`.ohmygame/browser/downloads/` inside an agent chat so sandboxed agents can
+read them (`.ohmygame/browser/` is excluded from project exports). The Browser
+panel shows an open tab through `/v1/browser-frames` (dropping immediately when
+a paired LAN device is revoked) and sends coalesced user input with
+`browser_input`; `browser.changed` reports tab state and `show` requests.
+`omg browser clear --yes` forgets every sign-in (previewing first without
+`--yes`). The browser closes after 10 idle minutes.
 
 ## Exit codes
 

@@ -6,6 +6,7 @@
   border: 0;
   border-radius: var(--radius-md);
   font-weight: var(--weight-medium);
+  text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -46,16 +47,17 @@
 }
 
 .ui-button-primary:not(:disabled):hover {
-  opacity: 0.88;
+  background: color-mix(in srgb, var(--color-ink) 88%, transparent);
 }
 
 .ui-button-primary:not(:disabled):active {
-  opacity: 0.8;
+  background: color-mix(in srgb, var(--color-ink) 80%, transparent);
 }
 
 /* Filled, no outline: a step up from the surface it sits on. */
 .ui-button-secondary {
   background: var(--color-hover);
+  color: var(--color-text);
 }
 
 .ui-button-secondary:not(:disabled):hover {

@@ -1,9 +1,8 @@
 // What agents used, as OhMyGame's Settings › Account shows it (usage-stats.ts): the tokens each turn reported, in
 // every known project's chats, added up by day, project, agent and model. A turn's time runs from the person's
 // message to the agent's end, leaving out what it waited for an answer to a question.
-import type { ChatItem } from "@omg/protocol";
 import { GEN_MEDIA, type MediaUsageRow } from "../generate/usage.ts";
-import { listChats } from "./store.ts";
+import { listChatUsageViews, type ChatUsageItem } from "./store.ts";
 
 export interface UsageTotals {
   input: number;
@@ -51,7 +50,7 @@ export function dayIn(timeZone: string | undefined): (time: Date) => string {
 const MAX_TURN_GAP_MS = 15 * 60_000;
 
 /** Each turn's time: from the message that started it to its usage, less waits for answers and idle/sleep gaps over 15 min. */
-function turnTimes(items: ChatItem[]): Map<string, number> {
+function turnTimes(items: readonly ChatUsageItem[]): Map<string, number> {
   const times = new Map<string, number>();
   let active = 0;
   let last: number | undefined;
@@ -59,7 +58,7 @@ function turnTimes(items: ChatItem[]): Map<string, number> {
   for (const item of items) {
     const at = Date.parse(item.at);
     if (Number.isNaN(at)) continue;
-    if (item.kind === "user") {
+    if (item.kind === "user" && !item.steered) {
       active = 0;
       last = at;
       waiting = false;
@@ -141,15 +140,15 @@ export function usageRows(projects: string[], timeZone?: string): UsageRow[] {
   const day = dayIn(timeZone);
   const rows = new Map<string, UsageRow>();
   for (const project of projects) {
-    for (const chat of listChats(project)) {
+    for (const chat of listChatUsageViews(project)) {
       const times = turnTimes(chat.items);
       for (const item of chat.items) {
-        if (item.kind !== "usage") continue;
+        if (item.kind !== "usage" || !item.usage) continue;
         const at = new Date(item.at);
         if (Number.isNaN(at.getTime())) continue;
         // Turns before agents/models were noted on them count under the chat's current agent/model.
-        const agent = item.agent ?? chat.meta.agent;
-        const model = item.model ?? chat.meta.model ?? "";
+        const agent = item.agent ?? chat.agent;
+        const model = item.model ?? chat.model ?? "";
         const date = day(at);
         const key = JSON.stringify([date, project, agent, model]);
         const row = rows.get(key) ?? rows.set(key, { date, project, agent, model, ...emptyTotals() }).get(key)!;

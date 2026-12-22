@@ -275,6 +275,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
+        Reply::TooLarge(_) => false,
         Reply::Lost(_) => entry.risk == "read",
         Reply::Answer(..) => false,
     };
@@ -305,6 +306,12 @@ fn answer(out: &Output, reply: Reply, risk: &str) -> Result<Exit, CliError> {
             out.engine_error(&body, &args::flag_for_path)
         }),
         Reply::NotSent(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
+        Reply::TooLarge(message) if risk == "read" => Err(CliError::new(Exit::Failed, format!("The engine's answer was too large ({message})."))),
+        Reply::TooLarge(message) => Err(CliError::new(
+            Exit::UnknownOutcome,
+            format!("The engine's answer was too large ({message}). It may or may not have done it; this was not retried."),
+        )
+        .next("check with `omg jobs` before running it again")),
         Reply::Lost(message) if risk == "read" => Err(CliError::new(Exit::Unavailable, format!("Lost the engine's answer: {message}"))),
         Reply::Lost(message) => Err(CliError::new(
             Exit::UnknownOutcome,

@@ -241,6 +241,52 @@ describe("pairing", () => {
     expect((await send(`${second.lan}/v1/catalog`, { headers: { cookie: second.cookie } })).status).toBe(200);
   });
 
+  test("revoking a paired device also drops open custom streaming routes (such as /v1/browser-frames)", async () => {
+    let closedRoute!: () => void;
+    const routeClosed = new Promise<void>((resolve) => (closedRoute = resolve));
+    const routeEngine = await startEngine({
+      home: path.join(home, "lan-route-home"),
+      lanAddress: () => "127.0.0.1",
+      modules: [
+        ({ route }) => {
+          route("hold-stream", async (_url, response) => {
+            response.writeHead(200, { "content-type": "application/octet-stream", "cache-control": "no-store" });
+            response.write("ok");
+            response.on("close", () => closedRoute());
+          });
+          return { stop: async () => {} };
+        },
+      ],
+    });
+    try {
+      const routeLocal = new EngineClient({ url: routeEngine.url, token: routeEngine.token });
+      const pairDevice = async (agent: string) => {
+        const { data } = await routeLocal.run("pair", {});
+        const { url, code } = data as { url: string; code: string };
+        const lan = new URL(url).origin;
+        const paired = await send(`${lan}/v1/pair`, {
+          method: "POST",
+          headers: { "x-omg-web": "1", "user-agent": agent },
+          body: JSON.stringify({ code }),
+        });
+        expect(paired.status).toBe(200);
+        return { lan, cookie: paired.cookie!.split(";")[0]! };
+      };
+      const first = await pairDevice(IPHONE);
+      await pairDevice("Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15");
+      const streamRes = await fetch(`${first.lan}/v1/hold-stream`, { headers: { cookie: first.cookie } });
+      expect(streamRes.status).toBe(200);
+      const reader = streamRes.body!.getReader();
+      await reader.read();
+      await routeLocal.run("device_unpair", { device: "iPhone" });
+      await expect(Promise.race([routeClosed.then(() => "closed"), new Promise((resolve) => setTimeout(() => resolve("timeout"), 1500))])).resolves.toBe("closed");
+      const tail = await reader.read();
+      expect(tail.done).toBe(true);
+    } finally {
+      await routeEngine.close();
+    }
+  });
+
   test("LAN listener auto-stops when codes expire with 0 devices, refreshes changed host IP, and formats IPv6 hosts", async () => {
     expect(formatHost("192.168.1.5", 4399)).toBe("192.168.1.5:4399");
     expect(formatHost("::1", 4399)).toBe("[::1]:4399");
@@ -296,6 +342,55 @@ describe("pairing", () => {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
       rmSync(fakeProfile, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
+
+  test("devices.changed streams on LAN start, pairing, partial removal, and last-device stop", async () => {
+    const seen: { count: number; listening: boolean }[] = [];
+    const controller = new AbortController();
+    const response = await fetch(`${engine.url}/v1/events?since=0`, {
+      headers: { authorization: `Bearer ${engine.token}` },
+      signal: controller.signal,
+    });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    const pump = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (let split = buffer.indexOf("\n\n"); split >= 0; split = buffer.indexOf("\n\n")) {
+            const chunk = buffer.slice(0, split);
+            buffer = buffer.slice(split + 2);
+            if (!chunk.includes("event: devices.changed")) continue;
+            const line = chunk.split("\n").find((each) => each.startsWith("data: "));
+            if (line) seen.push((JSON.parse(line.slice(6)) as { data: { count: number; listening: boolean } }).data);
+          }
+        }
+      } catch {
+        // Stream aborted on cleanup.
+      }
+    })();
+
+    try {
+      await pair();
+      await pair();
+      await local().run("device_unpair", { device: "iPhone" });
+      await local().run("device_unpair", { device: "iPhone 2" });
+      await vi.waitFor(() =>
+        expect(seen).toEqual([
+          { count: 0, listening: true },
+          { count: 1, listening: true },
+          { count: 2, listening: true },
+          { count: 1, listening: true },
+          { count: 0, listening: false },
+        ]),
+      );
+    } finally {
+      controller.abort();
+      await pump;
     }
   });
 });

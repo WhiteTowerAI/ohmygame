@@ -73,8 +73,16 @@ function templatesProblem(build) {
 /** Adds the Web preset the build needs when the project has none; other presets stay. */
 async function ensurePreset(host) {
   const text = await host.read("export_presets.cfg").then((bytes) => new TextDecoder().decode(bytes), () => "");
-  if (/^name="Web"$/m.test(text)) return;
-  const next = Math.max(-1, ...[...text.matchAll(/^\[preset\.(\d+)\]$/gm)].map((match) => Number(match[1]))) + 1;
+  let next = 0;
+  let inPreset = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("[")) {
+      const section = /^\[preset\.(\d+)\]\s*(?:;.*)?$/.exec(line);
+      inPreset = section !== null;
+      if (section) next = Math.max(next, Number(section[1]) + 1);
+    } else if (inPreset && /^name\s*=\s*"Web"\s*(?:;.*)?$/.test(line)) return;
+  }
   const preset = [`[preset.${next}]`, "", `name="${PRESET}"`, 'platform="Web"', "runnable=true", 'export_filter="all_resources"', 'exclude_filter=".ohmygame/*"', `export_path="${WEB_FOLDER}/index.html"`, "", `[preset.${next}.options]`, "", "variant/thread_support=false", ""].join("\n");
   await host.write("export_presets.cfg", `${text.trimEnd()}${text ? "\n\n" : ""}${preset}`);
 }
@@ -199,7 +207,8 @@ async function exportWeb(host) {
   const run = async (own) => {
     const env = own ? homeEnvironment(host) : undefined;
     host.progress("Importing assets");
-    await host.run("godot", ["--headless", "--path", ".", "--import"], { timeoutMs: 300_000, ...(env ? { env } : {}) });
+    const imported = await host.run("godot", ["--headless", "--path", ".", "--import"], { timeoutMs: 300_000, ...(env ? { env } : {}) });
+    if (imported.exitCode !== 0) throw new Error(`Asset import failed (exit ${imported.exitCode}):\n${errorLines(imported.output).join("\n") || imported.output.slice(-3000)}`);
     host.progress("Exporting the web build");
     return host.run("godot", ["--headless", "--path", ".", "--export-release", PRESET, `${WEB_FOLDER}/index.html`], { timeoutMs: 600_000, ...(env ? { env } : {}) });
   };
@@ -212,6 +221,52 @@ async function exportWeb(host) {
   }
   if (result.exitCode !== 0) throw new Error(`The web export failed (exit ${result.exitCode}):\n${errorLines(result.output).join("\n") || result.output.slice(-3000)}`);
   return build;
+}
+
+const RESERVED_RUN_ENV = new Set([
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SYSTEMROOT",
+  "WINDIR",
+  "NODE_OPTIONS",
+  "ELECTRON_RUN_AS_NODE",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "PERL5OPT",
+  "RUBYOPT",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "IFS",
+  "GCONV_PATH",
+  "CDPATH",
+  "VK_DRIVER_FILES",
+  "VK_ADD_DRIVER_FILES",
+  "VK_ICD_FILENAMES",
+  "VK_LAYER_PATH",
+  "VK_ADD_LAYER_PATH",
+  "VK_IMPLICIT_LAYER_PATH",
+  "VK_ADD_IMPLICIT_LAYER_PATH",
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_CONFIG_DIRS",
+  "XDG_DATA_HOME",
+  "XDG_DATA_DIRS",
+]);
+
+/** Validates caller-supplied per-run env overrides, including on older engines that only block OMG_*. */
+function checkRunEnv(env) {
+  if (!env) return undefined;
+  for (const [name, value] of Object.entries(env)) {
+    const upper = name.toUpperCase();
+    if (!name || /[=\0]/.test(name) || upper.startsWith("OMG_") || upper.startsWith("LD_") || upper.startsWith("DYLD_") || RESERVED_RUN_ENV.has(upper)) {
+      throw new Error(`godot run: ${name} can't be set`);
+    }
+    if (typeof value !== "string" || value.includes("\0")) throw new Error(`godot run: ${name} has an invalid value`);
+  }
+  return env;
 }
 
 export default [
@@ -231,7 +286,7 @@ export default [
   {
     name: "run",
     summary: "Run the game headless for some frames and report Godot's errors",
-    description: "Runs the main scene (or --scene) without a window for --frames frames (60 by default, about a second), then reports script, parse and resource errors and the end of Godot's output. Run it after editing scripts or scenes. --args go to the game (OS.get_cmdline_user_args()). --window shows the game in a window instead, for the person to watch.",
+    description: "Runs the main scene (or --scene) without a window for --frames frames (60 by default, about a second), then reports script, parse and resource errors and the end of Godot's output. Run it after editing scripts or scenes. --args go to the game (OS.get_cmdline_user_args()). Use --input to pass env overrides for this run only. --window shows the game in a window instead, for the person to watch.",
     risk: "write",
     scope: "project",
     input: {
@@ -240,15 +295,21 @@ export default [
         scene: { type: "string", description: "A scene to run instead of the main one, as res://path.tscn" },
         frames: { type: "integer", minimum: 1, maximum: 36000, default: 60, description: "Frames to run before quitting" },
         args: { type: "array", items: { type: "string" }, maxItems: 50, description: "Arguments for the game" },
+        env: { type: "object", additionalProperties: { type: "string" }, description: "Game environment variables for this run only. Engine (OMG_*) and loader/runtime variables are reserved." },
         window: { type: "boolean", default: false, description: "Show a window instead of running headless" },
       },
     },
     async run(input, host) {
+      const env = checkRunEnv(input.env);
       const args = [...(input.window ? [] : ["--headless"]), "--path", ".", "--quit-after", String(input.frames), ...(input.scene ? [input.scene] : []), ...(input.args?.length ? ["--", ...input.args] : [])];
-      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000 });
+      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000, ...(env ? { env } : {}) });
       const errors = errorLines(output);
       const tail = output.trim().split("\n").slice(-20).join("\n");
-      const head = errors.length ? `${errors.length} error${errors.length === 1 ? "" : "s"} in ${input.frames} frames (exit ${exitCode}):\n${errors.join("\n")}` : `Ran ${input.frames} frames with no errors (exit ${exitCode}).`;
+      const head = errors.length
+        ? `${errors.length} error${errors.length === 1 ? "" : "s"} in ${input.frames} frames (exit ${exitCode}):\n${errors.join("\n")}`
+        : exitCode !== 0
+          ? `Godot run failed (exit ${exitCode}).`
+          : `Ran ${input.frames} frames with no errors (exit ${exitCode}).`;
       return { text: `${head}${tail ? `\nOutput:\n${tail}` : ""}`, data: { exitCode, errors, output: output.slice(-8000) } };
     },
   },

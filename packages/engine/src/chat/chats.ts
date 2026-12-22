@@ -8,10 +8,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { normalizeProxyUrl, proxyInUse } from "../core/network.ts";
-import { inheritedPath, refreshUserPath } from "../core/process.ts";
+import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
@@ -21,10 +21,11 @@ import { chosenSkillSync, PROJECT_FILE, projectFileText } from "../project/paths
 import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
+import { invalidatePluginAgents } from "./agents.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
-import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
-import { addProjectPermission, clearProjectPermissions, permissionOf, readProjectPermissions } from "./permissions.ts";
+import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChatSummaries, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { addProjectPermission, clearProjectPermissions, mcpToolName, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
 import { parseJson } from "../core/stored.ts";
@@ -32,6 +33,8 @@ import { installedPlugins, MANIFEST, words, wordsIn } from "../plugins/manifest.
 
 /** Context notice delivered to the agent on the turn after an explicit user stop (never shown as visible user text). */
 export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped by the user before finishing.]";
+/** Coalescing interval for ephemeral `chat.helper` SSE progress updates per helper tool item. */
+const HELPER_PROGRESS_THROTTLE_MS = 250;
 
 export const SKILL_LAB_PANEL = "ohmygame/skill-lab";
 export const SKILL_LAB_BASELINE_PANEL = "ohmygame/skill-lab-baseline";
@@ -122,7 +125,7 @@ export interface Outgoing {
   effort?: string;
   /** A speed tier for this turn and later ones (one of the model's `speeds`, or `"standard"`); "default" for the agent's own. */
   speed?: string;
-  context?: string;
+  context?: string | ((usesMcp: boolean) => string);
   canvas?: { name: string; selected: number };
   /** Pending `chat.canvasTold` stamp to commit only once the message is delivered to the agent session. */
   canvasStamp?: CanvasStamp;
@@ -135,6 +138,8 @@ export interface Outgoing {
   document?: string;
   /** A turn in plan mode: the agent plans and changes nothing. */
   plan?: boolean;
+  /** While busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next. */
+  now?: boolean;
 }
 
 interface Waiting extends ChatQueued {
@@ -157,6 +162,8 @@ interface Turn {
   pendingFiles: string[];
   /** Per-turn sha256 cache (`relPath\0size\0mtimeMs` -> hex), populated only on same-size collisions. */
   fileHashes: Map<string, string>;
+  /** Tool item IDs in this turn that currently hold media files, avoiding O(N) scans across thousands of steps. */
+  mediaItems: Set<string>;
   /** The person's message that started it, once added; and the agent's last mark for it. */
   user?: string;
   mark?: string;
@@ -172,6 +179,14 @@ interface Turn {
   unsaved?: boolean;
   /** Active transient retry notice (held in memory & SSE only, never written to `.jsonl`). */
   retrying?: { id: string; key: string };
+  /** Ephemeral live progress for running helper tool items (held in memory & SSE only, never written to `.jsonl`). */
+  helperProgress: Map<string, ChatHelperProgress>;
+  /** Coalesced publish timers for `chat.helper` SSE events, keyed by tool item id. */
+  helperTimers: Map<string, NodeJS.Timeout>;
+  /** Last SSE publish timestamp (epoch ms) per helper tool item id. */
+  helperLastSent: Map<string, number>;
+  /** Latest queued `chat.helper` payload waiting for the throttle window, keyed by tool item id. */
+  helperPending: Map<string, ChatHelperProgress | null>;
   /** Number of transient retry events reported by the driver during this turn. */
   retries: number;
   progress(message: string): void;
@@ -211,6 +226,8 @@ export class Chat {
   readonly keys = new Map<string, string>();
   /** Open questions about publishing, which auto doesn't answer. */
   readonly publishing = new Set<string>();
+  /** Open confirmations requiring explicit human participation (never auto-answered by `auto`, `bypass`, or mode switches). */
+  readonly explicitConfirms = new Set<string>();
   /** Messages sent while the agent was busy, first to go first. */
   queue: Waiting[] = [];
   queued = 0;
@@ -262,7 +279,7 @@ export class Chats {
   readonly #stopForceMs: number;
   readonly #context: ChatContext;
   readonly #chats = new Map<string, Chat>();
-  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[] }>();
+  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
   readonly #limits = new Map<string, AgentLimit[]>();
@@ -301,6 +318,8 @@ export class Chats {
         return;
       }
       if (event.type === "plugin.changed") {
+        invalidatePluginAgents(this.#context.home);
+        this.#evictPluginAgents();
         if ((event.data as { startup?: boolean }).startup) return;
         this.#lastPlugins = this.#pluginInstructions();
         this.#clearCommands();
@@ -314,9 +333,9 @@ export class Chats {
       this.#clearCommands();
       this.#restartAgents();
     });
-    // The person's own instructions reach agents as they start: each starts over, now or after its turn.
+    // Launch-time settings reach agents as they start: each starts over, now or after its turn.
     context.config.onChange((changed) => {
-      if (changed === "chat.instructions") this.#restartAgents();
+      if (changed === "chat.instructions" || changed === "network.proxy" || changed === "network.bypass") this.#restartAgents();
       if (changed === "chat.claude.identifyAsOhMyGame") this.#restartAgents((agent) => agent === "claude");
     });
     this.#unwatch = () => {
@@ -345,11 +364,28 @@ export class Chats {
     }
   }
 
+  /** Drops cached discovery/auth/model/limit state for plugin-contributed agents after a plugin install, removal, or reload. */
+  #evictPluginAgents(): void {
+    const isPluginAgent = (agent: string) => !(agent in this.#builtIn);
+    for (const agent of this.#installed.keys()) if (isPluginAgent(agent)) this.#installed.delete(agent);
+    for (const agent of this.#auth.keys()) if (isPluginAgent(agent)) this.#auth.delete(agent);
+    for (const agent of this.#asking.keys()) if (isPluginAgent(agent)) this.#asking.delete(agent);
+    for (const [agent, entry] of this.#models.entries()) {
+      if (!isPluginAgent(agent)) continue;
+      entry.controller?.abort();
+      this.#models.delete(agent);
+    }
+    for (const agent of this.#limits.keys()) if (isPluginAgent(agent)) this.#limits.delete(agent);
+    for (const agent of this.#limitsAt.keys()) if (isPluginAgent(agent)) this.#limitsAt.delete(agent);
+    for (const agent of this.#limitsAsked.keys()) if (isPluginAgent(agent)) this.#limitsAsked.delete(agent);
+  }
+
   /** An agent's program changed: drop its cached auth, models, limits and commands, and restart its processes. */
   programChanged(agent: string): void {
     this.#installed.delete(agent);
     this.#auth.delete(agent);
     this.#asking.delete(agent);
+    this.#models.get(agent)?.controller?.abort();
     this.#models.delete(agent);
     this.#limits.delete(agent);
     this.#limitsAt.delete(agent);
@@ -398,7 +434,8 @@ export class Chats {
     const known = this.#installed.get(agent);
     const pathNow = inheritedPath();
     if (!again && known && known.path === pathNow && Date.now() - known.at < 2_000) return known.value;
-    const value = this.#drivers[agent]?.installed?.() ?? true;
+    const driver = this.#drivers[agent];
+    const value = driver ? (driver.installed?.() ?? true) : false;
     this.#installed.set(agent, { at: Date.now(), path: pathNow, value });
     return value;
   }
@@ -413,7 +450,10 @@ export class Chats {
    */
   async auth(agent: string): Promise<import("./driver.ts").AgentAuth | undefined> {
     const driver = this.#drivers[agent];
-    if (!driver?.auth) return undefined;
+    if (!driver?.auth) {
+      const recorded = this.#auth.get(agent)?.value;
+      return recorded?.signedIn === false ? recorded : undefined;
+    }
     if (!this.installed(agent)) {
       await refreshUserPath();
       if (!this.installed(agent, true)) return undefined;
@@ -481,7 +521,15 @@ export class Chats {
    * project and nothing kept: a plugin's `ai_answer`.
    */
   async answerOnce(prompt: string, options: { agent?: string; signal: AbortSignal }): Promise<{ agent: string; text: string }> {
-    const agent = options.agent ?? this.defaultAgent;
+    let agent = options.agent ?? this.defaultAgent;
+    if (!options.agent && (!agent || !this.#drivers[agent]?.answer)) {
+      const hidden = this.hidden;
+      const shown = this.agents.filter((each) => !hidden.has(each) && this.#drivers[each]?.answer);
+      const order = [...shown.filter((each) => each !== "pi"), ...shown.filter((each) => each === "pi")];
+      const pick = (list: string[]) => list.find((each) => this.installed(each) && !this.signedOut(each)) ?? list.find((each) => this.installed(each));
+      const fallback = pick(order) ?? pick(this.agents.filter((each) => hidden.has(each) && this.#drivers[each]?.answer));
+      if (fallback) agent = fallback;
+    }
     const driver = this.#driver(agent);
     if (!driver.answer) {
       const can = this.agents.filter((each) => this.#drivers[each]?.answer && this.installed(each)).map((each) => this.#drivers[each]!.title);
@@ -493,14 +541,14 @@ export class Chats {
 
   /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
   list(project: string, archived = false, panel?: string): ChatSummary[] {
-    const stored = listChats(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
+    const stored = listChatSummaries(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
     return stored.filter((chat) => !!chat.archivedAt === archived && chat.panel === panel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */
   find(project: string, id?: string): Chat | undefined {
     if (id === undefined) {
-      const latest = listChats(project).find((chat) => !chat.meta.archived && !chat.meta.panel);
+      const latest = listChatSummaries(project).find((chat) => !chat.meta.archived && !chat.meta.panel);
       return latest && this.find(project, latest.meta.id);
     }
     const known = this.#chats.get(key(project, id));
@@ -552,12 +600,12 @@ export class Chats {
     chat.meta.auto = auto;
     appendMeta(chat.project, chat.meta.id, { permission: mode, auto });
     chat.agent?.session.setPermission?.(mode);
-    // Open questions allowed under the new mode are answered at once, except during read-only plan turns.
+    // Open questions allowed under the new mode are answered at once, except during read-only plan turns or explicit prompts.
     if (!chat.turn?.plan) {
       if (mode === "bypass") {
-        for (const [id, resolve] of chat.confirms) this.#answer(chat, id, "yes", resolve);
+        for (const [id, resolve] of chat.confirms) if (!chat.explicitConfirms.has(id)) this.#answer(chat, id, "yes", resolve);
       } else if (mode === "auto") {
-        for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id)) this.#answer(chat, id, "yes", resolve);
+        for (const [id, resolve] of chat.confirms) if (!chat.publishing.has(id) && !chat.explicitConfirms.has(id)) this.#answer(chat, id, "yes", resolve);
       }
     }
     this.#changed(chat);
@@ -573,15 +621,18 @@ export class Chats {
     return readProjectPermissions(this.#context.home, project);
   }
 
-  /** Clears all project-scoped fallback "always allow" rules (and each open chat's in-memory set in that project). */
+  /** Clears all project-scoped fallback "always allow" rules, in-memory chat sets, and native session grants for `project`. */
   clearProjectPermissions(project: string): void {
+    let cleared = readProjectPermissions(this.#context.home, project).length > 0;
     clearProjectPermissions(this.#context.home, project);
     for (const chat of this.#chats.values()) {
       if (chat.project === project && chat.allowed.size) {
+        cleared = true;
         chat.allowed.clear();
         appendMeta(chat.project, chat.meta.id, { allowed: [] });
       }
     }
+    if (cleared) this.#restartAgents((_agent, chatProject) => chatProject === project);
   }
 
   rename(chat: Chat, title: string): void {
@@ -611,11 +662,16 @@ export class Chats {
     this.#changed(chat, true);
   }
 
+  /** Resolves per-message hidden context for the agent actually receiving `message`. */
+  #resolveContext(chat: Chat, message: Outgoing): string {
+    return typeof message.context === "function" ? message.context(Boolean(this.#drivers[chat.meta.agent]?.usesMcp)) : (message.context ?? "");
+  }
+
   /** What OhMyGame tells the chat's agent, with the person's own instructions, and what else it gets (Skills, MCP servers). */
   instructions(chat: Chat): { agent: string; instructions?: string; own?: string; skills: string[]; mcp: string[] } {
     const own = this.#ownInstructions();
-    const plugins = this.#pluginInstructions(chat.project);
     const driver = this.#drivers[chat.meta.agent];
+    const plugins = this.#pluginInstructions(chat.project, driver?.usesMcp);
     const base = [driver?.instructions, plugins].filter(Boolean).join("\n\n") || undefined;
     return {
       agent: driver?.title ?? chat.meta.agent,
@@ -637,7 +693,7 @@ export class Chats {
    * (starred in ohmygame.json or open as a panel), listing the rest by bare name so unstarred plugins stay discoverable
    * without bloating every turn.
    */
-  #pluginInstructions(project?: string): string | undefined {
+  #pluginInstructions(project?: string, usesMcp = false): string | undefined {
     const installed = installedPlugins(this.#context.home);
     if (!installed.length) return undefined;
     const byPlugin = new Map<string, string[]>();
@@ -645,7 +701,7 @@ export class Chats {
       if (entry.provides || entry.agents === false || entry.risk === "secret") continue;
       const [group, ...rest] = entry.command;
       if (!group || !rest.length) continue;
-      (byPlugin.get(group) ?? byPlugin.set(group, []).get(group)!).push(rest.join(" "));
+      (byPlugin.get(group) ?? byPlugin.set(group, []).get(group)!).push(usesMcp ? mcpToolName(entry.command) : rest.join(" "));
     }
     const active = project ? activeProjectPlugins(this.#context.home, project) : undefined;
     const detailed: string[] = [];
@@ -668,11 +724,14 @@ export class Chats {
       detailed.push(`${name} (${commands.join(", ")}${about ? ` — ${about}` : ""})`);
     }
     if (!detailed.length && !library.length) return undefined;
-    if (!active) return `Installed plugins: ${detailed.join("; ")}. Run \`omg <plugin>\` for details, \`omg plugin list\` for all plugins, or \`omg panels\` for open plugin panels.`;
+    const tail = usesMcp
+      ? "Call these via the ohmygame MCP tools (`plugin_list` for all plugins, `panels` for open plugin panels)."
+      : "Run `omg <plugin>` for details, `omg plugin list` for all plugins, or `omg panels` for open plugin panels.";
+    if (!active) return `Installed plugins: ${detailed.join("; ")}. ${tail}`;
     const parts: string[] = [];
     if (detailed.length) parts.push(`Project plugins: ${detailed.join("; ")}.`);
     if (library.length) parts.push(`${detailed.length ? "Other installed plugins" : "Installed plugins"}: ${library.join(", ")}.`);
-    parts.push("Run `omg <plugin>` for details, `omg plugin list` for all plugins, or `omg panels` for open plugin panels.");
+    parts.push(tail);
     return parts.join(" ");
   }
 
@@ -718,15 +777,24 @@ export class Chats {
   }
 
   /** The agent's models, asked once in a while: listing starts the agent's program. Hidden models and disabled providers are omitted unless `all` is true; `refresh` bypasses the cache. */
-  async models(agent: string, all = false, refresh = false): Promise<ChatModel[]> {
+  async models(agent: string, all = false, refresh = false, signal?: AbortSignal): Promise<ChatModel[]> {
+    if (signal?.aborted) throw abortError(signal);
     const driver = this.#driver(agent);
     const previous = this.#models.get(agent);
     let known = previous;
+    const dropFailed = (entry: NonNullable<typeof known>) => {
+      if (this.#models.get(agent) !== entry) return;
+      if (entry.resolved) this.#models.set(agent, { at: 0, models: Promise.resolve(entry.resolved), resolved: entry.resolved });
+      else this.#models.delete(agent);
+    };
     if (refresh || !known || Date.now() - known.at >= MODELS_TTL_MS) {
-      const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
-      const entry: { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[] } = {
+      const controller = new AbortController();
+      const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: controller.signal });
+      const entry: { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number } = {
         at: Date.now(),
         models,
+        controller,
+        waiters: 0,
         ...(previous?.resolved ? { resolved: previous.resolved } : {}),
       };
       known = entry;
@@ -735,16 +803,47 @@ export class Chats {
       models.then(
         (list) => {
           entry.resolved = list;
+          entry.controller = undefined;
+          // Listing succeeded: clear any stale runtime signed-out flag on drivers without a dedicated auth probe.
+          if (!driver.auth && this.#auth.get(agent)?.value?.signedIn === false) this.#auth.delete(agent);
         },
         () => {
-          if (this.#models.get(agent) === entry) {
-            if (previous?.resolved) this.#models.set(agent, { at: 0, models: Promise.resolve(previous.resolved), resolved: previous.resolved });
-            else this.#models.delete(agent);
-          }
+          entry.controller = undefined;
+          dropFailed(entry);
         },
       );
     }
-    return this.#visibleModels(driver, await known.models, all);
+    if (!known.controller) return this.#visibleModels(driver, await known.models, all);
+    known.waiters = (known.waiters ?? 0) + 1;
+    let decremented = false;
+    const release = () => {
+      if (decremented) return;
+      decremented = true;
+      known.waiters = Math.max(0, (known.waiters ?? 1) - 1);
+    };
+    let onAbort: (() => void) | undefined;
+    try {
+      const list = signal
+        ? await Promise.race([
+            known.models,
+            new Promise<never>((_resolve, reject) => {
+              onAbort = () => {
+                release();
+                if ((known.waiters ?? 0) === 0 && known.controller) {
+                  known.controller.abort();
+                  dropFailed(known);
+                }
+                reject(abortError(signal));
+              };
+              signal.addEventListener("abort", onAbort, { once: true });
+            }),
+          ])
+        : await known.models;
+      return this.#visibleModels(driver, list, all);
+    } finally {
+      if (onAbort && signal) signal.removeEventListener("abort", onAbort);
+      release();
+    }
   }
 
   /** Models last listed for `agent`, without spawning its program (stale entries still apply). */
@@ -853,12 +952,30 @@ export class Chats {
     // A message to an archived chat brings it back.
     if (chat.meta.archived) await this.archive(chat, false);
     if (chat.turn || chat.settling || chat.handoff || chat.queue.length) {
-      // Sent now into the turn running (`sendNow`): it ends with that turn.
-      const sent = await this.#wait(chat, message, progress, signal, placed);
-      if (sent) {
+      let into: Promise<TurnResult> | undefined;
+      if (message.now) {
+        const steered = await this.#trySteer(chat, message);
+        if (steered) {
+          this.onClearLimit?.(chat);
+          placed?.();
+          progress("Sent into the turn: the agent reads it after its current step.");
+          into = steered.into;
+        } else if (signal.aborted) {
+          throw new EngineError("failed", "Cancelled before it was sent.");
+        }
+      }
+      if (!into && (chat.turn || chat.settling || chat.handoff || chat.queue.length)) {
+        // Sent now into the turn running (`sendNow`): it ends with that turn.
+        into = (await this.#wait(chat, message, progress, signal, placed, { front: Boolean(message.now) }))?.into;
+      }
+      if (into) {
+        if (signal.aborted) {
+          this.stop(chat);
+          return into;
+        }
         const stop = () => this.stop(chat);
         signal.addEventListener("abort", stop, { once: true });
-        return sent.into.finally(() => signal.removeEventListener("abort", stop));
+        return into.finally(() => signal.removeEventListener("abort", stop));
       }
     }
     try {
@@ -918,10 +1035,16 @@ export class Chats {
         toolStarted: new Map(),
         pendingFiles: [],
         fileHashes: new Map(),
+        mediaItems: new Set(),
+        helperProgress: new Map(),
+        helperTimers: new Map(),
+        helperLastSent: new Map(),
+        helperPending: new Map(),
         retries: 0,
         progress,
         done: (error) => {
           clearTimeout(chat.turn?.stopTimer);
+          this.#clearAllHelperProgress(chat);
           chat.turn = undefined;
           resolve({ items: [...items.values()], ...(error ? { error } : {}) });
         },
@@ -964,7 +1087,7 @@ export class Chats {
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
     // A session started again without the conversation (chat_edit) is told it with the first message;
     // keep slash control commands (`/compact`, `/review`, …) clean without consuming handoff.
-    const control = isSlashControlCommand(text);
+    const control = isSlashControlCommand(text, chat.meta.agent);
     const handoff = control ? "" : (chat.meta.handoff ?? "");
     if (handoff) {
       chat.meta.handoff = null;
@@ -990,7 +1113,7 @@ export class Chats {
         const interrupted = !control && Boolean(chat.meta.interrupted);
         if (interrupted) this.#clearInterrupted(chat);
         const interruptedNote = interrupted ? (text ? `\n\n${INTERRUPTED_NOTICE}` : INTERRUPTED_NOTICE) : "";
-        agent.session.send({ text: text + interruptedNote + (message.context ?? "") + handoff, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
+        agent.session.send({ text: text + interruptedNote + this.#resolveContext(chat, message) + handoff, rawText: text, images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(chat.meta.model ? { model: chat.meta.model } : {}), ...(chat.meta.effort ? { effort: chat.meta.effort } : {}), ...(chat.meta.speed ? { speed: chat.meta.speed } : {}), permission: permissionOf(chat.meta), ...(message.plan ? { plan: true } : {}) });
         if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
         // Stopped while the files were noted: the agent had nothing to stop then, so it is stopped now it has the message.
         if (signal.aborted || chat.turn?.stopWanted) this.stop(chat);
@@ -1021,10 +1144,16 @@ export class Chats {
 
   /**
    * Waits in the queue until the turns before end; throws when taken out or cancelled first. Resolves with the
-   * result of the turn it was sent into instead, when it was (`sendNow`).
+   * result of the turn it was sent into instead, when it was (`sendNow`). With `front`, jumps to the head of the queue
+   * and stops the active turn so it goes next.
    */
-  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<{ into: Promise<TurnResult> } | undefined> {
+  #wait(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void, options?: { front?: boolean }): Promise<{ into: Promise<TurnResult> } | undefined> {
     return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        placed?.();
+        reject(new EngineError("failed", "Cancelled before it was sent."));
+        return;
+      }
       const waiting: Waiting = {
         id: `q${++chat.queued}`,
         text: message.text,
@@ -1038,7 +1167,7 @@ export class Chats {
           if (go === true) resolve(undefined);
           // Wrapped: a promise resolved with a promise would wait for it.
           else if (go) resolve({ into: go });
-          else reject(new EngineError("failed", "Taken out of the queue before it was sent."));
+          else reject(new EngineError("failed", "Taken out of the queue before it was sent.", { reason: "unqueued" }));
         },
       };
       const cancel = () => {
@@ -1047,11 +1176,18 @@ export class Chats {
         reject(new EngineError("failed", "Cancelled before it was sent."));
       };
       signal.addEventListener("abort", cancel, { once: true });
-      chat.queue.push(waiting);
+      if (options?.front) chat.queue.unshift(waiting);
+      else chat.queue.push(waiting);
       this.onClearLimit?.(chat);
       placed?.();
       this.#publishQueue(chat);
-      progress(`Queued as ${waiting.id}: it goes when ${chat.queue.length === 1 ? "the agent's turn ends" : "the messages before it are done"} (omg chat unqueue ${waiting.id} --chat ${chat.meta.id} takes it out).`);
+      if (options?.front) {
+        progress(`Stopping the turn; ${waiting.id} goes next.`);
+        if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
+        else this.stop(chat);
+      } else {
+        progress(`Queued as ${waiting.id}: it goes when ${chat.queue.length === 1 ? "the agent's turn ends" : "the messages before it are done"} (omg chat unqueue ${waiting.id} --chat ${chat.meta.id} takes it out).`);
+      }
     });
   }
 
@@ -1084,18 +1220,13 @@ export class Chats {
   }
 
   /**
-   * Sends a queued message now. An agent that reads messages between its steps (`steer`) gets it in the turn
-   * running; otherwise it moves to the front and the turn stops, so it goes as soon as the agent stops.
+   * Attempts to inject `message` into the active turn via the driver's `steer` hook.
+   * Returns `{ into }` (wrapped so `async` does not unwrap `turn.whole`) when accepted, or `undefined` when it must run as its own turn.
    */
-  async sendNow(chat: Chat, id: string): Promise<{ queued: ChatQueued; steered: boolean }> {
-    const index = chat.queue.findIndex((waiting) => waiting.id === id);
-    if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
-    const [waiting] = chat.queue.splice(index, 1);
-    this.#publishQueue(chat);
+  async #trySteer(chat: Chat, message: Outgoing): Promise<{ into: Promise<TurnResult> } | undefined> {
     const turn = chat.turn;
     const session = chat.agent?.session;
     // A slash command, a message in plan mode, or one that switches agent/model/effort/speed or saves a Skill, makes a turn of its own.
-    const { message } = waiting!;
     const canSteer = Boolean(
       turn &&
         !turn.stopWanted &&
@@ -1108,23 +1239,62 @@ export class Chats {
         !message.speed &&
         !(message.agent && message.agent !== chat.meta.agent),
     );
-    if (canSteer && turn && session?.steer) {
-      const images = message.images ?? [];
-      let recorded = false;
-      const record = () => {
-        if (recorded || chat.turn !== turn) return;
-        recorded = true;
-        this.#flush(chat);
-        this.#add(chat, { kind: "user", text: message.text, ...(waiting!.images ? { images: waiting!.images } : {}), ...(waiting!.files ? { files: waiting!.files } : {}), ...(waiting!.folders ? { folders: waiting!.folders } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.document ? { document: message.document } : {}), steered: true });
-      };
-      // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
-      const steered = await session.steer({ text: message.text + (message.context ?? ""), images, ...(message.files?.length ? { files: message.files } : {}), ...(message.folders?.length ? { folders: message.folders } : {}) }, record).catch(() => false);
-      if (recorded || (steered && chat.turn === turn)) {
-        if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
-        record();
-        waiting!.release(turn.whole);
-        return { queued: queuedOf(waiting!), steered: true };
-      }
+    if (!canSteer || !turn || !session?.steer) return undefined;
+    const images = message.images ?? [];
+    const files = message.files ?? [];
+    const folders = message.folders ?? [];
+    const shownImages = images.length ? images.map((file) => relativeTo(chat.project, file)) : undefined;
+    const shownFiles = files.length ? files.map((file) => relativeTo(chat.project, file)) : undefined;
+    const shownFolders = folders.length ? folders.map((folder) => shownPath(chat.project, folder)) : undefined;
+    let recorded = false;
+    const record = () => {
+      if (recorded || chat.turn !== turn) return;
+      recorded = true;
+      this.#flush(chat);
+      this.#add(chat, {
+        kind: "user",
+        text: message.text,
+        ...(shownImages ? { images: shownImages } : {}),
+        ...(shownFiles ? { files: shownFiles } : {}),
+        ...(shownFolders ? { folders: shownFolders } : {}),
+        ...(message.canvas ? { canvas: message.canvas } : {}),
+        ...(message.elements ? { elements: message.elements } : {}),
+        ...(message.document ? { document: message.document } : {}),
+        steered: true,
+      });
+    };
+    // The reply and the turn's later events can arrive in one read: record at the reply, before those events run.
+    const steered = await session
+      .steer(
+        {
+          text: message.text + this.#resolveContext(chat, message),
+          images,
+          ...(files.length ? { files } : {}),
+          ...(folders.length ? { folders } : {}),
+        },
+        record,
+      )
+      .catch(() => false);
+    if (!recorded && !(steered && chat.turn === turn)) return undefined;
+    if (message.canvasStamp) chat.canvasTold = message.canvasStamp;
+    record();
+    // Wrapped: resolving an async function directly with `turn.whole` would wait for the turn to finish.
+    return { into: turn.whole };
+  }
+
+  /**
+   * Sends a queued message now. An agent that reads messages between its steps (`steer`) gets it in the turn
+   * running; otherwise it moves to the front and the turn stops, so it goes as soon as the agent stops.
+   */
+  async sendNow(chat: Chat, id: string): Promise<{ queued: ChatQueued; steered: boolean }> {
+    const index = chat.queue.findIndex((waiting) => waiting.id === id);
+    if (index < 0) throw new EngineError("not_found", `Chat ${chat.meta.id} has no queued message ${id}; \`omg chat show\` lists them.`);
+    const [waiting] = chat.queue.splice(index, 1);
+    this.#publishQueue(chat);
+    const steered = await this.#trySteer(chat, waiting!.message);
+    if (steered) {
+      waiting!.release(steered.into);
+      return { queued: queuedOf(waiting!), steered: true };
     }
     if (waiting!.cancelled) {
       if (!chat.turn && !chat.settling && !chat.handoff) this.#next(chat);
@@ -1361,18 +1531,21 @@ export class Chats {
     conflicts: "keep" | "overwrite" | undefined,
     progress: (message: string) => void,
     signal: AbortSignal,
-    overrides: Pick<Outgoing, "plan" | "model" | "effort" | "speed"> = {},
+    overrides: Pick<Outgoing, "agent" | "plan" | "model" | "effort" | "speed"> = {},
   ): Promise<TurnResult> {
     const folded = foldedItems(chat.items.values());
     const item = chat.items.get(id);
     if (item?.kind !== "user" || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no message ${id} to go back to; \`omg chat show\` lists them.`);
     this.#mustBeFree(chat);
+    const switching = Boolean(overrides.agent && overrides.agent !== chat.meta.agent);
+    if (switching) this.#driver(overrides.agent);
     const visible = [...chat.items.values()].filter((each) => !folded.has(each.id));
     for (const changes of visible.filter((each) => Number(each.id) > Number(id) && each.kind === "changes" && !each.undone).reverse()) await this.undo(chat, changes.id, "undo", conflicts);
     await this.#closeAgent(chat);
     const earlier = visible.filter((each) => Number(each.id) < Number(id));
     // A message not noted as starting a turn (sent into one, or before turns were noted) has no point to fork at.
-    const from = chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) } : {};
+    // When switching agents at the rewind point, #switchAgent builds the fresh handoff for the new agent instead.
+    const from = switching ? {} : chat.turns.has(id) ? this.#carryOn(chat, earlier, id) : earlier.some((each) => each.kind === "user") ? { handoff: handoffOf(earlier, WENT_BACK, AS_THEN, this.#who(chat)) } : {};
     chat.meta.session = null;
     chat.meta.fork = from.fork ?? null;
     chat.meta.handoff = from.handoff ?? null;
@@ -1386,7 +1559,8 @@ export class Chats {
     const images = (item.images ?? []).map((file) => path.join(chat.project, file));
     const files = (item.files ?? []).map((file) => path.join(chat.project, file));
     const folders = (item.folders ?? []).map((folder) => path.resolve(chat.project, folder));
-    const plan = overrides.plan !== undefined ? overrides.plan : Boolean(item.plan);
+    const targetPlans = Boolean(this.#drivers[overrides.agent ?? chat.meta.agent]?.plans);
+    const plan = overrides.plan !== undefined ? overrides.plan : Boolean(item.plan) && targetPlans;
     const result = await this.send(
       chat,
       {
@@ -1394,6 +1568,7 @@ export class Chats {
         images,
         ...(files.length ? { files } : {}),
         ...(folders.length ? { folders } : {}),
+        ...(switching ? { agent: overrides.agent } : {}),
         ...(plan ? { plan: true } : {}),
         ...(overrides.model ? { model: overrides.model } : {}),
         ...(overrides.effort ? { effort: overrides.effort } : {}),
@@ -1523,11 +1698,11 @@ export class Chats {
    * again: the entry, or what the agent's request does exactly (`DriverSink.confirm`). "Always" holds for the rest of
    * the chat, whatever the agent, and the chat answers it from then on: agents are only ever told yes for this once.
    */
-  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep; publishes?: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
-    const key = request.always ? request.key : undefined;
+  ask(chat: Chat, request: { title: string; detail?: string; always: boolean; key?: string; step?: ChatStep; publishes?: boolean; explicit?: boolean }, signal?: AbortSignal): Promise<ChatAnswer> {
+    const key = request.always && !request.explicit ? request.key : undefined;
     if (!chat.turn || signal?.aborted) return Promise.resolve("no");
-    // Plan mode is read-only: never auto-approve spending, publishing, or saved grants during a plan turn.
-    if (!chat.turn.plan) {
+    // Plan mode is read-only, and explicit prompts (e.g. MCP elicitations) always require direct human confirmation.
+    if (!chat.turn.plan && !request.explicit) {
       if (key && (chat.allowed.has(key) || readProjectPermissions(this.#context.home, chat.project).includes(key))) return Promise.resolve("always");
       const mode = permissionOf(chat.meta);
       if (mode === "bypass" || (mode === "auto" && !request.publishes)) {
@@ -1542,6 +1717,7 @@ export class Chats {
     chat.turn.progress(`Waiting for a yes: ${request.title} (omg chat answer ${item.id} yes --chat ${chat.meta.id})`);
     if (key) chat.keys.set(item.id, key);
     if (request.publishes) chat.publishing.add(item.id);
+    if (request.explicit) chat.explicitConfirms.add(item.id);
     return new Promise<ChatAnswer>((resolve) => {
       chat.confirms.set(item.id, resolve);
       signal?.addEventListener("abort", () => chat.confirms.has(item.id) && this.#answer(chat, item.id, "no", resolve), { once: true });
@@ -1571,14 +1747,14 @@ export class Chats {
   }
 
   /** The agent's questions with choices, during a turn; undefined when there is no turn, or it ends first. */
-  askQuestions(chat: Chat, questions: ChatQuestion[], options?: { async?: boolean }): Promise<ChatQuestionAnswers | undefined> {
+  askQuestions(chat: Chat, questions: ChatQuestion[], options?: { async?: boolean; explicit?: boolean }): Promise<ChatQuestionAnswers | undefined> {
     if (!chat.turn) return Promise.resolve(undefined);
     this.#clearRetrying(chat);
     this.#flush(chat);
     // The chat.answerAfter setting (default 5 min): each question's one recommended option, picked once no one has answered in time.
     const configured = this.#context.config.get("chat.answerAfter").value;
     const after = configured === "off" ? 0 : Number(configured ?? 300) * 1000;
-    const picks = !options?.async && after ? recommended(questions) : undefined;
+    const picks = !options?.async && !options?.explicit && after ? recommended(questions) : undefined;
     const item = this.#add(chat, { kind: "questions", questions, ...(picks ? { answerAt: new Date(Date.now() + after).toISOString() } : {}) });
     if (picks) {
       const timer = setTimeout(() => chat.questions.has(item.id) && this.#answerQuestions(chat, item.id, picks, true), after);
@@ -1693,11 +1869,12 @@ export class Chats {
 
   #hasVanishedTurnMedia(chat: Chat): boolean {
     const turn = chat.turn;
-    if (!turn) return false;
-    for (const item of turn.items.values()) {
-      if (item.kind !== "tool" || !item.files?.length) continue;
+    if (!turn || turn.mediaItems.size === 0) return false;
+    for (const id of turn.mediaItems) {
+      const item = turn.items.get(id);
+      if (!item || item.kind !== "tool" || !item.files?.length) continue;
       for (const file of item.files) {
-        if (!statSync(path.join(chat.project, file), { throwIfNoEntry: false })?.isFile()) return true;
+        if (!mediaFileStat(path.join(chat.project, file))) return true;
       }
     }
     return false;
@@ -1705,26 +1882,25 @@ export class Chats {
 
   /**
    * Prunes vanished media files and deduplicates identical copies (e.g. `--save-as` or `cp` from `.ohmygame/media/`
-   * into `assets/`) across the active turn's tool items. Saves any earlier items whose `files` changed and returns
-   * the reconciled `draft` (if given) so the caller saves `draft` once.
+   * into `assets/`) across the active turn's media-bearing tool items. Saves any earlier items whose `files` changed
+   * and returns the reconciled `draft` (if given) so the caller saves `draft` once.
    */
   #reconcileTurnMedia(chat: Chat, draft?: ToolChatItem): ToolChatItem | undefined {
     const turn = chat.turn;
     if (!turn) return draft;
+    if (turn.mediaItems.size === 0 && !draft?.files?.length) return draft;
     const tools: ToolChatItem[] = [];
     let sawDraft = false;
-    let anyFiles = false;
-    for (const item of turn.items.values()) {
-      if (item.kind !== "tool") continue;
+    for (const id of turn.mediaItems) {
+      const item = turn.items.get(id);
+      if (!item || item.kind !== "tool") continue;
       const current = draft && item.id === draft.id ? ((sawDraft = true), draft) : item;
-      if (current.files?.length) anyFiles = true;
       tools.push(current);
     }
-    if (draft && !sawDraft) {
-      if (draft.files?.length) anyFiles = true;
+    if (draft && !sawDraft && draft.files?.length) {
       tools.push(draft);
     }
-    if (!anyFiles) return draft;
+    if (!tools.length) return draft;
     const kept = reconcileMediaFiles(
       chat.project,
       tools.map((item) => ({ id: item.id, files: item.files ?? [] })),
@@ -1733,9 +1909,15 @@ export class Chats {
     for (const item of tools) {
       if (draft && item.id === draft.id) continue;
       const nextFiles = kept.get(item.id) ?? [];
+      if (nextFiles.length) turn.mediaItems.add(item.id);
+      else turn.mediaItems.delete(item.id);
       if (!sameStringList(item.files, nextFiles)) this.#save(chat, withFiles(item, nextFiles));
     }
-    return draft ? withFiles(draft, kept.get(draft.id) ?? []) : undefined;
+    if (!draft) return undefined;
+    const draftFiles = kept.get(draft.id) ?? [];
+    if (draftFiles.length) turn.mediaItems.add(draft.id);
+    else turn.mediaItems.delete(draft.id);
+    return withFiles(draft, draftFiles);
   }
 
   /** Non-empty when a chat in `project` is actively running and blocks folder rename/forget. */
@@ -1766,6 +1948,7 @@ export class Chats {
   #answer(chat: Chat, id: string, answer: ChatAnswer, resolve: (answer: ChatAnswer) => void): ChatItem {
     chat.confirms.delete(id);
     const wasPublishing = chat.publishing.delete(id);
+    chat.explicitConfirms.delete(id);
     const key = chat.keys.get(id);
     chat.keys.delete(id);
     const item = this.#change(chat, id, (item) => ({ ...item, answer }) as ChatItem);
@@ -1790,7 +1973,7 @@ export class Chats {
     const tools = new Set<string>();
     for (const entry of this.#context.catalog.document().entries) {
       if (entry.agents === false) continue;
-      tools.add(entry.command.join("_").replace(/-/g, "_"));
+      tools.add(mcpToolName(entry.command));
     }
     return tools;
   }
@@ -1829,7 +2012,7 @@ export class Chats {
       chat.designTold = undefined;
       appendMeta(chat.project, chat.meta.id, { session: null, fork: null, handoff });
     };
-    const fallbackHandoff = pendingRestore && !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
+    const fallbackHandoff = !chat.meta.handoff ? () => this.#handoffForLostResume(chat) ?? "" : undefined;
     let session: DriverSession;
     const labRun = isSkillLabPanel(chat.meta.panel) && Boolean(chosenSkillSync(chat.project));
     const runCwd = labRun ? ensureSkillSandbox(chat.project) : chat.project;
@@ -1869,8 +2052,13 @@ export class Chats {
         if (!visible) return;
         this.#clearRetrying(chat);
         if (!chat.open.has(id)) {
-          chat.open.set(id, "");
-          this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          const existing = chat.items.get(id);
+          if (existing?.kind === "agent") {
+            chat.open.set(id, existing.text);
+          } else {
+            chat.open.set(id, "");
+            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          }
         }
         const before = chat.open.get(id)!;
         const text = before + visible;
@@ -1899,33 +2087,88 @@ export class Chats {
         chat.turn.retries++;
         this.#flush(chat);
         const id = ours(item);
-        const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: message, about: "retrying" };
+        const safe = redactDiagnosticText(message, 500, activeProxySecrets(activeProxyRaw())) ?? message;
+        const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: safe, about: "retrying" };
         chat.turn.retrying = { id, key: item };
         // Transient notice: emitted on SSE and held in memory while retrying, never written to `.jsonl`.
         this.#publishItem(chat, this.#remember(chat, note));
-        chat.turn.progress(oneLine(message, 80));
+        chat.turn.progress(oneLine(safe, 80));
       },
       tool: (item, title, status, detail, step) => {
         if (!live()) return;
-        this.#clearRetrying(chat);
-        this.#flush(chat);
         const id = ours(item);
-        if (status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
-        const started = chat.turn?.toolStarted.get(id);
-        if (status !== "running") chat.turn?.toolStarted.delete(id);
         const existing = chat.items.get(id);
-        const receipt = status !== "running" && detail && generationReceipt(step, detail);
+        const upgradingLaunchHelper =
+          existing?.kind === "tool" &&
+          existing.step?.action === "helper" &&
+          (existing.step.helper?.mode === "launch" || existing.step.name === "start") &&
+          step?.action === "helper" &&
+          step.helper?.mode === "tracked";
+        // Once a non-generation tool has settled, a late or reordered `running` tick must never resurrect it or clear its detail,
+        // except when a launch-only background helper upgrades into a tracked lifecycle (`task_started`).
+        if (existing?.kind === "tool" && !existing.generation && existing.status !== "running" && status === "running" && !upgradingLaunchHelper) return;
+        // Never let a trailing `done` update downgrade an already-confirmed failure on a non-generation tool.
+        if (existing?.kind === "tool" && !existing.generation && existing.status === "failed" && status === "done") return;
+        const late = Boolean(existing && (!chat.turn || !chat.turn.items.has(id)));
+        if (!late && status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
+        const started = !late ? chat.turn?.toolStarted.get(id) : undefined;
+        if (!late && status !== "running") chat.turn?.toolStarted.delete(id);
+        const liveHelper = !late ? chat.turn?.helperProgress.get(id) : undefined;
+        if (!late && status !== "running" && liveHelper) this.#publishHelperProgress(chat, id, null, true);
+        const cleanDetail = detail ? stripEncodedMedia(detail) : undefined;
+        const receipt = status !== "running" && cleanDetail && generationReceipt(step, cleanDetail);
         const job = receipt && this.#generationJob(chat, receipt);
         const prevFiles = !job && existing?.kind === "tool" ? (existing.files ?? []) : [];
-        const pending = !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
-        const produced = !job && status === "done" ? producedMediaFiles(chat.project, step, detail, chat.turn?.startedAt, started, this.#hasVanishedTurnMedia(chat)) : [];
-        const viewed = !job && status === "done" ? readImageFiles(chat.project, step) : [];
+        const pending = !late && !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
+        const canMutateFiles = !step?.action || !READ_ONLY_STEP_ACTIONS.has(step.action);
+        const produced =
+          !late && !job && status === "done"
+            ? producedMediaFiles(chat.project, step, cleanDetail, chat.turn?.startedAt, started, canMutateFiles && this.#hasVanishedTurnMedia(chat))
+            : [];
+        const viewed = !late && !job && status === "done" ? readImageFiles(chat.project, step) : [];
         const merged = uniqueLimited([...prevFiles, ...pending, ...produced, ...viewed], MAX_STEP_MEDIA);
-        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(detail ? { detail: shortened(detail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
+        const persistedDetail = cleanDetail ? shortened(cleanDetail) : existing?.kind === "tool" ? existing.detail : undefined;
+        const resolvedStep = this.#enrichHelperStep(step, existing?.kind === "tool" ? existing.step : undefined, status, liveHelper?.steps);
+        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(persistedDetail ? { detail: persistedDetail } : {}), ...(resolvedStep ? { step: resolvedStep } : {}), ...(merged.length ? { files: merged } : {}) };
         const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
-        const changed = this.#reconcileTurnMedia(chat, tool) ?? tool;
+        const shouldReconcile = !late && (Boolean(tool.files?.length) || (status !== "running" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0));
+        const changed = shouldReconcile ? (this.#reconcileTurnMedia(chat, tool) ?? tool) : tool;
+        // Skip redundant identical running writes before flushing open text so noisy ticks never split or corrupt streaming replies.
+        if (
+          existing?.kind === "tool" &&
+          existing.status === "running" &&
+          changed.status === "running" &&
+          existing.title === changed.title &&
+          existing.detail === changed.detail &&
+          sameStringList(existing.files, changed.files) &&
+          JSON.stringify(existing.step) === JSON.stringify(changed.step) &&
+          JSON.stringify(existing.generation) === JSON.stringify(changed.generation)
+        ) {
+          if (!late) chat.turn?.progress(title);
+          return;
+        }
+        if (!late) {
+          this.#clearRetrying(chat);
+          // Only flush open streaming text when introducing a new tool item; updating an existing tool in place preserves streaming offsets.
+          if (!existing) this.#flush(chat);
+          if (changed.files?.length) chat.turn?.mediaItems.add(changed.id);
+        }
         this.#save(chat, changed);
-        chat.turn?.progress(title);
+        if (!late) chat.turn?.progress(title);
+      },
+      helperProgress: (item, progress) => {
+        if (!live() || !chat.turn) return;
+        const id = ours(item);
+        const existing = chat.items.get(id);
+        if (progress === null) {
+          if (chat.turn.helperProgress.has(id) || chat.turn.helperPending.has(id)) {
+            this.#publishHelperProgress(chat, id, null, true);
+          }
+          return;
+        }
+        if (existing?.kind !== "tool" || existing.status !== "running") return;
+        this.#publishHelperProgress(chat, id, progress);
+        if (progress.activityTitle) chat.turn.progress(oneLine(`${existing.title} · ${progress.activityTitle}`, 100));
       },
       confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
       questions: (questions, options) => (live() ? this.askQuestions(chat, questions, options) : Promise.resolve(undefined)),
@@ -1934,7 +2177,7 @@ export class Chats {
         this.#clearRetrying(chat);
         this.#flush(chat);
         this.#closeQuestions(chat);
-        this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done");
+        this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done", Boolean(outcome.stopped));
         this.#reconcileTurnMedia(chat);
         if (outcome.stopped && !chat.closing) {
           this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
@@ -1942,10 +2185,8 @@ export class Chats {
         }
         // At a usage limit only on the agent's own subscription (never OhMyGame relay models) and when the turn itself
         // hit a limit (or reported a limit-related error), so stale cached 100% windows never misclassify network/403 errors.
-        const limitResets =
-          outcome.error && !outcome.signedOut && !isOwnModel(chat.meta.model ?? undefined) && (chat.turn?.limitHit || LIMIT_ERROR.test(outcome.error))
-            ? this.limitAt(chat.meta.agent)
-            : undefined;
+        const isLimitError = Boolean(outcome.error && !outcome.signedOut && !isOwnModel(chat.meta.model ?? undefined) && (chat.turn?.limitHit || LIMIT_ERROR.test(outcome.error)));
+        const limitResets = isLimitError ? this.limitAt(chat.meta.agent) : undefined;
         let reportedError = outcome.error;
         if (outcome.error) {
           const { text, diagnostics } = this.#failurePayload(chat, outcome.error, chat.turn?.retries ?? 0, outcome.diagnostics);
@@ -1953,13 +2194,19 @@ export class Chats {
           this.#add(chat, {
             kind: "note",
             text,
-            about: outcome.signedOut ? "signedOut" : limitResets ? "limit" : "error",
+            about: outcome.signedOut ? "signedOut" : isLimitError ? "limit" : "error",
             ...(limitResets ? { resets: new Date(limitResets).toISOString() } : {}),
             ...(diagnostics ? { diagnostics } : {}),
           });
         }
         // Known at once, not at the next minute's asking: the composer says how to sign in.
-        if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
+        if (outcome.signedOut) {
+          this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
+          chat.restart = true;
+        } else if (!outcome.error && !outcome.stopped && !this.#drivers[chat.meta.agent]?.auth && this.#auth.get(chat.meta.agent)?.value?.signedIn === false) {
+          this.#auth.delete(chat.meta.agent);
+        }
+        if (outcome.error && !chat.meta.session) chat.restart = true;
         if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
         if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
         if (pendingRestore && outcome.error && MISSING_SESSION.test(outcome.error)) {
@@ -1999,10 +2246,12 @@ export class Chats {
       },
     };
     try {
+      const plugins = this.#pluginInstructions(chat.project, driver.usesMcp);
       session = driver.start(
         {
           cwd: runCwd,
-          ...(chat.meta.fork ? { fork: chat.meta.fork, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : chat.meta.session ? { resume: chat.meta.session, ...(fallbackHandoff ? { fallbackHandoff } : {}) } : {}),
+          ...(chat.meta.fork ? { fork: chat.meta.fork } : chat.meta.session ? { resume: chat.meta.session } : {}),
+          ...(fallbackHandoff ? { fallbackHandoff } : {}),
           ...(chat.meta.model ? { model: chat.meta.model } : {}),
           permission: permissionOf(chat.meta),
           ohmygameTools: () => this.#ohmygameTools(),
@@ -2011,7 +2260,7 @@ export class Chats {
           skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel), staging: stagingFolder(this.#context.home, chat.meta.id) },
           mcp: mcpServers(this.#context.home).forAgents(),
           ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
-          ...(this.#pluginInstructions(chat.project) ? { plugins: this.#pluginInstructions(chat.project) } : {}),
+          ...(plugins ? { plugins } : {}),
         },
         sink,
       );
@@ -2101,25 +2350,28 @@ export class Chats {
     clearTimeout(chat.idle);
     const agent = chat.agent;
     const turn = chat.turn;
+    const userStopped = Boolean(turn?.stopWanted);
     if (agent) {
       if (turn) {
-        const userStopped = Boolean(turn.stopWanted);
         clearTimeout(turn.stopTimer);
         turn.stopTimer = undefined;
         turn.stopWanted = true;
-        if (userStopped && !chat.closing) this.#markInterrupted(chat);
         agent.session.stop();
       }
       this.#clearRetrying(chat);
       this.#flush(chat);
       this.#closeQuestions(chat);
       this.#finishRunningTools(chat, "failed");
+      if (turn && userStopped && !chat.closing) {
+        this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
+        this.#markInterrupted(chat);
+      }
       chat.agent = undefined;
       this.#status(chat, "off");
       this.#endAgent(chat, agent.session);
     }
     await Promise.all(chat.endingAgents);
-    if (agent) turn?.done("The agent was stopped.");
+    if (agent) turn?.done(userStopped ? undefined : "The agent was stopped.");
     // Its copies of the Skills go with it; the next start makes them again. Not when a message has started the next
     // process meanwhile (a restart for changed settings): the folder is that one's now.
     if (agent && !chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
@@ -2152,12 +2404,127 @@ export class Chats {
   }
 
   /** Agent tools end with the turn. A generation with a job id settles independently. */
-  #finishRunningTools(chat: Chat, status: "done" | "failed"): void {
+  #finishRunningTools(chat: Chat, status: "done" | "failed", stopped = false): void {
     const scope = chat.turn ? [...chat.turn.items.values()] : [...chat.items.values()];
     for (const item of scope) {
       if (item.kind === "tool" && item.status === "running" && !item.generation) {
+        const observedSteps = chat.turn?.helperProgress.get(item.id)?.steps;
+        if (chat.turn?.helperProgress.has(item.id) || chat.turn?.helperPending.has(item.id)) {
+          this.#publishHelperProgress(chat, item.id, null, true);
+        }
+        if (item.step?.action === "helper") {
+          const isLaunch = item.step.helper?.mode === "launch" || item.step.name === "start";
+          // A parent turn ending without a terminal signal from a tracked helper must not fabricate confirmed completion.
+          const outcome: ChatHelperMeta["outcome"] | undefined = stopped
+            ? "interrupted"
+            : status === "failed"
+              ? "failed"
+              : isLaunch
+                ? undefined
+                : "unknown";
+          const helper: ChatHelperMeta = {
+            ...(item.step.helper ?? { mode: isLaunch ? "launch" : "tracked" }),
+            mode: isLaunch ? "launch" : "tracked",
+            ...(outcome ? { outcome } : {}),
+            ...(observedSteps && !item.step.helper?.steps ? { steps: observedSteps } : {}),
+            finishedAt: item.step.helper?.finishedAt ?? now(),
+          };
+          this.#save(chat, { ...item, status, step: { ...item.step, helper } });
+          continue;
+        }
         this.#save(chat, { ...item, status });
       }
+    }
+  }
+
+  /** Preserves durable helper metadata (`role`, `mode`, `steps`, `finishedAt`) across tool updates without writing live ticks to `.jsonl`. */
+  #enrichHelperStep(
+    step: ChatStep | undefined,
+    existingStep: ChatStep | undefined,
+    status: "running" | "done" | "failed",
+    observedSteps?: number,
+  ): ChatStep | undefined {
+    const base = step ?? existingStep;
+    if (!base || base.action !== "helper") return base;
+    const prevMeta = existingStep?.action === "helper" ? existingStep.helper : undefined;
+    const nextMeta = step?.action === "helper" ? step.helper : undefined;
+    const mode: ChatHelperMeta["mode"] = nextMeta?.mode ?? prevMeta?.mode ?? (base.name === "start" ? "launch" : "tracked");
+    const role = nextMeta?.role ?? prevMeta?.role;
+    const steps = nextMeta?.steps ?? (observedSteps && observedSteps > 0 ? observedSteps : prevMeta?.steps);
+    const outcome =
+      nextMeta?.outcome ??
+      prevMeta?.outcome ??
+      (status === "failed" ? "failed" : status === "done" && mode === "tracked" ? "completed" : undefined);
+    const finishedAt =
+      status !== "running" && mode === "tracked"
+        ? (nextMeta?.finishedAt ?? prevMeta?.finishedAt ?? now())
+        : (nextMeta?.finishedAt ?? prevMeta?.finishedAt);
+    if (!nextMeta && !prevMeta && status === "running" && !observedSteps) return base;
+    return {
+      ...base,
+      helper: {
+        mode,
+        ...(role ? { role } : {}),
+        ...(outcome ? { outcome } : {}),
+        ...(steps ? { steps } : {}),
+        ...(finishedAt ? { finishedAt } : {}),
+      },
+    };
+  }
+
+  /** Publishes coalesced ephemeral `chat.helper` progress updates without writing to `.jsonl`. */
+  #publishHelperProgress(chat: Chat, id: string, progress: ChatHelperProgress | null, immediate = false): void {
+    const turn = chat.turn;
+    if (!turn) return;
+    if (progress === null) {
+      const timer = turn.helperTimers.get(id);
+      if (timer) clearTimeout(timer);
+      turn.helperTimers.delete(id);
+      turn.helperPending.delete(id);
+      turn.helperLastSent.delete(id);
+      turn.helperProgress.delete(id);
+      this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: null } satisfies ChatHelperEvent);
+      return;
+    }
+    turn.helperProgress.set(id, progress);
+    const ts = Date.now();
+    const last = turn.helperLastSent.get(id) ?? 0;
+    const remaining = HELPER_PROGRESS_THROTTLE_MS - (ts - last);
+    if (immediate || last === 0 || remaining <= 0) {
+      const timer = turn.helperTimers.get(id);
+      if (timer) clearTimeout(timer);
+      turn.helperTimers.delete(id);
+      turn.helperPending.delete(id);
+      turn.helperLastSent.set(id, ts);
+      this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress } satisfies ChatHelperEvent);
+      return;
+    }
+    turn.helperPending.set(id, progress);
+    if (!turn.helperTimers.has(id)) {
+      const timer = setTimeout(() => {
+        turn.helperTimers.delete(id);
+        const queued = turn.helperPending.get(id);
+        turn.helperPending.delete(id);
+        if (queued === undefined || chat.turn !== turn) return;
+        turn.helperLastSent.set(id, Date.now());
+        this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: queued } satisfies ChatHelperEvent);
+      }, remaining);
+      timer.unref();
+      turn.helperTimers.set(id, timer);
+    }
+  }
+
+  #clearAllHelperProgress(chat: Chat): void {
+    const turn = chat.turn;
+    if (!turn) return;
+    for (const timer of turn.helperTimers.values()) clearTimeout(timer);
+    turn.helperTimers.clear();
+    turn.helperPending.clear();
+    turn.helperLastSent.clear();
+    const ids = [...turn.helperProgress.keys()];
+    turn.helperProgress.clear();
+    for (const id of ids) {
+      this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: null } satisfies ChatHelperEvent);
     }
   }
 
@@ -2180,8 +2547,13 @@ export class Chats {
       if (tail) {
         this.#clearRetrying(chat);
         if (!chat.open.has(id)) {
-          chat.open.set(id, "");
-          this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          const existing = chat.items.get(id);
+          if (existing?.kind === "agent") {
+            chat.open.set(id, existing.text);
+          } else {
+            chat.open.set(id, "");
+            this.#publishItem(chat, this.#remember(chat, { id, at: now(), kind: "agent", text: "" }));
+          }
         }
         chat.open.set(id, chat.open.get(id)! + tail);
       }
@@ -2207,8 +2579,8 @@ export class Chats {
   }
 
   #remember(chat: Chat, item: ChatItem): ChatItem {
-    // Late job updates must not appear as new activity in the next turn.
-    const late = item.kind === "tool" && item.generation && chat.items.has(item.id) && !chat.turn?.items.has(item.id);
+    // Late tool updates (such as settled generation jobs or prior-turn tools) must not appear as new activity in the next turn.
+    const late = item.kind === "tool" && chat.items.has(item.id) && !chat.turn?.items.has(item.id);
     chat.items.set(item.id, item);
     if (!late) {
       chat.turn?.items.set(item.id, item);
@@ -2274,12 +2646,19 @@ const key = (project: string, id: string) => `${project}\0${id}`;
 const now = () => new Date().toISOString();
 /** What a step returned, as long as a chat keeps it. */
 const DETAIL_LENGTH = 2_000;
+/** Collapses recognized inline base64 media payloads (data URIs or JSON `"type":"image"|"audio"` `"data"` blobs) before truncation. */
+function stripEncodedMedia(text: string): string {
+  if (!text.includes("base64,") && !text.includes('"data"')) return text;
+  return text
+    .replace(/data:(image|audio|video)\/([a-z0-9.+-]+);base64,[A-Za-z0-9+/=\s]{200,}/gi, (_m, kind, subtype) => `[${kind}/${subtype} data omitted]`)
+    .replace(/("type"\s*:\s*"(?:image|audio|video)"[^{}]{0,120}"data"\s*:\s*")([A-Za-z0-9+/=]{200,})(")/g, (_m, head, payload, tail) => `${head}[omitted ${payload.length} base64 chars]${tail}`);
+}
 const shortened = (text: string) => (text.length > DETAIL_LENGTH ? `${text.slice(0, DETAIL_LENGTH - 1)}…` : text);
 
 type ToolChatItem = ChatItem & { kind: "tool" };
 
 /** Pictures, models, sounds and videos a page can show. */
-const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm)$/i;
+const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm|mov)$/i;
 /** Project images surfaced when an agent explicitly reads them via a `Read` tool call. */
 const READ_IMAGE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 /** Read-only step actions never produce new media artifacts. */
@@ -2332,6 +2711,18 @@ function mediaFiles(project: string, files: readonly string[]): string[] {
   return uniqueLimited(files.map((raw) => resolveMediaFile(project, roots, raw)).filter((file): file is string => Boolean(file)), MAX_STEP_MEDIA);
 }
 
+/** Tool output can contain media-like names that the filesystem cannot represent. */
+export function mediaFileStat(file: string) {
+  try {
+    const info = statSync(file, { throwIfNoEntry: false });
+    return info?.isFile() ? info : undefined;
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    if (code === "ENAMETOOLONG" || code === "ENOTDIR" || code === "EINVAL" || code === "ELOOP" || code === "ERR_INVALID_ARG_VALUE") return undefined;
+    throw cause;
+  }
+}
+
 /** Validates a candidate path as an existing non-empty project media file (excluding ephemeral internal folders). */
 function resolveMediaFile(project: string, roots: readonly string[], named: string, since?: number, pattern: RegExp = MEDIA): string | undefined {
   if (!pattern.test(named)) return undefined;
@@ -2342,8 +2733,8 @@ function resolveMediaFile(project: string, roots: readonly string[], named: stri
   const lower = normalized.toLowerCase();
   // Inside .ohmygame/, only .ohmygame/media/ holds generated assets; playtest/browser/chats/checkpoints are ephemeral or internal.
   if ((lower.startsWith(".ohmygame/") && !lower.startsWith(".ohmygame/media/")) || lower.startsWith(".tmp/")) return undefined;
-  const st = statSync(full, { throwIfNoEntry: false });
-  if (!st?.isFile() || st.size === 0 || (since !== undefined && st.mtimeMs < since)) return undefined;
+  const st = mediaFileStat(full);
+  if (!st || st.size === 0 || (since !== undefined && st.mtimeMs < since)) return undefined;
   return normalized;
 }
 
@@ -2372,8 +2763,9 @@ function generationResult(project: string, item: ToolChatItem, state: JobState):
 /** Only use the job id for correlation. The job itself, never the agent's output, supplies its status and error. */
 function generationReceipt(step: ChatStep | undefined, detail: string) {
   const media = step?.action === "command" && /^omg\s+gen\s+(\w+)\b/.exec(step.target ?? "")?.[1];
-  const entry = media ? `gen_${media}` : step?.action === "mcp" && step.server === "ohmygame" ? step.name : undefined;
-  if (!entry?.startsWith("gen_")) return;
+  const canvasGen = step?.action === "command" && /^omg\s+canvas\s+gen\b/.test(step.target ?? "");
+  const entry = media ? `gen_${media}` : canvasGen ? "canvas_gen" : step?.action === "mcp" && step.server === "ohmygame" ? step.name : undefined;
+  if (!entry || (!entry.startsWith("gen_") && entry !== "canvas_gen")) return;
   const ids = new Set(Array.from(detail.matchAll(/(?:\[job |[Rr]unning as job |omg job wait |"jobId":"|"job_id":")([\da-f-]{36})\b/g), (match) => match[1]!));
   if (ids.size === 1) return { entry, jobId: [...ids][0]! };
 }
@@ -2439,8 +2831,8 @@ export function reconcileMediaFiles(
   for (const entry of entries) {
     for (const relPath of entry.files) {
       if (seenPaths.has(relPath)) continue;
-      const st = statSync(path.join(project, relPath), { throwIfNoEntry: false });
-      if (!st?.isFile() || st.size === 0) continue;
+      const st = mediaFileStat(path.join(project, relPath));
+      if (!st || st.size === 0) continue;
       seenPaths.add(relPath);
       const record: SeenFile = { itemId: entry.id, relPath, size: st.size, mtimeMs: st.mtimeMs };
       kept.push(record);

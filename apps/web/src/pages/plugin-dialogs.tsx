@@ -2,12 +2,13 @@
 // (redacted by the engine, with Copy / Clear / Fix with AI), Skill preview (`skill_show`), and uninstall with an
 // optional keep-data toggle.
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { ConfirmRequired } from "@omg/client";
 import { copyText } from "../clipboard.ts";
-import { engine } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { engine, pluginTitle } from "../engine.ts";
+import { t, type Words } from "../i18n.ts";
 import { Check, Copy, RefreshCw, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
-import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SegmentedControl } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SegmentedControl, type useConfirm } from "../ui/index.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const stripFrontmatter = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
@@ -352,4 +353,67 @@ export function UninstallPluginDialog({
       </div>
     </Dialog>
   );
+}
+
+/** What `omg plugin update` would change, from its preview. */
+export interface PluginUpdatePreview {
+  name: string;
+  from: string;
+  to: string;
+  secrets: string[];
+  /** Keys it had, sent to more hosts: key → the new ones. */
+  keyHosts: Record<string, string[]>;
+  programs: string[];
+  uses: string[];
+}
+
+type UpdateTarget = { name: string; displayName?: Words };
+export type UpdateOutcome = "updated" | "up-to-date" | "cancelled";
+
+function updatePermissionLines(changes: PluginUpdatePreview): string[] {
+  return [
+    ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
+    ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
+    ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
+    ...(changes.uses.length ? [t("plugins.updateUses", { entries: changes.uses.join(", ") })] : []),
+  ];
+}
+
+/** Runs `plugin_update` for one plugin or all updatable plugins, previewing version and permission diffs before confirming. */
+export async function runPluginUpdate(target: UpdateTarget | UpdateTarget[], confirm: ReturnType<typeof useConfirm>[0]): Promise<UpdateOutcome> {
+  const all = Array.isArray(target);
+  const input = all ? {} : { name: target.name };
+  let pending: PluginUpdatePreview[] | undefined;
+  try {
+    await engine.run("plugin_update", input);
+  } catch (cause) {
+    if (!(cause instanceof ConfirmRequired)) throw cause;
+    pending = (cause.confirm.data as { updates?: PluginUpdatePreview[] }).updates;
+  }
+  if (!pending?.length) return "up-to-date";
+  const labelOf = (name: string) => {
+    const found = all ? target.find((each) => each.name === name) : target;
+    return found ? pluginTitle(found) : name;
+  };
+  const single = pending.length === 1 ? pending[0]! : undefined;
+  const lines = single
+    ? [...updatePermissionLines(single), t("plugins.updateKeeps")]
+    : [
+        ...pending.flatMap((changes) => [
+          `${labelOf(changes.name)} ${changes.from} → ${changes.to}`,
+          ...updatePermissionLines(changes),
+        ]),
+        t("plugins.updateAllKeeps"),
+      ];
+  const title = single
+    ? t("plugins.updateTitle", { name: labelOf(single.name), from: single.from, to: single.to })
+    : t("plugins.updateAllTitle", { count: pending.length });
+  const description = lines.map((line, index) => (
+    <span key={`${index}:${line}`} className="plugin-update-line">
+      {line}
+    </span>
+  ));
+  if (!(await confirm({ title, description, confirmLabel: single ? t("plugins.update") : t("plugins.updateAll") }))) return "cancelled";
+  await engine.run("plugin_update", input, { yes: true });
+  return "updated";
 }

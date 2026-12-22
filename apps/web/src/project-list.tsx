@@ -1,18 +1,19 @@
 // Shared project pinning, drag-to-reorder, context menu, and hover conversation popover for the left project rail and
 // Quick access sidebar. Pinning and manual order are pure UI display choices stored via `/v1/ui` (`choices.ts`).
 import type { ChatSummary } from "@omg/protocol";
-import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "./app.tsx";
+import { inShell } from "./appearance.ts";
 import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
 import { ago, isGameProject, isLocal, onNewEvents, onResync, type Project, projectClient, projectDisplayName } from "./engine.ts";
 import { t } from "./i18n.ts";
-import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Trash2 } from "./icons.ts";
-import { ForgetProjectDialog, RenameProjectDialog } from "./pages/project-menu.tsx";
+import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Terminal, Trash2 } from "./icons.ts";
+import { ForgetProjectDialog, openProjectTerminal, RenameProjectDialog } from "./pages/project-menu.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
 import { ProjectCover, follow, projectPath } from "./shell.tsx";
-import { splitOrderedProjects, visibleUnpinnedProjects } from "./project-order.ts";
+import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "./project-order.ts";
 import { IconButton, MenuAtPoint, type MenuEntry, useAnchoredPosition, useToast } from "./ui/index.ts";
 
 const PINNED_KEY = "ohmygame:pinned-projects";
@@ -270,17 +271,31 @@ export function ProjectNavList({
   const itemNodes = useRef(new Map<string, HTMLAnchorElement>());
   const scrolledActive = useRef<string | undefined>(undefined);
 
-  // Reveal the active project once when switching to one further down a scrollable rail (e.g. from ⌘K or Projects).
-  useEffect(() => {
+  // Reveal the active project before paint when switching to one outside the rail's scroll window (e.g. from ⌘K or Projects).
+  useLayoutEffect(() => {
     if (!activeRoot) {
       scrolledActive.current = undefined;
       return;
     }
     if (scrolledActive.current === activeRoot) return;
+    const container = listRef.current;
     const node = itemNodes.current.get(activeRoot);
-    if (!node) return;
+    if (!container || !node) return;
     scrolledActive.current = activeRoot;
-    node.scrollIntoView?.({ block: "nearest" });
+    const containerRect = container.getBoundingClientRect();
+    const itemRect = node.getBoundingClientRect();
+    if (containerRect.height <= 0 || itemRect.height <= 0) return;
+    const style = getComputedStyle(container);
+    const next = revealScrollTop(
+      container.scrollTop,
+      containerRect.top,
+      containerRect.bottom,
+      itemRect.top,
+      itemRect.bottom,
+      Number.parseFloat(style.paddingTop) || 0,
+      Number.parseFloat(style.paddingBottom) || 0,
+    );
+    if (next !== container.scrollTop) container.scrollTop = next;
   }, [activeRoot, visible]);
 
   const [dragging, setDragging] = useState<string>();
@@ -553,6 +568,8 @@ export function ProjectNavList({
     [toast],
   );
 
+  const openTerminal = useCallback((project: Project) => openProjectTerminal(project.root, toast), [toast]);
+
   const copyPath = useCallback(
     async (project: Project) => {
       if (await copyText(project.root)) toast({ title: t("projectMenu.pathCopied") });
@@ -586,9 +603,13 @@ export function ProjectNavList({
               },
             ]
           : []),
-        isLocal()
-          ? { label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder(menu.project) }
-          : { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath(menu.project) },
+        ...(isLocal()
+          ? [{ label: t("projectMenu.openFolder"), icon: <FolderOpen size="sm" />, onSelect: () => void openFolder(menu.project) }]
+          : []),
+        ...(inShell() && !menu.project.missing
+          ? [{ label: t("projectMenu.openTerminal"), icon: <Terminal size="sm" />, onSelect: () => void openTerminal(menu.project) }]
+          : []),
+        { label: t("projectMenu.copyPath"), icon: <Copy size="sm" />, onSelect: () => void copyPath(menu.project) },
         "separator",
         {
           label: t("projectMenu.forget"),

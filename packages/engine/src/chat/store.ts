@@ -13,6 +13,8 @@ export const CHATS_FOLDER = path.join(".ohmygame", "chats");
 const VERSION = 1;
 /** Shared capacity for in-memory loaded chats (`Chats`) and parsed `.jsonl` transcripts (`ChatFileCache`). */
 export const MAX_LOADED_CHATS = 40;
+/** Lightweight summary cache capacity so scanning 41+ chats never thrashes the full-transcript LRU. */
+const MAX_CHAT_SUMMARIES = 500;
 /** Trailing prefix bytes verified before taking the incremental-append path (catches in-place rewrites with the same inode). */
 const TAIL_CHECK_BYTES = 64;
 const NEWLINE_BYTE = Buffer.from([0x0a]);
@@ -98,24 +100,35 @@ interface CachedChat extends ParsedChatState {
   tail: Buffer;
 }
 
-class ChatFileCache {
-  readonly #entries = new Map<string, CachedChat>();
+interface CachedSummary {
+  sig: string;
+  meta: ChatMeta;
+  updatedAt: string;
+}
+
+interface CachedUsage {
+  sig: string;
+  view: ChatUsageView;
+}
+
+class BoundedLru<T> {
+  readonly #entries = new Map<string, T>();
   readonly #maxEntries: number;
 
-  constructor(maxEntries = MAX_LOADED_CHATS) {
+  constructor(maxEntries: number) {
     this.#maxEntries = maxEntries;
   }
 
-  get(key: string): CachedChat | undefined {
+  get(key: string): T | undefined {
     return this.#entries.get(key);
   }
 
-  touch(key: string, entry: CachedChat): void {
+  touch(key: string, entry: T): void {
     this.#entries.delete(key);
     this.#entries.set(key, entry);
   }
 
-  set(key: string, entry: CachedChat): void {
+  set(key: string, entry: T): void {
     this.#entries.delete(key);
     this.#entries.set(key, entry);
     while (this.#entries.size > this.#maxEntries) {
@@ -136,13 +149,17 @@ class ChatFileCache {
   }
 }
 
-const chatFileCache = new ChatFileCache();
+const chatFileCache = new BoundedLru<CachedChat>(MAX_LOADED_CHATS);
+const chatSummaryCache = new BoundedLru<CachedSummary>(MAX_CHAT_SUMMARIES);
+const chatUsageCache = new BoundedLru<CachedUsage>(MAX_CHAT_SUMMARIES);
 
-/** Drops cached `.jsonl` transcripts for `project` (called when a project is released or renamed). */
+/** Drops cached `.jsonl` transcripts, summaries, and usage views for `project` (called when a project is released or renamed). */
 export function forgetProjectChats(project: string): void {
   const folder = path.resolve(project, CHATS_FOLDER);
   const prefix = folder.endsWith(path.sep) ? folder : `${folder}${path.sep}`;
   chatFileCache.deletePrefix(prefix);
+  chatSummaryCache.deletePrefix(prefix);
+  chatUsageCache.deletePrefix(prefix);
 }
 
 const statSig = (stat: BigIntStats): string => `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
@@ -179,6 +196,53 @@ function cloneMeta(meta: ChatMeta): ChatMeta {
   };
 }
 
+export interface ChatMetaSummary {
+  meta: ChatMeta;
+  updatedAt: string;
+}
+
+export interface ChatUsageItem {
+  id: string;
+  at: string;
+  kind: ChatItem["kind"];
+  steered?: boolean;
+  agent?: string;
+  model?: string;
+  usage?: Extract<ChatItem, { kind: "usage" }>["usage"];
+}
+
+export interface ChatUsageView {
+  agent: string;
+  model?: string;
+  updatedAt: string;
+  items: ChatUsageItem[];
+}
+
+function toMetaSummary(id: string, state: ParsedChatState): ChatMetaSummary | undefined {
+  if (!isValidMeta(id, state.meta)) return undefined;
+  return { meta: cloneMeta(state.meta), updatedAt: state.updatedAt };
+}
+
+function toUsageView(id: string, state: ParsedChatState): ChatUsageView | undefined {
+  if (!isValidMeta(id, state.meta)) return undefined;
+  const items: ChatUsageItem[] = [];
+  for (const item of state.items.values()) {
+    items.push({
+      id: item.id,
+      at: item.at,
+      kind: item.kind,
+      ...(item.kind === "user" && item.steered ? { steered: true } : {}),
+      ...(item.kind === "usage" ? { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), usage: { ...item.usage } } : {}),
+    });
+  }
+  return {
+    agent: state.meta.agent,
+    ...(state.meta.model ? { model: state.meta.model } : {}),
+    updatedAt: state.updatedAt,
+    items,
+  };
+}
+
 function toStoredChat(id: string, state: ParsedChatState): StoredChat | undefined {
   if (!isValidMeta(id, state.meta)) return undefined;
   return {
@@ -198,7 +262,7 @@ function tailOf(buf: Buffer, end: number, appendNewline = false): Buffer {
   return Buffer.from(buf.subarray(start, end));
 }
 
-function foldChunk(
+function foldChunkState(
   target: string,
   cacheKey: string,
   id: string,
@@ -208,7 +272,7 @@ function foldChunk(
   baseOffset: number,
   state: ParsedChatState,
   cacheable: boolean,
-): StoredChat | undefined {
+): ParsedChatState | undefined {
   const rawChunk = checkLen > 0 ? buf.subarray(checkLen) : buf;
   const totalSize = baseOffset + rawChunk.length;
   // A crash mid-write can leave an unterminated trailing line; close it so the next append starts cleanly.
@@ -221,8 +285,8 @@ function foldChunk(
     } catch {}
     if (repaired) {
       applyLines(rawChunk.toString("utf8"), state);
-      const result = toStoredChat(id, state);
-      if (result && cacheable) {
+      const valid = isValidMeta(id, state.meta);
+      if (valid && cacheable) {
         chatFileCache.set(cacheKey, {
           ...state,
           sig: statSig(repaired),
@@ -233,7 +297,7 @@ function foldChunk(
       } else {
         chatFileCache.delete(cacheKey);
       }
-      return result;
+      return valid ? state : undefined;
     }
     // Could not repair trailing newline (e.g. read-only file): cache only complete `\n`-terminated lines and keep sig empty
     // so subsequent reads re-inspect the unterminated tail instead of skipping it.
@@ -248,9 +312,9 @@ function foldChunk(
       updatedAt: state.updatedAt,
     };
     applyLines(rawChunk.subarray(completeLen).toString("utf8"), snapshot);
-    const result = toStoredChat(id, snapshot);
+    const valid = isValidMeta(id, snapshot.meta);
     const completeOffset = baseOffset + completeLen;
-    if (result && cacheable && completeOffset > 0 && isValidMeta(id, state.meta)) {
+    if (valid && cacheable && completeOffset > 0 && isValidMeta(id, state.meta)) {
       chatFileCache.set(cacheKey, {
         ...state,
         sig: "",
@@ -261,12 +325,12 @@ function foldChunk(
     } else {
       chatFileCache.delete(cacheKey);
     }
-    return result;
+    return valid ? snapshot : undefined;
   }
 
   if (rawChunk.length > 0) applyLines(rawChunk.toString("utf8"), state);
-  const result = toStoredChat(id, state);
-  if (result && cacheable) {
+  const valid = isValidMeta(id, state.meta);
+  if (valid && cacheable) {
     chatFileCache.set(cacheKey, {
       ...state,
       sig: statSig(stat),
@@ -277,7 +341,7 @@ function foldChunk(
   } else {
     chatFileCache.delete(cacheKey);
   }
-  return result;
+  return valid ? state : undefined;
 }
 
 const file = (project: string, id: string) => path.join(project, CHATS_FOLDER, `${id}.jsonl`);
@@ -291,7 +355,10 @@ export function createChat(project: string, meta: Omit<ChatMeta, "version">): Ch
   const target = file(project, meta.id);
   const full = { version: VERSION, ...meta };
   appendFileSync(target, `${JSON.stringify({ meta: full })}\n`, { flag: "wx" });
-  chatFileCache.delete(path.resolve(target));
+  const cacheKey = path.resolve(target);
+  chatFileCache.delete(cacheKey);
+  chatSummaryCache.delete(cacheKey);
+  chatUsageCache.delete(cacheKey);
   return full;
 }
 
@@ -307,8 +374,7 @@ export function appendTurn(project: string, id: string, turn: TurnPoint): void {
   appendFileSync(file(project, id), `${JSON.stringify({ turn })}\n`);
 }
 
-/** Reads a chat back. A line that isn't JSON (a write cut short) is skipped; a newer format is refused. */
-export function readChat(project: string, id: string): StoredChat | undefined {
+function readChatState(project: string, id: string): ParsedChatState | undefined {
   const target = file(project, id);
   const cacheKey = path.resolve(target);
   let stat: BigIntStats;
@@ -325,7 +391,7 @@ export function readChat(project: string, id: string): StoredChat | undefined {
   // Fast cache hit: file stat unchanged -> 0 file reads and 0 JSON.parse.
   if (cached && cached.sig === sig) {
     chatFileCache.touch(cacheKey, cached);
-    return toStoredChat(id, cached);
+    return cached;
   }
 
   // Incremental append hit: same inode, file grew past our last complete `\n` offset, and prefix tail matches.
@@ -357,7 +423,7 @@ export function readChat(project: string, id: string): StoredChat | undefined {
       return undefined;
     }
     if (matched && fdStat) {
-      return foldChunk(target, cacheKey, id, fdStat, buf, checkLen, cached.offset, cached, true);
+      return foldChunkState(target, cacheKey, id, fdStat, buf, checkLen, cached.offset, cached, true);
     }
   }
 
@@ -377,14 +443,23 @@ export function readChat(project: string, id: string): StoredChat | undefined {
     return undefined;
   }
   const state: ParsedChatState = { meta: {}, items: new Map(), turns: new Map(), updatedAt: "" };
-  return foldChunk(target, cacheKey, id, fdStat, buf, 0, 0, state, buf.length === Number(fdStat.size));
+  return foldChunkState(target, cacheKey, id, fdStat, buf, 0, 0, state, buf.length === Number(fdStat.size));
+}
+
+/** Reads a chat back. A line that isn't JSON (a write cut short) is skipped; a newer format is refused. */
+export function readChat(project: string, id: string): StoredChat | undefined {
+  const state = readChatState(project, id);
+  return state ? toStoredChat(id, state) : undefined;
 }
 
 /** Removes a chat's record and its attached files folder when no surviving branch still references it. */
 export function deleteChat(project: string, id: string): void {
   if (!/^[a-z0-9]+$/.test(id)) return;
   const target = file(project, id);
-  chatFileCache.delete(path.resolve(target));
+  const cacheKey = path.resolve(target);
+  chatFileCache.delete(cacheKey);
+  chatSummaryCache.delete(cacheKey);
+  chatUsageCache.delete(cacheKey);
   rmSync(target, { force: true });
   const folder = path.join(project, CHATS_FOLDER);
   const posixFolder = CHATS_FOLDER.split(path.sep).join("/");
@@ -407,8 +482,149 @@ export function deleteChat(project: string, id: string): void {
   if (!referenced) rmSync(path.join(folder, id), { recursive: true, force: true });
 }
 
-/** Every chat in the project, newest activity first. */
-export function listChats(project: string): StoredChat[] {
+function cloneUsageView(view: ChatUsageView): ChatUsageView {
+  return {
+    agent: view.agent,
+    ...(view.model ? { model: view.model } : {}),
+    updatedAt: view.updatedAt,
+    items: view.items.map((item) => (item.usage ? { ...item, usage: { ...item.usage } } : { ...item })),
+  };
+}
+
+/**
+ * Reads a lightweight projection of a chat without thrashing `chatFileCache`: active chats already in `chatFileCache`
+ * use its incremental-append path, while cold chats use their own bounded stat-validated projection cache.
+ */
+function readChatProjection<TCached extends { sig: string }, TResult>(
+  project: string,
+  id: string,
+  cache: BoundedLru<TCached>,
+  fromState: (id: string, state: ParsedChatState) => TResult | undefined,
+  fromCached: (cached: TCached) => TResult,
+  parseCold: (id: string, text: string, sig: string) => TCached | undefined,
+): TResult | undefined {
+  const target = file(project, id);
+  const cacheKey = path.resolve(target);
+  if (chatFileCache.get(cacheKey)) {
+    const state = readChatState(project, id);
+    return state ? fromState(id, state) : undefined;
+  }
+  let stat: BigIntStats;
+  try {
+    stat = statSync(target, { bigint: true });
+  } catch {
+    cache.delete(cacheKey);
+    return undefined;
+  }
+  const sig = statSig(stat);
+  const hit = cache.get(cacheKey);
+  if (hit && hit.sig === sig) {
+    cache.touch(cacheKey, hit);
+    return fromCached(hit);
+  }
+  let text: string;
+  let fdStat: BigIntStats;
+  try {
+    const fd = openSync(target, "r");
+    try {
+      text = readFileSync(fd, "utf8");
+      fdStat = fstatSync(fd, { bigint: true });
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    cache.delete(cacheKey);
+    return undefined;
+  }
+  const parsed = parseCold(id, text, statSig(fdStat));
+  if (!parsed) {
+    cache.delete(cacheKey);
+    return undefined;
+  }
+  cache.set(cacheKey, parsed);
+  return fromCached(parsed);
+}
+
+function readChatSummary(project: string, id: string): ChatMetaSummary | undefined {
+  return readChatProjection(
+    project,
+    id,
+    chatSummaryCache,
+    toMetaSummary,
+    (entry) => ({ meta: cloneMeta(entry.meta), updatedAt: entry.updatedAt }),
+    (chatId, text, sig) => {
+      let meta: Partial<ChatMeta> = {};
+      const itemAt = new Map<string, string>();
+      let lastItemId: string | undefined;
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        let value: { meta?: Partial<ChatMeta>; item?: { id?: string; at?: string } };
+        try {
+          value = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (value.meta) meta = { ...meta, ...value.meta };
+        if (value.item?.id) {
+          if (!itemAt.has(value.item.id)) lastItemId = value.item.id;
+          if (typeof value.item.at === "string") itemAt.set(value.item.id, value.item.at);
+        }
+      }
+      if (!isValidMeta(chatId, meta)) return undefined;
+      const updatedAt = (lastItemId ? itemAt.get(lastItemId) : undefined) ?? meta.createdAt ?? "";
+      return { sig, meta, updatedAt };
+    },
+  );
+}
+
+function readChatUsageView(project: string, id: string): ChatUsageView | undefined {
+  return readChatProjection(
+    project,
+    id,
+    chatUsageCache,
+    toUsageView,
+    (entry) => cloneUsageView(entry.view),
+    (chatId, text, sig) => {
+      let meta: Partial<ChatMeta> = {};
+      const items = new Map<string, ChatUsageItem>();
+      let lastItemId: string | undefined;
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        let value: { meta?: Partial<ChatMeta>; item?: ChatItem };
+        try {
+          value = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (value.meta) meta = { ...meta, ...value.meta };
+        const item = value.item;
+        if (item?.id) {
+          if (!items.has(item.id)) lastItemId = item.id;
+          items.set(item.id, {
+            id: item.id,
+            at: item.at,
+            kind: item.kind,
+            ...(item.kind === "user" && item.steered ? { steered: true } : {}),
+            ...(item.kind === "usage" ? { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), usage: { ...item.usage } } : {}),
+          });
+        }
+      }
+      if (!isValidMeta(chatId, meta)) return undefined;
+      const updatedAt = (lastItemId ? items.get(lastItemId)?.at : undefined) ?? meta.createdAt ?? "";
+      return {
+        sig,
+        view: {
+          agent: meta.agent,
+          ...(meta.model ? { model: meta.model } : {}),
+          updatedAt,
+          items: [...items.values()],
+        },
+      };
+    },
+  );
+}
+
+function listProjectChats<T extends { updatedAt: string }>(project: string, read: (project: string, id: string) => T | undefined): T[] {
   let names: string[];
   try {
     names = readdirSync(path.join(project, CHATS_FOLDER));
@@ -417,9 +633,24 @@ export function listChats(project: string): StoredChat[] {
   }
   return names
     .filter((name) => name.endsWith(".jsonl"))
-    .map((name) => readChat(project, name.slice(0, -".jsonl".length)))
-    .filter((chat): chat is StoredChat => chat !== undefined)
+    .map((name) => read(project, name.slice(0, -".jsonl".length)))
+    .filter((chat): chat is T => chat !== undefined)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** Every chat's metadata in the project, newest activity first, without cloning transcripts or thrashing `chatFileCache`. */
+export function listChatSummaries(project: string): ChatMetaSummary[] {
+  return listProjectChats(project, readChatSummary);
+}
+
+/** Lightweight copied projection of chat timing/usage items, without cloning full transcripts or thrashing `chatFileCache`. */
+export function listChatUsageViews(project: string): ChatUsageView[] {
+  return listProjectChats(project, readChatUsageView);
+}
+
+/** Every chat in the project, newest activity first. */
+export function listChats(project: string): StoredChat[] {
+  return listProjectChats(project, readChat);
 }
 
 /** How much of the conversation a new session is told when it can't carry on in the agent's own. */
@@ -597,13 +828,42 @@ export function extractDiagnosticsFromText(text: string): Partial<ChatErrorDiagn
     const parsed = Number(statusMatch[1]);
     if (Number.isInteger(parsed) && parsed >= 100 && parsed <= 599) out.status = parsed;
   }
-  const reqMatch =
-    /\b(?:x-request-id|request[_ -]?id|anthropic-request-id|cf-ray)["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]{4,120})/i.exec(text) ??
-    /\b(req_[A-Za-z0-9_-]{6,80})\b/.exec(text);
-  if (reqMatch?.[1]) out.requestId = reqMatch[1].replace(/[.,;)\]}'"]+$/, "");
-  const codeMatch =
-    /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EPIPE|EHOSTUNREACH|ERR_[A-Z0-9_]{3,60}|rate_limit_exceeded|insufficient_quota|insufficient_user_quota|context_length_exceeded|overloaded_error|authentication_error|invalid_api_key|subscription_required|subscription_model_unavailable)\b/.exec(text);
-  if (codeMatch?.[1]) out.code = codeMatch[1];
+  // Parse an embedded JSON error payload (e.g. `422: {"message":"...","type":"gateway_error","code":"gateway_model_group_unavailable"}`).
+  const jsonStart = text.indexOf("{");
+  const jsonEnd = text.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(text.slice(jsonStart, jsonEnd + 1)) as {
+        status?: unknown;
+        code?: unknown;
+        type?: unknown;
+        request_id?: unknown;
+        requestId?: unknown;
+        error?: { code?: unknown; type?: unknown; request_id?: unknown; requestId?: unknown };
+      };
+      const inner = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
+      if (out.status === undefined && typeof parsed?.status === "number" && Number.isInteger(parsed.status) && parsed.status >= 100 && parsed.status <= 599) {
+        out.status = parsed.status;
+      }
+      const jsonReq = inner?.request_id ?? inner?.requestId ?? parsed?.request_id ?? parsed?.requestId;
+      if (typeof jsonReq === "string" && /^[A-Za-z0-9_.:-]{4,120}$/.test(jsonReq)) out.requestId = jsonReq;
+      const jsonCode = typeof inner?.code === "string" && inner.code.trim() ? inner.code.trim() : typeof inner?.type === "string" && inner.type.trim() && inner.type !== "error" ? inner.type.trim() : undefined;
+      if (jsonCode && /^[A-Za-z0-9_.:-]{2,80}$/.test(jsonCode)) out.code = jsonCode;
+    } catch {
+      // Not valid JSON; fall back to regex hints below.
+    }
+  }
+  if (!out.requestId) {
+    const reqMatch =
+      /\b(?:x-request-id|request[_ -]?id|anthropic-request-id|cf-ray)["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]{4,120})/i.exec(text) ??
+      /\b(req_[A-Za-z0-9_-]{6,80})\b/.exec(text);
+    if (reqMatch?.[1]) out.requestId = reqMatch[1].replace(/[.,;)\]}'"]+$/, "");
+  }
+  if (!out.code) {
+    const codeMatch =
+      /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EPIPE|EHOSTUNREACH|ERR_[A-Z0-9_]{3,60}|gateway_model_group_unavailable|gateway_error|rate_limit_exceeded|rate_limit_error|insufficient_quota|insufficient_user_quota|context_length_exceeded|overloaded_error|authentication_error|invalid_api_key|invalid_request_error|permission_error|subscription_required|subscription_model_unavailable|unprocessable_entity|api_error)\b/.exec(text);
+    if (codeMatch?.[1]) out.code = codeMatch[1];
+  }
   return out;
 }
 

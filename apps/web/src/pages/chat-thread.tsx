@@ -11,13 +11,15 @@ import { projectPath, refreshProjects } from "../shell.tsx";
 import { copyImageUrl, useCopied } from "../clipboard.ts";
 import { download } from "../download.ts";
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
-import { formatBytes } from "../format.ts";
+import { formatBytes, formatDuration } from "../format.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, ArrowLeftRight, ArrowRight, Box, ChatSquare, Check, ChevronRight, ClipboardList, Copy, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Spinner, Terminal, Trash2, X } from "../icons.ts";
+import { ArrowLeft, ArrowLeftRight, ArrowRight, Bot, Box, ChatSquare, Check, ChevronRight, ClipboardList, Clock, Copy, Cpu, DangerCircle, Download, ExternalLink, FilePlus, FileText, Film, Folder, GitBranch, type IconComponent, InfoCircle, Layers3, Minimize, Pause, Skill as SkillMark, MousePointer2, Pencil, Play, RefreshCw, Rocket, SettingsMinimal, Spinner, Terminal, Trash2, UsersGroupRounded, X } from "../icons.ts";
 import { foldGenerationWaits } from "./generation-steps.ts";
-import { coalesceSteps, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
+import { stepProjectFile } from "../paths.ts";
+import { coalesceSteps, helperActivityLabel, helperIcon, isLaunchHelper, runningStepsSummary, stepLine, type StepParts, stepsSummary, type Tool, words } from "./steps.ts";
 import { Markdown } from "../markdown.tsx";
-import { useMediaThumbnail } from "../media-thumbnails.ts";
+import { stripChatDirectives } from "../markdown-blocks.ts";
+import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
 import { Button, CategoryMark, Disclosure, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
@@ -26,7 +28,7 @@ import { type OpenFile } from "./project.tsx";
 import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
-function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
+export function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
   const turns = turnsOf(group(items.filter((item) => item.kind !== "todos" && !folded.has(item.id) && !waitsForAnswer(item))));
   for (const turn of turns) {
     if (!turn.rewound) continue;
@@ -37,7 +39,18 @@ function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
         Number(item.id) >= fromId && Number(item.id) < toId && (item.kind === "user" || item.kind === "agent") && Boolean(item.text.trim()),
     );
   }
-  return turns;
+  // Collapse consecutive agent-switch dividers when only empty failed retries (`Earlier` returns null) sit between them.
+  const collapsed: ChatTurn[] = [];
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i]!;
+    if (turn.switched) {
+      let next = i + 1;
+      while (next < turns.length && turns[next]!.rewound && !turns[next]!.rewoundSaid?.some((item) => item.kind === "agent")) next++;
+      if (next < turns.length && turns[next]!.switched) continue;
+    }
+    collapsed.push(turn);
+  }
+  return collapsed;
 }
 
 function sameArray<T>(a: readonly T[] | undefined, b: readonly T[] | undefined): boolean {
@@ -53,14 +66,15 @@ function sameEntry(a: Entry, b: Entry): boolean {
 }
 
 function sameTurn(a: ChatTurn, b: ChatTurn): boolean {
-  if (a.user !== b.user || a.rewound !== b.rewound) return false;
+  if (a.user !== b.user || a.rewound !== b.rewound || a.switched !== b.switched) return false;
   if (!sameArray(a.rewoundSaid, b.rewoundSaid)) return false;
   if (a.entries.length !== b.entries.length) return false;
   for (let i = 0; i < a.entries.length; i++) if (!sameEntry(a.entries[i]!, b.entries[i]!)) return false;
   return true;
 }
 
-const turnStabilityKey = (turn: ChatTurn, index: number) => (turn.rewound ? `r:${turn.rewound.id}` : turn.user?.id ?? `i:${index}`);
+const turnStabilityKey = (turn: ChatTurn, index: number) =>
+  turn.rewound ? `r:${turn.rewound.id}` : turn.switched ? `s:${turn.switched.id}` : turn.user?.id ?? `i:${index}`;
 
 /** Defers mounting collapsed `<details>` children until toggled open so folded tool outputs/diffs stay out of the DOM. */
 function LazyDetails({ className, summary, children }: { className?: string; summary: ReactNode; children: () => ReactNode }) {
@@ -121,6 +135,7 @@ interface TurnActions {
   branch: (itemId: string) => void;
   carryOutPlan: () => void;
   scheduleLimit: () => void;
+  compact: () => void;
 }
 
 export function Thread({ state, items, onOpenFile, fileVersions }: { state: ChatState; items: ChatItem[]; onOpenFile?: OpenFile; fileVersions?: ReadonlyMap<string, string> }) {
@@ -146,7 +161,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     const seen = new Set<string>();
     const paths: { path: string }[] = [];
     for (const turn of turns) {
-      if (turn.rewound) continue;
+      if (turn.rewound || turn.switched) continue;
       for (const each of turn.entries) {
         if (!Array.isArray(each)) continue;
         for (const step of each) {
@@ -185,12 +200,13 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     scrollBeforeEarlier.current = undefined;
     saved.body.scrollTop = saved.top + (saved.body.scrollHeight - saved.height);
   }, [showing]);
-  const waiting = items.some(waitsForAnswer);
+  const waiting = status === "waiting" || items.some(waitsForAnswer);
   // The latest message the person sent: a turn after it that ended on an error can send it again.
-  const latestUser = turns.at(-1)?.user?.id;
+  const lastTurn = turns.at(-1);
+  const latestUser = lastTurn?.user?.id;
   // The running turn goes quiet: no step running and no reply being written (a reply still for a second). The agent is
   // thinking, as OhMyGame says under its last step.
-  const running = busy ? turns.at(-1) : undefined;
+  const running = busy && lastTurn && !lastTurn.rewound && !lastTurn.switched ? lastTurn : undefined;
   const lastEntry = running?.entries.at(-1);
   // Wait a full second after any new prose or finished tool before flipping to "Thinking", so fast tools (e.g. 30ms reads/edits) stay visible as they tick past.
   const activityKey = !lastEntry
@@ -202,7 +218,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
         : `item:${lastEntry.id}`;
   const settled = useSettled(activityKey, 1000);
   // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
-  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && splitTurn(turn.entries).final.length > 0);
+  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && !turn.switched && splitTurn(turn.entries).final.length > 0);
   const retryPending = !Array.isArray(lastEntry) && lastEntry?.kind === "note" && lastEntry.about === "retrying";
   const quiet = Boolean(running && lastEntry && !retryPending && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && settled);
   // The chat's latest plan, while nothing the person said came after it.
@@ -235,8 +251,11 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     state.edit(id, text, conflicts).then(
       () => setEditing(undefined),
       (cause: unknown) => {
-        if (cause instanceof EngineCallError && cause.body.code === "conflict" && cause.body.message.includes("changed after the turn")) setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
-        else state.fail(cause);
+        if (cause instanceof EngineCallError && cause.body.code === "conflict" && (cause.body.message.includes("changed after the turn") || /--conflicts/.test(cause.body.message))) {
+          setConflict({ id, ...(text !== undefined ? { text } : {}), message: t("chat.editConflict") });
+        } else {
+          state.fail(cause);
+        }
       },
     );
   };
@@ -260,6 +279,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
       void state.send(CARRY_OUT_PLAN).catch(() => {});
     },
     scheduleLimit: () => void state.schedule("limit").catch(state.fail),
+    compact: () => void state.send("/compact").catch(() => {}),
   };
   const actions = useMemo<TurnActions>(
     () => ({
@@ -275,6 +295,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
       branch: (itemId) => actionsRef.current.branch(itemId),
       carryOutPlan: () => actionsRef.current.carryOutPlan(),
       scheduleLimit: () => actionsRef.current.scheduleLimit(),
+      compact: () => actionsRef.current.compact(),
     }),
     [],
   );
@@ -304,9 +325,12 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
       {turns.slice(from).map((turn, index) => {
         const turnIndex = from + index;
         if (turn.rewound) return <Earlier key={turn.rewound.id} said={turn.rewoundSaid ?? []} root={state.root} />;
+        if (turn.switched) return <SwitchedDivider key={turn.switched.id} item={turn.switched} agents={state.agents} />;
         const key = turn.user?.id ?? `turn-${turnIndex}`;
         const active = busy && turnIndex === turns.length - 1;
         const userId = turn.user?.id;
+        const hasUserId = (target: string | undefined) =>
+          Boolean(target && (userId === target || turn.entries.some((each) => !Array.isArray(each) && each.kind === "user" && each.id === target)));
         const activePlanId = lastPlan && turn.entries.some((each) => !Array.isArray(each) && each.kind === "plan" && each.id === lastPlan) ? lastPlan : undefined;
         return (
           <Turn
@@ -319,17 +343,17 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
             waiting={active && waiting}
             quiet={active && quiet}
             isLatestAnswered={turnIndex === answered}
-            isLatestUserTurn={Boolean(userId && userId === latestUser)}
-            hasChangesAfter={Boolean(userId && latestChangesId > Number(userId))}
+            isLatestUserTurn={Boolean(hasUserId(latestUser))}
+            latestChangesId={latestChangesId}
             activePlanId={activePlanId}
             afterLimitScheduled={afterLimitScheduled}
+            canCompact={state.canCompact}
             agent={state.agent}
-            agents={state.agents}
             mentions={state.mentions}
-            editingDraft={userId && editing?.id === userId ? editing.draft : undefined}
-            isRetrying={Boolean(userId && retrying === userId)}
-            conflict={userId && conflict?.id === userId ? conflict : undefined}
-            isUserCopied={Boolean(userId && copied === userId)}
+            editing={hasUserId(editing?.id) ? editing : undefined}
+            retryingId={hasUserId(retrying) ? retrying : undefined}
+            conflict={hasUserId(conflict?.id) ? conflict : undefined}
+            copiedId={hasUserId(copied) ? copied : undefined}
             onOpenFile={stableOpenFile}
             onOpenMedia={stableOpenMedia}
             actions={actions}
@@ -350,16 +374,16 @@ interface TurnProps {
   quiet: boolean;
   isLatestAnswered: boolean;
   isLatestUserTurn: boolean;
-  hasChangesAfter: boolean;
+  latestChangesId: number;
   activePlanId: string | undefined;
   afterLimitScheduled: boolean;
+  canCompact: boolean;
   agent: string | undefined;
-  agents: ChatState["agents"];
   mentions: ChatState["mentions"];
-  editingDraft: string | undefined;
-  isRetrying: boolean;
+  editing: { id: string; draft: string } | undefined;
+  retryingId: string | undefined;
   conflict: { id: string; text?: string; message: string } | undefined;
-  isUserCopied: boolean;
+  copiedId: string | undefined;
   onOpenFile?: OpenFile;
   onOpenMedia?: (file: string) => void;
   actions: TurnActions;
@@ -376,173 +400,189 @@ const Turn = memo(function Turn({
   quiet,
   isLatestAnswered,
   isLatestUserTurn,
-  hasChangesAfter,
+  latestChangesId,
   activePlanId,
   afterLimitScheduled,
+  canCompact,
   agent,
-  agents,
   mentions,
-  editingDraft,
-  isRetrying,
+  editing,
+  retryingId,
   conflict,
-  isUserCopied,
+  copiedId,
   onOpenFile,
   onOpenMedia,
   actions,
 }: TurnProps) {
-  const userMessage = (item: ChatItem & { kind: "user" }) => (
-    <div key={item.id} className="user-input">
-      {item.images?.length ? (
-        <div className="user-message-images">
-          {item.images.map((file, number) => (
-            <ChatUserImage
-              key={file}
-              url={fileUrl(root, file, fileVersions?.get(file))}
-              name={file.split("/").at(-1) ?? file}
-              label={t("chat.picture", { number: number + 1 })}
-              onOpen={onOpenFile ? () => onOpenFile(file, undefined, item.images!.map((path) => ({ path }))) : undefined}
-            />
-          ))}
-        </div>
-      ) : null}
-      {item.files?.length || item.folders?.length ? (
-        <div className="user-message-attachments" aria-label={t("chat.files")}>
-          {[...(item.files ?? []).map((file) => ({ path: file, Icon: FileText })), ...(item.folders ?? []).map((folder) => ({ path: folder, Icon: Folder }))].map(({ path, Icon }) => (
-            <div key={path} className="user-message-attachment" title={path}>
-              <Icon size="sm" />
-              <span>{path.split(/[\\/]/).at(-1)}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {editingDraft !== undefined ? (
-        <div className="user-message-editor">
-          <textarea
-            autoFocus
-            value={editingDraft}
-            aria-label={t("chat.editMessage")}
-            onChange={(event) => actions.changeEdit(item.id, event.target.value)}
-            onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
-            onKeyDown={(event) => {
-              if (isComposing(event)) return;
-              if (event.key === "Escape") actions.cancelEdit();
-              if (!sendsMessage(event)) return;
-              event.preventDefault();
-              if (editingDraft.trim() && !busy) actions.goBack(item.id, editingDraft.trim());
-            }}
-          />
-          {hasChangesAfter && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
-          <div className="user-message-editor-actions">
-            <button type="button" onClick={actions.cancelEdit}>
-              {t("common.cancel")}
-            </button>
-            <button className="primary" type="button" disabled={busy || !editingDraft.trim()} onClick={() => actions.goBack(item.id, editingDraft.trim())}>
-              {t("chat.send")}
-            </button>
+  const userMessage = (item: ChatItem & { kind: "user" }) => {
+    const itemEditingDraft = editing?.id === item.id ? editing.draft : undefined;
+    const itemConflict = conflict?.id === item.id ? conflict : undefined;
+    const itemCopied = copiedId === item.id;
+    const itemRetrying = retryingId === item.id;
+    const itemHasChangesAfter = latestChangesId > Number(item.id);
+    return (
+      <div key={item.id} className="user-input">
+        {item.images?.length ? (
+          <div className="user-message-images">
+            {item.images.map((file, number) => (
+              <ChatUserImage
+                key={file}
+                url={fileUrl(root, file, fileVersions?.get(file))}
+                name={file.split("/").at(-1) ?? file}
+                label={t("chat.picture", { number: number + 1 })}
+                onOpen={onOpenFile ? () => onOpenFile(file, undefined, item.images!.map((path) => ({ path }))) : undefined}
+              />
+            ))}
           </div>
-        </div>
-      ) : (
-        <div className="user-message">{renderMentions(item.text, mentions, "message")}</div>
-      )}
-      {conflict && (
-        <div className="chat-edit-conflict" role="alert">
-          <span>{conflict.message}</span>
-          <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, conflict.text, "keep")}>
-            {t("chat.keepMine")}
-          </Button>
-          <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, conflict.text, "overwrite")}>
-            {t("chat.overwrite")}
-          </Button>
-        </div>
-      )}
-      {item.plan || item.canvas || item.elements?.length || item.skill || item.document ? (
-        <div className="user-message-contexts" aria-label={t("chat.context")}>
-          {item.plan ? (
-            <div className="user-message-context">
-              <ClipboardList size={12} />
-              <span>{t("permissionMode.plan")}</span>
+        ) : null}
+        {item.files?.length || item.folders?.length ? (
+          <div className="user-message-attachments" aria-label={t("chat.files")}>
+            {[...(item.files ?? []).map((file) => ({ path: file, Icon: FileText })), ...(item.folders ?? []).map((folder) => ({ path: folder, Icon: Folder }))].map(({ path, Icon }) => (
+              <div key={path} className="user-message-attachment" title={path}>
+                <Icon size="sm" />
+                <span>{path.split(/[\\/]/).at(-1)}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {itemEditingDraft !== undefined ? (
+          <div className="user-message-editor">
+            <textarea
+              autoFocus
+              value={itemEditingDraft}
+              aria-label={t("chat.editMessage")}
+              onChange={(event) => actions.changeEdit(item.id, event.target.value)}
+              onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
+              onKeyDown={(event) => {
+                if (isComposing(event)) return;
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  actions.cancelEdit();
+                  return;
+                }
+                if (!sendsMessage(event)) return;
+                event.preventDefault();
+                if (itemEditingDraft.trim() && !busy) actions.goBack(item.id, itemEditingDraft.trim());
+              }}
+            />
+            {itemHasChangesAfter && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
+            <div className="user-message-editor-actions">
+              <button type="button" onClick={actions.cancelEdit}>
+                {t("common.cancel")}
+              </button>
+              <button className="primary" type="button" disabled={busy || !itemEditingDraft.trim()} onClick={() => actions.goBack(item.id, itemEditingDraft.trim())}>
+                {t("chat.send")}
+              </button>
             </div>
-          ) : null}
-          {item.skill ? (
-            <div className="user-message-context">
-              <SkillMark size={12} />
-              <span>{t(item.style ? "chat.saveStyleSkill" : "chat.saveSkill")}</span>
-            </div>
-          ) : null}
-          {item.document ? (
-            <div className="user-message-context" title={item.document}>
-              <FileText size={12} />
-              <span>{item.document}</span>
-            </div>
-          ) : null}
-          {item.canvas ? (
-            <div className="user-message-context" title={boardName(item.canvas.name)}>
-              <Layers3 size={12} />
-              <span>{focusLabel(boardName(item.canvas.name), item.canvas.selected)}</span>
-            </div>
-          ) : null}
-          {item.elements?.map((label, index) => (
-            <div key={index} className="user-message-context" title={label}>
-              <MousePointer2 size={12} />
-              <span>{label}</span>
-            </div>
-          ))}
-        </div>
-      ) : null}
-      {editingDraft === undefined && (
-        <div className="user-message-actions">
-          <button
-            type="button"
-            className={isUserCopied ? "is-copied" : undefined}
-            aria-label={isUserCopied ? t("common.copied") : t("chat.copyMessage")}
-            title={isUserCopied ? t("common.copied") : t("common.copy")}
-            onClick={() => actions.copyUser(item.text, item.id)}
-          >
-            {isUserCopied ? <Check size="sm" /> : <Copy size="sm" />}
-          </button>
-          {!busy && (
+          </div>
+        ) : (
+          <div className="user-message">{renderMentions(item.text, mentions, "message")}</div>
+        )}
+        {itemConflict && (
+          <div className="chat-edit-conflict" role="alert">
+            <span>{itemConflict.message}</span>
+            <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, itemConflict.text, "keep")}>
+              {t("chat.keepMine")}
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => actions.goBack(item.id, itemConflict.text, "overwrite")}>
+              {t("chat.overwrite")}
+            </Button>
+          </div>
+        )}
+        {item.plan || item.canvas || item.elements?.length || item.skill || item.document ? (
+          <div className="user-message-contexts" aria-label={t("chat.context")}>
+            {item.plan ? (
+              <div className="user-message-context">
+                <ClipboardList size={12} />
+                <span>{t("permissionMode.plan")}</span>
+              </div>
+            ) : null}
+            {item.skill ? (
+              <div className="user-message-context">
+                <SkillMark size={12} />
+                <span>{t(item.style ? "chat.saveStyleSkill" : "chat.saveSkill")}</span>
+              </div>
+            ) : null}
+            {item.document ? (
+              <div className="user-message-context" title={item.document}>
+                <FileText size={12} />
+                <span>{item.document}</span>
+              </div>
+            ) : null}
+            {item.canvas ? (
+              <div className="user-message-context" title={boardName(item.canvas.name)}>
+                <Layers3 size={12} />
+                <span>{focusLabel(boardName(item.canvas.name), item.canvas.selected)}</span>
+              </div>
+            ) : null}
+            {item.elements?.map((label, index) => (
+              <div key={index} className="user-message-context" title={label}>
+                <MousePointer2 size={12} />
+                <span>{label}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {itemEditingDraft === undefined && (
+          <div className="user-message-actions">
             <button
               type="button"
-              aria-label={t("chat.editMessage")}
-              title={t("chat.edit")}
-              onClick={() => actions.startEdit(item.id, item.text)}
+              className={itemCopied ? "is-copied" : undefined}
+              aria-label={itemCopied ? t("common.copied") : t("chat.copyMessage")}
+              title={itemCopied ? t("common.copied") : t("common.copy")}
+              onClick={() => actions.copyUser(item.text, item.id)}
             >
-              <Pencil size="sm" />
+              {itemCopied ? <Check size="sm" /> : <Copy size="sm" />}
             </button>
-          )}
-        </div>
-      )}
-      {isRetrying && (
-        <div className="chat-edit-conflict" role="alert">
-          <span>{t("chat.editUndoes")}</span>
-          <Button
-            size="sm"
-            variant="primary"
-            disabled={busy}
-            onClick={() => {
-              actions.cancelRetry();
-              actions.goBack(item.id);
-            }}
-          >
-            {t("common.retry")}
-          </Button>
-          <Button size="sm" variant="ghost" onClick={actions.cancelRetry}>
-            {t("common.cancel")}
-          </Button>
-        </div>
-      )}
-    </div>
-  );
+            {!busy && (
+              <button
+                type="button"
+                aria-label={t("chat.editMessage")}
+                title={t("chat.edit")}
+                onClick={() => actions.startEdit(item.id, item.text)}
+              >
+                <Pencil size="sm" />
+              </button>
+            )}
+          </div>
+        )}
+        {itemRetrying && (
+          <div className="chat-edit-conflict" role="alert">
+            <span>{t("chat.editUndoes")}</span>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy}
+              onClick={() => {
+                actions.cancelRetry();
+                actions.goBack(item.id);
+              }}
+            >
+              {t("common.retry")}
+            </Button>
+            <Button size="sm" variant="ghost" onClick={actions.cancelRetry}>
+              {t("common.cancel")}
+            </Button>
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // `live`: in the running turn, steps show what they made under them and keep a stable single-line slot; `latest`: the
   // frontier tool group shows the latest single step while ticking and morphs into "Thinking" once `thinking` (`quiet`)
   // settles, saving the group summary for when that phase finishes.
   const entry = (item: Entry, live = false, latest = false, thinking = false) =>
     Array.isArray(item) ? (
-      <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+      item[0]?.step?.action === "helper" ? (
+        <HelperGroup key={item[0]!.id} helpers={item} live={live} latest={latest} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+      ) : (
+        <Steps key={item[0]!.id} steps={item} live={live} latest={latest} thinking={thinking} root={root} fileVersions={fileVersions} onOpenFile={onOpenFile} onOpenMedia={onOpenMedia} />
+      )
     ) : item.kind === "agent" ? (
       <div key={item.id} className="assistant-message">
-        <Markdown text={item.text} root={root} onFile={onOpenFile} />
+        <Markdown text={item.text} root={root} onFile={onOpenFile} directives />
       </div>
     ) : item.kind === "confirm" ? (
       <Event key={item.id} icon={confirmIcon(item)} muted={item.answer === "no"} text={t(item.answer === "no" ? "chat.denied" : item.answer === "always" ? "chat.allowedAlways" : "chat.allowed", { subject: item.step?.target ?? item.title })} />
@@ -566,13 +606,20 @@ const Turn = memo(function Turn({
       </section>
     ) : item.kind === "note" ? (
       item.about === "stopped" ? null : item.about === "retrying" ? (
-        live && item.text ? <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: item.text })} /> : null
+        live && item.text ? <Event key={item.id} icon={RefreshCw} wrap text={t("chat.modelRetrying", { detail: cleanRetryingDetail(item.text) })} /> : null
       ) : item.about ? (
         <TurnError
           key={item.id}
           item={item}
-          retry={isLatestUserTurn && turn.user && Number(item.id) > Number(turn.user.id) && !busy ? () => (hasChangesAfter ? actions.startRetry(turn.user!.id) : actions.goBack(turn.user!.id)) : undefined}
+          retry={
+            isLatestUserTurn && turn.user && Number(item.id) > Number(turn.user.id) && !busy
+              ? () => (latestChangesId > Number(turn.user!.id) ? actions.startRetry(turn.user!.id) : actions.goBack(turn.user!.id))
+              : undefined
+          }
           agent={agent}
+          busy={busy}
+          canCompact={canCompact && !busy}
+          onCompact={actions.compact}
           afterLimitScheduled={afterLimitScheduled}
           onScheduleLimit={actions.scheduleLimit}
         />
@@ -584,8 +631,8 @@ const Turn = memo(function Turn({
       ) : (
         <Event key={item.id} icon={InfoCircle} wrap text={item.text} />
       )
-    ) : item.kind === "switched" ? (
-      <Event key={item.id} icon={ArrowLeftRight} text={t("chat.switched", { agent: agents.find((each) => each.name === item.agent)?.title ?? item.agent })} />
+    ) : item.kind === "user" ? (
+      userMessage(item)
     ) : item.kind === "changes" ? (
       <TurnChanges key={item.id} item={item} root={root} busy={busy} onUndo={actions.undo} onDiff={actions.diff} onOpenFile={onOpenFile} />
     ) : item.kind === "skill" ? (
@@ -626,35 +673,59 @@ const Turn = memo(function Turn({
   const stopped = turn.entries.some((each) => !Array.isArray(each) && each.kind === "note" && each.about === "stopped");
   const took = duration(since, lastAt(turn.entries));
   const workTools = work.flatMap((each) => (Array.isArray(each) ? each : []));
+  const workHelpers = workTools.filter((step) => step.step?.action === "helper");
+  const failedHelpers = workHelpers.filter((step) => step.status === "failed").length;
+  const helperSummaryTag =
+    workHelpers.length > 0 ? (
+      <span className="work-summary-helpers">
+        <span>·</span>
+        <UsersGroupRounded size="xs" aria-hidden="true" />
+        <span>{t(workHelpers.length === 1 ? "steps.summary.helpersCount" : "steps.summary.helpersCountMany", { count: workHelpers.length })}</span>
+        {failedHelpers > 0 ? <span className="work-summary-helpers-failed">· {t("steps.summary.helpersFailed", { count: failedHelpers })}</span> : null}
+      </span>
+    ) : null;
   const { files: made, times: madeTimes } = collectStepFiles(workTools);
+  // Always lift trailing terminal error/limit notes out of the `.work-items` vertical rail so instant 0-step failures
+  // never sit under an empty "Worked for 3s" rail and multi-step failures render cleanly below the work list.
+  const isTerminalNote = (each: Entry) => !Array.isArray(each) && each.kind === "note" && Boolean(each.about) && each.about !== "stopped" && each.about !== "retrying";
+  let splitErrorAt = work.length;
+  while (splitErrorAt > 0 && isTerminalNote(work[splitErrorAt - 1]!)) splitErrorAt -= 1;
+  const priorWork = work.slice(0, splitErrorAt);
+  const trailingErrors = work.slice(splitErrorAt);
+  const hasVisiblePriorWork = priorWork.some((each) => Array.isArray(each) || each.kind !== "note" || each.about !== "stopped");
   return (
     <article className="agent-turn">
       {turn.user && userMessage(turn.user)}
-      {/* No answer at the end (stopped, failed): the work is what there is, open, as OhMyGame's. */}
-      {stopped && work.every((each) => !Array.isArray(each) && each.kind === "note") ? (
-        <div className="stopped-work-note">{t("chat.stoppedBefore")}</div>
-      ) : work.length > 0 && !final.length ? (
+      {/* No answer at the end (stopped, failed): keep short prior work open, fold huge interrupted turns so thousands of steps don't flood the DOM. */}
+      {!hasVisiblePriorWork ? (
+        stopped && trailingErrors.length === 0 ? <div className="stopped-work-note">{t("chat.stoppedBefore")}</div> : null
+      ) : !final.length && workTools.length <= 40 ? (
         <section className="work-activity work-activity-stopped">
           <div className="work-summary work-summary-stopped">
-            <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+            <span className="work-summary-main">
+              <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
+              {helperSummaryTag}
+            </span>
           </div>
-          <div className="work-items">{work.map((each) => entry(each, false))}</div>
+          <div className="work-items">{priorWork.map((each) => entry(each, false))}</div>
         </section>
       ) : (
-        work.length > 0 && (
-          <LazyDetails
-            className="work-activity"
-            summary={
-              <summary className="work-summary">
+        <LazyDetails
+          className="work-activity"
+          summary={
+            <summary className="work-summary">
+              <span className="work-summary-main">
                 <span className="work-summary-duration">{t(stopped ? "chat.stoppedAfter" : "chat.workedFor", { duration: took })}</span>
-                <ChevronRight className="work-chevron" size="sm" />
-              </summary>
-            }
-          >
-            {() => <div className="work-items">{work.map((each) => entry(each, false))}</div>}
-          </LazyDetails>
-        )
+                {helperSummaryTag}
+              </span>
+              <ChevronRight className="work-chevron" size="sm" />
+            </summary>
+          }
+        >
+          {() => <div className="work-items">{priorWork.map((each) => entry(each, false))}</div>}
+        </LazyDetails>
       )}
+      {trailingErrors.length > 0 && trailingErrors.map((each) => entry(each, false))}
       {made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia} />}
       {final.length > 0 ? (
         <FinalResponse
@@ -672,6 +743,23 @@ const Turn = memo(function Turn({
         footer.map((each) => entry(each))
       )}
     </article>
+  );
+});
+
+/** Between-turn divider marking where the chat switched to another agent CLI. */
+const SwitchedDivider = memo(function SwitchedDivider({ item, agents }: { item: ChatItem & { kind: "switched" }; agents: ChatState["agents"] }) {
+  const titleOf = (name: string) => agents.find((each) => each.name === name)?.title ?? name;
+  const to = titleOf(item.agent);
+  const from = titleOf(item.from);
+  const label = t("chat.switched", { agent: to });
+  const detail = `${from} → ${to} · ${formatMessageTime(item.at)}`;
+  return (
+    <div className="chat-switch-divider" role="separator" aria-label={label} title={detail}>
+      <span className="chat-switch-divider-label">
+        <ArrowLeftRight size="xs" aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    </div>
   );
 });
 
@@ -698,7 +786,7 @@ const Earlier = memo(function Earlier({ said, root }: { said: (ChatItem & { kind
               </div>
             ) : (
               <div key={item.id} className="assistant-message">
-                <Markdown text={item.text} root={root} />
+                <Markdown text={item.text} root={root} directives />
               </div>
             ),
           )}
@@ -718,14 +806,14 @@ function turnUsage(entries: Entry[]): string | undefined {
 /** `other` draws what isn't a reply: the plan a turn proposed. The chat's latest answer keeps its buttons in sight. */
 function FinalResponse({ items, latest, usage, other, root, onFile, onBranch, children }: { items: (ChatItem & { kind: "agent" | "plan" })[]; latest: boolean; usage?: string; other: (item: ChatItem) => ReactNode; root: string; onFile?: (file: string) => void; onBranch?: () => void; children: ReactNode }) {
   const { copied, copy } = useCopied();
-  const text = items.map((item) => item.text).join("\n\n");
+  const text = items.map((item) => (item.kind === "agent" ? stripChatDirectives(item.text) : item.text)).filter(Boolean).join("\n\n");
   const at = items.at(-1)!.at;
   return (
     <div className={`assistant-response${latest ? " assistant-response-latest" : ""}`}>
       {items.map((item) =>
         item.kind === "agent" ? (
           <div key={item.id} className="assistant-message">
-            <Markdown text={item.text} root={root} onFile={onFile} />
+            <Markdown text={item.text} root={root} onFile={onFile} directives />
           </div>
         ) : (
           other(item)
@@ -758,14 +846,16 @@ type ChatTurn = {
   entries: Entry[];
   rewound?: ChatItem & { kind: "rewound" };
   rewoundSaid?: (ChatItem & { kind: "user" | "agent" })[];
+  switched?: ChatItem & { kind: "switched" };
 };
 
-/** The chat by turns: each message the person sent, with what came after it; where the chat went back, a turn of its own. */
+/** The chat by turns: each message the person sent, with what came after it; mid-turn steered messages stay inside their active turn, while rewinds and agent switches sit between turns. */
 function turnsOf(entries: Entry[]): ChatTurn[] {
   const turns: ChatTurn[] = [];
   for (const item of entries) {
-    if (!Array.isArray(item) && item.kind === "user") turns.push({ user: item, entries: [] });
+    if (!Array.isArray(item) && item.kind === "user" && !item.steered) turns.push({ user: item, entries: [] });
     else if (!Array.isArray(item) && item.kind === "rewound") turns.push({ rewound: item, entries: [] });
+    else if (!Array.isArray(item) && item.kind === "switched") turns.push({ switched: item, entries: [] });
     else if (turns.length) turns.at(-1)!.entries.push(item);
     else turns.push({ entries: [item] });
   }
@@ -773,7 +863,7 @@ function turnsOf(entries: Entry[]): ChatTurn[] {
 }
 
 /** As OhMyGame's turn: the work (steps, words on the way, questions), the answer it ended with (and its plan), then its changes, saved skills, and usage. */
-function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
+export function splitTurn(entries: Entry[]): { work: Entry[]; final: Entry[]; footer: Entry[] } {
   let end = entries.length;
   while (end > 0 && !Array.isArray(entries[end - 1]) && ["changes", "usage", "skill"].includes((entries[end - 1] as ChatItem).kind)) end--;
   let start = end;
@@ -991,10 +1081,57 @@ type ChangeEntry = Changes["files"][number];
 const AUDIO = /\.(?:mp3|wav|ogg|m4a)$/i;
 const CHECKPOINT_PICTURE = /\.(?:png|jpe?g|webp|gif)$/i;
 const PICTURE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
-const VIDEO = /\.(?:mp4|webm)$/i;
+const VIDEO = /\.(?:mp4|webm|mov)$/i;
 const MODEL = /\.(?:glb|gltf)$/i;
 type PreviewMediaKind = "audio" | "image" | "video";
 const previewMediaKind = (file: string): PreviewMediaKind | undefined => (AUDIO.test(file) ? "audio" : CHECKPOINT_PICTURE.test(file) ? "image" : VIDEO.test(file) ? "video" : undefined);
+
+/** Inline diff video player: shows a bounded poster when idle and only mounts a live `<video>` on play. */
+function DiffVideoPreview({ src }: { src: string }) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playingSrc, setPlayingSrc] = useState<string>();
+  const playing = playingSrc === src;
+  const thumb = useMediaThumbnail(stageRef, src, "video", { rootMargin: "160px", active: !playing });
+  useVideoLifecycle(videoRef, playing ? src : undefined);
+  useForegroundVideo(playing);
+
+  return (
+    <div ref={stageRef} className="turn-change-video-stage">
+      {playing ? (
+        <video
+          key={src}
+          ref={videoRef}
+          className="turn-change-video"
+          src={src}
+          poster={thumb.src}
+          controls
+          autoPlay
+          playsInline
+          preload="metadata"
+          onEnded={() => setPlayingSrc(undefined)}
+        />
+      ) : (
+        <>
+          {thumb.src ? (
+            <img className="turn-change-video" src={thumb.src} alt="" draggable={false} decoding="async" />
+          ) : (
+            <Film size={24} className="canvas-video-mark" aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            className="canvas-video-play"
+            aria-label={t("assets.play")}
+            title={t("assets.play")}
+            onClick={() => setPlayingSrc(src)}
+          >
+            <Play size="md" aria-hidden="true" />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
 
 /** Inline preview for added, removed, modified, or moved audio/image/video files from their kept checkpoint objects. */
 function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string; checkpoint: string; path: string; diff: FileDiff; kind: PreviewMediaKind }) {
@@ -1002,7 +1139,7 @@ function MediaDiffPreview({ root, checkpoint, path, diff, kind }: { root: string
   const render = (side: "before" | "after") => {
     const src = fileUrl(root, path, { id: checkpoint, side });
     if (kind === "audio") return <audio className="turn-change-audio" src={src} controls preload="metadata" />;
-    if (kind === "video") return <video className="turn-change-video" src={src} controls preload="metadata" />;
+    if (kind === "video") return <DiffVideoPreview src={src} />;
     return <img className="turn-change-image" src={src} alt={name} loading="lazy" />;
   };
   const hasBefore = (diff.bytes.before ?? 0) > 0;
@@ -1159,14 +1296,166 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
   );
 }
 
+/** Inline subagent ("helper") cluster: single aligned 13px header icon with a borderless native tree on expand. */
+function HelperGroup({ helpers, live = false, latest = false, root, fileVersions, onOpenFile, onOpenMedia }: { helpers: Tool[]; live?: boolean; latest?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+  const allLaunch = helpers.every(isLaunchHelper);
+  const running = helpers.filter((step) => step.status === "running");
+  const failedCount = helpers.filter((step) => step.status === "failed").length;
+  const anyRunning = running.length > 0;
+  const userToggled = useRef(false);
+  const [open, setOpen] = useState(() => !allLaunch && helpers.length > 1 && (!live || (latest && anyRunning)));
+  useEffect(() => {
+    if (userToggled.current || allLaunch || helpers.length <= 1) return;
+    if (live) setOpen(latest && anyRunning);
+  }, [allLaunch, helpers.length, live, latest, anyRunning]);
+  const { files: made, times: madeTimes } = collectStepFiles(helpers);
+  const toggle = () => {
+    userToggled.current = true;
+    setOpen((prev) => !prev);
+  };
+
+  // Single helper (tracked or launch-only): borderless single line matching OhMyGame's native step rows.
+  if (helpers.length === 1) {
+    return (
+      <>
+        <div className="helper-single">
+          <HelperRow helper={helpers[0]!} root={root} onOpenFile={onOpenFile} />
+        </div>
+        {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
+      </>
+    );
+  }
+
+  // Multiple helpers: single aligned 13px icon + concise label + borderless native tree (launch-only stays collapsed with Rocket).
+  const headerLabel = anyRunning
+    ? allLaunch
+      ? t("steps.helpersStarting", { count: running.length })
+      : t(running.length === 1 ? "steps.helpersRunningOne" : "steps.helpersRunning", { count: running.length })
+    : stepsSummary(helpers);
+  const GroupIcon = allLaunch ? Rocket : running.length === 1 ? Bot : UsersGroupRounded;
+
+  return (
+    <>
+      <div className="helper-group">
+        <button type="button" className="helper-group-head" aria-expanded={open} onClick={toggle}>
+          <GroupIcon size={13} className={`helper-group-icon${!anyRunning && failedCount > 0 ? " is-failed" : ""}`} aria-hidden="true" />
+          <span className="helper-group-label">
+            <Shimmer text={headerLabel} active={anyRunning} title={headerLabel} />
+          </span>
+          {!open && anyRunning && failedCount > 0 ? (
+            <span className="helper-group-failed">· {t("steps.summary.helpersFailed", { count: failedCount })}</span>
+          ) : null}
+          <ChevronRight size="sm" className={`helper-group-chevron${open ? " is-open" : ""}`} aria-hidden="true" />
+        </button>
+        {open && (
+          <div className="helper-tree">
+            {helpers.map((helper) => (
+              <HelperRow key={helper.id} helper={helper} root={root} onOpenFile={onOpenFile} />
+            ))}
+          </div>
+        )}
+      </div>
+      {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
+    </>
+  );
+}
+
+/** One borderless helper row: 13px monochrome semantic icon, concise task title, quiet sub-line activity while running, and expandable details. */
+function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; onOpenFile?: (file: string) => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const { copied, copy } = useCopied();
+  const step = helper.step;
+  const launchOnly = isLaunchHelper(helper);
+  const Icon = helperIcon(step);
+  const running = helper.status === "running";
+  const target = step?.target?.trim();
+  const title = launchOnly ? stepLine(helper).label : target || stepLine(helper).label;
+  const activity = !launchOnly && running ? helperActivityLabel(helper) : undefined;
+  const recent = launchOnly ? [] : (helper.helperProgress?.recent ?? []);
+  const subline = running
+    ? activity
+    : !launchOnly && helper.status === "done" && step?.helper?.outcome === "unknown"
+      ? t("steps.target.helperBackground.without")
+      : undefined;
+  const hasBody = recent.length > 0 || Boolean(helper.detail);
+  const stateClass = helper.status === "failed" ? "is-failed" : running ? "is-running" : "is-done";
+
+  const content = (
+    <span className="helper-row-inner">
+      <span className="helper-row-head">
+        <Icon size={13} className="helper-row-icon" aria-hidden="true" />
+        <span className="helper-row-title" title={title}>{title}</span>
+        {hasBody ? <ChevronRight size="xs" className={`helper-row-chevron${expanded ? " is-open" : ""}`} aria-hidden="true" /> : null}
+        <span className="helper-row-status" aria-label={helper.status}>
+          {helper.status === "failed" ? <X size="xs" /> : running ? <Spinner size="xs" /> : <Check size="xs" />}
+        </span>
+      </span>
+      {subline ? (
+        <span className="helper-row-activity" title={subline}>
+          {running ? <Shimmer text={subline} /> : subline}
+        </span>
+      ) : null}
+    </span>
+  );
+
+  return (
+    <div className={`helper-row ${stateClass}`}>
+      {hasBody ? (
+        <button type="button" className="helper-row-trigger" aria-expanded={expanded} onClick={() => setExpanded((prev) => !prev)}>
+          {content}
+        </button>
+      ) : (
+        <div className="helper-row-static">{content}</div>
+      )}
+      {hasBody && expanded ? (
+        <div className="helper-row-body">
+          {recent.length > 0 ? (
+            <ul className="helper-recent-steps">
+              {recent.map((each, idx) => {
+                const sub = each.step
+                  ? stepLine({ id: `${helper.id}-sub-${idx}`, at: helper.at, kind: "tool", title: each.title, status: each.status, step: each.step })
+                  : { icon: Terminal, label: each.title };
+                const SubIcon = sub.icon;
+                return (
+                  <li key={`${idx}-${each.title}`} className={`is-${each.status}`}>
+                    <SubIcon size={12} aria-hidden="true" />
+                    <span title={sub.label}>{sub.label}</span>
+                    <span className="helper-recent-status" aria-hidden="true">
+                      {each.status === "running" ? <Spinner size="xs" /> : each.status === "failed" ? <X size="xs" /> : <Check size="xs" />}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          {helper.detail ? (
+            <div className="helper-detail-markdown">
+              <button
+                type="button"
+                className={`tool-details-copy${copied ? " is-copied" : ""}`}
+                aria-label={t(copied ? "common.copied" : "common.copy")}
+                title={t(copied ? "common.copied" : "common.copy")}
+                onClick={() => void copy(helper.detail!)}
+              >
+                {copied ? <Check size="xs" /> : <Copy size="xs" />}
+              </button>
+              <Markdown text={helper.detail} root={root} onFile={onOpenFile} />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** Tool calls in a row, folded into one stable line (morphing smoothly with "Thinking" while live) so expanded turns stay scannable. */
 function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, fileVersions, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
   const steps = foldGenerationWaits(rawSteps);
   const merged = coalesceSteps(steps);
-  const running = steps.findLast((step) => step.status === "running");
-  // On the active frontier: show the running step, or briefly keep the just-finished step visible so fast tools don't
+  const running = runningStepsSummary(steps);
+  // On the active frontier: show the running step(s), or briefly keep the just-finished step visible so fast tools don't
   // vanish in one frame, then morph into "Thinking" after silence (`thinking`). Once the phase ends, show the group summary.
-  const shown = running ? stepLine(running) : latest && !thinking ? stepLine(steps.at(-1)!) : undefined;
+  const shown = running ?? (latest && !thinking ? stepLine(steps.at(-1)!) : undefined);
   const showThinking = !running && thinking;
   const label = showThinking ? t("chat.thinking") : shown?.label ?? stepsSummary(steps);
   const Icon = shown?.icon ?? stepLine(steps.at(-1)!).icon;
@@ -1174,7 +1463,7 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
   const renderRows = () =>
     merged.map(({ step, count }) => {
       const { icon: StepIcon, label: line, parts } = stepLine(step);
-      const expandable = hasStepDetails(step, Boolean(onOpenFile));
+      const expandable = hasStepDetails(step, Boolean(onOpenFile), Boolean(root));
       const row = (
         <div className={`tool-activity tool-row timeline-activity tool-${step.status === "done" ? "completed" : step.status === "running" ? "inProgress" : "failed"}${expandable ? " tool-row-expandable" : ""}`}>
           <StepIcon size={13} aria-hidden="true" />
@@ -1187,7 +1476,7 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
       );
       return expandable ? (
         <LazyDetails key={step.id} className="tool-activity-details" summary={<summary>{row}</summary>}>
-          {() => stepDetails(step, onOpenFile)}
+          {() => stepDetails(step, root, fileVersions, onOpenFile)}
         </LazyDetails>
       ) : (
         <div key={step.id}>{row}</div>
@@ -1224,23 +1513,22 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
 }
 
 /** Whether `stepDetails` would render an expandable disclosure drawer for `step`. */
-function hasStepDetails(step: Tool, hasOpenFile: boolean): boolean {
+function hasStepDetails(step: Tool, hasOpenFile: boolean, hasRoot: boolean): boolean {
   if (step.detail || step.generation?.error?.provider) return true;
   const { action, target } = step.step ?? {};
   if (!target) return false;
-  if (action === "command" || action === "web_search" || action === "helper") return true;
+  if (action === "command" || action === "web_search" || action === "helper" || action === "other") return true;
   if (action === "web_fetch") return /^https?:\/\//.test(target);
-  if (hasOpenFile && (action === "read" || action === "write" || action === "edit")) {
-    return !target.includes(", ") && !target.startsWith("/") && !target.startsWith("..");
-  }
-  return false;
+  const file = stepProjectFile(step.step);
+  return Boolean(file && (hasOpenFile || (hasRoot && action === "read" && PICTURE.test(file))));
 }
 
 /** What a step did, as fits its kind: the command and its output, the file it worked on, the page or search, the entry. */
-function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode {
+function stepDetails(step: Tool, root: string, fileVersions?: ReadonlyMap<string, string>, onOpenFile?: (file: string) => void): ReactNode {
   const { action, target, server, name } = step.step ?? {};
   // One path in the project: the file opens; outside-project paths without output need no empty disclosure drawer.
-  const file = target && (action === "read" || action === "write" || action === "edit") && !target.includes(", ") && !target.startsWith("/") && !target.startsWith("..") ? target : undefined;
+  const file = stepProjectFile(step.step);
+  const readImage = root && action === "read" && file && PICTURE.test(file) ? file : undefined;
   const head =
     action === "command" && target ? (
       <pre className="tool-shell-command">
@@ -1250,6 +1538,8 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
       <button type="button" className="tool-detail-open" onClick={() => onOpenFile(file)}>
         {file}
       </button>
+    ) : readImage ? (
+      <span className="tool-detail-link">{readImage}</span>
     ) : action === "web_fetch" && target && /^https?:\/\//.test(target) ? (
       <a className="tool-detail-link" href={target} target="_blank" rel="noreferrer">
         {target}
@@ -1259,13 +1549,21 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
         <span className="tool-detail-label">{t("chat.searchedFor")}</span>
         <span className="tool-detail-link">{target}</span>
       </div>
-    ) : action === "helper" && target ? (
+    ) : (action === "helper" || action === "other") && target ? (
       <span className="tool-detail-link">{target}</span>
     ) : action === "mcp" && server && name && step.detail ? (
       <span className="tool-detail-label">
         {server} · {name}
       </span>
     ) : null;
+  const preview = readImage ? (
+    <ToolDetailImage
+      root={root}
+      file={readImage}
+      version={fileVersions?.get(readImage)}
+      onOpen={onOpenFile ? () => onOpenFile(readImage) : undefined}
+    />
+  ) : null;
   const provider = step.generation?.error?.provider;
   const detail = provider ? [
     t("steps.generationModel", { model: provider.model }),
@@ -1274,12 +1572,50 @@ function stepDetails(step: Tool, onOpenFile?: (file: string) => void): ReactNode
     provider.type,
     provider.requestId && t("steps.generationRequest", { id: provider.requestId }),
   ].filter(Boolean).join("\n") : step.detail;
-  if (!head && !detail) return null;
+  if (!head && !preview && !detail) return null;
   const copyable = action === "command" ? [target, detail].filter(Boolean).join("\n") : detail;
-  return <ToolDetailsDrawer action={action} head={head} detail={detail} copyable={copyable} />;
+  return <ToolDetailsDrawer action={action} head={head} preview={preview} detail={detail} copyable={copyable} />;
 }
 
-function ToolDetailsDrawer({ action, head, detail, copyable }: { action?: string; head: ReactNode; detail?: string; copyable?: string }) {
+/** Inline preview for an image read by a tool step; silently disappears if a temp file was removed since. */
+function ToolDetailImage({ root, file, version, onOpen }: { root: string; file: string; version?: string; onOpen?: () => void }) {
+  const [failedUrl, setFailedUrl] = useState<string>();
+  const [pixelatedSrc, setPixelatedSrc] = useState<string>();
+  const url = fileUrl(root, file, version);
+  const name = file.split("/").at(-1) ?? file;
+  const { onContextMenu, menu } = useChatImageMenu(url, name, true);
+  if (failedUrl === url) return null;
+  const image = (
+    <img
+      className={`tool-detail-image${pixelatedSrc === url ? " is-pixelated" : ""}`}
+      src={url}
+      alt={name}
+      loading="lazy"
+      decoding="async"
+      onLoad={(event) => {
+        const { naturalWidth, naturalHeight } = event.currentTarget;
+        if (naturalWidth && Math.max(naturalWidth, naturalHeight) <= PIXEL_ART) setPixelatedSrc(url);
+      }}
+      onError={() => setFailedUrl(url)}
+    />
+  );
+  return (
+    <>
+      {onOpen ? (
+        <button type="button" className="tool-detail-image-open" aria-label={t("chat.openFile", { name })} onClick={onOpen} onContextMenu={onContextMenu}>
+          {image}
+        </button>
+      ) : (
+        <span className="tool-detail-image-frame" onContextMenu={onContextMenu}>
+          {image}
+        </span>
+      )}
+      {menu}
+    </>
+  );
+}
+
+function ToolDetailsDrawer({ action, head, preview, detail, copyable }: { action?: string; head: ReactNode; preview?: ReactNode; detail?: string; copyable?: string }) {
   const { copied, copy } = useCopied();
   return (
     <div className={`tool-details${action === "command" ? " tool-shell-details" : ""}`}>
@@ -1295,6 +1631,7 @@ function ToolDetailsDrawer({ action, head, detail, copyable }: { action?: string
         </button>
       ) : null}
       {head}
+      {preview}
       {detail ? <pre className={action === "command" ? "tool-shell-output" : undefined}>{detail}</pre> : null}
     </div>
   );
@@ -1436,6 +1773,7 @@ function StepFileTile({
   const imageMenu = useChatImageMenu(url, name, isPicture);
 
   if (isPicture && (failedUrl === url || thumb.failed)) return null;
+  if (isVideo && thumb.missing) return null;
   if (isAudio) {
     return (
       <div ref={tileRef} className="tool-artifact-tile">
@@ -1443,7 +1781,8 @@ function StepFileTile({
       </div>
     );
   }
-  const Kind = isModel ? Box : isVideo ? Film : FileText;
+  const Kind = isModel ? Box : FileText;
+  const videoFailed = isVideo && (failedUrl === url || thumb.failed);
   const tile = isPicture ? (
     thumb.src ? (
       <img
@@ -1463,16 +1802,26 @@ function StepFileTile({
     )
   ) : isVideo ? (
     <>
-      {thumb.src ? (
-        <img src={thumb.src} alt={name} className="is-cover" loading="lazy" decoding="async" />
+      {thumb.src && failedUrl !== url ? (
+        <img src={thumb.src} alt={name} className="is-cover" loading="lazy" decoding="async" onError={() => setFailedUrl(url)} />
+      ) : videoFailed ? (
+        <span className="tool-artifact-kind tool-artifact-kind-video">
+          <Film size="lg" aria-hidden="true" />
+          <span className="tool-artifact-name">{name}</span>
+        </span>
       ) : (
-        <span className="tool-artifact-kind">
+        <span className="tool-artifact-kind tool-artifact-loading">
           <Film size="lg" aria-hidden="true" />
         </span>
       )}
       <span className="tool-artifact-badge" aria-hidden="true">
         <Play size="xs" />
       </span>
+      {thumb.duration !== undefined && thumb.duration > 0 ? (
+        <span className="tool-artifact-duration" aria-hidden="true">
+          {formatDuration(thumb.duration)}
+        </span>
+      ) : null}
     </>
   ) : isModel && viewable(file) ? (
     <ModelStill url={url} version={version ?? stepAt ?? file} />
@@ -1520,146 +1869,382 @@ function StepFiles({
   );
 }
 
-/** What a turn that ended on an error says, by why it ended. */
-const ENDED = {
-  failed: ["chat.endedFailed", "chat.endedFailedHint"],
-  limit: ["chat.endedLimit", "chat.endedLimitHint"],
-  signedOut: ["chat.endedSignedOut", "chat.endedSignedOutHint"],
-} as const;
+/** Strips duplicated leading "Retrying" / "Reconnecting..." prefixes already stated by `chat.modelRetrying`. */
+function cleanRetryingDetail(text: string): string {
+  return text.replace(/^(?:retrying|reconnecting\.{0,3})\s*:?\s*/i, "").trim() || text.trim();
+}
 
-function formatDiagnostics(text: string, diagnostics: ChatErrorDiagnostics): string {
-  const lines: string[] = [];
-  if (diagnostics.status !== undefined) lines.push(`status: ${diagnostics.status}`);
-  if (diagnostics.provider) lines.push(`provider: ${diagnostics.provider}`);
-  if (diagnostics.model) lines.push(`model: ${diagnostics.model}`);
-  if (diagnostics.requestId) lines.push(`request_id: ${diagnostics.requestId}`);
-  if (diagnostics.proxy) lines.push(`proxy: ${diagnostics.proxy}`);
-  if (diagnostics.retries !== undefined) lines.push(`retries: ${diagnostics.retries}`);
-  if (diagnostics.code) lines.push(`code: ${diagnostics.code}`);
-  if (diagnostics.detail) lines.push(`detail: ${diagnostics.detail}`);
-  else if (text.trim()) lines.push(`message: ${text.trim()}`);
+export type TurnErrorCategory = "signedOut" | "limit" | "modelUnavailable" | "upstream" | "auth" | "network" | "context" | "failed";
+
+export interface ParsedTurnError {
+  category: TurnErrorCategory;
+  status?: number;
+  code?: string;
+  badge?: string;
+  cleanMessage?: string;
+  prettyRaw: string;
+}
+
+/** Parses upstream JSON error payloads and classifies a failed chat turn into a clear recovery category. */
+export function parseTurnError(item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">): ParsedTurnError {
+  const raw = (item.diagnostics?.detail ?? item.text ?? "").trim();
+  const text = (item.text ?? "").trim();
+  let status = item.diagnostics?.status;
+  let code = item.diagnostics?.code;
+  let cleanMessage: string | undefined;
+  let prettyRaw = raw || text;
+
+  const jsonStart = raw.indexOf("{");
+  const jsonEnd = raw.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1)) as {
+        status?: unknown;
+        code?: unknown;
+        type?: unknown;
+        message?: unknown;
+        error?: { code?: unknown; type?: unknown; message?: unknown };
+      };
+      const inner = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
+      if (status === undefined && typeof parsed?.status === "number") status = parsed.status;
+      if (!code && typeof inner?.code === "string" && inner.code.trim()) code = inner.code.trim();
+      if (!code && typeof inner?.type === "string" && inner.type.trim() && inner.type !== "error") code = inner.type.trim();
+      if (typeof inner?.message === "string" && inner.message.trim()) cleanMessage = inner.message.trim();
+      prettyRaw = JSON.stringify(parsed, null, 2);
+    } catch {
+      // Fall back to plain text below.
+    }
+  }
+
+  if (status === undefined) {
+    const statusMatch = /\b(?:HTTP|status(?:[\s_-]*code)?)\s*[:=]?\s*([45]\d\d)\b/i.exec(text) ?? /^([45]\d\d)(?::|\s)/.exec(text);
+    if (statusMatch) status = Number(statusMatch[1]);
+  }
+  if (!cleanMessage && text) {
+    cleanMessage = text.replace(/\s+/g, " ").trim();
+  }
+
+  const combined = `${code ?? ""} ${text} ${raw}`;
+  let category: TurnErrorCategory;
+  if (item.about === "signedOut") {
+    category = "signedOut";
+  } else if (item.about === "limit") {
+    category = "limit";
+  } else if (code === "context_length_exceeded" || /context.?length|prompt is too long|too many tokens|maximum context/i.test(combined)) {
+    category = "context";
+  } else if (
+    status === 422 ||
+    status === 503 ||
+    status === 529 ||
+    code === "gateway_model_group_unavailable" ||
+    code === "overloaded_error" ||
+    /gateway_model_group_unavailable|model.+unavailable|at capacity|overloaded/i.test(combined)
+  ) {
+    category = "modelUnavailable";
+  } else if (
+    status === 401 ||
+    code === "authentication_error" ||
+    code === "invalid_api_key" ||
+    /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(combined)
+  ) {
+    category = "auth";
+  } else if (
+    code === "ECONNREFUSED" ||
+    code === "ECONNRESET" ||
+    code === "ENOTFOUND" ||
+    code === "ETIMEDOUT" ||
+    code === "EAI_AGAIN" ||
+    code === "EHOSTUNREACH" ||
+    /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(combined)
+  ) {
+    category = "network";
+  } else if (status !== undefined && status >= 500 && status < 600) {
+    category = "upstream";
+  } else {
+    category = "failed";
+  }
+
+  const badge =
+    status !== undefined
+      ? `HTTP ${status}`
+      : code && /^[A-Z0-9_]{3,32}$/.test(code)
+        ? code
+        : undefined;
+
+  return { category, status, code, badge, cleanMessage, prettyRaw };
+}
+
+function diagnosticRows(diagnostics?: ChatErrorDiagnostics, parsed?: ParsedTurnError): [string, string, string][] {
+  const rows: [string, string, string][] = [];
+  const status = diagnostics?.status ?? parsed?.status;
+  const code = diagnostics?.code ?? parsed?.code;
+  if (status !== undefined) rows.push(["Status", "status", String(status)]);
+  if (diagnostics?.provider) rows.push(["Provider", "provider", diagnostics.provider]);
+  if (diagnostics?.model) rows.push(["Model", "model", diagnostics.model]);
+  if (code) rows.push(["Code", "code", code]);
+  if (diagnostics?.requestId) rows.push(["Request ID", "request_id", diagnostics.requestId]);
+  if (diagnostics?.proxy) rows.push(["Proxy", "proxy", diagnostics.proxy]);
+  if (diagnostics?.retries !== undefined) rows.push(["Retries", "retries", String(diagnostics.retries)]);
+  return rows;
+}
+
+function formatDiagnostics(text: string, rows: readonly [string, string, string][], diagnostics?: ChatErrorDiagnostics, parsed?: ParsedTurnError): string {
+  const lines = rows.map(([, key, value]) => `${key}: ${value}`);
+  const raw = parsed?.prettyRaw || diagnostics?.detail || text.trim();
+  if (raw) lines.push(`message: ${raw}`);
   return lines.join("\n");
 }
 
-function ChatDiagnostics({ text, diagnostics }: { text: string; diagnostics: ChatErrorDiagnostics }) {
+function DiagnosticsBody({ text, diagnostics, parsed }: { text: string; diagnostics?: ChatErrorDiagnostics; parsed?: ParsedTurnError }) {
   const { copied, copy } = useCopied();
-  const formatted = useMemo(() => formatDiagnostics(text, diagnostics), [text, diagnostics]);
+  const metaRows = useMemo(() => diagnosticRows(diagnostics, parsed), [diagnostics, parsed]);
+  const formatted = useMemo(() => formatDiagnostics(text, metaRows, diagnostics, parsed), [text, metaRows, diagnostics, parsed]);
+  const rawBody = parsed?.prettyRaw || diagnostics?.detail || text.trim();
+
   return (
-    <Disclosure className="chat-diagnostics" summary={t("chat.showDetails")}>
-      <pre className="chat-diagnostics-pre">{formatted}</pre>
-      <Button
+    <div className="turn-error-details">
+      <IconButton
         size="sm"
-        variant="ghost"
-        className={copied ? "is-copied" : undefined}
-        icon={copied ? <Check size="xs" /> : <Copy size="xs" />}
+        className={`turn-error-copy${copied ? " is-copied" : ""}`}
+        label={t(copied ? "common.copied" : "chat.copyDetails")}
         onClick={() => void copy(formatted)}
       >
-        {t(copied ? "common.copied" : "chat.copyDetails")}
-      </Button>
-    </Disclosure>
-  );
-}
-
-/**
- * A turn that ended on an error, as OhMyGame shows one: what happened and what to do; the agent's own words behind
- * Details. The latest turn's can send its message again, and one at a usage limit go on once it resets.
- */
-function TurnError({ item, retry, agent, afterLimitScheduled, onScheduleLimit }: { item: ChatItem & { kind: "note" }; retry?: () => void; agent?: string; afterLimitScheduled: boolean; onScheduleLimit: () => void }) {
-  const [open, setOpen] = useState(false);
-  const { copied, copy } = useCopied();
-  const hasDiagnostics = Boolean(item.diagnostics);
-  const kind = item.about === "limit" ? "limit" : item.about === "signedOut" ? "signedOut" : "failed";
-  const [title, hint] = ENDED[kind];
-  const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
-  const scheduled = afterLimitScheduled;
-  const limitReset = kind === "limit" && item.resets && Date.parse(item.resets) > Date.now();
-  const urlMatch = /https:\/\/[^\s<>()]+/i.exec(item.text);
-  const rawUrl = urlMatch?.[0].replace(/["'`}\]).,;:!?]+$/, "");
-  const billingUrl =
-    rawUrl && /^https:\/\/[^/]+/.test(rawUrl) && (kind === "limit" || /\/(?:billing|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
-      ? rawUrl
-      : undefined;
-  const recovery: { label: string; to: string } | undefined =
-    kind === "signedOut"
-      ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
-      : kind === "failed" && /no api key|provider .+ is disabled|settings [›→] providers|invalid.?api.?key|\b401\b|unauthorized/i.test(item.text)
-        ? { label: t("chat.openProviders"), to: "/settings/providers" }
-        : kind === "failed" && /proxy|econnrefused|enotfound|etimedout|econnreset|network|fetch failed|unable to connect|socket hang up/i.test(item.text)
-          ? { label: t("chat.openNetwork"), to: "/settings/network" }
-          : kind === "failed" && /isn't installed|could not run|program not found/i.test(item.text)
-            ? { label: t("chat.openAgents"), to: "/settings/agents" }
-            : undefined;
-  return (
-    <div className="agent-error-card" role="alert">
-      <div className="agent-error-head">
-        <DangerCircle size="sm" aria-hidden="true" />
-        <strong>{t(title)}</strong>
-        <span className="agent-error-spacer" />
-        {!hasDiagnostics ? (
-          <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-            {t("chat.showDetails")}
-          </Button>
-        ) : null}
-      </div>
-      {kind === "failed" ? (
-        <p className="agent-error-preview" title={item.text}>
-          {item.text.replace(/\s+/g, " ").trim()}
-        </p>
-      ) : null}
-      <p className="agent-error-text">{t(hint, { time: resets })}</p>
-      {item.diagnostics ? (
-        <ChatDiagnostics text={item.text} diagnostics={item.diagnostics} />
-      ) : open ? (
-        <dl className="agent-error-rows">
-          <div>
-            <dt>{t("chat.agentSaid")}</dt>
-            <dd>{item.text}</dd>
-          </div>
+        {copied ? <Check size="xs" /> : <Copy size="xs" />}
+      </IconButton>
+      {metaRows.length > 0 ? (
+        <dl className="turn-error-meta">
+          {metaRows.map(([label, , value]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>{value}</dd>
+            </div>
+          ))}
         </dl>
       ) : null}
-      {retry || (!hasDiagnostics && open) || recovery || billingUrl ? (
-        <div className="agent-error-actions">
-          {retry ? (
-            <Button size="sm" variant="primary" icon={<RefreshCw size="sm" />} onClick={retry}>
-              {t("common.retry")}
-            </Button>
-          ) : null}
-          {limitReset && retry ? (
-            <Button size="sm" disabled={scheduled} onClick={onScheduleLimit}>
-              {t(scheduled ? "chat.continuesAtReset" : "chat.continueAtReset")}
-            </Button>
-          ) : null}
-          {billingUrl ? (
-            <Button size="sm" variant="secondary" icon={<ExternalLink size="sm" />} onClick={() => window.open(billingUrl, "_blank", "noopener,noreferrer")}>
-              {t("chat.openBilling")}
-            </Button>
-          ) : null}
-          {recovery ? (
-            <Button size="sm" variant="secondary" onClick={() => navigate(recovery.to)}>
-              {recovery.label}
-            </Button>
-          ) : null}
-          {!hasDiagnostics && open ? (
-            <Button size="sm" variant="ghost" className={copied ? "is-copied" : undefined} onClick={() => void copy(item.text)}>
-              {t(copied ? "common.copied" : "chat.copyDetails")}
-            </Button>
-          ) : null}
+      {rawBody ? (
+        <div className={metaRows.length > 0 ? "turn-error-raw-wrap" : undefined}>
+          {metaRows.length > 0 ? <span className="turn-error-raw-label">{t("chat.rawResponse")}</span> : null}
+          <pre className="turn-error-raw">{rawBody}</pre>
         </div>
       ) : null}
     </div>
   );
 }
 
-/** True when keyboard focus is inside a text input so card hotkeys never hijack typing. */
-function isEditableTarget(target: EventTarget | null): boolean {
+function ChatDiagnostics({ text, diagnostics }: { text: string; diagnostics: ChatErrorDiagnostics }) {
+  return (
+    <Disclosure className="chat-diagnostics" summary={t("chat.showDetails")}>
+      <DiagnosticsBody text={text} diagnostics={diagnostics} />
+    </Disclosure>
+  );
+}
+
+/**
+ * A turn that ended on an error: borderless native timeline entry matching `.helper-group` and `.tool-row`,
+ * with parsed human copy, contextual recovery actions, and a unified collapsible diagnostics drawer.
+ */
+function TurnError({
+  item,
+  retry,
+  agent,
+  busy,
+  canCompact,
+  onCompact,
+  afterLimitScheduled,
+  onScheduleLimit,
+}: {
+  item: ChatItem & { kind: "note" };
+  retry?: () => void;
+  agent?: string;
+  busy?: boolean;
+  canCompact?: boolean;
+  onCompact?: () => void;
+  afterLimitScheduled: boolean;
+  onScheduleLimit: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const parsed = useMemo(() => parseTurnError(item), [item]);
+  const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
+  const limitReset = parsed.category === "limit" && Boolean(item.resets && Date.parse(item.resets) > Date.now());
+  const urlMatch = /https?:\/\/[^\s<>()]+/i.exec(item.text);
+  const rawUrl = urlMatch?.[0].replace(/["'`}\]).,;:!?]+$/, "");
+  const isSafeBillingOrigin = (url: string) => /^https:\/\/[^/]+/.test(url) || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//.test(url);
+  const billingUrl =
+    rawUrl && isSafeBillingOrigin(rawUrl) && (parsed.category === "limit" || /\/(?:billing|plans|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
+      ? rawUrl
+      : undefined;
+
+  const isOhMyGameProvider = item.diagnostics?.provider === "ohmygame" || Boolean(item.diagnostics?.model?.startsWith("ohmygame/"));
+  const recovery: { label: string; to: string } | undefined =
+    parsed.category === "signedOut"
+      ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
+      : parsed.category === "auth"
+        ? isOhMyGameProvider
+          ? { label: t("chat.openAccount"), to: "/settings/account" }
+          : { label: t("chat.openProviders"), to: "/settings/providers" }
+        : parsed.category === "network"
+          ? { label: t("chat.openNetwork"), to: "/settings/network" }
+          : /isn't installed|could not run|program not found|didn't answer|closed output|quit \(/i.test(item.text)
+            ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
+            : undefined;
+
+  let title: string;
+  let description: string;
+  switch (parsed.category) {
+    case "signedOut":
+      title = t("chat.endedSignedOut");
+      description = t("chat.endedSignedOutHint");
+      break;
+    case "limit":
+      title = t("chat.endedLimit");
+      description = resets ? t("chat.endedLimitHint", { time: resets }) : t("chat.endedLimitHintNoTime");
+      break;
+    case "modelUnavailable":
+      title = t("chat.endedModelUnavailable");
+      description = t("chat.endedModelUnavailableHint");
+      break;
+    case "upstream":
+      title = t("chat.endedUpstream");
+      description = t("chat.endedUpstreamHint");
+      break;
+    case "auth":
+      title = t("chat.endedAuth");
+      description = t("chat.endedAuthHint");
+      break;
+    case "network":
+      title = t("chat.endedNetwork");
+      description = item.diagnostics?.proxy ? t("chat.endedNetworkProxyHint", { proxy: item.diagnostics.proxy }) : t("chat.endedNetworkHint");
+      break;
+    case "context":
+      title = t("chat.endedContext");
+      description = t("chat.endedContextHint");
+      break;
+    default:
+      title = t("chat.endedFailed");
+      description = parsed.cleanMessage && parsed.cleanMessage.length <= 180 && !parsed.cleanMessage.startsWith("{") ? parsed.cleanMessage : t("chat.endedFailedHint");
+      break;
+  }
+
+  const showSwitchModel =
+    !busy &&
+    (parsed.category === "modelUnavailable" ||
+      parsed.category === "limit" ||
+      parsed.category === "context" ||
+      parsed.category === "upstream" ||
+      parsed.category === "auth");
+  const openModelPicker = (event: MouseEvent<HTMLButtonElement>) => {
+    const trigger = event.currentTarget.closest(".agent-pane")?.querySelector<HTMLButtonElement>(".model-selector-trigger");
+    if (trigger && !trigger.disabled) trigger.click();
+  };
+
+  return (
+    <div className="turn-error" role="alert">
+      <div className="turn-error-head">
+        <DangerCircle className="turn-error-icon" size="sm" aria-hidden="true" />
+        <div className="turn-error-title-wrap">
+          <span className="turn-error-title">{title}</span>
+          {parsed.badge ? <span className="turn-error-badge">{parsed.badge}</span> : null}
+        </div>
+        <button type="button" className="turn-error-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          <ChevronRight size="xs" aria-hidden="true" />
+          <span>{t("chat.showDetails")}</span>
+        </button>
+      </div>
+      <div className="turn-error-body">
+        <p className="turn-error-text">{description}</p>
+        {retry || (parsed.category === "context" && canCompact && onCompact) || showSwitchModel || recovery || billingUrl ? (
+          <div className="turn-error-actions">
+            {limitReset && retry ? (
+              <Button size="sm" variant="secondary" icon={<Clock size="sm" />} disabled={afterLimitScheduled} onClick={onScheduleLimit}>
+                {t(afterLimitScheduled ? "chat.continuesAtReset" : "chat.continueAtReset")}
+              </Button>
+            ) : null}
+            {parsed.category === "context" && canCompact && onCompact ? (
+              <Button size="sm" variant="secondary" icon={<Minimize size="sm" />} onClick={onCompact}>
+                {t("chat.compactContext")}
+              </Button>
+            ) : null}
+            {retry ? (
+              <Button size="sm" variant={limitReset || (parsed.category === "context" && canCompact) ? "ghost" : "secondary"} icon={<RefreshCw size="sm" />} onClick={retry}>
+                {t("common.retry")}
+              </Button>
+            ) : null}
+            {showSwitchModel ? (
+              <Button size="sm" variant="ghost" icon={<Cpu size="sm" />} onClick={openModelPicker}>
+                {t("chat.switchModel")}
+              </Button>
+            ) : null}
+            {recovery ? (
+              <Button size="sm" variant={retry ? "ghost" : "secondary"} icon={<SettingsMinimal size="sm" />} onClick={() => navigate(recovery.to)}>
+                {recovery.label}
+              </Button>
+            ) : null}
+            {billingUrl ? (
+              <Button size="sm" variant="ghost" icon={<ExternalLink size="sm" />} onClick={() => window.open(billingUrl, "_blank", "noopener,noreferrer")}>
+                {t("chat.openBilling")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {open ? <DiagnosticsBody text={item.text} diagnostics={item.diagnostics} parsed={parsed} /> : null}
+      </div>
+    </div>
+  );
+}
+
+/** True when keyboard focus is inside a text input so card/pane hotkeys never hijack typing. */
+export function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT";
+}
+
+const INTERACTIVE_ACTIVATION_SELECTOR = 'button, summary, a[href], [role="button"], [role="link"], [role="menuitem"], [role="option"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="combobox"]';
+
+function isInteractiveActivationTarget(target: EventTarget | null): boolean {
+  return Boolean(target && typeof (target as Element).closest === "function" && (target as Element).closest(INTERACTIVE_ACTIVATION_SELECTOR));
+}
+
+function isCardVisible(card: HTMLElement | null): card is HTMLElement {
+  if (!card || !card.isConnected) return false;
+  if (card.closest('[hidden], [aria-hidden="true"]')) return false;
+  const view = card.ownerDocument?.defaultView;
+  if (view && typeof view.getComputedStyle === "function") {
+    const style = view.getComputedStyle(card);
+    if (style.display === "none" || style.visibility === "hidden") return false;
+  }
+  return true;
+}
+
+/**
+ * Guards window-level shortcuts on approval and questionnaire cards: ignores typing, IME, repeats, open modals,
+ * hidden/background panels, native Enter activation on focused buttons/summaries, and ambiguous multi-card panes.
+ */
+export function shouldHandleCardShortcut(event: KeyboardEvent, card: HTMLElement | null): boolean {
+  if (event.defaultPrevented || event.repeat || event.metaKey || event.ctrlKey || event.altKey || isComposing(event)) return false;
+  if (isEditableTarget(event.target)) return false;
+  if (!isCardVisible(card)) return false;
+  const doc = card.ownerDocument ?? (typeof document !== "undefined" ? document : undefined);
+  if (doc?.querySelector('[aria-modal="true"]')) return false;
+  if (event.key === "Enter" && isInteractiveActivationTarget(event.target)) return false;
+  const ownPane = card.closest(".agent-pane");
+  const targetPane = event.target && typeof (event.target as Element).closest === "function" ? (event.target as Element).closest(".agent-pane") : null;
+  // Never let a keystroke inside another chat pane (such as Skill Lab beside main Chat) trigger this card.
+  if (targetPane && ownPane && targetPane !== ownPane) return false;
+  if (doc) {
+    const visibleCards = [...doc.querySelectorAll<HTMLElement>(".questionnaire-card")].filter(isCardVisible);
+    if (visibleCards.length > 1) {
+      const scope = ownPane ?? card;
+      if (!event.target || typeof scope.contains !== "function" || !scope.contains(event.target as Node)) return false;
+    }
+  }
+  return true;
 }
 
 /** `more`: how many other questions wait after this one. */
 export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatItem & { kind: "confirm" }; agentTitle: string; more?: number; onAnswer: (question: string, answer: ChatAnswer) => Promise<boolean> }) {
   const asking = approvalOf(item, agentTitle);
   const Icon = confirmIcon(item);
+  const cardRef = useRef<HTMLElement>(null);
   const [sending, setSending] = useState<ChatAnswer | false>(false);
   // Brief guard when a chained approval takes the previous one's place so rapid clicks never auto-approve it.
   const [guarding, setGuarding] = useState(false);
@@ -1684,7 +2269,7 @@ export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatI
   replyRef.current = reply;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      if (!shouldHandleCardShortcut(event, cardRef.current)) return;
       const key = event.key.toLowerCase();
       if (key === "y" || event.key === "Enter") {
         event.preventDefault();
@@ -1701,7 +2286,7 @@ export function Question({ item, agentTitle, more = 0, onAnswer }: { item: ChatI
     return () => removeEventListener("keydown", onKeyDown);
   }, [item.always]);
   return (
-    <section className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
+    <section ref={cardRef} className="questionnaire-card approval-card" aria-label={t("chat.approval")}>
       <header>
         <Icon size="sm" aria-hidden="true" />
         <strong>{asking.title}</strong>
@@ -1755,6 +2340,7 @@ const drafts = new Map<string, { index: number; picked: ChatQuestionAnswers; own
  * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
  */
 export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
+  const cardRef = useRef<HTMLElement>(null);
   const draftKey = `${chatId}:${item.id}`;
   const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? { index: 0, picked: {}, own: {}, writing: {} });
   const [sending, setSending] = useState(false);
@@ -1795,7 +2381,7 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
   keysRef.current = { draft, index, last, question, picked, sending, answered, update, send };
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || isEditableTarget(event.target)) return;
+      if (!shouldHandleCardShortcut(event, cardRef.current)) return;
       const state = keysRef.current;
       if (state.sending) return;
       if (event.key >= "1" && event.key <= "9") {
@@ -1834,7 +2420,7 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
     return () => removeEventListener("keydown", onKeyDown);
   }, [item.questions]);
   return (
-    <section className="questionnaire-card" aria-label={t("questionnaire.label")}>
+    <section ref={cardRef} className="questionnaire-card" aria-label={t("questionnaire.label")}>
       <header>
         <div className="questionnaire-title">
           {question.header ? <span className="questionnaire-header">{question.header}</span> : null}
@@ -2030,10 +2616,11 @@ function useSettled(key: string, ms: number): boolean {
   return settled === key;
 }
 
-/** Items in order; tool calls in a row become one group, and duplicate "always allowed" rows in one turn collapse. */
+/** Items in order; consecutive helper steps stay grouped separately from regular tools so helpers are never erased into generic step counts. */
 function group(items: ChatItem[]): (ChatItem | Tool[])[] {
   const out: (ChatItem | Tool[])[] = [];
   const seenAlways = new Set<string>();
+  const isHelper = (item: ChatItem) => item.kind === "tool" && item.step?.action === "helper";
   for (const item of items) {
     if (item.kind === "user" || item.kind === "rewound") seenAlways.clear();
     if (item.kind === "confirm" && item.answer === "always") {
@@ -2042,7 +2629,7 @@ function group(items: ChatItem[]): (ChatItem | Tool[])[] {
       seenAlways.add(key);
     }
     const last = out.at(-1);
-    if (item.kind === "tool" && Array.isArray(last)) last.push(item);
+    if (item.kind === "tool" && Array.isArray(last) && isHelper(item) === isHelper(last[0]!)) last.push(item);
     else out.push(item.kind === "tool" ? [item] : item);
   }
   // The turn's file changes are noted after its usage; the usage line closes the turn under them.

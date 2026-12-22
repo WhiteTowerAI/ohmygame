@@ -5,6 +5,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
+import { imageMime } from "../image/picture.ts";
 import { chosenCover } from "../project/paths.ts";
 import { latestShot } from "../project/registry.ts";
 import { closeBrowser, findBrowser, launchBrowser } from "../preview/browser.ts";
@@ -60,7 +61,7 @@ export async function previewCoverWarning(file: string, label = path.basename(fi
     const stripped = stripImageMetadata(bytes, ".webp");
     if (stripped.byteLength <= MAX_BYTES) return undefined;
   }
-  const type = MIME_TYPES[path.extname(file).toLowerCase()];
+  const type = imageMime(bytes) ?? MIME_TYPES[path.extname(file).toLowerCase()];
   if (!type) return `Cover ${label} is not a supported image format; save it as .webp, .png, or .jpg.`;
   if (!hasChromium()) return browserRequiredWarning(label, true);
   return undefined;
@@ -76,7 +77,7 @@ export async function coverWebp(file: string, signal?: AbortSignal, label = path
     const clean = stripped === bytes ? bytes : Buffer.from(stripped.buffer, stripped.byteOffset, stripped.byteLength);
     if (clean.length <= MAX_BYTES) return { webp: clean };
   }
-  const type = MIME_TYPES[path.extname(file).toLowerCase()];
+  const type = imageMime(bytes) ?? MIME_TYPES[path.extname(file).toLowerCase()];
   if (!type) return { warning: `Cover ${label} is not a supported image format; save it as .webp, .png, or .jpg.` };
   if (!hasChromium()) return { warning: browserRequiredWarning(label, false) };
   const browser = await launchBrowser().catch(() => undefined);

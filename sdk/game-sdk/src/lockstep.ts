@@ -15,6 +15,7 @@ import {
   isLockstepEarlyInput,
   isLockstepFrame,
   isLockstepSync,
+  sameJson,
   type LockstepEvent,
   type LockstepFrame,
   type LockstepInput,
@@ -81,10 +82,15 @@ export class LockstepRunner {
   /** When recent frames arrived, less their number of ticks: the earliest is the clock. */
   private arrivals: { at: number; base: number }[] = [];
   private trips: number[] = [];
+  private cachedTrip?: number;
   private stopClock?: () => void;
-  private lastShown?: string;
+  private lastShown?: MultiplayerGameState;
   /** The frame last shown ahead to, so a check between frames redraws only when it moves on. */
   private shownFrame = -1;
+  /** Cached predicted states for frames `this.frame + 1 + index`, invalidated from the earliest change. */
+  private predicted: MultiplayerGameState[] = [];
+  private predictedEnded = false;
+  private earlyShowPending = false;
 
   constructor(
     private readonly adapter: GameAdapter,
@@ -98,12 +104,11 @@ export class LockstepRunner {
   }
   /** The state to show now: a guess ahead of the newest frame once the round trip is known. */
   get shown(): MultiplayerGameState | undefined {
-    return this.state && this.predict(this.clock());
+    return this.state && structuredClone(this.predict(this.clock()));
   }
   /** The measured round trip in milliseconds, once there is one. */
   get roundTrip(): number | undefined {
-    if (!this.trips.length) return undefined;
-    return [...this.trips].sort((a, b) => a - b)[Math.floor(this.trips.length / 2)];
+    return this.cachedTrip;
   }
 
   /** Starts or catches up with a round. */
@@ -131,6 +136,8 @@ export class LockstepRunner {
     }
     this.finished = this.state.phase !== "playing";
     for (const frame of value.frames as LockstepSync["frames"]) if (frame.frame > this.frame) this.apply(frame, false);
+    this.invalidatePrediction();
+    this.earlyShowPending = false;
     this.startClock();
     this.show(true);
   }
@@ -146,6 +153,8 @@ export class LockstepRunner {
     this.arrivals.push({ at: now, base: now - value.frame * this.tickMs });
     while (this.arrivals.length > 1 && this.arrivals[0]!.at < now - CLOCK_WINDOW_MS) this.arrivals.shift();
     this.apply(value, true);
+    this.invalidatePrediction();
+    this.earlyShowPending = false;
     this.show(true);
   }
 
@@ -156,7 +165,16 @@ export class LockstepRunner {
     const waiting = this.early.get(value.playerId) ?? [];
     waiting.push({ inputId: value.inputId, frame: value.frame, input: value.input });
     this.early.set(value.playerId, waiting);
-    this.show(true);
+    this.invalidatePrediction(value.frame);
+    // Coalesce bursts of early inputs arriving in the same turn into one redraw.
+    if (!this.earlyShowPending) {
+      this.earlyShowPending = true;
+      queueMicrotask(() => {
+        if (!this.earlyShowPending) return;
+        this.earlyShowPending = false;
+        this.show(true);
+      });
+    }
   }
 
   /** The service's answer to a ping sent at sentAt. */
@@ -166,6 +184,7 @@ export class LockstepRunner {
     if (trip < 0 || trip > 10_000) return;
     this.trips.push(trip);
     if (this.trips.length > PING_SAMPLES) this.trips.shift();
+    this.cachedTrip = [...this.trips].sort((a, b) => a - b)[Math.floor(this.trips.length / 2)];
   }
 
   /**
@@ -175,6 +194,7 @@ export class LockstepRunner {
   input(inputId: number, input: RealtimeInput): LockstepInput {
     const frame = this.state?.phase === "playing" ? Math.max(this.frame + 1, this.aheadFrame(this.clock()) + 1) : this.frame + 1;
     this.sent.push({ inputId, frame, input });
+    this.invalidatePrediction(frame);
     return { inputId, frame, input };
   }
 
@@ -184,7 +204,9 @@ export class LockstepRunner {
    */
   action(action: RealtimeAction): void {
     if (this.state?.phase !== "playing") return;
-    this.actions.push({ frame: Math.max(this.frame + 1, this.aheadFrame(this.clock()) + 1), action });
+    const frame = Math.max(this.frame + 1, this.aheadFrame(this.clock()) + 1);
+    this.actions.push({ frame, action });
+    this.invalidatePrediction(frame);
     this.show(true);
   }
 
@@ -199,6 +221,8 @@ export class LockstepRunner {
     this.arrivals = [];
     this.lastShown = undefined;
     this.shownFrame = -1;
+    this.invalidatePrediction();
+    this.earlyShowPending = false;
     this.stopClock?.();
     this.stopClock = undefined;
   }
@@ -219,6 +243,17 @@ export class LockstepRunner {
     this.stopClock = stopTicks;
   }
 
+  private invalidatePrediction(fromFrame = this.frame + 1): void {
+    const keep = fromFrame - (this.frame + 1);
+    if (keep <= 0) {
+      this.predicted.length = 0;
+      this.predictedEnded = false;
+    } else if (keep <= this.predicted.length) {
+      this.predicted.length = keep;
+      this.predictedEnded = false;
+    }
+  }
+
   private show(changed: boolean): void {
     if (!this.state) return;
     const now = this.clock();
@@ -226,10 +261,9 @@ export class LockstepRunner {
     if (!changed && target === this.shownFrame) return;
     this.shownFrame = target;
     const state = this.predict(now);
-    const text = JSON.stringify(state);
-    if (!changed && text === this.lastShown) return;
-    this.lastShown = text;
-    this.hooks.show(state);
+    if (!changed && sameJson(state, this.lastShown)) return;
+    this.lastShown = state;
+    this.hooks.show(structuredClone(state));
   }
 
   /**
@@ -238,9 +272,10 @@ export class LockstepRunner {
    * may run ahead. The newest frame itself before the round trip is known.
    */
   private aheadFrame(now: number): number {
-    const trip = this.roundTrip;
+    const trip = this.cachedTrip;
     if (trip === undefined || !this.arrivals.length) return this.frame;
-    const base = Math.min(...this.arrivals.map((arrival) => arrival.base));
+    let base = Infinity;
+    for (const arrival of this.arrivals) if (arrival.base < base) base = arrival.base;
     // base is when frame 0 would have arrived, which is half a trip after the service sent it.
     const frame = Math.ceil((now - base + trip) / this.tickMs);
     return Math.min(Math.max(frame, this.frame), this.frame + Math.floor(LOCKSTEP_MAX_AHEAD_MS / this.tickMs));
@@ -252,15 +287,24 @@ export class LockstepRunner {
     const me = this.hooks.playerId();
     if (state.phase !== "playing" || me === undefined || !this.adapter.step) return state;
     const target = this.aheadFrame(now);
+    if (target <= this.frame) return state;
+    const needed = target - this.frame;
+    if (this.predicted.length >= needed) return this.predicted[needed - 1]!;
+    if (this.predictedEnded) return this.predicted.at(-1) ?? state;
     const lifetime = Math.ceil(Math.max(250, 5 * this.tickMs) / this.tickMs);
-    let guess = state;
-    for (let frame = this.frame + 1; frame <= target; frame++) {
+    const remotes: string[] = [];
+    for (const playerId of this.held.keys()) if (playerId !== me) remotes.push(playerId);
+    if (this.early.size) {
+      for (const playerId of this.early.keys())
+        if (playerId !== me && !this.held.has(playerId)) remotes.push(playerId);
+    }
+    let guess = this.predicted.at(-1) ?? state;
+    for (let frame = this.frame + 1 + this.predicted.length; frame <= target; frame++) {
       const at = this.startedAt + frame * this.tickMs;
       const inputs = new Map<string, { input: RealtimeInput; at: number }>();
       // Everyone else: the newest input the service passed on that counts by this frame,
       // else their last one, until it would run out on the service too.
-      for (const playerId of new Set([...this.held.keys(), ...this.early.keys()])) {
-        if (playerId === me) continue;
+      for (const playerId of remotes) {
         const known = this.latest(this.early.get(playerId), frame) ?? this.held.get(playerId);
         if (known && frame - known.frame <= lifetime) inputs.set(playerId, { input: known.input, at });
       }
@@ -272,8 +316,12 @@ export class LockstepRunner {
         .map((entry) => ({ playerId: me, action: entry.action }));
       const next = this.adapter.step(guess, inputs, at, this.tickMs / 1000, actions);
       // Only a frame from the service ends a round.
-      if (next.phase !== "playing") break;
+      if (next.phase !== "playing") {
+        this.predictedEnded = true;
+        break;
+      }
       guess = next;
+      this.predicted.push(guess);
     }
     return guess;
   }

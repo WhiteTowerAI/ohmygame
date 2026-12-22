@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/server/src/service.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/service.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { randomUUID } from "node:crypto";
 import express from "express";
 import { matchMaker, Server } from "@colyseus/core";

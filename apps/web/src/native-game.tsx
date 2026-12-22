@@ -255,7 +255,35 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     };
     const resize = new ResizeObserver(schedule);
     for (let parent: Element | null = element.current; parent; parent = parent.parentElement) resize.observe(parent);
-    const mutations = new MutationObserver(schedule);
+    const hasOverlay = (nodes: NodeList): boolean => {
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!(node instanceof Element)) continue;
+        if (node.matches(OVERLAYS) || node.querySelector(OVERLAYS) !== null) return true;
+      }
+      return false;
+    };
+    // Filter mutations before scheduling rAF layout reads so streaming chat tokens, shimmer animations, and canvas
+    // updates do not trigger forced synchronous layouts while still catching every overlay or ancestor toggle.
+    const mutations = new MutationObserver((records) => {
+      const box = element.current;
+      if (disposed || paused || !box) return;
+      if (!shown && box.offsetParent === null) return;
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i]!;
+        if (record.type === "attributes") {
+          const target = record.target;
+          if (!(target instanceof Element)) continue;
+          if (target === box || target.contains(box) || target.matches(OVERLAYS) || target.closest(OVERLAYS) !== null) {
+            schedule();
+            return;
+          }
+        } else if (hasOverlay(record.addedNodes) || hasOverlay(record.removedNodes)) {
+          schedule();
+          return;
+        }
+      }
+    });
     mutations.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class", "hidden", "aria-hidden", "aria-modal"] });
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
@@ -315,15 +343,31 @@ function fromShell(data: unknown): unknown {
   return { ...data, data: new Blob([bytes], typeof type === "string" ? { type } : {}) };
 }
 
+function frameOrigin(frame: HTMLIFrameElement | null): string | undefined {
+  if (!frame) return undefined;
+  const raw = frame.getAttribute("src") ?? frame.src;
+  if (!raw) return undefined;
+  try {
+    const origin = new URL(raw, location.href).origin;
+    return origin === "null" ? undefined : origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export function gameLink(frame: RefObject<HTMLIFrameElement | null>): GameLink {
   return {
     post: (message) => {
       if (nativeGame()) void invoke("game_post", { message }).catch(() => {});
-      else frame.current?.contentWindow?.postMessage(message, "*");
+      else {
+        const target = frameOrigin(frame.current);
+        if (target) frame.current?.contentWindow?.postMessage(message, target);
+      }
     },
     listen: (heard) => {
       const fromFrame = (event: MessageEvent) => {
-        if (frame.current?.contentWindow && event.source === frame.current.contentWindow) heard(event.data);
+        const expected = frameOrigin(frame.current);
+        if (frame.current?.contentWindow && event.source === frame.current.contentWindow && (!expected || event.origin === expected)) heard(event.data);
       };
       const fromView = (event: Event) => heard(fromShell((event as CustomEvent).detail));
       window.addEventListener("message", fromFrame);

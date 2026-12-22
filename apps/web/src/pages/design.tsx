@@ -108,12 +108,14 @@ export function useMarkdownFile({
   root,
   filePath,
   active = true,
+  refreshTick,
   onFailed,
 }: {
   client: EngineClient;
   root: string;
   filePath: string | undefined;
   active?: boolean;
+  refreshTick?: number;
   onFailed: (message: string) => void;
 }) {
   const [loaded, setLoaded] = useState<{ path: string; text: string; truncated?: boolean }>();
@@ -253,6 +255,13 @@ export function useMarkdownFile({
       clearTimeout(reloadTimer);
     };
   }, [active, filePath, read, root]);
+
+  const lastRefreshTick = useRef(refreshTick);
+  useEffect(() => {
+    if (refreshTick === lastRefreshTick.current) return;
+    lastRefreshTick.current = refreshTick;
+    if (active && filePath) void read(filePath);
+  }, [active, filePath, read, refreshTick]);
 
   const truncated = Boolean(loaded && loaded.path === filePath && loaded.truncated);
 
@@ -660,6 +669,7 @@ export function CodeMarkdownView({
   root,
   filePath,
   knownFiles,
+  refreshTick,
   referenced,
   onReference,
   onQuote,
@@ -671,6 +681,7 @@ export function CodeMarkdownView({
   root: string;
   filePath: string;
   knownFiles?: ReadonlySet<string>;
+  refreshTick?: number;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
   onQuote?: (text: string) => void;
@@ -679,7 +690,7 @@ export function CodeMarkdownView({
   onFailed: (message: string) => void;
 }) {
   const [view, setView] = useState<DocumentView>("read");
-  const file = useMarkdownFile({ client, root, filePath, active: true, onFailed });
+  const file = useMarkdownFile({ client, root, filePath, active: true, refreshTick, onFailed });
   const views = documentViews();
   const folder = filePath.includes("/") ? filePath.slice(0, filePath.lastIndexOf("/") + 1) : "";
   return (

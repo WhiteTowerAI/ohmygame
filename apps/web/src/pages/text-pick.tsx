@@ -19,7 +19,10 @@ export function useTextPick(frame: RefObject<HTMLElement | null>, label: string,
       if (!buttonRef.current?.contains(event.target as Node)) clear();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") clear();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        clear();
+      }
     };
     const onSelection = () => {
       if (!getSelection()?.toString().trim()) clear();
@@ -64,5 +67,5 @@ export function useTextPick(frame: RefObject<HTMLElement | null>, label: string,
       {label}
     </button>
   ) : null;
-  return { onMouseUp, button };
+  return { onMouseUp, button, open: Boolean(pick), clear: () => setPick(undefined) };
 }

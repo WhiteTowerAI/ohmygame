@@ -1,6 +1,6 @@
 // The canvas (M6 task 8, M8 task 5): `canvas_board` reads OhMyGame's canvas files as the app writes them,
 // `canvas.changed` follows them, whoever writes, and `canvas edit` and `canvas read` work on them as the app does.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -142,7 +142,7 @@ test("a board's document nodes read project Markdown files directly, follow rena
   await expect(edit([{ op: "add", type: "document", path: "OHMYGAME.JSON" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("OHMYGAME.JSON") } });
   await expect(edit([{ op: "add", type: "document", path: "C:/docs/design.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
   await expect(edit([{ op: "add", type: "document", path: "c:\\docs\\design.md" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("project file path") } });
-  await expect(edit([{ op: "add", type: "document", path: "docs/plan.md", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("omg file write") } });
+  await expect(edit([{ op: "add", type: "document", path: "docs/plan.md", markdown: "x" }])).rejects.toMatchObject({ body: { message: expect.stringContaining("edit the Markdown file directly") } });
   // Updating a document node's data.path enforces the exact same guards and normalization as add.
   await expect(edit([{ op: "update", id: "d4", data: { path: ".OHMYGAME/secret.md" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".OHMYGAME") } });
   await expect(edit([{ op: "update", id: "d4", data: { path: ".Git/HEAD" } }])).rejects.toMatchObject({ body: { message: expect.stringContaining(".Git") } });
@@ -440,12 +440,29 @@ test("canvas edit connects audio and video nodes and assets to a video node as r
 });
 
 test("canvas boards adds, renames, moves and removes boards as the app does", async () => {
-  seed();
   const boards = async (input: Record<string, unknown>) => client.run("canvas_boards", input);
+  // Fresh project with no canvas yet: invalid rename fails without creating an empty canvas, and first --add creates exactly one named board.
+  await expect(boards({ board: "nope", rename: "x" })).rejects.toMatchObject({ body: { code: "not_found" } });
+  expect(existsSync(path.join(project, ".ohmygame/canvas"))).toBe(false);
+  const firstNamed = await boards({ add: "  Characters " });
+  const firstId = (firstNamed.data as { board: string }).board;
+  expect(firstNamed.text).toBe(`Added board ${firstId} "Characters".`);
+  expect(file(".ohmygame/canvas/index.json").boards).toEqual([{ id: firstId, name: "Characters" }]);
+  // With a single board, --rename may omit --board; --move and --remove still require --board.
+  expect((await boards({ rename: "Cast" })).text).toBe(`Renamed board ${firstId} "Cast".`);
+  expect(file(".ohmygame/canvas/index.json").boards).toEqual([{ id: firstId, name: "Cast" }]);
+  await expect(boards({ move: "up" })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
+  await expect(boards({ remove: true })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
+
+  // Multi-board operations.
+  rmSync(path.join(project, ".ohmygame/canvas"), { recursive: true, force: true });
+  seed();
   const added = await boards({ add: "  Bosses " });
   const id = (added.data as { board: string }).board;
   expect(added.text).toBe(`Added board ${id} "Bosses".`);
   expect(file(`.ohmygame/canvas/boards/${id}.json`)).toEqual({ id, version: 2, viewport: { width: 1280, height: 720 }, nodes: [], edges: [] });
+  // With multiple boards, --rename requires --board.
+  await expect(boards({ rename: "x" })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
   expect((await boards({ board: id, move: "up" })).text).toBe(`Moved board ${id} "Bosses" to 2 of 3.`);
   expect((await boards({ board: id, rename: " " })).text).toBe(`Renamed board ${id} "Untitled".`);
   expect(file(".ohmygame/canvas/index.json").boards.map((option: { name: string }) => option.name)).toEqual(["Untitled", "Untitled", "Levels"]);
@@ -456,7 +473,6 @@ test("canvas boards adds, renames, moves and removes boards as the app does", as
   await boards({ board: id, remove: true });
   await expect(boards({ board: BOARD, remove: true })).rejects.toMatchObject({ body: { code: "invalid_input", message: "The canvas keeps at least one board." } });
   await expect(boards({ board: BOARD, rename: "x", remove: true })).rejects.toMatchObject({ body: { message: "Give one of --add, --rename, --move or --remove." } });
-  await expect(boards({ rename: "x" })).rejects.toMatchObject({ body: { message: "Say which board with --board." } });
   await expect(boards({ board: "nope", move: "down" })).rejects.toMatchObject({ body: { code: "not_found" } });
   // Up to a hundred, as the app allows.
   write(".ohmygame/canvas/index.json", { version: 1, boards: Array.from({ length: 100 }, (_, n) => ({ id: `b${n}`, name: `B${n}` })), documents: [] });
@@ -1086,4 +1102,132 @@ test("Asset Canvas projects fall back to the most recent existing canvas image a
   writeFileSync(explicitPath, makePng(32, 32));
   write("ohmygame.json", { cover: "art/cover.png" });
   expect(await listedCover()).toBe(explicitPath);
+});
+
+test("canvas edit stages asset writes atomically, rejects malformed edits, spreads group children, and preserves concurrent fields on undo", async () => {
+  writeFileSync(path.join(project, "sprite.png"), "png");
+  // Failed batch after an asset add must not leak entries into `.ohmygame/assets.json`.
+  await expect(
+    edit([
+      { op: "add", id: "pic", type: "asset", path: "sprite.png" },
+      { op: "update", id: "missing", title: "boom" },
+    ]),
+  ).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  expect(existsSync(path.join(project, ".ohmygame/assets.json"))).toBe(false);
+
+  // Malformed numeric id and null data are rejected cleanly.
+  await expect(edit([{ op: "add", id: 123, type: "text", data: { text: "bad" } }])).rejects.toMatchObject({ body: { code: "invalid_input" } });
+  await edit([{ op: "add", id: "hero", type: "image", title: "Old title", data: { prompt: "knight" } }]);
+  await expect(edit([{ op: "update", id: "hero", data: null }])).rejects.toMatchObject({ body: { code: "invalid_input" } });
+
+  // Unpositioned children added inside the same group get distinct non-overlapping positions.
+  await edit([
+    { op: "add", id: "grp", type: "group", title: "Sprites", position: { x: 0, y: 0 }, width: 900, height: 800 },
+    { op: "add", id: "c1", type: "text", parentId: "grp", data: { text: "one" } },
+    { op: "add", id: "c2", type: "text", parentId: "grp", data: { text: "two" } },
+  ]);
+  const grpNodes = (await board()).data.board!.nodes;
+  const c1 = grpNodes.find((node) => node.id === "c1")!;
+  const c2 = grpNodes.find((node) => node.id === "c2")!;
+  expect(c1.position).toEqual({ x: 40, y: 60 });
+  expect(c2.position.y).toBeGreaterThan(c1.position.y + 180);
+
+  // Concurrent undo safety: renaming `hero`, then attaching a generated `assetId`, then undoing the rename preserves `assetId`.
+  const renamed = await edit([{ op: "update", id: "hero", title: "New title" }]);
+  await edit([{ op: "update", id: "hero", data: { assetId: "generated-asset-1" } }]);
+  await edit((renamed.data as { undo: unknown[] }).undo);
+  const afterUndo = (await board()).data.board!.nodes.find((node) => node.id === "hero")!;
+  expect(afterUndo.title).toBe("Old title");
+  expect(afterUndo.data.assetId).toBe("generated-asset-1");
+
+  // Audio starts without params. Undoing its first setting must leave another editor's later settings intact.
+  await edit([
+    { op: "add", id: "sound", type: "audio" },
+    { op: "add", id: "unset", type: "audio" },
+    { op: "add", id: "empty", type: "audio", data: { params: {} } },
+  ]);
+  const timed = await edit(["sound", "unset", "empty"].map((id) => ({ op: "update", id, data: { params: { seconds: 4 } } })));
+  await edit([
+    { op: "update", id: "sound", data: { params: { loop: true } } },
+    { op: "update", id: "unset", title: "Rain" },
+    { op: "update", id: "empty", title: "Thunder" },
+  ]);
+  const undone = await edit((timed.data as { undo: unknown[] }).undo);
+  const sounds = (await board()).data.board!.nodes;
+  expect(sounds.find((node) => node.id === "sound")!.data.params).toEqual({ loop: true });
+  expect(sounds.find((node) => node.id === "unset")!.data).not.toHaveProperty("params");
+  expect(sounds.find((node) => node.id === "empty")!.data.params).toEqual({});
+  // A setting added between undo and redo must survive too.
+  await edit([{ op: "update", id: "unset", data: { params: { loop: true } } }]);
+  await edit((undone.data as { undo: unknown[] }).undo);
+  const redone = (await board()).data.board!.nodes;
+  for (const id of ["sound", "unset"]) {
+    expect(redone.find((node) => node.id === id)!.data.params).toEqual({ seconds: 4, loop: true });
+  }
+
+  // Discriminated references and model selectors revert atomically instead of mixing keys from concurrent replacements.
+  await edit([
+    { op: "add", id: "mesh-a", type: "model-3d" },
+    { op: "add", id: "mesh-b", type: "model-3d" },
+    { op: "add", id: "rig", type: "animate-3d", data: { model: { provider: "openai", id: "m-1" } } },
+    { op: "add", id: "plug", type: "plugin" },
+  ]);
+  const connected = await edit([
+    { op: "connect", from: "mesh-a", to: "rig" },
+    { op: "update", id: "rig", data: { model: { id: "m-2" }, referenceMentions: { a: { type: "node", nodeId: "mesh-a" } } } },
+    { op: "update", id: "plug", data: { inputs: { pic: { type: "node", nodeId: "mesh-a" } } } },
+  ]);
+  await edit([
+    { op: "disconnect", from: "mesh-a", to: "rig" },
+    { op: "disconnect", from: "mesh-a", to: "plug" },
+    {
+      op: "update",
+      id: "rig",
+      data: {
+        source: { type: "library", assetId: "existing" },
+        model: { provider: "google", id: "m-3" },
+        referenceMentions: { a: { type: "library", assetId: "other" }, b: { type: "node", nodeId: "mesh-b" } },
+      },
+    },
+    {
+      op: "update",
+      id: "plug",
+      data: { inputs: { pic: { type: "library", assetId: "x" }, other: [{ type: "node", nodeId: "mesh-b" }] } },
+    },
+  ]);
+  const undoConnected = await edit((connected.data as { undo: unknown[] }).undo);
+  const afterAtomicUndo = (await board()).data.board!.nodes;
+  const rigAfterUndo = afterAtomicUndo.find((node) => node.id === "rig")!;
+  const plugAfterUndo = afterAtomicUndo.find((node) => node.id === "plug")!;
+  expect(rigAfterUndo.data).not.toHaveProperty("source");
+  expect(rigAfterUndo.data.model).toEqual({ provider: "openai", id: "m-1" });
+  expect(rigAfterUndo.data.referenceMentions).toEqual({ b: { type: "node", nodeId: "mesh-b" } });
+  expect(plugAfterUndo.data.inputs).toEqual({ other: [{ type: "node", nodeId: "mesh-b" }] });
+  await edit((undoConnected.data as { undo: unknown[] }).undo);
+  const afterAtomicRedo = (await board()).data.board!.nodes;
+  const rigAfterRedo = afterAtomicRedo.find((node) => node.id === "rig")!;
+  const plugAfterRedo = afterAtomicRedo.find((node) => node.id === "plug")!;
+  expect(rigAfterRedo.data.source).toEqual({ type: "library", assetId: "existing" });
+  expect(rigAfterRedo.data.model).toEqual({ provider: "google", id: "m-3" });
+  expect(rigAfterRedo.data.referenceMentions).toEqual({ a: { type: "library", assetId: "other" }, b: { type: "node", nodeId: "mesh-b" } });
+  expect(plugAfterRedo.data.inputs).toEqual({ pic: { type: "library", assetId: "x" }, other: [{ type: "node", nodeId: "mesh-b" }] });
+
+  // Concurrent removal of a container must not resurrect untouched fields (or references to removed nodes).
+  await edit([{ op: "update", id: "plug", data: { inputs: null } }]);
+  await edit([{ op: "connect", from: "mesh-a", to: "plug", input: "one" }]);
+  const secondInput = await edit([{ op: "connect", from: "mesh-b", to: "plug", input: "two" }]);
+  await edit([{ op: "update", id: "plug", data: { inputs: null } }, { op: "remove", id: "mesh-a" }]);
+  await edit((secondInput.data as { undo: unknown[] }).undo);
+  expect((await board()).data.board!.nodes.find((node) => node.id === "plug")!.data).not.toHaveProperty("inputs");
+});
+
+test("canvas_import references large in-project files without hitting the 200 MB copy cap", async () => {
+  const big = path.join(project, "assets/huge.bin");
+  mkdirSync(path.dirname(big), { recursive: true });
+  writeFileSync(big, "");
+  truncateSync(big, 205 * 1024 * 1024);
+  const imported = await client.run("canvas_import", { files: ["assets/huge.bin"] });
+  expect(imported.text).toContain('(file "huge.bin")');
+  const nodes = (await board()).data.board!.nodes;
+  expect(nodes.some((node) => node.type === "file" && node.data.path === "assets/huge.bin")).toBe(true);
 });

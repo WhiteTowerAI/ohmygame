@@ -4,16 +4,16 @@
 // as a zip, as the cloud's deployments take it.
 import { killProcessTree, onPath, refreshUserPath, runnable, spawnProgram, userPathRead } from "../core/process.ts";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createReadStream, existsSync, lstatSync } from "node:fs";
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { userHome } from "../core/relative.ts";
+import { isOsMetadata, isWithinPath, userHome } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
 import { crc32, createDeflateRaw } from "node:zlib";
 import { EngineError } from "../core/errors.ts";
-import { chosenDesign, PROJECT_FILE } from "../project/paths.ts";
+import { assertProjectOutput, chosenDesign, PROJECT_FILE } from "../project/paths.ts";
 import { stripImageMetadata } from "./media.ts";
 
 /** The cloud takes deployments up to this size. */
@@ -172,19 +172,46 @@ function pendingMarkerPath(root: string): string {
   return path.join(root, ".ohmygame", PENDING_INSTALL_MARKER);
 }
 
-/** True when an earlier dependency install did not finish cleanly. */
+/** True when an earlier dependency install did not finish cleanly (ignoring symlinks outside the project). */
 export function hasPendingInstall(root: string): boolean {
-  return existsSync(pendingMarkerPath(root));
+  try {
+    const dir = path.join(root, ".ohmygame");
+    const dirInfo = lstatSync(dir);
+    if (!dirInfo.isDirectory() || dirInfo.isSymbolicLink()) return false;
+    const markerInfo = lstatSync(pendingMarkerPath(root));
+    return markerInfo.isFile() && !markerInfo.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+async function assertSafePendingMarker(root: string): Promise<string> {
+  const rootReal = await realpath(root).catch(() => path.resolve(root));
+  const dir = path.join(rootReal, ".ohmygame");
+  const dirInfo = await lstat(dir).catch(() => undefined);
+  if (dirInfo?.isSymbolicLink()) throw new EngineError("invalid_input", ".ohmygame is a symbolic link and can't be modified.");
+  const target = path.join(dir, PENDING_INSTALL_MARKER);
+  await assertProjectOutput(rootReal, target, `.ohmygame/${PENDING_INSTALL_MARKER}`);
+  return target;
 }
 
 async function writePendingInstall(root: string): Promise<void> {
-  const dir = path.join(root, ".ohmygame");
-  await mkdir(dir, { recursive: true });
-  await writeFile(pendingMarkerPath(root), "Dependency installation has not completed.\n");
+  const target = await assertSafePendingMarker(root);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, "Dependency installation has not completed.\n");
 }
 
 async function clearPendingInstall(root: string): Promise<void> {
-  await rm(pendingMarkerPath(root), { force: true });
+  const rootReal = await realpath(root).catch(() => path.resolve(root));
+  const dir = path.join(rootReal, ".ohmygame");
+  const dirInfo = await lstat(dir).catch(() => undefined);
+  if (!dirInfo || dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) return;
+  const dirReal = await realpath(dir).catch(() => undefined);
+  if (!dirReal || !isWithinPath(rootReal, dirReal)) return;
+  const target = path.join(dirReal, PENDING_INSTALL_MARKER);
+  const info = await lstat(target).catch(() => undefined);
+  if (!info || info.isSymbolicLink() || !info.isFile()) return;
+  await rm(target, { force: true });
 }
 
 function declaredDependencies(json: PackageJson): string[] {
@@ -302,7 +329,7 @@ async function filesIn(folder: string, relative: string, projectRoot: boolean, d
   const designLower = design?.toLowerCase();
   for (const name of names) {
     const lower = name.toLowerCase();
-    if (name.startsWith(".") || lower === "node_modules") continue;
+    if (name.startsWith(".") || lower === "node_modules" || isOsMetadata(name)) continue;
     if (projectRoot && !relative && (lower === PROJECT_FILE || lower.endsWith(".md") || lower.endsWith(".markdown"))) continue;
     const child = relative ? `${relative}/${name}` : name;
     if (projectRoot && designLower && child.toLowerCase() === designLower) continue;
@@ -315,8 +342,58 @@ async function filesIn(folder: string, relative: string, projectRoot: boolean, d
   return files;
 }
 
+const INSTALL_TIMEOUT_MS = 10 * 60_000;
+const BUILD_TIMEOUT_MS = 5 * 60_000;
+const PROGRESS_INTERVAL_MS = 15_000;
+const QUIET_NOTICE_MS = 30_000;
+
+// Serialize dependency installs per canonical installDir so sibling games in one workspace never race `<manager> install`.
+const installLocks = new Map<string, Promise<void>>();
+
+async function withInstallLock(installDir: string, signal: AbortSignal, run: () => Promise<void>): Promise<void> {
+  const key = await realpath(installDir).catch(() => path.resolve(installDir));
+  while (true) {
+    const existing = installLocks.get(key);
+    if (!existing) break;
+    await new Promise<void>((resolve, reject) => {
+      if (signal.aborted) return reject(new EngineError("cancelled", "Cancelled."));
+      const onAbort = () => reject(new EngineError("cancelled", "Cancelled."));
+      signal.addEventListener("abort", onAbort, { once: true });
+      existing.then(
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        () => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+      );
+    });
+  }
+  if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
+  const work = run().finally(() => {
+    if (installLocks.get(key) === work) installLocks.delete(key);
+  });
+  installLocks.set(key, work);
+  await work;
+}
+
+/** True when building `root` currently requires running a dependency install first. */
+export async function needsBuildInstall(root: string): Promise<boolean> {
+  if (hasPendingInstall(root)) return true;
+  const json = await readBuildPackage(root).catch(() => undefined);
+  if (!json) return false;
+  const resolved = await resolvePackageManager(root, json);
+  return needsDependencyInstall(root, json, resolved);
+}
+
 /** Runs the game's build script; its last lines of errors when it fails. With `install`, installs its dependencies first when they aren't. */
-export async function buildGame(root: string, signal: AbortSignal, options: { install?: boolean; progress?: (message: string) => void } = {}): Promise<void> {
+export async function buildGame(
+  root: string,
+  signal: AbortSignal,
+  options: { install?: boolean; progress?: (message: string) => void; installTimeoutMs?: number; buildTimeoutMs?: number } = {},
+): Promise<void> {
   const json = await readBuildPackage(root);
   if (!json) return;
   const resolved = await resolvePackageManager(root, json);
@@ -324,35 +401,89 @@ export async function buildGame(root: string, signal: AbortSignal, options: { in
   const build = `${manager} run build`;
   const pending = hasPendingInstall(root);
   const needsInstall = pending || needsDependencyInstall(root, json, resolved);
-  if (needsInstall && !options.install) throw new EngineError("invalid_input", "The game's dependencies aren't installed, so it can't be built.", { next: `${manager} install` });
+  if (needsInstall && !options.install) {
+    throw new EngineError(
+      "invalid_input",
+      pending
+        ? "An earlier dependency install didn't finish cleanly, so the game can't be built yet."
+        : "The game's dependencies aren't installed, so it can't be built.",
+      { next: pending ? "omg preview" : `${manager} install` },
+    );
+  }
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
   const executable = await resolvePackageManagerExecutable(manager);
   if (needsInstall) {
-    options.progress?.(`Installing: ${manager} install`);
-    await writePendingInstall(root);
-    if (pending) {
-      // Recover cleanly from an interrupted earlier install before reinstalling.
-      await rm(path.join(installDir, "node_modules"), { recursive: true, force: true });
-    }
-    await runIn(installDir, manager, executable, ["install"], signal);
-    await clearPendingInstall(root);
+    await withInstallLock(installDir, signal, async () => {
+      const stillPending = hasPendingInstall(root);
+      if (!stillPending && !needsDependencyInstall(root, json, resolved)) return;
+      const sharedWorkspace = path.resolve(installDir) !== path.resolve(root) || isWorkspaceRoot(installDir, json);
+      options.progress?.(`Installing: ${manager} install`);
+      await writePendingInstall(root);
+      if (stillPending && !sharedWorkspace) {
+        // Recover cleanly from an interrupted earlier install for a standalone game, without ever touching shared workspace dependencies.
+        await rm(path.join(installDir, "node_modules"), { recursive: true, force: true });
+      }
+      await runIn(installDir, manager, executable, ["install"], signal, {
+        label: `Installing: ${manager} install`,
+        progress: options.progress,
+        timeoutMs: options.installTimeoutMs ?? INSTALL_TIMEOUT_MS,
+      });
+      await clearPendingInstall(root);
+    });
   }
   options.progress?.(`Building: ${build}`);
-  await runIn(root, manager, executable, ["run", "build"], signal);
+  await runIn(root, manager, executable, ["run", "build"], signal, {
+    label: `Building: ${build}`,
+    progress: options.progress,
+    timeoutMs: options.buildTimeoutMs ?? BUILD_TIMEOUT_MS,
+  });
 }
 
-async function runIn(root: string, command: PackageManager, executable: string, args: string[], signal: AbortSignal): Promise<void> {
+async function runIn(
+  root: string,
+  command: PackageManager,
+  executable: string,
+  args: string[],
+  signal: AbortSignal,
+  options: { label?: string; progress?: (message: string) => void; timeoutMs?: number } = {},
+): Promise<void> {
   const shown = [command, ...args].join(" ");
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
   // A cancel stops the build with everything it started (on POSIX its process group), not only npm's wrapper, and is
   // reported once the build has ended, so it can't write into a build started again.
   const child = spawnProgram(executable, args, { cwd: root, env: { ...process.env, BROWSER: "none", CI: "1" }, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
-  const stop = () => void killProcessTree(child, { graceMs: 500 });
+  let timedOut = false;
+  let killing: Promise<void> | undefined;
+  const stop = () => {
+    killing ??= killProcessTree(child, { graceMs: 500 });
+  };
   signal.addEventListener("abort", stop, { once: true });
   let output = "";
-  const keep = (chunk: Buffer) => (output = `${output}${String(chunk)}`.slice(-4000));
+  const startedAt = Date.now();
+  let lastOutputAt = startedAt;
+  const keep = (chunk: Buffer) => {
+    lastOutputAt = Date.now();
+    output = `${output}${String(chunk)}`.slice(-4000);
+  };
   child.stdout!.on("data", keep);
   child.stderr!.on("data", keep);
+  const timeoutMs = options.timeoutMs ?? BUILD_TIMEOUT_MS;
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        stop();
+      }, timeoutMs)
+    : undefined;
+  timer?.unref?.();
+  const heartbeat = options.progress && options.label
+    ? setInterval(() => {
+        const now = Date.now();
+        const elapsed = Math.round((now - startedAt) / 1000);
+        const quiet = now - lastOutputAt >= QUIET_NOTICE_MS;
+        options.progress?.(`${options.label} (${elapsed}s${quiet ? ", no recent output" : ""})`);
+      }, PROGRESS_INTERVAL_MS)
+    : undefined;
+  heartbeat?.unref?.();
   const code = await new Promise<number | null>((resolve, reject) => {
     child.once("error", (cause: NodeJS.ErrnoException) =>
       reject(
@@ -364,8 +495,21 @@ async function runIn(root: string, command: PackageManager, executable: string, 
       ),
     );
     child.once("close", resolve);
-  }).finally(() => signal.removeEventListener("abort", stop));
+  }).finally(() => {
+    if (timer) clearTimeout(timer);
+    if (heartbeat) clearInterval(heartbeat);
+    signal.removeEventListener("abort", stop);
+  });
+  if (killing) await killing;
   if (signal.aborted) throw new EngineError("cancelled", "Cancelled.");
+  if (timedOut) {
+    const tail = output.trim().split("\n").slice(-10).join("\n");
+    throw new EngineError(
+      "failed",
+      `${shown} timed out after ${Math.round(timeoutMs / 1000)}s in ${root}.${tail ? `\n${tail}` : ""}`,
+      { next: `check network/proxy settings or run \`${shown}\` in a terminal` },
+    );
+  }
   if (code !== 0) throw new EngineError("failed", `${shown} failed:\n${output.trim().split("\n").slice(-20).join("\n")}`);
 }
 

@@ -153,6 +153,7 @@ export const EVENT_TYPES = [
   "chat.finished",
   "chat.item",
   "chat.delta",
+  "chat.helper",
   "chat.queue",
   "chat.later",
   "chat.changed",
@@ -168,11 +169,18 @@ export const EVENT_TYPES = [
   "providers.changed",
   "provider.auth",
   "account.changed",
+  "devices.changed",
   "update.changed",
   "ui.changed",
   "config.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/** `devices.changed`: a phone paired or was removed, or the local network listener started or stopped. */
+export interface DevicesChangedEvent {
+  count: number;
+  listening: boolean;
+}
 
 /** A setting in `<home>/config.json` changed (`omg config set|unset`): names only the key, never its value. */
 export interface ConfigChangedEvent {
@@ -197,6 +205,43 @@ export interface TelemetryStatus {
 export interface UpdateChangedEvent {
   available?: string;
   downloaded?: string;
+}
+
+/** State of the engine's latest update check. */
+export interface UpdateCheckStatus {
+  state: "unknown" | "checking" | "checked" | "failed" | "disabled" | "source";
+  checkedAt?: number;
+  reason?: string;
+}
+
+/** Active download, verification, waiting, install, or restart phase for an update. */
+export interface UpdateActivityStatus {
+  phase: "downloading" | "verifying" | "waiting" | "installing" | "restarting";
+  targetVersion: string;
+  fraction?: number;
+  waitingFor?: number;
+}
+
+/** Localized human-facing text with English as the required fallback. */
+export type LocalizedText = {
+  en: string;
+  [locale: string]: string;
+};
+
+/** One release entry served by `omg release notes`. */
+export interface ReleaseNoteEntry {
+  version: string;
+  date: string;
+  highlights: LocalizedText[];
+  notes?: string;
+}
+
+/** Result payload for `omg release notes`. */
+export interface ReleaseNotesResult {
+  currentVersion: string;
+  installed: boolean;
+  truncated: boolean;
+  releases: ReleaseNoteEntry[];
 }
 
 export type ProviderAuthMethodType = "oauth" | "api_key";
@@ -412,6 +457,42 @@ export interface ChatTodo {
 /** The person's answers to a questions item, by question id: the options' labels picked, or what they wrote. */
 export type ChatQuestionAnswers = Record<string, string[]>;
 
+/** Durable helper metadata persisted on `ChatStep` when `action === "helper"`. */
+export interface ChatHelperMeta {
+  /** `"tracked"` reports real start and completion; `"launch"` only confirms asynchronous dispatch (e.g. ACP `invoke_subagent`). */
+  mode: "tracked" | "launch";
+  /** Optional helper role or type label (e.g. `explore`, `reviewer`, `agentPath` leaf). */
+  role?: string;
+  /** Confirmed terminal outcome; `"unknown"` means the parent turn ended before the helper reported completion. */
+  outcome?: "completed" | "failed" | "interrupted" | "unknown";
+  /** Total inner tool calls observed while this helper ran, when reported by the driver. */
+  steps?: number;
+  /** ISO timestamp when this helper reached its terminal state. */
+  finishedAt?: string;
+}
+
+/** One bounded recent inner action observed inside a running helper. */
+export interface ChatHelperStep {
+  title: string;
+  status: "running" | "done" | "failed";
+  step?: ChatStep;
+}
+
+/** Ephemeral live progress for an active helper step: streamed over `chat.helper` and overlaid by `chat_show`, never persisted to `.jsonl`. */
+export interface ChatHelperProgress {
+  state: "starting" | "running" | "waiting" | "unknown";
+  /** Structured current inner action, for UIs to localize with `stepLine`. */
+  activity?: ChatStep;
+  /** Human-readable fallback for `activity` when no structured `ChatStep` applies. */
+  activityTitle?: string;
+  /** Total inner steps observed so far. */
+  steps?: number;
+  /** Bounded recent inner actions (newest last). */
+  recent?: ChatHelperStep[];
+  /** ISO timestamp of the latest observed helper activity. */
+  lastActivityAt?: string;
+}
+
 /**
  * What a tool call (or a question about one) does, for a page to say in its own language; `title` says it in English.
  * `target`: the command line for command; the file for read, edit, write and list; the pattern for search; the query
@@ -425,6 +506,8 @@ export interface ChatStep {
   target?: string;
   server?: string;
   name?: string;
+  /** Durable helper lifecycle metadata when `action === "helper"`. */
+  helper?: ChatHelperMeta;
 }
 
 /** One thing in a chat. Items keep their id when they change (a tool finishing, a confirm answered). */
@@ -446,7 +529,7 @@ export type ChatItem = { id: string; at: string } & (
    * videos it named once done (what an entry made, a picture the agent read), project-relative, at most 8.
    * `generation`: the matched job whose lifecycle determines this step's status, even after the shell returns.
    */
-  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> } }
+  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> }; helperProgress?: ChatHelperProgress }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
   | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
   /**
@@ -593,6 +676,13 @@ export interface ChatDeltaEvent {
   offset: number;
   text: string;
 }
+/** `chat.helper`'s data: ephemeral live progress for a running helper tool item (`null` clears it). */
+export interface ChatHelperEvent {
+  chat: string;
+  project: string;
+  item: string;
+  progress: ChatHelperProgress | null;
+}
 
 /**
  * A project's canvas as `canvas_board` reads it from OhMyGame's canvas files. Nodes and
@@ -688,6 +778,8 @@ export const CHAT_HEADER = "x-omg-chat";
 export const PAGE_HEADER = "x-omg-page";
 /** Names the outside MCP client `omg mcp` serves (its `clientInfo.name`), percent-encoded: Settings › MCP Server lists them. */
 export const MCP_CLIENT_HEADER = "x-omg-mcp-client";
+/** Set to `"1"` when the caller set `OMG_NO_BROWSER=1` so an already-running engine skips launching the host browser. */
+export const NO_BROWSER_HEADER = "x-omg-no-browser";
 /** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */
 export const WEB_HEADER = "x-omg-web";
 /** On `GET /v1/events`: this run of the engine (event ids start again at 1 in the next), the oldest event id it still
@@ -725,6 +817,22 @@ export interface ProjectChangedEvent {
   truncated?: true;
 }
 
+/** A pending `<input type="file">` chooser awaiting files selected by the person in the Browser panel. */
+export interface BrowserFileChooserState {
+  /** Monotonic identifier unique across tab recreations (e.g. `fc1`). */
+  id: string;
+  /** Page version (`pageId`) that opened this chooser; submissions must match. */
+  pageId: string;
+  /** Requesting frame's origin (or redacted URL fallback), shown so the person knows which site asks for files. */
+  origin: string;
+  /** True when the control accepts multiple files. */
+  multiple: boolean;
+  /** True when the control requests a folder (`webkitdirectory`). */
+  directory: boolean;
+  /** Raw `accept` attribute hint from the file input, when present. */
+  accept?: string;
+}
+
 /** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
 export interface BrowserChangedEvent {
   /** The project's folder. */
@@ -734,6 +842,13 @@ export interface BrowserChangedEvent {
   title?: string;
   canGoBack?: boolean;
   viewport?: { width: number; height: number };
+  viewportPinned?: boolean;
+  pageId?: string;
+  pages?: number;
+  /** When true, the caller asked to bring the Browser panel to the front so the person sees the page immediately. */
+  show?: boolean;
+  /** Present while a file chooser is open and awaiting files from the Browser panel. */
+  fileChooser?: BrowserFileChooserState;
 }
 
 /**
@@ -762,6 +877,16 @@ export function projectSymbol(name: string, chosen?: { icon?: string; tone?: num
     icon: icon ?? PROJECT_SYMBOLS[hash % PROJECT_SYMBOLS.length]!,
     tone: Number.isInteger(tone) && tone! >= 0 && tone! < PROJECT_TONES ? tone! : (hash >>> 16) % PROJECT_TONES,
   };
+}
+
+/** True when `value` is a strict SemVer release string (no leading `v`, no leading zeroes on numeric identifiers). */
+export function isReleaseVersion(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match =
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(
+      value,
+    );
+  return match !== null && (match[4] ?? "").split(".").every((part) => !/^0\d+$/.test(part));
 }
 
 /** Compares two semver strings (`1` when `a > b`, `-1` when `a < b`, `0` when equal); pre-releases come before releases. */

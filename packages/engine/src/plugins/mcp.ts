@@ -133,6 +133,8 @@ class McpConnection {
 /** A plugin's MCP servers, one for each project and command line. */
 export class McpServers {
   readonly #all = new Map<string, { cwd: string; connection: McpConnection; idle?: NodeJS.Timeout; busy: number }>();
+  /** Connections detached by `recycle()` while finishing their last in-flight request, kept for cleanup on stop/release. */
+  readonly #draining = new Map<McpConnection, string>();
 
   /** Asks the server `executable args` (started in `cwd` when it isn't running) for `method`. */
   async ask(name: string, executable: string, request: McpRequest, cwd: string, env: NodeJS.ProcessEnv, signal: AbortSignal): Promise<unknown> {
@@ -145,6 +147,7 @@ export class McpServers {
       const mine = held;
       connection.onExit = () => {
         clearTimeout(mine.idle);
+        this.#draining.delete(connection);
         if (this.#all.get(key) === mine) this.#all.delete(key);
       };
       this.#all.set(key, held);
@@ -158,9 +161,29 @@ export class McpServers {
     } finally {
       held.busy--;
       if (!held.busy && held.connection.alive) {
-        const idle = held;
-        idle.idle = setTimeout(() => idle.connection.close(), IDLE_MS);
-        idle.idle.unref();
+        if (this.#draining.delete(held.connection)) {
+          held.connection.close();
+        } else {
+          const idle = held;
+          idle.idle = setTimeout(() => idle.connection.close(), IDLE_MS);
+          idle.idle.unref();
+        }
+      }
+    }
+  }
+
+  /**
+   * Recycles pooled MCP servers (e.g. after `network.proxy` or `network.bypass` changes): idle servers close at once
+   * so the next call spawns with the updated environment, while busy servers finish their in-flight calls first.
+   */
+  recycle(): void {
+    for (const [key, held] of this.#all) {
+      clearTimeout(held.idle);
+      this.#all.delete(key);
+      if (held.busy > 0) {
+        this.#draining.set(held.connection, held.cwd);
+      } else {
+        held.connection.close();
       }
     }
   }
@@ -174,6 +197,11 @@ export class McpServers {
       held.connection.close();
       this.#all.delete(key);
     }
+    for (const [connection, connCwd] of this.#draining) {
+      if (connCwd !== cwd && !connCwd.startsWith(prefix)) continue;
+      this.#draining.delete(connection);
+      connection.close();
+    }
   }
 
   stop(): void {
@@ -182,5 +210,7 @@ export class McpServers {
       held.connection.close();
     }
     this.#all.clear();
+    for (const connection of this.#draining.keys()) connection.close();
+    this.#draining.clear();
   }
 }

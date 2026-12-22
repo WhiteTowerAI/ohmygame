@@ -1,6 +1,5 @@
 // Browser/WebView wiring for web UI telemetry, driven by the engine's `telemetry.enabled` setting (`status.data.telemetry`).
 import type { TelemetryStatus } from "@omg/protocol";
-import { version as BUNDLED_VERSION } from "virtual:changelog";
 import { inShell } from "./appearance.ts";
 import { engine, onNewEvents, onResync } from "./engine.ts";
 import { createWebTelemetry } from "./telemetry-core.ts";
@@ -8,7 +7,7 @@ import { createWebTelemetry } from "./telemetry-core.ts";
 const webTelemetry = createWebTelemetry({
   surface: () => (inShell() ? "desktop" : "web"),
   activePath: () => location.pathname,
-  defaultVersion: BUNDLED_VERSION || undefined,
+  defaultVersion: (typeof __OMG_APP_VERSION__ === "string" ? __OMG_APP_VERSION__ : "") || undefined,
 });
 
 export const setTelemetryAccount = (id: string | null): void => webTelemetry.setAccount(id);

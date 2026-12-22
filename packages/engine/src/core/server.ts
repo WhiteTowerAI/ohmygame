@@ -5,7 +5,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.ts";
@@ -17,6 +17,7 @@ import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
 import type { Lan } from "../lan/module.ts";
+import { isClientDisconnect } from "./files.ts";
 import { browserMayAsk, serveApp, type WebAccess } from "./web.ts";
 
 /** A GET route a module adds under /v1/, behind the same sign-in as the rest. */
@@ -129,7 +130,7 @@ export function createEngineServer(options: ServerOptions): Server {
 
   const server = createServer((request, response) => {
     handle(request, response).catch((cause) => {
-      if (!(cause instanceof EngineError)) options.onUnexpectedError?.(cause);
+      if (!(cause instanceof EngineError) && !isClientDisconnect(cause, request, response)) options.onUnexpectedError?.(cause);
       if (!response.headersSent && !response.destroyed) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
       else response.destroy();
     });
@@ -164,7 +165,7 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       if (request.method === "GET" && (options.web || options.lan)) {
         options.onActivity?.();
-        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
+        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""), request);
       }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
@@ -193,6 +194,7 @@ export function createEngineServer(options: ServerOptions): Server {
       options.lan.reconcileIdle();
       // Kept before the phone gets its cookie, so an engine that restarts right after still knows it.
       await options.lan.devices.flush();
+      options.lan.notifyDevices();
       response.setHeader("set-cookie", options.lan.devices.cookie(token));
       return send(response, 200, { ok: true, device });
     }
@@ -201,7 +203,11 @@ export function createEngineServer(options: ServerOptions): Server {
         response,
         options.lan
           ? new EngineError("unauthorized", "This device isn't paired. Run `omg device pair` on the computer and scan the code.")
-          : new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }),
+          : new EngineError(
+              "unauthorized",
+              "Missing or wrong engine token. The engine may have restarted; read its URL and token from run/endpoint.json under OMG_HOME (default ~/.ohmygame/run/endpoint.json).",
+              { retryable: true },
+            ),
       );
     options.onActivity?.();
 
@@ -216,7 +222,8 @@ export function createEngineServer(options: ServerOptions): Server {
       return send(response, 200, options.catalog.document());
     }
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
-    if (route === "GET jobs" && parts.length === 2) return send(response, 200, { ok: true, jobs: options.jobs.list() });
+    if (route === "GET jobs" && parts.length === 2)
+      return send(response, 200, { ok: true, jobs: options.jobs.list().map(({ result: _result, ...summary }) => summary) });
     if (route === "GET jobs" && parts.length === 3)
       return sendJob(response, await options.jobs.wait(parts[2]!, waitParameter(url, 0)));
     if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
@@ -227,16 +234,37 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "PATCH uploads" && parts.length === 3) return appendUpload(request, response, decodeSegment(parts[2]!));
     if (route === "POST uploads" && parts.length === 4 && parts[3] === "finish") return finishUpload(response, decodeSegment(parts[2]!));
     if (route === "DELETE uploads" && parts.length === 3) return abortUpload(response, decodeSegment(parts[2]!));
-    if (route === "GET ui" && parts.length === 2 && options.ui) return send(response, 200, { ok: true, values: options.ui.all(), event: options.events.latest });
+    if (route === "GET ui" && parts.length === 2 && options.ui) {
+      // Capture the event watermark before awaiting the async read so concurrent PUTs are replayed rather than skipped.
+      const event = options.events.latest;
+      const ui = await options.ui.snapshot();
+      return send(response, 200, { ok: true, values: ui.values, event, ...(ui.unreadable ? { unreadable: true } : {}) });
+    }
     if (route === "PUT ui" && parts.length === 2 && options.ui) {
-      const { values } = await readJsonBody(request);
-      const changed = options.ui.change(values);
+      const { values, ifValues } = await readJsonBody(request);
+      const changed = await options.ui.change(values, ifValues);
       if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
       return send(response, 200, { ok: true, changed });
     }
-    if (request.method === "GET" && parts.length === 2) {
+    if ((request.method === "GET" || (request.method === "HEAD" && parts[1] === "files")) && parts.length === 2) {
       const handler = options.routes?.get(parts[1]!) ?? (options.lan ? undefined : options.localRoutes?.get(parts[1]!));
-      if (handler) return handler(url, response, request);
+      if (handler) {
+        if (!options.lan) return handler(url, response, request);
+        // Paired LAN devices can hold open streaming routes (such as /v1/browser-frames); drop them at once on revoke.
+        const stopRevoke = options.lan.devices.onRevoke(() => {
+          if (authorized(request)) return;
+          stopRevoke();
+          if (!response.destroyed && !response.writableEnded) response.end();
+        });
+        const cleanup = () => stopRevoke();
+        response.once("close", cleanup);
+        response.once("finish", cleanup);
+        try {
+          return await handler(url, response, request);
+        } finally {
+          if (response.writableEnded || response.destroyed) cleanup();
+        }
+      }
     }
     return fail(response, new EngineError("not_found", `No route ${request.method} ${url.pathname}`));
   }
@@ -274,7 +302,8 @@ export function createEngineServer(options: ServerOptions): Server {
     const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
     if (chat && (entry.descriptor.risk === "secret" || (entry.descriptor.agents === false && entry.descriptor.risk !== "read")))
       return fail(response, new EngineError("unauthorized", `Only the person can run omg ${entry.descriptor.command.join(" ")}, not an agent in a chat.`));
-    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), ...(options.lan ? { lan: true } : {}), home: options.home };
+    const noBrowser = request.headers[NO_BROWSER_HEADER] === "1";
+    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), ...(options.lan ? { lan: true } : {}), ...(noBrowser ? { noBrowser: true } : {}), home: options.home };
     // A chat's own agents use `omg mcp` too; only those outside a chat are counted, or refused when it is off.
     const mcpHeader = request.headers[MCP_CLIENT_HEADER];
     if (!chat && typeof mcpHeader === "string" && mcpHeader) {
@@ -309,7 +338,7 @@ export function createEngineServer(options: ServerOptions): Server {
     const value = first === undefined ? undefined : (input as Record<string, unknown>)[first];
     const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
     const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
-    const generation = chat && /^gen_(image|video|audio|3d)$/.test(name) ? { chat, linked: false } : undefined;
+    const generation = chat && (/^gen_(image|video|audio|3d)$/.test(name) || name === "canvas_gen") ? { chat, linked: false } : undefined;
     const surface: "cli" | "mcp" | "web" | "chat" = chat
       ? "chat"
       : typeof mcpHeader === "string" && mcpHeader
@@ -320,12 +349,12 @@ export function createEngineServer(options: ServerOptions): Server {
     const state = options.jobs.start(
       name,
       async (signal, progress, jobId) => {
-        const unchanged = inChat
-          ? await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {} }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress })
+        const approval = inChat
+          ? await askFirst(entry, input, { ...base, chat: inChat.chat, signal, progress: () => {}, jobId }, { ask: inChat.ask, always: entry.descriptor.risk === "paid" || entry.descriptor.risk === "public", ...(subject ? { subject } : {}), progress })
           : undefined;
-        if (unchanged) return unchanged;
+        if (approval?.unchanged) return approval.unchanged;
         signal.throwIfAborted();
-        const result = await entry.run(input, { ...base, signal, progress, jobId });
+        const result = await entry.run(input, { ...base, signal, progress, jobId, ...(approval?.approved ? { approved: approval.approved } : {}) });
         // Linked steps receive the files with the final job state. Keep live delivery for agents that omit the id.
         if (chat && !generation?.linked && result.files?.length) options.onChatFiles?.(chat, cwd, result.files);
         return result;
@@ -334,7 +363,10 @@ export function createEngineServer(options: ServerOptions): Server {
       generation,
     );
     options.onJobStarted?.(state.id, entry.descriptor, surface, input);
-    return sendJob(response, await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS)), Boolean(generation));
+    const waited = await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS));
+    sendJob(response, waited, Boolean(generation));
+    // Synchronous calls never return `job.id` to the caller; drop large result payloads right after delivery.
+    if (waited.status === "succeeded" && !generation) options.jobs.releaseResult(waited.id);
   }
 
   function uploadFilePath(folder: string, id: string, name: string | null): string {
@@ -492,9 +524,11 @@ export function createEngineServer(options: ServerOptions): Server {
     let forget = () => {};
     let stopRevoke = () => {};
     let heartbeat: NodeJS.Timeout | undefined;
+    const queued: { id: number; type: string }[] = [];
     const cleanup = () => {
       if (closed) return;
       closed = true;
+      queued.length = 0;
       forget();
       stopRevoke();
       clearInterval(heartbeat);
@@ -506,37 +540,97 @@ export function createEngineServer(options: ServerOptions): Server {
       response.end();
       return true;
     };
-    const safeWrite = (chunk: string) => {
-      if (closed || response.destroyed || response.writableEnded) return cleanup();
+    const safeWrite = (chunk: string): boolean => {
+      if (closed || response.destroyed || response.writableEnded) {
+        cleanup();
+        return false;
+      }
       if (response.writableLength > MAX_SSE_BUFFER_BYTES) {
         cleanup();
         response.destroy();
-        return;
+        return false;
       }
       try {
-        response.write(chunk);
+        return response.write(chunk);
       } catch {
         cleanup();
         response.destroy();
+        return false;
       }
     };
-    const write = (event: { id: number; type: string }) => safeWrite(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const write = (event: { id: number; type: string }): boolean => safeWrite(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const waitDrain = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        if (closed || response.destroyed || response.writableEnded) return resolve();
+        const done = () => {
+          clearTimeout(timer);
+          response.off("drain", done);
+          response.off("close", done);
+          response.off("error", done);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          cleanup();
+          response.destroy();
+          done();
+        }, HEARTBEAT_MS * 2);
+        timer.unref();
+        response.once("drain", done);
+        response.once("close", done);
+        response.once("error", done);
+      });
     response.on("close", cleanup);
     response.on("error", cleanup);
-    for (const event of options.events.since(since)) {
-      if (closed) return;
-      write(event);
-    }
-    unsubscribe = options.events.subscribe(write);
     forget = options.events.opened(() => response.destroy());
     if (options.lan) stopRevoke = options.lan.devices.onRevoke(() => void dropIfRevoked());
-    // A page that is open is in use: the engine doesn't stop for being idle while one listens.
-    heartbeat = setInterval(() => {
-      if (dropIfRevoked()) return;
-      safeWrite(": keep-alive\n\n");
-      if (!closed) options.onActivity?.();
-    }, HEARTBEAT_MS);
-    heartbeat.unref();
+    // Buffer live events during backpressure-aware history replay so ordering stays gap-free and closing at any point
+    // (including the final replayed event) cleans up without leaking subscribers or heartbeat timers.
+    let replaying = true;
+    unsubscribe = options.events.subscribe((event) => {
+      if (closed) return;
+      if (replaying) {
+        if (queued.length >= 4_000) {
+          cleanup();
+          response.destroy();
+          return;
+        }
+        queued.push(event);
+        return;
+      }
+      write(event);
+    });
+    const history = options.events.since(since);
+    void (async () => {
+      let lastSentId = since;
+      const sendBatch = async (batch: readonly { id: number; type: string }[]) => {
+        for (const event of batch) {
+          if (closed) return false;
+          if (event.id <= lastSentId) continue;
+          lastSentId = event.id;
+          const ok = write(event);
+          if (closed) return false;
+          if (!ok) {
+            await waitDrain();
+            if (closed) return false;
+          }
+        }
+        return true;
+      };
+      if (!(await sendBatch(history))) return;
+      while (queued.length) {
+        const batch = queued.splice(0, queued.length);
+        if (!(await sendBatch(batch))) return;
+      }
+      replaying = false;
+      if (closed || response.destroyed || response.writableEnded) return cleanup();
+      // A page that is open is in use: the engine doesn't stop for being idle while one listens.
+      heartbeat = setInterval(() => {
+        if (dropIfRevoked()) return;
+        safeWrite(": keep-alive\n\n");
+        if (!closed) options.onActivity?.();
+      }, HEARTBEAT_MS);
+      heartbeat.unref();
+    })();
   }
 }
 
@@ -556,7 +650,7 @@ function waitParameter(url: URL, fallback: number): number {
 
 /** A finished job answers like a direct result; a running one with its state. */
 function sendJob(response: ServerResponse, state: JobState, includeJobId = false): void {
-  if (state.status === "succeeded" && state.result) return send(response, HTTP_STATUS.result, { ok: true, result: state.result });
+  if (state.status === "succeeded") return send(response, HTTP_STATUS.result, { ok: true, result: state.result ?? { text: "" } });
   if (state.status === "running") return send(response, HTTP_STATUS.job, { ok: true, job: state });
   const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
   return send(response, statusOf(error), { ok: false, error: includeJobId ? { ...error, jobId: state.id } : error });

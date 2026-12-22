@@ -44,6 +44,18 @@ const encode = async (init) => {
   headers["content-type"] = request.headers.get("content-type");
   return { headers, body: new Uint8Array(await request.arrayBuffer()) };
 };
+const describeError = (cause, phase) => {
+  const base = cause instanceof Error ? cause.message : String(cause);
+  if (cause && typeof cause === "object" && cause.code === "ERR_ACCESS_DENIED") {
+    const target = typeof cause.resource === "string" && cause.resource ? " (" + cause.resource + ")" : "";
+    const perm = typeof cause.permission === "string" && cause.permission ? cause.permission : "fs";
+    const detail = phase === "load"
+      ? "only files inside the plugin folder are readable; runtime imports must not rely on unbundled node_modules"
+      : perm + " is limited to the plugin folder, host.data, and host.project; use host.read/host.list for project files and bundle runtime dependencies";
+    return base + target + " [plugin sandbox " + phase + ": " + detail + "]";
+  }
+  return base;
+};
 let byName = new Map();
 process.on("message", async (message) => {
   if (message.type === "answer") {
@@ -104,7 +116,7 @@ process.on("message", async (message) => {
     const value = await entry.run(message.input, host);
     process.send({ type: "result", run, result: typeof value === "string" ? { text: value } : value });
   } catch (cause) {
-    process.send({ type: "failed", run, message: cause instanceof Error ? cause.message : String(cause) });
+    process.send({ type: "failed", run, message: describeError(cause, "run") });
   } finally {
     runs.delete(run);
   }
@@ -118,7 +130,7 @@ try {
     return typeof run === "function" ? rest : { ...rest, run: "missing" };
   }) });
 } catch (cause) {
-  process.send({ type: "broken", message: cause instanceof Error ? cause.message : String(cause) }, () => process.exit(1));
+  process.send({ type: "broken", message: describeError(cause, "load") }, () => process.exit(1));
 }
 `;
 
@@ -242,6 +254,11 @@ export class PluginProcess {
     this.#entriesFile = entriesFile;
     this.#project = project;
     this.#onLog = onLog;
+  }
+
+  /** Number of currently executing entry calls in this process. */
+  activeRuns(): number {
+    return this.#runs.size;
   }
 
   /** What the module exports, unchecked. Starts the process if it isn't running. */
@@ -473,6 +490,13 @@ export class PluginProcesses {
     let found = this.#all.get(key);
     if (!found) this.#all.set(key, (found = this.#make(project)));
     return found;
+  }
+
+  /** Total in-flight entry calls across all processes of this plugin. */
+  activeRuns(): number {
+    let total = 0;
+    for (const proc of this.#all.values()) total += proc.activeRuns();
+    return total;
   }
 
   /** What the module exports, from the process outside projects. */

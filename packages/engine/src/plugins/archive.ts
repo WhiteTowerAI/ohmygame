@@ -2,10 +2,11 @@
 // installed plugin's files.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
+import { isOsMetadata, relativePath } from "../core/relative.ts";
 import { fetchWithRetry, readResponseBytes, readResponseText, ResponseTooLargeError } from "../core/network.ts";
 import { MANIFEST } from "./manifest.ts";
 
@@ -14,7 +15,7 @@ const MAX_RELEASE_META_BYTES = 5 * 1024 * 1024;
 const MAX_UNPACKED = 250 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES = 10_000;
 const GITHUB_SHORT = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
-const SEMVER_TAG = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+export const SEMVER_TAG = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 
 export interface GitHubRef {
   owner: string;
@@ -145,6 +146,14 @@ export async function download(owner: string, repo: string, tag: string | undefi
   return unpack(bytes, dir, `${owner}/${repo}`);
 }
 
+async function stripOsMetadata(dir: string): Promise<void> {
+  for (const item of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, item.name);
+    if (isOsMetadata(item.name)) await rm(full, { recursive: true, force: true });
+    else if (item.isDirectory()) await stripOsMetadata(full);
+  }
+}
+
 /** A plugin's .tar.gz unpacked in `dir`: the folder with its manifest, at the top or in the one folder there. */
 export async function unpack(bytes: Buffer, dir: string, label: string): Promise<string> {
   const archive = path.join(dir, "plugin.tar.gz");
@@ -152,30 +161,36 @@ export async function unpack(bytes: Buffer, dir: string, label: string): Promise
   const out = path.join(dir, "extracted");
   await mkdir(out);
   await extractTarGz(archive, out, { label: "The plugin's archive", maxEntries: MAX_ARCHIVE_ENTRIES, maxBytes: MAX_UNPACKED });
-  if (existsSync(path.join(out, MANIFEST))) return out;
-  const top = await readdir(out, { withFileTypes: true });
-  const only = top.length === 1 && top[0]!.isDirectory() ? path.join(out, top[0]!.name) : undefined;
-  if (only && existsSync(path.join(only, MANIFEST))) return only;
-  throw new EngineError("invalid_input", `${label}'s release has no ${MANIFEST} at its top`);
+  let root: string | undefined;
+  if (existsSync(path.join(out, MANIFEST))) root = out;
+  else {
+    const top = (await readdir(out, { withFileTypes: true })).filter((entry) => !isOsMetadata(entry.name));
+    const only = top.length === 1 && top[0]!.isDirectory() ? path.join(out, top[0]!.name) : undefined;
+    if (only && existsSync(path.join(only, MANIFEST))) root = only;
+  }
+  if (!root) throw new EngineError("invalid_input", `${label}'s release has no ${MANIFEST} at its top`);
+  await stripOsMetadata(root);
+  return root;
 }
 
 /** One hash for a folder's files and their names, so an install can be checked later. */
 export async function hashFolder(root: string): Promise<string> {
   const hash = createHash("sha256");
-  const walk = async (dir: string): Promise<string[]> => {
+  const walk = async (dir: string): Promise<{ rel: string; full: string }[]> => {
     const items = await readdir(dir, { withFileTypes: true });
-    const files: string[] = [];
+    const files: { rel: string; full: string }[] = [];
     for (const item of items) {
+      if (isOsMetadata(item.name)) continue;
       const full = path.join(dir, item.name);
       if (item.isDirectory()) files.push(...(await walk(full)));
-      else if (item.isFile()) files.push(full);
+      else if (item.isFile()) files.push({ rel: relativePath(root, full), full });
     }
     return files;
   };
-  for (const file of (await walk(root)).sort()) {
-    hash.update(path.relative(root, file).split(path.sep).join("/"));
+  for (const file of (await walk(root)).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
+    hash.update(file.rel);
     hash.update("\0");
-    hash.update(await readFile(file));
+    hash.update(await readFile(file.full));
     hash.update("\0");
   }
   return hash.digest("hex");

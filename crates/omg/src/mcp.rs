@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 /// `OMG_WAIT`, in seconds: a generation then answers in one call, without the agent asking again.
 const WAIT: Duration = Duration::from_secs(45);
 const PROTOCOL: &str = "2025-06-18";
+/// Maximum inline MCP image size (2 MB) so vision tool responses stay bounded.
+const MAX_INLINE_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
+/// Maximum inline images returned together from a single batched `job_wait`.
+const MAX_BATCH_INLINE_IMAGES: usize = 4;
 
 fn instructions(wait: Duration, in_chat: bool) -> String {
     let preview = if in_chat {
@@ -27,6 +31,7 @@ fn instructions(wait: Duration, in_chat: bool) -> String {
     format!(
         "OhMyGame tools for making games: generate images, video, 3D and audio with the person's configured models, and manage the project in the working folder.
 Run project tools in a project folder; if one says the folder is not a project, call `init` first.
+Use `browser_open`, `browser_look`, and `browser_act` for real websites, visual references, signed-in pages, or showing a page to the person (`show: true`): the Browser panel shares the same tab, so ask the person to sign in there when needed and resume after they confirm. Pass `screenshot: true` or `saveAs` directly (with `snapshot: \"none\"` when only visuals are needed). Use `play` for repeatable project QA and `search` for public web research.
 A tool that takes longer than {} seconds returns a job id; call `job_wait` with `job_id` (or `job_ids` for several running together) until done, and never start the same generation again.
 Tools marked as costing money spend the person's credits: make each call count.
 {preview}",
@@ -284,6 +289,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         let deadline = Instant::now() + state.wait;
         let mut sections = Vec::with_capacity(ids.len());
         let mut structured = Vec::with_capacity(ids.len());
+        let mut images = Vec::new();
         let mut retry_ids = Vec::new();
         let mut any_unconfirmed = false;
         let mut any_succeeded = false;
@@ -318,6 +324,13 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
                         any_succeeded = true;
                         all_failed = false;
                         sections.push(format!("{id}: {text}"));
+                        if let Some(parts) = item["content"].as_array() {
+                            for part in parts.iter().skip(1) {
+                                if part["type"] == "image" && images.len() < MAX_BATCH_INLINE_IMAGES {
+                                    images.push(part.clone());
+                                }
+                            }
+                        }
                         let mut entry = json!({ "id": id, "status": "done", "text": text });
                         if let Some(data) = item.get("structuredContent") {
                             entry["data"] = data.clone();
@@ -331,8 +344,10 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
             let label = if any_unconfirmed { "Check again" } else { "Still running" };
             sections.push(format!("{label}: call job_wait with {{\"job_ids\":{}}}.", json!(retry_ids)));
         }
+        let mut content = vec![json!({ "type": "text", "text": sections.join("\n\n") })];
+        content.extend(images);
         let mut value = json!({
-            "content": [{ "type": "text", "text": sections.join("\n\n") }],
+            "content": content,
             "structuredContent": { "jobs": structured },
         });
         if all_failed {
@@ -359,6 +374,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
+        Reply::TooLarge(_) => false,
         Reply::Lost(_) => entry.risk == "read",
         Reply::Answer(..) => false,
     };
@@ -373,6 +389,44 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
     (answer(reply, &entry.risk, state), succeeded)
 }
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((triple >> 6) & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(triple & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Reads an engine-produced capture preview image (verified against `result.files`) as a bounded MCP `image` block.
+fn inline_capture_image(result: &Value) -> Option<Value> {
+    let file = result["data"]["capture"]["previewFile"].as_str()?;
+    let listed = result["files"].as_array()?.iter().filter_map(Value::as_str).any(|item| item == file);
+    if !listed {
+        return None;
+    }
+    let meta = std::fs::metadata(file).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_INLINE_IMAGE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(file).ok()?;
+    let mime = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
+        "image/png"
+    } else {
+        return None;
+    };
+    Some(json!({ "type": "image", "mimeType": mime, "data": encode_base64(&bytes) }))
+}
+
 fn answer(reply: Reply, risk: &str, state: &State) -> Value {
     match reply {
         Reply::Answer(_, body) => {
@@ -383,7 +437,11 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
                 for key in ["files", "links"] {
                     lines.extend(result[key].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|item| !text.contains(item) && !text.contains(&display_path(item))).map(str::to_owned));
                 }
-                let mut value = json!({ "content": [{ "type": "text", "text": lines.join("\n") }] });
+                let mut content = vec![json!({ "type": "text", "text": lines.join("\n") })];
+                if let Some(image) = inline_capture_image(result) {
+                    content.push(image);
+                }
+                let mut value = json!({ "content": content });
                 if result["data"].is_object() {
                     value["structuredContent"] = result["data"].clone();
                 }
@@ -406,14 +464,37 @@ fn answer(reply: Reply, risk: &str, state: &State) -> Value {
                 value
             } else {
                 let error = &body["error"];
-                let mut message = crate::output::error_message(error);
-                for issue in error["issues"].as_array().into_iter().flatten() {
-                    message.push_str(&format!("\n  {} {}", issue["path"].as_str().unwrap_or("/"), issue["message"].as_str().unwrap_or("")));
-                }
+                let issues = error["issues"].as_array().filter(|list| !list.is_empty());
+                let message = if let Some(issues) = issues {
+                    let raw = crate::output::error_message(error);
+                    let mut out = if issues.iter().all(|issue| {
+                        let part = format!("{} {}", issue["path"].as_str().unwrap_or("/"), issue["message"].as_str().unwrap_or(""));
+                        raw.contains(&part)
+                    }) {
+                        raw
+                    } else {
+                        let mut combined = raw;
+                        for issue in issues {
+                            combined.push_str(&format!("\n  {} {}", issue["path"].as_str().unwrap_or("/"), issue["message"].as_str().unwrap_or("")));
+                        }
+                        combined
+                    };
+                    if out.is_empty() {
+                        out = "Invalid input".to_owned();
+                    }
+                    out
+                } else {
+                    crate::output::error_message(error)
+                };
                 failure(&message, error["next"].as_str().map(|next| next_step(next, state)))
             }
         }
         Reply::NotSent(message) => failure(&format!("Could not reach the engine: {message}"), None),
+        Reply::TooLarge(message) if risk == "read" => failure(&format!("The engine's answer was too large ({message})."), None),
+        Reply::TooLarge(message) => failure(
+            &format!("The engine's answer was too large ({message}). It may have run; check with the jobs tool before calling it again."),
+            None,
+        ),
         Reply::Lost(message) if risk == "read" => failure(&format!("Lost the engine's answer: {message}"), None),
         Reply::Lost(message) => failure(
             &format!("Lost the engine's answer ({message}). It may have run; check with the jobs tool before calling it again."),
@@ -483,5 +564,72 @@ mod tests {
         let inside = answer(reply(), "public", &state(true));
         assert!(inside["content"][0]["text"].as_str().unwrap().contains("Call again with yes: true when ready to execute"));
         assert_eq!(inside["structuredContent"], json!({ "files": [{ "path": "index.html", "bytes": 12 }] }));
+    }
+
+    #[test]
+    fn validation_error_issues_are_not_duplicated_and_too_large_returns_clean_error() {
+        let state = State {
+            home: PathBuf::from("/tmp"),
+            all: false,
+            in_chat: true,
+            wait: WAIT,
+            client: Mutex::new(None),
+            catalog: Mutex::new(None),
+            last_tools: Mutex::new(None),
+            out: Mutex::new(std::io::stdout()),
+        };
+        let reply = Reply::Answer(
+            400,
+            json!({
+                "ok": false,
+                "error": {
+                    "code": "invalid_input",
+                    "message": "Invalid input for play: /step must not have more than 100 items",
+                    "issues": [{ "path": "/step", "message": "must not have more than 100 items" }],
+                    "next": "omg play --help"
+                }
+            }),
+        );
+        let out = answer(reply, "write", &state);
+        let text = out["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text.matches("/step must not have more than 100 items").count(), 1, "got: {text}");
+        assert!(text.contains("Next: check the tool's input schema"));
+
+        let oversized = answer(Reply::TooLarge("engine response exceeded 64 MiB".to_owned()), "read", &state);
+        assert_eq!(oversized["isError"], true);
+        assert!(oversized["content"][0]["text"].as_str().unwrap().contains("too large"));
+
+        let oversized_paid = answer(Reply::TooLarge("response exceeded 64 MiB limit".into()), "paid", &state);
+        assert_eq!(oversized_paid["isError"], true);
+        assert!(oversized_paid["content"][0]["text"].as_str().unwrap().contains("check with the jobs tool before calling it again"));
+    }
+
+    #[test]
+    fn inline_capture_image_encodes_verified_jpeg_and_rejects_unlisted_files() {
+        assert_eq!(encode_base64(b"hi!"), "aGkh");
+        assert_eq!(encode_base64(b"ok"), "b2s=");
+        let dir = std::env::temp_dir().join(format!("omg-mcp-img-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let jpg = dir.join("shot.jpg");
+        let bytes = vec![0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0xff, 0xd9];
+        std::fs::write(&jpg, &bytes).unwrap();
+        let path_str = jpg.to_string_lossy().to_string();
+        let valid = json!({
+            "text": "Captured",
+            "files": [&path_str],
+            "data": { "capture": { "previewFile": &path_str } }
+        });
+        let block = inline_capture_image(&valid).expect("expected inline image");
+        assert_eq!(block["type"], "image");
+        assert_eq!(block["mimeType"], "image/jpeg");
+        assert_eq!(block["data"], encode_base64(&bytes));
+
+        let unlisted = json!({
+            "text": "Captured",
+            "files": [],
+            "data": { "capture": { "previewFile": &path_str } }
+        });
+        assert!(inline_capture_image(&unlisted).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

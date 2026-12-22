@@ -212,10 +212,32 @@ export function findProgram(
 }
 
 /** This person's environment without the engine's own variables, plus the run's. */
-export function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  for (const name of Object.keys(extra)) if (!name || /[=\0]/.test(name) || name.toUpperCase().startsWith("OMG_")) throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
-  const own = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("OMG_")));
-  return { ...own, ...extra };
+export function environment(
+  extra: Record<string, string> = {},
+  base: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  for (const [name, value] of Object.entries(extra)) {
+    if (!name || /[=\0]/.test(name) || name.toUpperCase().startsWith("OMG_")) throw new EngineError("invalid_input", `host.run: ${name} can't be set`);
+    if (typeof value !== "string" || value.includes("\0")) throw new EngineError("invalid_input", `host.run: ${name} has an invalid value`);
+  }
+  const merged: NodeJS.ProcessEnv = Object.create(null);
+  if (platform !== "win32") {
+    for (const [name, value] of Object.entries(base)) if (!name.toUpperCase().startsWith("OMG_")) merged[name] = value;
+    for (const [name, value] of Object.entries(extra)) merged[name] = value;
+    return merged;
+  }
+  const keys = new Map<string, string>();
+  const put = (name: string, value: string | undefined) => {
+    const upper = name.toUpperCase();
+    const previous = keys.get(upper);
+    if (previous !== undefined && previous !== name) delete merged[previous];
+    keys.set(upper, name);
+    merged[name] = value;
+  };
+  for (const [name, value] of Object.entries(base)) if (!name.toUpperCase().startsWith("OMG_")) put(name, value);
+  for (const [name, value] of Object.entries(extra)) put(name, value);
+  return merged;
 }
 
 /** Runs `executable` in `cwd` until it exits (or the time runs out, or the call is cancelled), or starts it in the background. */

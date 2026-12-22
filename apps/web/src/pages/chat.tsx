@@ -2,28 +2,43 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatHelperEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { useChoiceValue } from "../choices.ts";
+import { isComposing } from "../keys.ts";
 import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
 import { onNewEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
-import { CopyCommand } from "./parts.tsx";
-import { openSignIn } from "./account.tsx";
+import { ArrowDown, DangerCircle, MessageSquarePlus, RefreshCw } from "../icons.ts";
+import { AgentInstall, CopyCommand } from "./parts.tsx";
 import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory } from "./chat-history.tsx";
 import { CHAT_SCROLL_REPIN_GAP, gapFromBottom, initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, type ChatScrollMetrics } from "./chat-scroll.ts";
 import { lastModel, pickerFallback, pickerModels, useAgentModels, validSpeed, type PickerModel } from "./model-picker.tsx";
-import { Event, Thread, Question, Questions, waitsForAnswer } from "./chat-thread.tsx";
+import { Event, isEditableTarget, Thread, Question, Questions, waitsForAnswer } from "./chat-thread.tsx";
 import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
 import { chatDraftKey, deleteChatDraft, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
 import type { OpenFile } from "./project.tsx";
+
+/** True when the latest turn already carries a terminal error note (so the timeline must not duplicate it as a raw `failed` event). */
+export function hasTurnErrorNote(items: readonly ChatItem[], message?: string): boolean {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.kind === "user") return false;
+    if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) {
+      if (!message) return true;
+      const a = item.text.trim();
+      const b = message.trim();
+      if (!a || !b || a === b || a.includes(b) || b.includes(a)) return true;
+    }
+  }
+  return false;
+}
 
 interface Agent {
   name: string;
@@ -140,11 +155,15 @@ export interface ChatItemsStore {
   getStructureSnapshot(): ChatItem[];
 }
 
-class ChatItemsStoreImpl implements ChatItemsStore {
+export class ChatItemsStoreImpl implements ChatItemsStore {
   #raw: ChatItem[] = [];
   #standIn: ChatItem[] | undefined;
   #snapshot: ChatItem[];
   #structural: ChatItem[];
+  #epoch = 0;
+  #touched = new Map<string, number>();
+  #removed = new Map<string, number>();
+  #clearedRetryingEpoch = 0;
   #listeners = new Set<() => void>();
   #structureListeners = new Set<() => void>();
 
@@ -180,12 +199,30 @@ class ChatItemsStoreImpl implements ChatItemsStore {
   reset(standIn?: ChatItem[]): void {
     this.#raw = [];
     this.#standIn = standIn;
+    this.#touched.clear();
+    this.#removed.clear();
+    this.#clearedRetryingEpoch = 0;
+    this.#epoch += 1;
     this.#commit(true);
   }
 
-  mergeFromServer(serverItems: ChatItem[]): void {
+  /** Marks the start of a `chat_show` fetch so only SSE updates arriving after this boundary layer onto the snapshot. */
+  beginSync(): number {
+    this.#epoch += 1;
+    return this.#epoch;
+  }
+
+  mergeFromServer(serverItems: ChatItem[], sinceEpoch?: number): void {
     this.#standIn = undefined;
-    this.#raw = merge(serverItems, this.#raw);
+    const filteredServer =
+      sinceEpoch !== undefined
+        ? serverItems.filter((item) => {
+            if ((this.#removed.get(item.id) ?? 0) >= sinceEpoch) return false;
+            if (item.kind === "note" && item.about === "retrying" && this.#clearedRetryingEpoch >= sinceEpoch) return false;
+            return true;
+          })
+        : serverItems;
+    this.#raw = merge(filteredServer, this.#raw, sinceEpoch !== undefined ? (id) => (this.#touched.get(id) ?? 0) >= sinceEpoch : undefined);
     this.#commit(true);
   }
 
@@ -196,11 +233,18 @@ class ChatItemsStoreImpl implements ChatItemsStore {
   }
 
   upsert(item: ChatItem): void {
-    const nextRaw = upsert(this.#raw, item);
-    const nextStandIn =
-      this.#standIn && item.kind === "note" && item.about === "retrying" && !item.text
-        ? upsert(this.#standIn, item)
-        : this.#standIn;
+    const isClearRetry = item.kind === "note" && item.about === "retrying" && !item.text;
+    if (isClearRetry) {
+      this.#removed.set(item.id, this.#epoch);
+      this.#touched.delete(item.id);
+    } else {
+      this.#removed.delete(item.id);
+      this.#touched.set(item.id, this.#epoch);
+    }
+    const existing = item.kind === "tool" && item.status === "running" && !item.helperProgress ? this.#raw.find((each) => each.id === item.id) : undefined;
+    const preserved = existing?.kind === "tool" && existing.helperProgress ? { ...item, helperProgress: existing.helperProgress } : item;
+    const nextRaw = upsert(this.#raw, preserved);
+    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, preserved) : this.#standIn;
     if (nextRaw === this.#raw && nextStandIn === this.#standIn) return;
     this.#raw = nextRaw;
     this.#standIn = nextStandIn;
@@ -208,6 +252,7 @@ class ChatItemsStoreImpl implements ChatItemsStore {
   }
 
   clearRetryingNotes(): void {
+    this.#clearedRetryingEpoch = this.#epoch;
     const isRetrying = (item: ChatItem) => item.kind === "note" && item.about === "retrying";
     let changed = false;
     if (this.#raw.some(isRetrying)) {
@@ -221,11 +266,64 @@ class ChatItemsStoreImpl implements ChatItemsStore {
     if (changed) this.#commit(true);
   }
 
+  clearHelperProgress(): void {
+    let changed = false;
+    const strip = (list: ChatItem[]) => {
+      let next = list;
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i]!;
+        if (item.kind === "tool" && item.helperProgress) {
+          if (next === list) next = [...list];
+          const { helperProgress: _dropped, ...rest } = item;
+          next[i] = rest;
+          changed = true;
+        }
+      }
+      return next;
+    };
+    this.#raw = strip(this.#raw);
+    if (this.#standIn) this.#standIn = strip(this.#standIn);
+    if (changed) this.#commit(false);
+  }
+
+  applyHelperProgress(event: ChatHelperEvent, activeChat: string | undefined): void {
+    if (event.chat !== activeChat) return;
+    let index = -1;
+    for (let i = this.#raw.length - 1; i >= 0; i--) {
+      if (this.#raw[i]!.id === event.item && this.#raw[i]!.kind === "tool") {
+        index = i;
+        break;
+      }
+    }
+    if (index === -1) return;
+    const item = this.#raw[index] as ChatItem & { kind: "tool" };
+    if (event.progress === null) {
+      if (!item.helperProgress) return;
+      const next = [...this.#raw];
+      const { helperProgress: _dropped, ...rest } = item;
+      next[index] = rest;
+      this.#raw = next;
+      this.#commit(false);
+      return;
+    }
+    if (item.status !== "running") return;
+    const next = [...this.#raw];
+    next[index] = { ...item, helperProgress: event.progress };
+    this.#raw = next;
+    this.#commit(false);
+  }
+
   applyDeltas(batch: ChatDeltaEvent[], activeChat: string | undefined, onMissing: (chatId: string) => void): void {
     let next = this.#raw;
     for (const delta of batch) {
       if (delta.chat !== activeChat) continue;
-      const index = next.findIndex((item) => item.id === delta.item && item.kind === "agent");
+      let index = -1;
+      for (let i = next.length - 1; i >= 0; i--) {
+        if (next[i]!.id === delta.item && next[i]!.kind === "agent") {
+          index = i;
+          break;
+        }
+      }
       if (index === -1) {
         onMissing(delta.chat);
         continue;
@@ -236,6 +334,7 @@ class ChatItemsStoreImpl implements ChatItemsStore {
         continue;
       }
       if (next === this.#raw) next = [...this.#raw];
+      this.#touched.set(delta.item, this.#epoch);
       next[index] = { ...item, text: item.text.slice(0, delta.offset) + delta.text };
     }
     if (next === this.#raw) return;
@@ -290,7 +389,23 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   /** Messages set to go later (`/later`). */
   const [later, setLater] = useState<ChatLater[]>([]);
   const [failed, setFailed] = useState<string>();
+  const [starting, setStarting] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [focusRequest, setFocusRequest] = useState(0);
+  const pendingStart = useRef<{ chat?: string; stop?: boolean; timer?: ReturnType<typeof setTimeout> } | undefined>(undefined);
+  const clearStarting = useCallback(() => {
+    if (pendingStart.current?.timer !== undefined) clearTimeout(pendingStart.current.timer);
+    pendingStart.current = undefined;
+    setStarting(false);
+  }, []);
+  const markStarting = useCallback(() => {
+    if (pendingStart.current?.timer !== undefined) clearTimeout(pendingStart.current.timer);
+    pendingStart.current = { timer: setTimeout(clearStarting, 5_000) };
+    setStarting(true);
+  }, [clearStarting]);
+  useEffect(() => () => {
+    if (pendingStart.current?.timer !== undefined) clearTimeout(pendingStart.current.timer);
+  }, []);
   /** Plan mode, as OhMyGame's composer: on until turned off, persisted per chat (#119). */
   const [planning, setPlanningState] = useState(() => readChatDraft(chatDraftKey(root, shownBefore?.chat)).planning);
   const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>(DEFAULT_CHAT_PERMISSION);
@@ -370,34 +485,56 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       void client
         .job(jobId, 0)
         .then((result) => {
-          if (!result.ok && "error" in result) fail(new EngineCallError(result.error));
+          if (!result.ok && "error" in result) {
+            // Removing a message from the queue or cancelling a job is user-initiated, not an error.
+            if (result.error.code === "cancelled" || result.error.reason === "unqueued") return;
+            // Turn errors are already persisted as a terminal `note` item and rendered by `<TurnError>`.
+            if (hasTurnErrorNote(itemsStore.getSnapshot(), result.error.message)) return;
+            fail(new EngineCallError(result.error));
+          }
         })
         .catch(() => {});
     },
-    [client, fail],
+    [client, fail, itemsStore],
   );
+  const syncSeq = useRef(0);
+  const statusEpoch = useRef(0);
+  const queuedEpoch = useRef(0);
+  const laterEpoch = useRef(0);
   const resyncChat = useCallback(
     (chatId: string) => {
+      const seq = ++syncSeq.current;
+      const since = itemsStore.beginSync();
+      const s0 = statusEpoch.current;
+      const q0 = queuedEpoch.current;
+      const l0 = laterEpoch.current;
       void client
         .run("chat_show", { chat: chatId })
         .then((result) => {
-          if (currentRef.current !== chatId) return;
+          if (currentRef.current !== chatId || seq !== syncSeq.current) return;
           const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
-          itemsStore.mergeFromServer(data.items);
-          if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
-          setStatus(data.chat.status);
-          setQueued(data.chat.queued ?? []);
-          setLater(data.later ?? []);
+          itemsStore.mergeFromServer(data.items, since);
+          if (statusEpoch.current === s0) {
+            if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
+            setStatus(data.chat.status);
+          }
+          if (queuedEpoch.current === q0) setQueued(data.chat.queued ?? []);
+          if (laterEpoch.current === l0) setLater(data.later ?? []);
         })
         .catch(() => {});
     },
     [client, itemsStore],
   );
   useEffect(() => {
+    const seq = ++syncSeq.current;
     const useStandIn = standIn.current && current !== undefined && current === shownBefore?.chat;
+    const createdBySend = Boolean(current && pendingStart.current?.chat === current);
     itemsStore.reset(useStandIn ? shownBefore!.items : undefined);
     setStatus(useStandIn ? shownBefore!.status : "off");
-    setStopping(false);
+    if (!createdBySend) {
+      clearStarting();
+      setStopping(false);
+    }
     setQueued([]);
     setLater([]);
     if (!current) {
@@ -407,23 +544,30 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     let stopped = false;
     read.current = undefined;
     setLoadingChat(true);
+    const since = itemsStore.beginSync();
+    const s0 = statusEpoch.current;
+    const q0 = queuedEpoch.current;
+    const l0 = laterEpoch.current;
     void client
       .run("chat_show", { chat: current })
       .then((result) => {
-        if (stopped) return;
+        if (stopped || seq !== syncSeq.current) return;
         const data = result.data as { chat: ChatSummary; items: ChatItem[]; later?: ChatLater[] };
-        // Events seen before (or while) reading may repeat what it says; items replace by id, text by offset.
-        itemsStore.mergeFromServer(data.items);
-        if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
-        setStatus(data.chat.status);
-        setQueued(data.chat.queued ?? []);
-        setLater(data.later ?? []);
+        // Events seen while reading may carry newer items or streaming text; server snapshot wins for older entries.
+        itemsStore.mergeFromServer(data.items, since);
+        if (statusEpoch.current === s0) {
+          if (data.chat.status === "idle" || data.chat.status === "off") itemsStore.clearRetryingNotes();
+          setStatus(data.chat.status);
+          if (data.chat.status === "working" || data.chat.status === "waiting") clearStarting();
+        }
+        if (queuedEpoch.current === q0) setQueued(data.chat.queued ?? []);
+        if (laterEpoch.current === l0) setLater(data.later ?? []);
         read.current = current;
         setLoadingChat(false);
         standIn.current = false;
       })
       .catch((cause: unknown) => {
-        if (!stopped) {
+        if (!stopped && seq === syncSeq.current) {
           itemsStore.clearStandIn();
           setLoadingChat(false);
         }
@@ -435,7 +579,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     return () => {
       stopped = true;
     };
-  }, [client, current, fail, shownBefore, itemsStore]);
+  }, [client, current, fail, shownBefore, itemsStore, clearStarting]);
 
   // Keep Workspace's header pill boolean in sync without subscribing Workspace to streaming deltas.
   useEffect(() => {
@@ -464,8 +608,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   const prefilled = standIn.current && loadingChat && current !== undefined && current === shownBefore?.chat;
 
   useEffect(() => {
-    if (status !== "working" && status !== "waiting") setStopping(false);
-  }, [status]);
+    if (!starting && status !== "working" && status !== "waiting") setStopping(false);
+  }, [status, starting]);
 
   useEffect(() => {
     let deltaQueue: ChatDeltaEvent[] = [];
@@ -495,18 +639,19 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         const job = event.data as JobState;
         if (job.status === "failed") {
           if (pendingJobs.current.delete(job.id)) {
+            clearStarting();
             reportJobFailure(job.id);
           } else {
             failedJobs.current.add(job.id);
             if (failedJobs.current.size > 32) failedJobs.current.delete(failedJobs.current.values().next().value!);
           }
-        } else {
-          pendingJobs.current.delete(job.id);
+        } else if (pendingJobs.current.delete(job.id) && job.status === "cancelled") {
+          clearStarting();
         }
         return;
       }
       if (!event.type.startsWith("chat.")) return;
-      const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent | ChatLaterEvent;
+      const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatHelperEvent | ChatQueueEvent | ChatLaterEvent;
       if (data.project !== root) return;
       if (event.type === "chat.changed") {
         flushDeltas();
@@ -524,12 +669,18 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       }
       if (event.type === "chat.later") {
         flushDeltas();
-        if (data.chat === currentRef.current) setLater((data as ChatLaterEvent).later);
+        if (data.chat === currentRef.current) {
+          laterEpoch.current += 1;
+          setLater((data as ChatLaterEvent).later);
+        }
         return;
       }
       if (event.type === "chat.queue") {
         flushDeltas();
-        if (data.chat === currentRef.current) setQueued((data as ChatQueueEvent).queued);
+        if (data.chat === currentRef.current) {
+          queuedEpoch.current += 1;
+          setQueued((data as ChatQueueEvent).queued);
+        }
         return;
       }
       if (event.type === "chat.status") {
@@ -547,8 +698,13 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           return changed ? updated : list;
         });
         if (data.chat === currentRef.current) {
+          statusEpoch.current += 1;
+          clearStarting();
           setStatus(next);
-          if (next === "idle" || next === "off") itemsStore.clearRetryingNotes();
+          if (next === "idle" || next === "off") {
+            itemsStore.clearRetryingNotes();
+            itemsStore.clearHelperProgress();
+          }
         }
         // A turn that ended may have found the agent signed out: what it needs is asked again.
         if (next === "idle") void loadList().catch(() => {});
@@ -562,16 +718,26 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         setChats((list) => {
           if (!list) return list;
           let changed = false;
-          const updated = list.map((chat) => {
+          const updated = list.map((chat, index) => {
             if (chat.id !== data.chat) return chat;
             const nextTitle = chat.title || (item.kind === "user" ? item.text : "");
-            if (chat.updatedAt === item.at && chat.title === nextTitle) return chat;
+            // Skip workspace-wide re-renders when the top chat's title is unchanged and `updatedAt` stays in the same minute.
+            if (chat.title === nextTitle && (chat.updatedAt === item.at || (index === 0 && chat.updatedAt.slice(0, 16) === item.at.slice(0, 16)))) return chat;
             changed = true;
             return { ...chat, updatedAt: item.at, title: nextTitle };
           });
           return changed ? updated : list;
         });
-        if (data.chat === currentRef.current) itemsStore.upsert(item);
+        if (data.chat === currentRef.current) {
+          itemsStore.upsert(item);
+          if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) {
+            setFailed(undefined);
+          }
+        }
+        return;
+      }
+      if (event.type === "chat.helper") {
+        itemsStore.applyHelperProgress(data as ChatHelperEvent, currentRef.current);
         return;
       }
       if (event.type !== "chat.delta" || data.chat !== currentRef.current) return;
@@ -588,7 +754,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if (deltaTimer !== null) clearTimeout(deltaTimer);
       if (resyncTimer !== null) clearTimeout(resyncTimer);
     };
-  }, [root, panel, loadList, resyncChat, reportJobFailure, itemsStore]);
+  }, [root, panel, loadList, resyncChat, reportJobFailure, itemsStore, clearStarting]);
 
   const chat = chats?.find((candidate) => candidate.id === current);
   // A new chat starts on the model chosen last, of whichever agent is ready; else on the engine's default agent.
@@ -627,7 +793,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     const lists = listedAgents.map((each) => ({ each, list: models[each.name] }));
     const loaded = lists.flatMap(({ each, list }) => (Array.isArray(list) ? pickerModels(each, list) : []));
     const pending = lists.some(({ list }) => list === "loading" || list === undefined);
-    return { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && lists.length > 0 && lists.every(({ list }) => list === "failed") };
+    return { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && !pending && lists.some(({ list }) => list === "failed") };
   }, [listedAgents, models]);
   const ownModels = agent ? models[agent] : undefined;
   const ownList = Array.isArray(ownModels) ? ownModels : [];
@@ -655,8 +821,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         commandsSeq.current += 1;
         setMentions(undefined);
         setCommands({});
+        if (event.type === "plugin.changed") void loadList().catch(() => {});
       }),
-    [root],
+    [root, loadList],
   );
   const loadMentions = useCallback(() => {
     if (mentions) return;
@@ -686,9 +853,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     );
   }, [client, agent, commands]);
   const agentReady = Boolean(agent && ready.some((candidate) => candidate.name === agent));
+  const nativeAgent = agent === "pi" || agent === "claude" || agent === "codex";
   useEffect(() => {
-    if (agentReady && !commands[agent!]) loadCommands();
-  }, [agentReady, agent, commands, loadCommands]);
+    // Only preload `/` commands eagerly for built-in agents or an already-live session; cold ACP CLIs load on `/` so
+    // opening a chat does not spawn a second parallel ACP subprocess alongside `chat_models`.
+    if (agentReady && !commands[agent!] && (nativeAgent || (current && status !== "off"))) loadCommands();
+  }, [agentReady, nativeAgent, current, status, agent, commands, loadCommands]);
 
   /**
    * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
@@ -700,6 +870,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     const newKey = chatDraftKey(root, undefined);
     const carriedPlan = readChatDraft(newKey).planning;
     const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(panel ? { panel } : {}), ...(rememberedPermission ? { mode: rememberedPermission } : {}) })).data as ChatSummary;
+    if (pendingStart.current) pendingStart.current.chat = started.id;
     currentRef.current = started.id;
     if (carriedPlan) {
       writeChatDraft(chatDraftKey(root, started.id), { planning: true });
@@ -711,9 +882,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
   };
   const [sentCount, setSentCount] = useState(0);
   /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
-  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole. */
-  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = [], extra: { style?: boolean; document?: string } = {}) => {
+  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole; `now` sends immediately while busy. */
+  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = [], extra: { style?: boolean; document?: string; now?: boolean } = {}) => {
     setFailed(undefined);
+    const wasIdle = statusRef.current !== "working" && statusRef.current !== "waiting";
+    if (wasIdle) markStarting();
     try {
       const id = await ensureChat();
       // A model changed in the menu goes with the message, with its agent when that is another; the chat keeps them.
@@ -721,20 +894,32 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       const level = mine?.effort;
       const tier = mine?.speed === "default" ? "default" : validSpeed(shownModel, mine?.speed);
       // Its reply comes through the event stream; the job runs until the turn ends.
-      const response = await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(tier ? { speed: tier } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}) }, { wait: 0 });
+      const response = await client.call("chat_send", { text, chat: id, ...(images.length ? { images } : {}), ...(files.length ? { files: files.map((file) => file.path), names: files.map((file) => file.name) } : {}), ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(level ? { effort: level } : {}), ...(tier ? { speed: tier } : {}), ...(focus ? { board: focus.board, nodes: focus.nodes } : {}), ...(elements.length ? { elements } : {}), ...(skill ? { skill: true } : {}), ...(skill && extra.style ? { style: true } : {}), ...(extra.document ? { document: extra.document } : {}), ...(plan ? { plan: true } : {}), ...(extra.now ? { now: true } : {}) }, { wait: 0 });
       if (!response.ok) {
         if ("error" in response) throw new EngineCallError(response.error);
         throw new Error("Could not send the message.");
       }
       if ("job" in response && response.job?.id) {
         const jobId = response.job.id;
-        if (response.job.status === "failed" || failedJobs.current.delete(jobId)) reportJobFailure(jobId);
-        else pendingJobs.current.add(jobId);
+        if (response.job.status === "failed" || failedJobs.current.delete(jobId)) {
+          clearStarting();
+          reportJobFailure(jobId);
+        } else {
+          pendingJobs.current.add(jobId);
+        }
       }
-      if (change || level || tier || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : {}), ...(effort ? { effort } : { effort: undefined }), ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }) } : candidate)));
+      if (pendingStart.current?.stop) {
+        pendingStart.current.stop = false;
+        void client.run("chat_stop", { chat: id }).catch(() => {});
+      }
+      if (change || level || tier || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : moving ? { model: undefined } : {}), ...(effort ? { effort } : { effort: undefined }), ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }) } : candidate)));
       setPicked(undefined);
       setSentCount((count) => count + 1);
     } catch (cause) {
+      if (wasIdle) {
+        clearStarting();
+        setStopping(false);
+      }
       fail(cause);
       throw cause;
     }
@@ -777,17 +962,22 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     open: (id: string | undefined) => {
       userChose.current = true;
       currentRef.current = id;
+      setFailed(undefined);
       setCurrent(id);
+      setFocusRequest((count) => count + 1);
     },
     /** A new chat starts with the next message. */
     startNew: () => {
       userChose.current = true;
       currentRef.current = undefined;
+      setFailed(undefined);
       setCurrent(undefined);
       // Back to the model chosen last.
       setNewAgent(undefined);
       setPicked(undefined);
+      setFocusRequest((count) => count + 1);
     },
+    focusRequest,
     root,
     agent,
     agentTitle,
@@ -832,6 +1022,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     quote,
     quoteText: (text: string) => setQuote({ text, at: Date.now() }),
     status,
+    starting,
     stopping,
     failed,
     sentCount,
@@ -839,7 +1030,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     stop: () => {
       if (stopping) return;
       setStopping(true);
-      void client.run("chat_stop", { chat: current }).catch((cause: unknown) => {
+      if (pendingStart.current) pendingStart.current.stop = true;
+      const id = currentRef.current;
+      if (!id) return;
+      void client.run("chat_stop", { chat: id }).catch((cause: unknown) => {
         setStopping(false);
         fail(cause);
       });
@@ -900,11 +1094,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
      */
     edit: async (item: string, text?: string, conflicts?: "keep" | "overwrite") => {
       setFailed(undefined);
-      const sameAgent = !moving;
-      const chatPlans = sameAgent ? plans : Boolean(agents.find((candidate) => candidate.name === chat?.agent)?.plans);
-      const change = sameAgent && model && model !== chat?.model ? model : undefined;
-      const level = sameAgent ? mine?.effort : undefined;
-      const tier = sameAgent ? (mine?.speed === "default" ? "default" : validSpeed(shownModel, mine?.speed)) : undefined;
+      const change = model && (moving || model !== chat?.model) ? model : undefined;
+      const level = mine?.effort;
+      const tier = mine?.speed === "default" ? "default" : validSpeed(shownModel, mine?.speed);
       // Held a moment, so what stops it before the turn starts comes back here.
       const response = await client.call(
         "chat_edit",
@@ -913,7 +1105,8 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           chat: current,
           ...(text !== undefined ? { text } : {}),
           ...(conflicts ? { conflicts } : {}),
-          ...(chatPlans ? { plan: planning } : {}),
+          ...(moving ? { agent: moving } : {}),
+          ...(plans ? { plan: planning } : {}),
           ...(change ? { model: change } : {}),
           ...(level ? { effort: level } : {}),
           ...(tier ? { speed: tier } : {}),
@@ -921,13 +1114,14 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         { wait: 2000 },
       );
       if ("error" in response) throw new EngineCallError(response.error);
-      if (change || level || tier) {
+      if (change || level || tier || moving) {
         setChats((list) =>
           list?.map((candidate) =>
             candidate.id === current
               ? {
                   ...candidate,
-                  ...(change ? { model: change } : {}),
+                  ...(moving ? { agent: moving } : {}),
+                  ...(change ? { model: change } : moving ? { model: undefined } : {}),
                   ...(effort ? { effort } : { effort: undefined }),
                   ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }),
                 }
@@ -1109,7 +1303,17 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
 
   if (chats === undefined)
     return failed ? (
-      <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} />
+      <Empty
+        fill
+        tone="error"
+        title={t("chat.loadFailed")}
+        description={failed}
+        action={
+          <Button size="sm" variant="secondary" icon={<RefreshCw size="sm" />} onClick={state.checkAgain}>
+            {t("common.retry")}
+          </Button>
+        }
+      />
     ) : (
       <section className="agent-pane" aria-label={t("panels.chat")}>
         <div className="chat-empty-loading">
@@ -1121,7 +1325,39 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
   const showLatest = behind && items.length > 0;
   const streaming = state.status === "working";
   return (
-    <section ref={paneRef} className="agent-pane" aria-label={t("panels.chat")}>
+    <section
+      ref={paneRef}
+      className="agent-pane"
+      tabIndex={-1}
+      aria-label={t("panels.chat")}
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.altKey ||
+          event.shiftKey ||
+          isComposing(event) ||
+          document.querySelector('[aria-modal="true"]')
+        ) {
+          return;
+        }
+        if (pick.open) {
+          event.preventDefault();
+          event.stopPropagation();
+          pick.clear();
+          return;
+        }
+        const waitingConfirm = state.status === "waiting" && items.some((item) => item.kind === "confirm" && !item.answer);
+        if (waitingConfirm && !isEditableTarget(event.target)) return;
+        const active = state.status === "working" || state.status === "waiting" || state.starting;
+        if (!active || state.stopping) return;
+        event.preventDefault();
+        event.stopPropagation();
+        state.stop();
+      }}
+    >
       <div
         ref={body}
         className="agent-body scroll-on-hover"
@@ -1146,7 +1382,7 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
               <Loading />
             </div>
           ) : null}
-          {failed && <Event icon={DangerCircle} error wrap text={failed} />}
+          {failed && !hasTurnErrorNote(items, failed) && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
       </div>
       <div ref={inputRef} className="chat-input">
@@ -1175,7 +1411,7 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
 export function ChatInput({ state, autoFocus, focus, picks, asks }: { state: ChatState; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   const { status, agentTitle } = state;
   const items = useChatStructuralItems(state);
-  const busy = status === "working" || status === "waiting";
+  const busy = status === "working" || status === "waiting" || state.starting;
   const isWaiting = status === "waiting";
   const open = isWaiting ? items.filter((item): item is ChatItem & { kind: "confirm" } => item.kind === "confirm" && !item.answer) : [];
   const waiting = open[0];
@@ -1204,11 +1440,11 @@ function AgentSetup({ agent, needs, onCheck }: { agent: Agent; needs: "signIn" |
           title={t("projects.keyMissing")}
           action={
             <>
-              <Button size="sm" variant="primary" onClick={openSignIn}>
-                {t("sidebar.signIn")}
-              </Button>
-              <Button size="sm" onClick={() => navigate("/settings/providers")}>
+              <Button size="sm" variant="primary" onClick={() => navigate("/settings/providers")}>
                 {t("projects.keyMissingAdd")}
+              </Button>
+              <Button size="sm" onClick={() => navigate("/settings/agents")}>
+                {t("projects.keyMissingAgents")}
               </Button>
             </>
           }
@@ -1244,7 +1480,7 @@ function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) 
       description={t("chat.noAgentHint")}
       action={
         <div className="agent-install">
-          {agents.flatMap((agent) => (agent.install ? [<InstallRow key={agent.name} title={agent.title} install={agent.install} />] : []))}
+          {agents.flatMap((agent) => (agent.install ? [<AgentInstall key={agent.name} title={agent.title} install={agent.install} />] : []))}
           <Button onClick={onCheck}>{t("chat.checkAgain")}</Button>
         </div>
       }
@@ -1252,19 +1488,17 @@ function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) 
   );
 }
 
-function InstallRow({ title, install }: { title: string; install: NonNullable<Agent["install"]> }) {
-  return (
-    <div className="agent-install-row">
-      <div className="agent-install-head">
-        <strong>{title}</strong>
-        <a href={install.url} target="_blank" rel="noreferrer">
-          {t("chat.installGuide")}
-          <ExternalLink size="sm" />
-        </a>
-      </div>
-      <CopyCommand command={install.command} />
-    </div>
-  );
+function mergeOne(before: ChatItem, incoming: ChatItem): ChatItem {
+  // Never let a stale `running` client event overwrite a terminal tool state from the server snapshot.
+  if (before.kind === "tool" && incoming.kind === "tool" && before.status !== "running" && incoming.status === "running") return before;
+  // Never regress an answered confirmation or question back to unanswered.
+  if (before.kind === "confirm" && incoming.kind === "confirm" && before.answer !== undefined && incoming.answer === undefined) return before;
+  if (before.kind === "questions" && incoming.kind === "questions" && (before.answers !== undefined || before.skipped) && incoming.answers === undefined && !incoming.skipped) return before;
+  // A reply still streaming keeps the longer text when its item is resent shorter or empty.
+  if (incoming.kind === "agent" && before.kind === "agent" && before.text.length > incoming.text.length && before.text.startsWith(incoming.text)) {
+    return { ...incoming, text: before.text };
+  }
+  return incoming;
 }
 
 function upsert(list: ChatItem[], item: ChatItem): ChatItem[] {
@@ -1272,20 +1506,58 @@ function upsert(list: ChatItem[], item: ChatItem): ChatItem[] {
   if (item.kind === "note" && item.about === "retrying" && !item.text) {
     return list.some((candidate) => candidate.id === item.id) ? list.filter((candidate) => candidate.id !== item.id) : list;
   }
-  const index = list.findIndex((candidate) => candidate.id === item.id);
+  const incomingNum = Number(item.id);
+  const last = list.length > 0 ? list[list.length - 1]! : undefined;
+  // O(1) append fast-path for monotonically increasing item IDs.
+  if (!last || (Number.isFinite(incomingNum) && incomingNum > Number(last.id))) {
+    return [...list, item];
+  }
+  let index = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i]!.id === item.id) {
+      index = i;
+      break;
+    }
+  }
   if (index < 0) return [...list, item].sort(byId);
   const next = [...list];
-  // A reply still streaming keeps the text it has when its item is resent empty.
-  const before = list[index]!;
-  next[index] = item.kind === "agent" && before.kind === "agent" && before.text.length > item.text.length && before.text.startsWith(item.text) ? { ...item, text: before.text } : item;
+  next[index] = mergeOne(list[index]!, item);
   return next;
 }
 
-/** What the chat said when read, with anything newer the events already brought. */
-function merge(read: ChatItem[], seen: ChatItem[]): ChatItem[] {
-  let list = read;
-  for (const item of seen) list = upsert(list, item);
-  return list;
+/**
+ * Linear-time merge of an authoritative server snapshot (`read`) with newer SSE updates (`seen`).
+ * When `keepSeen` is supplied, only items touched after the snapshot request began are replayed on top of `read`.
+ */
+function merge(read: ChatItem[], seen: ChatItem[], keepSeen?: (id: string) => boolean): ChatItem[] {
+  if (seen.length === 0) return read;
+  const map = new Map<string, ChatItem>();
+  let lastId = -Infinity;
+  let needsSort = false;
+  for (const item of read) {
+    const n = Number(item.id);
+    if (n < lastId) needsSort = true;
+    lastId = n;
+    map.set(item.id, item);
+  }
+  for (const item of seen) {
+    if (keepSeen && !keepSeen(item.id)) continue;
+    if (item.kind === "note" && item.about === "retrying" && !item.text) {
+      map.delete(item.id);
+      continue;
+    }
+    const existing = map.get(item.id);
+    if (existing) {
+      map.set(item.id, mergeOne(existing, item));
+    } else {
+      const n = Number(item.id);
+      if (n < lastId) needsSort = true;
+      else lastId = n;
+      map.set(item.id, item);
+    }
+  }
+  const merged = Array.from(map.values());
+  return needsSort ? merged.sort(byId) : merged;
 }
 
 const byId = (a: ChatItem, b: ChatItem) => Number(a.id) - Number(b.id);

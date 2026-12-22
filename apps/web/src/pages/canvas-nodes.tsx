@@ -2,22 +2,59 @@
 import type { CanvasBoardData, CanvasNode, CanvasTable } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
 import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
+import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
-import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, Scissors, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
-import { useMediaThumbnail, useNearViewport } from "../media-thumbnails.ts";
+import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecycle } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
+
+/** Compact expandable & copyable error strip for narrow canvas generation nodes. */
+function CanvasNodeError({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const { copied, copy } = useCopied();
+  const display = text.replace(/\s+/g, " ").trim();
+  const isLong = display.length > 72 || text.includes("\n");
+  return (
+    <div className="canvas-media-error" role="alert">
+      <DangerCircle className="canvas-media-error-icon" size="sm" aria-hidden="true" />
+      <p className={`canvas-media-error-text${expanded ? " is-expanded" : ""}`} title={expanded ? undefined : display}>
+        {expanded ? text.trim() : display}
+      </p>
+      <div className="canvas-media-error-actions">
+        <IconButton
+          size="sm"
+          className={copied ? "is-copied" : undefined}
+          label={t(copied ? "common.copied" : "chat.copyDetails")}
+          onClick={() => void copy(text)}
+        >
+          {copied ? <Check size="xs" /> : <Copy size="xs" />}
+        </IconButton>
+        {isLong ? (
+          <IconButton
+            size="sm"
+            className={`canvas-media-error-toggle${expanded ? " is-open" : ""}`}
+            label={t("chat.showDetails")}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <ChevronRight size="xs" />
+          </IconButton>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 /** One upstream or library reference attached to a media node, resolved for display. */
 export interface NodeMediaInput {
@@ -226,6 +263,38 @@ export const GEN_MEDIA: Record<string, GenerationMediaKind> = { image: "image", 
 
 const TEXT_AUTOSAVE_DELAY_MS = 800;
 
+const pageHideHandlers = new Set<() => void>();
+const pageHiddenHandlers = new Set<() => void>();
+let flushListenersAttached = false;
+
+const dispatchPageHide = () => {
+  for (const fn of pageHideHandlers) fn();
+};
+const dispatchPageVisibility = () => {
+  if (!window.document.hidden) return;
+  for (const fn of pageHiddenHandlers) fn();
+};
+
+/** Shares a single pair of `pagehide`/`visibilitychange` listeners across all mounted TextNode and DocumentNode editors. */
+function registerPageFlush(onPageHide: () => void, onHidden: () => void): () => void {
+  pageHideHandlers.add(onPageHide);
+  pageHiddenHandlers.add(onHidden);
+  if (!flushListenersAttached) {
+    flushListenersAttached = true;
+    window.addEventListener("pagehide", dispatchPageHide);
+    window.document.addEventListener("visibilitychange", dispatchPageVisibility);
+  }
+  return () => {
+    pageHideHandlers.delete(onPageHide);
+    pageHiddenHandlers.delete(onHidden);
+    if (flushListenersAttached && pageHideHandlers.size === 0 && pageHiddenHandlers.size === 0) {
+      flushListenersAttached = false;
+      window.removeEventListener("pagehide", dispatchPageHide);
+      window.document.removeEventListener("visibilitychange", dispatchPageVisibility);
+    }
+  };
+}
+
 /**
  * Debounced auto-save for canvas text/prompt fields (~800ms after typing pauses, paused during IME composition,
  * flushed on blur, unmount, `pagehide`, and `visibilitychange` when hidden, with double-commit deduplication).
@@ -248,7 +317,7 @@ function useDebouncedCommit({
   const lastCommittedRef = useRef(saved);
   const composingRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const inFlightRef = useRef<Promise<unknown>>(undefined);
+  const inFlightRef = useRef<Promise<boolean>>(undefined);
   const commitRef = useRef(commit);
   const disabledRef = useRef(disabled);
   const isActiveRef = useRef(isActive);
@@ -270,19 +339,32 @@ function useDebouncedCommit({
     }
   };
 
-  const flush = (): Promise<void> => {
+  const flush = (): Promise<boolean> => {
     cancelTimer();
-    if (disabledRef.current) return Promise.resolve();
+    if (disabledRef.current) return Promise.resolve(true);
     const next = valueRef.current;
     if (next === lastCommittedRef.current) {
-      return inFlightRef.current ? inFlightRef.current.then(() => undefined) : Promise.resolve();
+      return inFlightRef.current ?? Promise.resolve(true);
     }
+    const previous = lastCommittedRef.current;
     lastCommittedRef.current = next;
-    const promise = Promise.resolve(commitRef.current(next)).finally(() => {
-      if (inFlightRef.current === promise) inFlightRef.current = undefined;
-    });
+    const promise = Promise.resolve(commitRef.current(next))
+      .then((outcome) => {
+        if (outcome === undefined) {
+          if (lastCommittedRef.current === next) lastCommittedRef.current = previous;
+          return false;
+        }
+        return true;
+      })
+      .catch(() => {
+        if (lastCommittedRef.current === next) lastCommittedRef.current = previous;
+        return false;
+      })
+      .finally(() => {
+        if (inFlightRef.current === promise) inFlightRef.current = undefined;
+      });
     inFlightRef.current = promise;
-    return promise.then(() => undefined);
+    return promise;
   };
   const flushRef = useRef(flush);
   flushRef.current = flush;
@@ -315,17 +397,14 @@ function useDebouncedCommit({
       lastCommittedRef.current = next.saved;
       setValue(next.saved);
     }
-    const onPageHide = () => {
-      void flushRef.current();
-    };
-    const onVisibility = () => {
-      if (document.hidden && !composingRef.current) void flushRef.current();
-    };
-    window.addEventListener("pagehide", onPageHide);
-    document.addEventListener("visibilitychange", onVisibility);
+    const unregister = registerPageFlush(
+      () => void flushRef.current(),
+      () => {
+        if (!composingRef.current) void flushRef.current();
+      },
+    );
     return () => {
-      window.removeEventListener("pagehide", onPageHide);
-      document.removeEventListener("visibilitychange", onVisibility);
+      unregister();
       void flushRef.current();
     };
   }, [resetKey]);
@@ -548,21 +627,49 @@ export const handles = (
 const MEDIA_ICON: Record<string, IconComponent> = { image: Image, video: Film, audio: Music2 };
 
 /** Canvas video stage: shows a bounded WebP poster when idle and only mounts a live `<video>` while playing. */
-function CanvasVideoStage({ file, label, onDimensions }: { file: string; label: string; onDimensions?: (width: number, height: number) => void }) {
+function CanvasVideoStage({
+  file,
+  label,
+  suspended = false,
+  onDimensions,
+  onOpen,
+}: {
+  file: string;
+  label: string;
+  suspended?: boolean;
+  onDimensions?: (width: number, height: number) => void;
+  onOpen?: () => void;
+}) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [playingFile, setPlayingFile] = useState<string>();
-  const playing = playingFile === file && near;
-  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing });
+  const playing = playingFile === file && near && !suspended;
+  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing && !suspended });
+  useVideoLifecycle(videoRef, playing ? file : undefined);
+  useForegroundVideo(playing);
 
   useEffect(() => {
-    if (!near && playingFile) setPlayingFile(undefined);
-  }, [near, playingFile]);
+    if ((!near || suspended) && playingFile) setPlayingFile(undefined);
+  }, [near, suspended, playingFile]);
 
   return (
-    <div ref={stageRef} className="canvas-video-stage">
+    <div
+      ref={stageRef}
+      className="canvas-video-stage"
+      onDoubleClick={
+        !playing && onOpen
+          ? (event) => {
+              event.stopPropagation();
+              onOpen();
+            }
+          : undefined
+      }
+    >
       {playing ? (
         <video
+          key={file}
+          ref={videoRef}
           className="nodrag"
           src={file}
           controls
@@ -588,8 +695,60 @@ function CanvasVideoStage({ file, label, onDimensions }: { file: string; label: 
               event.stopPropagation();
               setPlayingFile(file);
             }}
+            onDoubleClick={(event) => event.stopPropagation()}
           >
             <Play size="md" aria-hidden="true" />
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Canvas 3D model stage: stays a lightweight cached still while idle/selected/dragging; activates live WebGL on demand. */
+function CanvasModelStage({
+  file,
+  version,
+  label,
+  active,
+  autoLive,
+  onOpen,
+}: {
+  file: string;
+  version: string;
+  label: string;
+  active: boolean;
+  autoLive?: boolean;
+  onOpen?: () => void;
+}) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
+  const [liveFile, setLiveFile] = useState<string | undefined>(() => (autoLive ? file : undefined));
+  const wasActive = useRef(active);
+  const live = liveFile === file && active && near;
+
+  useEffect(() => {
+    const deselected = wasActive.current && !active;
+    wasActive.current = active;
+    if ((deselected || !near) && liveFile) setLiveFile(undefined);
+  }, [active, near, liveFile]);
+
+  return (
+    <div ref={stageRef} className="canvas-model-stage" onDoubleClick={!live ? onOpen : undefined}>
+      {live ? (
+        <ModelView url={file} label={label} interactive controls posterVersion={version} />
+      ) : (
+        <>
+          <ModelStill url={file} version={version} />
+          <button
+            type="button"
+            className="canvas-model-interact nodrag"
+            aria-label={t("modelView.interact")}
+            title={t("modelView.interact")}
+            onClick={() => setLiveFile(file)}
+          >
+            <RotateCcw size="xs" aria-hidden="true" />
+            <span>{t("modelView.interact")}</span>
           </button>
         </>
       )}
@@ -611,7 +770,6 @@ function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
 /** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
 export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, canPickOnCanvas, altCopying }, selected }: NodeProps<Shown>) {
   const { readOnly, multiSelected, renamingId, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
-  const [trimming, setTrimming] = useState(false);
   const [viewing, setViewing] = useState(false);
   const [loadedLargeFile, setLoadedLargeFile] = useState<string>();
   const [intrinsic, setIntrinsic] = useState<{ file?: string; width: number; height: number }>();
@@ -628,10 +786,10 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
   const label = node.title || t(`canvas.kind.${kind}`);
   const running = run?.status === "running";
   const byAgent = shownVersion?.by === "agent" || (running && run?.by === "agent");
-  // A model turns once its node alone is selected; unselected or multi-selected nodes show a lightweight still.
+  // Selecting or dragging a 3D node keeps its lightweight still; live WebGL mounts on explicit interaction.
   const turnable = Boolean(filePath && viewable(filePath));
   const largeModelGate = Boolean(file && kind === "model" && turnable && (fileBytes ?? 0) > LARGE_MODEL_BYTES && loadedLargeFile !== file);
-  const liveModel = Boolean(file && kind === "model" && turnable && !largeModelGate && selected && !multiSelected);
+  const modelActive = Boolean(file && kind === "model" && turnable && !largeModelGate && selected && !multiSelected);
   const pixelDims = kind === "image" || kind === "video" ? (dimensions ?? (intrinsic && intrinsic.file === file ? { width: intrinsic.width, height: intrinsic.height } : undefined)) : undefined;
   const params = (node.data.params ?? {}) as Record<string, unknown>;
   const stageSize = mediaNodeSize(kind, pixelDims, params.aspectRatio);
@@ -676,7 +834,7 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             </button>
           </div>
         )}
-        {kind === "image" && filePath && (
+        {(kind === "image" || kind === "video") && filePath && (
           <button type="button" className="canvas-node-open nodrag" aria-label={t("imageViewer.open", { name: label })} title={t("imageViewer.open", { name: label })} onClick={() => setViewing(true)}>
             <Maximize size="xs" />
           </button>
@@ -686,13 +844,8 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             <Maximize size="xs" />
           </button>
         )}
-        {kind === "video" && filePath && !readOnly && (
-          <button type="button" className="canvas-node-trim nodrag" aria-label={t("videoTrim.trim")} title={t("videoTrim.trim")} onClick={() => setTrimming(true)}>
-            <Scissors size="xs" />
-          </button>
-        )}
       </header>
-      {trimming && kind === "video" && filePath && <VideoDialog root={root} path={filePath} onClose={() => setTrimming(false)} onSaved={(saved) => (setTrimming(false), void placeBeside(node.id, [saved]))} />}
+      {viewing && kind === "video" && filePath && <VideoDialog root={root} path={filePath} version={version} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("video"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       {viewing && kind === "image" && filePath && <ImageDialog root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("image"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       {viewing && kind === "model" && turnable && file && <ModelDialog url={file} name={label} root={root} path={filePath} editable={!readOnly} tools={tools.filter((tool) => tool.media.includes("3d"))} onClose={() => setViewing(false)} onSaved={(saved) => (setViewing(false), void placeBeside(node.id, saved))} />}
       <div className={`canvas-media-stage${running ? " is-generating" : ""}`}>
@@ -704,10 +857,10 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
             decoding="async"
             draggable={false}
             onLoad={(event) => rememberDims(event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)}
-            onDoubleClick={filePath ? () => setViewing(true) : undefined}
+            onDoubleClick={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined}
           />
         )}
-        {file && kind === "video" && <CanvasVideoStage file={file} label={label} onDimensions={rememberDims} />}
+        {file && kind === "video" && <CanvasVideoStage file={file} label={label} suspended={viewing} onDimensions={rememberDims} onOpen={filePath && !pickingOnCanvas ? () => setViewing(true) : undefined} />}
         {file && kind === "audio" && <audio className="canvas-media-audio nodrag" src={file} controls preload="metadata" />}
         {file && kind === "model" && turnable && largeModelGate && (
           <div className="canvas-media-empty canvas-model-gate">
@@ -717,16 +870,22 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
               size="sm"
               variant="secondary"
               className="nodrag"
-              onClick={(event) => {
-                event.stopPropagation();
-                setLoadedLargeFile(file);
-              }}
+              onClick={() => setLoadedLargeFile(file)}
             >
               {t("modelView.loadPreview")}
             </Button>
           </div>
         )}
-        {file && kind === "model" && turnable && !largeModelGate && (liveModel ? <ModelView url={file} label={label} interactive controls /> : <ModelStill url={file} version={version ?? file} />)}
+        {file && kind === "model" && turnable && !largeModelGate && (
+          <CanvasModelStage
+            file={file}
+            version={version ?? file}
+            label={label}
+            active={modelActive}
+            autoLive={loadedLargeFile === file}
+            onOpen={!pickingOnCanvas ? () => setViewing(true) : undefined}
+          />
+        )}
         {file && kind === "model" && !turnable && <span className="canvas-media-file">{filePath ? pathName(filePath) : ""}</span>}
         {missing && !running && (
           <div className="canvas-media-empty" title={missing}>
@@ -878,7 +1037,8 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
     if (submitting.current || running || !canRun || isDefaultOff || Boolean(refIssue)) return;
     submitting.current = true;
     try {
-      await promptField.flush();
+      const savedOk = await promptField.flush();
+      if (!savedOk) return;
       setExpanded(false);
       await run(node.id);
     } finally {
@@ -1017,7 +1177,7 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
         />
       </div>
       {refIssue && <p role="alert">{refIssue}</p>}
-      {error && <p>{error}</p>}
+      {error && <CanvasNodeError text={error} />}
       <div className="canvas-media-controls">
         {media && (
           <DropdownMenu
@@ -1307,18 +1467,16 @@ export const DocumentNode = memo(function DocumentNode({ data: { node, document 
       if (path) flushRef.current(path, false, true);
     };
   }, [boardId, filePath]);
-  useEffect(() => {
-    const onPageHide = () => flushRef.current();
-    const onVisibility = () => {
-      if (window.document.hidden && !composingRef.current) flushRef.current();
-    };
-    window.addEventListener("pagehide", onPageHide);
-    window.document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      window.removeEventListener("pagehide", onPageHide);
-      window.document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
+  useEffect(
+    () =>
+      registerPageFlush(
+        () => flushRef.current(),
+        () => {
+          if (!composingRef.current) flushRef.current();
+        },
+      ),
+    [],
+  );
 
   const editing = editable && selected && writing;
   useEffect(() => {

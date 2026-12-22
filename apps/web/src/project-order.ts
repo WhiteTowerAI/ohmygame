@@ -53,3 +53,20 @@ export function visibleUnpinnedProjects<T extends { root: string }>(
   const extra = unpinned.slice(slots).filter((project) => keepVisible.has(project.root));
   return extra.length ? [...head, ...extra] : head;
 }
+
+/** Minimal `scrollTop` needed to reveal an item inside a vertically scrollable list while preserving its block padding. */
+export function revealScrollTop(
+  scrollTop: number,
+  containerTop: number,
+  containerBottom: number,
+  itemTop: number,
+  itemBottom: number,
+  padTop = 0,
+  padBottom = 0,
+): number {
+  const viewTop = containerTop + padTop;
+  const viewBottom = containerBottom - padBottom;
+  if (itemTop < viewTop) return Math.max(0, scrollTop - (viewTop - itemTop));
+  if (itemBottom > viewBottom) return scrollTop + (itemBottom - viewBottom);
+  return scrollTop;
+}

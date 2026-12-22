@@ -175,6 +175,12 @@ export interface FakeCloud {
   dashboardUrl: string;
   /** Number of upstream `GET /api/billing/subscription` hits served. */
   subscriptionReads: number;
+  /** Number of upstream `POST /api/billing/reconcile` hits served. */
+  reconcileCalls: number;
+  /** Optional override to simulate an older cloud without `POST /api/billing/reconcile`. */
+  reconcileUnsupported?: boolean;
+  /** Optional error returned by `POST /api/billing/checkout` (for testing structured 409/400 reasons). */
+  checkoutError?: { status: number; error: string; message: string };
   /** Optional delay in ms on `GET /api/billing/subscription`, for testing in-flight deduplication. */
   subscriptionDelayMs: number;
   /** The account's subscription state as `GET /api/billing/subscription` reports it. */
@@ -423,10 +429,16 @@ export async function fakeCloud(): Promise<FakeCloud> {
       if (fake.subscriptionDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, fake.subscriptionDelayMs));
       return json(200, { data: { ...fake.subscription, dashboard_url: fake.dashboardUrl } });
     }
+    if (request.method === "POST" && url.pathname === "/api/billing/reconcile") {
+      fake.reconcileCalls += 1;
+      if (fake.reconcileUnsupported) return json(404, { error: "not_found", message: "Not found" });
+      return json(200, { data: { ...fake.subscription, dashboard_url: fake.dashboardUrl } });
+    }
     if (request.method === "POST" && url.pathname === "/api/billing/checkout") {
+      if (fake.checkoutError) return json(fake.checkoutError.status, { error: fake.checkoutError.error, message: fake.checkoutError.message });
       const parsed = JSON.parse(received.toString("utf8") || "{}") as { plan?: string };
       const plan = fake.plans.find((candidate) => candidate.key === parsed.plan && candidate.available);
-      if (!plan) return json(400, { error: "invalid_request", message: "Unknown or unavailable billing plan" });
+      if (!plan) return json(400, { error: "plan_unavailable", message: "Unknown or unavailable billing plan" });
       return json(200, { data: { url: `https://checkout.stripe.com/c/pay/cs_test_${plan.key}` } });
     }
     if (request.method === "POST" && url.pathname === "/api/billing/portal") {
@@ -548,6 +560,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     url: await listen(server),
     dashboardUrl: "https://account.ohmygame.ai",
     subscriptionReads: 0,
+    reconcileCalls: 0,
     subscriptionDelayMs: 0,
     seen: [],
     games: new Map(),
@@ -778,6 +791,15 @@ export async function fakeModel(): Promise<FakeModel> {
     if (text.includes("run the cleanup") || text.includes("run it again")) return afterTool ? say(`Tool said: ${toolOutput}`) : call("bash", { command: "rm -rf build" });
     if (text.includes("write outside")) return afterTool ? say(`Tool said: ${toolOutput}`) : call("write", { path: "../outside.txt", content: "x\n" });
     if (text.includes("spend some money")) return afterTool ? say(`omg said: ${toolOutput.trim().split("\n").at(-1)}`) : call("bash", { command: "omg test slow 10" });
+    if (text.includes("ask choices"))
+      return afterTool
+        ? say(`Asked: ${toolOutput}`)
+        : call("ask_questions", {
+            questions: [
+              { question: "Which style?", header: "Style", options: [{ label: "Pixel art" }, { label: "Hand-drawn" }] },
+              { question: "Hero name?" },
+            ],
+          });
     if (text.includes("slow please")) {
       let line = 0;
       const timer = setInterval(() => {
@@ -865,7 +887,7 @@ export interface FakePluginIndex {
   /** Publishes another version of ada/tint, as the index job would after a release. */
   release(version: string): void;
   /** Lists another plugin, with what the index says about it (`plugin`), released from `repository`. */
-  add(id: string, version: string, description: string, plugin: Record<string, unknown>, repository: string): void;
+  add(id: string, version: string, description: string, plugin: Record<string, unknown>, repository: string, entriesSource?: string): void;
   /** Sets the GitHub star count reported for `repository` in the index. */
   setStars(repository: string, stars: number): void;
   close(): Promise<void>;
@@ -894,14 +916,22 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
   const work = mkdtempSync(path.join(os.tmpdir(), "omg-fake-plugins-"));
   const versions: unknown[] = [];
   /** A release of `id` from `repository`, packed, kept on the mirror and GitHub, and signed (with another key when `forged`). */
-  const publish = (id: string, version: string, description: string, extra: Record<string, unknown> = {}, forged = false, repository = `${id.split("/")[0]}/${id.split("/")[1]}-plugin`) => {
+  const publish = (
+    id: string,
+    version: string,
+    description: string,
+    extra: Record<string, unknown> = {},
+    forged = false,
+    repository = `${id.split("/")[0]}/${id.split("/")[1]}-plugin`,
+    entriesSource?: string,
+  ) => {
     const name = id.split("/")[1]!;
     const folder = path.join(work, `${name}-${version}`, name);
     mkdirSync(folder, { recursive: true });
-    const secrets = { apiKey: { about: "Tint API key, from tint.test", hosts: ["api.tint.test"] } };
+    const secrets = (extra.secrets as Record<string, unknown> | undefined) ?? { apiKey: { about: "Tint API key, from tint.test", hosts: ["api.tint.test"] } };
     const needs = typeof extra.minAppVersion === "string" ? { minAppVersion: extra.minAppVersion } : {};
     writeFileSync(path.join(folder, "omg-plugin.json"), JSON.stringify({ name, version, ...needs, description, secrets, uses: ["project_files"], entries: "./entries.mjs" }));
-    writeFileSync(path.join(folder, "entries.mjs"), `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
+    writeFileSync(path.join(folder, "entries.mjs"), entriesSource ?? `export default [{ name: "hello", summary: "Say hello", risk: "read", run: async () => "Hello from ${id} ${version}" }];`);
     const archive = path.join(work, `${name}-${version}.tar.gz`);
     execFileSync(TAR, ["-czf", archive, "-C", path.dirname(folder), name]);
     const bytes = readFileSync(archive);
@@ -944,8 +974,8 @@ export async function fakePluginIndex(): Promise<FakePluginIndex> {
       publish("ada/tint", version, "Tints sprites, now faster");
       write();
     },
-    add: (id, version, description, plugin, repository) => {
-      publish(id, version, description, plugin, false, repository);
+    add: (id, version, description, plugin, repository, entriesSource) => {
+      publish(id, version, description, plugin, false, repository, entriesSource);
       write();
     },
     setStars: (repository, stars) => {

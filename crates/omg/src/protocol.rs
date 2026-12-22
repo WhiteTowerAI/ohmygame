@@ -14,6 +14,8 @@ pub const CWD_HEADER: &str = "x-omg-cwd";
 pub const CHAT_HEADER: &str = "x-omg-chat";
 /// Names the outside MCP client `omg mcp` serves, percent-encoded: Settings › MCP Server lists them.
 pub const MCP_CLIENT_HEADER: &str = "x-omg-mcp-client";
+/// Set to `"1"` when the caller set `OMG_NO_BROWSER=1` so an already-running engine skips launching the host browser.
+pub const NO_BROWSER_HEADER: &str = "x-omg-no-browser";
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Endpoint {
@@ -99,7 +101,7 @@ impl Entry {
 pub fn risk_note(risk: &str) -> &'static str {
     match risk {
         "read" => "read: only looks",
-        "write" => "write: changes files or settings on this machine",
+        "write" => "write: changes files, settings, or browser state",
         "paid" => "paid: spends provider or account credits",
         "public" => "public: visible to other people; previews unless --yes",
         "secret" => "secret: handles credentials; never echoed",

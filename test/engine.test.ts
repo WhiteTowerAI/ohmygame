@@ -14,6 +14,7 @@ import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { connectLocal } from "../packages/client/src/node.ts";
 import { compareVersion, type CallResponse, type Catalog, type Endpoint, type EngineEvent } from "../packages/protocol/src/index.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
+import { createEngineServer } from "../packages/engine/src/core/server.ts";
 import { EventLog } from "../packages/engine/src/core/events.ts";
 import { redact } from "../packages/engine/src/core/doctor.ts";
 import { Jobs, KEEP_FINISHED } from "../packages/engine/src/core/jobs.ts";
@@ -113,7 +114,10 @@ describe("protocol", () => {
     expect((await fetch(`${engine.url}/v1/health`)).status).toBe(200);
     const response = await fetch(`${engine.url}/v1/catalog`);
     expect(response.status).toBe(401);
-    expect(await response.json()).toMatchObject({ ok: false, error: { code: "unauthorized", retryable: true } });
+    const body = (await response.json()) as { ok: boolean; error: { code: string; retryable: boolean; message: string } };
+    expect(body).toMatchObject({ ok: false, error: { code: "unauthorized", retryable: true } });
+    expect(body.error.message).toContain("run/endpoint.json");
+    expect(body.error.message).not.toContain(engine.token);
   });
 
   test("the catalog lists descriptors sorted by command, with JSON schemas", async () => {
@@ -188,6 +192,29 @@ describe("jobs", () => {
     await call("test_echo", { message: "x" });
     const { body } = await call("jobs_list", {});
     expect(body).toMatchObject({ ok: true, result: { data: { jobs: expect.arrayContaining([expect.objectContaining({ entry: "test_echo", status: "succeeded", subject: "x" })]) } } });
+  });
+
+  test("GET /v1/jobs strips results, byte budget evicts oldest non-generation jobs, and get() enforces expiration", async () => {
+    await call("test_echo", { message: "payload-should-not-leak" });
+    const { jobs: listed } = (await request("/v1/jobs")).body as unknown as { jobs: { entry: string; result?: unknown }[] };
+    expect(listed.some((job) => job.entry === "test_echo")).toBe(true);
+    expect(listed.every((job) => job.result === undefined)).toBe(true);
+
+    let now = 1_000_000;
+    const bounded = new Jobs(new EventLog(), () => now, 8 * 1024);
+    const oldRead = bounded.start("chat_show", async () => ({ text: "a".repeat(3_000) }));
+    now += 100;
+    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { chat: "c1", linked: false });
+    now += 100;
+    const newerRead = bounded.start("canvas_board", async () => ({ text: "b".repeat(2_500) }));
+    await Promise.all([bounded.wait(oldRead.id, 1_000), bounded.wait(gen.id, 1_000), bounded.wait(newerRead.id, 1_000)]);
+    // Oldest non-generation result is evicted first when aggregate retained bytes exceed the cap.
+    expect(() => bounded.get(oldRead.id)).toThrow(/No job/);
+    expect(bounded.get(gen.id).status).toBe("succeeded");
+    expect(bounded.retainedResultBytes).toBeLessThanOrEqual(8 * 1024);
+    // Expiration is enforced on direct get() without needing a subsequent list() or start().
+    now += 7 * 60 * 60_000;
+    expect(() => bounded.get(gen.id)).toThrow(/No job/);
   });
 });
 
@@ -338,6 +365,72 @@ describe("events", () => {
     } finally {
       for (const res of responses) res.destroy();
       srv.close();
+    }
+  });
+
+  test("EventLog enforces byte budgets and SSE replay never leaks subscribers on disconnect or backpressure", async () => {
+    const bounded = new EventLog({ maxCount: 100, maxBytes: 4 * 1024 });
+    for (let i = 0; i < 20; i++) bounded.publish("chat.item", { text: "x".repeat(400) });
+    expect(bounded.recentBytes).toBeLessThanOrEqual(4 * 1024);
+    expect(bounded.oldest).toBeGreaterThan(1);
+    expect(bounded.since(0).at(-1)?.id).toBe(20);
+
+    // Real engine server replay across a >4 MiB backlog: healthy readers receive every event in order, and early
+    // disconnects or slow sockets leave zero leaked subscribers.
+    const events = new EventLog();
+    const catalog = new EntryCatalog("test");
+    const jobs = new Jobs(events);
+    const server = createEngineServer({ catalog, jobs, events, token: "sse-token", home });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const payload = "a".repeat(4096);
+    for (let i = 0; i < 1_050; i++) events.publish("chat.item", { payload });
+    try {
+      // Early disconnect mid-replay must not leave any subscriber behind.
+      const abort = new AbortController();
+      const first = await fetch(`http://127.0.0.1:${port}/v1/events?since=0`, {
+        headers: { authorization: "Bearer sse-token" },
+        signal: abort.signal,
+      });
+      await first.body!.getReader().read();
+      abort.abort();
+      await expect.poll(() => events.subscriberCount, { timeout: 2_000 }).toBe(0);
+
+      // Healthy consumer drains the entire >4 MiB backlog via backpressure-aware replay in strict order.
+      const controller = new AbortController();
+      const response = await fetch(`http://127.0.0.1:${port}/v1/events?since=0`, {
+        headers: { authorization: "Bearer sse-token" },
+        signal: controller.signal,
+      });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let count = 0;
+      let lastId = 0;
+      let buf = "";
+      while (count < 1_050) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let cut = buf.indexOf("\n\n");
+        while (cut !== -1) {
+          const frame = buf.slice(0, cut);
+          buf = buf.slice(cut + 2);
+          const idLine = frame.split("\n").find((line) => line.startsWith("id: "));
+          if (idLine) {
+            const id = Number(idLine.slice(4));
+            expect(id).toBeGreaterThan(lastId);
+            lastId = id;
+            count++;
+          }
+          cut = buf.indexOf("\n\n");
+        }
+      }
+      controller.abort();
+      expect(count).toBe(1_050);
+      expect(lastId).toBe(1_050);
+      await expect.poll(() => events.subscriberCount, { timeout: 2_000 }).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

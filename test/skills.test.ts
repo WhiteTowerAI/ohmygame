@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { chatModule, fakeDriver, githubModule, previewModule, projectModule, skillsModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
-import { sessionSkills, stageSkills } from "../packages/engine/src/skills/library.ts";
+import { readSkill, sameSkillFolder, sessionSkills, stageSkills } from "../packages/engine/src/skills/library.ts";
 import { readMarket } from "../packages/engine/src/skills/market.ts";
 import { linkIfAllowed } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
@@ -320,6 +320,10 @@ describe("installing", () => {
     await client().run("skill_market", { refresh: true });
     const withUpdate = ((await client().run("skill_list")).data as { skills: { name: string; update?: string }[] }).skills;
     expect(withUpdate.find((each) => each.name === "juice")?.update).toBe("fedcba9876543210");
+    // OS clutter like Finder's `.DS_Store` must not falsely mark the Skill as edited locally.
+    writeFileSync(path.join(game, ".agents/skills/juice/.DS_Store"), "finder");
+    const cleanPreview = await client().call("skill_update", { name: "juice", project: true });
+    expect(cleanPreview).toMatchObject({ confirm: { data: { updates: [{ name: "juice", modified: false }] } } });
     // Local edit is flagged in `skill_update` preview before overwriting.
     writeFileSync(path.join(game, ".agents/skills/juice/SKILL.md"), "---\nname: juice\ndescription: Local edit\n---\nEdited locally.\n");
     const updatePreview = await client().call("skill_update", { name: "juice", project: true });
@@ -822,6 +826,36 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     const preview = (await client(studioRoot).run("preview", {})).data as { url: string; page?: boolean };
     expect(preview.page).toBe(true);
     expect(await (await fetch(preview.url)).text()).toContain("<title>Sandbox Game</title>");
+  });
+
+  test("readSkill rejects interior symlinked SKILL.md while allowing symlinked Skill folders and sameSkillFile compares bytes", () => {
+    const outside = path.join(temp, "outside-skill.md");
+    writeFileSync(outside, "---\nname: linked-md\ndescription: Outside target\n---\nSecret.\n");
+    const badFolder = path.join(temp, "bad-skill");
+    mkdirSync(badFolder, { recursive: true });
+    if (linkIfAllowed(outside, path.join(badFolder, "SKILL.md"))) {
+      expect(readSkill(badFolder)).toBeUndefined();
+    }
+
+    const realFolder = path.join(temp, "real-skill");
+    skill(temp, "real-skill", "name: real-skill\ndescription: Valid skill");
+    const copyFolder = path.join(temp, "copy-skill");
+    skill(temp, "copy-skill", "name: real-skill\ndescription: Valid skill");
+    const diffFolder = path.join(temp, "diff-skill");
+    skill(temp, "diff-skill", "name: real-skill\ndescription: Different");
+    expect(sameSkillFolder(realFolder, copyFolder)).toBe(true);
+    expect(sameSkillFolder(realFolder, diffFolder)).toBe(false);
+    // Identical SKILL.md with different supporting scripts must NOT deduplicate.
+    mkdirSync(path.join(copyFolder, "scripts"), { recursive: true });
+    writeFileSync(path.join(copyFolder, "scripts", "extra.sh"), "echo extra\n");
+    expect(sameSkillFolder(realFolder, copyFolder)).toBe(false);
+    rmSync(path.join(copyFolder, "scripts"), { recursive: true });
+
+    const linkedFolder = path.join(temp, "linked-skill");
+    if (linkIfAllowed(realFolder, linkedFolder)) {
+      expect(readSkill(linkedFolder)).toMatchObject({ name: "real-skill", description: "Valid skill" });
+      expect(sameSkillFolder(linkedFolder, copyFolder)).toBe(true);
+    }
   });
 });
 

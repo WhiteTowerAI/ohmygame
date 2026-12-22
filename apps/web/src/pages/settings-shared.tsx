@@ -59,7 +59,7 @@ export function SettingsMark({ id, name, icon: customIcon, plugin, size = "md" }
     return <PluginTile slug={plugin ?? id} name={name} icon={customIcon} size={size} />;
   }
   return (
-    <span className={`settings-mark${!icon ? " is-initial" : icon.tone === "monochrome" ? " is-monochrome" : " is-color"}`} aria-hidden="true">
+    <span className={`settings-mark${!icon ? " is-initial" : ` is-${icon.tone}`}`} aria-hidden="true">
       {icon ? <img src={icon.src} alt="" /> : name.charAt(0)}
     </span>
   );

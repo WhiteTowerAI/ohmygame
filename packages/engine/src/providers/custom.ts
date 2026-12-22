@@ -532,6 +532,48 @@ const modelsDevCache = new Map<string, { at: number; data: ModelsDevCatalog }>()
 const modelsDevFailedAt = new Map<string, number>();
 const modelsDevInFlight = new Map<string, Promise<ModelsDevCatalog | undefined>>();
 
+/** Projects raw models.dev API JSON down to the 5 fields OhMyGame reads so the 6-hour cache doesn't pin full raw metadata. */
+function compactModelsDev(raw: ModelsDevCatalog): ModelsDevCatalog {
+  const compact: ModelsDevCatalog = {};
+  for (const [providerId, provider] of Object.entries(raw)) {
+    const models = provider?.models;
+    if (!models || typeof models !== "object" || Array.isArray(models)) continue;
+    const kept: Record<string, Record<string, unknown>> = {};
+    for (const [modelId, entry] of Object.entries(models)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const pruned: Record<string, unknown> = {};
+      if (typeof entry.name === "string") pruned.name = entry.name;
+      if (typeof entry.reasoning === "boolean") pruned.reasoning = entry.reasoning;
+      if (entry.modalities && typeof entry.modalities === "object") {
+        const mod = entry.modalities as Record<string, unknown>;
+        pruned.modalities = {
+          ...(Array.isArray(mod.input) ? { input: mod.input } : {}),
+          ...(Array.isArray(mod.output) ? { output: mod.output } : {}),
+        };
+      }
+      if (entry.limit && typeof entry.limit === "object") {
+        const lim = entry.limit as Record<string, unknown>;
+        pruned.limit = {
+          ...(typeof lim.context === "number" ? { context: lim.context } : {}),
+          ...(typeof lim.output === "number" ? { output: lim.output } : {}),
+        };
+      }
+      if (entry.cost && typeof entry.cost === "object") {
+        const cost = entry.cost as Record<string, unknown>;
+        pruned.cost = {
+          ...(typeof cost.input === "number" ? { input: cost.input } : {}),
+          ...(typeof cost.output === "number" ? { output: cost.output } : {}),
+          ...(typeof cost.cache_read === "number" ? { cache_read: cost.cache_read } : {}),
+          ...(typeof cost.cache_write === "number" ? { cache_write: cost.cache_write } : {}),
+        };
+      }
+      kept[modelId] = pruned;
+    }
+    compact[providerId] = { models: kept };
+  }
+  return compact;
+}
+
 async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | undefined> {
   const url = process.env.OMG_MODELS_DEV_URL ?? (process.env.PI_OFFLINE || process.env.VITEST ? "off" : MODELS_DEV_DEFAULT_URL);
   if (!url || url === "off") return undefined;
@@ -554,11 +596,12 @@ async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | 
           modelsDevFailedAt.set(url, Date.now());
           return cached?.data;
         }
-        const data = (await response.json()) as ModelsDevCatalog;
-        if (!data || typeof data !== "object" || Array.isArray(data)) {
+        const raw = (await response.json()) as ModelsDevCatalog;
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
           modelsDevFailedAt.set(url, Date.now());
           return cached?.data;
         }
+        const data = compactModelsDev(raw);
         modelsDevFailedAt.delete(url);
         modelsDevCache.set(url, { at: Date.now(), data });
         return data;

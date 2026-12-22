@@ -6,9 +6,10 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { TAR } from "../packages/engine/src/core/process.ts";
+import { createTarGz, linuxTarOwnerFlags, TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { assertNoSourceMaps, noSourceMaps } from "../scripts/package.ts";
+import { assertNoSourceMaps, assertStaticElf, ensureRustTarget, linuxMuslTarget, noSourceMaps } from "../scripts/package.ts";
+import { normalizeReleaseTag, staleR2Releases, tagsFromMacUpdateManifest } from "../scripts/release.ts";
 import { macBundleVersion, type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
@@ -435,7 +436,7 @@ describe.skipIf(process.platform === "win32")("scripts/sign.ts, the release's ma
       `codesign -dvv ${app}/Contents/Resources/omg/node`,
       `codesign ${sign} ${module}`,
       `codesign ${sign} ${app}/Contents/MacOS/omg`,
-      `codesign ${sign} ${app}`,
+      `codesign ${sign} --entitlements app.entitlements ${app}`,
       `codesign --verify --strict --deep ${app}`,
       `ditto -c -k --keepParent ${app} OhMyGame.zip`,
       "xcrun notarytool submit OhMyGame.zip --keychain-profile omg-notary --wait --output-format json",
@@ -487,5 +488,125 @@ describe("scripts/package.ts, sourcemap exclusion", () => {
     expect(existsSync(path.join(dest, "node_modules/pkg/theme/theme.js"))).toBe(true);
     expect(existsSync(path.join(dest, "web/assets/index.js.map"))).toBe(false);
     expect(existsSync(path.join(dest, "node_modules/pkg/theme/theme.d.ts.map"))).toBe(false);
+  });
+
+  test("linuxMuslTarget, assertStaticElf, and createTarGz enforce portable Linux packaging", () => {
+    expect(linuxMuslTarget("linux", "x64")).toBe("x86_64-unknown-linux-musl");
+    expect(linuxMuslTarget("linux", "arm64")).toBe("aarch64-unknown-linux-musl");
+    expect(linuxMuslTarget("darwin", "arm64")).toBeUndefined();
+    expect(linuxMuslTarget("win32", "x64")).toBeUndefined();
+
+    expect(linuxTarOwnerFlags("tar (GNU tar) 1.35\n")).toEqual(["--owner=0", "--group=0", "--numeric-owner"]);
+    expect(linuxTarOwnerFlags("bsdtar 3.7.4 - libarchive 3.7.4\n")).toEqual(["--uid", "0", "--gid", "0", "--uname", "", "--gname", ""]);
+    expect(linuxTarOwnerFlags("tar (busybox) 1.36.1\n")).toEqual([]);
+    expect(linuxTarOwnerFlags("")).toEqual([]);
+
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: 0, stdout: "x86_64-unknown-linux-gnu\nx86_64-unknown-linux-musl\n" }))).not.toThrow();
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: 0, stdout: "x86_64-unknown-linux-gnu\n" }))).toThrow(/rustup target add x86_64-unknown-linux-musl/);
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: null }))).not.toThrow();
+
+    const makeElf = (programHeaderTypes: number[]): Buffer => {
+      const phoff = 64;
+      const phentsize = 56;
+      const buf = Buffer.alloc(phoff + programHeaderTypes.length * phentsize);
+      buf[0] = 0x7f;
+      buf[1] = 0x45;
+      buf[2] = 0x4c;
+      buf[3] = 0x46;
+      buf[4] = 2; // ELF64
+      buf[5] = 1; // little-endian
+      buf.writeBigUInt64LE(BigInt(phoff), 32);
+      buf.writeUInt16LE(phentsize, 54);
+      buf.writeUInt16LE(programHeaderTypes.length, 56);
+      programHeaderTypes.forEach((type, i) => buf.writeUInt32LE(type, phoff + i * phentsize));
+      return buf;
+    };
+
+    const staticElf = path.join(temp, "omg-static");
+    const dynamicElf = path.join(temp, "omg-dynamic");
+    const notElf = path.join(temp, "not-elf");
+    writeFileSync(staticElf, makeElf([1, 2])); // PT_LOAD + PT_DYNAMIC (static-PIE), no PT_INTERP
+    writeFileSync(dynamicElf, makeElf([1, 3, 2])); // PT_INTERP -> dynamically linked
+    writeFileSync(notElf, "#!/bin/sh\n");
+
+    expect(() => assertStaticElf(staticElf)).not.toThrow();
+    expect(() => assertStaticElf(dynamicElf)).toThrow(/PT_INTERP/);
+    expect(() => assertStaticElf(notElf)).toThrow(/not an ELF/);
+
+    if (process.platform !== "win32") {
+      const packDir = path.join(temp, "pack-owner");
+      mkdirSync(packDir, { recursive: true });
+      writeFileSync(path.join(packDir, "hello.txt"), "hi\n");
+      const archive = path.join(temp, "portable.tar.gz");
+      const packed = createTarGz(packDir, archive, ["hello.txt"]);
+      expect(packed.status).toBe(0);
+      const listing = spawnSync(TAR, ["-tvzf", archive], { encoding: "utf8" });
+      expect(listing.status).toBe(0);
+      // macOS bsdtar prints `0      0`, GNU tar prints `root/root` or `0/0`.
+      expect(listing.stdout).toMatch(/\b(?:0\s+0|0\/0|root\/root)\b/);
+    }
+  });
+
+  test("staleR2Releases keeps latest/, newest three version folders, current tag, and live manifest targets", () => {
+    const prefix = "desktop/omg/";
+    const objects = [
+      // Legacy beta.5.15 and latest/ must never be touched.
+      { Key: "desktop/latest.yml", LastModified: "2026-12-01T00:00:00Z" },
+      { Key: "desktop/OhMyGame-0.0.0-beta.5.15-arm64.dmg", LastModified: "2026-12-01T00:00:00Z" },
+      { Key: "desktop/omg/latest/SHA256SUMS", LastModified: "2026-12-02T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6/SHA256SUMS", LastModified: "2026-12-17T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6.1/SHA256SUMS", LastModified: "2026-12-18T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6.2/SHA256SUMS", LastModified: "2026-12-19T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6.3/SHA256SUMS", LastModified: "2026-12-20T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6.4/SHA256SUMS", LastModified: "2026-12-21T00:00:00Z" },
+    ];
+
+    // Normal 5-version rotation: keeps newest 3 (6.4, 6.3, 6.2), prunes 6.1 and 6.
+    expect(staleR2Releases(objects, { prefix, currentTag: "v0.0.0-beta.6.4", protectedTags: ["0.0.0-beta.6.3"] })).toEqual([
+      "v0.0.0-beta.6.1",
+      "v0.0.0-beta.6",
+    ]);
+
+    // Multiple unpublished draft tags keep the union of newest three (6.4, 6.3, 6.2) and the live release (beta.6).
+    expect(staleR2Releases(objects, { prefix, currentTag: "v0.0.0-beta.6.4", protectedTags: ["v0.0.0-beta.6"] })).toEqual([
+      "v0.0.0-beta.6.1",
+    ]);
+
+    // Fewer than 3 releases prunes nothing.
+    expect(
+      staleR2Releases(
+        [
+          { Key: "desktop/omg/v0.0.0-beta.6/SHA256SUMS", LastModified: "2026-12-17T00:00:00Z" },
+          { Key: "desktop/omg/v0.0.0-beta.6.1/SHA256SUMS", LastModified: "2026-12-18T00:00:00Z" },
+        ],
+        { prefix, currentTag: "v0.0.0-beta.6.1" },
+      ),
+    ).toEqual([]);
+
+    // Protected tags are never deleted even if more than `keep` tags are protected; newest `keep` also remain intact.
+    expect(
+      staleR2Releases(objects, {
+        prefix,
+        currentTag: "v0.0.0-beta.6.4",
+        protectedTags: ["v0.0.0-beta.6", "v0.0.0-beta.6.1", "v0.0.0-beta.6.2"],
+        keep: 3,
+      }),
+    ).toEqual([]);
+
+    expect(normalizeReleaseTag("0.0.0-beta.6.2\n")).toBe("v0.0.0-beta.6.2");
+    expect(normalizeReleaseTag("v0.0.0-beta.6.2")).toBe("v0.0.0-beta.6.2");
+    expect(normalizeReleaseTag("latest")).toBeUndefined();
+    expect(normalizeReleaseTag("../etc")).toBeUndefined();
+
+    expect(
+      tagsFromMacUpdateManifest(
+        JSON.stringify({
+          version: "0.0.0-beta.6.2",
+          platforms: {
+            "darwin-aarch64": { url: "https://updates.ohmygame.ai/desktop/omg/v0.0.0-beta.6.1/OhMyGame-0.0.0-beta.6.1-arm64.app.tar.gz" },
+          },
+        }),
+      ),
+    ).toEqual(["v0.0.0-beta.6.2", "v0.0.0-beta.6.1"]);
   });
 });

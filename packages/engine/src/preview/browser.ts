@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { chromium, webkit, type Browser, type BrowserContext } from "playwright-core";
+import type { Browser, BrowserContext } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
 import { bypassInUse, proxyInUse } from "../core/network.ts";
 
@@ -17,7 +17,15 @@ export const BROWSER_HELP = "Install Google Chrome (google.com/chrome) or Micros
  * How to get Playwright's WebKit once, only when someone asks for `--engine webkit`: the build this engine's
  * playwright-core drives, which an unversioned `npx playwright-core` (the latest) may not download.
  */
-const WEBKIT_INSTALL = `npx playwright-core@${createRequire(import.meta.url)("playwright-core/package.json").version} install webkit`;
+let playwrightModule: Promise<typeof import("playwright-core")> | undefined;
+function loadPlaywright(): Promise<typeof import("playwright-core")> {
+  return (playwrightModule ??= import("playwright-core"));
+}
+
+let webkitInstallCache: string | undefined;
+function webkitInstall(): string {
+  return (webkitInstallCache ??= `npx playwright-core@${createRequire(import.meta.url)("playwright-core/package.json").version} install webkit`);
+}
 
 function playwrightCache(): string {
   if (process.env.PLAYWRIGHT_BROWSERS_PATH) return process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -74,7 +82,8 @@ export function findBrowser(): { path: string; from: "OMG_BROWSER" | "playwright
 /** Where this engine's playwright-core wants its WebKit build, there or not. */
 function webkitBuild(): string | undefined {
   try {
-    return webkit.executablePath() || undefined;
+    const pw = createRequire(import.meta.url)("playwright-core") as typeof import("playwright-core");
+    return pw.webkit.executablePath() || undefined;
   } catch {
     return undefined;
   }
@@ -90,6 +99,14 @@ export function findWebKit(): string | undefined {
 // The headless shell renders WebGL in software (SwiftShader) unless told otherwise: 2.6 fps
 // against 63 on an M4 for a three.js scene (H5). Elsewhere software stays, as on CI.
 const GPU_ARGS = process.platform === "darwin" ? ["--use-angle=metal"] : [];
+const HEADLESS_HYGIENE_ARGS = [
+  "--disable-background-networking",
+  "--disable-component-update",
+  "--disable-sync",
+  "--no-first-run",
+  ...(process.platform === "linux" ? ["--disable-dev-shm-usage"] : []),
+];
+const PROFILE_DISK_CACHE_BYTES = 64 * 1024 * 1024;
 
 /** The browser found, or unavailable with how to get one; `what` says what it was wanted for. */
 function needBrowser(what: string): string {
@@ -183,15 +200,14 @@ function readBrowserProcess(internal: BrowserInternal): {
   return { browserProcess, proc: proc ?? browserProcess?.process };
 }
 
-/** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
-export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
-  const internal = browser as BrowserInternal;
+/** Closes a Playwright browser or persistent context with a bounded timeout and SIGKILL fallback if the process hangs. */
+async function closeWithFallback(close: () => Promise<void>, internal: BrowserInternal | undefined, timeoutMs = 5_000): Promise<void> {
   // Capture the child process handle before close() begins tearing down Playwright's connection map,
   // where `toImpl(browser)` or `browser.process()` can throw after a timeout.
-  const captured = readBrowserProcess(internal);
+  const captured = internal ? readBrowserProcess(internal) : {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   const closing = Promise.resolve()
-    .then(() => browser.close())
+    .then(close)
     .then(
       () => false,
       () => false,
@@ -205,7 +221,7 @@ export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise
   ]);
   clearTimeout(timer);
   if (!hung) return;
-  const current = readBrowserProcess(internal);
+  const current = internal ? readBrowserProcess(internal) : {};
   const browserProcess = captured.browserProcess ?? current.browserProcess;
   const proc = captured.proc ?? current.proc;
   if (proc?.pid) {
@@ -232,6 +248,32 @@ export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise
   }
 }
 
+/** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
+export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
+  await closeWithFallback(() => browser.close(), browser as BrowserInternal, timeoutMs);
+}
+
+/** Closes a persistent Playwright context with a bounded timeout and SIGKILL fallback if Chrome hangs. */
+export async function closeContext(context: BrowserContext, timeoutMs = 5_000): Promise<void> {
+  const internal = (context.browser() ?? undefined) as BrowserInternal | undefined;
+  await closeWithFallback(() => context.close(), internal, timeoutMs);
+}
+
+const LINUX_SANDBOX_ERROR = /no usable sandbox|suid sandbox|zygote|user namespace|setuid_sandbox/i;
+
+/** Runs a Chromium launch with `chromiumSandbox: true`, falling back only on Linux hosts whose kernel/AppArmor forbids userns sandboxes. */
+async function launchSandboxed<T>(start: (chromiumSandbox: boolean) => Promise<T>): Promise<T> {
+  try {
+    return await start(true);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (process.platform === "linux" && LINUX_SANDBOX_ERROR.test(message)) {
+      return await start(false);
+    }
+    throw cause;
+  }
+}
+
 /** Starts the headless browser playtests use; fails as unavailable with how to get one. */
 export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Browser> {
   const proxy = playwrightProxy();
@@ -239,30 +281,37 @@ export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Br
     const executablePath = findWebKit();
     if (!executablePath) {
       const expected = webkitBuild();
+      const install = webkitInstall();
       // Another build there doesn't count: Playwright drives only the build it was made with.
-      throw new EngineError("unavailable", `Playwright's WebKit${expected ? ` (${path.basename(path.dirname(expected))})` : ""} isn't installed for playtesting${expected ? `: there is no ${expected}` : ""}. Install it once with \`${WEBKIT_INSTALL}\`, then try again.`, { next: WEBKIT_INSTALL });
+      throw new EngineError("unavailable", `Playwright's WebKit${expected ? ` (${path.basename(path.dirname(expected))})` : ""} isn't installed for playtesting${expected ? `: there is no ${expected}` : ""}. Install it once with \`${install}\`, then try again.`, { next: install });
     }
     if (!existsSync(executablePath))
       throw new EngineError("unavailable", `OMG_WEBKIT is ${executablePath}, which isn't there.`, { next: "Point OMG_WEBKIT at Playwright's WebKit, or unset it." });
-    return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, WEBKIT_INSTALL));
+    const { webkit } = await loadPlaywright();
+    return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, webkitInstall()));
   }
   const executablePath = needBrowser("playtesting");
-  return chromium.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...GPU_ARGS] }).catch(couldNotStart(executablePath));
+  const { chromium } = await loadPlaywright();
+  return launchSandboxed((chromiumSandbox) =>
+    chromium.launch({ executablePath, headless: true, chromiumSandbox, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...HEADLESS_HYGIENE_ARGS, ...GPU_ARGS] }),
+  ).catch(couldNotStart(executablePath));
 }
 
 /** Starts the browser the Browser panel shows and agents browse with, keeping its sign-ins and cookies in `profile`. */
 export async function launchProfile(profile: string, viewport: { width: number; height: number }, deviceScaleFactor = 2): Promise<BrowserContext> {
   const executablePath = needBrowser("browsing");
   const proxy = playwrightProxy();
-  return chromium
-    .launchPersistentContext(profile, {
+  const { chromium } = await loadPlaywright();
+  return launchSandboxed((chromiumSandbox) =>
+    chromium.launchPersistentContext(profile, {
       executablePath,
       headless: true,
+      chromiumSandbox,
       viewport,
       deviceScaleFactor,
       acceptDownloads: true,
       ...(proxy ? { proxy } : {}),
-      args: [`--force-device-scale-factor=${deviceScaleFactor}`, ...GPU_ARGS],
-    })
-    .catch(couldNotStart(executablePath));
+      args: [`--force-device-scale-factor=${deviceScaleFactor}`, `--disk-cache-size=${PROFILE_DISK_CACHE_BYTES}`, ...HEADLESS_HYGIENE_ARGS, ...GPU_ARGS],
+    }),
+  ).catch(couldNotStart(executablePath));
 }

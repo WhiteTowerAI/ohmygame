@@ -22,7 +22,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
-import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, UninstallPluginDialog } from "./plugin-dialogs.tsx";
+import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
 import { ProviderCard } from "./providers.tsx";
 import { EditableRow, Group, Row } from "./settings-shared.tsx";
 import { createPortal } from "react-dom";
@@ -91,18 +91,6 @@ interface Installed {
 }
 
 /** Text, or language → text with "en" among them, as a manifest's `try`. */
-
-/** What `omg plugin update` would change, from its preview. */
-interface Update {
-  name: string;
-  from: string;
-  to: string;
-  secrets: string[];
-  /** Keys it had, sent to more hosts: key → the new ones. */
-  keyHosts: Record<string, string[]>;
-  programs: string[];
-  uses: string[];
-}
 
 /** An entry a plugin calls: its command, when this engine has it. */
 export interface Used {
@@ -330,15 +318,6 @@ const tabFromQuery = (): Tab | undefined => {
   return value === "discover" || value === "installed" || value === "mine" ? value : undefined;
 };
 
-function updatePermissionLines(changes: Update): string[] {
-  return [
-    ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
-    ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
-    ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
-    ...(changes.uses.length ? [t("plugins.updateUses", { entries: changes.uses.join(", ") })] : []),
-  ];
-}
-
 const GITHUB_PLUGIN_SOURCE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:@.+)?$/;
 const isCustomPluginSource = (plugin: Pick<Installed, "name" | "source" | "builtIn" | "dev">) =>
   !plugin.builtIn && !plugin.dev && plugin.source !== plugin.name && !plugin.source.startsWith("market:");
@@ -346,47 +325,6 @@ const isGitHubPluginSource = (plugin: Pick<Installed, "name" | "source" | "built
   isCustomPluginSource(plugin) && GITHUB_PLUGIN_SOURCE.test(plugin.source);
 const isLocalFolderPluginSource = (plugin: Pick<Installed, "name" | "source" | "builtIn" | "dev">) =>
   isCustomPluginSource(plugin) && !GITHUB_PLUGIN_SOURCE.test(plugin.source);
-
-type UpdateOutcome = "updated" | "up-to-date" | "cancelled";
-
-/** Runs `plugin_update` for one plugin or all updatable plugins, previewing version and permission diffs before confirming. */
-async function runPluginUpdate(target: Installed | Installed[], confirm: ReturnType<typeof useConfirm>[0]): Promise<UpdateOutcome> {
-  const all = Array.isArray(target);
-  const input = all ? {} : { name: target.name };
-  let pending: Update[] | undefined;
-  try {
-    await engine.run("plugin_update", input);
-  } catch (cause) {
-    if (!(cause instanceof ConfirmRequired)) throw cause;
-    pending = (cause.confirm.data as { updates?: Update[] }).updates;
-  }
-  if (!pending?.length) return "up-to-date";
-  const labelOf = (name: string) => {
-    const found = all ? target.find((each) => each.name === name) : target;
-    return found ? titleOf(found) : name;
-  };
-  const single = pending.length === 1 ? pending[0]! : undefined;
-  const lines = single
-    ? [...updatePermissionLines(single), t("plugins.updateKeeps")]
-    : [
-        ...pending.flatMap((changes) => [
-          `${labelOf(changes.name)} ${changes.from} → ${changes.to}`,
-          ...updatePermissionLines(changes),
-        ]),
-        t("plugins.updateAllKeeps"),
-      ];
-  const title = single
-    ? t("plugins.updateTitle", { name: labelOf(single.name), from: single.from, to: single.to })
-    : t("plugins.updateAllTitle", { count: pending.length });
-  const description = lines.map((line, index) => (
-    <span key={`${index}:${line}`} className="plugin-update-line">
-      {line}
-    </span>
-  ));
-  if (!(await confirm({ title, description, confirmLabel: single ? t("plugins.update") : t("plugins.updateAll") }))) return "cancelled";
-  await engine.run("plugin_update", input, { yes: true });
-  return "updated";
-}
 
 function PluginCardSkeleton({ meta = false }: { meta?: boolean }) {
   return (
@@ -1732,7 +1670,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
               skills={plugin.skills}
               name={titleOf(plugin)}
               agents={plugin.agents}
-              openAgent
+              openAgent={!plugin.disabled}
               onTemplate={local && !plugin.disabled ? (name) => void useTemplate(name) : undefined}
               templateBusy={templateBusy}
               onSkill={!plugin.disabled ? (skill) => setSkillPreview(skill) : undefined}
@@ -2013,7 +1951,7 @@ function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdd
                 </dl>
               </section>
             ) : null}
-            <p className="plugins-note">{t("plugins.codeWarning")}</p>
+            {plugin.code !== false ? <p className="plugins-note">{t("plugins.codeWarning")}</p> : null}
           </div>
           <Information source={plugin.source ?? plugin.name} repository={plugin.repository} homepage={plugin.homepage} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} stars={plugin.stars} />
         </div>

@@ -3,12 +3,13 @@
 // (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
 // (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { createContext, Fragment, memo, type ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, Fragment, memo, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { copyText, useCopied } from "./clipboard.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
 import { fileUrl } from "./engine.ts";
-import { blocks, type ListBlock } from "./markdown-blocks.ts";
+import { type Block, blocks, type ListBlock } from "./markdown-blocks.ts";
+import { type InlineNode, parseInline } from "./markdown-inline.ts";
 import { projectFile } from "./paths.ts";
 import { ContextMenu, useToast } from "./ui/index.ts";
 
@@ -117,86 +118,35 @@ function MarkdownImage({ root, file, alt, onOpen }: { root: string; file: string
 
 type Files = { root?: string; baseDir?: string; knownFiles?: ReadonlySet<string>; open?: (file: string) => void };
 
-/** Finds the closing `**` for a bold span starting at `from`, skipping inline `code` spans. */
-function findBoldEnd(text: string, from: number): number {
-  for (let i = from; i < text.length; i++) {
-    if (text[i] === "`") {
-      const close = text.indexOf("`", i + 1);
-      if (close > i + 1) {
-        i = close;
-        continue;
+function renderInlineNodes(nodes: InlineNode[], files: Files, inLink = false): ReactNode[] {
+  return nodes.map((node, index) => {
+    switch (node.kind) {
+      case "text":
+        return node.text;
+      case "code":
+        return <code key={index}>{node.text}</code>;
+      case "strong":
+        return <strong key={index}>{renderInlineNodes(node.children, files, inLink)}</strong>;
+      case "em":
+        return <em key={index}>{renderInlineNodes(node.children, files, inLink)}</em>;
+      case "del":
+        return <del key={index}>{renderInlineNodes(node.children, files, inLink)}</del>;
+      case "webLink":
+        return (
+          <WebLink key={index} href={node.href}>
+            {renderInlineNodes(node.children, files, true)}
+          </WebLink>
+        );
+      case "image": {
+        // Only the project's own pictures: one from the web would tell its site the page was read.
+        const file = files.root ? projectFile(node.target, files.root, files.baseDir, files.knownFiles) : undefined;
+        return file ? <MarkdownImage key={index} root={files.root!} file={file} alt={node.alt} onOpen={inLink ? undefined : files.open} /> : node.raw;
       }
-    }
-    if (text[i] === "*" && text[i + 1] === "*" && i > from) return i;
-  }
-  return -1;
-}
-
-/** `code`, **bold**, *italic*, ~~strike~~, [text](https://… or a project file) and ![a project picture](its path) in one line. */
-function inline(text: string, files: Files, inStrong = false): ReactNode[] {
-  const parts: ReactNode[] = [];
-  const pattern = inStrong
-    ? /`([^`]+)`|~~([^~\n]+)~~|\*([^*\n]+)\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g
-    : /`([^`]+)`|\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(!?)\[([^\]]*)\]\((<[^>]+>|[^\s)]+)\)/g;
-  let at = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text)) !== null) {
-    const key = match.index;
-    if (!inStrong && match[0] === "**") {
-      const end = findBoldEnd(text, key + 2);
-      if (end < 0) continue;
-      if (key > at) parts.push(text.slice(at, key));
-      parts.push(
-        <strong key={key}>
-          {inline(text.slice(key + 2, end), files, true)}
-        </strong>,
-      );
-      at = end + 2;
-      pattern.lastIndex = at;
-      continue;
-    }
-    if (key > at) parts.push(text.slice(at, key));
-    const code = match[1];
-    const strike = match[2];
-    const em = match[3];
-    const bang = match[4];
-    const label = match[5];
-    const href = match[6];
-    if (code !== undefined)
-      parts.push(
-        <code key={key}>
-          {code}
-        </code>,
-      );
-    else if (strike !== undefined)
-      parts.push(
-        <del key={key}>
-          {inline(strike, files, inStrong)}
-        </del>,
-      );
-    else if (em !== undefined)
-      parts.push(
-        <em key={key}>
-          {inline(em, files, inStrong)}
-        </em>,
-      );
-    else if (bang) {
-      // Only the project's own pictures: one from the web would tell its site the page was read.
-      const file = files.root ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
-      parts.push(file ? <MarkdownImage key={key} root={files.root!} file={file} alt={label ?? ""} onOpen={files.open} /> : match[0]);
-    } else if (!label) parts.push(match[0]);
-    else if (/^https?:\/\//.test(href!))
-      parts.push(
-        <WebLink key={key} href={href!}>
-          {label}
-        </WebLink>,
-      );
-    else {
-      const file = files.open ? projectFile(href!, files.root, files.baseDir, files.knownFiles) : undefined;
-      parts.push(
-        file ? (
+      case "link": {
+        const file = files.open ? projectFile(node.target, files.root, files.baseDir, files.knownFiles) : undefined;
+        return file ? (
           <a
-            key={key}
+            key={index}
             href={`#${file}`}
             title={file}
             onClick={(event) => {
@@ -204,17 +154,19 @@ function inline(text: string, files: Files, inStrong = false): ReactNode[] {
               files.open!(file);
             }}
           >
-            {label}
+            {renderInlineNodes(node.children, files, true)}
           </a>
         ) : (
-          match[0]
-        ),
-      );
+          node.raw
+        );
+      }
     }
-    at = key + match[0].length;
-  }
-  if (at < text.length) parts.push(text.slice(at));
-  return parts;
+  });
+}
+
+/** `code`, **bold**, *italic*, ~~strike~~, links (including `<https://…>` and bare URLs), and project images in one line. */
+function inline(text: string, files: Files): ReactNode[] {
+  return renderInlineNodes(parseInline(text), files);
 }
 
 function CodeBlock({ text, lang }: { text: string; lang?: string }) {
@@ -274,6 +226,126 @@ function renderList(block: ListBlock, files: Files, key: number): ReactNode {
   );
 }
 
+function sameStrings(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function sameList(a: ListBlock, b: ListBlock): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind || a.start !== b.start || a.items.length !== b.items.length) return false;
+  for (let i = 0; i < a.items.length; i++) {
+    const left = a.items[i]!;
+    const right = b.items[i]!;
+    if (!sameStrings(left.lines, right.lines) || left.children.length !== right.children.length) return false;
+    for (let j = 0; j < left.children.length; j++) if (!sameList(left.children[j]!, right.children[j]!)) return false;
+  }
+  return true;
+}
+
+function sameBlock(a: Block, b: Block): boolean {
+  if (a === b) return true;
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case "hr":
+      return true;
+    case "directive": {
+      const other = b as Extract<Block, { kind: "directive" }>;
+      return a.name === other.name && a.title === other.title;
+    }
+    case "p":
+    case "quote":
+      return sameStrings(a.lines, (b as Extract<Block, { kind: "p" | "quote" }>).lines);
+    case "h": {
+      const other = b as Extract<Block, { kind: "h" }>;
+      return a.level === other.level && sameStrings(a.lines, other.lines);
+    }
+    case "code": {
+      const other = b as Extract<Block, { kind: "code" }>;
+      return a.lang === other.lang && sameStrings(a.lines, other.lines);
+    }
+    case "ul":
+    case "ol":
+      return sameList(a, b as ListBlock);
+    case "table": {
+      const other = b as Extract<Block, { kind: "table" }>;
+      if (!sameStrings(a.headers, other.headers) || a.rows.length !== other.rows.length) return false;
+      for (let i = 0; i < a.rows.length; i++) if (!sameStrings(a.rows[i]!, other.rows[i]!)) return false;
+      return true;
+    }
+  }
+}
+
+interface MarkdownBlockProps {
+  block: Block;
+  root?: string;
+  baseDir?: string;
+  knownFiles?: ReadonlySet<string>;
+  onFile?: (file: string) => void;
+  levels?: boolean;
+}
+
+/** Memoized per-block renderer so streaming replies only re-parse inline syntax and reconcile the trailing block. */
+const MarkdownBlock = memo(
+  function MarkdownBlock({ block, root, baseDir, knownFiles, onFile, levels }: MarkdownBlockProps) {
+    const files: Files = { root, baseDir, knownFiles, open: onFile };
+    if (block.kind === "code") return <CodeBlock text={block.lines.join("\n")} lang={block.lang} />;
+    if (block.kind === "hr") return <hr />;
+    if (block.kind === "directive") {
+      return (
+        <div className="markdown-directive" role="status">
+          <Globe2 size="xs" aria-hidden="true" />
+          <span>{block.title}</span>
+        </div>
+      );
+    }
+    if (block.kind === "quote")
+      return (
+        <blockquote>
+          <p>{lines(block.lines, files)}</p>
+        </blockquote>
+      );
+    if (block.kind === "table")
+      return (
+        <div className="markdown-table-wrap">
+          <table>
+            <thead>
+              <tr>
+                {block.headers.map((cell, col) => (
+                  <th key={col}>{inline(cell, files)}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, r) => (
+                <tr key={r}>
+                  {block.headers.map((_, col) => (
+                    <td key={col}>{inline(row[col] ?? "", files)}</td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    if (block.kind === "ul" || block.kind === "ol") return renderList(block, files, 0);
+    if (block.kind === "h") {
+      const Heading = levels ? (`h${Math.min(block.level, 3)}` as "h1" | "h2" | "h3") : "h3";
+      return <Heading>{lines(block.lines, files)}</Heading>;
+    }
+    return <p>{lines((block as { lines: string[] }).lines, files)}</p>;
+  },
+  (prev, next) =>
+    prev.root === next.root &&
+    prev.baseDir === next.baseDir &&
+    prev.knownFiles === next.knownFiles &&
+    prev.onFile === next.onFile &&
+    prev.levels === next.levels &&
+    sameBlock(prev.block, next.block),
+);
+
 /**
  * `root` and `onFile`: links to the project's files open them; without, they stay text. `baseDir`: folder of the
  * Markdown document inside `root` (e.g. `docs/`) so relative links and images resolve against it. `levels`: headings
@@ -286,6 +358,7 @@ export const Markdown = memo(function Markdown({
   knownFiles,
   onFile,
   levels,
+  directives,
 }: {
   text: string;
   root?: string;
@@ -293,52 +366,15 @@ export const Markdown = memo(function Markdown({
   knownFiles?: ReadonlySet<string>;
   onFile?: (file: string) => void;
   levels?: boolean;
+  directives?: boolean;
 }) {
-  const files: Files = { root, baseDir, knownFiles, open: onFile };
+  const parsed = useMemo(() => blocks(text, directives ? { directives: true } : undefined), [text, directives]);
   return (
     // OhMyGame's markdown-content styles the plain elements.
     <div className="markdown-content">
-      {blocks(text).map((block, index) =>
-        block.kind === "code" ? (
-          <CodeBlock key={index} text={block.lines.join("\n")} lang={block.lang} />
-        ) : block.kind === "hr" ? (
-          <hr key={index} />
-        ) : block.kind === "quote" ? (
-          <blockquote key={index}>
-            <p>{lines(block.lines, files)}</p>
-          </blockquote>
-        ) : block.kind === "table" ? (
-          <div key={index} className="markdown-table-wrap">
-            <table>
-              <thead>
-                <tr>
-                  {block.headers.map((cell, col) => (
-                    <th key={col}>{inline(cell, files)}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {block.rows.map((row, r) => (
-                  <tr key={r}>
-                    {block.headers.map((_, col) => (
-                      <td key={col}>{inline(row[col] ?? "", files)}</td>
-                    ))}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : block.kind === "ul" || block.kind === "ol" ? (
-          renderList(block, files, index)
-        ) : block.kind === "h" ? (
-          (() => {
-            const Heading = levels ? (`h${Math.min(block.level, 3)}` as "h1" | "h2" | "h3") : "h3";
-            return <Heading key={index}>{lines(block.lines, files)}</Heading>;
-          })()
-        ) : (
-          <p key={index}>{lines((block as { lines: string[] }).lines, files)}</p>
-        ),
-      )}
+      {parsed.map((block, index) => (
+        <MarkdownBlock key={index} block={block} root={root} baseDir={baseDir} knownFiles={knownFiles} onFile={onFile} levels={levels} />
+      ))}
     </div>
   );
 });

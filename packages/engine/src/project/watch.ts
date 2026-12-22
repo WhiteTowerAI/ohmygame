@@ -6,7 +6,7 @@ import { watch, type FSWatcher, type WatchEventType } from "node:fs";
 import path from "node:path";
 import type { ProjectChangedEvent } from "@omg/protocol";
 import { editedSince } from "../core/watch.ts";
-import { editorCaches, SKIP } from "./contents.ts";
+import { editorCaches, SKIP, SKIP_AT_ROOT } from "./contents.ts";
 import { PROJECT_FILE } from "./paths.ts";
 
 const SETTLE_MS = 250;
@@ -27,7 +27,7 @@ type WatchOpener = (root: string, listener: (event: WatchEventType, filename: st
 
 const defaultWatchOpener: WatchOpener = (root, listener) => watch(root, { recursive: true }, listener);
 
-function watchKey(root: string): string {
+export function watchKey(root: string): string {
   const resolved = path.resolve(root);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
@@ -122,7 +122,7 @@ function normalizeWatchedPath(name: string, caches: ReadonlySet<string>): string
     if (second === "jobs" && parts.length === 3 && third?.endsWith(".json")) return relative;
     return undefined;
   }
-  if (caches.has(top) || parts.some((part) => SKIP.has(part))) return undefined;
+  if (caches.has(top) || SKIP_AT_ROOT.has(top) || parts.some((part) => SKIP.has(part))) return undefined;
   return relative;
 }
 

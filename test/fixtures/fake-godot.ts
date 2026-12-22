@@ -17,6 +17,10 @@ const after = (flag: string) => args[args.indexOf(flag) + 1]!;
 if (args.includes("--version")) {
   console.log(process.env.FAKE_GODOT_VERSION ?? "4.6.1.stable.official.fake");
 } else if (args.includes("--import")) {
+  if (process.env.FAKE_GODOT_IMPORT_FAILURE) {
+    console.error("ERROR: Could not import player.png");
+    process.exit(1);
+  }
   console.log("Godot Engine v4.6.1.stable.official.fake - https://godotengine.org");
 } else if (args.includes("--export-release")) {
   if (process.env.FAKE_GODOT_NO_TEMPLATES) {
@@ -27,7 +31,9 @@ if (args.includes("--version")) {
   mkdirSync(path.dirname(target), { recursive: true });
   writeFileSync(target, `<!doctype html><title>Godot game</title><canvas width="320" height="200"></canvas><script>window.__OHMYGAME_PLAYTEST__ = { home: ${JSON.stringify(process.env.HOME?.endsWith("godot-home") ? "plugin" : "own")} };</script>\n`);
 } else if (args.includes("--quit-after")) {
-  if (existsSync("main.gd") && readFileSync("main.gd", "utf8").includes("BUG")) {
+  const script = existsSync("main.gd") ? readFileSync("main.gd", "utf8") : "";
+  if (script.includes("get_tree().quit(7)")) process.exit(7);
+  if (script.includes("BUG")) {
     console.log("Godot Engine v4.6.1.stable.official.fake - https://godotengine.org");
     console.error("SCRIPT ERROR: Parse Error: Unexpected identifier \"BUG\" in class body.\n   at: GDScript::reload (res://main.gd:3)");
     process.exit(1);

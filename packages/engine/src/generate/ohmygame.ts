@@ -7,7 +7,7 @@ import type { EntryCatalog } from "../core/catalog.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
-import { type Gateway, isImageModel, relayError } from "../gateway/module.ts";
+import { type Gateway, isImageModel, isRelayRefusal, relayError, type RelayModel } from "../gateway/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { pictureType } from "../image/picture.ts";
 import { MAX_PICTURE_BYTES, readReferencePictures, saveGeneratedPicture } from "./codex-image.ts";
@@ -103,7 +103,12 @@ const lastSyncedGeneration = new WeakMap<Gateway, number>();
  * or nothing to offer: none. Preserves the existing entry across transient errors for the same gateway generation, and
  * ignores stale completions after sign-out or account switch.
  */
-export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway, signal?: AbortSignal): Promise<string[]> {
+export async function syncOhMyGameMedia(
+  catalog: EntryCatalog,
+  gateway: Gateway,
+  signal?: AbortSignal,
+  options?: { models?: RelayModel[]; error?: unknown },
+): Promise<string[]> {
   if (!gateway.signedIn()) {
     lastSyncedGeneration.delete(gateway);
     catalog.replaceGroup(GROUP, []);
@@ -115,12 +120,15 @@ export async function syncOhMyGameMedia(catalog: EntryCatalog, gateway: Gateway,
   const sameGeneration = lastSyncedGeneration.get(gateway) === generation;
   const existingImage = sameGeneration ? catalog.get("ohmygame_image") : undefined;
 
-  const isAuthLost = (cause: unknown) => cause instanceof EngineError && (cause.code === "auth_required" || (cause.code === "failed" && cause.retryable === false));
-
-  const imageResult = await gateway.models(signal).then(
-    (models) => ({ ok: true as const, ids: models.filter(isImageModel).map((model) => model.id) }),
-    (cause: unknown) => ({ ok: false as const, authLost: isAuthLost(cause) }),
-  );
+  const imageResult =
+    options?.error !== undefined
+      ? { ok: false as const, authLost: isRelayRefusal(options.error) }
+      : options?.models !== undefined
+        ? { ok: true as const, ids: options.models.filter(isImageModel).map((model) => model.id) }
+        : await gateway.models(signal).then(
+            (models) => ({ ok: true as const, ids: models.filter(isImageModel).map((model) => model.id) }),
+            (cause: unknown) => ({ ok: false as const, authLost: isRelayRefusal(cause) }),
+          );
 
   // Guard against sign-out or account switch mid-flight before updating the catalog.
   if (!gateway.signedIn() || gateway.generation() !== generation || gateway.userId() !== user || gateway.cloudUrl() !== cloud) {

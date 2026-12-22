@@ -318,13 +318,17 @@ function compileTurnGame<G extends object, Moves extends Record<string, MoveDefi
       next.turnDeadline = now + turnMs;
       return next;
     },
-    viewFor(state, playerId) {
-      if (!definition.playerView || state.game === undefined) return state;
-      return {
-        ...state,
-        game: plainGame(definition.playerView(state.game as G, context(state, clock()), playerId), "playerView"),
-      };
-    },
+    ...(definition.playerView
+      ? {
+          viewFor(state: MultiplayerGameState, playerId: string | undefined) {
+            if (state.game === undefined) return state;
+            return {
+              ...state,
+              game: plainGame(definition.playerView!(state.game as G, context(state, clock()), playerId), "playerView"),
+            };
+          },
+        }
+      : {}),
   };
 }
 
@@ -429,12 +433,16 @@ function compileRealtimeGame<G extends object, Input extends object, Action exte
       if (!running(state) || !definition.leave) return state;
       return update(state, now, "leave", (G, ctx) => definition.leave!(G, ctx, playerId));
     },
-    viewFor(state, playerId) {
-      if (!definition.playerView || state.game === undefined) return state;
-      return {
-        ...state,
-        game: plainGame(definition.playerView(state.game as G, realtimeContext(state, clock()), playerId), "playerView"),
-      };
-    },
+    ...(definition.playerView
+      ? {
+          viewFor(state: MultiplayerGameState, playerId: string | undefined) {
+            if (state.game === undefined) return state;
+            return {
+              ...state,
+              game: plainGame(definition.playerView!(state.game as G, realtimeContext(state, clock()), playerId), "playerView"),
+            };
+          },
+        }
+      : {}),
   };
 }

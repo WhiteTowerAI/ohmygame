@@ -15,8 +15,6 @@ import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import {
-  ArrowLeft,
-  ArrowRight,
   Balloon,
   Book,
   Box,
@@ -168,10 +166,38 @@ const parseProjectCount = (raw: unknown): number | undefined => (typeof raw === 
 /** Last known count of live non-plugin projects, so Home and Projects reserve matching skeletons on cold reload. */
 export const cachedProjectCount = (): number | undefined => keptLocal("project-count", parseProjectCount);
 
+function sameRecord(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameRecord(item, b[index]));
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameRecord((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+/** Reuses unchanged project object references (and the list itself when nothing changed) so passive focus refreshes don't re-render trees. */
+export function reconcileProjects(previous: Project[] | undefined, next: Project[]): Project[] {
+  if (!previous) return next;
+  const byRoot = new Map(previous.map((item) => [item.root, item]));
+  let unchanged = previous.length === next.length;
+  const merged = next.map((item, index) => {
+    const kept = byRoot.get(item.root);
+    const chosen = kept && sameRecord(kept, item) ? kept : item;
+    if (unchanged && previous[index] !== chosen) unchanged = false;
+    return chosen;
+  });
+  return unchanged ? previous : merged;
+}
+
 function publishProjects(list: Project[]): void {
-  projects = list;
+  const hadError = projectsError !== undefined;
+  const next = reconcileProjects(projects, list);
   projectsError = undefined;
-  keepLocal("project-count", list.filter((project) => !project.missing && isGameProject(project)).length);
+  keepLocal("project-count", next.filter((project) => !project.missing && isGameProject(project)).length);
+  if (next === projects && !hadError) return;
+  projects = next;
   notifyProjects();
 }
 
@@ -324,7 +350,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
           <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} title={collapsed ? t("sidebar.brandHome") : undefined} onClick={(event) => follow(event, "/")}>
             {/* Collapsed, the logo stands alone above the project icons, at their size. */}
-            <BrandLogo size={collapsed ? 32 : 22} />
+            <BrandLogo seasonal size={collapsed ? 32 : 22} />
             <span>OhMyGame</span>
           </a>
           {/* Expanded, search is an icon at the brand row's end; collapsed, it heads the icons. */}
@@ -564,38 +590,6 @@ export function ProjectCover({ project, className, iconSize, mark = false, lazy 
   );
 }
 
-interface NavigationLike extends EventTarget {
-  canGoBack?: boolean;
-  canGoForward?: boolean;
-}
-
-/** Tracks whether browser/WebView history can navigate back or forward for Windows frameless titlebar buttons. */
-function useHistoryState(): { back: boolean; forward: boolean } {
-  const read = () => {
-    const nav = (window as { navigation?: NavigationLike }).navigation;
-    return {
-      back: typeof nav?.canGoBack === "boolean" ? nav.canGoBack : true,
-      forward: typeof nav?.canGoForward === "boolean" ? nav.canGoForward : true,
-    };
-  };
-  const [state, setState] = useState(read);
-  useEffect(() => {
-    const nav = (window as { navigation?: NavigationLike }).navigation;
-    const sync = () => {
-      const next = read();
-      setState((current) => (current.back === next.back && current.forward === next.forward ? current : next));
-    };
-    sync();
-    nav?.addEventListener("currententrychange", sync);
-    addEventListener("popstate", sync);
-    return () => {
-      nav?.removeEventListener("currententrychange", sync);
-      removeEventListener("popstate", sync);
-    };
-  }, []);
-  return state;
-}
-
 /** Surfaces a danger toast with a Copy link action whenever the desktop shell or browser fails to open an external URL. */
 export function OpenExternalFailureListener(): null {
   const toast = useToast();
@@ -637,7 +631,6 @@ export function WindowControls() {
 }
 
 function WindowsWindowControls() {
-  const historyState = useHistoryState();
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     // Maximizing or restoring resizes the page, by the buttons, the title bar or Windows' own keys.
@@ -650,26 +643,6 @@ function WindowsWindowControls() {
   const resize = maximized ? t("windowControls.restore") : t("windowControls.maximize");
   return (
     <div className="window-controls">
-      <button
-        type="button"
-        className="titlebar-nav-btn"
-        aria-label={t("common.back")}
-        title={t("common.back")}
-        disabled={!historyState.back}
-        onClick={() => window.history.back()}
-      >
-        <ArrowLeft size="sm" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="titlebar-nav-btn"
-        aria-label={t("common.forward")}
-        title={t("common.forward")}
-        disabled={!historyState.forward}
-        onClick={() => window.history.forward()}
-      >
-        <ArrowRight size="sm" aria-hidden="true" />
-      </button>
       <button type="button" aria-label={t("windowControls.minimize")} title={t("windowControls.minimize")} onClick={run("minimize")}>
         <svg className="window-glyph" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M.5 5.5h9" />

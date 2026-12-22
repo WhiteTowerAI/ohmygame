@@ -307,11 +307,8 @@ function Header({ colors, identity, x, y, size }: { colors: Palette; identity?: 
         </>
       )}
       <circle cx={x + radius} cy={y + radius} r={radius - 0.5} fill="none" stroke={colors.text} strokeOpacity="0.12" />
-      <text x={x + size + 16} y={y + size * 0.46} fontSize={size * 0.44} fontWeight="650" fill={colors.text}>
+      <text x={x + size + 16} y={y + size * 0.66} fontSize={size * 0.44} fontWeight="650" fill={colors.text}>
         {truncate(identity.name, 24)}
-      </text>
-      <text x={x + size + 16} y={y + size * 0.88} fontSize={size * 0.3} fill={colors.faint}>
-        {t("usage.card.subtitle")}
       </text>
     </>
   );
@@ -456,18 +453,11 @@ function Footer({ colors, identity, x, y, width }: { colors: Palette; identity?:
       {identity ? (
         <>
           <Logo x={x} y={y - 17} size={22} />
-          <text x={x + 30} y={y} fontSize="17" fill={colors.faint}>
-            <tspan fontWeight="650" fill={colors.secondary}>
-              OhMyGame
-            </tspan>
-            {" · ohmygame.ai"}
+          <text x={x + 30} y={y} fontSize="17" fontWeight="650" fill={colors.secondary}>
+            OhMyGame
           </text>
         </>
-      ) : (
-        <text x={x} y={y} fontSize="17" fill={colors.faint}>
-          ohmygame.ai
-        </text>
-      )}
+      ) : null}
       <text x={right - 136} y={y} fontSize="15" textAnchor="end" fill={colors.faint}>
         {t("usage.less")}
       </text>
@@ -521,7 +511,7 @@ export function UsageShareDialog({
   const [range, setRange] = useState<Range>(initialRange);
   const [layout, setLayout] = useState<CardLayout>("landscape");
   const [look, setLook] = useState<CardLook>(() => (document.documentElement.dataset.appearance === "light" ? "light" : "dark"));
-  const [showIdentity, setShowIdentity] = useState(false);
+  const [showIdentity, setShowIdentity] = useState(true);
   const [busy, setBusy] = useState(false);
   const canCopy = canCopyImage();
 

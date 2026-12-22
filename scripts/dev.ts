@@ -1,4 +1,4 @@
-// `bun run dev [--desktop]`: run this checkout's engine and Vite, opening the page signed in. Ctrl-C stops both.
+// `bun run dev [--desktop] [--no-browser]`: run this checkout's engine and Vite, opening the page signed in. Ctrl-C stops both.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync } from "node:fs";
@@ -12,7 +12,7 @@ import { readText, writeStored } from "../packages/engine/src/core/stored.ts";
 import { openBrowser } from "../packages/engine/src/core/web.ts";
 import { PRODUCTION_CLOUD } from "../packages/engine/src/share/sdk.ts";
 
-const { values } = parseArgs({ options: { desktop: { type: "boolean" } } });
+const { values } = parseArgs({ options: { desktop: { type: "boolean" }, "no-browser": { type: "boolean" } } });
 const repo = path.resolve(import.meta.dirname, "..");
 const exe = process.platform === "win32" ? ".exe" : "";
 const omg = path.join(repo, `crates/omg/target/debug/omg${exe}`);
@@ -108,7 +108,7 @@ try {
     follow(shell, "The desktop shell", false);
   } else {
     const url = `${page}/login${signIn.hash}`;
-    if (process.env.OMG_NO_BROWSER === "1" || !openBrowser(url)) say(`Open ${url}`);
+    if (values["no-browser"] || process.env.OMG_NO_BROWSER === "1" || !process.stdin.isTTY || !openBrowser(url)) say(`Open ${url}`);
   }
   say("Ctrl-C stops the dev server and the engine.");
 } catch (cause) {

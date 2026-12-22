@@ -16,6 +16,7 @@ import { language, t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { useListPage } from "../list-window.tsx";
+import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
 import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
@@ -446,7 +447,9 @@ function GameCard({
   return (
     <article className="community-card">
       {game.coverUrl && !broken ? (
-        <img className="community-card-cover" src={game.coverUrl} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+        <span className="community-card-cover" aria-hidden="true">
+          <img src={game.coverUrl} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+        </span>
       ) : (
         <span className="community-card-cover is-empty" aria-hidden="true">
           <Gamepad2 size={28} />
@@ -481,9 +484,18 @@ function GameCard({
 }
 
 function Avatar({ name, url, large = false }: { name: string; url?: string; large?: boolean }) {
+  const [brokenUrl, setBrokenUrl] = useState<string>();
   const className = `community-avatar${large ? " is-large" : ""}`;
-  return url ? (
-    <img className={className} src={url} alt="" />
+  return url && brokenUrl !== url ? (
+    <img
+      className={className}
+      src={url}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setBrokenUrl(url)}
+    />
   ) : (
     <span className={className} aria-hidden="true">
       {name.trim().charAt(0).toUpperCase()}
@@ -924,7 +936,10 @@ export function CommunityGame({ id }: { id: string }) {
     account === undefined ? [] : (kept<Game[]>(`community:${account}`) ?? []).filter((each) => each.id !== id).slice(0, RELATED_GAMES_LIMIT),
   );
   const player = useRef<HTMLDivElement>(null);
-  const gameWindow = useGameWindow(game?.playUrl);
+  const useNative = Boolean(game && nativeGame() && isNativeCommunityUrl(game.playUrl));
+  const standaloneUrl = game ? standalonePlayUrl(game.playUrl) : undefined;
+  const activeUrl = useNative ? standaloneUrl : game?.playUrl;
+  const gameWindow = useGameWindow(standaloneUrl);
   const away = gameWindow.open;
   const [windowFailed, setWindowFailed] = useState<string>();
   const [sharing, setSharing] = useState(false);
@@ -937,10 +952,10 @@ export function CommunityGame({ id }: { id: string }) {
 
   // Refresh stats once after the game loads so the play server's new view count shows up (also for direct links and revisits within the cache TTL).
   useEffect(() => {
-    if (!game || unlisted || account === undefined || loaded !== game.playUrl || refreshedViewsFor.current === game.playUrl) return;
-    refreshedViewsFor.current = game.playUrl;
+    if (!game || unlisted || account === undefined || !activeUrl || loaded !== activeUrl || refreshedViewsFor.current === activeUrl) return;
+    refreshedViewsFor.current = activeUrl;
     setAttempt((value) => value + 1);
-  }, [game?.playUrl, loaded, unlisted, account]);
+  }, [activeUrl, game, loaded, unlisted, account]);
 
   // More games below comments: show cached community games immediately, or load a small batch if opened directly.
   useEffect(() => {
@@ -976,7 +991,7 @@ export function CommunityGame({ id }: { id: string }) {
     };
   }, [filling]);
   const toggleFullscreen = useCallback(() => {
-    if (!nativeGame()) {
+    if (!useNative) {
       if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
       else void player.current?.requestFullscreen().catch(() => {});
       return;
@@ -984,7 +999,7 @@ export function CommunityGame({ id }: { id: string }) {
     const next = !filling;
     setFilling(next);
     void shellInvoke("game_fullscreen", { on: next }).catch(() => setFilling(false));
-  }, [filling]);
+  }, [filling, useNative]);
 
   // F toggles fullscreen while the page (not an input or dialog) has focus.
   useEffect(() => {
@@ -1054,19 +1069,20 @@ export function CommunityGame({ id }: { id: string }) {
                       ) : null}
                     </div>
                   </div>
-                ) : game && nativeGame() ? (
-                  <NativePlayer url={game.playUrl} title={game.title} />
+                ) : game && useNative && standaloneUrl ? (
+                  <NativePlayer url={standaloneUrl} title={game.title} />
                 ) : game ? (
                   <iframe
                     src={game.playUrl}
                     title={game.title}
                     onLoad={() => setLoaded(game.playUrl)}
                     // A published game may open the OhMyGame sign-in popup, and save and copy what players make.
-                    sandbox="allow-downloads allow-forms allow-modals allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"
-                    allow="autoplay; fullscreen; gamepad; clipboard-write"
+                    sandbox={GAME_IFRAME_SANDBOX}
+                    allow={GAME_IFRAME_ALLOW}
+                    referrerPolicy="no-referrer"
                   />
                 ) : null}
-                <GameLoader loading={!away && loaded !== game?.playUrl} />
+                <GameLoader loading={!away && loaded !== activeUrl} />
               </div>
             </div>
             {game ? (

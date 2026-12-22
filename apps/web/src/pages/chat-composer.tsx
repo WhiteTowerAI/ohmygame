@@ -1,7 +1,7 @@
 // The chat's composer: the message box with pictures and files, picks from the game and canvas, the / menu,
 // messages queued or sent later, and the model picker (chat.tsx holds the chat's state).
 import { isComposing } from "../keys.ts";
-import { sendsMessage } from "../preferences.ts";
+import { sendNowShortcut, sendsMessage, sendsNow } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatCommand, ChatItem, ChatLater, ChatPermissionMode, ChatQueued, ChatTodo } from "@omg/protocol";
 import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { fileUrl, upload } from "../engine.ts";
+import { freshId } from "../fresh-id.ts";
 import { filesInEntry } from "../pick.ts";
 import { zipFiles } from "../zip.ts";
 import { language, t } from "../i18n.ts";
@@ -160,6 +161,20 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   const depth = useRef(0);
   // Where the caret is, for the @ menu.
   const [caret, setCaret] = useState(0);
+  const focusField = useCallback(() => {
+    const frame = requestAnimationFrame(() => {
+      const el = field.current;
+      if (!el || el.offsetParent === null || document.querySelector('[aria-modal="true"]')) return;
+      el.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const lastFocusRequest = useRef(state.focusRequest);
+  useEffect(() => {
+    if (state.focusRequest === lastFocusRequest.current) return;
+    lastFocusRequest.current = state.focusRequest;
+    return focusField();
+  }, [state.focusRequest, focusField]);
   // As OhMyGame's: the canvas asks for a style Skill; picked text from the Design panel is quoted into the box.
   const styleAsked = asks?.style ?? 0;
   useEffect(() => {
@@ -229,8 +244,8 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     if (attached.length + others.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
     if (attachedBytes(attached) + others.reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
     setNotice(undefined);
-    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: crypto.randomUUID(), file, name: file.name, url: URL.createObjectURL(file) }))]);
-    setAttached((list) => [...list, ...others.map((file) => ({ id: crypto.randomUUID(), file }))]);
+    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: freshId(), file, name: file.name, url: URL.createObjectURL(file) }))]);
+    setAttached((list) => [...list, ...others.map((file) => ({ id: freshId(), file }))]);
   };
   const addNative = (entries: DroppedEntry[]) => {
     const nextPictures: Extract<Picture, { path: string }>[] = [];
@@ -238,16 +253,16 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     for (const entry of entries) {
       if (entry.dir) {
         if (attached.some((each) => "folder" in each && each.folder === entry.path) || nextAttached.some((each) => "folder" in each && each.folder === entry.path)) continue;
-        nextAttached.push({ id: crypto.randomUUID(), folder: entry.path });
+        nextAttached.push({ id: freshId(), folder: entry.path });
         continue;
       }
       if (entry.preview && entry.size <= MAX_PICTURE_BYTES && pictures.length + nextPictures.length < MAX_PICTURES) {
-        nextPictures.push({ id: crypto.randomUUID(), path: entry.path, name: entry.name, url: entry.preview });
+        nextPictures.push({ id: freshId(), path: entry.path, name: entry.name, url: entry.preview });
         continue;
       }
       if (entry.size > MAX_FILE_BYTES) return setNotice(t("chat.fileTooLarge"));
       if (attached.some((each) => "localFile" in each && each.localFile.path === entry.path) || nextAttached.some((each) => "localFile" in each && each.localFile.path === entry.path)) continue;
-      nextAttached.push({ id: crypto.randomUUID(), localFile: { path: entry.path, name: entry.name, size: entry.size } });
+      nextAttached.push({ id: freshId(), localFile: { path: entry.path, name: entry.name, size: entry.size } });
     }
     if (attached.length + nextAttached.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
     if (attachedBytes(attached) + attachedBytes(nextAttached) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
@@ -299,12 +314,16 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       return list.filter((picture) => picture.id !== id);
     });
 
-  const submit = async (event?: FormEvent) => {
+  const submit = async (event?: FormEvent, options?: { now?: boolean }) => {
     event?.preventDefault();
     // Asking for a Skill needs no words of its own; what's written adds to it.
     const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill && savingSkill !== "make" ? SAVE_SKILL_TEXT : "");
-    // While the agent works the message waits in the chat's queue, above the box.
+    // While the agent works the message waits in the chat's queue, above the box (or goes now with ⌥/Alt+Enter).
     if (!message || sending || blocked) return;
+    const hadFocus = Boolean(formRef.current?.contains(document.activeElement) || document.activeElement === document.body);
+    const refocusIfKept = () => {
+      if (hadFocus && (formRef.current?.contains(document.activeElement) || document.activeElement === document.body)) focusField();
+    };
     const submittedKey = draftKey;
     const submittedText = text;
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
@@ -322,6 +341,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
         if (draftKeyRef.current === targetKey) {
           if (textRef.current === submittedText) updateText("");
           setNotice(undefined);
+          refocusIfKept();
         }
       } catch (cause) {
         if (draftKeyRef.current === sendingKeyRef.current) {
@@ -339,6 +359,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       state.setPlanning(!state.planning);
       updateText("");
       setNotice(undefined);
+      refocusIfKept();
       return;
     }
     // A style is read from the pictures selected on the open canvas.
@@ -361,7 +382,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
             : { path: "localFile" in each ? each.localFile.path : each.folder, name: "" },
         ),
       );
-      await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}) });
+      await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}), ...(options?.now ? { now: true } : {}) });
       const targetKey = sendingKeyRef.current;
       clearChatDraftText(submittedKey, submittedText);
       if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
@@ -381,6 +402,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
         });
         setAttached((list) => list.filter((each) => !submittedAttached.has(each.id)));
         setNotice(undefined);
+        refocusIfKept();
       }
     } catch (cause) {
       // A message that went wrong is said in the timeline; an upload that did, here. The text and files stay to try again.
@@ -431,20 +453,28 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       removeEventListener("drop", clearDrop);
     };
   }, []);
+  const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (menu.onKeyDown(event)) return;
-    // ArrowUp on an empty box recalls the latest queued message for quick editing.
-    if (event.key === "ArrowUp" && !text && !isComposing(event) && state.queued.length) {
+    // ⌥+Enter / Alt+Enter while busy: send the current draft immediately (steer / stop & send), or send the first queued message now when empty.
+    if (busy && sendsNow(event)) {
+      event.preventDefault();
+      if (hasDraft) void submit(undefined, { now: true });
+      else if (state.queued.length && !blocked) state.sendNow(state.queued[0]!.id);
+      return;
+    }
+    // ArrowUp on an empty box recalls the latest queued message for quick editing (never falling through to older sent history while messages are queued).
+    if (event.key === "ArrowUp" && !text && !isComposing(event) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && state.queued.length) {
       const latest = state.queued.at(-1);
+      event.preventDefault();
       if (latest && !latest.images?.length && !latest.files?.length && !latest.folders?.length) {
-        event.preventDefault();
         void state.unqueue(latest.id).then((ok) => {
           if (!ok) return;
           updateText(latest.text);
           field.current?.focus();
         });
-        return;
       }
+      return;
     }
     // ArrowUp / ArrowDown cycle through sent prompts in this chat once the queue is empty, preserving any unsent draft.
     if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !isComposing(event) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -540,7 +570,10 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
 
   const turnTodo = turnTodos(items);
   const showTodos = Boolean(turnTodo?.todos.length) && (busy || todoDismissedFor !== turnTodo?.id);
-  const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
+  const steers = Boolean(state.agents.find((candidate) => candidate.name === state.agent)?.steers);
+  const nowKey = sendNowShortcut();
+  const stopTitle = t("chat.stopTitle");
+  const sendTitle = busy ? t(steers ? "chat.sendQueuedSteerHint" : "chat.sendQueuedNowHint", { key: nowKey }) : t("chat.send");
   const showCompact = state.canCompact && items.some((item) => item.kind === "user");
   const contextPercent = showCompact ? lastContextPercent(items) : undefined;
 
@@ -568,7 +601,8 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       />
       <MessageQueue
         items={state.queued}
-        steers={Boolean(state.agents.find((candidate) => candidate.name === state.agent)?.steers)}
+        steers={steers}
+        shortcut={nowKey}
         onEdit={(item) => {
           // Back into the box to change and send again; the old text there is kept below it.
           void state.unqueue(item.id).then((ok) => {
@@ -577,7 +611,10 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
             field.current?.focus();
           });
         }}
-        onSendNow={state.sendNow}
+        onSendNow={(id) => {
+          state.sendNow(id);
+          field.current?.focus();
+        }}
         onRemove={(id) => void state.unqueue(id)}
       />
       <form ref={formRef} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
@@ -752,16 +789,26 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
           </div>
           <div className="prompt-box-actions">
             <ModelSelector state={state} />
-            {busy ? (
-              <button className="icon-button stop-button" type="button" disabled={state.stopping} onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
+            {busy && !hasDraft ? (
+              <button
+                className="icon-button stop-button"
+                type="button"
+                disabled={state.stopping}
+                onClick={() => {
+                  state.stop();
+                  field.current?.focus();
+                }}
+                title={stopTitle}
+                aria-label={t("chat.stop")}
+                aria-keyshortcuts="Escape"
+              >
                 {state.stopping ? <Spinner size="sm" /> : <Stop size="sm" />}
               </button>
-            ) : null}
-            {!busy || hasDraft ? (
-              <button className={`icon-button send-button${busy ? " queue-send-button" : ""}`} type="submit" disabled={!hasDraft || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
+            ) : (
+              <button className="icon-button send-button" type="submit" disabled={!hasDraft || sending || blocked} title={sendTitle} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
                 {sending ? <Spinner size="sm" /> : busy ? <CornerDownRight size="sm" /> : <ArrowUp size="sm" />}
               </button>
-            ) : null}
+            )}
           </div>
         </div>
       </form>
@@ -1243,12 +1290,13 @@ function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; on
  * Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (into the turn when
  * the agent `steers`, else stopping it) or remove.
  */
-function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
+function MessageQueue({ items, steers, shortcut, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; shortcut: string; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
   if (!items.length) return null;
   return (
     <div className="message-queue message-queue-tray" aria-label={t("chat.queue")}>
-      {items.map((item) => {
+      {items.map((item, index) => {
         const attachmentCount = (item.images?.length ?? 0) + (item.files?.length ?? 0) + (item.folders?.length ?? 0);
+        const sendNowBase = t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle");
         return (
           <div key={item.id} className="message-queue-row">
             <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />
@@ -1256,17 +1304,24 @@ function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: C
               {item.text}
             </span>
             {attachmentCount > 0 ? <span className="message-queue-badge">{t("chat.queueAttachments", { count: attachmentCount })}</span> : null}
-            <div className="message-queue-actions">
-              {/* Files can't go back into the box, so one with files is removed and sent again instead. */}
-              <button type="button" disabled={attachmentCount > 0} onClick={() => onEdit(item)} title={attachmentCount > 0 ? t("chat.queueEditPictures") : t("chat.queueEdit")} aria-label={t("chat.queueEdit")}>
-                <Pencil size="xs" />
-              </button>
-              <button type="button" onClick={() => onSendNow(item.id)} title={t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle")}>
+            <div className="message-queue-controls">
+              <div className="message-queue-actions">
+                {/* Files can't go back into the box, so one with files is removed and sent again instead. */}
+                <button type="button" disabled={attachmentCount > 0} onClick={() => onEdit(item)} title={attachmentCount > 0 ? t("chat.queueEditPictures") : t("chat.queueEdit")} aria-label={t("chat.queueEdit")}>
+                  <Pencil size="xs" />
+                </button>
+                <button type="button" onClick={() => onRemove(item.id)} title={t("chat.queueRemove")} aria-label={t("chat.queueRemove")}>
+                  <Trash2 size="xs" />
+                </button>
+              </div>
+              <button
+                type="button"
+                className="message-queue-send-now"
+                onClick={() => onSendNow(item.id)}
+                title={index === 0 ? `${sendNowBase} (${shortcut})` : sendNowBase}
+              >
                 <CornerDownRight size="xs" />
                 <span>{t(steers ? "chat.queueSteer" : "chat.queueStopAndSend")}</span>
-              </button>
-              <button type="button" onClick={() => onRemove(item.id)} title={t("chat.queueRemove")} aria-label={t("chat.queueRemove")}>
-                <Trash2 size="xs" />
               </button>
             </div>
           </div>

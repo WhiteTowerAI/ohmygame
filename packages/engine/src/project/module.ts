@@ -14,10 +14,10 @@ import { fileContentType, isSafeMedia, serveFile, streamFile } from "../core/fil
 import { expandTilde, isInsidePath, isWithinPath, nameProblem, samePath, shellPath, userHome } from "../core/relative.ts";
 import { checkpointObject } from "../chat/checkpoints.ts";
 import type { EngineModule } from "../core/module.ts";
-import { MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
+import { listProjectDir, MAX_FILES, projectAssets, projectFiles } from "./contents.ts";
 import { ProjectWatch } from "./watch.ts";
 import { fileEntries, hasRenameConflict, insideProjectFile } from "./edit.ts";
-import { gitEntries } from "./git.ts";
+import { gitEntries, gitIgnored } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
 import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, startFrom, streamTempArchive } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
@@ -163,28 +163,28 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     // and the like; with checkpoint+side, the safe media object kept for a turn's diff; with for=plugin, as a plugin's
     // page reads them (no chat pictures or checkpoints).
     route("files", async (url, response, request) => {
+      const headOnly = request?.method === "HEAD";
+      const notFound = (message: string, noStore = false) => {
+        const body = Buffer.from(message);
+        response.writeHead(404, {
+          "content-type": "text/plain; charset=utf-8",
+          "content-length": body.length,
+          ...(noStore ? { "cache-control": "no-store" } : {}),
+        });
+        response.end(headOnly ? undefined : body);
+      };
       const root = url.searchParams.get("root") ?? "";
       const file = url.searchParams.get("path") ?? "";
       const known = root ? (await registry.has(root)) && existsSync(path.join(root, PROJECT_FILE)) : false;
-      if (!known) {
-        response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
-        response.end("Not a known project");
-        return;
-      }
+      if (!known) return notFound("Not a known project");
       const checkpoint = url.searchParams.get("checkpoint");
       if (checkpoint !== null) {
         const side = url.searchParams.get("side");
         if (url.searchParams.get("for") === "plugin" || !isSafeMedia(file) || (side !== "before" && side !== "after")) {
-          response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-          response.end("Not found");
-          return;
+          return notFound("Not found", true);
         }
         const kept = await checkpointObject(root, checkpoint, file, side);
-        if (!kept) {
-          response.writeHead(404, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
-          response.end("Not found");
-          return;
-        }
+        if (!kept) return notFound("Not found", true);
         await streamFile(kept.file, kept.size, fileContentType(file), response, request, {
           "cache-control": "private, immutable",
           "x-content-type-options": "nosniff",
@@ -908,20 +908,40 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         name: "project_files",
         command: ["project", "files"],
         summary: "List the project's files",
-        description: `The files of the project, folder by folder, with sizes. Leaves out .git, node_modules, dist, .vite and .ohmygame (the engine's own work); at most ${MAX_FILES}.`,
+        description: `The files of the project, folder by folder, with sizes. Leaves out .git, node_modules, root dist, .vite and .ohmygame (the engine's own work) by default; at most ${MAX_FILES}. With --dir, lists the direct children of one folder inside the project (including hidden or ignored folders, except .ohmygame/chats).`,
         risk: "read",
         scope: "project",
-        input: Type.Object({}),
-        async run(_input, context) {
+        input: Type.Object({
+          dir: Type.Optional(Type.String({ minLength: 1, description: "List direct children of one folder inside the project, including hidden folders such as dist, node_modules or .ohmygame" })),
+        }),
+        async run(input, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const { files, folders, truncated } = await projectFiles(root);
           watching.watch(root);
+          if (input.dir !== undefined) {
+            const { dir, files, folders, truncated } = await listProjectDir(root, input.dir);
+            const lines = [
+              ...folders.slice(0, 300).map((folder) => `${folder}/`),
+              ...files.slice(0, Math.max(0, 300 - folders.length)).map((file) => `${file.path}  ${formatBytes(file.size)}`),
+            ];
+            const total = folders.length + files.length;
+            const more = total - lines.length;
+            const text = total
+              ? [...lines, ...(more ? [`… and ${more} more`] : []), ...(truncated ? [`Stopped at ${MAX_FILES} items.`] : [])].join("\n")
+              : "Empty folder.";
+            return { text, data: { root, dir, files, folders, truncated } };
+          }
+          const [{ files, folders, hidden, truncated }, gitIgnoredSet] = await Promise.all([projectFiles(root), gitIgnored(root)]);
+          const hiddenPrefixes = hidden.map((entry) => entry.path);
+          const underHidden = (candidate: string) => hiddenPrefixes.some((prefix) => candidate === prefix || candidate.startsWith(`${prefix}/`));
+          const ignored = gitIgnoredSet
+            ? [...gitIgnoredSet].filter((entry) => !underHidden(entry)).sort()
+            : [];
           const shown = files.slice(0, 300).map((file) => `${file.path}  ${formatBytes(file.size)}`);
           const more = files.length - shown.length;
           const text = files.length
             ? [...shown, ...(more ? [`… and ${more} more`] : []), ...(truncated ? [`Stopped at ${MAX_FILES} files.`] : [])].join("\n")
             : "No files yet.";
-          return { text, data: { root, files, folders, truncated } };
+          return { text, data: { root, files, folders, hidden, ...(ignored.length ? { ignored } : {}), truncated } };
         },
       }),
     );

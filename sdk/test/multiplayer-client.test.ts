@@ -4,7 +4,7 @@ import { init, isOhMyGameError, OhMyGameError, shareUrl } from "@ohmygame/game-s
 import { createMultiplayerClient, MultiplayerClient, Smoother } from "@ohmygame/game-sdk/multiplayer";
 import { ROOM_MESSAGES_PER_SECOND, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { TickClock, TickPacer } from "../game-sdk/src/pacing.js";
-import { OWNER_DIRECT_INTERVAL_MS, OwnerSession } from "../game-sdk/src/owner.js";
+import { OWNER_DIRECT_INTERVAL_MS, OWNER_P2P_KEEPALIVE_MS, OwnerSession } from "../game-sdk/src/owner.js";
 import { DEFAULT_ICE_SERVERS, P2P_CONNECT_TIMEOUT_MS, P2P_MAX_PLAYERS, P2P_RETRY_MS, PeerMesh } from "../game-sdk/src/peers.js";
 import { FakePeerConnection } from "./fake-peer-connection.js";
 
@@ -529,6 +529,39 @@ describe("smoothing other players between updates", () => {
     smoother.delete("b");
     expect(smoother.get("b", 0)).toBeUndefined();
   });
+
+  it("adapts interpolation delay to jittery arrivals unless delayMs is fixed", () => {
+    const adaptive = new Smoother({ intervalMs: 50 });
+    const fixed = new Smoother({ intervalMs: 50, delayMs: 50 });
+    // Feed jittery arrival gaps (alternating 20 ms and 80 ms around a 50 ms tick).
+    let at = 0;
+    for (let i = 0; i < 12; i++) {
+      const x = i * 5;
+      adaptive.push("p", { x }, at);
+      fixed.push("p", { x }, at);
+      at += i % 2 === 0 ? 20 : 80;
+    }
+    const lastAt = at - 80; // last pushed sample timestamp (i = 11 -> x = 55)
+    // 65 ms after the last sample (a 15 ms late packet): fixed delay (50 ms) runs dry and extrapolates past 55,
+    // while the adaptive smoother stays inside the buffered history without overshooting.
+    expect(fixed.get("p", lastAt + 65)!.x).toBeGreaterThan(55);
+    expect(adaptive.get("p", lastAt + 65)!.x).toBeLessThanOrEqual(55);
+
+    // Increasing adaptive delay must never move forward-frame interpolation time backwards.
+    const mono = new Smoother({ intervalMs: 50 });
+    const arrivals = [0, 50, 100, 150, 200, 215, 310, 325, 420, 435, 530, 545, 640];
+    let nextArrival = 0;
+    let prev = -Infinity;
+    for (let frame = 0; frame <= 650; frame += 16) {
+      while (nextArrival < arrivals.length && arrivals[nextArrival]! <= frame) {
+        const at = arrivals[nextArrival++]!;
+        mono.push("m", { x: at }, at);
+      }
+      const value = mono.get("m", frame)!.x;
+      expect(value).toBeGreaterThanOrEqual(prev);
+      prev = value;
+    }
+  });
 });
 
 describe("timing sends to the service's tick", () => {
@@ -670,6 +703,149 @@ describe("owner rooms connected straight between pages", () => {
     }
   });
 
+  it("throttles server flushes to keepalive when all peers are open, wakes on drop, and skips stale frames", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", "Date"] });
+    try {
+      vi.setSystemTime(0);
+      let allOpen = true;
+      let shows = 0;
+      const sent: unknown[] = [];
+      const direct: unknown[] = [];
+      const owner = new OwnerSession({
+        send: (type, value) => sent.push({ type, value }),
+        sendDirect: (packet) => direct.push(packet),
+        allPeersOpen: () => allOpen,
+        show: () => { shows++; },
+        playerId: () => "me",
+        tickMs: () => 50,
+        clock: new TickClock(() => 50),
+      });
+      owner.sync({ round: 1, players: { b: { x: 0 } }, shared: {}, seqs: { b: 1 } });
+      shows = 0;
+      // Direct update from b advances version to 5; an older server frame (seq 4) must not trigger show().
+      owner.direct("b", { round: 1, seq: 5, state: { x: 5 } });
+      expect(shows).toBe(1);
+      owner.frame({ round: 1, players: { b: { set: { x: 4 }, seq: 4 } } });
+      expect(shows).toBe(1);
+
+      // Continuously changing own state over 600 ms while all peers are open:
+      // direct WebRTC gets ~18 updates (every 33 ms), while server gets only the initial flush (throttled to 1000 ms keepalive).
+      for (let t = 0; t < 600; t += 20) {
+        owner.setState({ x: t });
+        vi.advanceTimersByTime(20);
+      }
+      expect(direct.length).toBeGreaterThanOrEqual(15);
+      expect(sent).toHaveLength(1);
+
+      // Once a peer drops, wakeServer() cancels the keepalive wait and immediately flushes to the server.
+      allOpen = false;
+      owner.wakeServer();
+      expect(sent).toHaveLength(2);
+      // After another keepalive window with allOpen=true, server gets a keepalive flush.
+      allOpen = true;
+      owner.setState({ x: 999 });
+      vi.advanceTimersByTime(OWNER_P2P_KEEPALIVE_MS + 50);
+      expect(sent).toHaveLength(3);
+
+      // Start a fresh keepalive window at x=100, then revert (100 -> 1 -> 100, plus transient key) within the
+      // keepalive window with the final direct packet lost: wakeServer must still reconcile peers.
+      owner.setState({ x: 100 });
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      const baseCount = sent.length;
+      const peer = new OwnerSession({
+        send: () => {},
+        show: () => {},
+        playerId: () => "b",
+        tickMs: () => 50,
+        clock: new TickClock(() => 50),
+      });
+      peer.sync({ round: 1, players: { me: { x: 100 } }, shared: {}, seqs: { me: (sent.at(-1) as { value: { seq: number } }).value.seq } });
+      owner.setState({ x: 1, tmp: true });
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      expect(sent).toHaveLength(baseCount); // still throttled inside keepalive window
+      peer.direct("me", direct.at(-1));
+      expect(peer.game().players.me).toEqual({ x: 1, tmp: true });
+      owner.setState({ x: 100 }); // reverts to `sent`, direct packet intentionally dropped
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      allOpen = false;
+      owner.wakeServer();
+      expect(sent).toHaveLength(baseCount + 1);
+      peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
+      expect(peer.game().players.me).toEqual({ x: 100 });
+
+      // Empty-intermediate revert ({x:100} -> {} -> {x:100}) with final direct lost also reconciles peer back to {x:100}.
+      allOpen = true;
+      owner.setState({ x: 101 }); // fresh keepalive window
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
+      owner.setState({});
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      peer.direct("me", direct.at(-1));
+      expect(peer.game().players.me).toEqual({});
+      owner.setState({ x: 101 }); // reverts back to sent, direct dropped
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      allOpen = false;
+      owner.wakeServer();
+      peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
+      expect(peer.game().players.me).toEqual({ x: 101 });
+
+      // 64 server-held keys + 1 direct-only key cleared to {} chunks deletes <= 64 across consecutive ticks.
+      allOpen = true;
+      const base64 = Object.fromEntries(Array.from({ length: 64 }, (_, i) => [`s${i}`, i]));
+      owner.setState(base64);
+      vi.advanceTimersByTime(OWNER_P2P_KEEPALIVE_MS + 50);
+      peer.frame({ round: 1, players: { me: (sent.at(-1) as { value: unknown }).value } });
+      const beforeChunk = sent.length;
+      owner.setState({ extra: true });
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      peer.direct("me", direct.at(-1));
+      owner.setState({}); // 65 total deletes (64 from sent + 1 from directExtraKeys)
+      vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      allOpen = false;
+      owner.wakeServer();
+      vi.advanceTimersByTime(150);
+      const chunkPatches = sent.slice(beforeChunk) as { value: { delete?: string[]; seq: number } }[];
+      expect(chunkPatches.length).toBeGreaterThanOrEqual(2);
+      for (const entry of chunkPatches) {
+        expect(entry.value.delete?.length ?? 0).toBeLessThanOrEqual(64);
+        peer.frame({ round: 1, players: { me: entry.value } });
+      }
+      expect(peer.game().players.me).toEqual({});
+
+      // Many transient keys across a keepalive window flush before exceeding the 64-key OwnerPatch delete cap.
+      allOpen = true;
+      const beforeBurst = sent.length;
+      for (let i = 0; i < 70; i++) {
+        owner.setState({ [`k${i}`]: i });
+        vi.advanceTimersByTime(OWNER_DIRECT_INTERVAL_MS + 5);
+      }
+      owner.setState({ done: true });
+      vi.advanceTimersByTime(OWNER_P2P_KEEPALIVE_MS + 50);
+      for (const entry of sent.slice(beforeBurst) as { value: { delete?: string[] } }[]) {
+        expect(entry.value.delete?.length ?? 0).toBeLessThanOrEqual(64);
+      }
+
+      // A single update with no open peers sends to the server exactly once (no duplicate resend).
+      const noPeerSent: unknown[] = [];
+      const solo = new OwnerSession({
+        send: (type, value) => noPeerSent.push({ type, value }),
+        sendDirect: () => {},
+        hasOpenPeers: () => false,
+        allPeersOpen: () => false,
+        show: () => {},
+        playerId: () => "me",
+        tickMs: () => 50,
+        clock: new TickClock(() => 50),
+      });
+      solo.sync({ round: 1, players: {}, shared: {} });
+      solo.setState({ x: 1 });
+      vi.advanceTimersByTime(250);
+      expect(noPeerSent).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("connects two pages, the lower ID offering, and passes packets both ways", async () => {
     FakePeerConnection.reset();
     const got: { to: string; channel: string; from: string; packet: unknown }[] = [];
@@ -690,6 +866,8 @@ describe("owner rooms connected straight between pages", () => {
     a.update(["a", "b"]);
     expect(a.status()).toEqual({ b: "connecting" });
     await vi.waitFor(() => expect([a.status(), b.status()]).toEqual([{ b: "open" }, { a: "open" }]));
+    expect(a.allOpen).toBe(true);
+    expect(b.allOpen).toBe(true);
     const [offer] = [...FakePeerConnection.all.values()];
     expect(offer!.configuration.iceServers).toEqual(DEFAULT_ICE_SERVERS);
     a.sendState({ round: 1, seq: 1, state: { x: 1 } });
@@ -701,7 +879,9 @@ describe("owner rooms connected straight between pages", () => {
     // forgets the player once its own room shows them gone.
     a.update(["a"]);
     expect(a.status()).toEqual({});
+    expect(a.allOpen).toBe(false);
     await vi.waitFor(() => expect(b.status()).toEqual({ a: "failed" }));
+    expect(b.allOpen).toBe(false);
     b.update(["b"]);
     expect(b.status()).toEqual({});
     // Rooms larger than P2P_MAX_PLAYERS connect none.
@@ -730,13 +910,11 @@ describe("owner rooms connected straight between pages", () => {
       b.update(["a", "b"]);
       await vi.advanceTimersByTimeAsync(P2P_CONNECT_TIMEOUT_MS + 10);
       expect([a.status(), b.status()]).toEqual([{ b: "failed" }, { a: "failed" }]);
-      // Not before the retry time; then the offering page tries again.
+      // Not before the retry time; then the offering page retries automatically without extra update() polling.
       a.update(["a", "b"]);
       expect(a.status()).toEqual({ b: "failed" });
       FakePeerConnection.reachable = true;
-      await vi.advanceTimersByTimeAsync(P2P_RETRY_MS);
-      a.update(["a", "b"]);
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(P2P_RETRY_MS + 500);
       expect([a.status(), b.status()]).toEqual([{ b: "open" }, { a: "open" }]);
     } finally {
       vi.useRealTimers();

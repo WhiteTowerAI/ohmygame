@@ -4,6 +4,7 @@ import { navigate } from "../app.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
+import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX } from "../game-frame.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
@@ -12,12 +13,13 @@ import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, Messag
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
-import { useMediaThumbnail } from "../media-thumbnails.ts";
+import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
 import type { useFileActions } from "./code-actions.tsx";
 import { intoProject } from "./media-picker.tsx";
 import { LARGE_MODEL_BYTES, ModelStill, viewable } from "./model-view.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
+import { ASSET_EXTENSIONS, isSupportedAsset } from "./project-refresh.ts";
 import { formatBytes } from "../format.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { filesInEntry } from "../pick.ts";
@@ -122,7 +124,7 @@ export function GamePanel({
         <div className="viewer-stage viewer-stage-fit">
           {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
           <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>
-            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <iframe ref={frame} key={reloads} className="preview-frame" src={preview} title={title} allow="autoplay; fullscreen; gamepad; clipboard-write" />)}
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} />)}
           </div>
         </div>
         {picking ? (
@@ -269,6 +271,31 @@ function GameError({
   );
 }
 
+/** Browser game preview iframe: hides the unstyled document until `load` so project switches and reloads never flash white. */
+function IframeGamePreview({ frame, url, reload, title }: { frame: RefObject<HTMLIFrameElement | null>; url: string; reload: number; title: string }) {
+  const loadKey = `${url}#${reload}`;
+  const [loadedKey, setLoadedKey] = useState<string>();
+  const ready = loadedKey === loadKey;
+  useEffect(() => {
+    if (ready) return;
+    const timer = setTimeout(() => setLoadedKey(loadKey), 1500);
+    return () => clearTimeout(timer);
+  }, [loadKey, ready]);
+  return (
+    <iframe
+      ref={frame}
+      key={loadKey}
+      className={`preview-frame${ready ? "" : " is-loading"}`}
+      src={url}
+      title={title}
+      sandbox={GAME_IFRAME_SANDBOX}
+      allow={GAME_IFRAME_ALLOW}
+      referrerPolicy="origin"
+      onLoad={() => setLoadedKey(loadKey)}
+    />
+  );
+}
+
 /** The game in the desktop shell: its own view over this box (native-game.tsx), a still of it while a menu covers it. */
 function NativeGamePreview({ url, reload, title }: { url: string; reload: number; title: string }) {
   const box = useRef<HTMLDivElement>(null);
@@ -282,25 +309,63 @@ function NativeGamePreview({ url, reload, title }: { url: string; reload: number
 
 /** A playtest's outcome in a few words, and how it reads. */
 function outcome(playtest: Playtest): { text: string; tone: string; problems: string[] } {
-  const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => line.startsWith("error"))];
+  const problems = [...(playtest.errors ?? []), ...(playtest.failedRequests ?? []), ...(playtest.console ?? []).filter((line) => /^(?:player \d+:\s*)?error(?::|\b)/i.test(line))];
   if (playtest.incomplete) return { text: t("playtest.incomplete"), tone: "", problems };
   if (playtest.stoppedAt) return { text: t("playtest.stopped"), tone: "is-danger", problems };
   if (problems.length) return { text: t(problems.length === 1 ? "playtest.oneError" : "playtest.errors", { count: problems.length }), tone: "is-danger", problems };
   return { text: t("playtest.clean"), tone: "is-success", problems };
 }
 
+/** Playtest recording player with explicit decoder teardown, foreground priority, and pause when hidden. */
+function PlaytestVideo({ src, poster, visible }: { src: string; poster?: string; visible: boolean }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  useVideoLifecycle(videoRef, src);
+  useForegroundVideo(visible && playing);
+  useEffect(() => {
+    if (!visible) videoRef.current?.pause();
+  }, [visible]);
+
+  return (
+    <video
+      key={src}
+      ref={videoRef}
+      className="playtest-video"
+      src={src}
+      poster={poster}
+      controls
+      playsInline
+      preload="metadata"
+      aria-label={t("playtest.recording")}
+      onPlay={() => setPlaying(true)}
+      onPause={() => setPlaying(false)}
+      onEnded={() => setPlaying(false)}
+    />
+  );
+}
+
 /**
  * The playtests kept, newest first: the one chosen with all its screenshots and its recording. An AI playtest is often
- * several runs of `omg play`, so each can be looked at; a new one is shown as it comes.
+ * several runs of `omg play`, so each can be looked at; a new one is shown unless the person explicitly selected an older run.
  */
-export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onAsk }: { root: string; playtests: Playtest[] | undefined; error?: string; playing: boolean; onPlaytest: () => void; onAsk: () => void }) {
+export function PlaytestPanel({
+  root,
+  playtests,
+  error,
+  playing,
+  visible = true,
+  onPlaytest,
+  onAsk,
+}: {
+  root: string;
+  playtests: Playtest[] | undefined;
+  error?: string;
+  playing: boolean;
+  visible?: boolean;
+  onPlaytest: () => void;
+  onAsk: () => void;
+}) {
   const [chosen, setChosen] = useState<string>();
-  const newest = playtests?.[0]?.at;
-  const [seen, setSeen] = useState(newest);
-  if (newest !== seen) {
-    setSeen(newest);
-    setChosen(undefined);
-  }
   if (playtests === undefined) return null;
   // AI playtest: the chat's agent plays it, as the game toolbar's button asks; the quick check needs no agent.
   const ask = (
@@ -313,7 +378,8 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
       {t("playtest.quick")}
     </Button>
   );
-  const playtest = playtests.find((each) => each.at === chosen) ?? playtests[0];
+  const keyOf = (each: Playtest) => each.folder ?? each.at;
+  const playtest = (chosen ? playtests.find((each) => keyOf(each) === chosen || each.at === chosen) : undefined) ?? playtests[0];
   if (!playtest)
     return (
       <Empty
@@ -339,9 +405,9 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
           <Select
             size="sm"
             label={t("playtest.runs")}
-            value={playtest.at}
-            onChange={setChosen}
-            options={playtests.map((each) => ({ value: each.at, label: t(each.screenshots.length === 1 ? "playtest.runOne" : "playtest.run", { time: ago(each.at), count: each.screenshots.length, outcome: outcome(each).text }) }))}
+            value={keyOf(playtest)}
+            onChange={(value) => setChosen(value === (playtests[0] ? keyOf(playtests[0]) : undefined) ? undefined : value)}
+            options={playtests.map((each) => ({ value: keyOf(each), label: t(each.screenshots.length === 1 ? "playtest.runOne" : "playtest.run", { time: ago(each.at), count: each.screenshots.length, outcome: outcome(each).text }) }))}
           />
         ) : (
           <strong>{t("playtest.last")}</strong>
@@ -356,8 +422,12 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
       </div>
       {error && <p className="playtest-problems is-danger">{error}</p>}
       {playtest.video && (
-        // A playtest has no sound, so nothing to caption.
-        <video key={playtest.video} className="playtest-video" src={fileUrl(root, playtest.video)} controls muted playsInline aria-label={t("playtest.recording")} />
+        <PlaytestVideo
+          key={playtest.video}
+          src={fileUrl(root, playtest.video)}
+          poster={playtest.screenshots.length ? fileUrl(root, playtest.screenshots.at(-1)!) : undefined}
+          visible={visible}
+        />
       )}
       <div className="playtest-shots">
         {playtest.screenshots.map((shot) => (
@@ -406,14 +476,8 @@ function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
 
 /** `cover` is the card's picture: a chosen one is an asset here, marked and with a menu to go back to the playtest's. */
 const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
-/** Extensions `project_assets` recognizes, so every imported file appears in the list. */
-const ASSET_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "glb", "gltf", "fbx", "obj"]);
 const ASSET_ACCEPT = [...ASSET_EXTENSIONS].map((ext) => `.${ext}`).join(",");
 const MAX_IMPORT_BATCH = 50;
-const isSupportedAsset = (name: string) => {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && ASSET_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
-};
 
 const IS_MAC = /Mac/.test(navigator.platform);
 
@@ -803,23 +867,29 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
     });
   };
   // Kinds and sources the project actually has; with only one, there's nothing to pick.
-  const kinds = assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : [];
+  const kinds = useMemo(() => (assets ? KINDS.filter((each) => assets.some((asset) => asset.kind === each)) : []), [assets]);
   const shownKind = kinds.includes(kind as Asset["kind"]) ? kind : "all";
-  const sources = assets ? ASSET_SOURCES.filter((each) => assets.some((asset) => assetSourceOf(asset) === each)) : [];
+  const sources = useMemo(() => (assets ? ASSET_SOURCES.filter((each) => assets.some((asset) => assetSourceOf(asset) === each)) : []), [assets]);
   const shownSource: "all" | AssetSource = source !== "all" && sources.includes(source) ? source : "all";
   const words = query.trim().toLowerCase();
-  const now = Date.now();
-  const narrowed = assets
-    ? assets.filter(
-        (asset) =>
-          (shownSource === "all" || assetSourceOf(asset) === shownSource) &&
-          matchesAssetTime(asset.modifiedAt, timeRange, now) &&
-          (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)),
-      )
-    : [];
-  const shown = sortAssets(shownKind === "all" ? narrowed : narrowed.filter((asset) => asset.kind === shownKind), sort);
-  const inGameAssets = shown.filter((asset) => asset.inGame);
-  const generatedAssets = shown.filter((asset) => !asset.inGame);
+  const { narrowed, shown, inGameAssets, generatedAssets } = useMemo(() => {
+    if (!assets) return { narrowed: [] as Asset[], shown: [] as Asset[], inGameAssets: [] as Asset[], generatedAssets: [] as Asset[] };
+    const now = Date.now();
+    const filtered = assets.filter(
+      (asset) =>
+        (shownSource === "all" || assetSourceOf(asset) === shownSource) &&
+        matchesAssetTime(asset.modifiedAt, timeRange, now) &&
+        (!words || asset.path.toLowerCase().includes(words) || !!asset.prompt?.toLowerCase().includes(words)),
+    );
+    const sorted = sortAssets(shownKind === "all" ? filtered : filtered.filter((asset) => asset.kind === shownKind), sort);
+    const inGame: Asset[] = [];
+    const generated: Asset[] = [];
+    for (const asset of sorted) {
+      if (asset.inGame) inGame.push(asset);
+      else generated.push(asset);
+    }
+    return { narrowed: filtered, shown: sorted, inGameAssets: inGame, generatedAssets: generated };
+  }, [assets, shownSource, timeRange, words, shownKind, sort]);
   const hasActiveFilters = shownKind !== "all" || shownSource !== "all" || timeRange !== "all" || words.length > 0;
   const clearFilters = () => {
     setKind("all");

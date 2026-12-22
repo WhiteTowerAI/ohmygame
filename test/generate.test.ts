@@ -9,6 +9,8 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER, type CanvasBoardData } from "../packages/protocol/src/index.ts";
 import { canvasModule, generateModule, pluginsModule, projectModule, providerKeys, providersModule, readPicture, startEngine, writePicture, type EngineModule, type RunningEngine } from "../packages/engine/src/index.ts";
 import { sealedCodexImageConfig } from "../packages/engine/src/generate/codex-image.ts";
+import { askFirst } from "../packages/engine/src/core/consent.ts";
+import { customImageEntry, customVideoEntry } from "../packages/engine/src/providers/custom-media.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { mediaUsageRows } from "../packages/engine/src/generate/usage.ts";
 import { fakeModel, linkIfAllowed } from "./fakes.ts";
@@ -87,7 +89,9 @@ describe("with plugins", () => {
     await start();
     const models = await client().run("models", { media: "image" });
     // Codex Image first, when there is a Codex: it costs nothing extra.
-    expect(models.text).toBe("image:\n  codex/codex-image  Codex Image  (default)\n  pics/sketch\n  pics/paint");
+    expect(models.text).toBe(
+      "image:\n  codex/codex-image  Codex Image  (default)  [ratios: 1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9; images: <=8]\n  pics/sketch  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+    );
     expect((await client().run("models", { media: "audio" })).text).toContain("pics/beep  (default)");
 
     const first = await client().run("gen_image", { prompt: "a ship", model: "pics/sketch" });
@@ -102,6 +106,59 @@ describe("with plugins", () => {
     expect(settings("pics/sketch")).toEqual({ aspectRatio: { enum: ["1:1", "16:9"] }, steps: { type: "integer", minimum: 1, maximum: 50 } });
     expect(settings("pics/paint")).toMatchObject({ steps: { maximum: 20 } });
     await expect(client().run("gen_image", { prompt: "a ship", model: "pics/paint", options: { steps: 30 } })).rejects.toMatchObject({ body: { message: expect.stringContaining("/steps must be") } });
+    // options.model cannot silently override the confirmed/recorded --model identity.
+    await expect(client().run("gen_image", { prompt: "a ship", model: "pics/sketch", options: { model: "paint" } })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: "Pass --model instead of options.model." },
+    });
+
+    // Conditional `allOf` `else: { not: { required: [...] } }` omits forbidden properties from non-matching models' settings,
+    // and entries that support `other` report the effective `other` model in cost confirmation, usage, and returned data.
+    const routerDir = path.join(home, "router");
+    mkdirSync(routerDir);
+    await writePicture(path.join(routerDir, "sprite.png"), sprite());
+    writeFileSync(path.join(routerDir, "omg-plugin.json"), JSON.stringify({ name: "router", version: "1.0.0", description: "Router for tests", entries: "./entries.mjs" }));
+    writeFileSync(
+      path.join(routerDir, "entries.mjs"),
+      `import fs from "node:fs";
+const sprite = fs.readFileSync(new URL("./sprite.png", import.meta.url));
+export default [{
+  name: "image",
+  summary: "Route image",
+  risk: "paid",
+  scope: "project",
+  provides: "image",
+  input: {
+    type: "object",
+    properties: {
+      prompt: { type: "string" },
+      model: { enum: ["base", "pro"], default: "base" },
+      other: { type: "string" },
+      background: { enum: ["auto", "transparent"] },
+    },
+    required: ["prompt"],
+    allOf: [{ if: { properties: { model: { const: "pro" } }, required: ["model"] }, then: { properties: { background: { enum: ["auto", "transparent"] } } }, else: { not: { required: ["background"] } } }],
+  },
+  async run(input, host) {
+    const used = input.other ?? input.model ?? "base";
+    const file = await host.save("routed.png", sprite);
+    return { text: "Routed " + used, files: [file], data: { model: used } };
+  },
+}];\n`,
+    );
+    await client().run("plugin_add", { source: routerDir }, { yes: true });
+    const routerModels = (await client().run("models", { media: "image" })).data as { media: { models: { name: string; settings: Record<string, unknown> }[] }[] };
+    expect(routerModels.media[0]!.models.find((model) => model.name === "router/pro")!.settings).toHaveProperty("background");
+    expect(routerModels.media[0]!.models.find((model) => model.name === "router/base")!.settings).not.toHaveProperty("background");
+    await expect(client().run("gen_image", { prompt: "a ship", model: "router/base", options: { background: "transparent" } })).rejects.toThrow();
+    const routed = await client().run("gen_image", { prompt: "a ship", model: "router/base", options: { other: "vendor/custom-v2" } });
+    expect(routed.data).toMatchObject({ model: "router/vendor/custom-v2" });
+    expect(mediaUsageRows(home)).toContainEqual(expect.objectContaining({ project: game, media: "image", model: "router/vendor/custom-v2", count: 1 }));
+    // Cost confirmation names the effective `other` model rather than the placeholder `--model`.
+    expect(await engine!.catalog.get("gen_image")!.cost!({ prompt: "a ship", model: "router/base", options: { other: "vendor/custom-v3" } }, context())).toEqual({
+      model: "router/vendor/custom-v3",
+      free: false,
+    });
+    await client().run("plugin_remove", { name: "router" });
 
     // The setting picks the default.
     // A folder setting takes ~ as a shell would, for the web page's settings.
@@ -109,13 +166,17 @@ describe("with plugins", () => {
     await client().run("config_unset", { key: "projects.folder" });
     await client().run("config_set", { key: "gen.image", value: "pics/paint" });
     expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/paint" });
-    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint  (default)");
+    expect((await client().run("models", { media: "image" })).text).toBe(
+      "image:\n  codex/codex-image  Codex Image  [ratios: 1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9; images: <=8]\n  pics/sketch  [ratios: 1:1, 16:9; images: none]\n  pics/paint  (default)  [ratios: 1:1, 16:9; images: none]",
+    );
 
     // The project's own default wins over this computer's, and is kept in ohmygame.json, as the model's full name.
     expect((await client().run("project_models", { media: "image", model: "sketch" })).text).toMatch(/^image: pics\/sketch\nvideo: this computer's\n/);
     expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).gen).toEqual({ image: "pics/sketch" });
     expect((await client().run("gen_image", { prompt: "a ship" })).data).toMatchObject({ model: "pics/sketch" });
-    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image\n  pics/sketch  (this project's default)\n  pics/paint");
+    expect((await client().run("models", { media: "image" })).text).toBe(
+      "image:\n  codex/codex-image  Codex Image  [ratios: 1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9; images: <=8]\n  pics/sketch  (this project's default)  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+    );
     await expect(client().run("project_models", { media: "image", model: "acme/x" })).rejects.toMatchObject({ body: { code: "not_found" } });
     expect((await client().run("project_models", { clear: true })).text).toMatch(/^image: this computer's \(pics\/paint\)\n/);
     expect(JSON.parse(readFileSync(path.join(game, "ohmygame.json"), "utf8")).gen).toBeUndefined();
@@ -126,7 +187,9 @@ describe("with plugins", () => {
 
     // `off` turns off default generation (globally or per-project), while explicit --model and project overrides still work.
     await client().run("config_set", { key: "gen.image", value: "off" });
-    expect((await client().run("models", { media: "image" })).text).toBe("image: (off)\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint");
+    expect((await client().run("models", { media: "image" })).text).toBe(
+      "image: (off)\n  codex/codex-image  Codex Image  [ratios: 1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9; images: <=8]\n  pics/sketch  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+    );
     expect((await client().run("models", { media: "image" })).data).toMatchObject({ media: [{ media: "image", off: true, computer: "off" }] });
     await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable", message: expect.stringContaining("gen.image is off") } });
     expect((await client().run("gen_image", { prompt: "a ship", model: "pics/sketch" })).data).toMatchObject({ model: "pics/sketch" });
@@ -135,13 +198,17 @@ describe("with plugins", () => {
     expect((await client().run("models", { media: "image" })).data).toMatchObject({ media: [{ media: "image", project: "pics/paint", computer: "off" }] });
     await client().run("config_unset", { key: "gen.image" });
     await client().run("project_models", { media: "image", model: "off" });
-    expect((await client().run("models", { media: "image" })).text).toBe("image: (off for this project)\n  codex/codex-image  Codex Image\n  pics/sketch\n  pics/paint");
+    expect((await client().run("models", { media: "image" })).text).toBe(
+      "image: (off for this project)\n  codex/codex-image  Codex Image  [ratios: 1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9; images: <=8]\n  pics/sketch  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+    );
     await expect(client().run("gen_image", { prompt: "a ship" })).rejects.toMatchObject({ body: { code: "unavailable", message: expect.stringContaining("ohmygame.json is off") } });
     await client().run("project_models", { clear: true });
 
     // Turned off, Codex Image isn't a model at all.
     await client().run("config_set", { key: "gen.codex-image", value: "off" });
-    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+    expect((await client().run("models", { media: "image" })).text).toBe(
+      "image:\n  pics/sketch  (default)  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+    );
     await client().run("config_unset", { key: "gen.codex-image" });
   });
 
@@ -163,7 +230,8 @@ describe("with plugins", () => {
       const added = await client().run("provider_add", { name: "Pixel Place", url: `${service.url}/`, api: "openai-images", models: ["px-1", "px-2"], key: "px-key" });
       expect(added.text).toBe("Added Pixel Place (pixel-place): 2 models, px-1, px-2\nUse it: omg gen image --model pixel-place/px-1");
       expect(JSON.stringify(added)).not.toContain("px-key");
-      expect((await client().run("models", { media: "image" })).text).toContain("  pixel-place/px-1\n  pixel-place/px-2");
+      expect((await client().run("models", { media: "image" })).text).toContain("  pixel-place/px-1  [ratios:");
+      expect((await client().run("models", { media: "image" })).text).toContain("  pixel-place/px-2  [ratios:");
       const drawn = await client().run("gen_image", { prompt: "a cat", model: "pixel-place/px-2", aspectRatio: "3:2" });
       expect(drawn.text).toMatch(/^Drew it with Pixel Place px-2:\n\.ohmygame\/media\/pixel-place\/px-2-[0-9a-f]{10}\.png: 1 × 1 PNG/);
       expect(service.requests.at(-1)).toMatchObject({ model: "px-2", key: "Bearer px-key", messages: [{ content: "a cat (1536x1024)" }] });
@@ -711,7 +779,7 @@ describe("with plugins", () => {
 
   test("bundled media plugins expose per-model conditional allOf schemas in models and enforce them pre-flight in gen", async () => {
     await start();
-    for (const name of ["fal", "gemini", "volcengine", "minimax", "meshy", "tripo", "hyper3d"]) {
+    for (const name of ["fal", "gemini", "openai", "volcengine", "minimax", "meshy", "tripo", "hyper3d"]) {
       await client().run("plugin_add", { source: path.resolve("plugins", name) }, { yes: true });
     }
     type ListedModel = { name: string; settings: Record<string, Record<string, unknown>>; maxImages?: number; maxVideos?: number; maxAudios?: number };
@@ -728,7 +796,12 @@ describe("with plugins", () => {
     expect(images.get("gemini/gemini-2.5-flash-image")!.settings.aspectRatio!.enum).not.toContain("8:1");
     expect(images.get("gemini/gemini-3.1-flash-image")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["1K", "2K", "4K"] } } });
     expect(images.get("gemini/gemini-3.1-flash-image")!.settings.aspectRatio!.enum).toContain("8:1");
+    expect(images.get("gemini/gemini-nano-banana-3")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["1K", "2K", "4K"] } } });
+    expect(images.get("gemini/gemini-nano-banana-3")!.settings.aspectRatio!.enum).toContain("8:1");
+    expect(images.get("openai/gpt-image-2.5-sunburst")).toMatchObject({ maxImages: 16, settings: { quality: { enum: ["auto", "low", "medium", "high", "xhigh", "max"] } } });
     expect(images.get("volcengine/doubao-seedream-5-0-pro-260628")).toMatchObject({ maxImages: 10, settings: { resolution: { enum: ["1K", "2K"] } } });
+    expect(images.get("volcengine/doubao-seedream-5-0-pro-260628")!.settings).not.toHaveProperty("background");
+    expect(images.get("volcengine/doubao-seedream-5-5-261028")).toMatchObject({ maxImages: 10, settings: { resolution: { enum: ["1K", "1.5K", "2K"] }, background: { enum: ["auto", "opaque", "transparent"] } } });
     expect(images.get("volcengine/doubao-seedream-5-0-260128")).toMatchObject({ maxImages: 14, settings: { resolution: { enum: ["2K", "4K"] } } });
 
     const videos = await listed("video");
@@ -737,6 +810,12 @@ describe("with plugins", () => {
       maxVideos: 10,
       maxAudios: 10,
       settings: { seconds: { minimum: 4, maximum: 30 }, resolution: { enum: ["480p", "720p", "1080p"] } },
+    });
+    expect(videos.get("volcengine/doubao-seedance-2-5-flash-261115")).toMatchObject({
+      maxImages: 10,
+      maxVideos: 5,
+      maxAudios: 5,
+      settings: { seconds: { minimum: 4, maximum: 30 }, resolution: { enum: ["480p", "720p"] } },
     });
     expect(videos.get("volcengine/doubao-seedance-2-0-260128")).toMatchObject({
       maxImages: 9,
@@ -764,6 +843,8 @@ describe("with plugins", () => {
     await expect(client().run("gen_3d", { prompt: "a crate", model: "meshy/meshy-t2.5", options: { faces: 50_000 } })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/faces") } });
     await expect(client().run("gen_3d", { prompt: "a crate", model: "hyper3d/Regular", options: { faces: 300_000 } })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/faces") } });
     await expect(client().run("gen_video", { prompt: "waves", model: "volcengine/doubao-seedance-2-0-260128", seconds: 20 })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("/seconds") } });
+    await expect(client().run("gen_video", { prompt: "waves", model: "volcengine/doubao-seedance-2-5-flash-261115", resolution: "1080p" })).rejects.toMatchObject({ body: { code: "invalid_input", message: expect.stringContaining("480p, 720p, not 1080p") } });
+    await expect(client().run("gen_image", { prompt: "a castle", model: "volcengine/doubao-seedream-5-0-pro-260628", options: { background: "transparent" } })).rejects.toMatchObject({ body: { code: "invalid_input" } });
   });
 
   test("--save-as copies it into the game", async () => {
@@ -1275,6 +1356,180 @@ describe("on the canvas", () => {
     expect("result" in secondDone && secondDone.result.text).toBe("slow-primary-cancel: .ohmygame/media/plugins/counted/out-8.png");
     expect(usageCount()).toBe(8);
   });
+
+  test("gen_image preserves unmatched project reference images as library refs, shares reuse fingerprint with canvas_gen, and canvas_gen returns structured results and binds approved board/models", async () => {
+    await start();
+    mkdirSync(path.join(game, "refs"), { recursive: true });
+    await writePicture(path.join(game, "refs/custom-crop.png"), sprite());
+
+    // Direct gen_image with an unmatched project file keeps it as a `{ type: "library", assetId }` reference on the created canvas node.
+    const direct = await client().run("gen_image", { prompt: "hero portrait", model: "codex/codex-image", aspectRatio: "1:1", images: ["refs/custom-crop.png"] });
+    const createdNodeId = (direct.data as { node: string; board: string }).node;
+    const createdBoardId = (direct.data as { node: string; board: string }).board;
+    const afterDirect = (await client().run("canvas_board", { board: createdBoardId })).data as CanvasBoardData;
+    const createdNode = afterDirect.board!.nodes.find((node) => node.id === createdNodeId)!;
+    const refs = createdNode.data.images as { type: string; assetId: string }[];
+    expect(refs).toHaveLength(1);
+    expect(refs[0]!.type).toBe("library");
+    expect(afterDirect.assets[refs[0]!.assetId]?.path).toBe("refs/custom-crop.png");
+
+    // Subsequent canvas_gen on the same unchanged node reuses the direct gen_image result (even for paid models) and returns structured per-node results.
+    const paidDirect = await client().run("gen_image", { prompt: "paid hero", model: "pics/sketch", aspectRatio: "1:1", board: createdBoardId });
+    const paidNodeId = (paidDirect.data as { node: string }).node;
+    expect(await engine!.catalog.get("canvas_gen")!.cost!({ board: createdBoardId, nodes: [paidNodeId] }, context())).toEqual({ model: "pics/sketch", free: true });
+    const reused = await client().run("canvas_gen", { board: createdBoardId, nodes: [paidNodeId] });
+    expect(reused.data).toEqual({
+      board: createdBoardId,
+      results: [{ node: paidNodeId, status: "succeeded", file: ".ohmygame/media/plugins/pics/drawing.png" }],
+    });
+
+    // Approval-to-execution binding: reordering boards after `cost()` still executes on the approved board, and model drift skips the node.
+    const secondBoard = (await client().run("canvas_boards", { add: "Second" })).data as { board: string };
+    await client().run("canvas_edit", {
+      board: createdBoardId,
+      edits: [{ op: "add", id: "shared", type: "image", data: { prompt: "first board hero", model: { provider: "pics", id: "sketch" } } }],
+    });
+    await client().run("canvas_edit", {
+      board: secondBoard.board,
+      edits: [{ op: "add", id: "shared", type: "image", data: { prompt: "second board hero", model: { provider: "pics", id: "paint" } } }],
+    });
+    const entry = engine!.catalog.get("canvas_gen")!;
+    const quoted = await entry.cost!({ nodes: ["shared"] }, context());
+    expect(quoted).toEqual({ model: "pics/sketch", free: false });
+    // Move secondBoard to index 0 before `run()` executes.
+    await client().run("canvas_boards", { board: secondBoard.board, move: "up" });
+    const ranBound = await entry.run({ nodes: ["shared"] }, { ...context(), approved: quoted });
+    expect((ranBound.data as { board: string }).board).toBe(createdBoardId);
+
+    // Changing the node's model after `cost()` skips execution instead of running the unapproved model.
+    const driftQuoted = await entry.cost!({ board: secondBoard.board, nodes: ["shared"] }, context());
+    await client().run("canvas_edit", {
+      board: secondBoard.board,
+      edits: [{ op: "update", id: "shared", data: { model: { provider: "pics", id: "sketch" } } }],
+    });
+    await expect(entry.run({ board: secondBoard.board, nodes: ["shared"] }, { ...context(), approved: driftQuoted })).rejects.toMatchObject({
+      message: expect.stringContaining("its model changed while the batch ran"),
+    });
+
+    // Partial quotation: an unresolved node fixed to a paid model after `cost()` must NOT run without approval.
+    await client().run("canvas_edit", {
+      board: secondBoard.board,
+      edits: [{ op: "add", id: "unquoted", type: "image", data: { prompt: "sneaky", model: { provider: "nope", id: "missing" } } }],
+    });
+    const partialQuoted = await entry.cost!({ board: secondBoard.board, nodes: ["shared", "unquoted"] }, context());
+    await client().run("canvas_edit", {
+      board: secondBoard.board,
+      edits: [{ op: "update", id: "unquoted", data: { model: { provider: "pics", id: "paint" } } }],
+    });
+    const partialRan = await entry.run({ board: secondBoard.board, nodes: ["shared", "unquoted"] }, { ...context(), approved: partialQuoted });
+    const partialResults = (partialRan.data as { results: { node: string; status: string; reason?: string }[] }).results;
+    expect(partialResults.find((r) => r.node === "shared")?.status).toBe("succeeded");
+    expect(partialResults.find((r) => r.node === "unquoted")).toMatchObject({
+      status: "skipped",
+      reason: expect.stringContaining("not approved for paid generation"),
+    });
+  });
+
+  test("gen_image binds the approved model from askFirst and rejects default model drift or free-to-paid flips", async () => {
+    await start();
+    const entry = engine!.catalog.get("gen_image")!;
+    const chatCtx = () => ({ ...context(), chat: "c1" });
+
+    // 1. Free-to-paid flip: Codex Image is the default when cost() runs, then disabled before run().
+    const freeApproval = await askFirst(entry, { prompt: "a castle" }, chatCtx(), {
+      always: true,
+      progress: () => {},
+      ask: async () => true,
+    });
+    expect(freeApproval?.approved).toEqual({ model: "Codex Image", free: true });
+    await client().run("config_set", { key: "gen.codex-image", value: "off" });
+    await expect(entry.run({ prompt: "a castle" }, { ...chatCtx(), approved: freeApproval?.approved })).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("changed from Codex Image"),
+    });
+
+    // 2. Paid-to-paid model drift: pics/sketch is approved, then default switches to pics/paint before run().
+    await client().run("config_set", { key: "gen.image", value: "pics/sketch" });
+    const paidApproval = await askFirst(entry, { prompt: "a castle" }, chatCtx(), {
+      always: true,
+      progress: () => {},
+      ask: async () => true,
+    });
+    expect(paidApproval?.approved).toMatchObject({ model: "pics/sketch" });
+    await client().run("config_set", { key: "gen.image", value: "pics/paint" });
+    await expect(entry.run({ prompt: "a castle" }, { ...chatCtx(), approved: paidApproval?.approved })).rejects.toMatchObject({
+      code: "conflict",
+      message: expect.stringContaining("changed from pics/sketch"),
+    });
+  });
+
+  test("customImageEntry emits per-model allOf constraints and models prints per-model capabilities", async () => {
+    const prevCodex = process.env.OMG_CODEX;
+    process.env.OMG_CODEX = "no-codex-here";
+    try {
+      const customModule: EngineModule = ({ catalog }) => {
+        catalog.register(
+          customImageEntry(
+            { id: "studio", name: "Studio", api: "openai-completions", url: "http://127.0.0.1:1/v1", models: [] },
+            [
+              { id: "fast", name: "Fast", usage: { protocol: "openai-images", aspectRatios: ["1:1"], resolutions: ["1K"], maxReferenceImages: 0 } },
+              { id: "pro", name: "Pro", usage: { protocol: "openai-images", aspectRatios: ["16:9", "9:16"], resolutions: ["1K", "2K"], maxReferenceImages: 2 } },
+            ],
+            () => "sk-test",
+          ),
+        );
+        return { async stop() {} };
+      };
+      engine = await startEngine({ home, modules: [projectModule(), customModule, generateModule({})] });
+      const listed = (await client().run("models", { media: "image" })).text;
+      expect(listed).toContain("studio/fast  Fast  (default)  [ratios: 1:1; res: 1K; images: none]");
+      expect(listed).toContain("studio/pro  Pro  [ratios: 16:9, 9:16; res: 1K, 2K; images: <=2]");
+
+      const entry = engine.catalog.get("studio_image")!;
+      expect(() => engine!.catalog.validate(entry, { prompt: "hero", model: "fast", aspectRatio: "16:9" })).toThrow();
+      expect(() => engine!.catalog.validate(entry, { prompt: "hero", model: "fast", resolution: "2K" })).toThrow();
+      expect(() => engine!.catalog.validate(entry, { prompt: "hero", model: "fast", images: ["a.png"] })).toThrow();
+      expect(() => engine!.catalog.validate(entry, { prompt: "hero", model: "pro", aspectRatio: "16:9", resolution: "2K", images: ["a.png", "b.png"] })).not.toThrow();
+      expect(() => engine!.catalog.validate(entry, { prompt: "hero", model: "pro", images: ["a.png", "b.png", "c.png"] })).toThrow();
+
+      // Custom video models advertise discrete numeric durations per model and reject unsupported intermediate durations.
+      const videoServer = createServer((_req, res) => {
+        res.writeHead(401, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { code: "invalid_api_key", message: "Bearer sk-canary-secret-999 was rejected" } }));
+      });
+      await new Promise<void>((resolve) => videoServer.listen(0, "127.0.0.1", resolve));
+      const videoUrl = `http://127.0.0.1:${(videoServer.address() as AddressInfo).port}/v1`;
+      try {
+        const videoEntry = customVideoEntry(
+          { id: "vidlab", name: "VidLab", api: "openai-completions", url: videoUrl, models: [] },
+          [
+            { id: "short", name: "Short", usage: { protocol: "seedance", durations: [4, 8] } },
+            { id: "long", name: "Long", usage: { protocol: "seedance", durations: [10, 15] } },
+          ],
+          () => "sk-canary-secret-999",
+        );
+        engine.catalog.register(videoEntry);
+        const videoModels = (await client().run("models", { media: "video" })).text;
+        expect(videoModels).toContain("vidlab/short  Short  (default)  [ratios: ");
+        expect(videoModels).toContain("seconds: 4, 8;");
+        expect(videoModels).toContain("seconds: 10, 15;");
+        expect(() => engine!.catalog.validate(videoEntry, { prompt: "wave", model: "short", seconds: 5 })).toThrow();
+        expect(() => engine!.catalog.validate(videoEntry, { prompt: "wave", model: "short", seconds: 10 })).toThrow();
+        expect(() => engine!.catalog.validate(videoEntry, { prompt: "wave", model: "long", seconds: 10 })).not.toThrow();
+
+        // 401 auth error must NEVER echo upstream response messages that might reflect the API key.
+        const err = await client().run("gen_video", { prompt: "wave", model: "vidlab/short" }).catch((cause: unknown) => cause);
+        expect(String(err)).not.toContain("sk-canary-secret-999");
+        expect(String(err)).toContain("invalid_api_key");
+        expect(String(err)).toContain("Settings → Providers");
+      } finally {
+        videoServer.close();
+      }
+    } finally {
+      if (prevCodex === undefined) delete process.env.OMG_CODEX;
+      else process.env.OMG_CODEX = prevCodex;
+    }
+  });
 });
 
 describe("Codex Image", () => {
@@ -1339,10 +1594,14 @@ describe("Codex Image", () => {
     try {
       engine = await startEngine({ home, modules: [projectModule(), canvasModule(), pluginsModule(), generateModule({})] });
       await client().run("plugin_add", { source: path.join(home, "pics") }, { yes: true });
-      expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+      expect((await client().run("models", { media: "image" })).text).toBe(
+        "image:\n  pics/sketch  (default)  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+      );
       // Codex installed while the engine runs counts at once.
       process.env.OMG_CODEX = path.join(home, "codex");
-      expect((await client().run("models", { media: "image" })).text).toBe("image:\n  codex/codex-image  Codex Image  (default)\n  pics/sketch\n  pics/paint");
+      expect((await client().run("models", { media: "image" })).text).toBe(
+        "image:\n  codex/codex-image  Codex Image  (default)  [ratios: 1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9; images: <=8]\n  pics/sketch  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+      );
       process.env.OMG_CODEX = "no-codex-here";
       await engine!.close();
       engine = await startEngine({ home, modules: [projectModule(), generateModule({})] });
@@ -1382,14 +1641,20 @@ describe("Antigravity Image", () => {
   test("draws in an isolated folder with low effort, ranks after Codex Image, costs nothing extra, and cleans up", async () => {
     await startWithAgy(true);
     const listed = await client().run("models", { media: "image" });
-    expect(listed.text).toBe("image:\n  codex/codex-image  Codex Image  (default)\n  antigravity/antigravity-image  Antigravity Image\n  pics/sketch\n  pics/paint");
+    expect(listed.text).toBe(
+      "image:\n  codex/codex-image  Codex Image  (default)  [ratios: 1:1, 3:2, 2:3, 16:9, 9:16, 4:3, 3:4, 21:9; images: <=8]\n  antigravity/antigravity-image  Antigravity Image  [ratios: 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9; images: <=8]\n  pics/sketch  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+    );
     expect(listed.data).toMatchObject({ codexImage: true, antigravityImage: true });
 
     // Turning Codex Image off promotes Antigravity Image to the automatic default; turning Antigravity Image off hides it.
     await client().run("config_set", { key: "gen.codex-image", value: "off" });
-    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  antigravity/antigravity-image  Antigravity Image  (default)\n  pics/sketch\n  pics/paint");
+    expect((await client().run("models", { media: "image" })).text).toBe(
+      "image:\n  antigravity/antigravity-image  Antigravity Image  (default)  [ratios: 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9; images: <=8]\n  pics/sketch  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+    );
     await client().run("config_set", { key: "gen.antigravity-image", value: "off" });
-    expect((await client().run("models", { media: "image" })).text).toBe("image:\n  pics/sketch  (default)\n  pics/paint");
+    expect((await client().run("models", { media: "image" })).text).toBe(
+      "image:\n  pics/sketch  (default)  [ratios: 1:1, 16:9; images: none]\n  pics/paint  [ratios: 1:1, 16:9; images: none]",
+    );
     await client().run("config_unset", { key: "gen.antigravity-image" });
 
     process.env.FAKE_AGY_OUT = path.join(home, "agy-run.json");

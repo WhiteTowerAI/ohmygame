@@ -1,8 +1,7 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
 import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import type { TelemetryStatus } from "@omg/protocol";
-import { entries as CHANGELOG_ENTRIES, version as BUNDLED_VERSION } from "virtual:changelog";
+import type { ReleaseNoteEntry, ReleaseNotesResult, TelemetryStatus } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { ExternalLink, Globe2, GripVertical, MessageCircle } from "../icons.ts";
@@ -26,7 +25,7 @@ import {
   ZOOMS,
   zoomChoice,
 } from "../appearance.ts";
-import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
+import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t, wordsIn } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
 import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
@@ -46,7 +45,7 @@ import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
 import { EditableRow, useConfig, Group, Row, failure } from "./settings-shared.tsx";
-import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
+import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate, useUpdateCheck } from "../update.tsx";
 import { GitHubIcon } from "./account.tsx";
 import { Diagnostics } from "./settings-agents.tsx";
 
@@ -622,11 +621,11 @@ export function Network() {
             check === "checking"
               ? t("settings.network.checking")
               : check && "failed" in check
-                ? check.failed
+                ? <span className="settings-inline-error" role="alert">{check.failed}</span>
                 : done
                   ? done.reachable
                     ? t("settings.network.reached", { ms: done.ms })
-                    : t("settings.network.unreachable", { error: done.error ?? "" })
+                    : <span className="settings-inline-error" role="alert">{t("settings.network.unreachable", { error: done.error ?? "" })}</span>
                   : undefined
           }
         >
@@ -663,10 +662,12 @@ const CREDITS = [
 
 /** About, as OhMyGame's: the version with its links and update, what this computer has (`omg doctor`), and credits. */
 export function About() {
-  const [version, setVersion] = useState<string | undefined>(() => BUNDLED_VERSION || undefined);
+  const [version, setVersion] = useState<string | undefined>(() => __OMG_APP_VERSION__ || undefined);
   const [telemetry, setTelemetry] = useState<TelemetryStatus>();
   const [starHover, setStarHover] = useState(false);
+  const changelogRef = useRef<HTMLDivElement>(null);
   const update = useUpdate();
+  const updateCheck = useUpdateCheck();
   const local = isLocal();
   const [checking, setChecking] = useState<"checking" | { failed: string }>();
   useEffect(() => {
@@ -690,32 +691,55 @@ export function About() {
   };
   useEffect(() => {
     const consume = () => {
-      if (!local || new URLSearchParams(location.search).get("check") !== "1") return;
-      history.replaceState(null, "", location.pathname);
-      void checkNow();
+      const params = new URLSearchParams(location.search);
+      if (local && params.get("check") === "1") {
+        history.replaceState(null, "", location.pathname);
+        void checkNow();
+        return;
+      }
+      if (params.get("notes") === "1") {
+        history.replaceState(null, "", location.pathname);
+        requestAnimationFrame(() => changelogRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      }
     };
     consume();
     addEventListener("popstate", consume);
     return () => removeEventListener("popstate", consume);
   }, [local]);
+  const formatCheckedTime = (timestamp: number) =>
+    new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(timestamp);
   // The engine checks periodically for a newer version; Check asks now.
   const macDesktop = macWindow() && inShell();
+  const idleDescription = (() => {
+    if (checking === "checking" || updateCheck?.state === "checking") return t("settings.about.checking");
+    if (checking) return checking.failed;
+    if (updateCheck?.state === "source") return t("settings.about.sourceBuild");
+    if (updateCheck?.state === "disabled") return t("settings.about.checksDisabled");
+    if (updateCheck?.state === "failed") return t("settings.about.checkFailed");
+    if (updateCheck?.state === "unknown") return t("settings.about.notChecked");
+    if (updateCheck?.state === "checked" && updateCheck.checkedAt) {
+      return `${t("settings.newest")} ${t("settings.about.lastChecked", { time: formatCheckedTime(updateCheck.checkedAt) })}`;
+    }
+    return t("settings.newest");
+  })();
   const description =
     update.state === "available"
       ? t("settings.updateAvailable", { latest: update.version, version: version ?? "" })
       : update.state === "ready"
         ? t(macDesktop ? "update.readyMac" : "update.ready", { version: update.version })
         : update.state === "downloading"
-          ? `${t("update.downloading")} · ${update.percent}%`
-          : update.state === "installing"
-            ? (macDesktop ? t("update.installingMac") : (update.message ?? t("update.installing")))
-            : update.state === "error"
-              ? `${t("update.failed")}: ${update.message}`
-              : checking === "checking"
-                ? t("settings.about.checking")
-                : checking
-                  ? checking.failed
-                  : t("settings.newest");
+          ? update.percent !== undefined
+            ? `${t("update.downloading")} · ${update.percent}%`
+            : t("update.downloading")
+          : update.state === "verifying"
+            ? t("update.verifying")
+            : update.state === "waiting"
+              ? t("update.waitingTasks", { count: update.count })
+              : update.state === "installing"
+                ? (macDesktop ? t("update.installingMac") : (update.message ?? t("update.installing")))
+                : update.state === "error"
+                  ? <span className="settings-inline-error" role="alert">{`${t("update.failed")}: ${update.message}`}</span>
+                  : idleDescription;
   const action =
     update.state === "available"
       ? { label: t("update.update"), run: downloadUpdate }
@@ -787,7 +811,11 @@ export function About() {
           ) : null}
         </Group>
       </div>
-      {version ? <ChangelogPanel currentVersion={version} availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined} /> : null}
+      {version ? (
+        <div ref={changelogRef}>
+          <ChangelogPanel currentVersion={version} availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined} />
+        </div>
+      ) : null}
       <Diagnostics />
       <UsageDataSettings envDisabled={Boolean(telemetry?.envDisabled)} />
       <Group title={t("settings.about.acknowledgements")}>
@@ -835,24 +863,43 @@ function UsageDataSettings({ envDisabled }: { envDisabled: boolean }) {
 const RELEASES_URL = "https://github.com/WhiteTowerAI/ohmygame/releases";
 const SHOWN_RELEASES = 6;
 
-/** Release notes bundled from CHANGELOG.md, with the incoming or running version open by default. */
+/** Release notes served by the engine (`omg release notes`), with curated highlights and expandable full changelog. */
 function ChangelogPanel({ currentVersion, availableVersion }: { currentVersion: string; availableVersion?: string }) {
-  const entries = [...CHANGELOG_ENTRIES];
-  if (!entries.some((entry) => entry.version === currentVersion)) entries.unshift({ version: currentVersion, notes: "" });
-  if (availableVersion && availableVersion !== currentVersion && !entries.some((entry) => entry.version === availableVersion)) {
-    entries.unshift({ version: availableVersion, notes: "" });
+  const [bundle, setBundle] = useState<ReleaseNotesResult | undefined>();
+  useEffect(() => {
+    let live = true;
+    void engine
+      .run("release_notes", { limit: SHOWN_RELEASES, details: true })
+      .then((res) => {
+        if (!live) return;
+        const data = res.data as ReleaseNotesResult | undefined;
+        if (data && Array.isArray(data.releases)) setBundle(data);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [currentVersion]);
+
+  const entries: ReleaseNoteEntry[] = bundle ? [...bundle.releases] : [];
+  if (!entries.some((entry) => entry.version === currentVersion)) {
+    entries.unshift({ version: currentVersion, date: "", highlights: [] });
   }
-  const open = availableVersion ?? currentVersion;
+  if (availableVersion && availableVersion !== currentVersion && !entries.some((entry) => entry.version === availableVersion)) {
+    entries.unshift({ version: availableVersion, date: "", highlights: [] });
+  }
+  const initialOpen = availableVersion ?? currentVersion;
   const shown = entries.slice(0, SHOWN_RELEASES);
-  if (!shown.some((entry) => entry.version === open)) {
-    const target = entries.find((entry) => entry.version === open);
+  if (!shown.some((entry) => entry.version === initialOpen)) {
+    const target = entries.find((entry) => entry.version === initialOpen);
     if (target) shown.push(target);
   }
+  const hasMore = Boolean(bundle?.truncated) || entries.length > shown.length;
   return (
     <Group
       title={t("settings.about.changelog")}
       actions={
-        entries.length > shown.length ? (
+        hasMore ? (
           <a className="ui-button ui-button-ghost ui-button-sm" href={RELEASES_URL} target="_blank" rel="noreferrer">
             {t("settings.about.allReleases")}
           </a>
@@ -860,19 +907,26 @@ function ChangelogPanel({ currentVersion, availableVersion }: { currentVersion: 
       }
     >
       {shown.map((entry) => (
-        <Collapsible key={`${entry.version}:${open}`} title={`v${entry.version}`} meta={entry.date ? <time dateTime={entry.date}>{entry.date}</time> : undefined} defaultOpen={entry.version === open}>
+        <Collapsible key={entry.version} title={`v${entry.version}`} meta={entry.date ? <time dateTime={entry.date}>{entry.date}</time> : undefined} defaultOpen={entry.version === initialOpen}>
+          {entry.highlights.length ? (
+            <ul className="settings-changelog-highlights">
+              {entry.highlights.map((item, index) => (
+                <li key={index}>{wordsIn(item)}</li>
+              ))}
+            </ul>
+          ) : null}
           {entry.notes ? (
             <div className="settings-changelog">
               <Markdown text={entry.notes} />
             </div>
-          ) : (
+          ) : !entry.highlights.length ? (
             <p className="settings-changelog settings-changelog-empty">
               {t("settings.about.notesUnavailable")}{" "}
               <a href={`${RELEASES_URL}/tag/v${encodeURIComponent(entry.version)}`} target="_blank" rel="noreferrer">
                 {t("settings.about.viewRelease")}
               </a>
             </p>
-          )}
+          ) : null}
         </Collapsible>
       ))}
     </Group>

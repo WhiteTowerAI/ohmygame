@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/games/src/direction.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/games/src/direction.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { isRecord, type RealtimeInput } from "@ohmygame/game-sdk/protocol";
 
 /** The input arena and roam read: a direction from -1 to 1 on each axis. */

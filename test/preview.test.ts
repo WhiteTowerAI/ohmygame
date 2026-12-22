@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
@@ -9,16 +9,18 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { browserModule } from "../packages/engine/src/browser/module.ts";
-import { streamFile } from "../packages/engine/src/core/files.ts";
+import { isClientDisconnect, serveFile, streamFile } from "../packages/engine/src/core/files.ts";
 import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
+import { UiChoices } from "../packages/engine/src/core/ui.ts";
 import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
-import { listPlaytests, parseSteps, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
+import { isConsoleError, listPlaytests, parseSteps, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
 import { checkDocs } from "../scripts/check-docs.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
 import { projectFiles } from "../packages/engine/src/project/contents.ts";
 import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
 import { latestShot, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
+import { CanvasWatch } from "../packages/engine/src/canvas/module.ts";
 import { ProjectWatch, RootWatchRegistry } from "../packages/engine/src/project/watch.ts";
 import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
@@ -70,7 +72,15 @@ describe("preview", () => {
     const { url, root } = data as { url: string; root: string };
     expect(root).toBe(game);
     expect(url).toMatch(/^http:\/\/localhost:\d+\/$/);
+    const port = new URL(url).port;
     expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/bridge.js"></script><h1>hi</h1>' });
+    // Dual-stack localhost: IPv4 loopback must answer directly, and IPv6 loopback too whenever the host supports ::1.
+    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    const probe = createServer();
+    const hasIpv6 = await new Promise<boolean>((resolve) => {
+      probe.once("error", () => resolve(false)).listen(0, "::1", () => probe.close(() => resolve(true)));
+    });
+    if (hasIpv6) expect((await fetch(`http://[::1]:${port}/`)).status).toBe(200);
     expect(await get(url, "/src/main.js")).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
     expect((await get(url, "/../secret.txt")).status).toBe(404);
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
@@ -457,7 +467,139 @@ describe("play", () => {
       ]);
     }
   }, 60_000);
+
+  test("--record captures Web Audio and HTMLMediaElement audio by default, reports silence, and respects --no-audio", async () => {
+    writeFileSync(path.join(game, "tone.wav"), makeSineWav(440, 2.0));
+    writeFileSync(
+      path.join(game, "index.html"),
+      `<!doctype html><title>AudioGame</title><canvas id="c" width="200" height="120"></canvas>
+<button id="bgm">BGM</button>
+<script>
+  const ctx2d = document.getElementById("c").getContext("2d");
+  let tick = 0;
+  setInterval(() => { ctx2d.fillStyle = tick++ % 2 ? "#4af" : "#f84"; ctx2d.fillRect(0, 0, 200, 120); }, 30);
+  addEventListener("keydown", (event) => {
+    if (event.code !== "Space") return;
+    const ac = new AudioContext();
+    const osc = ac.createOscillator();
+    osc.frequency.value = 440;
+    const gain = ac.createGain();
+    gain.gain.value = 0.35;
+    osc.connect(gain);
+    gain.connect(ac.destination);
+    osc.start();
+  });
+  document.getElementById("bgm").addEventListener("click", () => {
+    const el = new Audio("/tone.wav");
+    el.loop = true;
+    void el.play();
+  });
+</script>`,
+    );
+
+    type AudioSummary = { captured: boolean; activeMs: number; peakDb?: number; sources: { webAudio: number; htmlMedia: number } };
+    type RecordedData = { video?: string; audio?: AudioSummary };
+
+    // 1. Web Audio started after load (on keypress) is captured into recording.webm and persisted in playtests.
+    const webAudioRun = await client().run("play", { step: ["press Space", "wait 700"], settle: 150, record: true });
+    const webAudioData = webAudioRun.data as RecordedData;
+    expect(webAudioData.video).toBeDefined();
+    expect(webAudioData.audio).toMatchObject({ captured: true, sources: { webAudio: 1, htmlMedia: 0 } });
+    expect(webAudioData.audio!.activeMs).toBeGreaterThan(200);
+    expect(webAudioData.audio!.peakDb).toBeGreaterThan(-20);
+    expect(webAudioRun.text).toMatch(/Recording: .*recording\.webm \(audio: \d+\.\ds active, peak -?\d+(\.\d+)? dB\)/);
+    const listed = (await client().run("playtest_list", { limit: 1 })).data as { playtests: RecordedData[] };
+    expect(listed.playtests[0]!.audio).toEqual(webAudioData.audio);
+
+    // 2. HTMLAudioElement (`new Audio("/tone.wav")`) is captured too.
+    const htmlAudioRun = await client().run("play", { step: ["click #bgm", "wait 700"], settle: 150, record: true });
+    const htmlAudioData = htmlAudioRun.data as RecordedData;
+    expect(htmlAudioData.video).toBeDefined();
+    expect(htmlAudioData.audio).toMatchObject({ captured: true, sources: { webAudio: 0, htmlMedia: 1 } });
+    expect(htmlAudioData.audio!.activeMs).toBeGreaterThan(200);
+
+    // 3. Silent run still produces a valid video and reports that no audible audio was captured.
+    const silentRun = await client().run("play", { step: ["wait 300"], settle: 150, record: true });
+    const silentData = silentRun.data as RecordedData;
+    expect(silentData.video).toBeDefined();
+    expect(silentData.audio).toEqual({ captured: false, activeMs: 0, sources: { webAudio: 0, htmlMedia: 0 } });
+    expect(silentRun.text).toContain(`Recording: ${silentData.video} (no audible audio captured)`);
+
+    // 4. --no-audio (`audio: false`) omits audio capture and audio track cleanly.
+    const mutedRun = await client().run("play", { step: ["press Space", "wait 400"], settle: 150, record: true, audio: false });
+    const mutedData = mutedRun.data as RecordedData;
+    expect(mutedData.video).toBeDefined();
+    expect(mutedData.audio).toBeUndefined();
+    expect(mutedRun.text).toContain(`Recording: ${mutedData.video}`);
+    expect(mutedRun.text).not.toContain("(audio:");
+    expect(mutedRun.text).not.toContain("no audible audio captured");
+
+    // Verify the saved WebM files by decoding their actual Opus audio tracks in Chromium.
+    const browser = await launchBrowser();
+    try {
+      const verifier = await browser.newPage();
+      const decodePeak = async (file: string) => {
+        const b64 = readFileSync(file).toString("base64");
+        return verifier.evaluate<{ ok: true; peak: number; duration: number } | { ok: false }>(
+          `(async (encoded) => {
+            const raw = atob(encoded);
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            const ac = new AudioContext();
+            try {
+              const decoded = await ac.decodeAudioData(bytes.buffer.slice(0));
+              const ch = decoded.getChannelData(0);
+              let peak = 0;
+              for (let i = 0; i < ch.length; i++) {
+                const abs = Math.abs(ch[i]);
+                if (abs > peak) peak = abs;
+              }
+              return { ok: true, peak, duration: decoded.duration };
+            } catch {
+              return { ok: false };
+            } finally {
+              await ac.close();
+            }
+          })(${JSON.stringify(b64)})`,
+        );
+      };
+      const webAudioDecoded = await decodePeak(webAudioData.video!);
+      expect(webAudioDecoded).toMatchObject({ ok: true });
+      if (webAudioDecoded.ok) expect(webAudioDecoded.peak).toBeGreaterThan(0.1);
+
+      const htmlAudioDecoded = await decodePeak(htmlAudioData.video!);
+      expect(htmlAudioDecoded).toMatchObject({ ok: true });
+      if (htmlAudioDecoded.ok) expect(htmlAudioDecoded.peak).toBeGreaterThan(0.1);
+
+      const mutedDecoded = await decodePeak(mutedData.video!);
+      expect(mutedDecoded).toEqual({ ok: false });
+    } finally {
+      await closeBrowser(browser);
+    }
+  }, 90_000);
 });
+
+/** Generates a 16-bit mono PCM WAV sine wave for audio recording tests. */
+function makeSineWav(freq = 440, durationSec = 1.5, sampleRate = 48_000): Buffer {
+  const numSamples = Math.floor(durationSec * sampleRate);
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write("RIFF", 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write("WAVE", 8);
+  buf.write("fmt ", 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36);
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < numSamples; i++) buf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * freq * i) / sampleRate) * 16_000), 44 + i * 2);
+  return buf;
+}
 
 describe("projects", () => {
   /** A zip of these files, as the examples download has them. */
@@ -985,6 +1127,144 @@ describe("projects", () => {
     }
   });
 
+  test("streamFile uses live handle metadata, filters inbound disconnects without masking upstream errors, and handles Windows locks", async () => {
+    // isClientDisconnect requires inbound disconnect evidence when request/response are passed so upstream errors aren't masked.
+    expect(isClientDisconnect(Object.assign(new Error("Premature close"), { code: "ERR_STREAM_PREMATURE_CLOSE" }))).toBe(true);
+    expect(isClientDisconnect(Object.assign(new Error("Cannot pipe to a closed or destroyed stream"), { code: "ERR_STREAM_DESTROYED" }))).toBe(true);
+    expect(isClientDisconnect(new Error("aborted"), { destroyed: true, complete: false } as never)).toBe(true);
+    expect(
+      isClientDisconnect(
+        Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+        { destroyed: true, complete: true, aborted: false } as never,
+        { destroyed: false, writableEnded: false, closed: false } as never,
+      ),
+    ).toBe(false);
+    expect(isClientDisconnect(Object.assign(new Error("EBUSY"), { code: "EBUSY" }))).toBe(false);
+    expect(isClientDisconnect(new Error("boom"))).toBe(false);
+
+    // Client disconnects mid-stream and aborted request bodies are never reported to onUnexpectedError,
+    // while an upstream ECONNRESET on a connected client IS still reported.
+    const bigFile = path.join(home, "big.bin");
+    writeFileSync(bigFile, Buffer.alloc(2 * 1024 * 1024, 0x61));
+    const resizedFile = path.join(home, "resized.bin");
+    writeFileSync(resizedFile, "hello");
+    const unexpected: unknown[] = [];
+    const routes = new Map([
+      ["big", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(bigFile, 2 * 1024 * 1024, "application/octet-stream", res, req)],
+      ["resized", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(resizedFile, 9999, "text/plain; charset=utf-8", res, req)],
+      ["upstream-reset", async () => { throw Object.assign(new Error("upstream reset"), { code: "ECONNRESET" }); }],
+    ]);
+    const srv = createEngineServer({
+      catalog: new EntryCatalog("0.0.0-test"),
+      jobs: new Jobs(new EventLog()),
+      events: new EventLog(),
+      token: "tok",
+      home,
+      ui: new UiChoices(home),
+      routes,
+      onUnexpectedError: (cause) => unexpected.push(cause),
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port } = srv.address() as { port: number };
+      // Live handle.stat() wins over stale caller-supplied size (both 200 and 206 Range).
+      const fullRes = await fetch(`http://127.0.0.1:${port}/v1/resized`, { headers: { authorization: "Bearer tok" } });
+      expect(fullRes.status).toBe(200);
+      expect(fullRes.headers.get("content-length")).toBe("5");
+      expect(await fullRes.text()).toBe("hello");
+      const rangeRes = await fetch(`http://127.0.0.1:${port}/v1/resized`, { headers: { authorization: "Bearer tok", range: "bytes=1-3" } });
+      expect(rangeRes.status).toBe(206);
+      expect(rangeRes.headers.get("content-range")).toBe("bytes 1-3/5");
+      expect(await rangeRes.text()).toBe("ell");
+
+      // 1. Abort mid-stream while downloading big.bin.
+      await new Promise<void>((resolve) => {
+        const req = httpRequest({ hostname: "127.0.0.1", port, path: "/v1/big", headers: { authorization: "Bearer tok" } }, (res) => {
+          res.once("data", () => {
+            req.destroy();
+            resolve();
+          });
+        });
+        req.on("error", () => resolve());
+        req.end();
+      });
+      // 2. Abort mid-body on PUT /v1/ui (enters readBody -> triggers abortIncoming).
+      await new Promise<void>((resolve) => {
+        const req = httpRequest({ hostname: "127.0.0.1", port, method: "PUT", path: "/v1/ui", headers: { authorization: "Bearer tok", "content-length": "1000" } });
+        req.on("error", () => resolve());
+        req.write("{");
+        setTimeout(() => {
+          req.destroy();
+          resolve();
+        }, 20);
+      });
+      await delay(80);
+      expect(unexpected).toEqual([]);
+
+      // 3. Upstream ECONNRESET while the inbound client stays connected returns 500 AND reports to onUnexpectedError.
+      const upstreamRes = await fetch(`http://127.0.0.1:${port}/v1/upstream-reset`, { headers: { authorization: "Bearer tok" } });
+      expect(upstreamRes.status).toBe(500);
+      expect(unexpected).toHaveLength(1);
+      unexpected.length = 0;
+
+      // 4. Windows exclusive file locks: brief locks succeed via retry; prolonged locks return 503 instead of crashing/reporting.
+      if (process.platform === "win32") {
+        const lockedFile = path.join(home, "locked-asset.glb");
+        writeFileSync(lockedFile, "glb-payload");
+        const lockRoute = new Map([["asset", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(lockedFile, 11, "model/gltf-binary", res, req)]]);
+        const lockSrv = createEngineServer({
+          catalog: new EntryCatalog("0.0.0-test"),
+          jobs: new Jobs(new EventLog()),
+          events: new EventLog(),
+          token: "tok",
+          home,
+          routes: lockRoute,
+          onUnexpectedError: (cause) => unexpected.push(cause),
+        });
+        await new Promise<void>((resolve) => lockSrv.listen(0, "127.0.0.1", () => resolve()));
+        try {
+          const { port: lockPort } = lockSrv.address() as { port: number };
+          const holdLock = async (ms: number) => {
+            const child = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${lockedFile}', 'Open', 'ReadWrite', 'None'); 'held'; Start-Sleep -Milliseconds ${ms}; $f.Close()`]);
+            const exited = new Promise<void>((done) => child.once("exit", () => done()));
+            await new Promise<void>((held, fail) => {
+              child.stdout.once("data", () => held());
+              child.once("exit", () => fail(new Error("lock holder exited before signaling")));
+            });
+            return { exited, kill: () => { if (child.exitCode === null) child.kill(); } };
+          };
+          // Brief exclusive lock (200ms) -> retried and served with 200.
+          const shortHold = await holdLock(200);
+          try {
+            const okRes = await fetch(`http://127.0.0.1:${lockPort}/v1/asset`, { headers: { authorization: "Bearer tok" } });
+            expect(okRes.status).toBe(200);
+            expect(await okRes.text()).toBe("glb-payload");
+          } finally {
+            await shortHold.exited;
+          }
+
+          // Prolonged exclusive lock (1200ms) -> clean 503 with Retry-After, zero unexpected errors.
+          const longHold = await holdLock(1200);
+          try {
+            const busyRes = await fetch(`http://127.0.0.1:${lockPort}/v1/asset`, { headers: { authorization: "Bearer tok" } });
+            expect(busyRes.status).toBe(503);
+            expect(busyRes.headers.get("retry-after")).toBe("1");
+          } finally {
+            longHold.kill();
+            await longHold.exited;
+          }
+          expect(unexpected).toEqual([]);
+        } finally {
+          lockSrv.closeAllConnections();
+          await new Promise<void>((resolve) => lockSrv.close(() => resolve()));
+        }
+      }
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
   test("projectFiles parallel scan preserves deterministic sorted BFS order, exclusions, symlinks, and truncation cap", async () => {
     const root = path.join(home, "parallel-scan");
     mkdirSync(root, { recursive: true });
@@ -999,7 +1279,9 @@ describe("projects", () => {
       writeFileSync(path.join(root, name, "nested", "leaf.ts"), `export const l = ${dir};\n`);
     }
     mkdirSync(path.join(root, "empty-folder"), { recursive: true });
-    for (const skipped of ["node_modules/pkg/index.js", ".git/HEAD", ".ohmygame/state.json", "dist/out.js", ".tmp/scratch.txt", ".DS_Store"]) {
+    mkdirSync(path.join(root, "plugin", "dist"), { recursive: true });
+    writeFileSync(path.join(root, "plugin", "dist", "bundle.js"), "export {};\n");
+    for (const skipped of ["node_modules/pkg/index.js", ".git/HEAD", ".ohmygame/state.json", ".ohmygame/chats/c1.jsonl", "dist/out.js", ".tmp/scratch.txt", ".DS_Store"]) {
       mkdirSync(path.dirname(path.join(root, skipped)), { recursive: true });
       writeFileSync(path.join(root, skipped), "skip");
     }
@@ -1015,11 +1297,14 @@ describe("projects", () => {
       "root-b.txt",
       ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/alpha.ts`),
       ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/nested/leaf.ts`),
+      "plugin/dist/bundle.js",
     ];
     const expectedFolders = [
       ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}`),
       "empty-folder",
+      "plugin",
       ...Array.from({ length: 40 }, (_, i) => `dir-${String(i).padStart(2, "0")}/nested`),
+      "plugin/dist",
     ];
 
     const first = await projectFiles(root);
@@ -1027,6 +1312,13 @@ describe("projects", () => {
     expect(first.truncated).toBe(false);
     expect(first.files.map((f) => f.path)).toEqual(expectedFiles);
     expect(first.folders).toEqual(expectedFolders);
+    expect(first.hidden).toEqual([
+      { path: ".git", folder: true },
+      { path: ".ohmygame", folder: true },
+      { path: ".tmp", folder: true },
+      { path: "dist", folder: true },
+      { path: "node_modules", folder: true },
+    ]);
     expect(second.files.map((f) => f.path)).toEqual(expectedFiles);
     expect(second.folders).toEqual(expectedFolders);
 
@@ -1034,10 +1326,25 @@ describe("projects", () => {
     expect(skippedRes.files.map((f) => f.path)).not.toContain("root-b.txt");
     expect(skippedRes.files.map((f) => f.path)).not.toContain("dir-00/alpha.ts");
     expect(skippedRes.files.map((f) => f.path)).not.toContain("dir-00/nested/leaf.ts");
+    // Caller-supplied skipPaths (used by checkpoints for .gitignore) do not leak into structural `hidden`.
+    expect(skippedRes.hidden.map((h) => h.path)).not.toContain("dir-00");
 
     const capped = await projectFiles(root, 20);
     expect(capped.truncated).toBe(true);
     expect(capped.files.map((f) => f.path)).toEqual(expectedFiles.slice(0, 20));
+
+    // Lazy single-directory listing exposes hidden folders on demand while keeping .ohmygame/chats and symlinks out.
+    const distListing = (await client(root).run("project_files", { dir: "dist" })).data as { dir: string; files: { path: string }[]; folders: string[]; truncated: boolean };
+    expect(distListing).toMatchObject({ dir: "dist", folders: [], truncated: false });
+    expect(distListing.files.map((f) => f.path)).toEqual(["dist/out.js"]);
+    const omgListing = (await client(root).run("project_files", { dir: ".ohmygame" })).data as { files: { path: string }[]; folders: string[] };
+    expect(omgListing.files.map((f) => f.path)).toEqual([".ohmygame/state.json"]);
+    expect(omgListing.folders).not.toContain(".ohmygame/chats");
+    await expect(client(root).run("project_files", { dir: ".ohmygame/chats" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(client(root).run("project_files", { dir: "../outside-scan" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    if (existsSync(path.join(root, "linked-dir"))) {
+      await expect(client(root).run("project_files", { dir: "linked-dir" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
   });
 
   test("gitChanges and gitDiff handle git rm --cached, filemode, symlinks, special paths, renames, and parallel untracked reads", async () => {
@@ -1233,7 +1540,7 @@ test("project.changed reports .ohmygame/media/ and game files without reloading 
   await listening;
 });
 
-test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Previews and releases on idle", async () => {
+test("shared watcher deduplicates recursive fs.watch across ProjectWatch, CanvasWatch, and Previews and releases on idle", async () => {
   let openCount = 0;
   let closeCount = 0;
   const registry = new RootWatchRegistry((root, listener) => {
@@ -1250,6 +1557,7 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
   const projectEvents: ProjectChangedEvent[] = [];
   const previewEvents: { root: string; files: string[] }[] = [];
   const projectWatch = new ProjectWatch((event) => projectEvents.push(event), () => {}, { registry, idleMs: 0 });
+  const canvasWatch = new CanvasWatch(() => {}, () => {}, { registry, idleMs: 0 });
   const previews = new Previews(() => {}, undefined, (root, files) => previewEvents.push({ root, files }), undefined, { registry, watchIdleMs: 0 });
 
   try {
@@ -1258,11 +1566,12 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
     expect(registry.size).toBe(1);
     expect(registry.subscribers(game)).toBe(1);
 
-    // Second subscriber on the exact same project root reuses the single recursive OS watcher.
+    // Additional subscribers on the exact same project root reuse the single recursive OS watcher.
     projectWatch.watch(game);
+    canvasWatch.watch(game);
     expect(openCount).toBe(1);
     expect(registry.size).toBe(1);
-    expect(registry.subscribers(game)).toBe(2);
+    expect(registry.subscribers(game)).toBe(3);
 
     // macOS replays setup writes to a new watcher; discard those first.
     await delay(600);
@@ -1277,8 +1586,9 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
     expect(projectEvents.flatMap((e) => e.files)).toContain("src/main.js");
     expect(previewEvents.flatMap((e) => e.files)).toContain("src/main.js");
 
-    // Releasing one subscriber keeps the shared watcher alive for the remaining subscriber.
+    // Releasing two subscribers keeps the shared watcher alive for the remaining subscriber.
     await previews.close(game);
+    canvasWatch.release(game);
     expect(registry.size).toBe(1);
     expect(registry.subscribers(game)).toBe(1);
     expect(closeCount).toBe(0);
@@ -1290,19 +1600,22 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
     expect(closeCount).toBe(1);
   } finally {
     await previews.closeAll();
+    canvasWatch.close();
     projectWatch.close();
   }
 
-  // Idle release: when both ProjectWatch and Previews go idle, the shared OS watcher closes automatically,
+  // Idle release: when ProjectWatch, CanvasWatch, and Previews all go idle, the shared OS watcher closes automatically,
   // while the preview HTTP server stays reachable and re-acquires the watcher on the next request.
   const idleProjectWatch = new ProjectWatch(() => {}, () => {}, { registry, idleMs: 120 });
+  const idleCanvasWatch = new CanvasWatch(() => {}, () => {}, { registry, idleMs: 120 });
   const idlePreviews = new Previews(() => {}, undefined, () => {}, undefined, { registry, watchIdleMs: 120 });
   try {
     const opened = await idlePreviews.open(game);
     idleProjectWatch.watch(game);
+    idleCanvasWatch.watch(game);
     expect(openCount).toBe(2);
     expect(registry.size).toBe(1);
-    expect(registry.subscribers(game)).toBe(2);
+    expect(registry.subscribers(game)).toBe(3);
 
     for (let tries = 0; tries < 150 && registry.size > 0; tries++) await delay(20);
     expect(registry.size).toBe(0);
@@ -1317,6 +1630,7 @@ test("shared watcher deduplicates recursive fs.watch across ProjectWatch and Pre
     expect(openCount).toBe(3);
   } finally {
     await idlePreviews.closeAll();
+    idleCanvasWatch.close();
     idleProjectWatch.close();
   }
   expect(registry.size).toBe(0);
@@ -1729,7 +2043,8 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     }
   }, 30_000);
 
-  test("preview bridge reports record-failed on captureStream error and records AudioContexts created after start", async () => {
+  test("preview bridge reports record-failed on captureStream error and records late AudioContexts and HTMLAudioElement", async () => {
+    writeFileSync(path.join(game, "tone.wav"), makeSineWav(520, 2.0));
     writeFileSync(
       path.join(game, "index.html"),
       `<!doctype html><canvas id="c" width="160" height="120"></canvas>
@@ -1741,12 +2056,25 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
   window.startLateAudio = () => {
     const a1 = new AudioContext();
     const osc1 = a1.createOscillator();
-    osc1.connect(a1.destination);
+    const g1 = a1.createGain();
+    g1.gain.value = 0.35;
+    osc1.connect(g1);
+    g1.connect(a1.destination);
     osc1.start();
     const a2 = new AudioContext();
     const osc2 = a2.createOscillator();
-    osc2.connect(a2.destination);
+    const g2 = a2.createGain();
+    g2.gain.value = 0.2;
+    osc2.connect(g2);
+    g2.connect(a2.destination);
     osc2.start();
+    return () => { osc1.stop(); osc2.stop(); a1.close(); a2.close(); };
+  };
+  window.startHtmlAudio = () => {
+    const el = new Audio("/tone.wav");
+    el.loop = true;
+    window.__bgm = el;
+    return el.play();
   };
 </script>`,
     );
@@ -1756,10 +2084,62 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       const page = await browser.newPage();
       await page.addInitScript(`
         window.__messages = [];
-        window.__omgHost = { post(msg) { window.__messages.push({ type: msg.ohmygame, reason: msg.reason, size: msg.data?.size ?? 0 }); } };
+        window.__chunks = [];
+        window.__nextAudioContextMode = null;
+        const NativeAudioContext = window.AudioContext;
+        if (NativeAudioContext) {
+          window.AudioContext = class extends NativeAudioContext {
+            constructor(...args) {
+              super(...args);
+              const mode = window.__nextAudioContextMode;
+              if (mode) {
+                window.__nextAudioContextMode = null;
+                let ready = false;
+                Object.defineProperty(this, "state", {
+                  configurable: true,
+                  get: () => (ready ? "running" : "suspended"),
+                });
+                const rawResume = super.resume.bind(this);
+                this.resume =
+                  mode === "blocked"
+                    ? () => new Promise(() => {})
+                    : async () => {
+                        await new Promise((resolve) => setTimeout(resolve, 25));
+                        await rawResume();
+                        ready = true;
+                      };
+              }
+            }
+          };
+        }
+        window.__omgHost = {
+          post(msg) {
+            if (msg.ohmygame === "record-data" && msg.data instanceof Blob) window.__chunks.push(msg.data);
+            window.__messages.push({ type: msg.ohmygame, reason: msg.reason, size: msg.data?.size ?? 0 });
+          },
+        };
       `);
+      const decodeRecordedPeak = () =>
+        page.evaluate<number>(`(async () => {
+          const blob = new Blob(window.__chunks);
+          const ab = await blob.arrayBuffer();
+          const ac = new AudioContext();
+          try {
+            const decoded = await ac.decodeAudioData(ab.slice(0));
+            const ch = decoded.getChannelData(0);
+            let peak = 0;
+            for (let i = 0; i < ch.length; i++) {
+              const abs = Math.abs(ch[i]);
+              if (abs > peak) peak = abs;
+            }
+            return peak;
+          } finally {
+            await ac.close();
+          }
+        })()`);
       await page.goto(preview.url, { waitUntil: "load" });
-      // Video-only recording (no AudioContext taps yet) records cleanly without attaching a suspended mixer track.
+      // Video-only recording when autoplay keeps the mixer AudioContext permanently suspended: records cleanly without stalling.
+      await page.evaluate(`window.__nextAudioContextMode = "blocked"`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.waitForTimeout(300);
@@ -1769,17 +2149,31 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       expect(videoOnly.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
       expect(videoOnly.some((m) => m.type === "record-failed")).toBe(false);
 
-      // Multiple AudioContexts (pre-existing + created after recording starts) mix onto one track without multi-track failure.
-      await page.evaluate(`(() => { window.__messages.length = 0; window.startLateAudio(); })()`);
+      // Zero AudioContexts before start, with a fresh mixer AudioContext starting momentarily "suspended" (as on Windows)
+      // until resume() resolves asynchronously, then late AudioContexts created AFTER recording starts (0 -> 2): audio is still captured.
+      await page.evaluate(`(() => { window.__messages.length = 0; window.__chunks.length = 0; window.__nextAudioContextMode = "delayed"; })()`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
-      await page.evaluate(`window.startLateAudio()`);
-      await page.waitForTimeout(300);
+      await page.evaluate(`window.__stopLate = window.startLateAudio()`);
+      await page.waitForTimeout(450);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
-      const messages = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
-      expect(messages.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
-      expect(messages.some((m) => m.type === "record-failed")).toBe(false);
+      await page.evaluate(`window.__stopLate && window.__stopLate()`);
+      const lateMessages = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
+      expect(lateMessages.some((m) => m.type === "record-data" && m.size > 0)).toBe(true);
+      expect(lateMessages.some((m) => m.type === "record-failed")).toBe(false);
+      expect(await decodeRecordedPeak()).toBeGreaterThan(0.1);
+
+      // Detached HTMLAudioElement (`new Audio("/tone.wav")`) already playing before start is captured and keeps playing after stop.
+      await page.evaluate(`(() => { window.__messages.length = 0; window.__chunks.length = 0; return window.startHtmlAudio(); })()`);
+      await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
+      await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
+      await page.waitForTimeout(450);
+      await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
+      await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
+      expect(await decodeRecordedPeak()).toBeGreaterThan(0.1);
+      expect(await page.evaluate(`!window.__bgm.paused`)).toBe(true);
+      await page.evaluate(`window.__bgm.pause()`);
 
       // A captureStream failure emits record-failed cleanly instead of throwing uncaught.
       await page.evaluate(`(() => {
@@ -1825,6 +2219,370 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     } finally {
       await browserEngine.close();
       site.close();
+    }
+  }, 60_000);
+
+  test("browser addressOf, dialog auto-dismiss, ifPage guard, failed nav note, input batch, and play expect assertions", async () => {
+    const { addressOf } = await import("../packages/engine/src/browser/module.ts");
+    expect(addressOf("3d.example.org")).toBe("https://3d.example.org");
+    expect(addressOf("LOCALHOST:8000")).toBe("http://LOCALHOST:8000");
+    expect(addressOf("example.org?q=sample")).toBe("https://example.org?q=sample");
+    expect(addressOf("[::1]:8080/app")).toBe("http://[::1]:8080/app");
+    expect(() => addressOf("   ")).toThrow();
+
+    const site = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        '<title>Dialog Test</title><button id="go" onclick="alert(\'hello\'); document.getElementById(\'msg\').textContent=\'Clicked\'">Go</button><p id="msg">Ready</p>',
+      );
+    });
+    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = site.address() as { port: number };
+    const siteUrl = `http://127.0.0.1:${port}/`;
+    const browserEngine = await startEngine({ home: path.join(home, "browser-hardening-home"), modules: [projectModule(), browserModule()] });
+    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
+    try {
+      const opened = await browserClient.run("browser_open", { url: siteUrl });
+      const data = opened.data as { pageId: string; url: string };
+      expect(data.pageId).toMatch(/^p\d+$/);
+      // Clicking a button that triggers window.alert() auto-dismisses the dialog instead of hanging.
+      const refMatch = /button "Go" \[ref=(e\d+)\]/.exec(opened.text);
+      expect(refMatch).toBeTruthy();
+      const acted = await browserClient.run("browser_act", { action: "click", ref: refMatch![1], ifPage: data.pageId });
+      expect(acted.text).toContain("Clicked");
+      expect(acted.text).toContain("Dialogs dismissed: alert: hello");
+      // Stale ifPage fails cleanly with conflict.
+      await expect(browserClient.run("browser_look", { ifPage: "p999" })).rejects.toThrow(/Expected page p999/);
+      // Coalesced batch browser_input succeeds and does not evict normal finished jobs from Jobs.
+      const batched = await browserClient.run("browser_input", { batch: [{ type: "move", x: 10, y: 10 }, { type: "move", x: 20, y: 20 }] });
+      expect(batched.text).toBe("Done.");
+    } finally {
+      await browserEngine.close();
+      site.close();
+    }
+
+    // `omg play` expect assertions and relative-path origin guard.
+    const qaGame = path.join(home, "qa-assert-game");
+    await client(home).run("project_new", { folder: "qa-assert-game" });
+    writeFileSync(
+      path.join(qaGame, "index.html"),
+      '<!doctype html><title>QA</title><button id="start" onclick="document.getElementById(\'status\').textContent=\'Playing\'">Start</button><div id="status">Idle</div>',
+    );
+    const passed = await client(qaGame).run("play", {
+      step: ["expect visible #start", "press Tab", "expect focused #start", "click #start", "expect text #status Playing"],
+      settle: 200,
+    });
+    expect(passed.text).toContain("with 5 steps");
+    expect((passed.data as { stoppedAt?: string }).stoppedAt).toBeUndefined();
+    const failed = await client(qaGame).run("play", {
+      step: ["expect text #status Wrong"],
+      settle: 200,
+    });
+    expect((failed.data as { stoppedAt?: string }).stoppedAt).toContain('expected #status to contain "Wrong"');
+    await expect(client(qaGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
+  }, 60_000);
+
+  test("browser file chooser captures single, multiple, and directory uploads safely and rejects arbitrary paths", async () => {
+    const uploadSite = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      if (req.url === "/other") {
+        res.end("<title>Other</title><p>Navigated away</p>");
+        return;
+      }
+      res.end(`<!doctype html><title>Upload Test</title>
+        <input id="single" type="file" accept=".zip,.txt" />
+        <button id="btn-single" onclick="document.getElementById('single').click()">Pick Single</button>
+        <input id="multi" type="file" multiple />
+        <button id="btn-multi" onclick="document.getElementById('multi').click()">Pick Multi</button>
+        <input id="dir" type="file" webkitdirectory />
+        <button id="btn-dir" onclick="document.getElementById('dir').click()">Pick Folder</button>
+        <button id="btn-read" onclick="readLater()">Read Selected</button>
+        <p id="out">none</p>
+        <script>
+          async function report(files) {
+            const list = [];
+            for (const f of files) list.push((f.webkitRelativePath || f.name) + ':' + await f.text());
+            document.getElementById('out').textContent = list.sort().join('|');
+          }
+          document.getElementById('single').addEventListener('change', (e) => report(e.target.files));
+          document.getElementById('multi').addEventListener('change', (e) => report(e.target.files));
+          document.getElementById('dir').addEventListener('change', (e) => report(e.target.files));
+          window.readLater = () => report(document.getElementById('single').files);
+        </script>`);
+    });
+    await new Promise<void>((resolve) => uploadSite.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = uploadSite.address() as { port: number };
+    const siteUrl = `http://127.0.0.1:${port}/`;
+    const browserHome = path.join(home, "browser-upload-home");
+    const browserEngine = await startEngine({ home: browserHome, modules: [projectModule(), browserModule()] });
+    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
+    const stageFile = async (name: string, body: string): Promise<string> => {
+      const response = await fetch(`${browserEngine.url}/v1/uploads?${new URLSearchParams({ name })}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${browserEngine.token}` },
+        body,
+      });
+      expect(response.status).toBe(200);
+      const data = (await response.json()) as { path: string };
+      return data.path;
+    };
+    const waitChooser = async (): Promise<{ id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string }> => {
+      for (let i = 0; i < 40; i++) {
+        const state = (await browserClient.run("browser_state", {})).data as { fileChooser?: { id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string } };
+        if (state.fileChooser) return state.fileChooser;
+        await delay(50);
+      }
+      throw new Error("Timed out waiting for fileChooser");
+    };
+    try {
+      const opened = await browserClient.run("browser_open", { url: siteUrl, screenshot: true });
+      const openData = opened.data as { pageId: string; capture?: { format: string; previewFile: string } };
+      expect(openData.capture?.format).toBe("jpeg");
+      expect(existsSync(openData.capture!.previewFile)).toBe(true);
+
+      // 1. Single-file chooser triggered by button click.
+      const singleBtn = /button "Pick Single" \[ref=(e\d+)\]/.exec(opened.text)![1]!;
+      const clickedSingle = await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      expect(clickedSingle.text).toContain("File chooser open");
+      const fc1 = await waitChooser();
+      expect(fc1).toMatchObject({ pageId: openData.pageId, origin: `http://127.0.0.1:${port}`, multiple: false, directory: false, accept: ".zip,.txt" });
+
+      // Arbitrary host path (even with a UUID-shaped filename) is rejected by uploadsRoot containment AND never deleted.
+      await stageFile("init.txt", "init");
+      const untouchedFile = path.join(browserHome, "00000000-0000-4000-8000-000000000000.txt");
+      writeFileSync(untouchedFile, "secret");
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc1.id,
+          pageId: fc1.pageId,
+          uploads: [{ path: untouchedFile, name: "do-not-delete.txt" }],
+        }),
+      ).rejects.toThrow(/upload directory/i);
+      expect(existsSync(untouchedFile)).toBe(true);
+
+      // Re-open chooser (previous attempt claimed it), reject multi-file on single input without consuming chooser, then fulfill with one staged file.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fc2 = await waitChooser();
+      expect(fc2.id).not.toBe(fc1.id);
+      const stagedA = await stageFile("build.txt", "hello-single");
+      const stagedB = await stageFile("extra.txt", "extra");
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc2.id,
+          pageId: fc2.pageId,
+          uploads: [
+            { path: stagedA, name: "build.txt" },
+            { path: stagedB, name: "extra.txt" },
+          ],
+        }),
+      ).rejects.toThrow(/only one file/i);
+      // Fulfill legitimately; staged temp file is consumed immediately via FilePayload and delayed page reads still work.
+      const uploadedSingle = await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fc2.id,
+        pageId: fc2.pageId,
+        uploads: [{ path: stagedA, name: "build.txt", mimeType: "text/plain" }],
+      });
+      expect(uploadedSingle.text).toContain("Selected build.txt");
+      expect(existsSync(stagedA)).toBe(false);
+      // Second submission against the same chooserId fails with conflict.
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc2.id,
+          pageId: fc2.pageId,
+          uploads: [{ path: stagedB, name: "extra.txt" }],
+        }),
+      ).rejects.toThrow(/no longer active/i);
+      const afterSingle = await browserClient.run("browser_look", {});
+      expect(afterSingle.text).toContain("build.txt:hello-single");
+      // Delayed read still sees the selected file even though stagedA was unlinked.
+      const readBtn = /button "Read Selected" \[ref=(e\d+)\]/.exec(afterSingle.text)![1]!;
+      const readLater = await browserClient.run("browser_act", { action: "click", ref: readBtn });
+      expect(readLater.text).toContain("build.txt:hello-single");
+
+      // 2. Cancel chooser dismisses engine state without wiping the previously selected file.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fcCancel = await waitChooser();
+      await browserClient.run("browser_input", { type: "cancelChooser", chooserId: fcCancel.id });
+      const stateAfterCancel = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
+      expect(stateAfterCancel.fileChooser).toBeUndefined();
+      const stillSelected = await browserClient.run("browser_act", { action: "click", ref: readBtn });
+      expect(stillSelected.text).toContain("build.txt:hello-single");
+
+      // 3. Multiple files upload.
+      const multiBtn = /button "Pick Multi" \[ref=(e\d+)\]/.exec(stillSelected.text)![1]!;
+      await browserClient.run("browser_act", { action: "click", ref: multiBtn });
+      const fcMulti = await waitChooser();
+      expect(fcMulti.multiple).toBe(true);
+      const m1 = await stageFile("cover.jpg", "jpg-bytes");
+      const m2 = await stageFile("icon.png", "png-bytes");
+      await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fcMulti.id,
+        pageId: fcMulti.pageId,
+        uploads: [
+          { path: m1, name: "cover.jpg", mimeType: "image/jpeg" },
+          { path: m2, name: "icon.png", mimeType: "image/png" },
+        ],
+      });
+      const afterMulti = await browserClient.run("browser_look", {});
+      expect(afterMulti.text).toContain("cover.jpg:jpg-bytes|icon.png:png-bytes");
+
+      // 4. Directory upload (webkitdirectory) preserves nested relative paths and cleans up on navigation.
+      const dirBtn = /button "Pick Folder" \[ref=(e\d+)\]/.exec(afterMulti.text)![1]!;
+      await browserClient.run("browser_act", { action: "click", ref: dirBtn });
+      const fcDir = await waitChooser();
+      expect(fcDir.directory).toBe(true);
+      const d1 = await stageFile("index.html", "<h1>hi</h1>");
+      const d2 = await stageFile("game.js", "console.log(1)");
+      await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fcDir.id,
+        pageId: fcDir.pageId,
+        uploads: [
+          { path: d1, name: "index.html", relativePath: "dist/index.html" },
+          { path: d2, name: "game.js", relativePath: "dist/src/game.js" },
+        ],
+      });
+      const afterDir = await browserClient.run("browser_look", {});
+      expect(afterDir.text).toContain("dist/index.html:<h1>hi</h1>|dist/src/game.js:console.log(1)");
+      const stagedDirsBeforeNav = readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"));
+      expect(stagedDirsBeforeNav.length).toBe(1);
+
+      // 5. Navigating away invalidates any pending chooser and removes staged directory.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fcNav = await waitChooser();
+      await browserClient.run("browser_open", { url: `${siteUrl}other` });
+      const stateAfterNav = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
+      expect(stateAfterNav.fileChooser).toBeUndefined();
+      for (let i = 0; i < 20 && readdirSync(path.join(browserHome, "uploads")).some((name) => name.startsWith("browser-")); i++) await delay(25);
+      expect(readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"))).toEqual([]);
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fcNav.id,
+          pageId: fcNav.pageId,
+          uploads: [{ path: stagedB, name: "extra.txt" }],
+        }),
+      ).rejects.toThrow(/no longer active/i);
+    } finally {
+      await browserEngine.close();
+      uploadSite.close();
+    }
+  }, 60_000);
+
+  test("serveFile preserves custom response headers on injected HTML and rewritten manifest responses", async () => {
+    const dir = path.join(home, "serve-headers");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "index.html"), "<!doctype html><head><title>H</title></head><body>ok</body>");
+    writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ name: "demo" }));
+
+    const server = createServer((req, res) => {
+      void serveFile(dir, req.url ?? "/", res, {
+        inject: "<script>/*bridge*/</script>",
+        manifest: async (text) => JSON.stringify({ ...JSON.parse(text), rewritten: true }),
+        headers: { "Content-Length": "7", "x-custom-policy": "enforced", "Referrer-Policy": "no-referrer" },
+        request: req,
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const htmlRes = await fetch(`http://127.0.0.1:${port}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers.get("x-custom-policy")).toBe("enforced");
+      expect(htmlRes.headers.get("referrer-policy")).toBe("no-referrer");
+      const htmlBody = await htmlRes.text();
+      expect(htmlBody).toContain("<script>/*bridge*/</script>");
+      expect(htmlRes.headers.get("content-length")).toBe(String(Buffer.byteLength(htmlBody)));
+
+      const manifestRes = await fetch(`http://127.0.0.1:${port}/manifest.json`);
+      expect(manifestRes.status).toBe(200);
+      expect(manifestRes.headers.get("x-custom-policy")).toBe("enforced");
+      expect(manifestRes.headers.get("referrer-policy")).toBe("no-referrer");
+      expect(await manifestRes.json()).toEqual({ name: "demo", rewritten: true });
+    } finally {
+      server.close();
+    }
+  });
+
+  test("play detects multiplayer console errors, allows portrait 4K within pixel budget, validates path before building, and spills oversized state", async () => {
+    expect(isConsoleError("error: boom")).toBe(true);
+    expect(isConsoleError("player 2: error: boom")).toBe(true);
+    expect(isConsoleError("player 2: warning: slow")).toBe(false);
+
+    // 1. Invalid external path fails BEFORE running package.json build.
+    const buildGuardGame = path.join(home, "build-guard-game");
+    mkdirSync(buildGuardGame, { recursive: true });
+    const marker = path.join(buildGuardGame, "built.marker");
+    writeFileSync(path.join(buildGuardGame, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(buildGuardGame, "package.json"),
+      JSON.stringify({
+        name: "build-guard",
+        scripts: { build: `node -e "require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')"` },
+      }),
+    );
+    await expect(client(buildGuardGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
+    expect(existsSync(marker)).toBe(false);
+
+    // 2. Viewport pixel budget: 3840x3840 exceeds 4K pixel budget; tall portrait height > 2160 within budget succeeds.
+    await expect(client(game).run("play", { width: 3840, height: 3840 })).rejects.toMatchObject({
+      body: { code: "invalid_input", message: expect.stringContaining("exceeds the 4K pixel budget") },
+    });
+    const portrait = await client(game).run("play", { width: 1080, height: 2200, settle: 50 });
+    expect(portrait.text).toContain("No errors.");
+
+    // 3. Oversized state spills to state.json while playtest_list loads it back, warning floods cannot hide console errors,
+    //    and a symlinked `.ohmygame/playtest` directory escaping the project is refused.
+    const bigGame = path.join(home, "big-state-game");
+    mkdirSync(bigGame, { recursive: true });
+    writeFileSync(path.join(bigGame, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(bigGame, "index.html"),
+      `<!doctype html><title>Big</title><script>
+        const params = new URLSearchParams(location.search);
+        if (params.get("flood") === "1") {
+          for (let i = 0; i < 55; i++) console.warn("noisy warning " + i);
+          console.error("real error after flood");
+        }
+        if (params.get("p") === "2") console.error("p2 failed to join");
+        window.__OHMYGAME_PLAYTEST__ = () => ({ blob: "x".repeat(600000) });
+      </script>`,
+    );
+    const single = await client(bigGame).run("play", { settle: 100 });
+    const singleData = single.data as { state?: { truncated?: boolean; bytes?: number; file?: string } };
+    expect(singleData.state).toMatchObject({ truncated: true, file: expect.stringMatching(/state\.json$/) });
+    expect(existsSync(singleData.state!.file!)).toBe(true);
+    expect((JSON.parse(readFileSync(singleData.state!.file!, "utf8")) as { blob?: string }).blob?.length).toBe(600_000);
+    const listed = await listPlaytests(bigGame, 1);
+    expect(listed[0]?.state).toEqual(singleData.state);
+
+    // 55 warnings followed by 1 error must evict a warning rather than dropping the error.
+    const flooded = await client(bigGame).run("play", { path: "/?flood=1", settle: 100 });
+    expect(flooded.text).not.toContain("No errors.");
+    expect(flooded.text).toContain("error: real error after flood");
+
+    // Multiplayer: player 2 emits console.error -> must NOT say "No errors."
+    const multi = await client(bigGame).run("play", { players: 2, path: "/?p=2", settle: 100 });
+    expect(multi.text).not.toContain("No errors.");
+    expect(multi.text).toContain("player 2: error: p2 failed to join");
+
+    // Symlinked `.ohmygame/playtest` escaping the project is rejected before writing or pruning.
+    const escapedGame = path.join(home, "escaped-playtest-game");
+    const outsidePlaytest = path.join(home, "outside-playtest");
+    mkdirSync(path.join(escapedGame, ".ohmygame"), { recursive: true });
+    mkdirSync(outsidePlaytest, { recursive: true });
+    writeFileSync(path.join(escapedGame, "ohmygame.json"), "{}");
+    writeFileSync(path.join(escapedGame, "index.html"), "<h1>hi</h1>");
+    if (linkIfAllowed(outsidePlaytest, path.join(escapedGame, ".ohmygame", "playtest"))) {
+      await expect(client(escapedGame).run("play", { settle: 50 })).rejects.toMatchObject({
+        body: { code: "invalid_input", message: expect.stringContaining(".ohmygame/playtest") },
+      });
+      expect(readdirSync(outsidePlaytest)).toEqual([]);
     }
   }, 60_000);
 });

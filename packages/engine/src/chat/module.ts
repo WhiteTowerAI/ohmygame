@@ -1,13 +1,14 @@
 // The chat entries: what `omg chat …`, the web UI and agents call. The chats themselves are in chats.ts.
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
-import { copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
 import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
 import { defineEntry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { imageExtension } from "../image/picture.ts";
 import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
@@ -19,6 +20,7 @@ import { mediaUsageRows } from "../generate/usage.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
+import { agentSetting } from "./acp.ts";
 import { type AgentAuth, type AgentInstall, agentUpdateCommand, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
@@ -29,10 +31,11 @@ import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import { pluginFolders } from "./agents.ts";
+import { installedPlugins } from "../plugins/manifest.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
-import { permissionOf } from "./permissions.ts";
-import { DAY_MS, isSkillLabPanel, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
+import { mcpToolName, permissionOf } from "./permissions.ts";
+import { DAY_MS, isSkillLabPanel, mediaFileStat, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -94,6 +97,7 @@ async function canvasContext(chat: Chat, board: string, selected: string[], fres
   const boardData = await readBoard(root, board).catch(() => undefined);
   const nodes = new Map(boardData?.nodes.map((node) => [String(node.id), node]) ?? []);
   const chosen = selected.filter((id) => nodes.has(id));
+  const boardTitle = oneLine(listed.name, 80);
   const canvas = { name: listed.name, selected: chosen.length };
   const revision = await boardRevision(root, index, board, boardData);
   const selectedKey = chosen.join("\0");
@@ -115,14 +119,14 @@ async function canvasContext(chat: Chat, board: string, selected: string[], fres
       ? `now has ${chosen.length === 1 ? "this node" : `these ${chosen.length} nodes`} selected: ${named.join(", ")}${more}. The selection shows what the message is about; it doesn't limit the work`
       : "cleared the node selection";
     return {
-      context: `\n\n(On canvas board "${listed.name}" (${board}), the person ${selectionNote}. The board itself is unchanged since you were last told.)`,
+      context: `\n\n(On canvas board "${boardTitle}" (${board}), the person ${selectionNote}. The board itself is unchanged since you were last told.)`,
       canvas,
       canvasStamp,
     };
   }
   const changed = before && before.board === board ? " The board changed since you were last told;" : "";
   return {
-    context: `\n\n(The person has canvas board "${listed.name}" (${board}) open${nodesNote}.${changed} canvas_read (\`omg canvas read --board ${board}\`) reads it.)`,
+    context: `\n\n(The person has canvas board "${boardTitle}" (${board}) open${nodesNote}.${changed} canvas_read (\`omg canvas read --board ${board}\`) reads it; pass \`--board ${board}\` on canvas reads, edits, imports and generations targeting this board.)`,
     canvas,
     canvasStamp,
   };
@@ -173,7 +177,7 @@ const MAX_ELEMENTS = 6;
  * writes it in the project; the Skills page or `omg skill move` makes it every project's.
  */
 /** With SAVE_SKILL when the Skill is the style of the selected canvas pictures, as OhMyGame's "Save as style Skill". */
-const SAVE_STYLE = `\n\n(This Skill is the art style of the pictures selected on the canvas, so agents can make new pictures in the same style: read the picture files (\`omg canvas read --nodes\` gives their paths) and describe the style exactly: the palette as hex values, line and outline, shading and lighting, proportions, texture, perspective, detail or pixel density, and what to avoid. Copy the pictures into the Skill's folder as style references and tell agents to pass them as reference pictures when generating. Add the prompts and models that made them if .ohmygame/assets.json records them.)`;
+const SAVE_STYLE = `\n\n(This Skill is the art style of the pictures selected on the canvas, so agents can make new pictures in the same style: read the picture files (\`omg canvas read --board <id> --nodes <ids>\` gives their paths) and describe the style exactly: the palette as hex values, line and outline, shading and lighting, proportions, texture, perspective, detail or pixel density, and what to avoid. Copy the pictures into the Skill's folder as style references and tell agents to pass them as reference pictures when generating. Add the prompts and models that made them if .ohmygame/assets.json records them.)`;
 const SAVE_SKILL = `\n\n(Save what this chat worked out as a Skill (in a new chat, the Skill its message describes), so an agent can do it the same way next time: a folder .agents/skills/<name>/ in the project, where <name> is lowercase letters, digits and hyphens, at most 64. It holds SKILL.md, starting with front matter: name: <name>, and description: one or two sentences, under 300 characters, on what it does and when to use it (agents read every Skill's description on every turn, the rest only when they use it); then the steps, rules and values that made it work, in plain Markdown, written for an agent. Put files it needs (palettes, reference pictures, scripts) beside SKILL.md in that folder and refer to them by relative path. No keys, secrets or absolute paths. If a Skill there is about the same thing, update it instead. When done, say the Skill's name.)`;
 
 /** What the agent is told about elements picked in the game, and how the chat names them (`<button> "Start"`). */
@@ -188,10 +192,10 @@ export function elementContext(elements: Static<typeof PickedElement>[]): Pick<O
 }
 
 /** A plugin's commands as an agent is told them, without media providers, secrets, or page-only entries. */
-const commandsOf = (plugin: string, entries: EntryDescriptor[]) =>
+const commandsOf = (plugin: string, entries: EntryDescriptor[], usesMcp = false) =>
   entries
     .filter((entry) => entry.command[0] === plugin && !entry.provides && entry.agents !== false && entry.risk !== "secret")
-    .map((entry) => `\`omg ${entry.command.join(" ")}\` (${entry.summary})`)
+    .map((entry) => (usesMcp ? `\`${mcpToolName(entry.command)}\` (${entry.summary})` : `\`omg ${entry.command.join(" ")}\` (${entry.summary})`))
     .join("; ");
 
 /**
@@ -199,7 +203,7 @@ const commandsOf = (plugin: string, entries: EntryDescriptor[]) =>
  * Skill to use), and, in a plugin page's own chat (`panel`), the page the person talks beside, where to read what it
  * shows, and its plugin's commands. A word that names neither is left as written, and so is one in a quote or in code.
  */
-function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string): string {
+function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string, usesMcp = false): string {
   const isLab = isSkillLabPanel(panel);
   const beside = panel && !isLab && panel.includes("/") ? panel.split("/")[0] : undefined;
   const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
@@ -210,34 +214,52 @@ function mentionContext(text: string, home: string, project: string, entries: En
   const activeSkills = new Set([...allSkills.filter((skill) => skill.on).map((skill) => skill.name), ...labSkillNames]);
   const dormantPluginSkills = new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
   const dormantGlobalSkills = new Set(allSkills.filter((skill) => skill.off === "on-demand" && skill.scope === "global").map((skill) => skill.name));
+  const showSkill = (name: string, target: { plugin: string } | { scope: "global" }) =>
+    usesMcp
+      ? `\`skill_show\` (${JSON.stringify({ name, ...target })})`
+      : "plugin" in target
+        ? `\`omg skill show ${name} --plugin ${target.plugin}\``
+        : `\`omg skill show ${name} --scope global\``;
   const lines = [...named].flatMap((name) => {
     // The page's plugin is told below.
-    const commands = plugins.has(name) && name !== beside ? commandsOf(name, entries) : "";
+    const commands = plugins.has(name) && name !== beside ? commandsOf(name, entries, usesMcp) : "";
     const dormantBundled = plugins.has(name) && name !== beside ? allSkills.filter((skill) => skill.plugin === name && skill.off === "unstarred") : [];
     const activeBundled = !commands && plugins.has(name) && name !== beside ? allSkills.filter((skill) => skill.plugin === name && skill.on) : [];
     const skillNote = dormantBundled.length
-      ? ` (bundled Skill${dormantBundled.length > 1 ? "s" : ""}: ${dormantBundled.map((skill) => `\`omg skill show ${skill.name} --plugin ${name}\``).join(", ")})`
+      ? ` (bundled Skill${dormantBundled.length > 1 ? "s" : ""}: ${dormantBundled.map((skill) => showSkill(skill.name, { plugin: name })).join(", ")})`
       : activeBundled.length
         ? ` (use Skill${activeBundled.length > 1 ? "s" : ""}: ${activeBundled.map((skill) => skill.name).join(", ")})`
         : "";
     const dormantPlugin = dormantPluginSkills.get(name);
     const dormantGlobal = dormantGlobalSkills.has(name);
     return [
-      ...(commands || dormantBundled.length || activeBundled.length ? [`- @${name} is the plugin ${name}${commands ? `; its commands: ${commands}` : ""}${skillNote}`] : []),
+      ...(commands || dormantBundled.length || activeBundled.length ? [`- @${name} is the plugin ${name}${commands ? `; its ${usesMcp ? "MCP tools" : "commands"}: ${commands}` : ""}${skillNote}`] : []),
       ...(activeSkills.has(name)
         ? [`- @${name} is the Skill ${name}: use it`]
         : dormantGlobal
-          ? [`- @${name} is the Skill ${name} (read it with \`omg skill show ${name} --scope global\`): use it`]
+          ? [`- @${name} is the Skill ${name} (read it with ${showSkill(name, { scope: "global" })}): use it`]
           : dormantPlugin
-            ? [`- @${name} is the Skill ${name} (from plugin ${dormantPlugin}; read it with \`omg skill show ${name} --plugin ${dormantPlugin}\`): use it`]
+            ? [`- @${name} is the Skill ${name} (from plugin ${dormantPlugin}; read it with ${showSkill(name, { plugin: dormantPlugin })}): use it`]
             : []),
     ];
   });
-  const listed = beside ? commandsOf(beside, entries) : "";
+  const listed = beside ? commandsOf(beside, entries, usesMcp) : "";
   return (
     (lines.length ? `\n\n(The person names these with @:\n${lines.join("\n")})` : "") +
-    (beside ? `\n\n(This chat is beside the plugin ${beside}'s page ${panel}, which the person sees; \`omg panels\` says what it shows now.${listed ? ` Its commands: ${listed}.` : ""})` : "")
+    (beside ? `\n\n(This chat is beside the plugin ${beside}'s page ${panel}, which the person sees; ${usesMcp ? "the `panels` MCP tool" : "`omg panels`"} says what it shows now.${listed ? ` Its ${usesMcp ? "MCP tools" : "commands"}: ${listed}.` : ""})` : "")
   );
+}
+
+async function isDetectedPicture(file: string): Promise<boolean> {
+  const handle = await open(file, "r").catch(() => undefined);
+  if (!handle) return false;
+  try {
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(header, 0, 12, 0);
+    return Boolean(imageExtension(header.subarray(0, bytesRead)));
+  } finally {
+    await handle.close();
+  }
 }
 
 /**
@@ -254,16 +276,21 @@ async function savePictures(project: string, chat: string, cwd: string, images: 
     const url = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/.exec(image);
     if (url) {
       bytes = Buffer.from(url[2]!, "base64");
-      extension = url[1] === "image/jpeg" ? ".jpg" : `.${url[1]!.slice(6)}`;
+      const detected = imageExtension(bytes);
+      if (!detected) throw new EngineError("invalid_input", "A picture must be PNG, JPEG, WebP or GIF.");
+      extension = detected;
     } else if (image.startsWith("data:")) throw new EngineError("invalid_input", "A picture must be PNG, JPEG, WebP or GIF.");
     else {
       const file = path.resolve(cwd, image);
-      extension = path.extname(file).toLowerCase();
-      if (!IMAGE_TYPES[extension]) throw new EngineError("invalid_input", `${image} isn't a PNG, JPEG, WebP or GIF picture.`);
+      const declared = path.extname(file).toLowerCase();
+      if (!IMAGE_TYPES[declared]) throw new EngineError("invalid_input", `${image} isn't a PNG, JPEG, WebP or GIF picture.`);
       const info = await stat(file).catch(() => undefined);
       if (!info?.isFile()) throw new EngineError("invalid_input", `There is no picture at ${image}.`);
       if (info.size > MAX_IMAGE_BYTES) throw new EngineError("invalid_input", `${image} is larger than 5 MB; send a smaller picture.`);
       bytes = await readFile(file);
+      const detected = imageExtension(bytes);
+      if (!detected) throw new EngineError("invalid_input", `${image} isn't a PNG, JPEG, WebP or GIF picture.`);
+      extension = detected;
     }
     if (bytes.length > MAX_IMAGE_BYTES) throw new EngineError("invalid_input", "A picture is larger than 5 MB; send a smaller one.");
     await mkdir(folder, { recursive: true });
@@ -305,7 +332,7 @@ async function saveFiles(project: string, chat: string, cwd: string, home: strin
     const saved: string[] = [];
     for (const file of found) {
       const extension = path.extname(file.name).toLowerCase();
-      if (IMAGE_TYPES[extension] && file.size <= MAX_IMAGE_BYTES && pictures.length < MAX_IMAGES) {
+      if (IMAGE_TYPES[extension] && file.size <= MAX_IMAGE_BYTES && pictures.length < MAX_IMAGES && (await isDetectedPicture(file.source))) {
         pictures.push(...(await savePictures(project, chat, cwd, [file.source])));
         if (file.uploaded) await rm(file.source, { force: true });
         continue;
@@ -571,6 +598,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           await userPathRead();
           const hidden = chats.hidden;
           const programs = agentPrograms(context.home);
+          const installedPluginSet = new Set(installedPlugins(context.home));
           const found = await Promise.all(
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
@@ -585,7 +613,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
               const authInfo = auth ? { signedIn: auth.signedIn, ...(auth.account ? { account: auth.account } : {}), ...(auth.detail ? { authDetail: auth.detail } : {}) } : {};
               const icon = await driver?.icon?.().catch(() => undefined);
-              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(driver?.plugin ? { plugin: driver.plugin } : {}), ...(icon ? { icon } : {}), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(updateCommand ? { updateCommand } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(driver?.plugin ? { plugin: driver.plugin, ...(installedPluginSet.has(driver.plugin) ? { pluginInstalled: true } : {}) } : {}), ...(icon ? { icon } : {}), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(updateCommand ? { updateCommand } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.
@@ -612,9 +640,12 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({ agent: Type.String({ minLength: 1, description: "The agent, as `omg chat agents` names it" }), path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })) }),
         async run(input) {
           if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
+          const title = titleOf(input.agent);
+          if (programFromEnv(input.agent)) {
+            throw new EngineError("invalid_input", `${title}'s program is set by ${agentSetting(input.agent)} in the environment and can't be changed here.`);
+          }
           const typed = setProgram(context.home, input.agent, input.path);
           chats.programChanged(input.agent);
-          const title = titleOf(input.agent);
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
         },
       }),
@@ -648,13 +679,14 @@ export function chatModule(options: ChatOptions): EngineModule {
           all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
           refresh: Type.Optional(Type.Boolean({ default: false, description: "Ask the agent's program again instead of using the cached list" })),
         }),
-        async run(input) {
+        async run(input, call) {
           const agent = input.agent ?? chats.defaultAgent ?? "";
           let models: ChatModel[];
           try {
-            models = await chats.models(agent, input.all, input.refresh);
+            models = await chats.models(agent, input.all, input.refresh, call.signal);
           } catch (cause) {
             if (cause instanceof EngineError) throw cause;
+            if (call.signal.aborted) throw new EngineError("cancelled", "Cancelled.");
             throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
           }
           const text = models.length
@@ -771,6 +803,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           style: Type.Optional(Type.Boolean({ description: "With --skill and --nodes: the Skill keeps the art style of the selected pictures" })),
           document: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "A project document file (such as docs/design.md) to send a copy of with the message" })),
           plan: Type.Optional(Type.Boolean({ description: "Plan mode (Claude Code and Codex): the agent reads and plans, changes nothing, and proposes a plan; send again without it to have the plan carried out" })),
+          now: Type.Optional(Type.Boolean({ description: "While the agent is busy, send now instead of queueing: steer mid-turn when supported, else stop the active turn and go next" })),
           mode: Type.Optional(Type.Union([Type.Literal("ask"), Type.Literal("accept-edits"), Type.Literal("auto"), Type.Literal("bypass")], { description: "Permission mode for this chat: ask, accept-edits, auto, or bypass" })),
           effort: effortInput,
           speed: speedInput,
@@ -793,17 +826,20 @@ export function chatModule(options: ChatOptions): EngineModule {
             chat = found ?? chats.start(root, input.agent, "", input.model, input.panel, input.mode as ChatPermissionMode | undefined);
             if (found && input.mode) chats.setMode(chat, input.mode as ChatPermissionMode);
             const prepare = async (): Promise<Outgoing> => {
-              const control = isSlashControlCommand(input.text);
+              const control = isSlashControlCommand(input.text, named);
               const images = input.images?.length ? await savePictures(root, chat.meta.id, call.cwd ?? root, input.images) : [];
               const { files, folders } = input.files?.length ? await saveFiles(root, chat.meta.id, call.cwd ?? root, call.home, input.files, input.names ?? [], images) : { files: [], folders: [] };
               if (input.style && !(input.skill && input.nodes?.length)) throw new EngineError("invalid_input", "--style goes with --skill and the pictures' --nodes.");
               const sent = input.document ? await documentContext(root, input.document) : undefined;
               const canvas = !control && input.board ? await canvasContext(chat, input.board, input.nodes ?? [], Boolean(switching)) : undefined;
               const picked = input.elements?.length ? elementContext(input.elements) : undefined;
-              const mentioned = control ? "" : mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel);
               const design = control ? "" : await designContext(chat);
-              const context = design + mentioned + (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
-              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}) };
+              const trailing = (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
+              // Format `@` mentions and panel hints when dispatching to the receiving agent (after any queued agent switches).
+              const context = control
+                ? design + trailing
+                : (usesMcp: boolean) => design + mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp) + trailing;
+              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
               return outgoing;
             };
             sending = chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);
@@ -834,6 +870,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           item: Type.String({ pattern: "^[0-9]+$", description: "Your message's number, as `omg chat show` lists it" }),
           text: Type.Optional(Type.String({ minLength: 1, description: "The message as it should be now; sent again as it was when absent" })),
           conflicts: Type.Optional(Type.Union([Type.Literal("keep"), Type.Literal("overwrite")], { description: "For files changed since a turn: keep them as they are, or overwrite them" })),
+          agent: agentInput,
           plan: Type.Optional(Type.Boolean({ description: "Run in plan mode (true) or normal mode (false); keeps the original message's mode when absent" })),
           model: modelInput,
           effort: effortInput,
@@ -842,13 +879,16 @@ export function chatModule(options: ChatOptions): EngineModule {
         }),
         async run(input, call) {
           const chat = await named(call.cwd, input.chat);
-          checkTurnOptions(chat.meta.agent, {
+          const switching = Boolean(input.agent && input.agent !== chat.meta.agent);
+          const targetAgent = input.agent ?? chat.meta.agent;
+          checkTurnOptions(targetAgent, {
             plan: input.plan,
-            model: input.model ?? chat.meta.model ?? undefined,
+            model: input.model ?? (switching ? undefined : chat.meta.model ?? undefined),
             effort: input.effort,
             speed: input.speed,
           });
           const turn = await chats.edit(chat, input.item, input.text, input.conflicts, (message) => call.progress(message), call.signal, {
+            ...(input.agent ? { agent: input.agent } : {}),
             ...(input.plan !== undefined ? { plan: input.plan } : {}),
             ...(input.model ? { model: input.model } : {}),
             ...(input.effort ? { effort: input.effort } : {}),
@@ -1261,12 +1301,17 @@ export function chatModule(options: ChatOptions): EngineModule {
           const said = speakers(chat.items.values(), chat.meta.agent);
           const items = [...chat.items.values()].map((item) => {
             if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
-            if (item.kind === "tool" && item.files?.length) {
-              const existing = item.files.filter((file) => statSync(path.join(chat.project, file), { throwIfNoEntry: false })?.isFile());
-              if (existing.length !== item.files.length) {
-                const { files: _dropped, ...rest } = item;
-                return existing.length ? { ...rest, files: existing } : rest;
+            if (item.kind === "tool") {
+              const liveProgress = item.status === "running" ? chat.turn?.helperProgress.get(item.id) : undefined;
+              let next = item;
+              if (item.files?.length) {
+                const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
+                if (existing.length !== item.files.length) {
+                  const { files: _dropped, ...rest } = item;
+                  next = existing.length ? { ...rest, files: existing } : rest;
+                }
               }
+              return liveProgress ? { ...next, helperProgress: liveProgress } : next;
             }
             return item;
           });

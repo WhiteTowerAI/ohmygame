@@ -1,7 +1,7 @@
 // Chats (M6): entries, events and the record in .ohmygame/chats/, driven by the scripted fake agent.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { discoverAgentCommands, INTERRUPTED_NOTICE, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
-import { clearHistory, forgetProjectHashes, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
+import { checkpointDiff, clearHistory, forgetProjectHashes, saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
-import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost } from "../packages/engine/src/chat/store.ts";
+import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, listChatSummaries, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost } from "../packages/engine/src/chat/store.ts";
 import { MAX_THINK_BUFFER, stripThinking, ThinkingStripper } from "../packages/engine/src/chat/thinking.ts";
 import { describeUsageRows, usageRows } from "../packages/engine/src/chat/usage.ts";
 import { mediaUsageRows, recordMediaUsage } from "../packages/engine/src/generate/usage.ts";
@@ -156,7 +156,7 @@ describe("chats", () => {
     writeFileSync(path.join(project, ".ohmygame/canvas/boards/b1.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes: [{ id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} }, { id: "note", type: "text", position: { x: 0, y: 0 }, data: {} }], edges: [] }));
     const turn = await send("make it bigger", { board: "b1", nodes: ["hero", "gone"] });
     expect(turn.items[0]).toMatchObject({ kind: "user", text: "make it bigger", canvas: { name: "Levels", selected: 1 } });
-    expect(texts(turn.items)[1]).toBe('agent:You said: make it bigger\n\n(The person has canvas board "Levels" (b1) open, with this node selected: hero "Hero" (image). The selection shows what the message is about; it doesn\'t limit the work. canvas_read (`omg canvas read --board b1`) reads it.)');
+    expect(texts(turn.items)[1]).toBe('agent:You said: make it bigger\n\n(The person has canvas board "Levels" (b1) open, with this node selected: hero "Hero" (image). The selection shows what the message is about; it doesn\'t limit the work. canvas_read (`omg canvas read --board b1`) reads it; pass `--board b1` on canvas reads, edits, imports and generations targeting this board.)');
     // A board removed meanwhile: the message goes without it.
     const gone = await send("and now?", { board: "nope" });
     expect(gone.items[0]).not.toHaveProperty("canvas");
@@ -478,8 +478,13 @@ describe("chats", () => {
     await client.cancel(dropped.id);
     expect((await finished(dropped)).status).toBe("cancelled");
     expect(await queued()).toBeUndefined();
-    await client.run("chat_stop");
-    await finished(thirdSlow);
+    // Sending with `now: true` on a non-steering driver cuts ahead of queued items and stops the running turn.
+    const waitedBehind = await sendLater("behind cut");
+    for (let tries = 0; tries < 500 && (await queued())?.length !== 1; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const cutIn = await sendLater("cut in now", { now: true });
+    expect((await finished(thirdSlow)).text).toMatch(/— Stopped\.$/);
+    expect((await finished(cutIn)).text).toBe(`Fake agent: You said: cut in now\n\n${INTERRUPTED_NOTICE}`);
+    expect((await finished(waitedBehind)).text).toBe("Fake agent: You said: behind cut");
   });
 
   test("a project can't be renamed while its agent works; after, its chats go with it", async () => {
@@ -622,7 +627,11 @@ describe("chats", () => {
     expect((await send("write scratch/new.txt nope")).items.some((item) => item.kind === "changes")).toBe(false);
     expect((await send("delete scratch/old.txt")).items.some((item) => item.kind === "changes")).toBe(false);
     expect((await send("write debug.log noisy")).items.some((item) => item.kind === "changes")).toBe(false);
-    expect(((await client.run("project_files", {})).data as { files: { path: string }[] }).files.map((file) => file.path)).toContain("debug.log");
+    const listed = (await client.run("project_files", {})).data as { files: { path: string }[]; hidden: { path: string }[]; ignored?: string[] };
+    expect(listed.files.map((file) => file.path)).toContain("debug.log");
+    expect(listed.ignored).toEqual(expect.arrayContaining(["debug.log", "scratch"]));
+    expect(listed.ignored).not.toContain(".ohmygame");
+    expect(listed.hidden.map((entry) => entry.path)).toEqual(expect.arrayContaining([".git", ".ohmygame"]));
     expect((await send("write mixed/drop.txt noisy")).items.some((item) => item.kind === "changes")).toBe(false);
 
     // Negated paths, tracked files matching .gitignore, and OhMyGame's own canvas files stay checkpointed.
@@ -1148,7 +1157,7 @@ describe("chats", () => {
     expect((await client.run("chats")).text).toBe('No chats yet. Start one with omg chat send "<message>".');
 
     const turn = await send("secret");
-    const pictured = (await client.run("chat_send", { text: "a picture", images: [`data:image/png;base64,${Buffer.from("png").toString("base64")}`] })).data as { items: ChatItem[] };
+    const pictured = (await client.run("chat_send", { text: "a picture", images: [`data:image/png;base64,${Buffer.from("89504e470d0a1a0a", "hex").toString("base64")}`] })).data as { items: ChatItem[] };
     const picture = pictured.items.find((item) => item.kind === "user");
     const { data } = await client.run("preview");
     const url = (data as { url: string }).url;
@@ -1173,6 +1182,7 @@ describe("chats", () => {
     const oldAsset = put("assets/existing.png", "png", 60_000);
     const freshMedia = put(".ohmygame/media/gen/hero.png", "png");
     const freshAsset = put("assets/boss.png", "png");
+    const freshClip = put("assets/trailer.mov", "mov");
     const emptyAsset = put("assets/empty.png", "");
     const playShot = put(".ohmygame/playtest/run-1/1.png", "png");
     const browserShot = put(".ohmygame/browser/screenshot.png", "png");
@@ -1186,11 +1196,14 @@ describe("chats", () => {
     expect(producedMediaFiles(project, { action: "search", target: "png" }, freshAsset, now, now)).toEqual([]);
 
     // Commands/MCP tools skip pre-existing untouched files, empty files, playtest/browser/chats/.tmp screenshots,
-    // and keep newly created assets and .ohmygame/media/ outputs.
-    const detail = [oldAsset, freshMedia, freshAsset, emptyAsset, playShot, browserShot, chatUpload, tmpScratch].join("\n");
+    // and keep newly created assets (including .mov videos) and .ohmygame/media/ outputs.
+    // A filename in tool output can exceed even Windows' extended path limit.
+    const tooLong = `assets/${"x".repeat(32_768)}.png`;
+    const detail = [oldAsset, tooLong, freshMedia, freshAsset, freshClip, emptyAsset, playShot, browserShot, chatUpload, tmpScratch].join("\n");
     expect(producedMediaFiles(project, { action: "command", target: "omg gen image hero" }, detail, now - 5_000, now)).toEqual([
       ".ohmygame/media/gen/hero.png",
       "assets/boss.png",
+      "assets/trailer.mov",
     ]);
 
     // Async `omg job wait` (or a move step after a tracked file vanished) picks up media created earlier in the same turn.
@@ -1256,6 +1269,12 @@ describe("chats", () => {
           async steer(message, accepted) {
             steered.push(message.text);
             accepted?.();
+            if (message.text === "steer now" && timer) {
+              clearTimeout(timer);
+              timer = undefined;
+              sink.text("t", `Steered(${name}): ${message.text}`);
+              sink.ended({});
+            }
             return true;
           },
           stop() {
@@ -1296,6 +1315,23 @@ describe("chats", () => {
     await finished(compactJob);
     expect(steered).toEqual([]);
     expect(sent).toContain("/compact keep rules");
+
+    // 1b. Direct `chat_send --now` steers mid-turn when supported (without stopping) and still stops for slash commands.
+    const heldSteer = await sendLater("hold steer");
+    for (let tries = 0; tries < 100 && !sent.includes("hold steer"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const steeredJob = await sendLater("steer now", { now: true });
+    expect((await finished(heldSteer)).text).toContain("Steered(alpha): steer now");
+    expect((await finished(steeredJob)).text).toContain("Steered(alpha): steer now");
+    expect(steered).toEqual(["steer now"]);
+    const afterSteer = ((await client.run("chat_show")).data as Turn).items;
+    expect(afterSteer).toContainEqual(expect.objectContaining({ kind: "user", text: "steer now", steered: true }));
+    const heldSlash = await sendLater("hold slash");
+    for (let tries = 0; tries < 100 && !sent.includes("hold slash"); tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+    const directCompact = await sendLater("/compact direct", { now: true });
+    await finished(heldSlash);
+    await finished(directCompact);
+    expect(steered).toEqual(["steer now"]);
+    expect(sent).toContain("/compact direct");
 
     // 2. Failed limits poll preserves live turn-reported limits instead of wiping them.
     const limits = (await client.run("chat_limits", { agent: "alpha" })).data as { agents: { limits: { id: string; usedPercent: number }[] }[] };
@@ -1359,7 +1395,7 @@ describe("chats", () => {
     const kept = reconcileMediaFiles(
       project,
       [
-        { id: "1", files: [raw, "assets/deleted.png", uniqueMedia] },
+        { id: "1", files: [raw, "assets/deleted.png", "assets/invalid\0name.png", uniqueMedia] },
         { id: "2", files: [saved, uniqueMedia, sameSizeDifferent] },
       ],
       cache,
@@ -1950,6 +1986,94 @@ describe("chats", () => {
     expect(normalUser.kind === "user" && normalUser.plan).toBeUndefined();
   });
 
+  test("chat_send sniffs image magic bytes so misnamed pictures save with their real format and bogus ones are rejected", async () => {
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+    const misnamedFile = path.join(temp, "screenshot.png");
+    writeFileSync(misnamedFile, jpeg);
+    const bogusFile = path.join(temp, "fake.png");
+    writeFileSync(bogusFile, "not actually an image");
+
+    // Both a misnamed file path and a mislabeled data:image/png URL carrying JPEG bytes save as .jpg.
+    const sent = (await client.run("chat_send", {
+      text: "check these",
+      images: [misnamedFile, `data:image/png;base64,${jpeg.toString("base64")}`],
+    })).data as Turn;
+    const user = sent.items.find((item) => item.kind === "user");
+    expect(user?.kind === "user" && user.images).toEqual([
+      expect.stringMatching(/-1\.jpg$/),
+      expect.stringMatching(/-2\.jpg$/),
+    ]);
+
+    // Non-image bytes disguised with a .png extension or data:image/png URL are rejected for --images,
+    // while --files keeps them as ordinary file attachments rather than failing the turn.
+    expect(await failure(client.run("chat_send", { text: "bad file", images: [bogusFile] }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("isn't a PNG, JPEG, WebP or GIF picture"),
+    });
+    expect(await failure(client.run("chat_send", { text: "bad data", images: [`data:image/png;base64,${Buffer.from("hello").toString("base64")}`] }))).toMatchObject({
+      code: "invalid_input",
+      message: expect.stringContaining("PNG, JPEG, WebP or GIF"),
+    });
+    const asFile = (await client.run("chat_send", { text: "attach bogus", files: [bogusFile] })).data as Turn;
+    const asFileUser = asFile.items.find((item) => item.kind === "user");
+    expect(asFileUser?.kind === "user" && asFileUser.images).toBeUndefined();
+    expect(asFileUser?.kind === "user" && asFileUser.files).toEqual([expect.stringMatching(/\/fake\.png$/)]);
+  });
+
+  test("chat_edit can switch agents on rewind, validates the target agent before undoing, and hands off earlier turns", async () => {
+    await engine.close();
+    const seen: Array<{ agent: string; text: string; model?: string; plan?: boolean }> = [];
+    const makeDriver = (id: string, title: string, plans: boolean): AgentDriver => ({
+      title,
+      plans,
+      models: async () => [{ id: `${id}-m1`, title: `${title} M1`, default: true }],
+      start(_options, sink) {
+        return {
+          send(message) {
+            seen.push({ agent: id, text: message.text, model: message.model, plan: message.plan });
+            if (message.text.startsWith("write note")) writeFileSync(path.join(project, "note.txt"), `${id}\n`);
+            sink.text(`${id}-${seen.length}`, `${title} replied`);
+            sink.ended({});
+          },
+          stop() {},
+          async close() {},
+        };
+      },
+    });
+    engine = await startEngine({
+      home: path.join(temp, "home"),
+      modules: [projectModule(), chatModule({ drivers: { alpha: makeDriver("alpha", "Alpha", true), beta: makeDriver("beta", "Beta", false) }, idleMs: 60_000 })],
+    });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const first = (await client.run("chat_send", { agent: "alpha", text: "first turn", model: "alpha-m1" })).data as Turn;
+    const second = (await client.run("chat_send", { chat: first.chat.id, text: "write note", plan: true })).data as Turn;
+    const secondUser = second.items.find((item) => item.kind === "user")!;
+    expect(existsSync(path.join(project, "note.txt"))).toBe(true);
+
+    // Unknown target agent fails BEFORE rolling back files or writing a rewound item.
+    expect(await failure(client.run("chat_edit", { chat: first.chat.id, item: secondUser.id, text: "nope", agent: "ghost" }))).toMatchObject({
+      code: "invalid_input",
+    });
+    expect(existsSync(path.join(project, "note.txt"))).toBe(true);
+
+    // Switching to beta (which lacks plan mode) on edit rolls back note.txt, drops inherited plan, emits switched, and hands off turn 1.
+    const edited = (await client.run("chat_edit", {
+      chat: first.chat.id,
+      item: secondUser.id,
+      text: "try beta",
+      agent: "beta",
+      model: "beta-m1",
+    })).data as Turn;
+    expect(existsSync(path.join(project, "note.txt"))).toBe(false);
+    expect(edited.chat).toMatchObject({ agent: "beta", model: "beta-m1" });
+    expect(edited.items[0]).toMatchObject({ kind: "rewound", from: secondUser.id, edited: true });
+    expect(edited.items[1]).toMatchObject({ kind: "switched", agent: "beta", from: "alpha" });
+    expect(seen.at(-1)).toMatchObject({ agent: "beta", model: "beta-m1", plan: undefined });
+    expect(seen.at(-1)?.text).toContain("try beta");
+    expect(seen.at(-1)?.text).toContain("Person: first turn\n\nAlpha: Alpha replied");
+  });
+
   test("handoffOf drops oldest whole messages without mid-message slicing and preserves structured context", () => {
     const at = "2026-12-18T00:00:00.000Z";
     const items: ChatItem[] = [
@@ -2002,6 +2126,14 @@ describe("chats", () => {
       const jsonError = '{"api_key":"raw_secret","password":"pw","status":429,"request_id":"req_abc"}';
       expect(redactDiagnosticText(jsonError)).toBe('{"api_key":"[redacted]","password":"[redacted]","status":429,"request_id":"req_abc"}');
       expect(extractDiagnosticsFromText(jsonError)).toEqual({ status: 429, requestId: "req_abc" });
+      expect(
+        extractDiagnosticsFromText(
+          '422: {"message":"请求未能完成，请稍后重试。","type":"gateway_error","param":"","code":"gateway_model_group_unavailable"}',
+        ),
+      ).toEqual({
+        status: 422,
+        code: "gateway_model_group_unavailable",
+      });
       expect(extractDiagnosticsFromText("HTTP 502 Bad Gateway (request_id: req_98765432, ECONNRESET)")).toEqual({
         status: 502,
         requestId: "req_98765432",
@@ -2178,6 +2310,13 @@ describe("chats", () => {
     expect(readImageFiles(project, { action: "read", target: "assets/existing.png" })).toEqual(["assets/existing.png"]);
     expect(readImageFiles(project, { action: "read", target: "assets/icon.svg" })).toEqual(["assets/icon.svg"]);
     expect(readImageFiles(project, { action: "read", target: "assets/empty.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "assets/invalid\0name.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "assets/existing.png/child.png" })).toEqual([]);
+    expect(readImageFiles(project, { action: "read", target: "assets/bad:name?.png" })).toEqual([]);
+    if (process.platform !== "win32") {
+      symlinkSync("loop.png", path.join(project, "assets/loop.png"));
+      expect(readImageFiles(project, { action: "read", target: "assets/loop.png" })).toEqual([]);
+    }
     expect(readImageFiles(project, { action: "read", target: "src/game.ts" })).toEqual([]);
     expect(readImageFiles(project, { action: "read", target: ".tmp/scratch.png" })).toEqual([]);
     expect(readImageFiles(project, { action: "read", target: ".ohmygame/chats/c1/a.png" })).toEqual([]);
@@ -2495,5 +2634,205 @@ describe("chats", () => {
 
     finishTurn!();
     await planTurn;
+  });
+
+  test("listChatSummaries omits items, usageRows preserves turn duration across steered messages, and checkpointDiff skips reading >1 MB files", async () => {
+    const id = "fastsum1";
+    createChat(project, { id, agent: "fake", title: "Fast summary", createdAt: "2026-12-20T10:00:00.000Z" });
+    appendItem(project, id, { id: "u1", at: "2026-12-20T10:00:00.000Z", kind: "user", text: "build" });
+    appendItem(project, id, { id: "u2", at: "2026-12-20T10:00:10.000Z", kind: "user", text: "also polish", steered: true });
+    appendItem(project, id, { id: "a1", at: "2026-12-20T10:00:30.000Z", kind: "agent", text: "done" });
+    appendItem(project, id, {
+      id: "usage1",
+      at: "2026-12-20T10:00:30.000Z",
+      kind: "usage",
+      agent: "fake",
+      model: "fake-1",
+      usage: { input: 100, output: 50, cacheRead: 0, cacheWrite: 0, costUsd: 0.01 },
+    });
+
+    const summaries = listChatSummaries(project);
+    expect(summaries.find((entry) => entry.meta.id === id)?.meta).toMatchObject({ id, title: "Fast summary", agent: "fake" });
+    expect("items" in summaries[0]!).toBe(false);
+
+    // Turn duration measures from initial user prompt (10:00:00) to turn end (10:00:30) = 30s, not reset by steered u2 (10:00:10).
+    const rows = usageRows([project]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.durationMs).toBe(30_000);
+
+    // checkpointDiff guards >1 MB files with lstat() before reading contents.
+    const bigFile = path.join(project, "big.txt");
+    writeFileSync(bigFile, "a".repeat(1_100_000));
+    const before = await snapshot(project);
+    writeFileSync(bigFile, "b".repeat(1_200_000));
+    const after = await snapshot(project);
+    const cpId = await saveCheckpoint(project, before.files, after.files);
+    const diffs = await checkpointDiff(project, cpId, { path: "big.txt" });
+    expect(diffs).toEqual([
+      { path: "big.txt", change: "modified", added: 0, removed: 0, large: true, bytes: { before: 1_100_000, after: 1_200_000 } },
+    ]);
+
+    // Scanning >40 chats via listChatSummaries stays accurate across updates without thrashing full transcript reads.
+    for (let i = 0; i < 45; i++) {
+      const chatId = `bulk${String(i).padStart(2, "0")}`;
+      createChat(project, { id: chatId, agent: "fake", title: `Bulk ${i}`, createdAt: `2026-12-20T10:01:${String(i).padStart(2, "0")}.000Z` });
+      appendItem(project, chatId, { id: `m${i}`, at: `2026-12-20T10:02:${String(i).padStart(2, "0")}.000Z`, kind: "user", text: `hi ${i}` });
+    }
+    const bulkFirst = listChatSummaries(project);
+    expect(bulkFirst.length).toBeGreaterThanOrEqual(46);
+    expect(bulkFirst[0]!.meta.id).toBe("bulk44");
+    appendMeta(project, "bulk00", { title: "Renamed bulk 0" });
+    appendItem(project, "bulk00", { id: "m0-new", at: "2026-12-20T11:00:00.000Z", kind: "user", text: "bumped" });
+    const bulkSecond = listChatSummaries(project);
+    expect(bulkSecond[0]!.meta).toMatchObject({ id: "bulk00", title: "Renamed bulk 0" });
+    expect(bulkSecond[0]!.updatedAt).toBe("2026-12-20T11:00:00.000Z");
+  });
+
+  test("in-place and late tool updates preserve open streaming text, never resurrect settled tools, and never hijack later turns", async () => {
+    await engine.close();
+    let emitLateRunning: (() => void) | undefined;
+    let emitLateFail: (() => void) | undefined;
+    const concurrent: AgentDriver = {
+      title: "Concurrent",
+      models: async () => [],
+      start(_options, sink) {
+        let turn = 0;
+        return {
+          send() {
+            turn++;
+            if (turn === 1) {
+              sink.tool("t1", "Read a.ts", "running", undefined, { action: "read", target: "a.ts" });
+              sink.text("m1", "Hello ");
+              // Redundant running update + in-place completion while parent text is streaming (and inside an unclosed thinking tag).
+              sink.tool("t1", "Read a.ts", "running", undefined, { action: "read", target: "a.ts" });
+              sink.text("m1", "<thinking>secret");
+              sink.tool("t1", "Read a.ts", "done", "ok", { action: "read", target: "a.ts" });
+              // Reordered running tick after settlement must be ignored without wiping detail.
+              sink.tool("t1", "Read a.ts", "running", undefined, { action: "read", target: "a.ts" });
+              sink.text("m1", " hidden</thinking>world");
+              emitLateRunning = () => sink.tool("t1", "Read a.ts", "running", undefined, { action: "read", target: "a.ts" });
+              emitLateFail = () => sink.tool("t1", "Read a.ts", "failed", "late error", { action: "read", target: "a.ts" });
+              sink.ended({});
+              return;
+            }
+            // Even if a new tool flushes open text on m2, resuming deltas on m2 must append after the flushed prefix instead of resetting to "".
+            sink.text("m2", "Second ");
+            emitLateRunning?.();
+            sink.tool("t2", "Read b.ts", "done", "ok", { action: "read", target: "b.ts" });
+            emitLateFail?.();
+            sink.text("m2", "turn");
+            sink.ended({});
+          },
+          stop() {},
+          close: async () => {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { concurrent }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const first = (await client.run("chat_send", { text: "first" })).data as Turn;
+    const chatId = first.chat.id;
+    expect(first.items.find((i): i is ChatItem & { kind: "tool" } => i.kind === "tool")).toMatchObject({ status: "done", detail: "ok" });
+
+    await client.run("chat_send", { chat: chatId, text: "second" });
+    let idlesAfterAgent = 0;
+    let sawAgent = false;
+    const events = await eventsUntil((event) => {
+      if (itemOf("agent")(event)) sawAgent = true;
+      if (sawAgent && status("idle")(event)) {
+        sawAgent = false;
+        idlesAfterAgent++;
+      }
+      return idlesAfterAgent === 2;
+    });
+    const deltas = events
+      .filter((event) => event.type === "chat.delta")
+      .map((event) => event.data as { item: string; offset: number; text: string });
+    expect(deltas.map((d) => [d.offset, d.text])).toEqual([
+      [0, "Hello "],
+      [6, "world"],
+      [0, "Second "],
+      [7, "turn"],
+    ]);
+    expect(deltas.some((d) => d.text.includes("secret"))).toBe(false);
+
+    const chat = readChat(project, chatId)!;
+    const agents = chat.items.filter((i): i is ChatItem & { kind: "agent" } => i.kind === "agent");
+    expect(agents.map((a) => a.text)).toEqual(["Hello world", "Second turn"]);
+    // Late update to t1 updated t1 in place without creating a duplicate item or moving after m2.
+    const tools = chat.items.filter((i): i is ChatItem & { kind: "tool" } => i.kind === "tool");
+    expect(tools).toHaveLength(2);
+    expect(tools[0]).toMatchObject({ title: "Read a.ts", status: "failed", detail: "late error" });
+    expect(chat.items.indexOf(tools[0]!)).toBeLessThan(chat.items.indexOf(agents[1]!));
+  });
+
+  test("ephemeral helper progress streams on SSE and chat_show without bloating JSONL, preserves failures, and marks unresolved helpers unknown", async () => {
+    await engine.close();
+    let releaseTurn!: () => void;
+    const hold = new Promise<void>((r) => (releaseTurn = r));
+    const helperDriver: AgentDriver = {
+      title: "HelperDriver",
+      models: async () => [],
+      start(_options, sink) {
+        return {
+          send() {
+            sink.tool("h1", "Asked a helper: Audit audio", "running", undefined, { action: "helper", target: "Audit audio", helper: { mode: "tracked", role: "audio" } });
+            sink.tool("h2", "Asked a helper: Inspect shaders", "running", undefined, { action: "helper", target: "Inspect shaders", helper: { mode: "tracked" } });
+            sink.helperProgress?.("h1", {
+              state: "running",
+              activity: { action: "read", target: "src/audio.ts" },
+              activityTitle: "Read src/audio.ts",
+              steps: 2,
+              recent: [{ title: "Read src/audio.ts", status: "running", step: { action: "read", target: "src/audio.ts" } }],
+              lastActivityAt: "2026-12-22T00:00:01.000Z",
+            });
+            // Failure on h2 must NOT be downgraded or stripped of detail by a trailing bare `done` update.
+            sink.tool("h2", "Asked a helper: Inspect shaders", "failed", "shader compile error", { action: "helper", target: "Inspect shaders", helper: { mode: "tracked", outcome: "failed" } });
+            sink.tool("h2", "Asked a helper: Inspect shaders", "done", undefined, { action: "helper", target: "Inspect shaders", helper: { mode: "tracked" } });
+            void hold.then(() => {
+              // End turn while h1 is STILL running -> engine must mark outcome "unknown", not "completed".
+              sink.text("m1", "Parent finished early");
+              sink.ended({});
+            });
+          },
+          stop() {
+            releaseTurn();
+          },
+          close: async () => {},
+        };
+      },
+    };
+    engine = await startEngine({ home: path.join(temp, "home"), modules: [projectModule(), chatModule({ drivers: { helperDriver }, idleMs: 60_000 })] });
+    client = new EngineClient({ url: engine.url, token: engine.token, cwd: project });
+
+    const runningCall = client.run("chat_send", { text: "go" });
+    const helperEvents = await eventsUntil((event) => event.type === "chat.helper" && (event.data as { progress: unknown }).progress !== null);
+    const liveEvent = helperEvents.find((event) => event.type === "chat.helper")!.data as { chat: string; item: string; progress: { steps?: number; activityTitle?: string } };
+    expect(liveEvent.progress).toMatchObject({ steps: 2, activityTitle: "Read src/audio.ts" });
+
+    // `chat_show` while working overlays live ephemeral `helperProgress` and surfaces it in CLI text.
+    const liveShow = await client.run("chat_show", { chat: liveEvent.chat });
+    expect(liveShow.text).toContain("running · 2 steps · Read src/audio.ts");
+    const liveItems = (liveShow.data as { items: ChatItem[] }).items;
+    const liveH1 = liveItems.find((each): each is ChatItem & { kind: "tool" } => each.kind === "tool" && each.title.includes("Audit audio"));
+    expect(liveH1?.helperProgress).toMatchObject({ steps: 2, activityTitle: "Read src/audio.ts" });
+
+    // Verify `.jsonl` transcript never persisted ephemeral `helperProgress`.
+    const rawLines = readFileSync(path.join(project, ".ohmygame", "chats", `${liveEvent.chat}.jsonl`), "utf8").trim().split("\n");
+    expect(rawLines.some((line) => line.includes("helperProgress"))).toBe(false);
+
+    releaseTurn();
+    await runningCall;
+
+    const after = readChat(project, liveEvent.chat)!;
+    const tools = after.items.filter((i): i is ChatItem & { kind: "tool" } => i.kind === "tool");
+    const h1 = tools.find((t) => t.title.includes("Audit audio"));
+    const h2 = tools.find((t) => t.title.includes("Inspect shaders"));
+    expect(h1?.step?.helper).toMatchObject({ mode: "tracked", role: "audio", outcome: "unknown", steps: 2 });
+    expect(h1?.helperProgress).toBeUndefined();
+    expect(h2).toMatchObject({ status: "failed", detail: "shader compile error" });
+    const finalShow = await client.run("chat_show", { chat: liveEvent.chat });
+    expect(finalShow.text).toContain("still running in background");
   });
 });

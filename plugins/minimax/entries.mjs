@@ -128,7 +128,7 @@ async function call(host, region, url, init = {}) {
   if (response.ok) return body;
   const meta = { status: response.status };
   if (response.status === 401 || response.status === 403)
-    throw Object.assign(new Error(`${region.name} turned the API key down. Check it with \`omg plugin config minimax ${region === REGIONS.china ? "chinaKey" : "apiKey"} <value>\`.`), meta);
+    throw Object.assign(new Error(`${region.name} turned the API key down. Check MiniMax in Settings → Providers.`), meta);
   if (response.status === 429) throw Object.assign(new Error(`${region.name} is limiting requests; try again in a minute.`), meta);
   throw Object.assign(new Error(`${region.name}: ${detail(body.error) ?? detail(body.message) ?? `HTTP ${response.status}`}`), meta);
 }

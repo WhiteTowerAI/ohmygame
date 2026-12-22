@@ -14,6 +14,7 @@ import { archiveCacheDir, projectArchiveFiles } from "../packages/engine/src/pro
 import { coverWebp } from "../packages/engine/src/share/cover.ts";
 import { stripImageMetadata } from "../packages/engine/src/share/media.ts";
 import { PENDING_INSTALL_MARKER, resolvePackageManager, validateArchivePaths } from "../packages/engine/src/share/pack.ts";
+import { ensurePlayable } from "../packages/engine/src/project/web.ts";
 import { gameService, PRODUCTION_CLOUD, sharedManifest } from "../packages/engine/src/share/sdk.ts";
 
 let home: string;
@@ -1400,6 +1401,82 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
     await expect(client().run("share", {})).rejects.toMatchObject({ body: { code: "auth_required", message: "Sharing needs you signed in to OhMyGame." } });
     delete process.env.OMG_CLOUD_URL;
     await expect(client().run("share", {})).rejects.toMatchObject({ body: { code: "unavailable", next: "omg config set cloud.url <url>" } });
+  });
+
+  test("share refuses to auto-install missing dependencies, workspace pending recovery preserves shared node_modules, and buildGame times out", async () => {
+    // 1. share with missing dependencies fails fast with `npm install` instead of auto-installing.
+    write("ohmygame.json", "{}");
+    write("package.json", JSON.stringify({ name: "needs-deps", dependencies: { fake: "1.0.0" }, scripts: { build: "node -e 'process.exit(0)'" } }));
+    write("index.html", "<h1>hi</h1>");
+    await expect(client().run("share", {}, { yes: true })).rejects.toMatchObject({
+      body: { code: "invalid_input", next: "npm install", message: expect.stringContaining("dependencies aren't installed") },
+    });
+
+    // 2. Pending install recovery inside a workspace member never wipes the shared workspace node_modules.
+    const workspace = path.join(home, "mono");
+    const appA = path.join(workspace, "packages", "game-a");
+    mkdirSync(path.join(workspace, "node_modules", "sibling-pkg"), { recursive: true });
+    writeFileSync(path.join(workspace, "node_modules", "sibling-pkg", "keep.txt"), "safe");
+    writeFileSync(path.join(workspace, "package.json"), JSON.stringify({ name: "mono", private: true, workspaces: ["packages/*"] }));
+    mkdirSync(path.join(appA, ".ohmygame"), { recursive: true });
+    writeFileSync(
+      path.join(appA, "package.json"),
+      JSON.stringify({
+        name: "game-a",
+        dependencies: { "sibling-pkg": "1.0.0" },
+        scripts: { build: 'node -e "require(\'fs\').mkdirSync(\'dist\',{recursive:true});require(\'fs\').writeFileSync(\'dist/index.html\',\'<h1>ok</h1>\')"' },
+      }),
+    );
+    writeFileSync(path.join(appA, ".ohmygame", PENDING_INSTALL_MARKER), "2026-12-20T00:00:00.000Z\n");
+    // Fake npm on PATH: `install` succeeds without network, `run build` writes dist/index.html via Node (portable across POSIX and Windows).
+    const fakeBin = path.join(home, "fake-npm-bin");
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeNpmScript = path.join(fakeBin, "fake-npm.mjs");
+    writeFileSync(
+      fakeNpmScript,
+      'import { mkdirSync, writeFileSync } from "node:fs";\nif (process.argv[2] === "run") { mkdirSync("dist", { recursive: true }); writeFileSync("dist/index.html", "<h1>ok</h1>"); }\n',
+    );
+    const npmBin = path.join(fakeBin, process.platform === "win32" ? "npm.cmd" : "npm");
+    writeFileSync(
+      npmBin,
+      process.platform === "win32"
+        ? `@echo off\r\n"${process.execPath}" "${fakeNpmScript}" %*\r\n`
+        : `#!/bin/sh\nexec "${process.execPath}" "${fakeNpmScript}" "$@"\n`,
+    );
+    if (process.platform !== "win32") chmodSync(npmBin, 0o755);
+    const oldPath = process.env.PATH;
+    process.env.PATH = `${fakeBin}${path.delimiter}${oldPath ?? ""}`;
+    try {
+      await buildGame(appA, new AbortController().signal, { install: true });
+      expect(existsSync(path.join(appA, "dist", "index.html"))).toBe(true);
+      expect(readFileSync(path.join(workspace, "node_modules", "sibling-pkg", "keep.txt"), "utf8")).toBe("safe");
+      expect(existsSync(path.join(appA, ".ohmygame", PENDING_INSTALL_MARKER))).toBe(false);
+    } finally {
+      process.env.PATH = oldPath;
+    }
+
+    // 3. buildGame enforces buildTimeoutMs and fails cleanly on hung build scripts, and already-aborted ensurePlayable never starts a build.
+    const hung = path.join(home, "hung-build");
+    mkdirSync(hung, { recursive: true });
+    const abortedMarker = path.join(hung, "should-not-run");
+    writeFileSync(
+      path.join(hung, "hang.mjs"),
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(abortedMarker)}, "x");\nsetTimeout(() => {}, 10000);\n`,
+    );
+    writeFileSync(
+      path.join(hung, "package.json"),
+      JSON.stringify({ name: "hung", scripts: { build: "node hang.mjs" } }),
+    );
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    await expect(
+      ensurePlayable(home, engine!.catalog, hung, { home, cwd: hung, signal: alreadyAborted.signal, progress: () => {} }, { rebuild: true }),
+    ).rejects.toMatchObject({ code: "cancelled" });
+    expect(existsSync(abortedMarker)).toBe(false);
+    await expect(buildGame(hung, new AbortController().signal, { buildTimeoutMs: 250 })).rejects.toMatchObject({
+      code: "failed",
+      message: expect.stringContaining("timed out"),
+    });
   });
 });
 

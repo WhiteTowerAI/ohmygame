@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/games/src/index.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/games/src/index.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import type { GameAdapter } from "../server/exports.ts";
 import { createArenaAdapter } from "./arena.ts";
 import { createGomokuAdapter } from "./gomoku.ts";
