@@ -1,6 +1,6 @@
 // The chat entries: what `omg chat …`, the web UI and agents call. The chats themselves are in chats.ts.
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { copyFile, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
@@ -33,7 +33,7 @@ import { pluginFolders } from "./agents.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
 import { mcpToolName, permissionOf } from "./permissions.ts";
-import { DAY_MS, isSkillLabPanel, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
+import { DAY_MS, isSkillLabPanel, mediaFileStat, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
 /** What agents take per picture (Claude's limit), and how many a message may carry. */
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
@@ -1295,7 +1295,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const items = [...chat.items.values()].map((item) => {
             if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
             if (item.kind === "tool" && item.files?.length) {
-              const existing = item.files.filter((file) => statSync(path.join(chat.project, file), { throwIfNoEntry: false })?.isFile());
+              const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
               if (existing.length !== item.files.length) {
                 const { files: _dropped, ...rest } = item;
                 return existing.length ? { ...rest, files: existing } : rest;
