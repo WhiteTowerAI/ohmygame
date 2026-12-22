@@ -19,7 +19,7 @@ import { providerKeys } from "../providers/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway/module.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
-import { type AgentDriver, AgentProcess, agentQuestions, attachedNote, chatApprovalInstructions, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, agentQuestions, attachedNote, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions } from "./driver.ts";
 import { commandPermissionKey, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 
 /** Said before a message in plan mode on Pi: read-only planning with mutating tools blocked by OhMyGame's extension. */
@@ -770,15 +770,15 @@ class PiSession {
         if (compact) {
           const id = `${this.#prefix}-compact-${++this.#compactionId}`;
           const instructions = compact[1]?.trim();
-          this.#sink.tool(id, "Summarized the conversation to free up context", "running", undefined, { action: "other" });
+          this.#sink.tool(id, COMPACTION_TITLE, "running", undefined, COMPACTION_STEP);
           try {
             // Compaction summarizes the whole context via the model and may legitimately exceed the 60s control RPC timeout.
             await this.request({ type: "compact", ...(instructions ? { customInstructions: instructions } : {}) }, undefined, 0);
-            this.#sink.tool(id, "Summarized the conversation to free up context", "done", undefined, { action: "other" });
+            this.#sink.tool(id, COMPACTION_TITLE, "done", undefined, COMPACTION_STEP);
             this.#busy = false;
             return this.#sink.ended({});
           } catch (cause) {
-            this.#sink.tool(id, "Summarized the conversation to free up context", "failed", undefined, { action: "other" });
+            this.#sink.tool(id, COMPACTION_TITLE, "failed", undefined, COMPACTION_STEP);
             if (this.#stopped) {
               this.#busy = false;
               return this.#sink.ended({ stopped: true });
@@ -922,14 +922,14 @@ class PiSession {
       case "compaction_start": {
         if (record.reason !== "manual") {
           const id = `${this.#prefix}-compact-${++this.#compactionId}`;
-          this.#sink.tool(id, "Summarized the conversation to free up context", "running", undefined, { action: "other" });
+          this.#sink.tool(id, COMPACTION_TITLE, "running", undefined, COMPACTION_STEP);
         }
         return;
       }
       case "compaction_end": {
         if (record.reason !== "manual" && this.#compactionId > 0) {
           const id = `${this.#prefix}-compact-${this.#compactionId}`;
-          this.#sink.tool(id, "Summarized the conversation to free up context", record.aborted || record.errorMessage ? "failed" : "done", undefined, { action: "other" });
+          this.#sink.tool(id, COMPACTION_TITLE, record.aborted || record.errorMessage ? "failed" : "done", undefined, COMPACTION_STEP);
         }
         return;
       }

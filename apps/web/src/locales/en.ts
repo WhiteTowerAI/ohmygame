@@ -1622,6 +1622,7 @@ export default {
       browserLook: { running: "Looking at the browser page", done: "Looked at the browser page", doneMany: "Looked at the browser page {{count}} times" },
       browserAct: { running: "Interacting with the browser page", done: "Interacted with the browser page", doneMany: "Interacted with the browser page {{count}} times" },
       updatePlan: { running: "Updating the plan", done: "Updated the plan", doneMany: "Updated the plan" },
+      compactContext: { running: "Compacting conversation context", done: "Compacted conversation context", doneMany: "Compacted conversation context", failed: "Couldn't compact conversation context" },
       installPlugin: { running: "Installing a plugin", done: "Installed a plugin", doneMany: "Installed {{count}} plugins" },
       managePlugins: { running: "Managing plugins", done: "Managed plugins", doneMany: "Managed plugins" },
       gameSdk: { running: "Setting up the game SDK", done: "Set up the game SDK", doneMany: "Set up the game SDK" },

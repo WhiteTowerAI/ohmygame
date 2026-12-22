@@ -16,7 +16,7 @@ import path from "node:path";
 import { PROJECT_SKILLS, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatHelperMeta, type ChatHelperStep, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { oneLine } from "./describe.ts";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { formatTokens } from "./describe.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
@@ -165,6 +165,14 @@ const mcpResult = (item: Message): string => {
   const text = content.map((part) => (part?.type === "text" ? String(part.text ?? "") : "")).join("\n").trim();
   return text || String(item.error?.message ?? "").trim();
 };
+
+/** Safe title and structured step for a Codex `mcpToolCall` item, guarding against missing fields on early started events. */
+function codexMcpCall(item: Message): { title: string; step: ChatStep } {
+  const server = typeof item.server === "string" ? item.server.trim() : "";
+  const tool = typeof item.tool === "string" ? item.tool.trim() : "";
+  const title = server === "ohmygame" ? `Used OhMyGame: ${tool || "tool"}` : server || tool ? `Used ${[server, tool].filter(Boolean).join(" ")}` : "Used a tool";
+  return { title, step: mcpStep(server, tool, item.arguments) };
+}
 
 interface SharedCodexProbe {
   session: CodexSession;
@@ -1890,7 +1898,7 @@ class CodexSession {
         return;
       case "contextCompaction":
         if (completed) this.#context = undefined;
-        return this.#sink.tool(item.id, "Summarized the conversation to free up context", completed ? "done" : "running", undefined, { action: "other" });
+        return this.#sink.tool(item.id, COMPACTION_TITLE, completed ? "done" : "running", undefined, COMPACTION_STEP);
       // The plan it proposes in plan mode.
       case "plan": {
         const text = typeof item.text === "string" && item.text.trim() ? item.text : this.#planText.trim();
@@ -1907,8 +1915,10 @@ class CodexSession {
         const change = codexFileChange(item, this.#cwd, completed);
         return this.#sink.tool(item.id, change.title, change.status, change.detail, change.step);
       }
-      case "mcpToolCall":
-        return this.#sink.tool(item.id, item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`, status(item.status), mcpResult(item) || undefined, mcpStep(String(item.server), String(item.tool), item.arguments));
+      case "mcpToolCall": {
+        const mcp = codexMcpCall(item);
+        return this.#sink.tool(item.id, mcp.title, status(item.status), mcpResult(item) || undefined, mcp.step);
+      }
       case "webSearch":
         return this.#sink.tool(item.id, `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`, completed ? "done" : "running", undefined, item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" });
       case "subAgentActivity": {
@@ -2152,10 +2162,12 @@ class CodexSession {
         step = paths.length === 1 ? { action: "edit", target: paths[0]! } : { action: "edit" };
         break;
       }
-      case "mcpToolCall":
-        title = item.server === "ohmygame" ? `Used OhMyGame: ${item.tool}` : `Used ${item.server} ${item.tool}`;
-        step = mcpStep(String(item.server ?? ""), String(item.tool ?? ""), item.arguments);
+      case "mcpToolCall": {
+        const mcp = codexMcpCall(item);
+        title = mcp.title;
+        step = mcp.step;
         break;
+      }
       case "webSearch":
         title = `Searched the web${item.query ? ` for ${command(item.query)}` : ""}`;
         step = item.query ? { action: "web_search", target: String(item.query).slice(0, 300) } : { action: "web_search" };

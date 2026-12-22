@@ -1517,7 +1517,7 @@ function hasStepDetails(step: Tool, hasOpenFile: boolean, hasRoot: boolean): boo
   if (step.detail || step.generation?.error?.provider) return true;
   const { action, target } = step.step ?? {};
   if (!target) return false;
-  if (action === "command" || action === "web_search" || action === "helper") return true;
+  if (action === "command" || action === "web_search" || action === "helper" || action === "other") return true;
   if (action === "web_fetch") return /^https?:\/\//.test(target);
   const file = stepProjectFile(step.step);
   return Boolean(file && (hasOpenFile || (hasRoot && action === "read" && PICTURE.test(file))));
@@ -1549,7 +1549,7 @@ function stepDetails(step: Tool, root: string, fileVersions?: ReadonlyMap<string
         <span className="tool-detail-label">{t("chat.searchedFor")}</span>
         <span className="tool-detail-link">{target}</span>
       </div>
-    ) : action === "helper" && target ? (
+    ) : (action === "helper" || action === "other") && target ? (
       <span className="tool-detail-link">{target}</span>
     ) : action === "mcp" && server && name && step.detail ? (
       <span className="tool-detail-label">

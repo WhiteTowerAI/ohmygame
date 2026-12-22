@@ -1623,6 +1623,7 @@ const zhCN: typeof en = {
       browserLook: { running: "正在查看浏览器页面", done: "查看了浏览器页面", doneMany: "查看了 {{count}} 次浏览器页面" },
       browserAct: { running: "正在操作浏览器页面", done: "操作了浏览器页面", doneMany: "操作了 {{count}} 次浏览器页面" },
       updatePlan: { running: "正在更新计划", done: "更新了计划", doneMany: "更新了计划" },
+      compactContext: { running: "正在压缩对话上下文", done: "压缩了对话上下文", doneMany: "压缩了对话上下文", failed: "未能压缩对话上下文" },
       installPlugin: { running: "正在安装插件", done: "安装了插件", doneMany: "安装了 {{count}} 个插件" },
       managePlugins: { running: "正在管理插件", done: "管理了插件", doneMany: "管理了插件" },
       gameSdk: { running: "正在配置游戏 SDK", done: "配置了游戏 SDK", doneMany: "配置了游戏 SDK" },
