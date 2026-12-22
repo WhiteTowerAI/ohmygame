@@ -26,10 +26,10 @@ describe("proposed plan", () => {
       </style></head><body><div class="frame"><section class="proposed-plan" id="plan">
         <div class="markdown-content"><p>Plan step</p><pre><code>${"x".repeat(400)}</code></pre></div>
       </section></div></body></html>`);
-      const { clientWidth, scrollWidth } = await page.evaluate(() => {
-        const plan = document.getElementById("plan")!;
+      const { clientWidth, scrollWidth } = await page.evaluate<{ clientWidth: number; scrollWidth: number }>(`(() => {
+        const plan = document.getElementById("plan");
         return { clientWidth: plan.clientWidth, scrollWidth: plan.scrollWidth };
-      });
+      })()`);
       expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
     } finally {
       await closeBrowser(browser);
