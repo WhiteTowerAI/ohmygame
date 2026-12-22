@@ -9,15 +9,25 @@
       // (src/appearance.ts), else the system's.
       var kept = null;
       var palette = null;
+      var lang = null;
       if (!location.pathname.startsWith("/shot/plugin/")) {
         try {
           kept = localStorage.getItem("omg.appearance");
           palette = localStorage.getItem("omg.palette");
+          lang = localStorage.getItem("omg.language");
         } catch (error) {}
       }
       var dark = kept === "dark" || (kept !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.dataset.appearance = dark ? "dark" : "light";
       if (palette === "warm" || palette === "contrast") document.documentElement.dataset.palette = palette;
+      if (lang !== "en" && lang !== "zh-CN") {
+        var tags = navigator.languages || (navigator.language ? [navigator.language] : []);
+        for (var i = 0; i < tags.length; i++) {
+          if (/^zh\b/i.test(tags[i])) { lang = "zh-CN"; break; }
+          if (/^en\b/i.test(tags[i])) { lang = "en"; break; }
+        }
+      }
+      document.documentElement.lang = lang === "zh-CN" ? "zh-CN" : "en";
     </script>
   </head>
   <body>

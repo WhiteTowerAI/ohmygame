@@ -6,9 +6,9 @@ import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, re
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { TAR } from "../packages/engine/src/core/process.ts";
+import { createTarGz, linuxTarOwnerFlags, TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { assertNoSourceMaps, noSourceMaps } from "../scripts/package.ts";
+import { assertNoSourceMaps, assertStaticElf, ensureRustTarget, linuxMuslTarget, noSourceMaps } from "../scripts/package.ts";
 import { macBundleVersion, type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
@@ -487,5 +487,62 @@ describe("scripts/package.ts, sourcemap exclusion", () => {
     expect(existsSync(path.join(dest, "node_modules/pkg/theme/theme.js"))).toBe(true);
     expect(existsSync(path.join(dest, "web/assets/index.js.map"))).toBe(false);
     expect(existsSync(path.join(dest, "node_modules/pkg/theme/theme.d.ts.map"))).toBe(false);
+  });
+
+  test("linuxMuslTarget, assertStaticElf, and createTarGz enforce portable Linux packaging", () => {
+    expect(linuxMuslTarget("linux", "x64")).toBe("x86_64-unknown-linux-musl");
+    expect(linuxMuslTarget("linux", "arm64")).toBe("aarch64-unknown-linux-musl");
+    expect(linuxMuslTarget("darwin", "arm64")).toBeUndefined();
+    expect(linuxMuslTarget("win32", "x64")).toBeUndefined();
+
+    expect(linuxTarOwnerFlags("tar (GNU tar) 1.35\n")).toEqual(["--owner=0", "--group=0", "--numeric-owner"]);
+    expect(linuxTarOwnerFlags("bsdtar 3.7.4 - libarchive 3.7.4\n")).toEqual(["--uid", "0", "--gid", "0", "--uname", "", "--gname", ""]);
+    expect(linuxTarOwnerFlags("tar (busybox) 1.36.1\n")).toEqual([]);
+    expect(linuxTarOwnerFlags("")).toEqual([]);
+
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: 0, stdout: "x86_64-unknown-linux-gnu\nx86_64-unknown-linux-musl\n" }))).not.toThrow();
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: 0, stdout: "x86_64-unknown-linux-gnu\n" }))).toThrow(/rustup target add x86_64-unknown-linux-musl/);
+    expect(() => ensureRustTarget("x86_64-unknown-linux-musl", () => ({ status: null }))).not.toThrow();
+
+    const makeElf = (programHeaderTypes: number[]): Buffer => {
+      const phoff = 64;
+      const phentsize = 56;
+      const buf = Buffer.alloc(phoff + programHeaderTypes.length * phentsize);
+      buf[0] = 0x7f;
+      buf[1] = 0x45;
+      buf[2] = 0x4c;
+      buf[3] = 0x46;
+      buf[4] = 2; // ELF64
+      buf[5] = 1; // little-endian
+      buf.writeBigUInt64LE(BigInt(phoff), 32);
+      buf.writeUInt16LE(phentsize, 54);
+      buf.writeUInt16LE(programHeaderTypes.length, 56);
+      programHeaderTypes.forEach((type, i) => buf.writeUInt32LE(type, phoff + i * phentsize));
+      return buf;
+    };
+
+    const staticElf = path.join(temp, "omg-static");
+    const dynamicElf = path.join(temp, "omg-dynamic");
+    const notElf = path.join(temp, "not-elf");
+    writeFileSync(staticElf, makeElf([1, 2])); // PT_LOAD + PT_DYNAMIC (static-PIE), no PT_INTERP
+    writeFileSync(dynamicElf, makeElf([1, 3, 2])); // PT_INTERP -> dynamically linked
+    writeFileSync(notElf, "#!/bin/sh\n");
+
+    expect(() => assertStaticElf(staticElf)).not.toThrow();
+    expect(() => assertStaticElf(dynamicElf)).toThrow(/PT_INTERP/);
+    expect(() => assertStaticElf(notElf)).toThrow(/not an ELF/);
+
+    if (process.platform !== "win32") {
+      const packDir = path.join(temp, "pack-owner");
+      mkdirSync(packDir, { recursive: true });
+      writeFileSync(path.join(packDir, "hello.txt"), "hi\n");
+      const archive = path.join(temp, "portable.tar.gz");
+      const packed = createTarGz(packDir, archive, ["hello.txt"]);
+      expect(packed.status).toBe(0);
+      const listing = spawnSync(TAR, ["-tvzf", archive], { encoding: "utf8" });
+      expect(listing.status).toBe(0);
+      // macOS bsdtar prints `0      0`, GNU tar prints `root/root` or `0/0`.
+      expect(listing.stdout).toMatch(/\b(?:0\s+0|0\/0|root\/root)\b/);
+    }
   });
 });

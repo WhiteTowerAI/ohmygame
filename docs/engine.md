@@ -14,7 +14,10 @@ keys taken out, to send with a problem report.
 From a checkout, `bun run dev` starts the engine on the source in a home of
 its own (`~/.ohmygame-dev`, or `OMG_HOME`) and the web UI's
 dev server against it (`OMG_ENGINE_URL`), and opens the page signed in, with
-hot reload; `--desktop` opens it in the desktop shell, which shows the dev
+hot reload (`--no-browser` or `OMG_NO_BROWSER=1`, or non-interactive stdin,
+prints the address instead of opening a browser; `OMG_NO_BROWSER=1` also
+suppresses browser launches in `omg` calls against an already-running engine);
+`--desktop` opens it in the desktop shell, which shows the dev
 server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Ctrl-C stops the
 services started by that launcher. If the home already has an engine, stop it
 or choose another `OMG_HOME` before starting a new dev session. Without the dev
@@ -34,7 +37,10 @@ Command…** (or the button in **Settings › External agents**) links them in
 
 On Linux and Windows, `bun run package` builds one folder and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
-nothing else installed. Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
+nothing else installed. On Linux, `bin/omg` links statically with musl so it runs
+across older glibc distributions; install the host target once before packaging
+locally (`rustup target add x86_64-unknown-linux-musl` or
+`aarch64-unknown-linux-musl`). Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
 (a release includes the desktop shell on both macOS and Windows). Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
 `OMG_DEFAULT_GAMES_URL` while building to give the package defaults for the

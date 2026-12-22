@@ -6,6 +6,7 @@
   border: 0;
   border-radius: var(--radius-md);
   font-weight: var(--weight-medium);
+  text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -56,6 +57,7 @@
 /* Filled, no outline: a step up from the surface it sits on. */
 .ui-button-secondary {
   background: var(--color-hover);
+  color: var(--color-text);
 }
 
 .ui-button-secondary:not(:disabled):hover {

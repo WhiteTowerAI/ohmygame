@@ -2,6 +2,7 @@
 // As OhMyGame's create-ohmygame-plugin: an entry, and a page and a Skill when asked for.
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { isOsMetadata, relativePath } from "../core/relative.ts";
 
 const titleCase = (name: string) =>
   name
@@ -135,22 +136,28 @@ description: How to use ${title}'s commands well. Use when the person asks for w
   return files;
 }
 
-/** The files a plugin is made of, relative to its folder: all but hidden ones and node_modules. */
-export async function pluginFiles(root: string): Promise<{ files: string[]; bytes: number }> {
+/** The files a plugin is made of, relative to its folder: all but hidden ones, OS clutter and node_modules. */
+export async function pluginFiles(root: string): Promise<{ files: string[]; bytes: number; dirs: number; symlinks: string[] }> {
   const files: string[] = [];
+  const symlinks: string[] = [];
   let bytes = 0;
+  let dirs = 0;
   const walk = async (dir: string) => {
     for (const item of await readdir(dir, { withFileTypes: true })) {
-      if (item.name.startsWith(".") || item.name === "node_modules") continue;
+      if (item.name.startsWith(".") || item.name === "node_modules" || isOsMetadata(item.name)) continue;
       const full = path.join(dir, item.name);
-      if (item.isDirectory()) await walk(full);
-      else if (item.isFile()) {
-        files.push(path.relative(root, full).split(path.sep).join("/"));
+      if (item.isSymbolicLink()) {
+        symlinks.push(relativePath(root, full));
+      } else if (item.isDirectory()) {
+        dirs++;
+        await walk(full);
+      } else if (item.isFile()) {
+        files.push(relativePath(root, full));
         bytes += (await stat(full)).size;
       }
     }
   };
   await walk(root);
-  return { files: files.sort(), bytes };
+  return { files: files.sort(), bytes, dirs, symlinks: symlinks.sort() };
 }
 

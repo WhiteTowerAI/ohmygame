@@ -33,6 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { createTarGz, tarFailure } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { excludedFromBundle, MARKET_LIST } from "../packages/engine/src/plugins/bundled.ts";
 import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
@@ -41,6 +42,46 @@ import { macBundleVersion, signMac } from "./sign.ts";
 
 /** Excludes sourcemaps (`.js.map`, `.d.ts.map`, …) from packaged directories. */
 export const noSourceMaps = (from: string): boolean => !from.endsWith(".map");
+
+/** Rust static musl target for packaged Linux CLI binaries so they do not depend on the build runner's glibc. */
+export function linuxMuslTarget(platform: NodeJS.Platform, arch: string): string | undefined {
+  if (platform !== "linux") return undefined;
+  if (arch === "x64") return "x86_64-unknown-linux-musl";
+  if (arch === "arm64") return "aarch64-unknown-linux-musl";
+  return undefined;
+}
+
+/** Checks via `rustup` (when available) that `target` is installed before compiling a musl Linux CLI binary. */
+export function ensureRustTarget(target: string, probe: () => { status: number | null; stdout?: string } = () => spawnSync("rustup", ["target", "list", "--installed"], { encoding: "utf8" })): void {
+  const result = probe();
+  if (result.status !== 0) return;
+  const installed = new Set((result.stdout ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean));
+  if (!installed.has(target)) {
+    throw new Error(`Rust target ${target} is not installed. Run \`rustup target add ${target}\` and retry.`);
+  }
+}
+
+/** Verifies that a packaged Linux ELF64 binary has no `PT_INTERP` dynamic linker (i.e. is statically linked). */
+export function assertStaticElf(file: string): void {
+  const bytes = readFileSync(file);
+  if (bytes.length < 64 || bytes[0] !== 0x7f || bytes[1] !== 0x45 || bytes[2] !== 0x4c || bytes[3] !== 0x46) {
+    throw new Error(`${file} is not an ELF binary.`);
+  }
+  if (bytes[4] !== 2 || bytes[5] !== 1) {
+    throw new Error(`${file} is not a 64-bit little-endian ELF binary.`);
+  }
+  const phoff = Number(bytes.readBigUInt64LE(32));
+  const phentsize = bytes.readUInt16LE(54);
+  const phnum = bytes.readUInt16LE(56);
+  for (let i = 0; i < phnum; i++) {
+    const offset = phoff + i * phentsize;
+    if (offset + 4 > bytes.length) break;
+    // PT_INTERP (3) names the runtime dynamic loader (e.g. ld-linux.so / glibc).
+    if (bytes.readUInt32LE(offset) === 3) {
+      throw new Error(`${file} is dynamically linked (has PT_INTERP); Linux release packages must link statically with musl.`);
+    }
+  }
+}
 
 /** Fails if any `.map` file slipped into a packaged directory. */
 export function assertNoSourceMaps(dir: string): void {
@@ -80,9 +121,16 @@ async function main() {
   const step = (message: string) => process.stderr.write(`${message}\n`);
   const mb = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
+  const cliTarget = linuxMuslTarget(process.platform, process.arch);
+
   step("Building the web UI and the CLI");
   run("bun", ["run", "build:web"]);
-  run("bun", ["run", "build:cli"]);
+  if (cliTarget) {
+    ensureRustTarget(cliTarget);
+    run("cargo", ["build", "--release", "--manifest-path", "crates/omg/Cargo.toml", "--target", cliTarget]);
+  } else {
+    run("bun", ["run", "build:cli"]);
+  }
 
   rmSync(root, { recursive: true, force: true });
   mkdirSync(path.join(root, "bin"), { recursive: true });
@@ -101,7 +149,9 @@ async function main() {
   const bundled = readFileSync(bundle, "utf8");
   if (repoForms.some((form) => bundled.includes(form))) throw new Error(`The bundle refers to ${repo}; it would only run on this machine.`);
 
-  copyFileSync(path.join(repo, `crates/omg/target/release/omg${exe}`), path.join(root, `bin/omg${exe}`));
+  const cliBinary = path.join(repo, "crates/omg/target", ...(cliTarget ? [cliTarget] : []), "release", `omg${exe}`);
+  if (cliTarget) assertStaticElf(cliBinary);
+  copyFileSync(cliBinary, path.join(root, `bin/omg${exe}`));
   const node = process.env.OMG_PACKAGE_NODE || process.execPath;
   copyFileSync(node, path.join(root, `lib/omg/node${exe}`));
   chmodSync(path.join(root, `lib/omg/node${exe}`), 0o755);
@@ -194,7 +244,8 @@ async function main() {
 
     const archiveName = `${baseName}.app.tar.gz`;
     const archive = path.join(out, archiveName);
-    run("tar", ["-czf", archive, "-C", root, "OhMyGame.app"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const packed = createTarGz(root, archive, ["OhMyGame.app"]);
+    if (packed.status !== 0) throw new Error(`tar failed: ${tarFailure(packed)}`);
     const archiveSha = sha256(archive);
     writeFileSync(`${archive}.sha256`, `${archiveSha}  ${archiveName}\n`);
     writeFileSync(path.join(out, `${name}.version`), `${version}\n`);
@@ -217,9 +268,8 @@ async function main() {
     process.stdout.write(`${app}\n${base}.dmg  ${mb(statSync(`${base}.dmg`).size)}\n${archive}  ${mb(statSync(archive).size)}\n`);
   } else {
     const archive = path.join(out, `${name}.tar.gz`);
-    // No AppleDouble files from macOS's tar. On Windows its own tar, which install.ps1 unpacks with too.
-    const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
-    run(tar, ["-czf", archive, "-C", out, name], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const packed = createTarGz(out, archive, [name]);
+    if (packed.status !== 0) throw new Error(`tar failed: ${tarFailure(packed)}`);
     // install.sh checks the download against this.
     writeFileSync(`${archive}.sha256`, `${sha256(archive)}  ${name}.tar.gz\n`);
     writeFileSync(path.join(out, `${name}.version`), `${version}\n`);

@@ -36,6 +36,7 @@ jobs:
       install-macos-os: ${{ steps.what.outputs.install-macos-os }}
       desktop: ${{ steps.what.outputs.desktop }}
       bench: ${{ steps.what.outputs.bench }}
+      linux-cli: ${{ steps.what.outputs.linux-cli }}
       os: ${{ steps.what.outputs.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,7 +46,7 @@ jobs:
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             main=$([ "$GITHUB_REF" = refs/heads/main ] && echo true || echo false)
-            printf 'code=true\ninstall=true\ninstall-macos=%s\ndesktop=%s\nbench=%s\n' "$main" "$main" "$main" >> "$GITHUB_OUTPUT"
+            printf 'code=true\ninstall=true\ninstall-macos=%s\ndesktop=%s\nbench=%s\nlinux-cli=%s\n' "$main" "$main" "$main" "$main" >> "$GITHUB_OUTPUT"
             echo 'install-macos-os=["macos-15", "macos-15-intel"]' >> "$GITHUB_OUTPUT"
             if [ "$main" = true ]; then echo 'os=["ubuntu-latest", "macos-latest", "windows-latest"]'; else echo 'os=["ubuntu-latest", "macos-latest"]'; fi >> "$GITHUB_OUTPUT"
             exit 0
@@ -62,6 +63,7 @@ jobs:
             echo 'install-macos-os=["macos-15"]'
             echo "desktop=$(has "$shared|^apps/desktop/|^scripts/desktop\.ts$")"
             echo "bench=$(has "$shared|^crates/omg/|^packages/(protocol|client)/|^scripts/bench")"
+            echo "linux-cli=$(has "$shared|^crates/omg/|^scripts/package\.ts$|^\.cargo/config\.toml$|^\.github/workflows/release\.yml$")"
             macos=$(has "$shared|^crates/omg/|^apps/desktop/|^install\.sh$|^scripts/(package|sign|desktop|release)\.ts$")
             if [ "$macos" = false ] && git diff HEAD^1 HEAD | grep -qE '^[+-].*(darwin|process\.platform)'; then macos=true; fi
             if [ "$macos" = true ]; then echo 'os=["ubuntu-latest", "macos-latest", "windows-latest"]'; else echo 'os=["ubuntu-latest", "windows-latest"]'; fi
@@ -105,6 +107,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy
+          targets: ${{ runner.os == 'Linux' && needs.changes.outputs.linux-cli == 'true' && 'x86_64-unknown-linux-musl' || '' }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates/omg
@@ -113,6 +116,12 @@ jobs:
         working-directory: packages/engine
         run: bunx playwright-core install ${{ runner.os == 'Linux' && '--with-deps' || '' }} chromium-headless-shell
       - run: bun run check
+      - name: Static Linux CLI (musl)
+        if: runner.os == 'Linux' && needs.changes.outputs.linux-cli == 'true'
+        run: |
+          cargo build --release --manifest-path crates/omg/Cargo.toml --target x86_64-unknown-linux-musl
+          node --input-type=module -e 'import { assertStaticElf } from "./scripts/package.ts"; assertStaticElf("crates/omg/target/x86_64-unknown-linux-musl/release/omg");'
+          ./crates/omg/target/x86_64-unknown-linux-musl/release/omg --version
       # The targets are for macOS and Linux, where people use omg so far; Windows gets them once it has its own.
       - name: Speed targets
         if: runner.os != 'Windows' && needs.changes.outputs.bench == 'true'

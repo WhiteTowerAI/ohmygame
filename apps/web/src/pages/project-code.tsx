@@ -31,7 +31,7 @@ import { ModelView, viewable } from "./model-view.tsx";
 import { VideoFileView } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
-import { affectedLazyDirs, fileChangeTouchesPath } from "./project-refresh.ts";
+import { affectedLazyDirs, fileChangeTouchesPath, hasPathPrefix, reconcileSelectedPath } from "./project-refresh.ts";
 
 export interface HiddenEntry {
   path: string;
@@ -55,18 +55,6 @@ const EMPTY_HIDDEN: HiddenEntry[] = [];
 const EMPTY_IGNORED: string[] = [];
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
-/** Whether `target` itself or any ancestor directory is contained in `prefixes`. */
-function hasPathPrefix(target: string, prefixes: ReadonlySet<string>): boolean {
-  if (!prefixes.size) return false;
-  if (prefixes.has(target)) return true;
-  let slash = target.indexOf("/");
-  while (slash !== -1) {
-    if (prefixes.has(target.slice(0, slash))) return true;
-    slash = target.indexOf("/", slash + 1);
-  }
-  return false;
-}
 
 export const extensionOf = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
 
@@ -121,6 +109,7 @@ export function CodePanel({
   git,
   actions,
   selected,
+  openTick = 0,
   onSelect,
   onRefresh,
   narrow,
@@ -140,6 +129,7 @@ export function CodePanel({
   git: GitState | undefined;
   actions: ReturnType<typeof useFileActions>;
   selected: string | undefined;
+  openTick?: number;
   onSelect: (path: string | undefined) => void;
   onRefresh: () => void;
   narrow: boolean;
@@ -151,6 +141,7 @@ export function CodePanel({
 }) {
   const client = useMemo(() => projectClient(root), [root]);
   const ownKnownFiles = useMemo(() => (knownFiles || !files ? undefined : new Set(files.map((item) => item.path))), [knownFiles, files]);
+  const fileSet = knownFiles ?? ownKnownFiles;
   const showHidden = useChoice(SHOW_HIDDEN_KEY) === "1";
   const toggleShowHidden = useCallback(() => keepChoice(SHOW_HIDDEN_KEY, showHidden ? null : "1"), [showHidden]);
   const [filter, setFilter] = useState("");
@@ -259,7 +250,7 @@ export function CodePanel({
     setManualRefresh((count) => count + 1);
     onRefresh();
   }, [loadDir, onRefresh, showHidden]);
-  // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
+  // A file picked from elsewhere, such as a link in chat or Markdown, shows in the tree.
   useEffect(() => {
     if (!selected) return;
     setView("files");
@@ -268,7 +259,25 @@ export function CodePanel({
     if (!selected.includes("/")) return;
     const parts = selected.split("/").slice(0, -1);
     setOpen((current) => new Set([...current, ...parts.map((_, index) => parts.slice(0, index + 1).join("/"))]));
-  }, [selected]);
+  }, [selected, openTick]);
+  // Reconcile newly created hidden roots or stale expanded hidden dirs once per open (ProjectWatch ignores `dist`, `.git`, etc.).
+  const reconciled = useRef<{ key: string; root: boolean; dirs: Set<string> }>({ key: "", root: false, dirs: new Set() });
+  useEffect(() => {
+    if (!selected || !fileSet) return;
+    const key = `${selected}\0${openTick}`;
+    if (reconciled.current.key !== key) reconciled.current = { key, root: false, dirs: new Set() };
+    const { needsRootRefresh, staleDir } = reconcileSelectedPath(selected, fileSet, hiddenSet, loadedDirs);
+    if (needsRootRefresh) {
+      if (reconciled.current.root) return;
+      reconciled.current.root = true;
+      onRefresh();
+      return;
+    }
+    if (showHidden && staleDir && !loadingDirs.has(staleDir) && !reconciled.current.dirs.has(staleDir)) {
+      reconciled.current.dirs.add(staleDir);
+      loadDir(staleDir);
+    }
+  }, [selected, openTick, fileSet, hiddenSet, loadedDirs, loadingDirs, showHidden, onRefresh, loadDir]);
   const [width, setWidth] = useState(240);
   const [compactPane, setCompactPane] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -361,7 +370,7 @@ export function CodePanel({
     if (index < 0) return;
     pendingScroll.current = undefined;
     scrollTreeTo(index);
-  }, [rows, selected, changing, scrollTreeTo]);
+  }, [rows, selected, openTick, changing, scrollTreeTo]);
   const matchedFile = selected ? (files?.find((each) => each.path === selected) ?? loadedFileMap.get(selected)) : undefined;
   const directOpen = Boolean(selected && !matchedFile);
   const file = matchedFile ?? (selected ? { path: selected, size: 0 } : undefined);
@@ -406,7 +415,8 @@ export function CodePanel({
           .map((entry) => nameOf(entry.path))
           .join(", ")}…`;
   const isSelectedReadOnly = Boolean(file && fileProtection(file.path) === "own");
-  const isSelectedHidden = Boolean(file && (directOpen || hasPathPrefix(file.path, hiddenSet)));
+  const isSelectedInHidden = Boolean(file && hasPathPrefix(file.path, hiddenSet));
+  const isSelectedHidden = Boolean(file && (directOpen || isSelectedInHidden));
   const showDesktopHeader = Boolean(file && !compact && (directOpen || isSelectedReadOnly));
   return (
     <div className="code-view" ref={box} style={{ "--file-explorer-width": `var(--drag-file-explorer-width, ${width}px)` } as CSSProperties}>
@@ -688,11 +698,20 @@ export function CodePanel({
                 <span className="file-content-path" title={file.path}>
                   {file.path}
                 </span>
-                {isSelectedReadOnly ? (
-                  <span className="file-content-badge">{t("files.readOnly")}</span>
-                ) : isSelectedHidden ? (
-                  <span className="file-content-badge">{t("files.hiddenFile")}</span>
-                ) : null}
+                {(isSelectedReadOnly || isSelectedHidden) && (
+                  <span className="file-content-meta">
+                    {isSelectedReadOnly ? (
+                      <span className="file-content-badge">{t("files.readOnly")}</span>
+                    ) : isSelectedHidden ? (
+                      <span className="file-content-badge">{t("files.hiddenFile")}</span>
+                    ) : null}
+                    {!compact && !showHidden && isSelectedInHidden ? (
+                      <button type="button" className="file-explorer-footer-action" onClick={toggleShowHidden}>
+                        {t("files.showInTree")}
+                      </button>
+                    ) : null}
+                  </span>
+                )}
                 {compact && (
                   /* What right-click has in the tree: a phone has no right-click. */
                   <DropdownMenu
@@ -711,8 +730,9 @@ export function CodePanel({
               key={file.path}
               root={root}
               file={file}
-              knownFiles={knownFiles ?? ownKnownFiles}
+              knownFiles={fileSet}
               visible={visible}
+              refreshTick={manualRefresh + openTick}
               onOpen={(path) => onSelect(path)}
               referenced={referenced}
               onReference={onReference}
@@ -784,6 +804,7 @@ function FileView({
   file,
   knownFiles,
   visible = true,
+  refreshTick = 0,
   onOpen,
   referenced,
   onReference,
@@ -794,6 +815,7 @@ function FileView({
   file: ProjectFile;
   knownFiles?: ReadonlySet<string>;
   visible?: boolean;
+  refreshTick?: number;
   onOpen: (path: string) => void;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
@@ -842,7 +864,7 @@ function FileView({
       current = false;
       controller.abort();
     };
-  }, [url, media, isMarkdown, file.path, file.size, file.modifiedAt]);
+  }, [url, media, isMarkdown, file.path, file.size, file.modifiedAt, refreshTick]);
   if (media)
     return (
       <div className="workspace-media-preview">
@@ -868,6 +890,7 @@ function FileView({
         root={root}
         filePath={file.path}
         knownFiles={knownFiles}
+        refreshTick={refreshTick}
         referenced={referenced}
         onReference={onReference}
         onQuote={onQuote}

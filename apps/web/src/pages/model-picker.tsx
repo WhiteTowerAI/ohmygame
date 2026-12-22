@@ -180,19 +180,25 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
   const [models, setModels] = useState<Record<string, ChatModel[] | "loading" | "failed">>(storedModels);
   const asked = useRef(new Set<string>());
   const tracked = useRef(new Set<string>());
+  const failedAgents = useRef(new Set<string>());
   const seq = useRef(new Map<string, number>());
+  const controllers = useRef(new Map<string, AbortController>());
   const load = useCallback(
     (agents: readonly string[]) => {
       for (const agent of agents) {
         tracked.current.add(agent);
-        if (asked.current.has(agent)) continue;
+        if (asked.current.has(agent) || controllers.current.has(agent)) continue;
         asked.current.add(agent);
+        failedAgents.current.delete(agent);
+        const controller = new AbortController();
+        controllers.current.set(agent, controller);
         const token = (seq.current.get(agent) ?? 0) + 1;
         seq.current.set(agent, token);
         setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "loading" }));
-        client.run("chat_models", { agent }).then(
+        client.run("chat_models", { agent }, { signal: controller.signal }).then(
           (result) => {
             if (seq.current.get(agent) !== token) return;
+            controllers.current.delete(agent);
             const list = (result.data as { models: ChatModel[] }).models;
             if (!list.length) asked.current.delete(agent);
             setModels((known) => ({ ...known, [agent]: list }));
@@ -204,7 +210,9 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
           },
           () => {
             if (seq.current.get(agent) !== token) return;
+            controllers.current.delete(agent);
             asked.current.delete(agent);
+            failedAgents.current.add(agent);
             setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "failed" }));
           },
         );
@@ -218,7 +226,10 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
     const pendingAgents = new Set<string>();
     const flush = () => {
       timer = undefined;
-      const targets = invalidateAll ? [...tracked.current] : [...pendingAgents].filter((agent) => tracked.current.has(agent));
+      // Do not blindly re-probe agents that already failed or are already in flight on unrelated plugin/provider events.
+      const targets = (invalidateAll ? [...tracked.current] : [...pendingAgents].filter((agent) => tracked.current.has(agent))).filter(
+        (agent) => !failedAgents.current.has(agent) && !controllers.current.has(agent),
+      );
       invalidateAll = false;
       pendingAgents.clear();
       if (!targets.length) return;
@@ -243,12 +254,24 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
         return;
       }
       if (event.type === "plugin.changed" && !(event.data as { startup?: boolean })?.startup) {
+        const data = event.data as { removed?: boolean; enabled?: boolean; agents?: string[] } | undefined;
+        if ((data?.removed || data?.enabled === false) && data.agents?.length) {
+          for (const agent of data.agents) {
+            tracked.current.delete(agent);
+            asked.current.delete(agent);
+            failedAgents.current.delete(agent);
+            controllers.current.get(agent)?.abort();
+            controllers.current.delete(agent);
+          }
+        }
         schedule();
       }
     });
     return () => {
       stop();
       clearTimeout(timer);
+      for (const controller of controllers.current.values()) controller.abort();
+      controllers.current.clear();
     };
   }, [load]);
   return { models, load };
@@ -265,12 +288,15 @@ function filterModels(models: PickerModel[], query: string): PickerModel[] {
   });
 }
 
-function grouped(models: PickerModel[]): { group: string; groupName: string; models: PickerModel[] }[] {
-  const groups = new Map<string, { group: string; groupName: string; models: PickerModel[] }>();
+const groupKeyOf = (model: Pick<PickerModel, "agent" | "group">) => `${model.agent === "pi" ? "pi" : "agent"}:${model.group}`;
+
+function grouped(models: PickerModel[]): { key: string; group: string; groupName: string; models: PickerModel[] }[] {
+  const groups = new Map<string, { key: string; group: string; groupName: string; models: PickerModel[] }>();
   for (const model of models) {
-    const group = groups.get(model.group);
+    const key = groupKeyOf(model);
+    const group = groups.get(key);
     if (group) group.models.push(model);
-    else groups.set(model.group, { group: model.group, groupName: model.groupName, models: [model] });
+    else groups.set(key, { key, group: model.group, groupName: model.groupName, models: [model] });
   }
   return [...groups.values()];
 }
@@ -347,14 +373,14 @@ export function ModelPicker({
           })
           .slice(0, RECENT_ROWS)
       : [];
-  const multiGroup = new Set(all.map((model) => model.group)).size > 1;
-  const groups = grouped(open && listing ? (query.trim() ? filterModels(all, query) : groupFilter ? all.filter((model) => model.group === groupFilter) : all) : []);
+  const multiGroup = new Set(all.map(groupKeyOf)).size > 1;
+  const groups = grouped(open && listing ? (query.trim() ? filterModels(all, query) : groupFilter ? all.filter((model) => groupKeyOf(model) === groupFilter) : all) : []);
   const listed = groups.flatMap((group) => group.models);
   const tabs = open && listing ? grouped(all) : [];
   const rowCount = listing ? listed.length : canSelect ? recentRows.length + 1 : 0;
   // The gear manages where the models shown come from: the browsed tab's agent, else the current model's. Pi's come
   // from providers; another agent's, from its own settings.
-  const managed = (listing && !query.trim() && groupFilter ? all.find((model) => model.group === groupFilter) : undefined) ?? value;
+  const managed = (listing && !query.trim() && groupFilter ? all.find((model) => groupKeyOf(model) === groupFilter) : undefined) ?? value;
   const manageAgent = managed && managed.agent !== "pi" ? managed : undefined;
   const manageLabel = manageAgent ? t("settings.agentManage", { name: manageAgent.groupName }) : t("modelSelector.manage");
   const rowId = (index: number) => `${menuId}-row-${index}`;
@@ -634,9 +660,9 @@ export function ModelPicker({
                         {t("modelSelector.allProviders")}
                       </button>
                       {tabs.map((group) => {
-                        const selected = !query.trim() && groupFilter === group.group;
+                        const selected = !query.trim() && groupFilter === group.key;
                         return (
-                          <button key={group.group} type="button" role="tab" aria-selected={selected} aria-label={group.groupName} title={group.groupName} onClick={() => browse(group.group)}>
+                          <button key={group.key} type="button" role="tab" aria-selected={selected} aria-label={group.groupName} title={group.groupName} onClick={() => browse(group.key)}>
                             <ProviderMark provider={group.group} name={group.groupName} />
                             {selected ? <span className="model-picker-tab-name">{group.groupName}</span> : null}
                           </button>
@@ -648,7 +674,7 @@ export function ModelPicker({
                     {(() => {
                       let index = -1;
                       return groups.map((group) => (
-                        <div className="model-picker-group" role="group" aria-label={group.groupName} key={group.group}>
+                        <div className="model-picker-group" role="group" aria-label={group.groupName} key={group.key}>
                           {groupFilter && !query.trim() ? null : (
                             <div className="model-picker-heading">
                               <ProviderMark provider={group.group} name={group.groupName} size={12} />
@@ -746,11 +772,16 @@ export function ModelPicker({
                         { className: "model-picker-more" },
                       )}
                     </div>
-                  ) : status === "ready" ? (
-                    // Nothing to choose: say where a model comes from.
+                  ) : status === "ready" || status === "error" ? (
+                    // Nothing to choose (or loading failed): say where to fix it.
                     <div className="model-picker-setup" role="status">
-                      <p>{t("modelSelector.setup")}</p>
+                      <p>{status === "error" ? unavailable : t("modelSelector.setup")}</p>
                       <div>
+                        {status === "error" && onOpen ? (
+                          <Button size="sm" onClick={() => onOpen()}>
+                            {t("common.retry")}
+                          </Button>
+                        ) : null}
                         {(["providers", "agents"] as const).map((section) => (
                           <Button key={section} size="sm" onClick={() => settings(section)}>
                             {t(`settings.nav.${section}`)}

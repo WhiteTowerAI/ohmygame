@@ -20,6 +20,7 @@ import { mediaUsageRows } from "../generate/usage.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
+import { agentSetting } from "./acp.ts";
 import { type AgentAuth, type AgentInstall, agentUpdateCommand, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
@@ -30,6 +31,7 @@ import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import { pluginFolders } from "./agents.ts";
+import { installedPlugins } from "../plugins/manifest.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
 import { mcpToolName, permissionOf } from "./permissions.ts";
@@ -596,6 +598,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           await userPathRead();
           const hidden = chats.hidden;
           const programs = agentPrograms(context.home);
+          const installedPluginSet = new Set(installedPlugins(context.home));
           const found = await Promise.all(
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
@@ -610,7 +613,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
               const authInfo = auth ? { signedIn: auth.signedIn, ...(auth.account ? { account: auth.account } : {}), ...(auth.detail ? { authDetail: auth.detail } : {}) } : {};
               const icon = await driver?.icon?.().catch(() => undefined);
-              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(driver?.plugin ? { plugin: driver.plugin } : {}), ...(icon ? { icon } : {}), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(updateCommand ? { updateCommand } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(driver?.plugin ? { plugin: driver.plugin, ...(installedPluginSet.has(driver.plugin) ? { pluginInstalled: true } : {}) } : {}), ...(icon ? { icon } : {}), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(updateCommand ? { updateCommand } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.
@@ -637,9 +640,12 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({ agent: Type.String({ minLength: 1, description: "The agent, as `omg chat agents` names it" }), path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })) }),
         async run(input) {
           if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
+          const title = titleOf(input.agent);
+          if (programFromEnv(input.agent)) {
+            throw new EngineError("invalid_input", `${title}'s program is set by ${agentSetting(input.agent)} in the environment and can't be changed here.`);
+          }
           const typed = setProgram(context.home, input.agent, input.path);
           chats.programChanged(input.agent);
-          const title = titleOf(input.agent);
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
         },
       }),
@@ -673,13 +679,14 @@ export function chatModule(options: ChatOptions): EngineModule {
           all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
           refresh: Type.Optional(Type.Boolean({ default: false, description: "Ask the agent's program again instead of using the cached list" })),
         }),
-        async run(input) {
+        async run(input, call) {
           const agent = input.agent ?? chats.defaultAgent ?? "";
           let models: ChatModel[];
           try {
-            models = await chats.models(agent, input.all, input.refresh);
+            models = await chats.models(agent, input.all, input.refresh, call.signal);
           } catch (cause) {
             if (cause instanceof EngineError) throw cause;
+            if (call.signal.aborted) throw new EngineError("cancelled", "Cancelled.");
             throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
           }
           const text = models.length
@@ -1294,12 +1301,17 @@ export function chatModule(options: ChatOptions): EngineModule {
           const said = speakers(chat.items.values(), chat.meta.agent);
           const items = [...chat.items.values()].map((item) => {
             if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
-            if (item.kind === "tool" && item.files?.length) {
-              const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
-              if (existing.length !== item.files.length) {
-                const { files: _dropped, ...rest } = item;
-                return existing.length ? { ...rest, files: existing } : rest;
+            if (item.kind === "tool") {
+              const liveProgress = item.status === "running" ? chat.turn?.helperProgress.get(item.id) : undefined;
+              let next = item;
+              if (item.files?.length) {
+                const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
+                if (existing.length !== item.files.length) {
+                  const { files: _dropped, ...rest } = item;
+                  next = existing.length ? { ...rest, files: existing } : rest;
+                }
               }
+              return liveProgress ? { ...next, helperProgress: liveProgress } : next;
             }
             return item;
           });

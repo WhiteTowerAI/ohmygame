@@ -1369,6 +1369,38 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg open honors caller OMG_NO_BROWSER=1 and --no-browser even against a warm engine started without OMG_NO_BROWSER", () => {
+    const openHome = path.join(home, "open-home");
+    const bin = path.join(openHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    const told = path.join(openHome, "opened.txt");
+    for (const name of ["open", "xdg-open"]) writeProgram(path.join(bin, name), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(told)}, process.argv.slice(2).join(" ") + "\\n");`);
+    const warmEnv = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_NO_BROWSER: "" };
+    try {
+      // Start the engine without OMG_NO_BROWSER=1 first.
+      expect(run({ home: openHome, env: warmEnv }, ["status"]).code).toBe(0);
+      // Caller-side OMG_NO_BROWSER=1 forwards x-omg-no-browser so the already-running engine does not launch the browser.
+      const envSuppressed = run({ home: openHome, env: { ...warmEnv, OMG_NO_BROWSER: "1" } }, ["open", "--json"]);
+      expect(envSuppressed.code).toBe(0);
+      expect(JSON.parse(envSuppressed.stdout).result.data).toMatchObject({ opened: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      // Explicit --no-browser also suppresses launching the browser.
+      const flagSuppressed = run({ home: openHome, env: warmEnv }, ["open", "--no-browser", "--json"]);
+      expect(flagSuppressed.code).toBe(0);
+      expect(JSON.parse(flagSuppressed.stdout).result.data).toMatchObject({ opened: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(existsSync(told)).toBe(false);
+      if (process.platform !== "win32") {
+        const opened = run({ home: openHome, env: warmEnv }, ["open", "--json"]);
+        expect(opened.code).toBe(0);
+        const data = JSON.parse(opened.stdout).result.data as { opened: boolean; url: string };
+        expect(data.opened).toBe(true);
+        for (let wait = 0; !existsSync(told) && wait < 50; wait++) pause(100);
+        expect(readFileSync(told, "utf8").trim()).toBe(data.url);
+      }
+    } finally {
+      run({ home: openHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("omg file makes, renames, deletes and brings back files inside the project only, and opens them in an editor", () => {
     // Its own engine, whose PATH has fake open, xdg-open, explorer, code and zed that write down what they were given.
     const filesHome = path.join(home, "files-home");

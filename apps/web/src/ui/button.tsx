@@ -9,6 +9,15 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: ReactNode;
 }
 
+/** Wraps bare text children in `<span>` so external DOM translators mutating text nodes cannot break React reconciliation. */
+function wrapButtonText(children: ReactNode): ReactNode {
+  if (typeof children === "string" || typeof children === "number") return <span>{children}</span>;
+  if (Array.isArray(children)) {
+    return children.map((child, index) => (typeof child === "string" || typeof child === "number" ? <span key={index}>{child}</span> : child));
+  }
+  return children;
+}
+
 export function Button({
   variant = "secondary",
   size = "md",
@@ -25,7 +34,7 @@ export function Button({
       {...props}
     >
       {icon ? <span className="ui-button-icon">{icon}</span> : null}
-      {children}
+      {wrapButtonText(children)}
     </button>
   );
 }

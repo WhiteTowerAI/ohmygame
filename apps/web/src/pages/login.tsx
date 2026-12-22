@@ -10,23 +10,27 @@ type Outcome = "ok" | "expired" | "stopped";
 // location.hash, so sharing the promise avoids POSTing an empty code or repeating the probe once settled.
 let inFlight: Promise<Outcome> | undefined;
 
+export async function redeemLogin(code: string, fetcher: typeof fetch = fetch): Promise<Outcome> {
+  try {
+    if (code) {
+      const response = await fetcher("/v1/login", { method: "POST", headers: { "content-type": "application/json", [WEB_HEADER]: "1" }, body: JSON.stringify({ code }) });
+      if (response.ok) return "ok";
+      if (response.status >= 500) return "stopped";
+    }
+    // If the link was already redeemed or bookmarked while this browser still holds a valid session cookie, proceed.
+    const probe = await fetcher("/v1/catalog");
+    if (probe.ok) return "ok";
+    return probe.status >= 500 ? "stopped" : "expired";
+  } catch {
+    return "stopped";
+  }
+}
+
 export function preflightLogin(): Promise<Outcome> {
   if (inFlight) return inFlight;
   const code = location.hash.slice(1);
   if (code) history.replaceState(null, "", `/login${location.search}`);
-  inFlight = (async (): Promise<Outcome> => {
-    try {
-      if (code) {
-        const response = await fetch("/v1/login", { method: "POST", headers: { "content-type": "application/json", [WEB_HEADER]: "1" }, body: JSON.stringify({ code }) });
-        if (response.ok) return "ok";
-      }
-      // If the link was already redeemed or bookmarked while this browser still holds a valid session cookie, proceed.
-      const probe = await fetch("/v1/catalog");
-      return probe.ok ? "ok" : "expired";
-    } catch {
-      return "stopped";
-    }
-  })();
+  inFlight = redeemLogin(code);
   return inFlight;
 }
 
@@ -50,5 +54,10 @@ export function Login({ onDone }: { onDone: () => void }) {
   }, []);
 
   if (!failed) return null;
-  return <Gate title={t("gate.linkExpired")} description={<WithCommand text={failed === "stopped" ? "gate.engineStopped" : "gate.linkExpiredHint"} command="omg open" />} />;
+  return (
+    <Gate
+      title={t(failed === "stopped" ? "engine.disconnected" : "gate.linkExpired")}
+      description={<WithCommand text={failed === "stopped" ? "gate.engineStopped" : "gate.linkExpiredHint"} command="omg open" />}
+    />
+  );
 }

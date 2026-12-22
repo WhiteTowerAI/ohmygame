@@ -20,6 +20,8 @@ export interface CallContext {
   jobId?: string;
   /** True when the call came through the local network listener (a paired phone or tablet). */
   lan?: boolean;
+  /** True when the caller asked not to open the host browser (`OMG_NO_BROWSER=1`). */
+  noBrowser?: boolean;
   /** Paid-entry cost approved in chat before running, used to prevent model/billing drift before dispatch. */
   approved?: Cost;
   /** Internal recursion depth across nested plugin `host.call` invocations; preserved across context copies. */
