@@ -9,6 +9,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { createTarGz, linuxTarOwnerFlags, TAR } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
 import { assertNoSourceMaps, assertStaticElf, ensureRustTarget, linuxMuslTarget, noSourceMaps } from "../scripts/package.ts";
+import { normalizeReleaseTag, staleR2Releases, tagsFromMacUpdateManifest } from "../scripts/release.ts";
 import { macBundleVersion, type Ran, signMac } from "../scripts/sign.ts";
 
 const script = path.resolve(import.meta.dirname, "../install.sh");
@@ -544,5 +545,68 @@ describe("scripts/package.ts, sourcemap exclusion", () => {
       // macOS bsdtar prints `0      0`, GNU tar prints `root/root` or `0/0`.
       expect(listing.stdout).toMatch(/\b(?:0\s+0|0\/0|root\/root)\b/);
     }
+  });
+
+  test("staleR2Releases keeps latest/, newest three version folders, current tag, and live manifest targets", () => {
+    const prefix = "desktop/omg/";
+    const objects = [
+      // Legacy beta.5.15 and latest/ must never be touched.
+      { Key: "desktop/latest.yml", LastModified: "2026-12-01T00:00:00Z" },
+      { Key: "desktop/OhMyGame-0.0.0-beta.5.15-arm64.dmg", LastModified: "2026-12-01T00:00:00Z" },
+      { Key: "desktop/omg/latest/SHA256SUMS", LastModified: "2026-12-02T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6/SHA256SUMS", LastModified: "2026-12-17T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6.1/SHA256SUMS", LastModified: "2026-12-18T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6.2/SHA256SUMS", LastModified: "2026-12-19T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6.3/SHA256SUMS", LastModified: "2026-12-20T00:00:00Z" },
+      { Key: "desktop/omg/v0.0.0-beta.6.4/SHA256SUMS", LastModified: "2026-12-21T00:00:00Z" },
+    ];
+
+    // Normal 5-version rotation: keeps newest 3 (6.4, 6.3, 6.2), prunes 6.1 and 6.
+    expect(staleR2Releases(objects, { prefix, currentTag: "v0.0.0-beta.6.4", protectedTags: ["0.0.0-beta.6.3"] })).toEqual([
+      "v0.0.0-beta.6.1",
+      "v0.0.0-beta.6",
+    ]);
+
+    // Multiple unpublished draft tags keep the union of newest three (6.4, 6.3, 6.2) and the live release (beta.6).
+    expect(staleR2Releases(objects, { prefix, currentTag: "v0.0.0-beta.6.4", protectedTags: ["v0.0.0-beta.6"] })).toEqual([
+      "v0.0.0-beta.6.1",
+    ]);
+
+    // Fewer than 3 releases prunes nothing.
+    expect(
+      staleR2Releases(
+        [
+          { Key: "desktop/omg/v0.0.0-beta.6/SHA256SUMS", LastModified: "2026-12-17T00:00:00Z" },
+          { Key: "desktop/omg/v0.0.0-beta.6.1/SHA256SUMS", LastModified: "2026-12-18T00:00:00Z" },
+        ],
+        { prefix, currentTag: "v0.0.0-beta.6.1" },
+      ),
+    ).toEqual([]);
+
+    // Protected tags are never deleted even if more than `keep` tags are protected; newest `keep` also remain intact.
+    expect(
+      staleR2Releases(objects, {
+        prefix,
+        currentTag: "v0.0.0-beta.6.4",
+        protectedTags: ["v0.0.0-beta.6", "v0.0.0-beta.6.1", "v0.0.0-beta.6.2"],
+        keep: 3,
+      }),
+    ).toEqual([]);
+
+    expect(normalizeReleaseTag("0.0.0-beta.6.2\n")).toBe("v0.0.0-beta.6.2");
+    expect(normalizeReleaseTag("v0.0.0-beta.6.2")).toBe("v0.0.0-beta.6.2");
+    expect(normalizeReleaseTag("latest")).toBeUndefined();
+    expect(normalizeReleaseTag("../etc")).toBeUndefined();
+
+    expect(
+      tagsFromMacUpdateManifest(
+        JSON.stringify({
+          version: "0.0.0-beta.6.2",
+          platforms: {
+            "darwin-aarch64": { url: "https://updates.ohmygame.ai/desktop/omg/v0.0.0-beta.6.1/OhMyGame-0.0.0-beta.6.1-arm64.app.tar.gz" },
+          },
+        }),
+      ),
+    ).toEqual(["v0.0.0-beta.6.2", "v0.0.0-beta.6.1"]);
   });
 });
