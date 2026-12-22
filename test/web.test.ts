@@ -2988,7 +2988,8 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       runningStepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => { label: string } | undefined;
       stepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => string;
     }>("../apps/web/src/pages/steps.ts");
-    const { Bot, Code2, Compass, Image, Music2, Rocket, ShieldCheck } = await loadTsx<{
+    const { Archive, Bot, Code2, Compass, Image, Music2, Rocket, ShieldCheck } = await loadTsx<{
+      Archive: unknown;
       Bot: unknown;
       Code2: unknown;
       Compass: unknown;
@@ -3085,8 +3086,24 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         mkTool("s3", "done", { action: "helper", name: "start", target: "Ads" }),
       ]),
     ).toBe("Started 3 helpers");
+    // Context compaction localizes cleanly (instead of generic "Used a tool"), and unnamed `other` steps keep meaningful titles.
+    expect(stepLine(mkTool("c1", "running", { action: "other", name: "context_compaction" }))).toMatchObject({ icon: Archive, label: "Compacting conversation context" });
+    expect(stepLine(mkTool("c1", "done", { action: "other", name: "context_compaction" }))).toMatchObject({ icon: Archive, label: "Compacted conversation context" });
+    expect(stepsSummary([mkTool("c1", "done", { action: "other", name: "context_compaction" })])).toBe("Compacted conversation context");
+    const legacyCompact: ChatItem & { kind: "tool" } = { id: "c-old", at: switchAt, kind: "tool", title: "Summarized the conversation to free up context", status: "done", step: { action: "other" } };
+    expect(stepLine(legacyCompact).label).toBe("Summarized the conversation to free up context");
+    expect(stepsSummary([legacyCompact])).toBe("Summarized the conversation to free up context");
+    const genericOther: ChatItem & { kind: "tool" } = { id: "g1", at: switchAt, kind: "tool", title: "Used a tool", status: "done", step: { action: "other" } };
+    expect(stepLine(genericOther).label).toBe("Used a tool");
+    expect(stepLine(mkTool("m-empty", "done", { action: "mcp", server: "ohmygame", name: "" })).label).toBe("Used a tool");
+    expect(stepLine(mkTool("m-srv", "done", { action: "mcp", server: "custom", name: "" })).label).toBe("Used custom");
+    expect(stepsSummary([mkTool("m-srv", "done", { action: "mcp", server: "custom", name: "" })])).toBe("Used custom");
 
     await i18n.setLanguage("zh-CN");
+    expect(stepLine(mkTool("c1", "running", { action: "other", name: "context_compaction" })).label).toBe("正在压缩对话上下文");
+    expect(stepLine(mkTool("c1", "done", { action: "other", name: "context_compaction" })).label).toBe("压缩了对话上下文");
+    expect(stepsSummary([mkTool("c1", "done", { action: "other", name: "context_compaction" })])).toBe("压缩了对话上下文");
+    expect(stepLine(genericOther).label).toBe("使用了工具");
     expect(
       runningStepsSummary([
         mkTool("h1", "running", { action: "helper", target: "美术" }),

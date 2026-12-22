@@ -393,7 +393,9 @@ describe.each(AGENTS)("$title", (agent) => {
     // Codex's own: a review of what was asked, else the code (no Git here); a compaction in a turn of its own; /init a request.
     expect(texts((await send("/review the jump")).items).at(-1)).toBe('agent:Reviewed "the jump": no bugs found.');
     expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the game's code/);
-    expect(texts((await send("/compact")).items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
+    const compacted = await send("/compact");
+    expect(texts(compacted.items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
+    expect(compacted.items.at(-1)).toMatchObject({ kind: "tool", step: { action: "other", name: "context_compaction" } });
     // (The fake asks to run a command when a message says "run", as /init's does.)
     await client.run("chat_mode", { mode: "accept-edits" });
     const init = await sendAndAsk("/init");
@@ -2927,6 +2929,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
     const testPi = piDriver({ command: [process.execPath, piScript] });
     let piText = "";
+    const piTools: { title: string; status: string; step?: unknown }[] = [];
     let piOutcome: { stopped?: boolean; error?: string } | undefined;
     let piDone: (() => void) | undefined;
     const piSession = testPi.start(
@@ -2934,7 +2937,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       {
         session() {},
         text(_id, delta) { piText += delta; },
-        tool() {},
+        tool(_id, title, status, _detail, step) { piTools.push({ title, status, step }); },
         confirm: async () => "no",
         questions: async () => undefined,
         ended(outcome) { piOutcome = outcome; piDone?.(); },
@@ -2947,6 +2950,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       piSession.send({ text: "/compact", images: [] });
     });
     expect(piOutcome).toEqual({});
+    expect(piTools.at(-1)).toMatchObject({ title: "Summarized the conversation to free up context", status: "done", step: { action: "other", name: "context_compaction" } });
     // Prompt failure preserves `#resumeLost` so the retry still delivers `PI_HANDOFF`.
     await new Promise<void>((resolve) => {
       piDone = resolve;
