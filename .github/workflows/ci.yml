@@ -13,7 +13,7 @@ name: CI
 on:
   push:
     branches: [main, dev]
-    paths-ignore: ["docs/**", "*.md", "sdk/*.md", ".github/ISSUE_TEMPLATE/**", ".github/*.md"]
+    paths-ignore: ["docs/**", "README*.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "SECURITY.md", "sdk/*.md", ".github/ISSUE_TEMPLATE/**", ".github/*.md"]
   pull_request:
 
 permissions:
@@ -57,7 +57,7 @@ jobs:
           shared='^(package\.json|bun\.lock|\.github/workflows/ci\.yml)$'
           docs='^(docs/|[^/]+\.md$|sdk/[^/]+\.md$|\.github/ISSUE_TEMPLATE/|\.github/[^/]+\.md$)'
           {
-            echo "code=$(grep -qvE "$docs" <<<"$changed" && echo true || echo false)"
+            echo "code=$((grep -qE '^CHANGELOG(\.zh-CN)?\.md$' <<<"$changed" || grep -qvE "$docs" <<<"$changed") && echo true || echo false)"
             echo "install=$(has "$shared|^apps/desktop/|^install\.ps1$|^scripts/(package|installed-shots|sign|setup)\.ts$|^packages/engine/package\.json$")"
             echo "install-macos=$(has "$shared|^apps/desktop/|^crates/omg/|^packages/engine/src/update/|^scripts/(package|sign)\.ts$|^packages/engine/package\.json$")"
             echo 'install-macos-os=["macos-15"]'

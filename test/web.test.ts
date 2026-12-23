@@ -2484,18 +2484,24 @@ test("resolveUpdateState never masks a newer available release with an older dow
   expect(resolveUpdateState({ updateActivity: { phase: "installing", targetVersion: "0.3.0" } })).toEqual({ state: "installing", version: "0.3.0" });
 });
 
-test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, downgrades, and beta.6 coexistence", () => {
+test("resolveWhatsNewPlan handles upgrades, multi-version jumps, mixed hotfixes, missing notes, downgrades, and beta.6 coexistence", () => {
   const releases = [
-    { version: "0.0.0-beta.6.3", date: "2026-12-21", highlights: [] },
-    { version: "0.0.0-beta.6.2", date: "2026-12-19", highlights: [{ en: "Skill Studio", "zh-CN": "技能工作室" }] },
+    { version: "0.0.0-beta.6.3", date: "2026-12-21", highlights: [], highlightItems: [] },
+    {
+      version: "0.0.0-beta.6.2",
+      date: "2026-12-19",
+      highlights: [{ en: "Skill Studio: Build Skills", "zh-CN": "技能工作室：构建技能" }],
+      highlightItems: [{ title: { en: "Skill Studio", "zh-CN": "技能工作室" }, body: { en: "Build Skills", "zh-CN": "构建技能" } }],
+    },
     { version: "0.0.0-beta.6.1", date: "2026-12-17", highlights: [{ en: "Canvas groups", "zh-CN": "画布分组" }] },
     { version: "0.0.0-beta.6", date: "2026-12-17", highlights: [{ en: "One engine", "zh-CN": "统一引擎" }] },
   ];
-  const base = { installed: true, letterSeen: "0.0.0-beta.6", letterVersion: "0.0.0-beta.6", releases, truncated: false };
+  const base = { installed: true, letterSeen: "0.0.0-beta.6", letterVersion: "0.0.0-beta.6", releases };
 
-  // Source checkout stays quiet unless forceShow is enabled.
+  // Source checkout stays quiet unless forceShow is enabled (and forceShow never opens an empty all-hotfix modal).
   expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({ kind: "none" });
   expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null, forceShow: true })).toMatchObject({ kind: "modal", version: "0.0.0-beta.6.2" });
+  expect(resolveWhatsNewPlan({ ...base, releases: [releases[0]!], currentVersion: "0.0.0-beta.6.3", lastSeenVersion: null, forceShow: true })).toEqual({ kind: "none" });
 
   // Pending beta.6 letter takes priority so two dialogs never stack.
   expect(resolveWhatsNewPlan({ ...base, letterSeen: null, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null })).toEqual({ kind: "none" });
@@ -2505,7 +2511,6 @@ test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, 
     kind: "modal",
     version: "0.0.0-beta.6.2",
     releases: [releases[1]!],
-    hasMore: false,
   });
 
   // Multi-version jump aggregates unread releases cleanly.
@@ -2513,8 +2518,18 @@ test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, 
     kind: "modal",
     version: "0.0.0-beta.6.2",
     releases: [releases[1]!, releases[2]!, releases[3]!],
-    hasMore: false,
   });
+
+  // Mixed upgrade (micro-hotfix on top of a feature release) filters out empty hotfix headings while advancing to currentVersion.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({
+    kind: "modal",
+    version: "0.0.0-beta.6.3",
+    releases: [releases[1]!],
+  });
+
+  // Missing or empty release notes must stay quiet instead of emitting a false hotfix toast.
+  expect(resolveWhatsNewPlan({ ...base, releases: [], currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.4", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
 
   // Same version, downgrade, or corrupt stored value stays quiet.
   expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });

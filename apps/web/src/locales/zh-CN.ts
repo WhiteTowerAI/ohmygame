@@ -2756,7 +2756,6 @@ const zhCN: typeof en = {
     titleVersion: "v{{version}} 更新亮点",
     fullChangelog: "完整更新日志",
     dismiss: "知道了",
-    moreVersions: "仅展示最近 3 个版本的主要变化，打开完整更新日志可查看更早记录。",
     updatedToast: "已更新至 OhMyGame v{{version}}",
     viewChanges: "查看变更",
   },

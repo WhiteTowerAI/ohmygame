@@ -1,17 +1,69 @@
 // Per-version "What's New" dialog and micro-hotfix toast backed by `omg release notes` and `omg.whatsNew.lastSeenVersion`.
-import { compareVersion, isReleaseVersion, type ReleaseNotesResult } from "@omg/protocol";
-import { useEffect, useRef, useState } from "react";
+import { compareVersion, isReleaseVersion, type ReleaseNoteEntry, type ReleaseNotesResult } from "@omg/protocol";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "./app.tsx";
 import { advanceVersionChoice, useChoice } from "./choices.ts";
 import { engine } from "./engine.ts";
 import { language, t, wordsIn } from "./i18n.ts";
+import { type InlineNode, parseInline } from "./markdown-inline.ts";
 import { Button, Dialog, useToast } from "./ui/index.ts";
 import { LETTER, LETTER_KEY } from "./update-letter.tsx";
-import { MODAL_RELEASES, resolveWhatsNewPlan, WHATS_NEW_KEY, type WhatsNewPlan } from "./whats-new-state.ts";
+import { resolveWhatsNewPlan, WHATS_NEW_KEY, type WhatsNewPlan } from "./whats-new-state.ts";
 
-/** Renders inline `code` segments wrapped in backticks. */
-const withCode = (text: string) =>
-  text.split("`").map((part, index) => (index % 2 ? <code key={index}>{part}</code> : part));
+const FETCH_RELEASES = 6;
+
+function renderInlineNodes(nodes: InlineNode[]): ReactNode {
+  return nodes.map((node, index) => {
+    switch (node.kind) {
+      case "code":
+        return <code key={index}>{node.text}</code>;
+      case "strong":
+        return <strong key={index}>{renderInlineNodes(node.children)}</strong>;
+      case "em":
+        return <em key={index}>{renderInlineNodes(node.children)}</em>;
+      case "del":
+        return <del key={index}>{renderInlineNodes(node.children)}</del>;
+      case "text":
+        return node.text;
+      case "image":
+        return node.raw;
+      default:
+        return renderInlineNodes(node.children);
+    }
+  });
+}
+
+/** Renders inline Markdown (`code`, **strong**, etc.) in release highlights without turning text into links. */
+const renderInline = (text: string): ReactNode => renderInlineNodes(parseInline(text, { suppressLinks: true }));
+
+export function HighlightList({
+  entry,
+  className = "whats-new-items",
+}: {
+  entry: Pick<ReleaseNoteEntry, "highlights" | "highlightItems">;
+  className?: string;
+}) {
+  if (entry.highlightItems?.length) {
+    return (
+      <ul className={className}>
+        {entry.highlightItems.map((item, index) => (
+          <li key={index} className="whats-new-item">
+            <strong className="whats-new-item-title">{renderInline(wordsIn(item.title))}</strong>
+            <p className="whats-new-item-body">{renderInline(wordsIn(item.body))}</p>
+          </li>
+        ))}
+      </ul>
+    );
+  }
+  if (!entry.highlights.length) return null;
+  return (
+    <ul className={`${className} is-plain`}>
+      {entry.highlights.map((item, index) => (
+        <li key={index}>{renderInline(wordsIn(item))}</li>
+      ))}
+    </ul>
+  );
+}
 
 function formatReleaseDate(date: string): string {
   const parsed = Date.parse(date);
@@ -53,7 +105,7 @@ export function WhatsNew({ ready }: { ready: boolean }) {
     void engine
       .run("release_notes", {
         ...(!previewOpen && validLastSeen ? { since: validLastSeen } : {}),
-        limit: MODAL_RELEASES,
+        limit: FETCH_RELEASES,
         details: false,
       })
       .then((result) => {
@@ -77,7 +129,6 @@ export function WhatsNew({ ready }: { ready: boolean }) {
         letterSeen,
         letterVersion: LETTER,
         releases: data.releases,
-        truncated: data.truncated,
         forceShow: previewOpen,
       })
     : { kind: "none" };
@@ -123,7 +174,7 @@ export function WhatsNew({ ready }: { ready: boolean }) {
   };
 
   const newest = plan.releases[0];
-  const single = plan.releases.length === 1;
+  const single = plan.releases.length === 1 && newest?.version === plan.version;
 
   return (
     <Dialog
@@ -133,7 +184,7 @@ export function WhatsNew({ ready }: { ready: boolean }) {
       className="whats-new"
       footer={
         <>
-          {newest?.date ? (
+          {single && newest?.date ? (
             <time className="whats-new-date" dateTime={newest.date}>
               {formatReleaseDate(newest.date)}
             </time>
@@ -159,16 +210,9 @@ export function WhatsNew({ ready }: { ready: boolean }) {
               ) : null}
             </div>
           ) : null}
-          {release.highlights.length ? (
-            <ul>
-              {release.highlights.map((item, index) => (
-                <li key={index}>{withCode(wordsIn(item))}</li>
-              ))}
-            </ul>
-          ) : null}
+          <HighlightList entry={release} />
         </section>
       ))}
-      {plan.hasMore ? <p className="whats-new-more">{t("whatsNew.moreVersions")}</p> : null}
     </Dialog>
   );
 }

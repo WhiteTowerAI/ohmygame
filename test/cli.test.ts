@@ -3161,21 +3161,43 @@ describe("omg mcp", () => {
     expect(notes.code).toBe(0);
     expect(notes.stdout).toContain("OhMyGame ");
 
-    const range = omg("release", "notes", "--since", "0.0.0-beta.6", "--json");
+    const range = omg("release", "notes", "--since", "0.0.0-beta.6", "--limit", "6", "--json");
     expect(range.code).toBe(0);
     const parsed = JSON.parse(range.stdout) as {
-      result: { data: { currentVersion: string; installed: boolean; releases: { version: string; highlights: { en: string; "zh-CN"?: string }[]; notes?: string }[] } };
+      result: {
+        data: {
+          currentVersion: string;
+          installed: boolean;
+          releases: {
+            version: string;
+            highlights: { en: string; "zh-CN"?: string }[];
+            highlightItems?: { title: { en: string; "zh-CN"?: string }; body: { en: string; "zh-CN"?: string } }[];
+            notes?: string;
+            notesZhCN?: string;
+          }[];
+        };
+      };
     };
     expect(parsed.result.data.installed).toBe(false);
     expect(parsed.result.data.releases.length).toBeGreaterThanOrEqual(1);
-    expect(parsed.result.data.releases[0]!.highlights[0]!.en).toBeTruthy();
-    expect(parsed.result.data.releases[0]!.highlights[0]!["zh-CN"]).toBeTruthy();
-    expect(parsed.result.data.releases[0]!.notes).toBeUndefined();
+    for (const entry of parsed.result.data.releases) {
+      expect(Array.isArray(entry.highlights)).toBe(true);
+      expect(Array.isArray(entry.highlightItems)).toBe(true);
+      expect(entry.notes).toBeUndefined();
+      expect(entry.notesZhCN).toBeUndefined();
+      for (const item of entry.highlightItems ?? []) {
+        expect(item.title.en).toBeTruthy();
+        expect(item.title["zh-CN"]).toBeTruthy();
+        expect(item.body.en).toBeTruthy();
+        expect(item.body["zh-CN"]).toBeTruthy();
+      }
+    }
 
     const detailed = omg("release", "notes", "--limit", "1", "--details", "--json");
     expect(detailed.code).toBe(0);
-    const detailedData = JSON.parse(detailed.stdout) as { result: { data: { releases: { notes?: string }[] } } };
+    const detailedData = JSON.parse(detailed.stdout) as { result: { data: { releases: { notes?: string; notesZhCN?: string }[] } } };
     expect(detailedData.result.data.releases[0]!.notes).toBeTruthy();
+    expect(detailedData.result.data.releases[0]!.notesZhCN).toBeTruthy();
 
     expect(omg("release", "notes", "--since", "bad-version")).toMatchObject({ code: 2, stderr: expect.stringContaining("Invalid version") });
 

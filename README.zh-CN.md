@@ -18,7 +18,7 @@
   <a href="https://ohmygame.ai/zh/">官网</a> ·
   <a href="https://ohmygame.ai/docs/">文档</a> ·
   <a href="https://ohmygame.ai/zh/community/">社区游戏</a> ·
-  <a href="CHANGELOG.md">更新日志</a>
+  <a href="CHANGELOG.zh-CN.md">更新日志</a>
 </p>
 
 <p><a href="https://ohmygame.ai/zh/"><img src="docs/assets/screenshot-zh.webp" alt="OhMyGame：左侧和 Agent 对话，右侧运行它做好的游戏" width="100%" /></a></p>
