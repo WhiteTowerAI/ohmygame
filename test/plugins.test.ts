@@ -715,14 +715,18 @@ describe("archives", () => {
     const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-check-problems-")));
     try {
       const root = path.join(base, "bad");
-      mkdirSync(path.join(root, ".hidden"), { recursive: true });
-      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "bad", version: "1.0", description: "Bad", entries: "./.hidden/entries.mjs" }));
+      mkdirSync(path.join(root, ".hidden/templates/seed"), { recursive: true });
+      mkdirSync(path.join(root, ".agents/skills/scan"), { recursive: true });
+      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "bad", version: "1.0", description: "Bad", entries: "./.hidden/entries.mjs", templates: ".hidden/templates", skills: ".agents/skills" }));
       writeFileSync(path.join(root, ".hidden", "entries.mjs"), "export default [];");
+      writeFileSync(path.join(root, ".hidden/templates/seed/template.json"), JSON.stringify({ title: "Seed" }));
+      writeFileSync(path.join(root, ".agents/skills/scan/SKILL.md"), "---\nname: scan\ndescription: Scan files\n---\nScan.\n");
       if (process.platform !== "win32") symlinkSync("omg-plugin.json", path.join(root, "link.json"));
       const badManifest = await readManifest(root);
       const { problems } = await folderProblems(root, badManifest);
       expect(problems.some((line) => /semantic version/i.test(line))).toBe(true);
-      expect(problems.some((line) => /isn't a publishable file/i.test(line))).toBe(true);
+      for (const file of [".hidden/entries.mjs", ".hidden/templates/seed/template.json", ".agents/skills/scan/SKILL.md"])
+        expect(problems.join("\n")).toContain(`${file} isn't a publishable file`);
       if (process.platform !== "win32") expect(problems.some((line) => /symlinks/i.test(line))).toBe(true);
     } finally {
       rmSync(base, { recursive: true, force: true });
