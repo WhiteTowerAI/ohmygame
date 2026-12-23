@@ -1338,7 +1338,7 @@ export function chatModule(options: ChatOptions): EngineModule {
         agents: false,
         summary: "Export a chat transcript as Markdown or JSON for review and sharing",
         description:
-          "Exports a chat with timestamps, tool calls and results, errors, agents/models, and token/context usage, with secrets redacted. Defaults to Markdown printed to stdout; pass --format json for structured JSON, --include-folded to include earlier retried/edited branches in Markdown, or a file path to write directly to disk (local only, never overwriting an existing file).",
+          "Exports a chat with timestamps, tool calls and results, errors, agents/models, and token/context usage, with secrets redacted. Defaults to Markdown printed to stdout; pass --format json for structured JSON, --scope messages|user|agent to filter who is included, --include-folded to include earlier retried/edited branches in Markdown, or a file path to write directly to disk (local only, never overwriting an existing file).",
         risk: "read",
         scope: "project",
         positional: ["file"],
@@ -1346,6 +1346,10 @@ export function chatModule(options: ChatOptions): EngineModule {
           file: Type.Optional(Type.String({ minLength: 1, description: "Optional output file path (not replaced if it exists); prints to stdout when omitted" })),
           chat: chatInput,
           format: Type.Union([Type.Literal("markdown"), Type.Literal("json")], { default: "markdown", description: "Output format: markdown (default) or json" }),
+          scope: Type.Union([Type.Literal("all"), Type.Literal("messages"), Type.Literal("user"), Type.Literal("agent")], {
+            default: "all",
+            description: "What to include: all (default, with tools and usage), messages (user and agent only), user (user messages only), or agent (agent replies only)",
+          }),
           includeFolded: Type.Boolean({ default: false, description: "Include folded attempts from earlier edits or retries in Markdown (JSON always keeps them)" }),
         }),
         async run(input, call) {
@@ -1360,6 +1364,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             permission: permissionOf(chat.meta),
             titleOf,
             format: input.format,
+            scope: input.scope,
             includeFolded: input.includeFolded,
           });
           if (input.file) {
@@ -1373,7 +1378,7 @@ export function chatModule(options: ChatOptions): EngineModule {
             });
             return {
               text: `Exported chat ${chat.meta.id} to ${out} (${exported.format}, ${formatBytes(exported.bytes)}).`,
-              data: { file: out, format: exported.format, filename: exported.filename, mimeType: exported.mimeType, bytes: exported.bytes, summary: exported.summary },
+              data: { file: out, format: exported.format, scope: exported.scope, filename: exported.filename, mimeType: exported.mimeType, bytes: exported.bytes, summary: exported.summary },
               files: [out],
             };
           }

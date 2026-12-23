@@ -69,9 +69,12 @@ export interface ChatInstructions {
   mcp: string[];
 }
 
+export type ChatExportScope = "all" | "messages" | "user" | "agent";
+
 /** `chat_export`'s data when returning content directly to a frontend. */
 export interface ChatExportData {
   format: "markdown" | "json";
+  scope: ChatExportScope;
   filename: string;
   mimeType: string;
   content: string;
@@ -1150,9 +1153,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     /** What OhMyGame tells the chat's agent (`omg chat instructions`). */
     instructions: (id: string) => client.run("chat_instructions", { chat: id }).then((result) => result.data as ChatInstructions),
     /** Exports a chat transcript as redacted Markdown or structured JSON (`omg chat export`). */
-    exportChat: (id: string, format: "markdown" | "json", includeFolded = false) =>
+    exportChat: (id: string, format: "markdown" | "json", scope: ChatExportScope = "all", includeFolded = false) =>
       client
-        .run("chat_export", { chat: id, format, ...(includeFolded ? { includeFolded: true } : {}) })
+        .run("chat_export", { chat: id, format, ...(scope !== "all" ? { scope } : {}), ...(includeFolded ? { includeFolded: true } : {}) })
         .then((result) => result.data as ChatExportData),
     /** A new chat with the conversation through the turn `item` is in; it is shown. */
     branch: (item: string) =>

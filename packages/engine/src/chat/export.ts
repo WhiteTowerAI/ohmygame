@@ -6,6 +6,7 @@ import { sanitizeExportName } from "../project/archive.ts";
 import { chatUsage, describeUsage, foldedItems, formatTokens, localTime, oneLine, speakers } from "./describe.ts";
 
 export type ChatExportFormat = "markdown" | "json";
+export type ChatExportScope = "all" | "messages" | "user" | "agent";
 
 export interface ChatExportModel {
   id: string;
@@ -30,6 +31,7 @@ export interface ChatExportSummary {
 export interface ChatExportPayload {
   version: 1;
   exportedAt: string;
+  scope: ChatExportScope;
   project: { name: string };
   chat: {
     id: string;
@@ -53,6 +55,7 @@ export interface ChatExportPayload {
 
 export interface ChatExportResult {
   format: ChatExportFormat;
+  scope: ChatExportScope;
   filename: string;
   mimeType: string;
   content: string;
@@ -67,8 +70,16 @@ export interface ChatExportInput {
   permission: ChatPermissionMode;
   titleOf: (agent: string) => string;
   format: ChatExportFormat;
+  scope?: ChatExportScope;
   includeFolded?: boolean;
   exportedAt?: string;
+}
+
+function matchesExportScope(item: ChatItem, scope: ChatExportScope): boolean {
+  if (scope === "all") return true;
+  if (scope === "user") return item.kind === "user";
+  if (scope === "agent") return (item.kind === "agent" && Boolean(item.text.trim())) || item.kind === "plan";
+  return item.kind === "user" || (item.kind === "agent" && Boolean(item.text.trim())) || item.kind === "plan" || item.kind === "switched";
 }
 
 /** Extracts an explicit provider prefix from a qualified model ID (`provider/model`), or undefined when unqualified. */
@@ -252,34 +263,44 @@ function summarizeExport(
 }
 
 /** Builds the redacted, versioned structured export payload for a chat. */
-export function buildChatExportPayload(input: Omit<ChatExportInput, "format" | "includeFolded">): ChatExportPayload {
+export function buildChatExportPayload(
+  input: Omit<ChatExportInput, "format" | "includeFolded">,
+): { payload: ChatExportPayload; speakerOf: (id: string) => string } {
   const exportedAt = input.exportedAt ?? new Date().toISOString();
+  const scope: ChatExportScope = input.scope ?? "all";
   const redactedItems = input.items.map(redactChatItem);
   const folded = foldedItems(redactedItems);
+  const speakerOf = speakers(redactedItems, input.chat.agent);
   const summary = summarizeExport(input.chat, redactedItems, folded, input.titleOf);
+  const filteredItems = scope === "all" ? redactedItems : redactedItems.filter((item) => matchesExportScope(item, scope));
+  const includedIds = new Set(filteredItems.map((item) => item.id));
   const provider = providerOfModel(input.chat.model);
   return {
-    version: 1,
-    exportedAt,
-    project: { name: input.projectName },
-    chat: {
-      id: input.chat.id,
-      title: redactSecrets(input.chat.title),
-      agent: input.chat.agent,
-      agentTitle: input.titleOf(input.chat.agent),
-      ...(input.chat.model ? { model: input.chat.model } : {}),
-      ...(provider ? { provider } : {}),
-      ...(input.chat.effort ? { effort: input.chat.effort } : {}),
-      ...(input.chat.speed ? { speed: input.chat.speed } : {}),
-      permission: input.permission,
-      status: input.chat.status,
-      createdAt: input.chat.createdAt,
-      updatedAt: input.chat.updatedAt,
-      ...(input.chat.archivedAt ? { archivedAt: input.chat.archivedAt } : {}),
+    speakerOf,
+    payload: {
+      version: 1,
+      exportedAt,
+      scope,
+      project: { name: input.projectName },
+      chat: {
+        id: input.chat.id,
+        title: redactSecrets(input.chat.title),
+        agent: input.chat.agent,
+        agentTitle: input.titleOf(input.chat.agent),
+        ...(input.chat.model ? { model: input.chat.model } : {}),
+        ...(provider ? { provider } : {}),
+        ...(input.chat.effort ? { effort: input.chat.effort } : {}),
+        ...(input.chat.speed ? { speed: input.chat.speed } : {}),
+        permission: input.permission,
+        status: input.chat.status,
+        createdAt: input.chat.createdAt,
+        updatedAt: input.chat.updatedAt,
+        ...(input.chat.archivedAt ? { archivedAt: input.chat.archivedAt } : {}),
+      },
+      summary,
+      folded: [...folded].filter((id) => includedIds.has(id)),
+      items: filteredItems,
     },
-    summary,
-    folded: [...folded],
-    items: redactedItems,
   };
 }
 
@@ -344,20 +365,30 @@ function renderToolMarkdown(item: ChatItem & { kind: "tool" }): string {
   return `- ${prefix}${mark} **${item.title}**${metaSuffix}`;
 }
 
+function userAttachmentBullets(item: ChatItem & { kind: "user" }): string[] {
+  const meta: string[] = [];
+  if (item.images?.length) meta.push(`- Images: ${item.images.map((file) => `\`${file}\``).join(", ")}`);
+  if (item.files?.length) meta.push(`- Files: ${item.files.map((file) => `\`${file}\``).join(", ")}`);
+  if (item.folders?.length) meta.push(`- Folders: ${item.folders.map((folder) => `\`${folder}\``).join(", ")}`);
+  if (item.document) meta.push(`- Document: ${item.document}`);
+  if (item.canvas) meta.push(`- Canvas board: ${item.canvas.name}${item.canvas.selected ? ` (${item.canvas.selected} selected)` : ""}`);
+  if (item.elements?.length) meta.push(`- Picked elements: ${item.elements.map((el) => `\`${el}\``).join(", ")}`);
+  return meta;
+}
+
+function userTags(item: ChatItem & { kind: "user" }): string[] {
+  const tags: string[] = [];
+  if (item.plan) tags.push("plan mode");
+  if (item.skill) tags.push(item.style ? "save style as Skill" : "save as Skill");
+  if (item.steered) tags.push("steered");
+  return tags;
+}
+
 function renderItemMarkdown(item: ChatItem, speaker: string, titleOf: (agent: string) => string): string | undefined {
   switch (item.kind) {
     case "user": {
-      const tags: string[] = [];
-      if (item.plan) tags.push("plan mode");
-      if (item.skill) tags.push(item.style ? "save style as Skill" : "save as Skill");
-      if (item.steered) tags.push("steered");
-      const meta: string[] = [];
-      if (item.images?.length) meta.push(`- Images: ${item.images.map((file) => `\`${file}\``).join(", ")}`);
-      if (item.files?.length) meta.push(`- Files: ${item.files.map((file) => `\`${file}\``).join(", ")}`);
-      if (item.folders?.length) meta.push(`- Folders: ${item.folders.map((folder) => `\`${folder}\``).join(", ")}`);
-      if (item.document) meta.push(`- Document: ${item.document}`);
-      if (item.canvas) meta.push(`- Canvas board: ${item.canvas.name}${item.canvas.selected ? ` (${item.canvas.selected} selected)` : ""}`);
-      if (item.elements?.length) meta.push(`- Picked elements: ${item.elements.map((el) => `\`${el}\``).join(", ")}`);
+      const tags = userTags(item);
+      const meta = userAttachmentBullets(item);
       const heading = item.steered ? `#### Steered message · ${formatIsoTime(item.at)}` : `### User${tags.length ? ` (${tags.join(", ")})` : ""}`;
       return [heading, "", item.text, ...(meta.length ? ["", ...meta] : [])].join("\n");
     }
@@ -454,61 +485,114 @@ function renderItemMarkdown(item: ChatItem, speaker: string, titleOf: (agent: st
   }
 }
 
+const SCOPE_LABELS: Record<ChatExportScope, string> = {
+  all: "Everything (tools & usage)",
+  messages: "Conversation (user & agent)",
+  user: "User messages only",
+  agent: "Agent replies only",
+};
+
 /** Renders a redacted `ChatExportPayload` into review-ready Markdown. */
 export function renderChatMarkdown(
   payload: ChatExportPayload,
   titleOf: (agent: string) => string,
   includeFolded = false,
+  speakerOf: (id: string) => string = speakers(payload.items, payload.chat.agent),
 ): string {
-  const { chat, summary, items } = payload;
+  const { chat, summary, items, scope } = payload;
   const folded = new Set(payload.folded);
   const title = chat.title || `Chat ${chat.id}`;
-  const speakerOf = speakers(items, chat.agent);
-
-  const summaryBits: string[] = [
-    `${summary.turns} ${summary.turns === 1 ? "turn" : "turns"}`,
-    ...(summary.foldedTurns ? [`${summary.foldedTurns} retried/edited`] : []),
-    `${summary.toolCalls} tool ${summary.toolCalls === 1 ? "call" : "calls"}${summary.failedToolCalls ? ` (${summary.failedToolCalls} failed)` : ""}`,
-    ...(summary.errors ? [`${summary.errors} ${summary.errors === 1 ? "error" : "errors"}`] : []),
-    ...(summary.limits ? [`${summary.limits} usage ${summary.limits === 1 ? "limit" : "limits"}`] : []),
-    ...(summary.stops ? [`${summary.stops} stopped`] : []),
-  ];
+  const visibleItems = includeFolded ? items : items.filter((item) => !folded.has(item.id));
 
   const metaLines: string[] = [
     `- **Project**: ${payload.project.name}`,
     `- **Chat ID**: \`${chat.id}\``,
     `- **Exported**: ${formatIsoTime(payload.exportedAt)}`,
+    ...(scope !== "all" ? [`- **Scope**: ${SCOPE_LABELS[scope]}`] : []),
     `- **Time range**: ${formatIsoTime(chat.createdAt)} → ${formatIsoTime(chat.updatedAt)}`,
-    `- **Permission mode**: \`${chat.permission}\``,
-    `- **Agents**: ${summary.agents.map((agent) => agent.title).join(", ")}`,
-    ...(summary.models.length
-      ? [
-          `- **Models**: ${summary.models
-            .map((model) => (model.provider ? `\`${model.id}\` (provider: \`${model.provider}\`)` : `\`${model.id}\``))
-            .join(", ")}`,
-        ]
-      : []),
-    `- **Overview**: ${summaryBits.join(" · ")}`,
-    ...(summary.usage ? [`- **Token usage**: ${describeUsage(summary.usage)} (${summary.usage.turns} ${summary.usage.turns === 1 ? "turn" : "turns"} reported)`] : []),
-    ...(summary.latestContext
-      ? [
-          `- **Latest context**: ${Math.round((summary.latestContext.used / summary.latestContext.window) * 100)}% (${formatTokens(summary.latestContext.used)} / ${formatTokens(summary.latestContext.window)})`,
-        ]
-      : []),
-    ...(summary.failedTools.length
-      ? [`- **Failed tools**: ${summary.failedTools.map((entry) => `\`${entry.name}\`${entry.count > 1 ? ` ×${entry.count}` : ""}`).join(", ")}`]
-      : []),
   ];
 
+  if (scope === "all") {
+    const summaryBits: string[] = [
+      `${summary.turns} ${summary.turns === 1 ? "turn" : "turns"}`,
+      ...(summary.foldedTurns ? [`${summary.foldedTurns} retried/edited`] : []),
+      `${summary.toolCalls} tool ${summary.toolCalls === 1 ? "call" : "calls"}${summary.failedToolCalls ? ` (${summary.failedToolCalls} failed)` : ""}`,
+      ...(summary.errors ? [`${summary.errors} ${summary.errors === 1 ? "error" : "errors"}`] : []),
+      ...(summary.limits ? [`${summary.limits} usage ${summary.limits === 1 ? "limit" : "limits"}`] : []),
+      ...(summary.stops ? [`${summary.stops} stopped`] : []),
+    ];
+    metaLines.push(
+      `- **Permission mode**: \`${chat.permission}\``,
+      `- **Agents**: ${summary.agents.map((agent) => agent.title).join(", ")}`,
+      ...(summary.models.length
+        ? [
+            `- **Models**: ${summary.models
+              .map((model) => (model.provider ? `\`${model.id}\` (provider: \`${model.provider}\`)` : `\`${model.id}\``))
+              .join(", ")}`,
+          ]
+        : []),
+      `- **Overview**: ${summaryBits.join(" · ")}`,
+      ...(summary.usage ? [`- **Token usage**: ${describeUsage(summary.usage)} (${summary.usage.turns} ${summary.usage.turns === 1 ? "turn" : "turns"} reported)`] : []),
+      ...(summary.latestContext
+        ? [
+            `- **Latest context**: ${Math.round((summary.latestContext.used / summary.latestContext.window) * 100)}% (${formatTokens(summary.latestContext.used)} / ${formatTokens(summary.latestContext.window)})`,
+          ]
+        : []),
+      ...(summary.failedTools.length
+        ? [`- **Failed tools**: ${summary.failedTools.map((entry) => `\`${entry.name}\`${entry.count > 1 ? ` ×${entry.count}` : ""}`).join(", ")}`]
+        : []),
+    );
+  } else if (scope === "user") {
+    metaLines.push(`- **Messages**: ${visibleItems.length}`);
+  } else {
+    metaLines.push(
+      `- **Agents**: ${summary.agents.map((agent) => agent.title).join(", ")}`,
+      ...(summary.models.length
+        ? [
+            `- **Models**: ${summary.models
+              .map((model) => (model.provider ? `\`${model.id}\` (provider: \`${model.provider}\`)` : `\`${model.id}\``))
+              .join(", ")}`,
+          ]
+        : []),
+    );
+  }
+
   const sections: string[] = [`# ${title}`, "", ...metaLines];
+
+  if (scope === "user") {
+    let index = 0;
+    for (const item of visibleItems) {
+      if (item.kind !== "user") continue;
+      index++;
+      const tags = [...userTags(item), ...(folded.has(item.id) ? ["earlier attempt"] : [])];
+      const meta = userAttachmentBullets(item);
+      sections.push("", "---", "", `## ${index} · ${formatIsoTime(item.at)}${tags.length ? ` (${tags.join(", ")})` : ""}`, "", item.text);
+      if (meta.length) sections.push("", ...meta);
+    }
+    return `${sections.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
+  }
+
+  if (scope === "agent") {
+    let index = 0;
+    for (const item of visibleItems) {
+      if (item.kind !== "agent" && item.kind !== "plan") continue;
+      const body = item.text.trim();
+      if (!body) continue;
+      index++;
+      const who = titleOf(speakerOf(item.id));
+      const kindLabel = item.kind === "plan" ? `Proposed plan · ${who}` : who;
+      const rewoundTag = folded.has(item.id) ? " (earlier attempt)" : "";
+      sections.push("", "---", "", `## ${index} · ${kindLabel} · ${formatIsoTime(item.at)}${rewoundTag}`, "", body);
+    }
+    return `${sections.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd()}\n`;
+  }
+
   let turnNumber = 0;
   let foldedTurnNumber = 0;
   let inFoldedBlock = false;
 
-  for (const item of items) {
+  for (const item of visibleItems) {
     const isFolded = folded.has(item.id);
-    if (isFolded && !includeFolded) continue;
-
     if (item.kind === "user" && !item.steered) {
       if (isFolded) {
         foldedTurnNumber++;
@@ -532,18 +616,20 @@ export function renderChatMarkdown(
 
 /** Exports a chat transcript as redacted Markdown or structured JSON, with a portable default filename. */
 export function exportChat(input: ChatExportInput): ChatExportResult {
-  const payload = buildChatExportPayload(input);
+  const { payload, speakerOf } = buildChatExportPayload(input);
   const content =
     input.format === "json"
       ? `${JSON.stringify(payload, null, 2)}\n`
-      : renderChatMarkdown(payload, input.titleOf, Boolean(input.includeFolded));
+      : renderChatMarkdown(payload, input.titleOf, Boolean(input.includeFolded), speakerOf);
   const extension = input.format === "json" ? "json" : "md";
   const mimeType = input.format === "json" ? "application/json; charset=utf-8" : "text/markdown; charset=utf-8";
   const datePart = payload.exportedAt.slice(0, 10);
   const stem = sanitizeExportName(payload.chat.title || `chat-${payload.chat.id}`).slice(0, 60).trim() || `chat-${payload.chat.id}`;
-  const filename = `${stem}-${datePart}.${extension}`;
+  const scopePart = payload.scope === "all" ? "" : `-${payload.scope}`;
+  const filename = `${stem}${scopePart}-${datePart}.${extension}`;
   return {
     format: input.format,
+    scope: payload.scope,
     filename,
     mimeType,
     content,

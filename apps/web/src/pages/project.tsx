@@ -1497,7 +1497,7 @@ function Workspace({
         {exportChatTarget ? (
           <ChatExportDialog
             target={exportChatTarget}
-            exportChat={(format, includeFolded) => chat.exportChat(exportChatTarget.id, format, includeFolded)}
+            exportChat={(format, scope, includeFolded) => chat.exportChat(exportChatTarget.id, format, scope, includeFolded)}
             onClose={() => setExportChatTarget(undefined)}
           />
         ) : null}

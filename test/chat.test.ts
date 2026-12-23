@@ -2906,6 +2906,7 @@ describe("chats", () => {
           diagnostics: { status: 429, provider: "openrouter", model: "openrouter/anthropic/claude-3.7-sonnet", retries: 2, requestId: "req_123" },
         },
       },
+      { item: { id: "8b", at: t2, kind: "plan", text: "1. Patch combat loop\n2. Re-run tests" } },
       { item: { id: "9", at: t2, kind: "agent", text: "Fixed the combat loop." } },
       {
         item: {
@@ -2964,6 +2965,66 @@ describe("chats", () => {
     for (const secret of ["sk-secret-token-12345678", "secret-token-abcdef12", "sk-ant-1234567890abcdef", "hunter2", "secret-native-session-id"]) {
       expect(jsonRes.text).not.toContain(secret);
     }
+
+    // Scoped exports filter to user prompts, agent replies (+ plans), or conversation messages without tool/usage noise.
+    const userMd = await client.run("chat_export", { chat: seededId, scope: "user" });
+    const userMdData = userMd.data as { scope: string; filename: string; content: string };
+    expect(userMdData.scope).toBe("user");
+    expect(userMdData.filename).toMatch(/-user-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(userMdData.content).toContain("**Scope**: User messages only");
+    expect(userMdData.content).toContain("**Messages**: 1");
+    expect(userMdData.content).toContain("Run tests with Bearer [redacted]");
+    expect(userMdData.content).not.toContain("Fixed the combat loop.");
+    expect(userMdData.content).not.toContain("Patch combat loop");
+    expect(userMdData.content).not.toContain("Ran npm test");
+    expect(userMdData.content).not.toContain("Old attempt that was rewound");
+
+    const userMdFolded = await client.run("chat_export", { chat: seededId, scope: "user", includeFolded: true });
+    expect(userMdFolded.text).toContain("**Messages**: 2");
+    expect(userMdFolded.text).toContain("Old attempt that was rewound");
+    expect(userMdFolded.text).not.toContain("Old reply");
+
+    const userJson = JSON.parse((await client.run("chat_export", { chat: seededId, format: "json", scope: "user" })).text);
+    expect(userJson.scope).toBe("user");
+    expect(userJson.folded).toEqual(["1"]);
+    expect(userJson.items.map((item: { id: string; kind: string }) => [item.id, item.kind])).toEqual([
+      ["1", "user"],
+      ["4", "user"],
+    ]);
+
+    const agentMd = await client.run("chat_export", { chat: seededId, scope: "agent" });
+    const agentMdData = agentMd.data as { scope: string; filename: string; content: string };
+    expect(agentMdData.scope).toBe("agent");
+    expect(agentMdData.filename).toMatch(/-agent-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(agentMdData.content).toContain("**Scope**: Agent replies only");
+    expect(agentMdData.content).toContain("Proposed plan · Fake agent");
+    expect(agentMdData.content).toContain("Patch combat loop");
+    expect(agentMdData.content).toContain("Fixed the combat loop.");
+    expect(agentMdData.content).not.toContain("Run tests with");
+    expect(agentMdData.content).not.toContain("Ran npm test");
+    expect(agentMdData.content).not.toContain("Old reply");
+
+    const agentJson = JSON.parse((await client.run("chat_export", { chat: seededId, format: "json", scope: "agent" })).text);
+    expect(agentJson.scope).toBe("agent");
+    expect(agentJson.folded).toEqual(["2"]);
+    expect(agentJson.items.map((item: { id: string; kind: string }) => [item.id, item.kind])).toEqual([
+      ["2", "agent"],
+      ["8b", "plan"],
+      ["9", "agent"],
+    ]);
+
+    const messagesMd = await client.run("chat_export", { chat: seededId, scope: "messages" });
+    const messagesMdData = messagesMd.data as { scope: string; filename: string; content: string };
+    expect(messagesMdData.scope).toBe("messages");
+    expect(messagesMdData.filename).toMatch(/-messages-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(messagesMdData.content).toContain("**Scope**: Conversation (user & agent)");
+    expect(messagesMdData.content).toContain("Run tests with Bearer [redacted]");
+    expect(messagesMdData.content).toContain("Patch combat loop");
+    expect(messagesMdData.content).toContain("Fixed the combat loop.");
+    expect(messagesMdData.content).not.toContain("Ran npm test");
+    expect(messagesMdData.content).not.toContain("Read &lt;App&gt;.tsx");
+    expect(messagesMdData.content).not.toContain("Request failed");
+    expect(messagesMdData.content).not.toContain("_Usage (");
 
     // Writing to a file works locally and refuses to overwrite an existing file.
     const outFile = path.join(temp, "review.md");

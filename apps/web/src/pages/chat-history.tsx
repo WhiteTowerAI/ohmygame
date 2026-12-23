@@ -9,8 +9,8 @@ import { ago } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Archive, Check, ChevronLeft, Copy, Download, FileText, History, Pencil, RotateCcw, Search, Spinner, Trash2, X } from "../icons.ts";
-import { Alert, Button, Checkbox, CodeBlock, Collapsible, Dialog, Empty, IconButton, Loading, Popover, RadioGroup, useToast } from "../ui/index.ts";
-import type { ChatExportData, ChatInstructions, ChatState } from "./chat.tsx";
+import { Alert, Button, Checkbox, CodeBlock, Collapsible, Dialog, Empty, Field, IconButton, Loading, Popover, RadioGroup, Select, useToast } from "../ui/index.ts";
+import type { ChatExportData, ChatExportScope, ChatInstructions, ChatState } from "./chat.tsx";
 
 /** Below this many chats the list fits at a glance and needs no search. */
 const SEARCH_FROM = 8;
@@ -295,7 +295,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
       {exporting ? (
         <ChatExportDialog
           target={exporting}
-          exportChat={(format, includeFolded) => state.exportChat(exporting.id, format, includeFolded)}
+          exportChat={(format, scope, includeFolded) => state.exportChat(exporting.id, format, scope, includeFolded)}
           onClose={() => setExporting(undefined)}
         />
       ) : null}
@@ -310,10 +310,11 @@ export function ChatExportDialog({
   onClose,
 }: {
   target: ChatExportTarget;
-  exportChat: (format: "markdown" | "json", includeFolded: boolean) => Promise<ChatExportData>;
+  exportChat: (format: "markdown" | "json", scope: ChatExportScope, includeFolded: boolean) => Promise<ChatExportData>;
   onClose: () => void;
 }) {
   const [format, setFormat] = useState<"markdown" | "json">("markdown");
+  const [scope, setScope] = useState<ChatExportScope>("all");
   const [includeFolded, setIncludeFolded] = useState(false);
   const [busy, setBusy] = useState<"copy" | "download">();
   const [error, setError] = useState<string>();
@@ -325,7 +326,7 @@ export function ChatExportDialog({
     setBusy(mode);
     setError(undefined);
     try {
-      const data = await exportChat(format, format === "markdown" && includeFolded);
+      const data = await exportChat(format, scope, format === "markdown" && includeFolded);
       if (mode === "copy") {
         const ok = await copy(data.content);
         if (!ok) {
@@ -375,26 +376,49 @@ export function ChatExportDialog({
       }
     >
       <div className="conversation-export">
-        <RadioGroup
-          label={t("chat.exportFormat")}
-          value={format}
-          onChange={(next) => {
-            setFormat(next);
-            setError(undefined);
-          }}
-          options={[
-            {
-              value: "markdown",
-              label: t("chat.exportMarkdown"),
-              description: t("chat.exportMarkdownHint"),
-            },
-            {
-              value: "json",
-              label: t("chat.exportJson"),
-              description: t("chat.exportJsonHint"),
-            },
-          ]}
-        />
+        <Field label={t("chat.exportScope")}>
+          {(props) => (
+            <Select
+              {...props}
+              label={t("chat.exportScope")}
+              value={scope}
+              onChange={(next) => {
+                setScope(next);
+                setError(undefined);
+              }}
+              options={[
+                { value: "all", label: t("chat.exportScopeAll"), description: t("chat.exportScopeAllHint") },
+                { value: "messages", label: t("chat.exportScopeMessages"), description: t("chat.exportScopeMessagesHint") },
+                { value: "user", label: t("chat.exportScopeUser"), description: t("chat.exportScopeUserHint") },
+                { value: "agent", label: t("chat.exportScopeAgent"), description: t("chat.exportScopeAgentHint") },
+              ]}
+            />
+          )}
+        </Field>
+        <Field label={t("chat.exportFormat")}>
+          {() => (
+            <RadioGroup
+              label={t("chat.exportFormat")}
+              value={format}
+              onChange={(next) => {
+                setFormat(next);
+                setError(undefined);
+              }}
+              options={[
+                {
+                  value: "markdown",
+                  label: t("chat.exportMarkdown"),
+                  description: t("chat.exportMarkdownHint"),
+                },
+                {
+                  value: "json",
+                  label: t("chat.exportJson"),
+                  description: t("chat.exportJsonHint"),
+                },
+              ]}
+            />
+          )}
+        </Field>
         {format === "markdown" && target.hasFolded !== false ? (
           <Checkbox
             checked={includeFolded}
