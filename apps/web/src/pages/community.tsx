@@ -18,8 +18,8 @@ import { keep, kept } from "../kept.ts";
 import { useListPage } from "../list-window.tsx";
 import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
-import { pathName } from "../paths.ts";
-import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
+import { pathName, samePath } from "../paths.ts";
+import { ensureProjects, follow, PageFrame, projectPath, refreshProjects, useProjects } from "../shell.tsx";
 import { Alert, Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { filterCommunityGames, type DeploymentStatus, type ShareReconcileRepaired, type ShareReconcileResult } from "./community-health.ts";
@@ -102,6 +102,25 @@ const count = (value: number) => new Intl.NumberFormat(language(), { notation: "
 const day = (value: string) => new Date(value).toLocaleDateString(language(), { year: "numeric", month: "short", day: "numeric" });
 const creatorPath = (id: string) => `/community/creators/${encodeURIComponent(id)}`;
 const readable = (url: string) => url.replace(/^[a-z]+:\/\//i, "");
+
+/** Opens a local project root, initializing & registering legacy/unregistered folders first so `/p/<name>` always resolves. */
+async function openLocalProject(targetRoot: string): Promise<void> {
+  const list = await ensureProjects().catch(() => undefined);
+  const existing = list?.find((item) => !item.missing && samePath(item.root, targetRoot));
+  if (existing) {
+    navigate(projectPath(existing));
+    return;
+  }
+  try {
+    const initialized = (await projectClient(targetRoot).run("project_init", {})).data as { root?: string } | undefined;
+    const finalRoot = initialized?.root ?? targetRoot;
+    const refreshed = await refreshProjects();
+    const registered = refreshed?.find((item) => !item.missing && samePath(item.root, finalRoot));
+    navigate(projectPath(registered ?? { name: pathName(finalRoot) }));
+  } catch {
+    navigate(projectPath({ name: pathName(targetRoot) }));
+  }
+}
 
 /** OhMyGame's filterCommunityGames: words in the title, description or maker; first listed in the period; sorted. */
 function filtered(games: Game[], filters: Filters, options: { now?: number; demoteDegraded?: boolean } = {}): Game[] {
@@ -852,7 +871,7 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
       ? [{ label: restoring ? t("community.syncingBuilds") : t("community.restoreBuild"), icon: restoring ? <Spinner size="sm" /> : <Upload size="sm" />, disabled: restoring, onSelect: () => void restoreBuild() }]
       : []),
     { label: t("community.editGame"), icon: <Pencil size="sm" />, onSelect: () => setEditing(true) },
-    ...(project ? [{ label: t("community.openProject"), icon: <FolderOpen size="sm" />, onSelect: () => navigate(projectPath({ name: pathName(project) })) }] : []),
+    ...(project ? [{ label: t("community.openProject"), icon: <FolderOpen size="sm" />, onSelect: () => void openLocalProject(project) }] : []),
     "separator",
     { label: t("community.unpublish"), icon: <CircleStop size="sm" />, danger: true, onSelect: () => void unpublish() },
   ];
@@ -978,7 +997,7 @@ function EditGame({
               disabled={busy}
               onClick={() => {
                 onClose();
-                navigate(projectPath({ name: pathName(project) }));
+                void openLocalProject(project);
               }}
             >
               {t("community.openProject")}

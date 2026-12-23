@@ -9,6 +9,7 @@ import { imageMime } from "../image/picture.ts";
 import { chosenCover } from "../project/paths.ts";
 import { latestShot } from "../project/registry.ts";
 import { closeBrowser, findBrowser, launchBrowser } from "../preview/browser.ts";
+import { legacyShareCover } from "./legacy.ts";
 import { stripImageMetadata } from "./media.ts";
 
 /** Where the cloud reads a shared game's cover (its PUBLISH_GAME_COVER_PATH). */
@@ -31,9 +32,9 @@ export interface CoverConversion {
   warning?: string;
 }
 
-/** The picture a share of `root` would use, if it has one. */
+/** The picture a share of `root` would use, if it has one (falling back to beta.5 `.ohmygame/` WebP covers). */
 export async function shareCover(root: string): Promise<string | undefined> {
-  return (await chosenCover(root)) ?? (await latestShot(root));
+  return (await chosenCover(root)) ?? (await latestShot(root)) ?? (await legacyShareCover(root));
 }
 
 /** Whether a file starts as WebP does. */
