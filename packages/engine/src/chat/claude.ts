@@ -5,6 +5,8 @@
 import { envValue, killProcessTree, spawnProgram, type Message, readRecords } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
+import { getPiBuiltinModelIndex } from "../providers/pi-runtime.ts";
+import type { NativeAgentModelEfforts } from "../relay-catalog/project.ts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -244,26 +246,45 @@ function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills" | "env">): stri
 const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage", "init", "code-review", "simplify", "verify", "goal"]);
 
 /** Claude Code's models, from its answer to `initialize` (falling back to `list_models` when empty): no model request is made. */
-async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+async function listModels(
+  program: string,
+  first: string[],
+  start: Omit<StartOptions, "resume" | "model">,
+): Promise<{ models: ChatModel[]; nativeEfforts: Map<string, NativeAgentModelEfforts> }> {
   const init = await initialize(program, first, start, "models");
   const listed: Message[] = init.models ?? [];
   const disabledReason = typeof init.fast_mode_disabled_reason === "string" ? init.fast_mode_disabled_reason : undefined;
   // Headless Claude Code reports `sdk_opt_in_required` until the client opts in via flag settings; other reasons (e.g. org policy) mean fast mode is unavailable.
   const fastAllowed = !disabledReason || disabledReason === "sdk_opt_in_required";
   const fastOn = init.fast_mode_state === "on";
-  return listed
-    .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
-    .map((model) => {
-      const hasFast = fastAllowed && model.supportsFastMode === true;
-      return {
-        id: model.value,
-        title: model.displayName,
-        ...(typeof model.description === "string" ? { description: model.description } : {}),
-        ...(model.value === "default" ? { default: true } : {}),
-        ...effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels),
-        ...(hasFast ? { speeds: [{ id: "fast", label: "Fast" }], ...(fastOn ? { defaultSpeed: "fast" } : {}) } : {}),
-      };
+  const nativeEfforts = new Map<string, NativeAgentModelEfforts>();
+  const models: ChatModel[] = [];
+  for (const model of listed) {
+    if (typeof model.value !== "string" || typeof model.displayName !== "string") continue;
+    const hasFast = fastAllowed && model.supportsFastMode === true;
+    const effortInfo = effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels);
+    const nativeEntry: NativeAgentModelEfforts =
+      model.supportsEffort === false
+        ? { supportsEffort: false }
+        : effortInfo.efforts
+          ? { supportsEffort: true, efforts: effortInfo.efforts }
+          : {};
+    if (nativeEntry.supportsEffort !== undefined) {
+      const resolved = typeof model.resolvedModel === "string" && model.resolvedModel.trim() ? model.resolvedModel.trim().toLowerCase() : undefined;
+      if (resolved) nativeEfforts.set(resolved, nativeEntry);
+      const val = model.value.trim().toLowerCase();
+      if (val && val !== "default") nativeEfforts.set(val, nativeEntry);
+    }
+    models.push({
+      id: model.value,
+      title: model.displayName,
+      ...(typeof model.description === "string" ? { description: model.description } : {}),
+      ...(model.value === "default" ? { default: true } : {}),
+      ...effortInfo,
+      ...(hasFast ? { speeds: [{ id: "fast", label: "Fast" }], ...(fastOn ? { defaultSpeed: "fast" } : {}) } : {}),
     });
+  }
+  return { models, nativeEfforts };
 }
 
 /** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
@@ -480,7 +501,11 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     async models(start) {
       const [program, ...first] = options.command ?? [claudePath()];
       // OhMyGame's Claude models after its own: paid from the OhMyGame account, through the engine's gateway.
-      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "claude")];
+      const [{ models, nativeEfforts }, builtinIndex] = await Promise.all([
+        listModels(program!, first, start),
+        getPiBuiltinModelIndex().catch(() => undefined),
+      ]);
+      return [...models, ...ownModels(start.env.OMG_HOME, "claude", { nativeEfforts, builtinIndex })];
     },
     commands(start) {
       const [program, ...first] = options.command ?? [claudePath()];

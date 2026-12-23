@@ -8,6 +8,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "../core/stored.ts";
+import type { PiBuiltinModelCompat, PiThinkingLevelMap } from "./pi-runtime.ts";
 
 /** Language model wire APIs Pi speaks for custom providers. */
 export const CUSTOM_LANGUAGE_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
@@ -423,7 +424,7 @@ export function pruneModelConfigs(
 }
 
 /** Best-effort default capabilities for well-known language model families routed through custom proxies/relays. */
-function inferModelConfig(id: string): CustomModelConfig | undefined {
+export function inferModelConfig(id: string): CustomModelConfig | undefined {
   const lower = id.toLowerCase();
   const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
   if (/^claude-(?:opus|sonnet|haiku)-4/.test(bare) || bare.startsWith("claude-3-7-sonnet")) {
@@ -799,8 +800,21 @@ export function mergeModelConfigs(
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
+export interface PiModelWireExtras {
+  /** Lossless Pi `thinkingLevelMap` preserved from built-in model metadata (ignored when `reasoning` is not true). */
+  thinkingLevelMap?: PiThinkingLevelMap;
+  /** Narrowly allowlisted wire-intrinsic `compat` fields (reasoning-dependent fields stripped when `reasoning` is not true). */
+  compat?: PiBuiltinModelCompat;
+}
+
 /** Formats one custom language model entry for Pi's models.json. */
-export function toPiModel(id: string, providerUrl: string, providerApi: CustomLanguageApi, config?: CustomModelConfig): Record<string, unknown> {
+export function toPiModel(
+  id: string,
+  providerUrl: string,
+  providerApi: CustomLanguageApi,
+  config?: CustomModelConfig,
+  extras?: PiModelWireExtras,
+): Record<string, unknown> {
   const entry: Record<string, unknown> = { id };
   const effectiveApi = config?.api ?? providerApi;
   if (config) {
@@ -817,30 +831,46 @@ export function toPiModel(id: string, providerUrl: string, providerApi: CustomLa
     }
     if (config.name) entry.name = config.name;
     if (config.reasoning !== undefined) entry.reasoning = config.reasoning;
-    if (config.reasoning && config.thinkingLevels?.length) {
-      const allowed = new Set<CustomThinkingLevel>(config.thinkingLevels);
-      const map: Record<string, string | null> = {};
-      for (const level of CUSTOM_THINKING_LEVELS) {
-        if (STANDARD_THINKING_LEVELS.has(level)) {
-          // Leave allowed standard levels unset so Pi keeps each wire API's native mapping (e.g. "none" for OpenAI Responses off).
-          if (!allowed.has(level)) map[level] = null;
-        } else if (allowed.has(level)) {
-          // Google's SDK thinking enum stops at XHIGH; map `max` to "xhigh" there so it never throws locally.
-          map[level] = level === "max" && effectiveApi === "google-generative-ai" ? "xhigh" : level;
+    if (config.reasoning) {
+      if (config.thinkingLevels?.length) {
+        const allowed = new Set<CustomThinkingLevel>(config.thinkingLevels);
+        const map: Record<string, string | null> = {};
+        for (const level of CUSTOM_THINKING_LEVELS) {
+          if (STANDARD_THINKING_LEVELS.has(level)) {
+            // Leave allowed standard levels unset so Pi keeps each wire API's native mapping (e.g. "none" for OpenAI Responses off).
+            if (!allowed.has(level)) map[level] = null;
+          } else if (allowed.has(level)) {
+            // Google's SDK thinking enum stops at XHIGH; map `max` to "xhigh" there so it never throws locally.
+            map[level] = level === "max" && effectiveApi === "google-generative-ai" ? "xhigh" : level;
+          }
         }
+        if (Object.keys(map).length) entry.thinkingLevelMap = map;
+      } else if (extras?.thinkingLevelMap && Object.keys(extras.thinkingLevelMap).length) {
+        const map: Record<string, string | null> = { ...extras.thinkingLevelMap };
+        if (effectiveApi === "google-generative-ai" && map.max === "max") map.max = "xhigh";
+        entry.thinkingLevelMap = map;
       }
-      if (Object.keys(map).length) entry.thinkingLevelMap = map;
     }
     if (config.vision !== undefined) entry.input = config.vision ? ["text", "image"] : ["text"];
     if (config.contextWindow !== undefined) entry.contextWindow = config.contextWindow;
     if (config.maxTokens !== undefined) entry.maxTokens = config.maxTokens;
   }
+  const reasoningEnabled = config?.reasoning === true;
   // Third-party OpenAI-compatible Chat Completions endpoints often reject OpenAI's `developer` role (#953).
   if (effectiveApi === "openai-completions") {
-    entry.compat = {
-      supportsDeveloperRole: false,
-      ...(config?.reasoning && config.thinkingFormat ? { thinkingFormat: config.thinkingFormat } : {}),
-    };
+    const compat: Record<string, unknown> = { supportsDeveloperRole: false };
+    if (extras?.compat?.maxTokensField) compat.maxTokensField = extras.compat.maxTokensField;
+    if (reasoningEnabled) {
+      const thinkingFormat = config?.thinkingFormat ?? extras?.compat?.thinkingFormat;
+      if (thinkingFormat) compat.thinkingFormat = thinkingFormat;
+      if (extras?.compat?.supportsReasoningEffort !== undefined) compat.supportsReasoningEffort = extras.compat.supportsReasoningEffort;
+      if (extras?.compat?.requiresReasoningContentOnAssistantMessages !== undefined) {
+        compat.requiresReasoningContentOnAssistantMessages = extras.compat.requiresReasoningContentOnAssistantMessages;
+      }
+    }
+    entry.compat = compat;
+  } else if (effectiveApi === "anthropic-messages" && reasoningEnabled && extras?.compat?.forceAdaptiveThinking === true) {
+    entry.compat = { forceAdaptiveThinking: true };
   }
   return entry;
 }

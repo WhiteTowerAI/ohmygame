@@ -8,6 +8,8 @@
 import { codexStoreDirs, envValue, spawnProgram, type Message } from "../core/process.ts";
 import type { McpForAgent } from "../mcp/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
+import { getPiBuiltinModelIndex } from "../providers/pi-runtime.ts";
+import type { NativeAgentModelEfforts } from "../relay-catalog/project.ts";
 import type { ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -399,7 +401,11 @@ function listCommands(program: string, first: string[], start: Omit<StartOptions
 }
 
 /** Codex's models for this person, from `model/list`. */
-function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
+function listModels(
+  program: string,
+  first: string[],
+  start: Omit<StartOptions, "resume" | "model">,
+): Promise<{ models: ChatModel[]; nativeEfforts: Map<string, NativeAgentModelEfforts>; configuredEffort?: string }> {
   return askingShared(program, first, start, "models", async (request) => {
     // A thread starts at the person's model_reasoning_effort when config.toml sets one, whatever the model's own
     // default: that is the level a chat with none chosen thinks at, so the picker says it.
@@ -408,20 +414,35 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
     const configuredSpeed = typeof config?.config?.service_tier === "string" && config.config.service_tier.trim() ? (config.config.service_tier as string).trim() : undefined;
     const configuredModel = typeof config?.config?.model === "string" && config.config.model.trim() ? (config.config.model as string).trim() : undefined;
     const models: ChatModel[] = [];
+    const nativeEfforts = new Map<string, NativeAgentModelEfforts>();
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
       const listed = await request("model/list", { limit: 100, ...(cursor ? { cursor } : {}) });
       for (const model of Array.isArray(listed.data) ? (listed.data as Message[]) : [])
         if (typeof model.id === "string" && !model.hidden) {
           const supported = levels(model);
+          const effortInfo = effortsOf(supported);
+          const defaultInfo = defaultEffort(model, effortInfo.efforts ?? [], configured);
+          const nativeEntry: NativeAgentModelEfforts =
+            Array.isArray(model.supportedReasoningEfforts) && !effortInfo.efforts
+              ? { supportsEffort: false }
+              : effortInfo.efforts
+                ? { supportsEffort: true, efforts: effortInfo.efforts, ...(defaultInfo.defaultEffort ? { defaultEffort: defaultInfo.defaultEffort } : {}) }
+                : {};
+          if (nativeEntry.supportsEffort !== undefined) {
+            nativeEfforts.set(model.id.trim().toLowerCase(), nativeEntry);
+            if (typeof model.model === "string" && model.model.trim()) {
+              nativeEfforts.set(model.model.trim().toLowerCase(), nativeEntry);
+            }
+          }
           const tiers = speedsOf(model.serviceTiers);
           models.push({
             id: model.id,
             title: typeof model.displayName === "string" ? model.displayName : model.id,
             ...(typeof model.description === "string" ? { description: model.description } : {}),
             ...(model.isDefault ? { default: true } : {}),
-            ...effortsOf(supported),
-            ...defaultEffort(model, supported, configured),
+            ...effortInfo,
+            ...defaultInfo,
             ...tiers,
             ...(tiers.speeds ? defaultSpeed(model, tiers.speeds, configuredSpeed) : {}),
           });
@@ -433,7 +454,7 @@ function listModels(program: string, first: string[], start: Omit<StartOptions, 
       for (const model of models) delete model.default;
       models.unshift({ id: configuredModel, title: configuredModel, default: true });
     }
-    return models;
+    return { models, nativeEfforts, ...(configured ? { configuredEffort: configured } : {}) };
   });
 }
 
@@ -442,10 +463,11 @@ function levels(model: Message): unknown[] {
   return Array.isArray(model.supportedReasoningEfforts) ? model.supportedReasoningEfforts.map((each: Message) => each?.reasoningEffort) : [];
 }
 
-/** The level a thread on `model` starts at: the person's configured one when the model has it, else the model's own. */
-function defaultEffort(model: Message, supported: unknown[], configured: string | undefined): { defaultEffort?: string } {
+/** The level a thread on `model` starts at: the person's configured one when the model has it, else the model's own if supported. */
+function defaultEffort(model: Message, supported: readonly string[], configured: string | undefined): { defaultEffort?: string } {
   if (configured && supported.includes(configured)) return { defaultEffort: configured };
-  return typeof model.defaultReasoningEffort === "string" ? { defaultEffort: model.defaultReasoningEffort } : {};
+  const modelDefault = typeof model.defaultReasoningEffort === "string" ? model.defaultReasoningEffort : undefined;
+  return modelDefault && supported.includes(modelDefault) ? { defaultEffort: modelDefault } : {};
 }
 
 /** Selectable speed tiers a model reports in `model/list` (`serviceTiers`), e.g. `priority` (Fast) and `ultrafast`. */
@@ -632,7 +654,11 @@ export function codexDriver(options: CodexOptions = {}): AgentDriver {
     async models(start) {
       const [program, ...first] = options.command ?? [codexPath()];
       // OhMyGame's OpenAI models after its own: paid from the OhMyGame account, through the engine's gateway.
-      return [...(await listModels(program!, first, start)), ...ownModels(start.env.OMG_HOME, "codex")];
+      const [{ models, nativeEfforts, configuredEffort }, builtinIndex] = await Promise.all([
+        listModels(program!, first, start),
+        getPiBuiltinModelIndex().catch(() => undefined),
+      ]);
+      return [...models, ...ownModels(start.env.OMG_HOME, "codex", { nativeEfforts, configuredEffort, builtinIndex })];
     },
     commands(start) {
       const [program, ...first] = options.command ?? [codexPath()];

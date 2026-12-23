@@ -1385,10 +1385,14 @@ describe("Pi", () => {
     // Pi's settings are the engine's: its models file names the key's variable, never the key.
     const settings = path.join(temp, "home/pi");
     mkdirSync(settings, { recursive: true });
-    // Fake Two thinks, at the levels Pi offers a model that names no others.
-    const models = [{ id: "fake-1", name: "Fake One" }, { id: "fake-2", name: "Fake Two", reasoning: true }].map((each) => ({ ...each, input: ["text", "image"] }));
+    // Fake Two and Fake Three think, at the levels Pi offers a model that names no others.
+    const models = [
+      { id: "fake-1", name: "Fake One" },
+      { id: "fake-2", name: "Fake Two", reasoning: true },
+      { id: "fake-3", name: "Fake Three", reasoning: true },
+    ].map((each) => ({ ...each, input: ["text", "image"] }));
     writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: model.url, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models } } }));
-    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1", retry: { enabled: true, maxRetries: 2, baseDelayMs: 20 } }));
+    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1", defaultThinkingLevel: "medium", retry: { enabled: true, maxRetries: 2, baseDelayMs: 20 } }));
     model.requests.length = 0;
     await start();
   });
@@ -1403,6 +1407,7 @@ describe("Pi", () => {
     expect(models).toEqual([
       { id: "fake/fake-1", title: "Fake One", description: "fake", default: true },
       { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
+      { id: "fake/fake-3", title: "Fake Three", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
     ]);
     // The page offers to send a message into a turn and plan mode for Pi.
     expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "OhMyGame", installed: true, default: true, steers: true, plans: true }]);
@@ -1412,12 +1417,13 @@ describe("Pi", () => {
     // The key came from the engine's environment, not from a file.
     expect(model.requests.map((request) => request.key)).toEqual(["Bearer test-key", "Bearer test-key"]);
     expect(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).not.toContain("test-key");
-    // Its thinking level: set for the turn and kept; default puts back Pi's own (its settings', else medium).
-    const efforts = () => model.requests.slice(-3).map((request) => [request.model, request.effort]);
+    // Its thinking level: set for the turn, reapplied across a model switch even at the same explicit level (Pi's `setModel` resets to `defaultThinkingLevel: "medium"`), and default puts back Pi's own.
+    const efforts = () => model.requests.slice(-4).map((request) => [request.model, request.effort]);
     await client.run("chat_send", { text: "think hard", model: "fake/fake-2", effort: "high" });
     await send("and again");
+    await client.run("chat_send", { text: "same high on another reasoning model", model: "fake/fake-3", effort: "high" });
     await client.run("chat_send", { text: "as before", effort: "default" });
-    expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-2", "medium"]]);
+    expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-3", "high"], ["fake-3", "medium"]]);
 
     const piRetryEvents: ChatItem[] = [];
     const retryWatch = new AbortController();

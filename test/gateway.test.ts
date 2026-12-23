@@ -24,7 +24,11 @@ import {
 import { canvasModule, chatModule, generateModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { OHMYGAME_PROVIDER, piProvider } from "../packages/engine/src/providers/custom.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
-import { piWireApiForModel, projectModelsForAgent, projectPiProvider } from "../packages/engine/src/relay-catalog/project.ts";
+import { getPiBuiltinModelIndex } from "../packages/engine/src/providers/pi-runtime.ts";
+import { piWireApiForModel, projectModelsForAgent, projectPiProvider, resolveRelayModelMetadata } from "../packages/engine/src/relay-catalog/project.ts";
+import { readStoredRelayCatalog } from "../packages/engine/src/relay-catalog/store.ts";
+import { claudeDriver } from "../packages/engine/src/chat/claude.ts";
+import { codexDriver } from "../packages/engine/src/chat/codex.ts";
 import { fakeCloud, FAKE_USER, linkIfAllowed, RELAY_MODELS, type FakeCloud } from "./fakes.ts";
 
 let home: string;
@@ -416,27 +420,52 @@ describe("the gateway to OhMyGame's models", () => {
         "3d": ["hyper3d-rodin-v2"],
       },
     });
-    expect(ownModels(home, "codex")).toMatchObject([
-      { id: "ohmygame/gpt-5.1", multiplier: 1, health: "operational", routable: true, vendor: "OpenAI", efforts: ["low", "medium", "high"] },
+    const codexOwn = ownModels(home, "codex");
+    expect(codexOwn).toMatchObject([
+      { id: "ohmygame/gpt-5.1", multiplier: 1, health: "operational", routable: true, vendor: "OpenAI", efforts: ["none", "low", "medium", "high"] },
     ]);
-    expect(ownModels(home, "claude")).toMatchObject([
-      { id: "ohmygame/claude-sonnet-4-5", multiplier: 1.5, health: "operational", routable: true, vendor: "Anthropic" },
+    // Unknown CLI default must NOT fabricate `"medium"`.
+    expect(codexOwn[0]?.defaultEffort).toBeUndefined();
+    const claudeOwn = ownModels(home, "claude");
+    expect(claudeOwn).toMatchObject([
+      { id: "ohmygame/claude-sonnet-4-5", multiplier: 1.5, health: "operational", routable: true, vendor: "Anthropic", efforts: ["low", "medium", "high"] },
     ]);
+    expect(claudeOwn[0]?.defaultEffort).toBeUndefined();
 
-    // Check per-model Pi wire APIs and base URLs in pi/models.json projection.
+    // Check per-model Pi wire APIs, base URLs, and preserved Pi thinking maps in pi/models.json projection.
     const provider = piProvider(home, OHMYGAME_PROVIDER) as {
       api: string;
       baseUrl: string;
-      models: { id: string; api?: string; baseUrl?: string; contextWindow?: number }[];
+      models: { id: string; api?: string; baseUrl?: string; reasoning?: boolean; thinkingLevelMap?: Record<string, string | null>; input?: string[]; contextWindow?: number }[];
     };
     expect(provider.api).toBe("openai-completions");
     expect(provider.baseUrl).toBe(`${engine.url}/gateway/v1`);
     const byId = new Map(provider.models.map((m) => [m.id, m]));
-    expect(byId.get("gpt-5.1")).toMatchObject({ api: "openai-responses", baseUrl: `${engine.url}/gateway/v1`, contextWindow: 400_000 });
-    expect(byId.get("claude-sonnet-4-5")).toMatchObject({ api: "anthropic-messages", baseUrl: `${engine.url}/gateway`, contextWindow: 200_000 });
-    expect(byId.get("gemini-2.5-pro")).toMatchObject({ api: "google-generative-ai", baseUrl: `${engine.url}/gateway/v1beta`, contextWindow: 1_000_000 });
-    expect(byId.get("deepseek-v3")).toMatchObject({ id: "deepseek-v3", contextWindow: 128_000 });
+    expect(byId.get("gpt-5.1")).toMatchObject({
+      api: "openai-responses",
+      baseUrl: `${engine.url}/gateway/v1`,
+      reasoning: true,
+      thinkingLevelMap: { off: "none", minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+      input: ["text", "image"],
+      contextWindow: 400_000,
+    });
+    expect(byId.get("claude-sonnet-4-5")).toMatchObject({
+      api: "anthropic-messages",
+      baseUrl: `${engine.url}/gateway`,
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 200_000,
+    });
+    expect(byId.get("gemini-2.5-pro")).toMatchObject({
+      api: "google-generative-ai",
+      baseUrl: `${engine.url}/gateway/v1beta`,
+      reasoning: true,
+      input: ["text", "image"],
+      contextWindow: 1_000_000,
+    });
+    expect(byId.get("deepseek-v3")).toMatchObject({ id: "deepseek-v3", reasoning: false, input: ["text"], contextWindow: 128_000 });
     expect(byId.get("deepseek-v3")?.api).toBeUndefined();
+    expect(byId.get("deepseek-v3")?.thinkingLevelMap).toBeUndefined();
     expect(byId.has("gpt-image-1")).toBe(false);
     expect(byId.has("veo-3")).toBe(false);
     expect(byId.has("hyper3d-rodin-v2")).toBe(false);
@@ -1452,5 +1481,162 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     failMode = "none";
     await client().run("gateway_status", { refresh: true });
     expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+  });
+
+  test("resolves omitted Relay capabilities from bundled Pi catalog, enforces explicit Relay false, and preserves metadata across restart and toggle", async () => {
+    const builtinIndex = await getPiBuiltinModelIndex();
+    expect(builtinIndex).toBeDefined();
+
+    const base: Omit<RelayModel, "id" | "name" | "vendor" | "endpoints" | "capabilities"> = {
+      tags: [],
+      modalities: { input: ["text"], output: ["text"] },
+      billing_type: "plan_quota",
+      routable: true,
+      health: "operational",
+      entitled: true,
+      active_multiplier: 1,
+      upgrade_plans: [],
+    };
+    const models: RelayModel[] = [
+      // Relay omits all capability booleans/limits (empty `{}`): Pi built-in catalog supplies exact reasoning, thinkingLevelMap, vision, compat.
+      { ...base, id: "claude-opus-4-6", name: "Claude Opus 4.6", vendor: "Anthropic", endpoints: ["anthropic", "openai"], capabilities: {} },
+      // Vendor-prefixed OpenAI ID with generic vendor still selects openai-responses and resolves gpt-5.4 xhigh + off->none.
+      { ...base, id: "openai/gpt-5.4", name: "GPT-5.4", vendor: "OhMyGame", endpoints: ["openai", "openai-response"], capabilities: {} },
+      // Explicit Relay `reasoning: false` and `vision: false` are authoritative and strip thinking maps / adaptive compat.
+      { ...base, id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6 Restricted", vendor: "Anthropic", endpoints: ["anthropic"], capabilities: { reasoning: false, vision: false } },
+    ];
+
+    expect(piWireApiForModel(models[1]!)).toBe("openai-responses");
+
+    const pi = projectPiProvider(models, "http://127.0.0.1:4321", { builtinIndex });
+    const piById = new Map(
+      ((pi?.models as { id: string; api?: string; reasoning?: boolean; thinkingLevelMap?: Record<string, string | null>; input?: string[]; compat?: Record<string, unknown>; contextWindow?: number }[] | undefined) ?? []).map((m) => [m.id, m]),
+    );
+    expect(piById.get("claude-opus-4-6")).toMatchObject({
+      api: "anthropic-messages",
+      reasoning: true,
+      thinkingLevelMap: { max: "max" },
+      input: ["text", "image"],
+      compat: { forceAdaptiveThinking: true },
+    });
+    expect(piById.get("openai/gpt-5.4")).toMatchObject({
+      api: "openai-responses",
+      reasoning: true,
+      thinkingLevelMap: { off: "none", minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
+      input: ["text", "image"],
+    });
+    // Explicit Relay false wins over Pi built-in metadata and strips thinkingLevelMap + forceAdaptiveThinking.
+    expect(piById.get("claude-sonnet-4-6")).toMatchObject({
+      api: "anthropic-messages",
+      reasoning: false,
+      input: ["text"],
+    });
+    expect(piById.get("claude-sonnet-4-6")?.thinkingLevelMap).toBeUndefined();
+    expect(piById.get("claude-sonnet-4-6")?.compat).toBeUndefined();
+
+    // Resolver enforces field-by-field precedence: explicit Relay > Pi built-in > enrichment > inferModelConfig.
+    const partialRelay = resolveRelayModelMetadata(
+      { ...base, id: "claude-opus-4-6", name: "Opus", vendor: "Anthropic", endpoints: ["anthropic"], capabilities: { context_length: 250_000 } },
+      { builtinIndex },
+    );
+    expect(partialRelay).toMatchObject({ reasoning: true, vision: true, contextWindow: 250_000, thinkingLevelMap: { max: "max" } });
+
+    // End-to-end lifecycle: start engine with omitted capabilities, verify snapshot + Pi projection survive restart and disable/re-enable.
+    cloud.relay.models = models;
+    signIn();
+    engine = await startEngine({ home, modules: [providersModule()] });
+    const status = (await client().run("gateway_status", { ensureFresh: true })).data as { models: RelayModel[] };
+    const snapOpus = status.models.find((m) => m.id === "claude-opus-4-6");
+    expect(snapOpus?.capabilities.reasoning).toBe(true);
+    expect(snapOpus?.capabilities.vision).toBe(true);
+    // Raw disk relay-catalog.json keeps authoritative omitted Relay capabilities untouched.
+    const rawDisk = readStoredRelayCatalog(home);
+    expect(rawDisk?.models.find((m) => m.id === "claude-opus-4-6")?.capabilities).toEqual({});
+
+    // Disable and re-enable OhMyGame provider: Pi projection recomputes with full capabilities (no loss!).
+    await client().run("provider_enable", { provider: OHMYGAME_PROVIDER, enabled: false });
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    await client().run("provider_enable", { provider: OHMYGAME_PROVIDER, enabled: true });
+    const afterReenable = ((piProvider(home, OHMYGAME_PROVIDER)?.models as { id: string; reasoning?: boolean; thinkingLevelMap?: Record<string, string | null> }[]) ?? []).find((m) => m.id === "claude-opus-4-6");
+    expect(afterReenable).toMatchObject({ reasoning: true, thinkingLevelMap: { max: "max" } });
+
+    // Restart engine on a new loopback port and age syncedAt past SWR TTL so `ensureFresh` hits real conditional 304.
+    await engine.close();
+    const diskBeforeRestart = readStoredRelayCatalog(home)!;
+    writeFileSync(
+      path.join(home, "relay-catalog.json"),
+      JSON.stringify({ ...diskBeforeRestart, syncedAt: Date.now() - 120_000 }, null, 2),
+    );
+    const threeOhFourBefore = cloud.relay.catalog304s;
+    engine = await startEngine({ home, modules: [providersModule()] });
+    await client().run("gateway_status", { ensureFresh: true });
+    expect(cloud.relay.catalog304s).toBeGreaterThan(threeOhFourBefore);
+    const afterRestart = ((piProvider(home, OHMYGAME_PROVIDER)?.models as { id: string; reasoning?: boolean; thinkingLevelMap?: Record<string, string | null>; baseUrl?: string }[]) ?? []).find((m) => m.id === "claude-opus-4-6");
+    expect(afterRestart).toMatchObject({ reasoning: true, thinkingLevelMap: { max: "max" }, baseUrl: `${engine.url}/gateway` });
+  });
+
+  test("Claude Code and Codex drivers join native CLI resolvedModel / model/list efforts onto ohmygame/* models without copying speeds", async () => {
+    cloud.relay.models = [
+      {
+        // `claude-sonnet-5-5` is NOT in Pi's built-in catalog: its 5 effort levels prove fake-claude's `resolvedModel` join!
+        id: "claude-sonnet-5-5",
+        name: "Claude Sonnet 5.5",
+        vendor: "Anthropic",
+        tags: [],
+        modalities: { input: ["text", "image"], output: ["text"] },
+        endpoints: ["anthropic"],
+        capabilities: {},
+        billing_type: "plan_quota",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 1,
+        upgrade_plans: [],
+      },
+      {
+        // `gpt-6.2-sol` matches fake-codex's `model/list` (`low..xhigh`, `serviceTiers`) + `config/read` (`model_reasoning_effort: "high"`).
+        id: "gpt-6.2-sol",
+        name: "GPT-6.2-Sol",
+        vendor: "OpenAI",
+        tags: [],
+        modalities: { input: ["text", "image"], output: ["text"] },
+        endpoints: ["openai-response"],
+        capabilities: {},
+        billing_type: "plan_quota",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 1,
+        upgrade_plans: [],
+      },
+    ];
+    signIn();
+    engine = await startEngine({ home, modules: [] });
+    await client().run("gateway_status", { ensureFresh: true });
+
+    const fakeClaude = path.resolve("test/fixtures/fake-claude.ts");
+    const claude = claudeDriver({ command: [process.execPath, fakeClaude] });
+    const claudeModels = await claude.models({ cwd: home, env: { OMG_HOME: home } });
+    // Matches fake-claude's `{ value: "sonnet", resolvedModel: "claude-sonnet-5-5", supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] }`!
+    const ownClaude = claudeModels.find((m) => m.id === "ohmygame/claude-sonnet-5-5");
+    expect(ownClaude).toMatchObject({
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+      multiplier: 1,
+    });
+    expect(ownClaude?.defaultEffort).toBeUndefined();
+    expect(ownClaude?.speeds).toBeUndefined();
+    expect(ownClaude?.default).toBeUndefined();
+
+    const fakeCodex = path.resolve("test/fixtures/fake-codex.ts");
+    const codex = codexDriver({ command: [process.execPath, fakeCodex] });
+    const codexModels = await codex.models({ cwd: home, env: { OMG_HOME: home } });
+    const ownCodex = codexModels.find((m) => m.id === "ohmygame/gpt-6.2-sol");
+    expect(ownCodex).toMatchObject({
+      efforts: ["low", "medium", "high", "xhigh"],
+      defaultEffort: "high",
+      multiplier: 1,
+    });
+    expect(ownCodex?.speeds).toBeUndefined();
+    expect(ownCodex?.default).toBeUndefined();
   });
 });

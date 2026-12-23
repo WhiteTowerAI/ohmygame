@@ -83,6 +83,8 @@ const EFFORT_LABELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh
 
 /** An effort level in the page's language; one it doesn't know, as the agent says it. */
 export function effortLabel(level: string): string {
+  if (level === "none") return t("effort.off");
+  if (level === "default") return t("effort.default");
   return EFFORT_LABELS.has(level) ? t(`effort.${level}`) : level;
 }
 
@@ -203,6 +205,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
   const asked = useRef(new Set<string>());
   const tracked = useRef(new Set<string>());
   const failedAgents = useRef(new Set<string>());
+  const dirtyAgents = useRef(new Set<string>());
   const seq = useRef(new Map<string, number>());
   const controllers = useRef(new Map<string, AbortController>());
 
@@ -212,6 +215,7 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
     for (const controller of controllers.current.values()) controller.abort();
     controllers.current.clear();
     asked.current.clear();
+    dirtyAgents.current.clear();
     seq.current.clear();
     setModels(storedModels(scope));
   }, [scope]);
@@ -240,11 +244,19 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
             } catch {
               // Only the names shown before the menu opens are lost.
             }
+            if (dirtyAgents.current.delete(agent)) {
+              asked.current.delete(agent);
+              load([agent]);
+            }
           },
           () => {
             if (seq.current.get(agent) !== token || scopeRef.current !== currentScope) return;
             controllers.current.delete(agent);
             asked.current.delete(agent);
+            if (dirtyAgents.current.delete(agent)) {
+              load([agent]);
+              return;
+            }
             failedAgents.current.add(agent);
             setModels((known) => (Array.isArray(known[agent]) ? known : { ...known, [agent]: "failed" }));
           },
@@ -259,12 +271,16 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
     const pendingAgents = new Set<string>();
     const flush = () => {
       timer = undefined;
-      // Do not blindly re-probe agents that already failed or are already in flight on unrelated plugin/provider events.
-      const targets = (invalidateAll ? [...tracked.current] : [...pendingAgents].filter((agent) => tracked.current.has(agent))).filter(
-        (agent) => !failedAgents.current.has(agent) && !controllers.current.has(agent),
+      const candidates = (invalidateAll ? [...tracked.current] : [...pendingAgents].filter((agent) => tracked.current.has(agent))).filter(
+        (agent) => !failedAgents.current.has(agent),
       );
       invalidateAll = false;
       pendingAgents.clear();
+      const targets: string[] = [];
+      for (const agent of candidates) {
+        if (controllers.current.has(agent)) dirtyAgents.current.add(agent);
+        else targets.push(agent);
+      }
       if (!targets.length) return;
       for (const agent of targets) asked.current.delete(agent);
       load(targets);
@@ -488,8 +504,8 @@ export function ModelPicker({
     search.current?.focus();
   }
 
-  const currentEntry = (chosenEffort = effort, chosenSpeed = speed): Recent[] =>
-    value ? [{ agent: value.agent, id: value.id, ...(chosenEffort ? { effort: chosenEffort } : {}), ...(chosenSpeed ? { speed: chosenSpeed } : {}) }] : [];
+  const currentEntry = (override: { effort?: string; speed?: string } = { effort, speed }): Recent[] =>
+    value ? [{ agent: value.agent, id: value.id, ...(override.effort ? { effort: override.effort } : {}), ...(override.speed ? { speed: override.speed } : {}) }] : [];
 
   /** A model comes back at the level and speed it was last used at; the one it replaces is remembered with its own. */
   function select(model: PickerModel, last = recents.find((entry) => same(entry, model))): void {
@@ -506,8 +522,9 @@ export function ModelPicker({
   }
 
   function selectLevel(next: string): void {
-    if (next !== level) {
-      remember(currentEntry(next, speed));
+    const chosen = next === "default" ? undefined : next;
+    if (chosen !== level) {
+      remember(currentEntry({ effort: chosen, speed }));
       onEffort(next);
     }
     close(true);
@@ -517,7 +534,7 @@ export function ModelPicker({
     if (activeSpeed?.id !== next) {
       const stored = next ?? (value?.defaultSpeed ? "standard" : undefined);
       const wire = next === value?.defaultSpeed ? "default" : (next ?? "standard");
-      remember(currentEntry(effort, stored));
+      remember(currentEntry({ effort, speed: stored }));
       onSpeed?.(wire);
     }
     close(true);
@@ -822,18 +839,32 @@ export function ModelPicker({
                   ) : null}
                   {/* Thinking levels and optional speed tiers: single-tier fast sits cleanly with Thinking; multi-tier gets its own Speed row. */}
                   {levels.length > 1 ? (
-                    <div className={`model-picker-thinking${levels.length > 4 ? " is-stacked" : ""}`}>
-                      {levels.length > 4 ? (
-                        <div className="model-picker-thinking-head">
-                          <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
-                          {fastButton}
+                    (() => {
+                      const effortOptions = value?.defaultEffort
+                        ? levels.map((each) => ({ value: each, label: effortLabel(each) }))
+                        : [{ value: "default", label: t("effort.default") }, ...levels.map((each) => ({ value: each, label: effortLabel(each) }))];
+                      const stacked = effortOptions.length > 4;
+                      return (
+                        <div className={`model-picker-thinking${stacked ? " is-stacked" : ""}`}>
+                          {stacked ? (
+                            <div className="model-picker-thinking-head">
+                              <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                              {fastButton}
+                            </div>
+                          ) : (
+                            <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                          )}
+                          <SegmentedControl
+                            size="sm"
+                            label={t("modelSelector.thinking")}
+                            value={level ?? (value?.defaultEffort ? "" : "default")}
+                            onChange={selectLevel}
+                            options={effortOptions}
+                          />
+                          {!stacked ? fastButton : null}
                         </div>
-                      ) : (
-                        <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
-                      )}
-                      <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? ""} onChange={selectLevel} options={levels.map((each) => ({ value: each, label: effortLabel(each) }))} />
-                      {levels.length <= 4 ? fastButton : null}
-                    </div>
+                      );
+                    })()
                   ) : fastButton ? (
                     <div className="model-picker-thinking">
                       <span className="model-picker-thinking-label">{speedLabel(onlySpeed!)}</span>

@@ -5,6 +5,7 @@ import { rmSync } from "node:fs";
 import path from "node:path";
 import type { RelayModel, RelayModelCapabilities, RelayModelHealth, RelayModelPricing } from "@omg/protocol";
 import { readStored, writeStored } from "../core/stored.ts";
+import { cleanModelConfig, type CustomModelConfig } from "../providers/custom.ts";
 
 const RELAY_CATALOG_FILE = "relay-catalog.json";
 
@@ -19,6 +20,8 @@ export interface StoredRelayCatalog {
   currentPlanKey?: string | null;
   syncedAt: number;
   models: RelayModel[];
+  /** Optional persisted models.dev capability enrichment keyed by model ID (kept separate from raw Relay capabilities). */
+  enrichment?: Record<string, CustomModelConfig>;
 }
 
 function cleanStringArray(value: unknown): string[] {
@@ -110,6 +113,17 @@ export function normalizeRelayModel(raw: unknown): RelayModel | undefined {
   };
 }
 
+function parseEnrichment(raw: unknown, allowedIds: ReadonlySet<string>): Record<string, CustomModelConfig> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entries: [string, CustomModelConfig][] = [];
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!allowedIds.has(id)) continue;
+    const cleaned = cleanModelConfig(value);
+    if (cleaned) entries.push([id, cleaned]);
+  }
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
 export function readStoredRelayCatalog(home: string): StoredRelayCatalog | undefined {
   return readStored<StoredRelayCatalog | undefined>(path.join(home, RELAY_CATALOG_FILE), undefined, (document) => {
     if (document.version !== 2 || !Array.isArray(document.models)) return undefined;
@@ -124,6 +138,7 @@ export function readStoredRelayCatalog(home: string): StoredRelayCatalog | undef
       seen.add(normalized.id);
       models.push(normalized);
     }
+    const enrichment = parseEnrichment(document.enrichment, seen);
     return {
       version: 2,
       cloud: document.cloud,
@@ -135,12 +150,16 @@ export function readStoredRelayCatalog(home: string): StoredRelayCatalog | undef
       ...(typeof document.currentPlanKey === "string" || document.currentPlanKey === null ? { currentPlanKey: document.currentPlanKey } : {}),
       syncedAt: document.syncedAt,
       models,
+      ...(enrichment ? { enrichment } : {}),
     };
   }).value;
 }
 
 export function writeStoredRelayCatalog(home: string, snapshot: StoredRelayCatalog): void {
-  writeStored(path.join(home, RELAY_CATALOG_FILE), snapshot, 0o600);
+  const allowed = new Set(snapshot.models.map((m) => m.id));
+  const enrichment = parseEnrichment(snapshot.enrichment, allowed);
+  const { enrichment: _ignored, ...rest } = snapshot;
+  writeStored(path.join(home, RELAY_CATALOG_FILE), { ...rest, ...(enrichment ? { enrichment } : {}) }, 0o600);
 }
 
 export function deleteStoredRelayCatalog(home: string): void {

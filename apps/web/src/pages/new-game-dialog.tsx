@@ -104,7 +104,14 @@ function useNewChatModel() {
         ...(level && level !== option.defaultEffort ? { effort: level } : {}),
         ...(chosenSpeed && chosenSpeed !== option.defaultSpeed ? { speed: chosenSpeed } : {}),
       }),
-    chooseEffort: (level: string) => value && setPicked({ agent: value.agent, model: value.id || (ownDefault ?? ""), ...(level !== value.defaultEffort ? { effort: level } : {}), ...(picked?.speed ? { speed: picked.speed } : {}) }),
+    chooseEffort: (level: string) =>
+      value &&
+      setPicked({
+        agent: value.agent,
+        model: value.id || (ownDefault ?? ""),
+        ...(level !== "default" && level !== value.defaultEffort ? { effort: level } : {}),
+        ...(picked?.speed ? { speed: picked.speed } : {}),
+      }),
     chooseSpeed: (tier: string) =>
       value &&
       setPicked({
