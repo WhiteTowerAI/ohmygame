@@ -13,7 +13,7 @@ import type { ModuleContext } from "../packages/engine/src/core/module.ts";
 import { projectModule } from "../packages/engine/src/project/module.ts";
 import type { DeploymentStatus } from "../packages/engine/src/share/cloud.ts";
 import { COVER_PATH } from "../packages/engine/src/share/cover.ts";
-import { matchesSharedCloudUrl } from "../packages/engine/src/share/legacy.ts";
+import { defaultLegacyElectronDataDirs, matchesSharedCloudUrl } from "../packages/engine/src/share/legacy.ts";
 import { shareModule } from "../packages/engine/src/share/module.ts";
 import { gameContents, latestProjectMtimeMs, writeZip } from "../packages/engine/src/share/pack.ts";
 import { PRODUCTION_CLOUD } from "../packages/engine/src/share/sdk.ts";
@@ -1041,6 +1041,127 @@ describe("deployment health sorting & graded safe share_reconcile", () => {
     ]);
     expect(existsSync(path.join(foldtownRoot, ".ohmygame", "share.json"))).toBe(true);
     expect(existsSync(path.join(movedKalpaRoot, ".ohmygame", "share.json"))).toBe(true);
+  });
+
+  test("beta.5 Electron <userData>/data path, dist-only prebuilt workspace, and manual copy loopback projectId fallback", async () => {
+    // 1. Verify defaultLegacyElectronDataDirs prioritizes <userData>/data (matching beta.5 src/desktop/main.ts) across OSes.
+    const darwinDirs = defaultLegacyElectronDataDirs("darwin", {}, "/Users/tester");
+    expect(darwinDirs[0]).toBe(path.resolve("/Users/tester/Library/Application Support/OhMyGame/data"));
+    expect(darwinDirs).toContain(path.resolve("/Users/tester/Library/Application Support/OhMyGame"));
+    const winDirs = defaultLegacyElectronDataDirs("win32", { APPDATA: "C:\\Users\\tester\\AppData\\Roaming" }, "C:\\Users\\tester");
+    expect(winDirs[0]).toBe(path.resolve("C:\\Users\\tester\\AppData\\Roaming", "OhMyGame", "data"));
+    const linuxDirs = defaultLegacyElectronDataDirs("linux", {}, "/home/tester");
+    expect(linuxDirs[0]).toBe(path.resolve("/home/tester/.config/OhMyGame/data"));
+
+    const sharedAt = "2026-12-01T03:10:19.690Z";
+    const fileTime = "2026-12-01T03:09:00.000Z";
+
+    // 2. External workspace containing ONLY prebuilt dist/index.html (no root index.html or package.json, like sky-relay).
+    const skyRelayRoot = path.join(home, "external-examples", "sky-relay");
+    writeProjectFile(skyRelayRoot, "dist/index.html", "<!doctype html><title>Sky Relay</title>", fileTime);
+    writeProjectFile(skyRelayRoot, "dist/assets/game.js", "console.log('sky');", fileTime);
+    writeProjectFile(skyRelayRoot, "ohmygame.json", JSON.stringify({ type: "general" }), fileTime);
+    writeProjectFile(
+      path.join(legacyElectronDir, "projects", "uuid-sky-relay"),
+      "project.json",
+      JSON.stringify({
+        version: 2,
+        id: "uuid-sky-relay",
+        updatedAt: sharedAt,
+        workspacePath: realpathSync(skyRelayRoot),
+        publication: {
+          gameId: "g-sky-relay",
+          deploymentId: "d-sky",
+          playUrl: `${CLOUD_ORIGIN}/play/g-sky-relay/`,
+          pageUrl: `${SITE_ORIGIN}/g/sky-relay`,
+          publishedAt: sharedAt,
+          title: "sky",
+          name: "sky-relay",
+        },
+      }),
+      fileTime,
+    );
+    cloud.games.set("g-sky-relay", {
+      id: "g-sky-relay",
+      name: "sky-relay",
+      title: "sky",
+      description: "",
+      listingStatus: "listed",
+      deploymentStatus: "degraded",
+      deployments: [{ id: "d-sky", zip: Buffer.from("old"), sha256: "9".repeat(64), publishedAt: sharedAt }],
+      updatedAt: sharedAt,
+      views: 371,
+      likes: 0,
+    });
+
+    // 3. Manually moved project whose original Electron managed `workspace/` folder was deleted, linked via local loopback multiplayer.json projectId.
+    const manualMovedRoot = path.join(projectsFolder, "manual-copied-game");
+    writeProjectFile(manualMovedRoot, "index.html", "<!doctype html><title>Manual Copy</title>", fileTime);
+    writeProjectFile(
+      manualMovedRoot,
+      "multiplayer.json",
+      JSON.stringify({
+        multiplayer: {
+          enabled: true,
+          mode: "realtime",
+          gameId: "uuid-orphan-moved",
+          deploymentId: "local-owner-v1",
+          protocolVersion: 1,
+          serverUrl: "http://127.0.0.1:43139",
+          authPolicy: "anonymous",
+          roomPolicy: "drop-in",
+          maxClients: 4,
+          reconnectSeconds: 15,
+          adapterId: "owner",
+        },
+      }),
+      fileTime,
+    );
+    writeProjectFile(
+      path.join(legacyElectronDir, "projects", "uuid-orphan-moved"),
+      "project.json",
+      JSON.stringify({
+        version: 2,
+        id: "uuid-orphan-moved",
+        updatedAt: sharedAt,
+        publication: {
+          gameId: "g-orphan-moved",
+          deploymentId: "d-om",
+          playUrl: `${CLOUD_ORIGIN}/play/g-orphan-moved/`,
+          publishedAt: sharedAt,
+          title: "Manual Copy",
+        },
+      }),
+      fileTime,
+    );
+    cloud.games.set("g-orphan-moved", {
+      id: "g-orphan-moved",
+      name: "orphan-moved",
+      title: "Manual Copy",
+      description: "",
+      listingStatus: "listed",
+      deploymentStatus: "degraded",
+      deployments: [{ id: "d-om", zip: Buffer.from("old"), sha256: "a".repeat(64), publishedAt: sharedAt }],
+      updatedAt: sharedAt,
+      views: 12,
+      likes: 1,
+    });
+
+    const res = (await runEntry("share_reconcile", { autoOnly: true })).data as {
+      repaired: { gameId: string; project: string }[];
+      needsConfirmation: unknown[];
+      unmatched: unknown[];
+      failed: unknown[];
+    };
+    expect(res.failed).toEqual([]);
+    expect(res.unmatched).toEqual([]);
+    expect(res.needsConfirmation).toEqual([]);
+    expect(res.repaired).toEqual([
+      expect.objectContaining({ gameId: "g-sky-relay", project: realpathSync(skyRelayRoot) }),
+      expect.objectContaining({ gameId: "g-orphan-moved", project: realpathSync(manualMovedRoot) }),
+    ]);
+    const skyZip = cloud.games.get("g-sky-relay")!.deployments.at(-1)!.zip;
+    expect(readZipEntryNames(skyZip).sort()).toEqual(["assets/game.js", "index.html"]);
   });
 
   test("en and zh-CN locale trees keep exact key parity across community and share health keys", () => {

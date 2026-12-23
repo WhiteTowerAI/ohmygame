@@ -1,4 +1,4 @@
-// compat: since 0.0.0-beta.6.3, remove from 0.0.0-beta.8 and 2027-03-01. Bridges pre-redesign (beta.5) project metadata, covers, startupDirectory, moved-over.json mappings, and Electron userData workspaces so degraded deployments can self-heal.
+// compat: since 0.0.0-beta.6.3, remove from 0.0.0-beta.8 and 2027-03-01. Bridges pre-redesign (beta.5) project metadata, covers, startupDirectory, moved-over.json mappings, and Electron userData/data workspaces so degraded deployments can self-heal.
 import { existsSync } from "node:fs";
 import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -38,6 +38,8 @@ interface LegacyWorkspaceFallback {
 
 interface LegacyElectronIndex {
   byWorkspaceRoot: Map<string, LegacyWorkspaceFallback>;
+  /** Fallback by beta.5 project UUID when a managed workspace was manually moved out (leaving its local loopback project UUID in multiplayer.json). */
+  byOrphanProjectId: Map<string, LegacyWorkspaceFallback>;
   migratedRoots: string[];
   managedRoots: string[];
 }
@@ -47,6 +49,8 @@ const LEGACY_COVER_CANDIDATES = [
   ".ohmygame/cover-frozen.webp",
   ".ohmygame/local/cover-auto.webp",
 ] as const;
+
+const PREBUILT_OUTPUT_DIRS = ["dist", "build", "out", ".ohmygame/build"] as const;
 
 const LEGACY_CANVAS_ROOT_FILES = new Set([
   "canvas/index.json",
@@ -197,32 +201,44 @@ function looksLikePlayableDir(dir: string): boolean {
   );
 }
 
-/** Default OS-specific Electron `userData` folders used by `OhMyGame` `v0.0.0-beta.5.x` (`productName: OhMyGame`, dev `name: ohmygame`). */
+/**
+ * Default OS-specific Electron daemon `dataDirectory` paths used by `OhMyGame` `v0.0.0-beta.5.x`.
+ * In `beta.5` (`src/desktop/main.ts`), `main.ts` passed `path.join(app.getPath("userData"), "data")` as `OHMYGAME_DATA_DIR`,
+ * so `projects/<id>/project.json`, `moved-over.json`, and `project-location.json` live under `<userData>/data/`
+ * (while `<userData>` itself is also checked as a fallback for direct `OHMYGAME_DATA_DIR` / test layouts).
+ */
 export function defaultLegacyElectronDataDirs(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
   homedir: string = userHome(),
 ): string[] {
-  const raw: string[] = [];
-  if (env.OHMYGAME_DATA_DIR?.trim()) raw.push(env.OHMYGAME_DATA_DIR.trim());
+  const userDataBases: string[] = [];
   if (platform === "darwin") {
-    raw.push(path.join(homedir, "Library", "Application Support", "OhMyGame"));
-    raw.push(path.join(homedir, "Library", "Application Support", "ohmygame"));
+    userDataBases.push(path.join(homedir, "Library", "Application Support", "OhMyGame"));
+    userDataBases.push(path.join(homedir, "Library", "Application Support", "ohmygame"));
   } else if (platform === "win32") {
     if (env.APPDATA?.trim()) {
-      raw.push(path.join(env.APPDATA.trim(), "OhMyGame"));
-      raw.push(path.join(env.APPDATA.trim(), "ohmygame"));
+      userDataBases.push(path.join(env.APPDATA.trim(), "OhMyGame"));
+      userDataBases.push(path.join(env.APPDATA.trim(), "ohmygame"));
     }
-    raw.push(path.join(homedir, "AppData", "Roaming", "OhMyGame"));
-    raw.push(path.join(homedir, "AppData", "Roaming", "ohmygame"));
+    userDataBases.push(path.join(homedir, "AppData", "Roaming", "OhMyGame"));
+    userDataBases.push(path.join(homedir, "AppData", "Roaming", "ohmygame"));
   } else {
     if (env.XDG_CONFIG_HOME?.trim()) {
-      raw.push(path.join(env.XDG_CONFIG_HOME.trim(), "OhMyGame"));
-      raw.push(path.join(env.XDG_CONFIG_HOME.trim(), "ohmygame"));
+      userDataBases.push(path.join(env.XDG_CONFIG_HOME.trim(), "OhMyGame"));
+      userDataBases.push(path.join(env.XDG_CONFIG_HOME.trim(), "ohmygame"));
     }
-    raw.push(path.join(homedir, ".config", "OhMyGame"));
-    raw.push(path.join(homedir, ".config", "ohmygame"));
+    userDataBases.push(path.join(homedir, ".config", "OhMyGame"));
+    userDataBases.push(path.join(homedir, ".config", "ohmygame"));
   }
+
+  const raw: string[] = [];
+  if (env.OHMYGAME_DATA_DIR?.trim()) raw.push(env.OHMYGAME_DATA_DIR.trim());
+  for (const base of userDataBases) {
+    raw.push(path.join(base, "data"));
+    raw.push(base);
+  }
+
   const seen = new Set<string>();
   const unique: string[] = [];
   for (const dir of raw) {
@@ -249,14 +265,14 @@ function mergeWorkspaceFallback(
   if (!existing) return incoming;
   const nextPub = pickNewerPublication(existing.publication, incoming.publication);
   const preferIncoming = nextPub !== undefined && nextPub === incoming.publication && nextPub !== existing.publication;
+  const nextStartup = preferIncoming
+    ? incoming.startupDirectory ?? existing.startupDirectory
+    : existing.startupDirectory ?? incoming.startupDirectory;
+  const nextTitle = preferIncoming ? incoming.title ?? existing.title : existing.title ?? incoming.title;
   return {
     ...(nextPub ? { publication: nextPub } : {}),
-    ...((preferIncoming ? incoming.startupDirectory ?? existing.startupDirectory : existing.startupDirectory ?? incoming.startupDirectory)
-      ? { startupDirectory: preferIncoming ? incoming.startupDirectory ?? existing.startupDirectory : existing.startupDirectory ?? incoming.startupDirectory }
-      : {}),
-    ...((preferIncoming ? incoming.title ?? existing.title : existing.title ?? incoming.title)
-      ? { title: preferIncoming ? incoming.title ?? existing.title : existing.title ?? incoming.title }
-      : {}),
+    ...(nextStartup ? { startupDirectory: nextStartup } : {}),
+    ...(nextTitle ? { title: nextTitle } : {}),
   };
 }
 
@@ -266,6 +282,40 @@ async function resolveExistingDir(target: string | undefined): Promise<string | 
   if (!real) return undefined;
   const info = await stat(real).catch(() => undefined);
   return info?.isDirectory() ? real : undefined;
+}
+
+function isLoopbackAddress(value: unknown): boolean {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    return ["127.0.0.1", "localhost", "[::1]"].includes(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Extracts the `beta.5` local project UUID written into `multiplayer.json` or `public/manifest.json` when a game
+ * configured local loopback rooms/saves (`http://127.0.0.1:43139`). Used only as a last-resort link when the original
+ * Electron `workspace/` directory was moved out manually without `moved-over.json`.
+ */
+async function readLocalLoopbackProjectId(realRoot: string): Promise<string | undefined> {
+  for (const rel of ["multiplayer.json", "public/manifest.json", "manifest.json"] as const) {
+    const obj = await readSafeJsonObject(realRoot, rel);
+    if (!obj) continue;
+    const mp = obj.multiplayer;
+    if (mp && typeof mp === "object" && !Array.isArray(mp)) {
+      const mpRec = mp as Record<string, unknown>;
+      const id = optionalTrimmed(mpRec.gameId);
+      if (id && isLoopbackAddress(mpRec.serverUrl)) return id;
+    }
+    const cloud = obj.cloud;
+    if (cloud && typeof cloud === "object" && !Array.isArray(cloud)) {
+      const cloudRec = cloud as Record<string, unknown>;
+      const id = optionalTrimmed(cloudRec.gameId);
+      if (id && isLoopbackAddress(cloudRec.serverUrl)) return id;
+    }
+  }
+  return undefined;
 }
 
 /** Reads `<dataDir>/moved-over.json` written by `beta.5.15`'s `move-over` (`projects: { [legacyProjectId]: migratedBeta6Root }`). */
@@ -292,12 +342,13 @@ async function readMovedOverProjects(dataDir: string): Promise<Map<string, strin
 }
 
 /**
- * Indexes `beta.5` Electron `userData` project records (`projects/<id>/project.json`) together with `beta.5.15`
+ * Indexes `beta.5` Electron `dataDirectory` project records (`projects/<id>/project.json`) together with `beta.5.15`
  * `moved-over.json` workspace destinations. In `beta.5`, `publication` was persisted in `project.json` (never in
  * `.ohmygame/settings.json`), and `move-over` skipped writing `.ohmygame/share.json` whenever `cloudUserId` was unset.
  */
 async function loadLegacyElectronIndex(legacyDataDirs: readonly string[]): Promise<LegacyElectronIndex> {
   const byWorkspaceRoot = new Map<string, LegacyWorkspaceFallback>();
+  const byOrphanProjectId = new Map<string, LegacyWorkspaceFallback>();
   const migratedRoots: string[] = [];
   const managedRoots: string[] = [];
   const seenDataDirs = new Set<string>();
@@ -371,16 +422,29 @@ async function loadLegacyElectronIndex(legacyDataDirs: readonly string[]): Promi
           seenManaged.add(managedRoot);
           managedRoots.push(managedRoot);
         }
+      } else if (!movedRoot && !externalRoot && hasFallback) {
+        byOrphanProjectId.set(entry.name, mergeWorkspaceFallback(byOrphanProjectId.get(entry.name), fallback));
       }
     }
   }
 
-  return { byWorkspaceRoot, migratedRoots, managedRoots };
+  return { byWorkspaceRoot, byOrphanProjectId, migratedRoots, managedRoots };
+}
+
+async function lookupWorkspaceFallback(
+  realRoot: string,
+  index: LegacyElectronIndex,
+): Promise<LegacyWorkspaceFallback | undefined> {
+  const direct = index.byWorkspaceRoot.get(realRoot);
+  if (direct) return direct;
+  if (index.byOrphanProjectId.size === 0) return undefined;
+  const localProjectId = await readLocalLoopbackProjectId(realRoot);
+  return localProjectId ? index.byOrphanProjectId.get(localProjectId) : undefined;
 }
 
 /**
  * Finds `beta.5` workspace metadata (`name`, `startupDirectory`, `publication`) for a single project root by merging
- * `.ohmygame/settings.json` with any matching `moved-over.json` / `project.json` entry in Electron `userData`.
+ * `.ohmygame/settings.json` with any matching `moved-over.json` / `project.json` entry in Electron `userData/data`.
  */
 export async function findLegacyProjectForWorkspace(
   workspaceRoot: string,
@@ -391,7 +455,7 @@ export async function findLegacyProjectForWorkspace(
   const folderMeta = await readLegacyWorkspaceMetadata(realRoot);
   if (folderMeta?.publication && folderMeta.startupDirectory) return folderMeta;
   const index = await loadLegacyElectronIndex(legacyDataDirs);
-  const fallback = index.byWorkspaceRoot.get(realRoot);
+  const fallback = await lookupWorkspaceFallback(realRoot, index);
   if (!folderMeta && !fallback) return undefined;
   const name = folderMeta?.name ?? fallback?.title;
   const startupDirectory = folderMeta?.startupDirectory ?? fallback?.startupDirectory;
@@ -405,26 +469,40 @@ export async function findLegacyProjectForWorkspace(
 }
 
 /**
- * Resolves `beta.5`'s optional `startupDirectory` (from `project.json` or `.ohmygame/settings.json`) to a verified
- * subdirectory inside `workspaceRoot`, falling back to `workspaceRoot` when unset, invalid, or no longer playable.
+ * Resolves `beta.5`'s optional `startupDirectory` (from `project.json` or `.ohmygame/settings.json`), or a standalone
+ * prebuilt output folder (`dist/`, `build/`, `out/`) when neither root `index.html` nor `package.json` exists.
  */
 export async function resolveStartupRoot(
   workspaceRoot: string,
   configuredStartupDir?: string,
   legacyDataDirs?: readonly string[],
 ): Promise<string> {
-  const startup =
-    normalizeLegacyStartupDirectory(configuredStartupDir) ??
-    (await findLegacyProjectForWorkspace(workspaceRoot, legacyDataDirs))?.startupDirectory;
-  if (!startup) return workspaceRoot;
   const rootReal = await realpath(workspaceRoot).catch(() => undefined);
   if (!rootReal) return workspaceRoot;
-  const candidate = path.join(rootReal, ...startup.split("/"));
-  const candidateReal = await realpath(candidate).catch(() => undefined);
-  if (!candidateReal || !isInsidePath(rootReal, candidateReal)) return workspaceRoot;
-  const info = await stat(candidateReal).catch(() => undefined);
-  if (!info?.isDirectory() || !looksLikePlayableDir(candidateReal)) return workspaceRoot;
-  return candidateReal;
+
+  const startup =
+    normalizeLegacyStartupDirectory(configuredStartupDir) ??
+    (await findLegacyProjectForWorkspace(rootReal, legacyDataDirs))?.startupDirectory;
+  if (startup) {
+    const candidate = path.join(rootReal, ...startup.split("/"));
+    const candidateReal = await realpath(candidate).catch(() => undefined);
+    if (candidateReal && isInsidePath(rootReal, candidateReal)) {
+      const info = await stat(candidateReal).catch(() => undefined);
+      if (info?.isDirectory() && looksLikePlayableDir(candidateReal)) return candidateReal;
+    }
+  }
+
+  if (!existsSync(path.join(rootReal, "index.html")) && !existsSync(path.join(rootReal, "package.json"))) {
+    for (const rel of PREBUILT_OUTPUT_DIRS) {
+      const candidate = path.join(rootReal, ...rel.split("/"));
+      const indexInfo = await lstat(path.join(candidate, "index.html")).catch(() => undefined);
+      if (!indexInfo?.isFile() || indexInfo.isSymbolicLink()) continue;
+      const candidateReal = await realpath(candidate).catch(() => undefined);
+      if (candidateReal && isInsidePath(rootReal, candidateReal)) return candidateReal;
+    }
+  }
+
+  return workspaceRoot;
 }
 
 function parseStoredShareFile(
@@ -495,7 +573,7 @@ async function readCustomProjectLocation(dataDir: string): Promise<string | unde
  * Priority order ensures active `beta.6` workspaces always win over dormant `beta.5` Electron backup copies:
  *   1. Registered `ProjectRegistry` folders missing `.ohmygame/share.json` (enriched with `moved-over.json` / `project.json`).
  *   2. 1-level child folders inside `projectsFolder` (`~/Games`), `beta.5` `project-location.json`, and `moved-over.json` / external `workspacePath` targets.
- *   3. Unmigrated `beta.5` Electron `userData/projects/<id>/workspace/` managed directories.
+ *   3. Unmigrated `beta.5` Electron `userData/data/projects/<id>/workspace/` managed directories.
  * Security invariant: ONLY matches `gameId`s present in `ownedGameIds` (from authenticated `GET /v1/me/games`).
  */
 export async function discoverLegacySharedProjects(options: {
@@ -547,7 +625,8 @@ export async function discoverLegacySharedProjects(options: {
     const real = await resolveExistingDir(candidatePath);
     if (!real || inspectedRoots.has(real)) return;
     inspectedRoots.add(real);
-    consider(tier, await inspectWorkspaceFolder(real, publisherId, cloudUrl, electronIndex.byWorkspaceRoot.get(real)));
+    const fallback = await lookupWorkspaceFallback(real, electronIndex);
+    consider(tier, await inspectWorkspaceFolder(real, publisherId, cloudUrl, fallback));
   };
 
   // Tier 1: Registered roots in projects.json (including workspaces migrated by beta.5.15 while signed out).
@@ -579,7 +658,7 @@ export async function discoverLegacySharedProjects(options: {
     return new Map([...discovered.entries()].map(([id, entry]) => [id, entry.item]));
   }
 
-  // Tier 3: Unmigrated beta.5 Electron userData/projects/<id>/workspace/ folders.
+  // Tier 3: Unmigrated beta.5 Electron userData/data/projects/<id>/workspace/ folders.
   for (const managedRoot of electronIndex.managedRoots) {
     await inspectOnce(3, managedRoot);
   }
