@@ -1038,6 +1038,90 @@ describe("web UI", () => {
     }
   });
 
+  test("desktop context-menu guard suppresses blank chrome menus while preserving editable fields, active selections, and custom menus", async () => {
+    const html = `<!doctype html>
+      <style>body { margin: 0; font: 16px/24px sans-serif; } #blank { width: 200px; height: 60px; } #prose { display: inline-block; margin: 16px; }</style>
+      <div id="blank"></div>
+      <p id="prose">Select this sentence to copy it.</p>
+      <button id="btn" type="button">Action</button>
+      <input id="text-input" type="text" value="hello" />
+      <input id="disabled-input" type="text" value="locked" disabled />
+      <input id="chk" type="checkbox" />
+      <textarea id="area">notes</textarea>
+      <div id="editable" contenteditable="true">rich text</div>
+      <div id="custom">Custom menu target</div>
+      <iframe id="child" srcdoc="<div id='inner' style='width:120px;height:60px'>frame</div><script>window.seen=[];window.addEventListener('contextmenu',(e)=>window.seen.push(e.defaultPrevented));</script>"></iframe>
+      <script>
+        window.customOpened = 0;
+        window.seen = [];
+        document.getElementById("custom").addEventListener("contextmenu", (event) => {
+          event.preventDefault();
+          window.customOpened++;
+        });
+        window.addEventListener("contextmenu", (event) => {
+          window.seen.push({ target: event.target && event.target.id, prevented: event.defaultPrevented });
+        });
+      </script>`;
+    writeFileSync(path.join(home, "app", "index.html"), html);
+    const guard = readFileSync(path.join(import.meta.dirname, "../apps/desktop/src/context-menu.js"), "utf8");
+    const engines: ("chromium" | "webkit")[] = findWebKit() ? ["chromium", "webkit"] : ["chromium"];
+    for (const kind of engines) {
+      const browser = await launchBrowser(kind);
+      try {
+        const page = await browser.newPage();
+        await page.addInitScript({ content: guard });
+        await page.goto(`${engine.url}/`);
+        await page.waitForSelector("#child");
+
+        const rightClickPrevented = async (selector: string) => {
+          const box = (await page.locator(selector).boundingBox())!;
+          const before = await page.evaluate<number>("window.seen.length");
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });
+          const seen = await page.evaluate<{ target: string; prevented: boolean }[]>("window.seen");
+          expect(seen.length).toBeGreaterThan(before);
+          return seen.at(-1)!.prevented;
+        };
+
+        // Blank chrome, non-text controls, disabled inputs, and unselected text stay clean.
+        expect(await rightClickPrevented("#blank")).toBe(true);
+        expect(await rightClickPrevented("#btn")).toBe(true);
+        expect(await rightClickPrevented("#chk")).toBe(true);
+        expect(await rightClickPrevented("#disabled-input")).toBe(true);
+        expect(await rightClickPrevented("#prose")).toBe(true);
+
+        // Editable controls keep the native Cut/Copy/Paste/Spellcheck menu.
+        expect(await rightClickPrevented("#text-input")).toBe(false);
+        expect(await rightClickPrevented("#area")).toBe(false);
+        expect(await rightClickPrevented("#editable")).toBe(false);
+
+        // Selecting text keeps native Copy / Look Up on the selection, while blank space elsewhere stays suppressed.
+        await page.evaluate(`(() => {
+          const node = document.getElementById("prose").firstChild;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        })()`);
+        expect(await rightClickPrevented("#prose")).toBe(false);
+        expect(await rightClickPrevented("#blank")).toBe(true);
+
+        // Custom in-app context menus continue to fire normally.
+        expect(await rightClickPrevented("#custom")).toBe(true);
+        expect(await page.evaluate("window.customOpened")).toBe(1);
+
+        // Subframes are never suppressed even if the script were injected into one.
+        const frame = page.frameLocator("#child");
+        const innerBox = (await frame.locator("#inner").boundingBox())!;
+        const frameProbe = page.frames().find((entry) => entry !== page.mainFrame())!;
+        await page.mouse.click(innerBox.x + innerBox.width / 2, innerBox.y + innerBox.height / 2, { button: "right" });
+        expect(await frameProbe.evaluate<boolean[]>("window.seen")).toEqual([false]);
+      } finally {
+        await browser.close();
+      }
+    }
+  });
+
   function buildWeb() {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const appDir = path.join(home, "app");

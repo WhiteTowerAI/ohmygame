@@ -2173,7 +2173,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                 });
             }
         });
-    title_bar(builder, label)
+    title_bar(builder, label).initialization_script(include_str!("context-menu.js"))
 }
 
 /// On macOS, as OhMyGame's window: no title bar of its own; the page's top row (42px) is it, with the window's controls
