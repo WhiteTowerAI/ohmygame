@@ -12,7 +12,8 @@ import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, L
 import { TryProject } from "./plugins.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 import type { OpenFile } from "./project.tsx";
-import { createCoalescedLoader, shouldReloadSkillContent, shouldReloadSkillStudio } from "./project-refresh.ts";
+import { shouldReloadSkillContent, shouldReloadSkillStudio } from "./project-refresh.ts";
+import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 type Client = ReturnType<typeof projectClient>;
 
@@ -103,44 +104,40 @@ export function useProjectSkill(client: Client, root: string, active: boolean): 
     }
   }, [active, client]);
 
-  const coalescedReload = useMemo(
-    () =>
-      createCoalescedLoader(async () => {
-        await reload();
-      }),
-    [reload],
-  );
-  useEffect(() => () => coalescedReload.dispose(), [coalescedReload]);
+  const scheduleReload = useCoalescedLoader(reload);
 
   useEffect(() => {
     lastSignature.current = undefined;
     setStudio(active ? undefined : null);
     setFailed(undefined);
-    if (active) void coalescedReload.trigger();
-  }, [active, coalescedReload, root]);
+    if (active) scheduleReload();
+    return () => {
+      loadSeq.current++;
+    };
+  }, [active, scheduleReload, root]);
 
   useEffect(() => {
     if (!active) return;
     const stopEvents = onNewEvents((event) => {
       if (event.type === "skills.changed") {
         const data = event.data as { project?: string };
-        if (!data.project || data.project === root) void coalescedReload.trigger();
+        if (!data.project || data.project === root) scheduleReload();
       } else if (event.type === "project.changed") {
         const data = event.data as ProjectChangedEvent;
-        if (data.project === root && shouldReloadSkillStudio(data, studioRef.current?.relative)) void coalescedReload.trigger();
+        if (data.project === root && shouldReloadSkillStudio(data, studioRef.current?.relative)) scheduleReload();
       } else if (event.type === "chat.status") {
         const data = event.data as { project?: string; status?: string };
-        if (data.project === root && data.status === "idle") void coalescedReload.trigger();
+        if (data.project === root && data.status === "idle") scheduleReload();
       }
     });
     const stopResync = onResync(() => {
-      void coalescedReload.trigger();
+      scheduleReload();
     });
     return () => {
       stopEvents();
       stopResync();
     };
-  }, [active, coalescedReload, root]);
+  }, [active, scheduleReload, root]);
 
   const link = useCallback(
     async (mode: "always" | "on-demand" = "on-demand") => {

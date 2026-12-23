@@ -270,7 +270,11 @@ export function useAgentModels(client: Pick<EngineClient, "run">) {
     return () => {
       stop();
       clearTimeout(timer);
-      for (const controller of controllers.current.values()) controller.abort();
+      for (const [agent, controller] of controllers.current) {
+        seq.current.set(agent, (seq.current.get(agent) ?? 0) + 1);
+        asked.current.delete(agent);
+        controller.abort();
+      }
       controllers.current.clear();
     };
   }, [load]);
