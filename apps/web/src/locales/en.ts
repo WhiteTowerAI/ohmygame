@@ -2553,6 +2553,11 @@ export default {
     autoRestoredMany: "Automatically restored {{count}} published games",
     needsConfirmOne: "“{{title}}” has local changes and needs confirmation to restore",
     needsConfirmMany: "{{count}} published games have local changes and need confirmation to restore",
+    updatingStageTitle: "This game is being updated",
+    updatingStageHint: "A new version is being prepared. Please check back in a little while.",
+    ownerStageTitle: "Ready to sync latest version",
+    ownerStageMatchedHint: "Sync once from your linked project on this computer to make it playable online again.",
+    ownerStageUnmatchedHint: "Choose a local project folder and publish an update to make it playable online again.",
   },
   canvas: {
     untitledBoard: "Untitled",

@@ -792,9 +792,9 @@ export function CommunityCreator({ id }: { id: string }) {
 const EMPTY_PROJECTS = new Map<string, string>();
 
 /** Where one's shared games came from on this computer (`omg share list`), cached per account for Open project. */
-function useSharedProjects(on: boolean, account: string | undefined): Map<string, string> {
+function useSharedProjectsState(on: boolean, account: string | undefined): { projects: Map<string, string>; loading: boolean } {
   const key = on && account ? `shared-projects:${account}` : undefined;
-  const { value } = useKeptRead<Map<string, string>>(
+  const { value, failed } = useKeptRead<Map<string, string>>(
     key,
     async () => {
       const result = await engine.run("shares", {});
@@ -802,7 +802,7 @@ function useSharedProjects(on: boolean, account: string | undefined): Map<string
     },
     0,
   );
-  return value ?? EMPTY_PROJECTS;
+  return { projects: value ?? EMPTY_PROJECTS, loading: Boolean(key) && value === undefined && !failed };
 }
 
 /**
@@ -830,6 +830,8 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
         toast({ tone: "success", title: t("community.restoredOne", { title: hit.title }) });
       } else if (data.failed[0]) {
         toast({ tone: "danger", title: t("community.restoreFailed", { count: 1 }), description: data.failed[0].error });
+      } else {
+        setPublishing({ root: project, title: game.title, description: game.description ?? "" });
       }
     } catch (cause) {
       toast({ tone: "danger", title: t("community.restoreFailed", { count: 1 }), description: (cause as Error).message });
@@ -1031,6 +1033,152 @@ function NativePlayer({ url, title }: { url: string; title: string }) {
 }
 
 /**
+ * Role-aware stage placeholder when a published game's online build is degraded: visitors see a gentle "being updated"
+ * notice without technical jargon, while the creator gets direct 1-click sync or republish actions right on the stage.
+ */
+function DegradedGameStage({
+  game,
+  account,
+  mine,
+  project,
+  resolvingProject,
+  refreshing,
+  onRefresh,
+  onChange,
+}: {
+  game: Game;
+  account: string | undefined;
+  mine: boolean;
+  project?: string;
+  resolvingProject: boolean;
+  refreshing: boolean;
+  onRefresh: () => void;
+  onChange: (game: Game) => void;
+}) {
+  const [restoring, setRestoring] = useState(false);
+  const [relinking, setRelinking] = useState(false);
+  const [publishing, setPublishing] = useState<{ root: string; title: string; description: string }>();
+  const toast = useToast();
+
+  const restoreBuild = async () => {
+    if (restoring || !project) return;
+    setRestoring(true);
+    try {
+      const response = await engine.run("share_reconcile", { autoOnly: false, gameIds: [game.id] });
+      const data = response.data as ShareReconcileResult;
+      const hit = data.repaired[0];
+      if (hit) {
+        onChange({ ...game, deploymentStatus: "ready", url: hit.url, playUrl: hit.playUrl, publishedAt: new Date().toISOString(), project: hit.project });
+        notifySharesRepaired(data.repaired);
+        toast({ tone: "success", title: t("community.restoredOne", { title: hit.title }) });
+      } else if (data.failed[0]) {
+        toast({ tone: "danger", title: t("community.restoreFailed", { count: 1 }), description: data.failed[0].error });
+      } else {
+        setPublishing({ root: project, title: game.title, description: game.description ?? "" });
+      }
+    } catch (cause) {
+      toast({ tone: "danger", title: t("community.restoreFailed", { count: 1 }), description: (cause as Error).message });
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  if (account === undefined || (mine && resolvingProject)) {
+    return <div className="community-player-status" aria-busy="true" />;
+  }
+
+  return (
+    <div className="community-player-status" role="status">
+      {mine ? (
+        <Empty
+          fill
+          art={<GameIcon name="controller" tone="neutral" size={40} />}
+          title={t("community.ownerStageTitle")}
+          description={project ? t("community.ownerStageMatchedHint") : t("community.ownerStageUnmatchedHint")}
+          action={
+            project ? (
+              <>
+                <Button variant="primary" icon={restoring ? <Spinner size="sm" /> : <Upload size="sm" />} disabled={restoring} onClick={() => void restoreBuild()}>
+                  {restoring ? t("community.syncingBuilds") : t("community.syncOneBuild")}
+                </Button>
+                <Button icon={<FolderOpen size="sm" />} disabled={restoring} onClick={() => navigate(projectPath({ name: pathName(project) }))}>
+                  {t("community.openProject")}
+                </Button>
+              </>
+            ) : (
+              <Button variant="primary" icon={<Upload size="sm" />} onClick={() => setRelinking(true)}>
+                {t("community.updateFromProject")}
+              </Button>
+            )
+          }
+        />
+      ) : (
+        <Empty
+          fill
+          art={<GameIcon name="controller" tone="neutral" size={40} />}
+          title={t("community.updatingStageTitle")}
+          description={t("community.updatingStageHint")}
+          action={
+            <Button icon={refreshing ? <Spinner size="sm" /> : <RefreshCw size="sm" />} disabled={refreshing} onClick={onRefresh}>
+              {t("common.refresh")}
+            </Button>
+          }
+        />
+      )}
+      {relinking ? (
+        <EditGame
+          game={game}
+          project={project}
+          onClose={() => setRelinking(false)}
+          onSaved={(about) => {
+            setRelinking(false);
+            onChange({ ...game, ...about });
+          }}
+          onPublish={(root, about) => {
+            setRelinking(false);
+            setPublishing({ root, ...about });
+          }}
+        />
+      ) : null}
+      {publishing ? (
+        <Suspense fallback={null}>
+          <LazyPublishDialog
+            client={projectClient(publishing.root)}
+            root={publishing.root}
+            targetGameId={game.id}
+            initialEditing
+            initialTitle={publishing.title}
+            initialDescription={publishing.description}
+            onClose={() => setPublishing(undefined)}
+            onPublished={(updated) => {
+              if (account) {
+                const projectsKey = `shared-projects:${account}`;
+                const next = new Map(kept<Map<string, string>>(projectsKey));
+                for (const [mappedId, mapped] of next) if (mapped === publishing.root) next.delete(mappedId);
+                next.set(game.id, publishing.root);
+                keep(projectsKey, next);
+                keptAt.set(projectsKey, Date.now());
+              }
+              onChange({
+                ...game,
+                title: updated.title,
+                description: updated.description,
+                url: updated.url,
+                ...(updated.playUrl ? { playUrl: updated.playUrl } : {}),
+                deploymentStatus: "ready",
+                listed: true,
+                project: publishing.root,
+              });
+            }}
+            onRenamed={(renamed) => onChange({ ...game, url: renamed.url })}
+          />
+        </Suspense>
+      ) : null}
+    </div>
+  );
+}
+
+/**
  * A game's page (/community/<id>): it plays here, under its title, maker, views and likes, then its comments and More
  * games, as on OhMyGame's. F toggles fullscreen; Share opens link + QR; the play button gives it a window of its own.
  */
@@ -1049,8 +1197,8 @@ export function CommunityGame({ id }: { id: string }) {
   // The loading screen covers the player until its game's page has loaded (the frame's, or the shell's view's).
   const [loaded, setLoaded] = useState<string>();
   const refreshedViewsFor = useRef<string | undefined>(undefined);
-  const deferUntilLoad = Boolean(initial) && !unlisted && attempt === 0;
-  const { value: read, failed, set } = useKeptRead<Game>(
+  const deferUntilLoad = Boolean(initial) && !unlisted && initial?.deploymentStatus !== "degraded" && attempt === 0;
+  const { value: read, loading: readingGame, failed, set } = useKeptRead<Game>(
     key,
     async () => {
       const fresh = ((await engine.run("community", { id })).data as { game: Game }).game;
@@ -1130,9 +1278,11 @@ export function CommunityGame({ id }: { id: string }) {
     void shellInvoke("game_fullscreen", { on: next }).catch(() => setFilling(false));
   }, [filling, useNative]);
 
+  const isDegraded = game?.deploymentStatus === "degraded";
+
   // F toggles fullscreen while the page (not an input or dialog) has focus.
   useEffect(() => {
-    if (!game || away) return;
+    if (!game || away || isDegraded) return;
     const onKey = (event: KeyboardEvent) => {
       if (isComposing(event) || event.key.toLowerCase() !== "f" || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
@@ -1142,18 +1292,32 @@ export function CommunityGame({ id }: { id: string }) {
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-  }, [game, away, toggleFullscreen]);
+  }, [game, away, isDegraded, toggleFullscreen]);
 
-  const changed = (next: Game) => {
-    set(next);
-    if (account !== undefined) changedEverywhere(account, next);
-  };
+  const changed = useCallback(
+    (next: Game) => {
+      set(next);
+      if (account !== undefined) changedEverywhere(account, next);
+    },
+    [account, set],
+  );
   const changedRelated = (next: Game) => {
     setRelated((list) => list.map((each) => (each.id === next.id ? next : each)));
     if (account !== undefined) changedEverywhere(account, next);
   };
+  useEffect(() => {
+    if (!game) return;
+    const onRepaired = (event: Event) => {
+      const hit = ((event as CustomEvent<ShareReconcileRepaired[]>).detail ?? []).find((item) => item.gameId === game.id);
+      if (!hit) return;
+      changed({ ...game, deploymentStatus: "ready", url: hit.url, playUrl: hit.playUrl, project: hit.project });
+    };
+    window.addEventListener("omg-shares-repaired", onRepaired);
+    return () => window.removeEventListener("omg-shares-repaired", onRepaired);
+  }, [changed, game]);
   const mine = !!account && game?.authorId === account;
-  const projects = useSharedProjects(mine && !game?.project, account);
+  const { projects, loading: resolvingProjects } = useSharedProjectsState(mine && !game?.project, account);
+  const localProject = game ? (game.project ?? projects.get(game.id)) : undefined;
 
   const openShare = () => {
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
@@ -1198,6 +1362,17 @@ export function CommunityGame({ id }: { id: string }) {
                       ) : null}
                     </div>
                   </div>
+                ) : game && isDegraded ? (
+                  <DegradedGameStage
+                    game={game}
+                    account={account}
+                    mine={mine}
+                    project={localProject}
+                    resolvingProject={resolvingProjects}
+                    refreshing={readingGame && attempt > 0}
+                    onRefresh={() => setAttempt((value) => value + 1)}
+                    onChange={changed}
+                  />
                 ) : game && useNative && standaloneUrl ? (
                   <NativePlayer url={standaloneUrl} title={game.title} />
                 ) : game ? (
@@ -1211,7 +1386,7 @@ export function CommunityGame({ id }: { id: string }) {
                     referrerPolicy="no-referrer"
                   />
                 ) : null}
-                <GameLoader loading={!away && loaded !== activeUrl} />
+                <GameLoader loading={!away && !isDegraded && loaded !== activeUrl} />
               </div>
             </div>
             {game ? (
@@ -1234,10 +1409,10 @@ export function CommunityGame({ id }: { id: string }) {
                   <IconButton label={t("community.share")} aria-haspopup="dialog" onClick={openShare}>
                     <Share2 size="sm" />
                   </IconButton>
-                  <IconButton label={t("community.openWindow")} disabled={away} onClick={() => void popOut()}>
+                  <IconButton label={t("community.openWindow")} disabled={away || isDegraded} onClick={() => void popOut()}>
                     <Play size="sm" />
                   </IconButton>
-                  <IconButton label={`${t("community.fullscreen")} (F)`} disabled={away} onClick={toggleFullscreen}>
+                  <IconButton label={`${t("community.fullscreen")} (F)`} disabled={away || isDegraded} onClick={toggleFullscreen}>
                     <Maximize size="sm" />
                   </IconButton>
                   <IconButton label={t("community.openPage")} onClick={() => window.open(game.url, "_blank", "noopener,noreferrer")}>
@@ -1246,7 +1421,7 @@ export function CommunityGame({ id }: { id: string }) {
                   {mine ? (
                     <OwnerMenu
                       game={game}
-                      project={game.project ?? projects.get(game.id)}
+                      project={localProject}
                       onChange={changed}
                       onGone={() => {
                         goneEverywhere(account, game);

@@ -8845,3 +8845,10 @@ textarea.skill-builder-textarea {
 .share-health-dot.is-danger {
   background: var(--color-danger);
 }
+
+.community-player-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  background: var(--color-stage);
+}

@@ -2554,6 +2554,11 @@ const zhCN: typeof en = {
     autoRestoredMany: "已在后台自动恢复 {{count}} 款已发布游戏",
     needsConfirmOne: "「{{title}}」包含本地修改，确认后即可恢复线上版本",
     needsConfirmMany: "有 {{count}} 款游戏包含本地改动或待构建，确认后即可同步恢复",
+    updatingStageTitle: "作品正在更新中",
+    updatingStageHint: "新版本准备就绪后即可直接体验，请稍后再来看看。",
+    ownerStageTitle: "作品待同步新版本",
+    ownerStageMatchedHint: "从本机关联项目同步一次，即可恢复作品在线试玩。",
+    ownerStageUnmatchedHint: "选择本地项目文件夹发布一次更新，即可恢复作品在线试玩。",
   },
   canvas: {
     untitledBoard: "未命名画板",
