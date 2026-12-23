@@ -12,6 +12,7 @@ import { pathName } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { cachedProjectCount, PageFrame, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Alert, Button, IconButton, Loading, Skeleton, Tooltip, useModal } from "../ui/index.ts";
+import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder } from "./projects.tsx";
@@ -25,19 +26,46 @@ import { useAccountShares, useShareReconcileSettled } from "./share-health.tsx";
 
 const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
 
+const DEGRADED_BANNER_DISMISSED_KEY = "omg.degradedBannerDismissed";
+
+function parseDismissedGameIds(raw: string | null): Set<string> {
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+}
+
 function DegradedSharesHomeBanner() {
   const user = useUser();
   const accountId = isLocal() && user?.id ? user.id : undefined;
   const settled = useShareReconcileSettled(accountId);
   const shares = useAccountShares(settled ? accountId : undefined);
-  if (!accountId || !shares) return null;
-  const degraded = shares.filter((share) => share.deploymentStatus === "degraded");
-  if (!degraded.length) return null;
+  const rawDismissed = useChoice(DEGRADED_BANNER_DISMISSED_KEY);
+  const degraded = shares?.filter((share) => share.deploymentStatus === "degraded") ?? [];
+
+  useEffect(() => {
+    if (settled && shares && degraded.length === 0 && rawDismissed) {
+      keepChoice(DEGRADED_BANNER_DISMISSED_KEY, null);
+    }
+  }, [settled, shares, degraded.length, rawDismissed]);
+
+  if (!accountId || !shares || !degraded.length) return null;
+  const dismissedIds = parseDismissedGameIds(rawDismissed);
+  if (degraded.every((share) => dismissedIds.has(share.id))) return null;
+
   const matchedCount = degraded.filter((share) => Boolean(share.project)).length;
+  const dismiss = () => {
+    const next = new Set([...dismissedIds, ...degraded.map((share) => share.id)]);
+    keepChoice(DEGRADED_BANNER_DISMISSED_KEY, [...next].sort().join(","));
+  };
   return (
     <Alert
       tone="warning"
       title={degraded.length === 1 ? t("community.degradedBannerOne") : t("community.degradedBannerMany", { count: degraded.length })}
+      onDismiss={dismiss}
       action={
         <Button size="sm" onClick={() => navigate(`/community/creators/${encodeURIComponent(accountId)}`)}>
           {t("community.myGames")}

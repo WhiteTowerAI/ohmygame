@@ -22,7 +22,7 @@ import { ProjectRegistry } from "../project/registry.ts";
 import { ensurePlayable, webBuildOf } from "../project/web.ts";
 import { Cloud, CloudError, type CloudComment, type CloudGame, type CloudProfile, type CommunityGame, type MyGame } from "./cloud.ts";
 import { COVER_PATH, coverWebp, fetchExistingCoverWebp, previewCoverWarning, shareCover } from "./cover.ts";
-import { discoverLegacySharedProjects, matchesSharedCloudUrl, readLegacyWorkspaceMetadata, resolveStartupRoot } from "./legacy.ts";
+import { discoverLegacySharedProjects, findLegacyProjectForWorkspace, matchesSharedCloudUrl, resolveStartupRoot } from "./legacy.ts";
 import { formatBytes, gameContents, latestProjectMtimeMs, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
 import { gameSdkSetup, gameService, localMultiplayer, registerDeployment, sharedManifest } from "./sdk.ts";
@@ -186,7 +186,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
       const direct = await earlier(root, publisherId, url);
       if (direct) return { shared: direct };
       if (existsSync(stateFile(root))) return {};
-      const legacy = await readLegacyWorkspaceMetadata(root);
+      const legacy = await findLegacyProjectForWorkspace(root, options.legacyDataDirs);
       if (!legacy?.publication) return {};
       const remote = await cloud.game(legacy.publication.gameId, signal).catch(() => undefined);
       if (!remote || (remote.publisherId && remote.publisherId !== publisherId)) return {};
@@ -277,7 +277,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
     /** What `share` would upload, for its preview. */
     const preview = async (cwd: string | undefined, about: About = {}, gameId?: string, signal?: AbortSignal) => {
       const root = await projectRoot(cwd ?? process.cwd());
-      const packRoot = await resolveStartupRoot(root);
+      const packRoot = await resolveStartupRoot(root, undefined, options.legacyDataDirs);
       const { url, user } = cloud.ready();
       const contents = await gameContents(packRoot, await webBuildOf(home, catalog, packRoot));
       const resolvedBefore = await earlierOrLegacy(root, user.id, url, signal);
@@ -316,7 +316,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
     /** Builds, packs and uploads the game as a new version, making the game first if needed, and lists it. */
     const upload = async (cwd: string | undefined, context: CallContext, about: About = {}, gameId?: string) => {
       const root = await projectRoot(cwd ?? process.cwd());
-      const packRoot = await resolveStartupRoot(root);
+      const packRoot = await resolveStartupRoot(root, undefined, options.legacyDataDirs);
       const { url: cloudUrl, user } = cloud.ready();
       const { shared: before, remote: legacyRemote } = await earlierOrLegacy(root, user.id, cloudUrl, context.signal);
       const target = gameId ? await existingGame(gameId, context.signal) : undefined;
@@ -669,7 +669,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
               continue;
             }
             const root = matched.root;
-            const packRoot = await resolveStartupRoot(root, matched.startupDirectory);
+            const packRoot = await resolveStartupRoot(root, matched.startupDirectory, options.legacyDataDirs);
             try {
               let contents: GameContents;
               let unmodifiedByMtime = false;

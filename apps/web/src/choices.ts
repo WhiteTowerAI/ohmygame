@@ -39,6 +39,7 @@ const NAMES = new Set([
   "ohmygame:canvas-views",
   "omg.onboarding",
   "omg.setupBannerDismissed",
+  "omg.degradedBannerDismissed",
   "omg.letterSeen",
   "omg.whatsNew.lastSeenVersion",
 ]);

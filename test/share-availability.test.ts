@@ -913,6 +913,136 @@ describe("deployment health sorting & graded safe share_reconcile", () => {
     expect(foreignPreview.data?.gameId).toBeUndefined();
   });
 
+  test("beta.5 real project.json + moved-over.json layout: matches registered ~/Games folders without settings.json publication or share.json", async () => {
+    const sharedAt = "2026-12-09T08:44:19.860Z";
+    const fileTime = "2026-12-09T08:40:00.000Z";
+    const staleTime = "2026-12-20T00:00:00.000Z";
+
+    // Case 1: External beta.5 workspace inside ~/Games, registered in ProjectRegistry (`omg init`),
+    // where .ohmygame/settings.json has ONLY `name` (no `publication`, as in real beta.5 PROJECT_SETTING_KEYS)
+    // and `publication` + `workspacePath` live solely in Electron userData `projects/<id>/project.json`.
+    const foldtownRoot = path.join(projectsFolder, "-Paperfold-Journey");
+    writeProjectFile(foldtownRoot, "index.html", "<!doctype html><title>Foldtown</title>", fileTime);
+    writeProjectFile(foldtownRoot, "app.js", "console.log('foldtown');", fileTime);
+    writeProjectFile(foldtownRoot, "ohmygame.json", JSON.stringify({ title: "Foldtown", type: "general" }), fileTime);
+    writeProjectFile(foldtownRoot, ".ohmygame/settings.json", JSON.stringify({ version: 1, name: "Foldtown", kind: "web-game" }), fileTime);
+    await runEntry("project_init", {}, foldtownRoot);
+
+    writeProjectFile(
+      path.join(legacyElectronDir, "projects", "uuid-foldtown"),
+      "project.json",
+      JSON.stringify({
+        version: 2,
+        id: "uuid-foldtown",
+        updatedAt: sharedAt,
+        workspacePath: realpathSync(foldtownRoot),
+        publication: {
+          gameId: "g-foldtown",
+          deploymentId: "d-ft",
+          playUrl: `${CLOUD_ORIGIN}/play/g-foldtown/`,
+          pageUrl: `${SITE_ORIGIN}/g/foldtown`,
+          publishedAt: sharedAt,
+          title: "Foldtown",
+          name: "foldtown",
+        },
+      }),
+      fileTime,
+    );
+    cloud.games.set("g-foldtown", {
+      id: "g-foldtown",
+      name: "foldtown",
+      title: "Foldtown",
+      description: "Origami town",
+      listingStatus: "listed",
+      deploymentStatus: "degraded",
+      deployments: [{ id: "d-ft", zip: Buffer.from("old"), sha256: "7".repeat(64), publishedAt: sharedAt }],
+      updatedAt: sharedAt,
+      views: 267,
+      likes: 5,
+    });
+
+    // Case 2: Managed beta.5 workspace copied to ~/Games by beta.5.15 `move-over` while cloudUserId was unset:
+    // `project.json` has NO `workspacePath` (managed), `moved-over.json` maps `uuid-kalpa -> movedKalpaRoot`,
+    // and a dormant modified `<projectDir>/workspace` copy still exists (must NOT win over active movedKalpaRoot).
+    const movedKalpaRoot = path.join(projectsFolder, "kalpa-of-buzhou");
+    writeProjectFile(movedKalpaRoot, "client/index.html", "<!doctype html><title>Kalpa</title>", fileTime);
+    writeProjectFile(movedKalpaRoot, "client/main.js", "console.log('kalpa');", fileTime);
+    writeProjectFile(movedKalpaRoot, "ohmygame.json", JSON.stringify({ title: "Kalpa", type: "general" }), fileTime);
+    await runEntry("project_init", {}, movedKalpaRoot);
+
+    const kalpaElectronDir = path.join(legacyElectronDir, "projects", "uuid-kalpa");
+    writeProjectFile(path.join(kalpaElectronDir, "workspace"), "client/index.html", "<!doctype html><title>Dormant Modified</title>", staleTime);
+    writeProjectFile(
+      kalpaElectronDir,
+      "project.json",
+      JSON.stringify({
+        version: 2,
+        id: "uuid-kalpa",
+        updatedAt: sharedAt,
+        settings: { startupDirectory: "client", name: "Kalpa" },
+        publication: {
+          gameId: "g-kalpa",
+          deploymentId: "d-kp",
+          playUrl: `${CLOUD_ORIGIN}/play/g-kalpa/`,
+          pageUrl: `${SITE_ORIGIN}/g/kalpa`,
+          publishedAt: sharedAt,
+          title: "Kalpa",
+          name: "kalpa",
+        },
+      }),
+      fileTime,
+    );
+    writeProjectFile(
+      legacyElectronDir,
+      "moved-over.json",
+      JSON.stringify({
+        version: 1,
+        projects: {
+          "uuid-kalpa": realpathSync(movedKalpaRoot),
+        },
+      }),
+      fileTime,
+    );
+    cloud.games.set("g-kalpa", {
+      id: "g-kalpa",
+      name: "kalpa",
+      title: "Kalpa",
+      description: "Buzhou",
+      listingStatus: "listed",
+      deploymentStatus: "degraded",
+      deployments: [{ id: "d-kp", zip: Buffer.from("old"), sha256: "8".repeat(64), publishedAt: sharedAt }],
+      updatedAt: sharedAt,
+      views: 113,
+      likes: 0,
+    });
+
+    // Direct single-project `share` preview inside movedKalpaRoot BEFORE global reconcile bridges `moved-over.json` + `project.json` + `startupDirectory`.
+    const singlePreview = (await previewEntry("share", {}, movedKalpaRoot)) as {
+      data?: { gameId?: string; files?: { path: string }[] };
+    };
+    expect(singlePreview.data?.gameId).toBe("g-kalpa");
+    expect(singlePreview.data?.files?.map((f) => f.path).sort()).toEqual(["index.html", "main.js"]);
+    // Remove the backfilled share.json so global `share_reconcile` tests discovery from scratch too.
+    rmSync(path.join(movedKalpaRoot, ".ohmygame", "share.json"), { force: true });
+
+    const reconciled = (await runEntry("share_reconcile", { autoOnly: true })).data as {
+      repaired: { gameId: string; project: string }[];
+      needsConfirmation: unknown[];
+      unmatched: unknown[];
+      failed: unknown[];
+    };
+
+    expect(reconciled.failed).toEqual([]);
+    expect(reconciled.unmatched).toEqual([]);
+    expect(reconciled.needsConfirmation).toEqual([]);
+    expect(reconciled.repaired).toEqual([
+      expect.objectContaining({ gameId: "g-foldtown", project: realpathSync(foldtownRoot) }),
+      expect.objectContaining({ gameId: "g-kalpa", project: realpathSync(movedKalpaRoot) }),
+    ]);
+    expect(existsSync(path.join(foldtownRoot, ".ohmygame", "share.json"))).toBe(true);
+    expect(existsSync(path.join(movedKalpaRoot, ".ohmygame", "share.json"))).toBe(true);
+  });
+
   test("en and zh-CN locale trees keep exact key parity across community and share health keys", () => {
     const leafKeys = (node: Record<string, unknown>, prefix = ""): string[] =>
       Object.entries(node).flatMap(([key, value]) => {
