@@ -266,10 +266,13 @@ Run this only on a trusted machine because the value is passed as a process
 argument.
 
 ```bash
-read -rs -p 'Search key: ' search_key
-omg search-key custom "$search_key"
-unset search_key
-omg search "Godot 4.4 migration guide"
+(
+  IFS= read -rs -p 'Search key: ' search_key || exit 1
+  printf '\n'
+  [[ "$search_key" == *[![:space:]]* ]] || exit 1
+  omg search-key custom "$search_key" &&
+    omg search "Godot 4.4 migration guide"
+)
 ```
 
 A failed custom lookup does not fall back to Exa or Parallel. To restore the
