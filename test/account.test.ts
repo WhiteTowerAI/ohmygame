@@ -624,7 +624,7 @@ describe("account", () => {
       await engine.close();
       engine = await start(async (input, init) => {
         const address = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        if (address.endsWith("/api/profile")) {
+        if (address.endsWith("/api/v1/me")) {
           await new Promise<void>((resolve, reject) => {
             const timer = setTimeout(resolve, 60);
             init?.signal?.addEventListener(
@@ -637,7 +637,7 @@ describe("account", () => {
               { once: true },
             );
           });
-          return new Response(JSON.stringify({ data: { displayName: "Cloud Pat", avatarUrl: "https://example.com/pat.png" } }), {
+          return new Response(JSON.stringify({ data: { display_name: "Cloud Pat", avatar_url: "https://example.com/pat.png" } }), {
             status: 200,
             headers: { "content-type": "application/json" },
           });

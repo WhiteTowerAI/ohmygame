@@ -2108,11 +2108,9 @@ function TurnError({
 
   const isOhMyGameProvider = item.diagnostics?.provider === "ohmygame" || Boolean(item.diagnostics?.model?.startsWith("ohmygame/"));
   const recovery: { label: string; to: string } | undefined = relay
-    ? relay.kind === "quota_exhausted" || relay.kind === "account_suspended"
-      ? { label: t("chat.openAccount"), to: "/settings/account" }
-      : relay.kind === "provider_disabled"
-        ? { label: t("chat.openProviders"), to: "/settings/providers/ohmygame" }
-        : undefined
+    ? relay.kind === "provider_disabled"
+      ? { label: t("chat.openProviders"), to: "/settings/providers/ohmygame" }
+      : undefined
     : parsed.category === "signedOut"
       ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
       : parsed.category === "auth"
@@ -2174,7 +2172,7 @@ function TurnError({
         parsed.category === "auth");
   // Sending it again only helps when the relay's refusal passes on its own.
   const again = relay && relay.kind !== "route_unavailable" && relay.kind !== "rate_limited" ? undefined : retry;
-  const showPlans = relay?.kind === "subscription_required" || relay?.kind === "model_not_entitled";
+  const showPlans = relay?.kind === "subscription_required" || relay?.kind === "model_not_entitled" || relay?.kind === "quota_exhausted";
   const openModelPicker = (event: MouseEvent<HTMLButtonElement>) => {
     const trigger = event.currentTarget.closest(".agent-pane")?.querySelector<HTMLButtonElement>(".model-selector-trigger");
     if (trigger && !trigger.disabled) trigger.click();
@@ -2186,7 +2184,7 @@ function TurnError({
         <DangerCircle className="turn-error-icon" size="sm" aria-hidden="true" />
         <div className="turn-error-title-wrap">
           <span className="turn-error-title">{title}</span>
-          {parsed.badge ? <span className="turn-error-badge">{parsed.badge}</span> : null}
+          {parsed.badge && !relay ? <span className="turn-error-badge">{parsed.badge}</span> : null}
         </div>
         <button type="button" className="turn-error-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
           <ChevronRight size="xs" aria-hidden="true" />

@@ -23,6 +23,7 @@ import {
   paymentIssueStatusLabel,
   reconcileAccountBilling,
   refreshAccountBilling,
+  stripeOpened,
   usdBucketAmounts,
   useAccountBilling,
   useRelayStore,
@@ -33,7 +34,6 @@ import { GitHubIcon, openSignIn, renameAccount, signOut, useUser } from "./accou
 import { failure, Group, Row } from "./settings-shared.tsx";
 
 const PASSIVE_FOCUS_COOLDOWN_MS = 5 * 60_000;
-const BILLING_RETURN_MIN_MS = 1_500;
 
 /** Inline display-name editor (pencil → input; Enter/Save submits `omg account rename`, Escape cancels). */
 function AccountName({ name }: { name: string }) {
@@ -145,7 +145,6 @@ function SubscriptionSection({ userId }: { userId: string }) {
   const [portalLink, setPortalLink] = useState<string>();
   const [cancelingChange, setCancelingChange] = useState(false);
   const alive = useRef(true);
-  const billingOpenedAtRef = useRef(0);
   const fetchedAtRef = useRef(billingFetchedAt);
   fetchedAtRef.current = billingFetchedAt;
 
@@ -177,17 +176,11 @@ function SubscriptionSection({ userId }: { userId: string }) {
     }
   }, [userId]);
 
-  // Passive focus revalidates quietly after cooldown; returning from Stripe Portal/Checkout reconciles explicitly.
+  // Quietly current again after a while away; the store asks Stripe itself when a Stripe page was opened.
   useEffect(() => {
     const onFocus = () => {
       if (document.hidden) return;
       const now = Date.now();
-      const returnedFromBilling = billingOpenedAtRef.current > 0 && now - billingOpenedAtRef.current >= BILLING_RETURN_MIN_MS;
-      if (returnedFromBilling) {
-        billingOpenedAtRef.current = 0;
-        void reconcileAccountBilling(userId, { silent: true });
-        return;
-      }
       if (now - fetchedAtRef.current < PASSIVE_FOCUS_COOLDOWN_MS) return;
       void refreshAccountBilling(userId, { silent: true });
     };
@@ -201,7 +194,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
     setPortalLink(undefined);
     try {
       const data = (await engine.run("account_billing", { browser: isLocal() })).data as { url?: string; opened: boolean };
-      billingOpenedAtRef.current = Date.now();
+      stripeOpened();
       if (!openExternal(data.url, data.opened) && data.url) setPortalLink(data.url);
     } catch (cause) {
       setPortalError(classifyBillingError(cause).text);
@@ -232,7 +225,14 @@ function SubscriptionSection({ userId }: { userId: string }) {
   const canPortal = Boolean(
     (current && !granted) || paymentIssue || paused || (!granted && billing?.has_billing_portal),
   );
-  const showSyncPayment = Boolean(activating || paymentIssue);
+  const suspended = billing?.account_status === "suspended";
+  // Stripe's page is where a failed payment is fixed; its row has the button.
+  const canChange = !suspended && !paused && (!paymentIssue || paymentIssue.status === "incomplete");
+  const syncButton = (
+    <Button size="sm" variant="secondary" disabled={syncingPayment} onClick={() => void syncPayment()}>
+      {syncingPayment ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
+    </Button>
+  );
 
   // Unambiguous date copy: renewal (`period.renews_at`) vs expiry (`period.ends_at`).
   const renewDate = formatBillingDate(current?.period.renews_at);
@@ -272,19 +272,16 @@ function SubscriptionSection({ userId }: { userId: string }) {
           <IconButton size="sm" label={t("common.refresh")} disabled={manualRefreshing} onClick={() => void refreshNormally()}>
             <RefreshCw size="sm" className={manualRefreshing ? "spin" : undefined} />
           </IconButton>
-          {showSyncPayment ? (
-            <Button size="sm" variant="secondary" disabled={syncingPayment} onClick={() => void syncPayment()}>
-              {syncingPayment ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
-            </Button>
-          ) : null}
-          {canPortal ? (
+          {canPortal && !paymentIssue ? (
             <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void openPortal()}>
               {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
             </Button>
           ) : null}
-          <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => openPlansDialog()}>
-            {hasSubscription ? t("settings.account.changePlan") : t("settings.account.viewPlans")}
-          </Button>
+          {canChange ? (
+            <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => openPlansDialog()}>
+              {current && !granted ? t("settings.account.changePlan") : t("settings.account.viewPlans")}
+            </Button>
+          ) : null}
         </div>
       }
     >
@@ -313,6 +310,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
       ) : null}
       {billing ? (
         <>
+          {suspended ? <Row title={t("settings.account.suspended")} description={t("settings.account.suspendedHint")} /> : null}
           {current ? (
             <Row title={current.plan_name} description={planDateHint}>
               {!granted && current.price !== undefined && current.interval ? (
@@ -321,17 +319,17 @@ function SubscriptionSection({ userId }: { userId: string }) {
                 </span>
               ) : null}
             </Row>
-          ) : activating ? (
-            <Row title={t("settings.account.activatingGeneric")} description={t("settings.account.activatingHint")}>
-              <Button size="sm" variant="secondary" disabled={syncingPayment} onClick={() => void syncPayment()}>
-                {syncingPayment ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
-              </Button>
-            </Row>
-          ) : paused ? (
+          ) : activating || paymentIssue || suspended ? null : paused ? (
             <Row title={t("settings.account.paused", { plan: paused.plan_name })} description={t("settings.account.pausedHint")} />
-          ) : paymentIssue ? null : (
+          ) : (
             <Row title={t("settings.account.notSubscribed")} description={t("settings.account.notSubscribedHint")} />
           )}
+
+          {activating && !suspended ? (
+            <Row title={t("settings.account.activatingGeneric")} description={t("settings.account.activatingHint")}>
+              {syncButton}
+            </Row>
+          ) : null}
 
           {pendingChange ? (
             <Row
@@ -346,22 +344,27 @@ function SubscriptionSection({ userId }: { userId: string }) {
 
           {paymentIssue ? (
             <Row
-              title={t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(paymentIssue.status) })}
+              title={`${paymentIssue.plan_name} · ${paymentIssueStatusLabel(paymentIssue.status)}`}
               description={paymentIssue.status === "incomplete" ? t("settings.account.paymentIssueHintIncomplete") : t("settings.account.paymentIssueHint")}
-            />
+            >
+              {syncButton}
+              <Button size="sm" variant="primary" disabled={portalBusy} onClick={() => void openPortal()}>
+                {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+              </Button>
+            </Row>
           ) : null}
 
           {usdBucket ? (
             <Row
               title={usdExhausted ? t("settings.account.includedUsageExhausted") : t("settings.account.includedUsage", { amount: money(remainingUsd), total: money(totalUsd) })}
               description={[
-                t("settings.account.includedUsageUsed", { used: money(usedUsd), total: money(totalUsd) }),
+                ...(usdExhausted ? [] : [t("settings.account.includedUsageLabel")]),
                 ...(reservedUsd > 0 ? [t("settings.account.includedUsageReserved", { amount: money(reservedUsd) })] : []),
                 ...(usdReset ? [t("settings.account.quotaResets", { time: usdReset })] : []),
               ].join(" · ")}
             >
               <div className="settings-quota-cell">
-                <span className="settings-credits-amount">{Math.round(usedPct)}%</span>
+                <span className="settings-credits-amount">{t("settings.account.percentUsed", { percent: Math.round(usedPct) })}</span>
                 <span
                   className={`cloud-quota-meter settings-quota-meter${usdExhausted || usedPct >= 95 ? " is-danger" : usedPct >= 80 ? " is-warning" : ""}`}
                   role="meter"
@@ -385,7 +388,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
               ].join(" · ")}
             >
               <div className="settings-quota-cell">
-                <span className="settings-credits-amount">{Math.round(used3DPct)}%</span>
+                <span className="settings-credits-amount">{t("settings.account.percentUsed", { percent: Math.round(used3DPct) })}</span>
                 <span
                   className={`cloud-quota-meter settings-quota-meter${used3DPct >= 95 ? " is-danger" : used3DPct >= 80 ? " is-warning" : ""}`}
                   role="meter"

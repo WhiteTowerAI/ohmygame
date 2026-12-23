@@ -67,7 +67,13 @@ const INITIAL_STATE: RelayStoreState = {
   plansDialog: { open: false },
 };
 
+/** After a Stripe page opened, coming back to this window asks Stripe what happened: for this long, this often at most. */
+const STRIPE_RETURN_MS = 30 * 60_000;
+const STRIPE_RETURN_EVERY_MS = 10_000;
+
 let state: RelayStoreState = { ...INITIAL_STATE };
+let stripeOpenedAt = 0;
+let stripeAskedAt = 0;
 let billingSeq = 0;
 let gatewaySeq = 0;
 let plansSeq = 0;
@@ -125,6 +131,19 @@ export function usdBucketAmounts(bucket: QuotaBucket | undefined): {
   const remainingUsd = bucket.remaining_usd ?? Math.max(bucket.available / perUsd, 0);
   const usedPct = totalUsd > 0 ? Math.max(0, Math.min(100, ((usedUsd + reservedUsd) / totalUsd) * 100)) : 0;
   return { totalUsd, usedUsd, reservedUsd, remainingUsd, usedPct, exhausted: remainingUsd <= 0 };
+}
+
+/** Call when a Stripe page (checkout, billing) was opened, so the plan is current when the person comes back. */
+export function stripeOpened(): void {
+  stripeOpenedAt = Date.now();
+  stripeAskedAt = stripeOpenedAt;
+}
+
+function onReturn(): void {
+  const now = Date.now();
+  if (document.hidden || !state.userId || now - stripeOpenedAt > STRIPE_RETURN_MS || now - stripeAskedAt < STRIPE_RETURN_EVERY_MS) return;
+  stripeAskedAt = now;
+  void reconcileAccountBilling(state.userId, { silent: true });
 }
 
 /** Opens an external billing URL when the engine did not already open the host browser. */
@@ -529,6 +548,7 @@ export async function cancelPlanChange(): Promise<AccountBilling> {
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   if (listeners.size === 1) {
+    addEventListener("focus", onReturn);
     stopEvents = onNewEvents((event) => {
       if (event.type === "account.changed") {
         const data = event.data as { signedIn?: boolean; user?: { id?: string } } | undefined;
@@ -591,6 +611,7 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
+      removeEventListener("focus", onReturn);
       stopEvents?.();
       stopEvents = undefined;
       stopResync?.();

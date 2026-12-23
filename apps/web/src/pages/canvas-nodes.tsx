@@ -1258,14 +1258,9 @@ function Form({
           <CanvasNodeError text={error} />
           {relayClassified ? (
             <div className="canvas-node-error-actions">
-              {(relayClassified.kind === "subscription_required" || relayClassified.kind === "model_not_entitled") ? (
-                <Button size="sm" variant="primary" onClick={() => openPlansDialog({ highlightModel: relayClassified.model })}>
+              {(relayClassified.kind === "subscription_required" || relayClassified.kind === "model_not_entitled" || relayClassified.kind === "quota_exhausted") ? (
+                <Button size="sm" variant="primary" onClick={() => openPlansDialog("model" in relayClassified ? { highlightModel: relayClassified.model } : {})}>
                   {t("settings.account.viewPlans")}
-                </Button>
-              ) : null}
-              {(relayClassified.kind === "quota_exhausted" || relayClassified.kind === "account_suspended") ? (
-                <Button size="sm" variant="secondary" onClick={() => navigate("/settings/account")}>
-                  {t("settings.account.manageBilling")}
                 </Button>
               ) : null}
               {relayClassified.kind === "auth_required" ? (

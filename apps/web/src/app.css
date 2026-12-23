@@ -8761,19 +8761,29 @@ textarea.skill-builder-textarea {
 .settings-plan-change-confirm {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-3);
 }
 
-.settings-plan-change-summary {
+.settings-plan-change-facts {
+  display: grid;
   margin: 0;
-  color: var(--color-text);
-  line-height: 1.5;
 }
 
-.settings-plan-change-actions {
+.settings-plan-change-facts > div {
   display: flex;
-  justify-content: flex-end;
-  gap: var(--space-2);
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.settings-plan-change-facts dt {
+  color: var(--color-text-secondary);
+}
+
+.settings-plan-change-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
 }
 
 .settings-plans-matrix-wrap {
@@ -8789,7 +8799,7 @@ textarea.skill-builder-textarea {
   background: none;
   border: 0;
   padding: 0;
-  color: var(--color-text-muted);
+  color: var(--color-text-tertiary);
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
@@ -8821,9 +8831,9 @@ textarea.skill-builder-textarea {
 }
 
 .settings-plans-matrix th {
-  color: var(--color-text-muted);
+  color: var(--color-text-tertiary);
   font-weight: 500;
-  background: var(--color-surface-2);
+  background: var(--color-surface);
 }
 
 .settings-plans-matrix tr:last-child td {
@@ -8841,7 +8851,7 @@ textarea.skill-builder-textarea {
 
 .settings-plans-matrix-vendor {
   margin-left: var(--space-2);
-  color: var(--color-text-muted);
+  color: var(--color-text-tertiary);
 }
 
 .settings-ohmygame-model-title {
@@ -8851,18 +8861,11 @@ textarea.skill-builder-textarea {
   gap: var(--space-2);
 }
 
-.settings-ohmygame-model-meta {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-}
-
 .model-picker-tombstone {
   padding: var(--space-2) var(--space-3);
   margin: var(--space-2);
   border-radius: var(--radius-md);
-  background: var(--color-surface-2);
+  background: var(--color-surface);
   border: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
@@ -8872,7 +8875,7 @@ textarea.skill-builder-textarea {
 .model-picker-tombstone p {
   margin: 0;
   font-size: var(--text-xs);
-  color: var(--color-text-muted);
+  color: var(--color-text-tertiary);
 }
 
 .model-picker-tombstone-actions {

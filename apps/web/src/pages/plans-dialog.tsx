@@ -27,6 +27,7 @@ import {
   previewPlanChange,
   reconcileAccountBilling,
   refreshAccountBilling,
+  stripeOpened,
   useRelayStore,
   wholeMoney,
 } from "../relay-store.ts";
@@ -91,6 +92,17 @@ function buildComparisonMatrix(tiers: readonly AccountPlan[]): { columns: Matrix
   return { columns, rows: [...rowMap.values()] };
 }
 
+/** What a plan change costs and gives, a fact a row. */
+function changeFacts(preview: PlanChangePreview, target: AccountPlan | undefined): [string, string][] {
+  const upgrade = preview.kind === "upgrade";
+  return [
+    [t("settings.account.planFactChargedNow"), wholeMoney(preview.immediate_charge_minor / 100)],
+    ...(target && !upgrade ? [[t("settings.account.planFactPrice"), `${wholeMoney(target.price)} / ${formatBillingInterval(target.interval, target.interval_count)}`] as [string, string]] : []),
+    [t("settings.account.planFactUsage"), wholeMoney(preview.new_quota_usd)],
+    [t("settings.account.planFactStarts"), upgrade ? t("settings.account.planFactNow") : (formatBillingDate(preview.effective_at) ?? preview.effective_at)],
+  ];
+}
+
 export function PlansDialogHost() {
   const store = useRelayStore();
   const user = useUser();
@@ -133,6 +145,7 @@ export function PlansDialogHost() {
   const granted = current?.managed_by === "admin";
   const paymentIssue = billing?.payment_issue ?? null;
   const paused = billing?.paused ?? null;
+  const suspended = billing?.account_status === "suspended";
   const activating = billing?.state === "activating" || billing?.fulfillment?.state === "pending";
   const pendingChange = current?.pending_change ?? null;
 
@@ -170,6 +183,7 @@ export function PlansDialogHost() {
     setPortalLink(undefined);
     try {
       const data = (await engine.run("account_billing", { browser: isLocal() })).data as { url?: string; opened: boolean };
+      stripeOpened();
       if (!openExternal(data.url, data.opened) && data.url) setPortalLink(data.url);
     } catch (cause) {
       setPortalError(classifyBillingError(cause).text);
@@ -189,6 +203,7 @@ export function PlansDialogHost() {
     setCheckoutLink(undefined);
     try {
       const data = (await engine.run("account_checkout", { plan: planKey, browser: isLocal() })).data as { url?: string; opened: boolean };
+      stripeOpened();
       if (!openExternal(data.url, data.opened) && data.url) setCheckoutLink(data.url);
     } catch (cause) {
       const classified = classifyBillingError(cause);
@@ -255,51 +270,39 @@ export function PlansDialogHost() {
       open={open}
       onClose={closePlansDialog}
       title={preview ? t(preview.kind === "upgrade" ? "settings.account.planUpgradeTitle" : "settings.account.planDowngradeTitle", { plan: preview.target_plan_name }) : t("settings.account.plansTitle")}
-      size="lg"
-      footer={
+      size={preview ? "sm" : "lg"}
+      footer={preview ? (
+        <>
+          <Button variant="ghost" disabled={applyingChange} onClick={() => setPreview(undefined)}>
+            {t("common.back")}
+          </Button>
+          <Button variant="primary" disabled={applyingChange} icon={applyingChange ? <Spinner size="xs" /> : undefined} onClick={() => void handleConfirmChange()}>
+            {applyingChange ? t("settings.account.planApplyingChange") : t(preview.kind === "upgrade" ? "settings.account.planConfirmUpgrade" : "settings.account.planConfirmDowngrade", { amount: wholeMoney(preview.immediate_charge_minor / 100) })}
+          </Button>
+        </>
+      ) : (
         <a className="ui-button ui-button-ghost ui-button-sm" href={store.plansUrl} target="_blank" rel="noreferrer">
           {t("settings.account.planOpenDashboard")}
           <ExternalLink size="xs" />
         </a>
-      }
+      )}
     >
       {preview ? (
         <div className="settings-plan-change-confirm">
-          <p className="settings-plan-change-summary">
-            {preview.kind === "upgrade"
-              ? t("settings.account.planUpgradeSummary", {
-                  plan: preview.target_plan_name,
-                  amount: wholeMoney(preview.immediate_charge_minor / 100),
-                  quota: wholeMoney(preview.new_quota_usd),
-                })
-              : t("settings.account.planDowngradeSummary", {
-                  plan: preview.target_plan_name,
-                  date: formatBillingDate(preview.effective_at) ?? preview.effective_at,
-                  quota: wholeMoney(preview.new_quota_usd),
-                })}
-          </p>
-          {preview.resets_cycle ? (
-            <Alert tone="info" title={t("settings.account.planUpgradeResetNote")} />
-          ) : null}
           {checkoutNotice ? <Alert tone={checkoutNotice.tone} title={checkoutNotice.text} /> : null}
-          <div className="settings-plan-change-actions">
-            <Button size="sm" variant="ghost" disabled={applyingChange} onClick={() => setPreview(undefined)}>
-              {t("common.back")}
-            </Button>
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={applyingChange}
-              icon={applyingChange ? <Spinner size="xs" /> : undefined}
-              onClick={() => void handleConfirmChange()}
-            >
-              {applyingChange
-                ? t("settings.account.planApplyingChange")
-                : t(preview.kind === "upgrade" ? "settings.account.planConfirmUpgrade" : "settings.account.planConfirmDowngrade", {
-                    plan: preview.target_plan_name,
-                  })}
-            </Button>
-          </div>
+          <dl className="settings-plan-change-facts">
+            {changeFacts(preview, tiers.find((plan) => plan.key === preview.target_plan_key)).map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="settings-plans-note">
+            {preview.kind === "upgrade"
+              ? t("settings.account.planUpgradeNote", { plan: current?.plan_name ?? "" })
+              : t("settings.account.planDowngradeNote", { plan: current?.plan_name ?? "" })}
+          </p>
         </div>
       ) : (
         <>
@@ -330,7 +333,7 @@ export function PlansDialogHost() {
           {paymentIssue ? (
             <Alert
               tone="danger"
-              title={t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(paymentIssue.status) })}
+              title={paymentIssueStatusLabel(paymentIssue.status)}
               action={
                 <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void handleOpenPortal()}>
                   {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
@@ -367,6 +370,15 @@ export function PlansDialogHost() {
               }
             />
           ) : null}
+          {granted ? (
+            <Alert
+              tone="info"
+              title={current.period.ends_at
+                ? t("settings.account.planGrantedUntil", { plan: current.plan_name, date: formatBillingDate(current.period.ends_at) ?? current.period.ends_at })
+                : t("settings.account.planGranted", { plan: current.plan_name })}
+            />
+          ) : null}
+          {suspended ? <Alert tone="danger" title={t("settings.account.suspended")}>{t("settings.account.suspendedHint")}</Alert> : null}
           {paused && !current ? (
             <Alert
               tone="info"
@@ -462,7 +474,7 @@ export function PlansDialogHost() {
                   const busy = checkingOut === plan.key || previewingKey === plan.key;
                   const interval = formatBillingInterval(plan.interval, plan.interval_count);
                   const isHigher = Boolean(current && !granted && plan.price > currentPrice);
-                  const isLower = Boolean(current && !granted && plan.price < currentPrice);
+                  const isLower = plan.price < (tiers.find((each) => each.key === currentPlanKey)?.price ?? currentPrice);
                   const includesHighlight = Boolean(highlightModel && plan.models.some((m) => m.id === highlightModel));
 
                   return (
@@ -494,7 +506,6 @@ export function PlansDialogHost() {
                         {plan.cloud_3d_daily_credits ? (
                           <li>{t("settings.account.planFree3DCredits", { credits: plan.cloud_3d_daily_credits })}</li>
                         ) : null}
-                        <li>{t("settings.account.planDesktopReady")}</li>
                       </ul>
                       <div className="settings-plan-action">
                         {!user ? (
@@ -530,12 +541,14 @@ export function PlansDialogHost() {
                             {t("settings.account.planDowngrade", { plan: plan.name })}
                           </Button>
                         ) : subscribed ? (
-                          <p className="settings-plan-status">{t("settings.account.planAnotherActive")}</p>
+                          <Button size="sm" variant="secondary" disabled>
+                            {t(isLower ? "settings.account.planDowngrade" : "settings.account.planUpgrade", { plan: plan.name })}
+                          </Button>
                         ) : (
                           <Button
                             size="sm"
                             variant="primary"
-                            disabled={store.billingLoading || syncing || Boolean(store.billingError) || !plan.available || Boolean(checkingOut)}
+                            disabled={suspended || store.billingLoading || syncing || Boolean(store.billingError) || !plan.available || Boolean(checkingOut)}
                             icon={busy ? <Spinner size="xs" /> : undefined}
                             onClick={() => void handleCheckout(plan.key)}
                           >

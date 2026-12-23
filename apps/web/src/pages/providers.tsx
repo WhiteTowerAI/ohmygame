@@ -446,10 +446,10 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
           billing.current.plan_name,
           ...(entitledCount ? [t("settings.ownModels", { count: entitledCount })] : []),
           ...(remaining !== undefined ? [t("settings.ownBalance", { amount: money(remaining) })] : []),
-          ...(billing.payment_issue ? [t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(billing.payment_issue.status) })] : []),
+          ...(billing.payment_issue ? [paymentIssueStatusLabel(billing.payment_issue.status)] : []),
         ].join(" · ")
       : billing?.payment_issue
-        ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(billing.payment_issue.status) })
+        ? paymentIssueStatusLabel(billing.payment_issue.status)
         : billing?.state === "activating" || billing?.fulfillment?.state === "pending"
           ? t("settings.account.activatingGeneric")
           : billing?.paused
@@ -460,7 +460,7 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
                 ? t("common.loading")
                 : billingError
                   ? t("settings.subscriptionFailed")
-                  : t("settings.ownModelsNone");
+                  : t("settings.account.notSubscribed");
   const meta = own.signedIn && !enabled ? [baseMeta, t("settings.providerDisabled")].join(" · ") : baseMeta;
   const open = () => navigate("/settings/providers/ohmygame");
   return (
@@ -522,7 +522,7 @@ function OhMyGameProviderDetail() {
   const userId = user?.id;
   const [own, setOwn] = useState<OwnModels>();
   const [hiddenModels, setHiddenModels] = useState<Set<string>>(new Set());
-  const { billing, quotas, billingLoading, billingError } = useAccountBilling(own?.signedIn === false ? undefined : userId);
+  const { billing, quotas, billingLoading, billingError, gatewayLoading, gatewayError } = useAccountBilling(own?.signedIn === false ? undefined : userId);
   const gateway = useGatewaySnapshot(own?.signedIn === false ? undefined : userId);
   const [failed, setFailed] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
@@ -594,7 +594,6 @@ function OhMyGameProviderDetail() {
   const enabled = own.enabled !== false;
   const allModels = gateway?.models ?? [];
   const entitledModels = allModels.filter((model) => model.entitled);
-  const localAvailableCount = entitledModels.filter((model) => model.routable).length;
   const mediaKinds: Kind[] = [
     ...(gateway?.media.image.length ? (["image"] as const) : []),
     ...(gateway?.media.video.length ? (["video"] as const) : []),
@@ -606,10 +605,13 @@ function OhMyGameProviderDetail() {
   const usdBucket = includedUsdBucket(quotas);
   const remaining = usdBucket ? usdBucketAmounts(usdBucket).remainingUsd : undefined;
   const activating = billing?.state === "activating" || billing?.fulfillment?.state === "pending";
-  const subTitle = billing?.current
+  const suspended = billing?.account_status === "suspended";
+  const subTitle = suspended
+    ? t("settings.account.suspended")
+    : billing?.current
     ? billing.current.plan_name
     : billing?.payment_issue
-      ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(billing.payment_issue.status) })
+      ? paymentIssueStatusLabel(billing.payment_issue.status)
       : activating
         ? t("settings.account.activatingGeneric")
         : billing?.paused
@@ -620,22 +622,13 @@ function OhMyGameProviderDetail() {
               ? t("settings.subscriptionFailed")
               : t("settings.account.notSubscribed");
 
-  const syncedAgo = gateway?.syncedAt ? t("settings.ownSyncedAgo", { time: ago(new Date(gateway.syncedAt).toISOString()) }) : undefined;
-  const countsSummary = entitledModels.length
-    ? billing?.current
-      ? t(entitledModels.length === 1 ? "settings.ownCountsSummaryOne" : "settings.ownCountsSummary", {
-          included: entitledModels.length,
-          local: localAvailableCount,
-        })
-      : t(entitledModels.length === 1 ? "settings.ownFreeCountsSummaryOne" : "settings.ownFreeCountsSummary", {
-          included: entitledModels.length,
-          local: localAvailableCount,
-        })
-    : undefined;
-  const subDescription = billing?.current
+  const syncedAgo = gateway?.syncedAt ? t("settings.ownSyncedAgo", { time: ago(new Date(gateway.syncedAt).toISOString()).toLowerCase() }) : undefined;
+  const subDescription = suspended
+    ? t("settings.account.suspendedHint")
+    : billing?.current
     ? [
         remaining !== undefined ? t("settings.ownBalance", { amount: money(remaining) }) : undefined,
-        billing.payment_issue ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(billing.payment_issue.status) }) : undefined,
+        billing.payment_issue ? paymentIssueStatusLabel(billing.payment_issue.status) : undefined,
       ]
         .filter(Boolean)
         .join(" · ")
@@ -688,7 +681,7 @@ function OhMyGameProviderDetail() {
         ) : null}
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
-      <Group title={t("settings.providerConnection")}>
+      <Group title={t("settings.subscription")}>
         {!own.signedIn ? (
           <Row title={t("settings.signedOut")} description={t("settings.ownSignIn")}>
             <div className="settings-account-group-actions">
@@ -715,7 +708,7 @@ function OhMyGameProviderDetail() {
         )}
       </Group>
       <Group
-        title={countsSummary ? `${t("settings.providerModelsTitle")} · ${countsSummary}` : t("settings.providerModelsTitle")}
+        title={entitledModels.length ? `${t("settings.providerModelsTitle")} · ${entitledModels.length}` : t("settings.providerModelsTitle")}
         actions={
           own.signedIn ? (
             <div className="settings-account-group-actions">
@@ -756,14 +749,7 @@ function OhMyGameProviderDetail() {
                       {multLabel ? <Badge tone="neutral">{multLabel}</Badge> : null}
                       {healthLabel && healthTone ? <Badge tone={healthTone}>{healthLabel}</Badge> : null}
                     </strong>
-                    <span className="settings-meta settings-ohmygame-model-meta">
-                      {compatBadges.map((badge) => (
-                        <span className="settings-cap" key={badge}>
-                          {badge}
-                        </span>
-                      ))}
-                      {capSummary ? <span>{capSummary}</span> : null}
-                    </span>
+                    <span>{[...compatBadges, ...(capSummary ? [capSummary] : [])].join(" · ")}</span>
                   </div>
                   {local ? (
                     <div className="settings-row-control">
@@ -780,7 +766,7 @@ function OhMyGameProviderDetail() {
           ) : (
             <div className="settings-row">
               <span className="settings-row-text">
-                <span>{t("settings.ownModelsNone")}</span>
+                <span>{gatewayLoading && !gateway ? t("common.loading") : (gatewayError ?? t("settings.ownModelsNone"))}</span>
               </span>
             </div>
           )
