@@ -13,7 +13,7 @@ import type { ModuleContext } from "../packages/engine/src/core/module.ts";
 import { projectModule } from "../packages/engine/src/project/module.ts";
 import type { DeploymentStatus } from "../packages/engine/src/share/cloud.ts";
 import { COVER_PATH } from "../packages/engine/src/share/cover.ts";
-import { defaultLegacyElectronDataDirs, matchesSharedCloudUrl } from "../packages/engine/src/share/legacy.ts";
+import { matchesSharedCloudUrl } from "../packages/engine/src/share/legacy.ts";
 import { shareModule } from "../packages/engine/src/share/module.ts";
 import { gameContents, latestProjectMtimeMs, writeZip } from "../packages/engine/src/share/pack.ts";
 import { PRODUCTION_CLOUD } from "../packages/engine/src/share/sdk.ts";
@@ -223,7 +223,6 @@ function createInMemoryCloud() {
 
 describe("deployment health sorting & graded safe share_reconcile", () => {
   let home: string;
-  let legacyElectronDir: string;
   let projectsFolder: string;
   let catalog: EntryCatalog;
   let cloud: ReturnType<typeof createInMemoryCloud>;
@@ -260,9 +259,7 @@ describe("deployment health sorting & graded safe share_reconcile", () => {
 
   beforeEach(() => {
     home = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-share-heal-")));
-    legacyElectronDir = path.join(home, "legacy-electron-userdata");
     projectsFolder = path.join(home, "Games");
-    mkdirSync(legacyElectronDir, { recursive: true });
     mkdirSync(projectsFolder, { recursive: true });
     cloud = createInMemoryCloud();
     process.env.OMG_CLOUD_URL = CLOUD_ORIGIN;
@@ -316,7 +313,7 @@ describe("deployment health sorting & graded safe share_reconcile", () => {
       projectMoved: async () => {},
     };
     projectModule()(ctx);
-    shareModule({ fetch: cloud.fetcher, legacyDataDirs: [legacyElectronDir] })(ctx);
+    shareModule({ fetch: cloud.fetcher })(ctx);
   });
 
   afterEach(() => {
@@ -663,12 +660,11 @@ describe("deployment health sorting & graded safe share_reconcile", () => {
     expect((gamePreview as { data?: { deploymentStatus?: string } }).data?.deploymentStatus).toBe("degraded");
   });
 
-  test("beta.5 -> beta.6 redesign compatibility: apex share.json cloud URL, signed-out settings.json publication, legacy .ohmygame covers, root canvas/ exclusions, Electron userData + startupDirectory, and ownership security", async () => {
+  test("0.0.0-beta.5.15 -> beta.6 transition: normalizes apex share.json cloud URLs, packs migrated .ohmygame/ WebP covers, and ignores unmigrated pre-5.15 folders", async () => {
     const sharedAt = "2026-12-08T10:00:00.000Z";
     const fileTime = "2026-12-08T09:58:00.000Z";
-    const wipTime = "2026-12-22T15:00:00.000Z";
 
-    // 1. Production apex / www cloud alias matching (beta.5.15 move-over-projects default cloud URL).
+    // 1. Production apex / www cloud alias matching (0.0.0-beta.5.15 move-over-projects default cloud URL).
     const prodParsed = new URL(PRODUCTION_CLOUD);
     const apexHost = prodParsed.hostname.replace(/^cloud\./i, "");
     const apexProdOrigin = `${prodParsed.protocol}//${apexHost}`;
@@ -680,11 +676,12 @@ describe("deployment health sorting & graded safe share_reconcile", () => {
 
     process.env.OMG_CLOUD_URL = PRODUCTION_CLOUD;
 
-    // Project A: Migrated project whose share.json saved apexProdOrigin instead of PRODUCTION_CLOUD.
+    // Project A: Registered project migrated by 0.0.0-beta.5.15 whose share.json saved apexProdOrigin and whose cover sits at .ohmygame/cover.webp.
     await runEntry("project_new", { folder: "apex-migrated" }, home);
     const apexRoot = path.join(home, "apex-migrated");
     writeProjectFile(apexRoot, "index.html", "<!doctype html><title>Apex Migrated</title>", fileTime);
     writeProjectFile(apexRoot, "game.js", "console.log('apex');", fileTime);
+    writeProjectFile(apexRoot, ".ohmygame/cover.webp", makeMinimalWebp("migrated-515-cover"), fileTime);
     cloud.games.set("g-apex", {
       id: "g-apex",
       name: "apex-migrated",
@@ -711,457 +708,53 @@ describe("deployment health sorting & graded safe share_reconcile", () => {
       }),
     );
 
-    // Project B: Upgraded 5.15 -> 6 while signed out (registered in ProjectRegistry, NO share.json, ONLY .ohmygame/settings.json),
-    // with legacy .ohmygame/cover.webp AND root beta.5 canvas/ design boards touched at wipTime + real game canvas/renderer.js.
-    await runEntry("project_new", { folder: "signed-out-upgrade" }, home);
-    const signedOutRoot = path.join(home, "signed-out-upgrade");
-    writeProjectFile(signedOutRoot, "index.html", "<!doctype html><title>Signed Out Upgrade</title>", fileTime);
-    writeProjectFile(signedOutRoot, "game.js", "console.log('main');", fileTime);
-    writeProjectFile(signedOutRoot, "canvas/renderer.js", "export const draw = () => {};", fileTime);
-    // Beta.5 Asset Canvas metadata files at root canvas/ with newer timestamps must be excluded from both ZIP and WIP mtime!
-    writeProjectFile(signedOutRoot, "canvas/index.json", JSON.stringify({ boards: [] }), wipTime);
-    writeProjectFile(signedOutRoot, "canvas/assets.json", JSON.stringify({}), wipTime);
-    writeProjectFile(signedOutRoot, "canvas/boards/main.json", JSON.stringify({ nodes: [] }), wipTime);
-    writeProjectFile(signedOutRoot, "canvas/documents/design.md", "# Old Design Notes", wipTime);
-    writeProjectFile(signedOutRoot, "canvas/schemas/item.schema.json", JSON.stringify({ type: "object" }), wipTime);
-    writeProjectFile(signedOutRoot, ".ohmygame/cover.webp", makeMinimalWebp("legacy-dot-ohmygame-cover"), fileTime);
+    // Project B: Unmigrated pre-5.15 folder (only legacy .ohmygame/settings.json, no .ohmygame/share.json) -> ignored per docs/compatibility.md.
+    await runEntry("project_new", { folder: "unmigrated-legacy" }, home);
+    const unmigratedRoot = path.join(home, "unmigrated-legacy");
+    writeProjectFile(unmigratedRoot, "index.html", "<!doctype html><title>Unmigrated</title>", fileTime);
     writeProjectFile(
-      signedOutRoot,
+      unmigratedRoot,
       ".ohmygame/settings.json",
       JSON.stringify({
-        name: "Signed Out Upgrade",
+        name: "Unmigrated",
         publication: {
-          gameId: "g-signed-out",
-          deploymentId: "d-old",
-          playUrl: `${PRODUCTION_CLOUD}/play/g-signed-out/`,
+          gameId: "g-unmigrated",
           publishedAt: sharedAt,
         },
       }),
       fileTime,
     );
-    // Also place a dormant duplicate backup in legacyElectronDir for g-signed-out to verify Tier 1 (registered) beats Tier 3 (Electron).
-    const dormantDupWorkspace = path.join(legacyElectronDir, "projects", "uuid-dup", "workspace");
-    writeProjectFile(dormantDupWorkspace, "index.html", "<!doctype html><title>Stale Electron Copy</title>", wipTime);
-    writeProjectFile(
-      path.join(legacyElectronDir, "projects", "uuid-dup"),
-      "project.json",
-      JSON.stringify({ version: 2, publication: { gameId: "g-signed-out", publishedAt: sharedAt } }),
-      fileTime,
-    );
-    cloud.games.set("g-signed-out", {
-      id: "g-signed-out",
-      name: "signed-out-upgrade",
-      title: "Signed Out Upgrade",
+    cloud.games.set("g-unmigrated", {
+      id: "g-unmigrated",
+      name: "unmigrated-legacy",
+      title: "Unmigrated",
       description: "",
       listingStatus: "listed",
       deploymentStatus: "degraded",
-      deployments: [{ id: "d-so", zip: Buffer.from("old"), sha256: "2".repeat(64), publishedAt: sharedAt }],
+      deployments: [{ id: "d-unmig", zip: Buffer.from("old"), sha256: "2".repeat(64), publishedAt: sharedAt }],
       updatedAt: sharedAt,
       views: 5,
       likes: 1,
     });
 
-    // Project C: Unmigrated beta.5 Electron userData project (never in projects.json, no ohmygame.json) with startupDirectory: "web" & cover-frozen.webp.
-    const electronCleanDir = path.join(legacyElectronDir, "projects", "uuid-electron-clean");
-    const electronCleanWs = path.join(electronCleanDir, "workspace");
-    writeProjectFile(electronCleanWs, "web/index.html", "<!doctype html><title>Electron Subdir Game</title>", fileTime);
-    writeProjectFile(electronCleanWs, "web/app.js", "console.log('subdir');", fileTime);
-    writeProjectFile(electronCleanWs, ".ohmygame/cover-frozen.webp", makeMinimalWebp("frozen-beta5-cover"), fileTime);
-    writeProjectFile(
-      electronCleanDir,
-      "project.json",
-      JSON.stringify({
-        version: 2,
-        name: "Electron Subdir Game",
-        settings: {
-          startupDirectory: "web",
-          publication: {
-            gameId: "g-electron-clean",
-            deploymentId: "d-ec",
-            playUrl: `${PRODUCTION_CLOUD}/play/g-electron-clean/`,
-            publishedAt: sharedAt,
-          },
-        },
-      }),
-      fileTime,
-    );
-    cloud.games.set("g-electron-clean", {
-      id: "g-electron-clean",
-      name: "electron-subdir",
-      title: "Electron Subdir Game",
-      description: "Unmigrated beta.5 workspace",
-      listingStatus: "listed",
-      deploymentStatus: "degraded",
-      deployments: [{ id: "d-ec", zip: Buffer.from("old"), sha256: "3".repeat(64), publishedAt: sharedAt }],
-      updatedAt: sharedAt,
-      views: 20,
-      likes: 4,
-    });
-
-    // Project D: Unmigrated beta.5 Electron userData project with WIP edits after publishedAt -> must enter needsConfirmation!
-    const electronWipDir = path.join(legacyElectronDir, "projects", "uuid-electron-wip");
-    const electronWipWs = path.join(electronWipDir, "workspace");
-    writeProjectFile(electronWipWs, "index.html", "<!doctype html><title>WIP Beta 5</title>", wipTime);
-    writeProjectFile(
-      electronWipDir,
-      "project.json",
-      JSON.stringify({
-        version: 1,
-        name: "WIP Beta 5",
-        publication: {
-          gameId: "g-electron-wip",
-          deploymentId: "d-ew",
-          playUrl: `${PRODUCTION_CLOUD}/play/g-electron-wip/`,
-          publishedAt: sharedAt,
-        },
-      }),
-      fileTime,
-    );
-    cloud.games.set("g-electron-wip", {
-      id: "g-electron-wip",
-      name: "electron-wip",
-      title: "WIP Beta 5",
-      description: "",
-      listingStatus: "listed",
-      deploymentStatus: "degraded",
-      deployments: [{ id: "d-ew", zip: Buffer.from("old"), sha256: "4".repeat(64), publishedAt: sharedAt }],
-      updatedAt: sharedAt,
-      views: 1,
-      likes: 0,
-    });
-
-    // Project E: Custom beta.5 project-location.json directory.
-    const customLocationRoot = path.join(home, "custom-beta5-folder");
-    const customGameWs = path.join(customLocationRoot, "retro-quest");
-    writeProjectFile(legacyElectronDir, "project-location.json", JSON.stringify({ version: 1, location: customLocationRoot }));
-    writeProjectFile(customGameWs, "index.html", "<!doctype html><title>Retro Quest</title>", fileTime);
-    writeProjectFile(
-      customGameWs,
-      ".ohmygame/settings.json",
-      JSON.stringify({ publication: { gameId: "g-custom-loc", publishedAt: sharedAt } }),
-      fileTime,
-    );
-    cloud.games.set("g-custom-loc", {
-      id: "g-custom-loc",
-      name: "retro-quest",
-      title: "Retro Quest",
-      description: "",
-      listingStatus: "listed",
-      deploymentStatus: "degraded",
-      deployments: [{ id: "d-cl", zip: Buffer.from("old"), sha256: "5".repeat(64), publishedAt: sharedAt }],
-      updatedAt: sharedAt,
-      views: 8,
-      likes: 3,
-    });
-
-    // Project F (Security check): A downloaded/shared folder whose .ohmygame/settings.json names ANOTHER user's gameId!
-    const foreignGameWs = path.join(projectsFolder, "downloaded-friend-project");
-    writeProjectFile(foreignGameWs, "index.html", "<!doctype html><title>Friend Game</title>", fileTime);
-    writeProjectFile(
-      foreignGameWs,
-      ".ohmygame/settings.json",
-      JSON.stringify({ publication: { gameId: "g-foreign-owner", publishedAt: sharedAt } }),
-      fileTime,
-    );
-    cloud.games.set("g-foreign-owner", {
-      id: "g-foreign-owner",
-      publisherId: "other-creator-999",
-      name: "friend-game",
-      title: "Friend Game",
-      description: "",
-      listingStatus: "listed",
-      deploymentStatus: "degraded",
-      deployments: [{ id: "d-fo", zip: Buffer.from("old"), sha256: "6".repeat(64), publishedAt: sharedAt }],
-      updatedAt: sharedAt,
-      views: 99,
-      likes: 50,
-    });
-
     const res = (await runEntry("share_reconcile", { autoOnly: true })).data as {
       repaired: { gameId: string; project: string }[];
-      needsConfirmation: { gameId: string; project: string; reason: string }[];
+      needsConfirmation: unknown[];
       unmatched: { gameId: string }[];
-      failed: { gameId: string; error: string }[];
+      failed: unknown[];
     };
 
     expect(res.failed).toEqual([]);
-    expect(res.unmatched).toEqual([]);
-    expect(res.repaired.map((r) => r.gameId)).toEqual(["g-apex", "g-signed-out", "g-electron-clean", "g-custom-loc"]);
-    expect(res.repaired.find((r) => r.gameId === "g-signed-out")?.project).toBe(realpathSync(signedOutRoot));
-    expect(res.needsConfirmation).toEqual([
-      { gameId: "g-electron-wip", title: "WIP Beta 5", project: realpathSync(electronWipWs), reason: "modified" },
-    ]);
+    expect(res.needsConfirmation).toEqual([]);
+    expect(res.repaired.map((r) => r.gameId)).toEqual(["g-apex"]);
+    expect(res.unmatched).toEqual([{ gameId: "g-unmigrated", title: "Unmigrated" }]);
 
-    // Apex share.json cloud URL normalized to PRODUCTION_CLOUD.
+    // Apex share.json cloud URL normalized to PRODUCTION_CLOUD and page name inferred.
     const normalizedApex = JSON.parse(readFileSync(path.join(apexRoot, ".ohmygame", "share.json"), "utf8")) as { cloud: string; name?: string };
     expect(normalizedApex.cloud).toBe(PRODUCTION_CLOUD);
     expect(normalizedApex.name).toBe("apex-migrated");
-
-    // Signed-out upgrade excluded root canvas/ design boards while keeping canvas/renderer.js and packing .ohmygame/cover.webp.
-    const signedOutZip = cloud.games.get("g-signed-out")!.deployments.at(-1)!.zip;
-    expect(readZipEntryNames(signedOutZip).sort()).toEqual([COVER_PATH, "canvas/renderer.js", "game.js", "index.html"]);
-    expect(existsSync(path.join(signedOutRoot, ".ohmygame", "share.json"))).toBe(true);
-
-    // Electron startupDirectory: "web" packed web/index.html & web/app.js at archive root + .ohmygame/cover-frozen.webp!
-    const electronCleanZip = cloud.games.get("g-electron-clean")!.deployments.at(-1)!.zip;
-    expect(readZipEntryNames(electronCleanZip).sort()).toEqual([COVER_PATH, "app.js", "index.html"]);
-
-    // Foreign user's game was NEVER matched, deployed, or given a share.json under USER's account, and previewing inside it starts fresh.
-    expect(cloud.games.get("g-foreign-owner")!.deploymentStatus).toBe("degraded");
-    expect(existsSync(path.join(foreignGameWs, ".ohmygame", "share.json"))).toBe(false);
-    const foreignPreview = (await previewEntry("share", {}, foreignGameWs)) as { data?: { gameId?: string } };
-    expect(foreignPreview.data?.gameId).toBeUndefined();
-  });
-
-  test("beta.5 real project.json + moved-over.json layout: matches registered ~/Games folders without settings.json publication or share.json", async () => {
-    const sharedAt = "2026-12-09T08:44:19.860Z";
-    const fileTime = "2026-12-09T08:40:00.000Z";
-    const staleTime = "2026-12-20T00:00:00.000Z";
-
-    // Case 1: External beta.5 workspace inside ~/Games, registered in ProjectRegistry (`omg init`),
-    // where .ohmygame/settings.json has ONLY `name` (no `publication`, as in real beta.5 PROJECT_SETTING_KEYS)
-    // and `publication` + `workspacePath` live solely in Electron userData `projects/<id>/project.json`.
-    const foldtownRoot = path.join(projectsFolder, "-Paperfold-Journey");
-    writeProjectFile(foldtownRoot, "index.html", "<!doctype html><title>Foldtown</title>", fileTime);
-    writeProjectFile(foldtownRoot, "app.js", "console.log('foldtown');", fileTime);
-    writeProjectFile(foldtownRoot, "ohmygame.json", JSON.stringify({ title: "Foldtown", type: "general" }), fileTime);
-    writeProjectFile(foldtownRoot, ".ohmygame/settings.json", JSON.stringify({ version: 1, name: "Foldtown", kind: "web-game" }), fileTime);
-    await runEntry("project_init", {}, foldtownRoot);
-
-    writeProjectFile(
-      path.join(legacyElectronDir, "projects", "uuid-foldtown"),
-      "project.json",
-      JSON.stringify({
-        version: 2,
-        id: "uuid-foldtown",
-        updatedAt: sharedAt,
-        workspacePath: realpathSync(foldtownRoot),
-        publication: {
-          gameId: "g-foldtown",
-          deploymentId: "d-ft",
-          playUrl: `${CLOUD_ORIGIN}/play/g-foldtown/`,
-          pageUrl: `${SITE_ORIGIN}/g/foldtown`,
-          publishedAt: sharedAt,
-          title: "Foldtown",
-          name: "foldtown",
-        },
-      }),
-      fileTime,
-    );
-    cloud.games.set("g-foldtown", {
-      id: "g-foldtown",
-      name: "foldtown",
-      title: "Foldtown",
-      description: "Origami town",
-      listingStatus: "listed",
-      deploymentStatus: "degraded",
-      deployments: [{ id: "d-ft", zip: Buffer.from("old"), sha256: "7".repeat(64), publishedAt: sharedAt }],
-      updatedAt: sharedAt,
-      views: 267,
-      likes: 5,
-    });
-
-    // Case 2: Managed beta.5 workspace copied to ~/Games by beta.5.15 `move-over` while cloudUserId was unset:
-    // `project.json` has NO `workspacePath` (managed), `moved-over.json` maps `uuid-kalpa -> movedKalpaRoot`,
-    // and a dormant modified `<projectDir>/workspace` copy still exists (must NOT win over active movedKalpaRoot).
-    const movedKalpaRoot = path.join(projectsFolder, "kalpa-of-buzhou");
-    writeProjectFile(movedKalpaRoot, "client/index.html", "<!doctype html><title>Kalpa</title>", fileTime);
-    writeProjectFile(movedKalpaRoot, "client/main.js", "console.log('kalpa');", fileTime);
-    writeProjectFile(movedKalpaRoot, "ohmygame.json", JSON.stringify({ title: "Kalpa", type: "general" }), fileTime);
-    await runEntry("project_init", {}, movedKalpaRoot);
-
-    const kalpaElectronDir = path.join(legacyElectronDir, "projects", "uuid-kalpa");
-    writeProjectFile(path.join(kalpaElectronDir, "workspace"), "client/index.html", "<!doctype html><title>Dormant Modified</title>", staleTime);
-    writeProjectFile(
-      kalpaElectronDir,
-      "project.json",
-      JSON.stringify({
-        version: 2,
-        id: "uuid-kalpa",
-        updatedAt: sharedAt,
-        settings: { startupDirectory: "client", name: "Kalpa" },
-        publication: {
-          gameId: "g-kalpa",
-          deploymentId: "d-kp",
-          playUrl: `${CLOUD_ORIGIN}/play/g-kalpa/`,
-          pageUrl: `${SITE_ORIGIN}/g/kalpa`,
-          publishedAt: sharedAt,
-          title: "Kalpa",
-          name: "kalpa",
-        },
-      }),
-      fileTime,
-    );
-    writeProjectFile(
-      legacyElectronDir,
-      "moved-over.json",
-      JSON.stringify({
-        version: 1,
-        projects: {
-          "uuid-kalpa": realpathSync(movedKalpaRoot),
-        },
-      }),
-      fileTime,
-    );
-    cloud.games.set("g-kalpa", {
-      id: "g-kalpa",
-      name: "kalpa",
-      title: "Kalpa",
-      description: "Buzhou",
-      listingStatus: "listed",
-      deploymentStatus: "degraded",
-      deployments: [{ id: "d-kp", zip: Buffer.from("old"), sha256: "8".repeat(64), publishedAt: sharedAt }],
-      updatedAt: sharedAt,
-      views: 113,
-      likes: 0,
-    });
-
-    // Direct single-project `share` preview inside movedKalpaRoot BEFORE global reconcile bridges `moved-over.json` + `project.json` + `startupDirectory`.
-    const singlePreview = (await previewEntry("share", {}, movedKalpaRoot)) as {
-      data?: { gameId?: string; files?: { path: string }[] };
-    };
-    expect(singlePreview.data?.gameId).toBe("g-kalpa");
-    expect(singlePreview.data?.files?.map((f) => f.path).sort()).toEqual(["index.html", "main.js"]);
-    // Remove the backfilled share.json so global `share_reconcile` tests discovery from scratch too.
-    rmSync(path.join(movedKalpaRoot, ".ohmygame", "share.json"), { force: true });
-
-    const reconciled = (await runEntry("share_reconcile", { autoOnly: true })).data as {
-      repaired: { gameId: string; project: string }[];
-      needsConfirmation: unknown[];
-      unmatched: unknown[];
-      failed: unknown[];
-    };
-
-    expect(reconciled.failed).toEqual([]);
-    expect(reconciled.unmatched).toEqual([]);
-    expect(reconciled.needsConfirmation).toEqual([]);
-    expect(reconciled.repaired).toEqual([
-      expect.objectContaining({ gameId: "g-foldtown", project: realpathSync(foldtownRoot) }),
-      expect.objectContaining({ gameId: "g-kalpa", project: realpathSync(movedKalpaRoot) }),
-    ]);
-    expect(existsSync(path.join(foldtownRoot, ".ohmygame", "share.json"))).toBe(true);
-    expect(existsSync(path.join(movedKalpaRoot, ".ohmygame", "share.json"))).toBe(true);
-  });
-
-  test("beta.5 Electron <userData>/data path, dist-only prebuilt workspace, and manual copy loopback projectId fallback", async () => {
-    // 1. Verify defaultLegacyElectronDataDirs prioritizes <userData>/data (matching beta.5 src/desktop/main.ts) across OSes.
-    const darwinDirs = defaultLegacyElectronDataDirs("darwin", {}, "/Users/tester");
-    expect(darwinDirs[0]).toBe(path.resolve("/Users/tester/Library/Application Support/OhMyGame/data"));
-    expect(darwinDirs).toContain(path.resolve("/Users/tester/Library/Application Support/OhMyGame"));
-    const winDirs = defaultLegacyElectronDataDirs("win32", { APPDATA: "C:\\Users\\tester\\AppData\\Roaming" }, "C:\\Users\\tester");
-    expect(winDirs[0]).toBe(path.resolve("C:\\Users\\tester\\AppData\\Roaming", "OhMyGame", "data"));
-    const linuxDirs = defaultLegacyElectronDataDirs("linux", {}, "/home/tester");
-    expect(linuxDirs[0]).toBe(path.resolve("/home/tester/.config/OhMyGame/data"));
-
-    const sharedAt = "2026-12-01T03:10:19.690Z";
-    const fileTime = "2026-12-01T03:09:00.000Z";
-
-    // 2. External workspace containing ONLY prebuilt dist/index.html (no root index.html or package.json, like sky-relay).
-    const skyRelayRoot = path.join(home, "external-examples", "sky-relay");
-    writeProjectFile(skyRelayRoot, "dist/index.html", "<!doctype html><title>Sky Relay</title>", fileTime);
-    writeProjectFile(skyRelayRoot, "dist/assets/game.js", "console.log('sky');", fileTime);
-    writeProjectFile(skyRelayRoot, "ohmygame.json", JSON.stringify({ type: "general" }), fileTime);
-    writeProjectFile(
-      path.join(legacyElectronDir, "projects", "uuid-sky-relay"),
-      "project.json",
-      JSON.stringify({
-        version: 2,
-        id: "uuid-sky-relay",
-        updatedAt: sharedAt,
-        workspacePath: realpathSync(skyRelayRoot),
-        publication: {
-          gameId: "g-sky-relay",
-          deploymentId: "d-sky",
-          playUrl: `${CLOUD_ORIGIN}/play/g-sky-relay/`,
-          pageUrl: `${SITE_ORIGIN}/g/sky-relay`,
-          publishedAt: sharedAt,
-          title: "sky",
-          name: "sky-relay",
-        },
-      }),
-      fileTime,
-    );
-    cloud.games.set("g-sky-relay", {
-      id: "g-sky-relay",
-      name: "sky-relay",
-      title: "sky",
-      description: "",
-      listingStatus: "listed",
-      deploymentStatus: "degraded",
-      deployments: [{ id: "d-sky", zip: Buffer.from("old"), sha256: "9".repeat(64), publishedAt: sharedAt }],
-      updatedAt: sharedAt,
-      views: 371,
-      likes: 0,
-    });
-
-    // 3. Manually moved project whose original Electron managed `workspace/` folder was deleted, linked via local loopback multiplayer.json projectId.
-    const manualMovedRoot = path.join(projectsFolder, "manual-copied-game");
-    writeProjectFile(manualMovedRoot, "index.html", "<!doctype html><title>Manual Copy</title>", fileTime);
-    writeProjectFile(
-      manualMovedRoot,
-      "multiplayer.json",
-      JSON.stringify({
-        multiplayer: {
-          enabled: true,
-          mode: "realtime",
-          gameId: "uuid-orphan-moved",
-          deploymentId: "local-owner-v1",
-          protocolVersion: 1,
-          serverUrl: "http://127.0.0.1:43139",
-          authPolicy: "anonymous",
-          roomPolicy: "drop-in",
-          maxClients: 4,
-          reconnectSeconds: 15,
-          adapterId: "owner",
-        },
-      }),
-      fileTime,
-    );
-    writeProjectFile(
-      path.join(legacyElectronDir, "projects", "uuid-orphan-moved"),
-      "project.json",
-      JSON.stringify({
-        version: 2,
-        id: "uuid-orphan-moved",
-        updatedAt: sharedAt,
-        publication: {
-          gameId: "g-orphan-moved",
-          deploymentId: "d-om",
-          playUrl: `${CLOUD_ORIGIN}/play/g-orphan-moved/`,
-          publishedAt: sharedAt,
-          title: "Manual Copy",
-        },
-      }),
-      fileTime,
-    );
-    cloud.games.set("g-orphan-moved", {
-      id: "g-orphan-moved",
-      name: "orphan-moved",
-      title: "Manual Copy",
-      description: "",
-      listingStatus: "listed",
-      deploymentStatus: "degraded",
-      deployments: [{ id: "d-om", zip: Buffer.from("old"), sha256: "a".repeat(64), publishedAt: sharedAt }],
-      updatedAt: sharedAt,
-      views: 12,
-      likes: 1,
-    });
-
-    const res = (await runEntry("share_reconcile", { autoOnly: true })).data as {
-      repaired: { gameId: string; project: string }[];
-      needsConfirmation: unknown[];
-      unmatched: unknown[];
-      failed: unknown[];
-    };
-    expect(res.failed).toEqual([]);
-    expect(res.unmatched).toEqual([]);
-    expect(res.needsConfirmation).toEqual([]);
-    expect(res.repaired).toEqual([
-      expect.objectContaining({ gameId: "g-sky-relay", project: realpathSync(skyRelayRoot) }),
-      expect.objectContaining({ gameId: "g-orphan-moved", project: realpathSync(manualMovedRoot) }),
-    ]);
-    const skyZip = cloud.games.get("g-sky-relay")!.deployments.at(-1)!.zip;
-    expect(readZipEntryNames(skyZip).sort()).toEqual(["assets/game.js", "index.html"]);
+    expect(readZipEntryNames(cloud.games.get("g-apex")!.deployments.at(-1)!.zip).sort()).toEqual([COVER_PATH, "game.js", "index.html"]);
+    expect(existsSync(path.join(unmigratedRoot, ".ohmygame", "share.json"))).toBe(false);
   });
 
   test("en and zh-CN locale trees keep exact key parity across community and share health keys", () => {

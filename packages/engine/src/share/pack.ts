@@ -14,7 +14,6 @@ import { parseJson } from "../core/stored.ts";
 import { crc32, createDeflateRaw } from "node:zlib";
 import { EngineError } from "../core/errors.ts";
 import { assertProjectOutput, chosenDesign, PROJECT_FILE } from "../project/paths.ts";
-import { isLegacyDesignCanvasPath } from "./legacy.ts";
 import { stripImageMetadata } from "./media.ts";
 
 /** The cloud takes deployments up to this size. */
@@ -334,7 +333,6 @@ async function filesIn(folder: string, relative: string, projectRoot: boolean, d
     if (projectRoot && !relative && (lower === PROJECT_FILE || lower.endsWith(".md") || lower.endsWith(".markdown"))) continue;
     const child = relative ? `${relative}/${name}` : name;
     if (projectRoot && designLower && child.toLowerCase() === designLower) continue;
-    if (projectRoot && isLegacyDesignCanvasPath(child)) continue;
     const info = await lstat(path.join(folder, child));
     if (info.isDirectory()) {
       if (projectRoot && !relative && lower === "docs") continue;
@@ -414,7 +412,6 @@ export async function latestProjectMtimeMs(root: string, contents: GameContents)
         if (!relative && (BUILD_FOLDERS.includes(lower) || lower === "docs" || lower === PROJECT_FILE || lower.endsWith(".md") || lower.endsWith(".markdown"))) continue;
         const child = relative ? `${relative}/${name}` : name;
         if (design && child.toLowerCase() === design) continue;
-        if (isLegacyDesignCanvasPath(child)) continue;
         const full = path.join(root, child);
         if (path.resolve(full) === resolvedBuildFolder) continue;
         const info = await lstat(full);

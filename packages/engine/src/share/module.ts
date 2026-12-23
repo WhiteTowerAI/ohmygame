@@ -4,13 +4,11 @@
 // the cloud isn't free hosting. `omg share remove` deletes it. Both reach other
 // people, so both are `public`: without --yes they only preview, without
 // building or the network.
-import { existsSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { UNTITLED_PROJECT } from "@omg/protocol";
 import { Type } from "typebox";
 import type { MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
-import { fallbackOf } from "../core/config.ts";
 import { defineEntry, type CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
@@ -22,11 +20,11 @@ import { ProjectRegistry } from "../project/registry.ts";
 import { ensurePlayable, webBuildOf } from "../project/web.ts";
 import { Cloud, CloudError, type CloudComment, type CloudGame, type CloudProfile, type CommunityGame, type MyGame } from "./cloud.ts";
 import { COVER_PATH, coverWebp, fetchExistingCoverWebp, previewCoverWarning, shareCover } from "./cover.ts";
-import { discoverLegacySharedProjects, findLegacyProjectForWorkspace, matchesSharedCloudUrl, resolveStartupRoot } from "./legacy.ts";
+import { matchesSharedCloudUrl } from "./legacy.ts";
 import { formatBytes, gameContents, latestProjectMtimeMs, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
 import { gameSdkSetup, gameService, localMultiplayer, registerDeployment, sharedManifest } from "./sdk.ts";
-import { isInsidePath, relativePath } from "../core/relative.ts";
+import { relativePath } from "../core/relative.ts";
 
 const LISTED = 20;
 
@@ -67,17 +65,17 @@ async function readShared(root: string): Promise<Shared | undefined> {
 }
 
 /** The game's <title> (when customized), else ohmygame.json's title, else its folder's name. */
-async function gameTitle(root: string, packRoot = root): Promise<string> {
+async function gameTitle(root: string): Promise<string> {
   const folder = path.basename(root);
-  const html = await readFile(path.join(packRoot, "index.html"), "utf8").catch(() => "");
+  const html = await readFile(path.join(root, "index.html"), "utf8").catch(() => "");
   const pageTitle = /<title>([^<]*)<\/title>/i
     .exec(html)?.[1]
     ?.replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
     .replace(/&(amp|lt|gt|quot);/g, (_, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"' })[name]!)
     .trim();
-  const projectTitle = (await chosenTitle(root)) ?? (packRoot !== root ? await chosenTitle(packRoot) : undefined);
+  const projectTitle = await chosenTitle(root);
   const customTitle = projectTitle && projectTitle !== UNTITLED_PROJECT ? projectTitle : undefined;
-  const chosen = pageTitle && pageTitle !== folder && pageTitle !== path.basename(packRoot) ? pageTitle : (customTitle ?? (pageTitle || folder));
+  const chosen = pageTitle && pageTitle !== folder ? pageTitle : (customTitle ?? (pageTitle || folder));
   return chosen.slice(0, 200);
 }
 
@@ -120,12 +118,11 @@ function pageNameFromUrl(url: string): string | undefined {
   }
 }
 
-export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: readonly string[] } = {}): EngineModule {
+export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModule {
   return ({ home, catalog, config, account }) => {
     interface LocalSharedProject {
       root: string;
       shared: Shared;
-      startupDirectory?: string;
     }
     const cloud = new Cloud(config, account, options.fetch);
     const cloudFailure = (cause: unknown) => (cause instanceof CloudError ? cause.toEngineError() : cause);
@@ -160,7 +157,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
         }),
       );
     };
-    /** The earlier share, if it was to this cloud by this account (accepting beta.5.15 apex production cloud URLs). */
+    /** The earlier share, if it was to this cloud by this account (accepting 0.0.0-beta.5.15 apex production cloud URLs). */
     const earlier = async (root: string, publisherId: string, url: string) => {
       const shared = await readShared(root);
       if (!shared || !matchesSharedCloudUrl(shared.cloud, url) || shared.publisherId !== publisherId) return undefined;
@@ -176,34 +173,6 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
       }
       return shared;
     };
-    /** Falls back to beta.5 `.ohmygame/settings.json` `publication` when upgraded while signed out, verifying ownership via `cloud.game`. */
-    const earlierOrLegacy = async (
-      root: string,
-      publisherId: string,
-      url: string,
-      signal?: AbortSignal,
-    ): Promise<{ shared?: Shared; remote?: CloudGame }> => {
-      const direct = await earlier(root, publisherId, url);
-      if (direct) return { shared: direct };
-      if (existsSync(stateFile(root))) return {};
-      const legacy = await findLegacyProjectForWorkspace(root, options.legacyDataDirs);
-      if (!legacy?.publication) return {};
-      const remote = await cloud.game(legacy.publication.gameId, signal).catch(() => undefined);
-      if (!remote || (remote.publisherId && remote.publisherId !== publisherId)) return {};
-      const migrated: Shared = {
-        version: 1,
-        cloud: url,
-        publisherId,
-        gameId: remote.id,
-        title: remote.title || legacy.publication.title || legacy.name || path.basename(root),
-        description: remote.description ?? legacy.publication.description ?? "",
-        ...(remote.name ? { name: remote.name } : legacy.publication.name ? { name: legacy.publication.name } : {}),
-        url: remote.pageUrl ?? legacy.publication.pageUrl ?? remote.playUrl,
-        sharedAt: legacy.publication.publishedAt,
-      };
-      await save(root, migrated).catch(() => {});
-      return { shared: migrated, remote };
-    };
     const existingGame = async (gameId: string, signal: AbortSignal | undefined): Promise<CloudGame> => {
       let existing: CloudGame | undefined;
       try {
@@ -215,78 +184,28 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
       return existing;
     };
 
-    /** Registered projects on this computer that already have `.ohmygame/share.json` for this account. */
-    const registeredSharedProjects = async (publisherId: string, url: string) => {
-      const listed = await ProjectRegistry.for(home).list();
+    /** The projects on this computer that shared from this account, by game. */
+    const sharedProjects = async (publisherId: string, url: string): Promise<Map<string, LocalSharedProject>> => {
       const found = new Map<string, LocalSharedProject>();
-      for (const project of listed) {
-        if (project.missing && !existsSync(project.root)) continue;
+      for (const project of await ProjectRegistry.for(home).list()) {
+        if (project.missing) continue;
         const shared = await earlier(project.root, publisherId, url).catch(() => undefined);
         if (shared) found.set(shared.gameId, { root: project.root, shared });
       }
-      return { found, registeredRoots: listed.map((project) => project.root) };
-    };
-
-    /** Attaches beta.5 / unregistered local projects for any account games not yet matched in `found`. */
-    const attachLegacySharedProjects = async (
-      found: Map<string, LocalSharedProject>,
-      registeredRoots: readonly string[],
-      publisherId: string,
-      url: string,
-      ownedGames: readonly MyGame[],
-    ): Promise<void> => {
-      if (!ownedGames.length) return;
-      const ownedById = new Map(ownedGames.map((game) => [game.id, game]));
-      if ([...ownedById.keys()].every((id) => found.has(id))) return;
-      const projectsFolder = config.get("projects.folder").value ?? fallbackOf("projects.folder", undefined).fallback;
-      const legacyFound = await discoverLegacySharedProjects({
-        publisherId,
-        cloudUrl: url,
-        ownedGameIds: new Set(ownedById.keys()),
-        alreadyMatchedGameIds: new Set(found.keys()),
-        registeredRoots,
-        ...(projectsFolder ? { projectsFolder } : {}),
-        ...(options.legacyDataDirs ? { legacyDataDirs: options.legacyDataDirs } : {}),
-      });
-      for (const [gameId, item] of legacyFound) {
-        const owned = ownedById.get(gameId);
-        if (!owned || found.has(gameId)) continue;
-        const existingShare = await earlier(item.root, publisherId, url).catch(() => undefined);
-        const state: Shared = existingShare ?? {
-          version: 1,
-          cloud: url,
-          publisherId,
-          gameId,
-          title: owned.title || item.publication.title || path.basename(item.root),
-          description: owned.description ?? item.publication.description ?? "",
-          ...(owned.name ? { name: owned.name } : item.publication.name ? { name: item.publication.name } : {}),
-          url: owned.pageUrl ?? item.publication.pageUrl ?? owned.playUrl,
-          sharedAt: item.publication.publishedAt,
-        };
-        if (!existingShare && !existsSync(stateFile(item.root))) {
-          await save(item.root, state).catch(() => {});
-        }
-        found.set(gameId, {
-          root: item.root,
-          shared: state,
-          ...(item.startupDirectory ? { startupDirectory: item.startupDirectory } : {}),
-        });
-      }
+      return found;
     };
 
     /** What `share` would upload, for its preview. */
     const preview = async (cwd: string | undefined, about: About = {}, gameId?: string, signal?: AbortSignal) => {
       const root = await projectRoot(cwd ?? process.cwd());
-      const packRoot = await resolveStartupRoot(root, undefined, options.legacyDataDirs);
       const { url, user } = cloud.ready();
-      const contents = await gameContents(packRoot, await webBuildOf(home, catalog, packRoot));
-      const resolvedBefore = await earlierOrLegacy(root, user.id, url, signal);
-      let before = resolvedBefore.shared;
+      const contents = await gameContents(root, await webBuildOf(home, catalog, root));
+      let before = await earlier(root, user.id, url);
       const existing = gameId ? await existingGame(gameId, signal) : undefined;
-      let remote: CloudGame | undefined = resolvedBefore.remote;
-      if (!existing && before && !before.name) {
-        remote ??= await cloud.game(before.gameId, signal).catch(() => undefined);
-        if (remote?.name) before = await backfillShare(root, before, remote);
+      let remote: CloudGame | undefined;
+      if (!existing && before) {
+        remote = await cloud.game(before.gameId, signal).catch(() => undefined);
+        if (!before.name && remote?.name) before = await backfillShare(root, before, remote);
       } else if (existing?.name && before && !before.name && before.gameId === existing.id) {
         before = await backfillShare(root, before, existing);
       }
@@ -295,11 +214,10 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
       const targetId = existing?.id ?? before?.gameId;
       const targetName = existing?.name ?? before?.name;
       const targetDeploymentStatus = existing?.deploymentStatus ?? remote?.deploymentStatus;
-      const title = about.title ?? existing?.title ?? before?.title ?? (await gameTitle(root, packRoot));
+      const title = about.title ?? existing?.title ?? before?.title ?? (await gameTitle(root));
       const description = about.description ?? existing?.description ?? before?.description ?? "";
-      const cover = (await shareCover(root)) ?? (packRoot !== root ? await shareCover(packRoot) : undefined);
-      const coverBase = cover && isInsidePath(packRoot, cover) ? packRoot : root;
-      const coverRelative = cover ? relativePath(coverBase, cover) : undefined;
+      const cover = await shareCover(root);
+      const coverRelative = cover ? relativePath(root, cover) : undefined;
       const coverWarning = cover ? await previewCoverWarning(cover, coverRelative) : undefined;
       const coverLine = cover ? `Cover: ${coverRelative}` : "No cover: choose a picture in the project's assets, or playtest once (omg play).";
       const rooms = localMultiplayer(await readFile(path.join(contents.folder, "manifest.json"), "utf8").then((text) => JSON.parse(text) as unknown, () => undefined));
@@ -308,7 +226,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
         ? `Shares a new version of "${title}" as ${who(user)}, at ${targetUrl}.`
         : `Shares "${title}" as ${who(user)} in OhMyGame's community: anyone can find it and play it.`;
       return {
-        text: [head, coverLine, ...(coverWarning ? [`Warning: ${coverWarning}`] : []), ...roomsLine, describeContents(contents, packRoot)].join("\n"),
+        text: [head, coverLine, ...(coverWarning ? [`Warning: ${coverWarning}`] : []), ...roomsLine, describeContents(contents, root)].join("\n"),
         data: { title, description, ...(targetName ? { name: targetName } : {}), ...(targetDeploymentStatus ? { deploymentStatus: targetDeploymentStatus } : {}), ...(sameBefore ? { sharedAt: sameBefore.sharedAt } : {}), ...(cover ? { coverFrom: (await chosenCover(root)) ? "chosen" : "playtest" } : {}), ...(rooms ? { multiplayer: { mode: rooms.mode, maxClients: rooms.maxClients } } : {}), ...(coverRelative ? { cover: coverRelative } : {}), ...(coverWarning ? { coverWarning } : {}), ...(targetUrl && targetId ? { url: targetUrl, gameId: targetId } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
       };
     };
@@ -316,20 +234,19 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
     /** Builds, packs and uploads the game as a new version, making the game first if needed, and lists it. */
     const upload = async (cwd: string | undefined, context: CallContext, about: About = {}, gameId?: string) => {
       const root = await projectRoot(cwd ?? process.cwd());
-      const packRoot = await resolveStartupRoot(root, undefined, options.legacyDataDirs);
       const { url: cloudUrl, user } = cloud.ready();
-      const { shared: before, remote: legacyRemote } = await earlierOrLegacy(root, user.id, cloudUrl, context.signal);
+      const before = await earlier(root, user.id, cloudUrl);
       const target = gameId ? await existingGame(gameId, context.signal) : undefined;
-      const built = await ensurePlayable(home, catalog, packRoot, context, { rebuild: true, install: false });
-      const contents = await gameContents(packRoot, built?.web);
+      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true, install: false });
+      const contents = await gameContents(root, built?.web);
       if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
       const temporary = await createArchiveTempDir(home, "share-");
       let made: string | undefined;
       try {
-        let game = target ?? legacyRemote ?? (before ? await cloud.game(before.gameId, context.signal) : undefined);
+        let game = target ?? (before ? await cloud.game(before.gameId, context.signal) : undefined);
         const sameBefore = before && game && before.gameId === game.id ? before : undefined;
         const again = !!game;
-        const make = async () => cloud.createGame(about.title ?? (await gameTitle(root, packRoot)), about.description ?? "", context.signal);
+        const make = async () => cloud.createGame(about.title ?? (await gameTitle(root)), about.description ?? "", context.signal);
         // A game with the SDK's manifest names itself in it, so the game is made before it is packed.
         const sdk = contents.files.some((entry) => entry.path === "manifest.json");
         if (!game && sdk) made = (game = await make()).id;
@@ -345,9 +262,8 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
           replaced["manifest.json"] = (await sharedManifest(contents.folder, { id: game!.id, cloudUrl, gamesUrl: gameService(config.get("games.url").value, cloudUrl), pageUrl: game!.pageUrl }, register))!;
         }
         // The cover goes where the cloud looks for it; without one (or a browser to draw it) the game still shares.
-        const coverFile = (await shareCover(root)) ?? (packRoot !== root ? await shareCover(packRoot) : undefined);
-        const coverBase = coverFile && isInsidePath(packRoot, coverFile) ? packRoot : root;
-        const coverRelative = coverFile ? relativePath(coverBase, coverFile) : undefined;
+        const coverFile = await shareCover(root);
+        const coverRelative = coverFile ? relativePath(root, coverFile) : undefined;
         const converted = coverFile ? await coverWebp(coverFile, context.signal, coverRelative) : undefined;
         const cover = converted?.webp;
         const coverWarning = converted?.warning;
@@ -388,7 +304,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
           // If another registered project on this computer still pointed at this game, unlink it so this project owns updates now.
           const resolvedRoot = path.resolve(root);
           for (const project of await ProjectRegistry.for(home).list()) {
-            if ((project.missing && !existsSync(project.root)) || path.resolve(project.root) === resolvedRoot) continue;
+            if (project.missing || path.resolve(project.root) === resolvedRoot) continue;
             const linked = await earlier(project.root, user.id, cloudUrl).catch(() => undefined);
             if (linked?.gameId === shared.id) await rm(stateFile(project.root), { force: true }).catch(() => {});
           }
@@ -410,10 +326,10 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
     });
 
     /** The game this project shared from this account, for unshare. */
-    const sharedGame = async (cwd: string | undefined, signal?: AbortSignal) => {
+    const sharedGame = async (cwd: string | undefined) => {
       const root = await projectRoot(cwd ?? process.cwd());
       const { url, user } = cloud.ready();
-      const { shared: before } = await earlierOrLegacy(root, user.id, url, signal);
+      const before = await earlier(root, user.id, url);
       if (!before) throw new EngineError("not_found", "This project hasn't been shared from this account.", { next: "omg share publish" });
       return { root, before };
     };
@@ -438,18 +354,15 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
     /** The shared game `share edit`, `share rename` and `unshare` act on: named by its id from anywhere, else this project's. */
     const sharedTarget = async (game: string | undefined, cwd: string | undefined, signal: AbortSignal | undefined): Promise<{ root?: string; gameId: string; title: string; url: string; name?: string }> => {
       if (!game) {
-        const { root, before } = await sharedGame(cwd, signal);
+        const { root, before } = await sharedGame(cwd);
         return { root, gameId: before.gameId, title: before.title, url: before.url, ...(before.name ? { name: before.name } : {}) };
       }
       const { url, user } = cloud.ready();
-      const { found: local, registeredRoots } = await registeredSharedProjects(user.id, url);
+      const local = await sharedProjects(user.id, url);
       const hit = local.get(game);
       if (hit) return { root: hit.root, gameId: game, title: hit.shared.title, url: hit.shared.url, ...(hit.shared.name ? { name: hit.shared.name } : {}) };
       const listed = (await myGames(signal)).find((each) => each.id === game);
       if (!listed) throw new EngineError("not_found", `You have no shared game ${game}.`, { next: "omg share list" });
-      await attachLegacySharedProjects(local, registeredRoots, user.id, url, [listed]);
-      const legacyHit = local.get(game);
-      if (legacyHit) return { root: legacyHit.root, gameId: game, title: listed.title, url: listed.pageUrl ?? listed.playUrl, ...(listed.name ? { name: listed.name } : {}) };
       return { gameId: game, title: listed.title, url: listed.pageUrl ?? listed.playUrl, ...(listed.name ? { name: listed.name } : {}) };
     };
 
@@ -612,8 +525,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
         input: Type.Object({}),
         async run(_input, context) {
           const { url, user } = cloud.ready();
-          const [games, { found: local, registeredRoots }] = await Promise.all([myGames(context.signal), registeredSharedProjects(user.id, url)]);
-          await attachLegacySharedProjects(local, registeredRoots, user.id, url, games);
+          const [games, local] = await Promise.all([myGames(context.signal), sharedProjects(user.id, url)]);
           await backfillLocalShares(local, games);
           const shares = games
             .map((game) => ({
@@ -651,8 +563,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
           const autoOnly = input.autoOnly !== false;
           const filterIds = input.gameIds?.length ? new Set(input.gameIds) : undefined;
           const { url: cloudUrl, user } = cloud.ready();
-          const [games, { found: local, registeredRoots }] = await Promise.all([myGames(context.signal), registeredSharedProjects(user.id, cloudUrl)]);
-          await attachLegacySharedProjects(local, registeredRoots, user.id, cloudUrl, games);
+          const [games, local] = await Promise.all([myGames(context.signal), sharedProjects(user.id, cloudUrl)]);
           await backfillLocalShares(local, games);
           const degraded = games.filter((game) => game.deploymentStatus === "degraded" && (!filterIds || filterIds.has(game.id)));
           const repaired: { gameId: string; title: string; deploymentId: string; url: string; playUrl: string; project: string }[] = [];
@@ -669,13 +580,12 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
               continue;
             }
             const root = matched.root;
-            const packRoot = await resolveStartupRoot(root, matched.startupDirectory, options.legacyDataDirs);
             try {
               let contents: GameContents;
               let unmodifiedByMtime = false;
               if (autoOnly) {
                 try {
-                  contents = await gameContents(packRoot, await webBuildOf(home, catalog, packRoot));
+                  contents = await gameContents(root, await webBuildOf(home, catalog, root));
                 } catch (cause) {
                   if (cause instanceof EngineError && cause.code === "invalid_input" && /no index\.html/i.test(cause.message)) {
                     needsConfirmation.push({ gameId: game.id, title: game.title, project: root, reason: "unbuilt" });
@@ -688,9 +598,7 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
                   continue;
                 }
                 const sharedAtMs = Date.parse(matched.shared.sharedAt);
-                const latestPackMtime = await latestProjectMtimeMs(packRoot, contents);
-                const latestRootMtime = packRoot !== root && contents.source === "build" ? await latestProjectMtimeMs(root, contents) : 0;
-                const latestMtime = Math.max(latestPackMtime, latestRootMtime);
+                const latestMtime = await latestProjectMtimeMs(root, contents);
                 unmodifiedByMtime = Number.isFinite(sharedAtMs) && sharedAtMs > 0 && latestMtime <= sharedAtMs + 5_000;
                 if (!unmodifiedByMtime && (!game.artifactSha256 || contents.bytes > 25 * 1024 * 1024)) {
                   needsConfirmation.push({ gameId: game.id, title: game.title, project: root, reason: "modified" });
@@ -698,8 +606,8 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
                 }
               } else {
                 context.progress(`Building ${game.title}`);
-                const built = await ensurePlayable(home, catalog, packRoot, context, { rebuild: true });
-                contents = await gameContents(packRoot, built?.web);
+                const built = await ensurePlayable(home, catalog, root, context, { rebuild: true });
+                contents = await gameContents(root, built?.web);
                 if (contents.source === "unbuilt") {
                   throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
                 }
@@ -732,9 +640,8 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
                     register,
                   ))!;
                 }
-                const coverFile = (await shareCover(root)) ?? (packRoot !== root ? await shareCover(packRoot) : undefined);
-                const coverBase = coverFile && isInsidePath(packRoot, coverFile) ? packRoot : root;
-                const coverRelative = coverFile ? relativePath(coverBase, coverFile) : undefined;
+                const coverFile = await shareCover(root);
+                const coverRelative = coverFile ? relativePath(root, coverFile) : undefined;
                 let cover: Buffer | undefined;
                 if (autoOnly) {
                   if (coverFile) cover = (await coverWebp(coverFile, context.signal, coverRelative, { allowBrowser: false })).webp;
@@ -880,10 +787,9 @@ export function shareModule(options: { fetch?: typeof fetch; legacyDataDirs?: re
           try {
             if (mine) {
               const { url, user } = cloud.ready();
-              const [fetchedProfile, registered] = await Promise.all([cloud.myProfile(context.signal), registeredSharedProjects(user.id, url)]);
+              const [fetchedProfile, registered] = await Promise.all([cloud.myProfile(context.signal), sharedProjects(user.id, url)]);
               profile = fetchedProfile;
-              local = registered.found;
-              await attachLegacySharedProjects(local, registered.registeredRoots, user.id, url, profile.games);
+              local = registered;
               await backfillLocalShares(local, profile.games);
             } else {
               profile = await cloud.author(input.id!, context.signal);
