@@ -2751,11 +2751,9 @@ export default {
     pupBark: "woof!",
   },
   whatsNew: {
-    title: "What's new in OhMyGame",
-    titleVersion: "What's new in v{{version}}",
+    title: "What's new in this update",
     fullChangelog: "Full changelog",
     dismiss: "Got it",
-    moreVersions: "Showing highlights from the latest 3 releases. Open the full changelog to see earlier changes.",
     updatedToast: "Updated to OhMyGame v{{version}}",
     viewChanges: "View changes",
   },

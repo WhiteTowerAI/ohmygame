@@ -87,7 +87,7 @@ progress phases through `omg status`, pins target versions with
 `--expected-version`, swaps in the new package once no chat or generation is
 running, and starts the engine again (`--download` only fetches it). Packaged
 builds also bundle `release-notes.json` (built from `CHANGELOG.md` and
-`packages/engine/src/update/highlights.json`), served offline to every frontend
+`CHANGELOG.zh-CN.md`), served offline to every frontend
 via `omg release notes` (`--since`, `--limit`, `--details`) and surfaced once
 per upgrade in the local web UI's What's New dialog. On macOS, updates stage and swap
 `OhMyGame.app` on its own volume (including APFS external drives), verify
