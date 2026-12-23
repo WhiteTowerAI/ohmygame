@@ -582,3 +582,7 @@ Desktop drags and pastes hand real disk paths directly to the engine without HTT
 ### Native desktop menu language follows the web UI's `omg.lang` choice (2026-12-18)
 
 The desktop shell reads the OS locale at startup for the initial native menu bar, and whenever the user switches language in the web UI (`apps/web/src/i18n.ts`), it notifies the shell (`set_menu_language`) to rebuild native macOS menu labels to match the active language (`en` / `zh-CN`).
+
+### Desktop shell suppresses browser context menus on blank chrome while preserving inputs and active selections (2026-12-23)
+
+In Tauri desktop windows (`page_window`), `apps/desktop/src/context-menu.js` runs in the main frame and prevents the WebView's default `Back / Reload / Inspect Element / AutoFill` menu on blank areas, buttons, and unselected text, while allowing custom in-app context menus (`event.defaultPrevented`), editable controls (`<textarea>`, text `<input>`, `isContentEditable`), and active text selections (snapshotted at `mousedown` so macOS smart-word-selection on right-click does not open browser menus on unselected words). Disabling WebView context menus natively would strip OS editing/spellcheck/Look Up menus, while suppressing them in `apps/web` would interfere with ordinary browser tabs; DevTools remains available from the View menu and `⌥⌘I` / `Ctrl+Shift+I`.
