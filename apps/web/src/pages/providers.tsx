@@ -450,7 +450,7 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
         ].join(" · ")
       : billing?.payment_issue
         ? paymentIssueStatusLabel(billing.payment_issue.status)
-        : billing?.state === "activating" || billing?.fulfillment?.state === "pending"
+        : billing?.state === "activating"
           ? t("settings.account.activatingGeneric")
           : billing?.paused
             ? t("settings.account.paused", { plan: billing.paused.plan_name })
@@ -604,7 +604,7 @@ function OhMyGameProviderDetail() {
 
   const usdBucket = includedUsdBucket(quotas);
   const remaining = usdBucket ? usdBucketAmounts(usdBucket).remainingUsd : undefined;
-  const activating = billing?.state === "activating" || billing?.fulfillment?.state === "pending";
+  const activating = billing?.state === "activating";
   const suspended = billing?.account_status === "suspended";
   const subTitle = suspended
     ? t("settings.account.suspended")

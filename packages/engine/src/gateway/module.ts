@@ -54,7 +54,7 @@ function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefi
     if (current.managed_by === "admin") return `${parts.join(" · ")}.`;
     return `${parts.join(" · ")}. Manage at ${dashboardUrl}/billing.`;
   }
-  if (state === "activating" || billing.fulfillment?.state === "pending") {
+  if (state === "activating") {
     return "Activating your subscription. Refresh in a moment.";
   }
   if (paymentIssue) return `${paymentIssue.plan_name} needs payment (${paymentIssue.status}). Manage at ${dashboardUrl}/billing.`;

@@ -146,7 +146,7 @@ export function PlansDialogHost() {
   const paymentIssue = billing?.payment_issue ?? null;
   const paused = billing?.paused ?? null;
   const suspended = billing?.account_status === "suspended";
-  const activating = billing?.state === "activating" || billing?.fulfillment?.state === "pending";
+  const activating = billing?.state === "activating";
   const pendingChange = current?.pending_change ?? null;
 
   const tiers = useMemo(

@@ -218,7 +218,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
 
   const current = billing?.current ?? null;
   const granted = current?.managed_by === "admin";
-  const activating = billing?.state === "activating" || billing?.fulfillment?.state === "pending";
+  const activating = billing?.state === "activating";
   const paymentIssue = billing?.payment_issue ?? null;
   const paused = billing?.paused ?? null;
   const pendingChange = current?.pending_change ?? null;
