@@ -1768,7 +1768,7 @@ export default {
     exportScopeAgentHint: "Only the agent's replies and proposed plans.",
     exportFormat: "Format",
     exportMarkdown: "Markdown (.md)",
-    exportMarkdownHint: "Readable transcript with tool details, errors, and token usage.",
+    exportMarkdownHint: "Readable Markdown document for sharing or review.",
     exportJson: "JSON (.json)",
     exportJsonHint: "Structured transcript for scripts, metrics, and post-mortem review.",
     exportIncludeFolded: "Include earlier retried or edited attempts",

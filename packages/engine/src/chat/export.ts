@@ -512,6 +512,17 @@ export function renderChatMarkdown(
     `- **Time range**: ${formatIsoTime(chat.createdAt)} → ${formatIsoTime(chat.updatedAt)}`,
   ];
 
+  const agentAndModelLines: string[] = [
+    `- **Agents**: ${summary.agents.map((agent) => agent.title).join(", ")}`,
+    ...(summary.models.length
+      ? [
+          `- **Models**: ${summary.models
+            .map((model) => (model.provider ? `\`${model.id}\` (provider: \`${model.provider}\`)` : `\`${model.id}\``))
+            .join(", ")}`,
+        ]
+      : []),
+  ];
+
   if (scope === "all") {
     const summaryBits: string[] = [
       `${summary.turns} ${summary.turns === 1 ? "turn" : "turns"}`,
@@ -523,14 +534,7 @@ export function renderChatMarkdown(
     ];
     metaLines.push(
       `- **Permission mode**: \`${chat.permission}\``,
-      `- **Agents**: ${summary.agents.map((agent) => agent.title).join(", ")}`,
-      ...(summary.models.length
-        ? [
-            `- **Models**: ${summary.models
-              .map((model) => (model.provider ? `\`${model.id}\` (provider: \`${model.provider}\`)` : `\`${model.id}\``))
-              .join(", ")}`,
-          ]
-        : []),
+      ...agentAndModelLines,
       `- **Overview**: ${summaryBits.join(" · ")}`,
       ...(summary.usage ? [`- **Token usage**: ${describeUsage(summary.usage)} (${summary.usage.turns} ${summary.usage.turns === 1 ? "turn" : "turns"} reported)`] : []),
       ...(summary.latestContext
@@ -545,16 +549,7 @@ export function renderChatMarkdown(
   } else if (scope === "user") {
     metaLines.push(`- **Messages**: ${visibleItems.length}`);
   } else {
-    metaLines.push(
-      `- **Agents**: ${summary.agents.map((agent) => agent.title).join(", ")}`,
-      ...(summary.models.length
-        ? [
-            `- **Models**: ${summary.models
-              .map((model) => (model.provider ? `\`${model.id}\` (provider: \`${model.provider}\`)` : `\`${model.id}\``))
-              .join(", ")}`,
-          ]
-        : []),
-    );
+    metaLines.push(...agentAndModelLines);
   }
 
   const sections: string[] = [`# ${title}`, "", ...metaLines];
@@ -589,22 +584,17 @@ export function renderChatMarkdown(
 
   let turnNumber = 0;
   let foldedTurnNumber = 0;
-  let inFoldedBlock = false;
 
   for (const item of visibleItems) {
     const isFolded = folded.has(item.id);
     if (item.kind === "user" && !item.steered) {
       if (isFolded) {
         foldedTurnNumber++;
-        inFoldedBlock = true;
         sections.push("", "---", "", `## Earlier attempt #${foldedTurnNumber} (rewound) · ${formatIsoTime(item.at)}`);
       } else {
         turnNumber++;
-        inFoldedBlock = false;
         sections.push("", "---", "", `## Turn ${turnNumber} · ${formatIsoTime(item.at)}`);
       }
-    } else if (!isFolded && inFoldedBlock) {
-      inFoldedBlock = false;
     }
 
     const rendered = renderItemMarkdown(item, titleOf(speakerOf(item.id)), titleOf);

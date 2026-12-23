@@ -55,7 +55,7 @@ import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
-import { ChatExportDialog, type ChatExportTarget } from "./chat-history.tsx";
+import { ChatExportDialog, type ChatExportTarget, currentExportTarget } from "./chat-history.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -1254,11 +1254,8 @@ function Workspace({
               keywords: t("commandMenu.keywords.exportChat"),
               icon: <Download size={16} />,
               run: () => {
-                const id = chat.current;
-                if (!id) return;
-                const currentChat = chat.chats?.find((item) => item.id === id);
-                const hasFolded = chat.itemsStore.getStructureSnapshot().some((item) => item.kind === "rewound");
-                setExportChatTarget({ id, title: currentChat?.title || t("chat.newConversation"), hasFolded });
+                const target = currentExportTarget(chat);
+                if (target) setExportChatTarget(target);
               },
             },
           ]

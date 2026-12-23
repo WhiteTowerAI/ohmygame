@@ -24,6 +24,15 @@ export interface ChatExportTarget {
   hasFolded?: boolean;
 }
 
+/** Builds an export target for the currently open chat, including whether it has folded/rewound turns. */
+export function currentExportTarget(state: ChatState): ChatExportTarget | undefined {
+  const id = state.current;
+  if (!id) return undefined;
+  const currentChat = state.chats?.find((chat) => chat.id === id);
+  const hasFolded = state.itemsStore.getStructureSnapshot().some((item) => item.kind === "rewound");
+  return { id, title: currentChat ? titleOf(currentChat) : t("chat.newConversation"), hasFolded };
+}
+
 export function ChatHistory({ state }: { state: ChatState }) {
   const chats = state.chats ?? [];
   const [open, setOpen] = useState(false);
@@ -265,11 +274,9 @@ export function ChatHistory({ state }: { state: ChatState }) {
                   type="button"
                   className="conversation-archive-link"
                   onClick={() => {
-                    const currentId = state.current!;
-                    const currentChat = chats.find((chat) => chat.id === currentId);
-                    const hasFolded = state.itemsStore.getStructureSnapshot().some((item) => item.kind === "rewound");
+                    const target = currentExportTarget(state);
                     close();
-                    setExporting({ id: currentId, title: currentChat ? titleOf(currentChat) : t("chat.newConversation"), hasFolded });
+                    if (target) setExporting(target);
                   }}
                 >
                   <Download size="sm" />

@@ -1769,7 +1769,7 @@ const zhCN: typeof en = {
     exportScopeAgentHint: "只导出 Agent 的回复与计划方案。",
     exportFormat: "导出格式",
     exportMarkdown: "Markdown (.md)",
-    exportMarkdownHint: "适合直接阅读或分享，包含工具详情、错误与 Token 用量。",
+    exportMarkdownHint: "适合直接阅读、分享或归档的 Markdown 文档。",
     exportJson: "JSON (.json)",
     exportJsonHint: "保留完整结构化数据，方便脚本分析与复盘。",
     exportIncludeFolded: "包含已重试或编辑折叠的历史轮次",
