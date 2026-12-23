@@ -259,9 +259,11 @@ omg config set search.customName Ateve
 omg config set search.provider custom
 ```
 
-For a server requiring a bearer token, set the custom key locally. In Bash,
-read it without echoing or saving the literal value in shell history. Run this
-only on a trusted machine because the value is passed as a process argument.
+For a server requiring a bearer token (for Ateve, create a free key with
+1,000 daily requests at <https://ateve.ai/keys>), set the custom key locally.
+In Bash, read it without echoing or saving the literal value in shell history.
+Run this only on a trusted machine because the value is passed as a process
+argument.
 
 ```bash
 read -rs -p 'Search key: ' search_key
