@@ -407,7 +407,8 @@ export interface PlanChangePreview {
   effective_at: string;
   new_quota_usd: number;
   resets_cycle: boolean;
-  quote_token?: string;
+  /** Sent back with the change: Cloud applies only what was previewed. */
+  quote_token: string;
 }
 
 export interface AccountCatalog {

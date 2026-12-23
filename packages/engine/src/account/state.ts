@@ -202,7 +202,7 @@ export class AccountState {
 
   async applyChange(
     planKey: string,
-    options: { quoteToken?: string; signal?: AbortSignal; notifyCatalogStale?: boolean } = {},
+    options: { quoteToken: string; signal?: AbortSignal; notifyCatalogStale?: boolean },
   ): Promise<AccountBilling> {
     const key = this.#scopeKey();
     const generation = this.#generation;

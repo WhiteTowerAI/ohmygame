@@ -502,11 +502,8 @@ export async function previewPlanChange(planKey: string): Promise<PlanChangePrev
   return result.data as PlanChangePreview;
 }
 
-export async function applyPlanChange(planKey: string, quoteToken?: string): Promise<AccountBilling> {
-  const result = await engine.run("account_plan_change", {
-    plan: planKey,
-    ...(quoteToken ? { quoteToken } : {}),
-  });
+export async function applyPlanChange(planKey: string, quoteToken: string): Promise<AccountBilling> {
+  const result = await engine.run("account_plan_change", { plan: planKey, quoteToken });
   const data = result.data as { billing: AccountBilling; quotas?: AccountQuotas; dashboardUrl?: string };
   setState({
     billing: data.billing,

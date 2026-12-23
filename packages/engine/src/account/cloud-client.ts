@@ -461,16 +461,13 @@ export class CloudClient {
   }
 
   /** `PUT /api/v1/billing/change`. */
-  async applyChange(planKey: string, options: { quoteToken?: string; signal?: AbortSignal } = {}): Promise<AccountBilling> {
+  async applyChange(planKey: string, options: { quoteToken: string; signal?: AbortSignal }): Promise<AccountBilling> {
     const response = await this.requestAuthed(
       "/api/v1/billing/change",
       {
         method: "PUT",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          plan_key: planKey,
-          ...(options.quoteToken ? { quote_token: options.quoteToken } : {}),
-        }),
+        body: JSON.stringify({ plan_key: planKey, quote_token: options.quoteToken }),
       },
       options.signal,
     );

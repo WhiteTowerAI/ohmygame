@@ -710,7 +710,8 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
     // Only a single fresh quota read happens on plan change (no duplicate background fetch).
     expect(cloud.quotaReads - quotasBeforeUpgrade).toBe(1);
 
-    const downgraded = await client().run("account_plan_change", { plan: "plus" });
+    await expect(client().run("account_plan_change", { plan: "plus" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    const downgraded = await client().run("account_plan_change", { plan: "plus", quoteToken: "qt_pro_to_plus" });
     expect((downgraded.data as { billing: { current: { pending_change: { plan_key: string } | null } } }).billing.current.pending_change?.plan_key).toBe("plus");
 
     const canceled = await client().run("account_plan_change_cancel", {});
@@ -1212,7 +1213,7 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     try {
       const slowRead = seqState.getBilling({ fresh: true });
       await new Promise((resolve) => setTimeout(resolve, 20));
-      await seqState.applyChange("pro");
+      await seqState.applyChange("pro", { quoteToken: "qt_plus_to_pro" });
       expect(seqState.cachedBilling()?.current?.plan_key).toBe("pro");
       releaseSlowBilling?.();
       await slowRead;

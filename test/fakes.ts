@@ -701,7 +701,10 @@ export async function fakeCloud(): Promise<FakeCloud> {
       if (!target || !fake.billing.current) {
         return json(400, { error: { code: "plan_unavailable", message: "Plan change unavailable" } });
       }
-      if (parsed.quote_token && parsed.quote_token === "qt_stale") {
+      if (!parsed.quote_token) {
+        return json(400, { error: { code: "invalid_request", message: "quote_token from change-preview is required" } });
+      }
+      if (parsed.quote_token === "qt_stale") {
         return json(409, { error: { code: "quote_mismatch", message: "Quote expired; refresh preview." } });
       }
       const isUpgrade = target.price_minor > (fake.billing.current.price_minor ?? 0);

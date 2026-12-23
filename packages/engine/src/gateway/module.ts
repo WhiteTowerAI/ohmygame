@@ -248,7 +248,8 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
           preview.kind === "upgrade"
             ? `Upgrade from ${preview.current_plan_key} to ${preview.target_plan_name}${charge}; new quota ${money(preview.new_quota_usd)}.`
             : `Downgrade from ${preview.current_plan_key} to ${preview.target_plan_name} on ${formatIsoDate(preview.effective_at) ?? preview.effective_at}.`;
-        return { text, data: preview };
+        const apply = `omg account plan-change ${preview.target_plan_key} --quote-token ${preview.quote_token}`;
+        return { text: `${text}\nWithin 10 minutes, apply it with: ${apply}`, data: preview };
       },
     }),
 
@@ -262,11 +263,11 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
       positional: ["plan"],
       input: Type.Object({
         plan: Type.String({ minLength: 1, description: "Target plan key from `omg account plans`" }),
-        quoteToken: Type.Optional(Type.String({ minLength: 1, description: "Quote token returned by `omg account plan-change-preview`" })),
+        quoteToken: Type.String({ minLength: 1, description: "Quote token returned by `omg account plan-change-preview`" }),
       }),
       async run(input, context) {
         const billing = await accountState.applyChange(input.plan.trim(), {
-          ...(input.quoteToken ? { quoteToken: input.quoteToken } : {}),
+          quoteToken: input.quoteToken,
           signal: context.signal,
           notifyCatalogStale: false,
         });
