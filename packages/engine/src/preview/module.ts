@@ -17,9 +17,10 @@ import type { EngineModule } from "../core/module.ts";
 import { editedSince } from "../core/watch.ts";
 import { BROWSER_HELP, findBrowser } from "./browser.ts";
 import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-service.ts";
+import { editorCaches, isPreviewSourceFile } from "../project/contents.ts";
 import { DEFAULT_EXAMPLES_URL, exampleCatalog, exampleFolder } from "../project/examples.ts";
 import { projectRoot } from "../project/module.ts";
-import { chosenSkill } from "../project/paths.ts";
+import { chosenSkill, configuredDesignPathSync, normalizeProjectRelative, PROJECT_FILE } from "../project/paths.ts";
 import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
 import { ensurePlayable } from "../project/web.ts";
 import { isConsoleError, listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
@@ -47,8 +48,16 @@ interface Listening {
   url: string;
 }
 
-/** Not the game: the engine's and tools' own folders. A plugin's build lands in .ohmygame, so it can't loop. */
-const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules|dist|build|out)(?:[\\/]|$)/;
+interface PreviewWatchState {
+  handle: RootWatchHandle;
+  timer?: NodeJS.Timeout;
+  idleTimer?: NodeJS.Timeout;
+  files: Set<string>;
+  caches: Set<string>;
+  design?: string;
+  used: number;
+}
+
 const SETTLE_MS = 400;
 /** Cap on open preview HTTP servers / recursive watchers across long uptimes; oldest unused previews close first. */
 const MAX_PREVIEWS = 16;
@@ -70,7 +79,7 @@ export class Previews {
   readonly #registry: RootWatchRegistry;
   readonly #watchIdleMs: number;
   /** Each previewed project's folder, sharing a recursive OS watcher via `RootWatchRegistry` so a page showing the game can reload it. */
-  readonly #watchers = new Map<string, { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number }>();
+  readonly #watchers = new Map<string, PreviewWatchState>();
   readonly #onChange: (root: string, files: string[]) => void;
   /** A game's manifest.json as its preview serves it (game-service.ts), or undefined for as it is. */
   readonly #manifest: ((root: string, text: string) => Promise<string | undefined>) | undefined;
@@ -188,7 +197,7 @@ export class Previews {
     watching.handle.release();
   }
 
-  #armWatchIdle(root: string, state: { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number }): void {
+  #armWatchIdle(root: string, state: PreviewWatchState): void {
     if (this.#watchIdleMs <= 0) return;
     const remaining = this.#watchIdleMs - (Date.now() - state.used);
     if (remaining <= 0) {
@@ -213,16 +222,25 @@ export class Previews {
     }
     try {
       const edited = editedSince(root, { filesOnly: true });
-      const state: { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number } = {
+      const state: PreviewWatchState = {
         handle: { release: () => {} },
         files: new Set(),
+        caches: new Set(),
+        design: configuredDesignPathSync(root),
         used: Date.now(),
       };
       state.handle = this.#registry.acquire(root, {
         onEvent: (event, name) => {
-          if (!name || NOT_THE_GAME.test(name) || !edited(event, name)) return;
+          if (!name) return;
+          const normalized = normalizeProjectRelative(name);
+          if (!normalized) return;
+          if (normalized.toLowerCase() === PROJECT_FILE) {
+            state.design = configuredDesignPathSync(root);
+            return;
+          }
+          if (!isPreviewSourceFile(normalized, { caches: state.caches, design: state.design }) || !edited(event, name)) return;
           state.used = Date.now();
-          state.files.add(name.split("\\").join("/"));
+          state.files.add(normalized);
           clearTimeout(state.timer);
           state.timer = setTimeout(() => {
             const files = [...state.files].sort().slice(0, 20);
@@ -236,6 +254,12 @@ export class Previews {
       });
       this.#watchers.set(root, state);
       this.#armWatchIdle(root, state);
+      void editorCaches(root)
+        .then((found) => {
+          if (this.#watchers.get(root) !== state) return;
+          for (const folder of found) state.caches.add(folder);
+        })
+        .catch(() => {});
     } catch {
       // Not watchable (a network drive): the page's reload button still works.
     }
