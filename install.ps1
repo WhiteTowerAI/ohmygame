@@ -59,7 +59,11 @@ function Stop-Running {
   # It exits 3 when no engine is running. That is fine here, and with no exit at the end that code would be the
   # script's, and under irm | iex it would stay in the person's session.
   $global:LASTEXITCODE = 0
-  $running = @(Get-Process | Where-Object { $_.Path -and ($_.Path.StartsWith("$Data\", "OrdinalIgnoreCase") -or $_.Path.StartsWith("$Old\", "OrdinalIgnoreCase")) })
+  $running = @(Get-Process | Where-Object {
+    # A process can exit between reads of Path.
+    $processPath = $_.Path
+    $processPath -and ($processPath.StartsWith("$Data\", "OrdinalIgnoreCase") -or $processPath.StartsWith("$Old\", "OrdinalIgnoreCase"))
+  })
   $running | Stop-Process -Force -ErrorAction SilentlyContinue
   $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
 }
