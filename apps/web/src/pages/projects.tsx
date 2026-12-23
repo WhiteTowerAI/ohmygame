@@ -9,7 +9,7 @@ import { ago, engine, isGameProject, onNewEvents, prepareProjectExport, type Pro
 import { formatBytes } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
-import { cachedProjectCount, follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
+import { cachedProjectCount, follow, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
@@ -93,7 +93,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const page = useListPage(shown?.length ?? 0, { keepAs: "projects-list" });
   const selection = useProjectsSelection(shown ?? []);
   return (
-    <PageFrame active="projects">
+    <>
       {/* As OhMyGame's: a folder or ZIP dropped anywhere on the page opens the from-file dialog with it. */}
       <div
         ref={regionRef}
@@ -235,7 +235,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
       {selection.bar}
       {selection.dialogs}
       {importing && projects && projectsFolder && <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} dropped={importing.sources} onClose={() => setImporting(false)} />}
-    </PageFrame>
+    </>
   );
 }
 

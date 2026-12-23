@@ -49,8 +49,12 @@ export interface ProjectListing extends ProjectRecord {
   missing: boolean;
   /** The picture ohmygame.json names (`omg project cover`), else the last screenshot of the latest playtest, else the most recent image on its canvas. */
   cover?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `cover`, matching `/v1/files`'s `?v=` immutable cache check. */
+  coverVersion?: string;
   /** The picture ohmygame.json names as its icon (`omg project icon`); the sidebar shows it before the cover. */
   icon?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `icon`, matching `/v1/files`'s `?v=` immutable cache check. */
+  iconVersion?: string;
   /** The library icon and background it chose (`omg project icon --symbol`), shown where it has no picture. */
   symbol?: { icon?: string; tone?: number };
   /** It makes a plugin: its ohmygame.json names the plugin's folder (a plugin project, `omg new --kind plugin`). */
@@ -257,6 +261,10 @@ export class ProjectRegistry {
           ? undefined
           : ((await chosenCover(record.root, settings)) ?? (kind !== "game" ? undefined : ((await latestShot(record.root)) ?? (await latestCanvasCover(record.root)))));
         const icon = missing ? undefined : await chosenIcon(record.root, settings);
+        const [coverVersion, iconVersion] =
+          icon && icon === cover
+            ? await pictureVersion(cover).then((version) => [version, version] as const)
+            : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
         const symbol = missing ? undefined : await chosenSymbol(record.root, settings);
         const pluginInfo = pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
         const skillInfo = skillFolder ? readSkillInfo(skillFolder, settings) : undefined;
@@ -267,7 +275,9 @@ export class ProjectRegistry {
           ...(title ? { title } : {}),
           missing,
           ...(cover ? { cover } : {}),
+          ...(coverVersion ? { coverVersion } : {}),
           ...(icon ? { icon } : {}),
+          ...(iconVersion ? { iconVersion } : {}),
           ...(symbol ? { symbol } : {}),
           ...(plugin ? { plugin: true as const } : {}),
           ...(pluginInfo ? { pluginInfo } : {}),
@@ -312,6 +322,12 @@ export class ProjectRegistry {
     if (gone.length) await this.#save(records);
     return gone.length;
   }
+}
+
+async function pictureVersion(file: string | undefined): Promise<string | undefined> {
+  if (!file) return undefined;
+  const info = await stat(file).catch(() => undefined);
+  return info?.isFile() ? `${Math.trunc(info.mtimeMs)}-${info.size}` : undefined;
 }
 
 const PLAYTEST_SHOT = /^(\d+)(?:-p(\d+))?\.(jpe?g|png)$/i;

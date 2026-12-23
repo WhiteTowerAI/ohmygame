@@ -17,7 +17,7 @@ import { ChevronLeft, ChevronRight, CirclePlus, ExternalLink, FileText, FolderOp
 import { GameIcon } from "../game-icon.tsx";
 import { Markdown } from "../markdown.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageFrame, PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { PageHeader, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading, SearchInput, SegmentedControl, Select, Switch, Tabs, useConfirm } from "../ui/index.ts";
 import { startProject } from "./new-game.tsx";
 import { AddSkill, localizedText, type Market, type MarketCollection, searchableWords, SkillDiscover, type Target } from "./skill-discover.tsx";
@@ -658,7 +658,7 @@ export function Skills() {
 
   const split = tab === "installed" && !!listed && (globalEntries.length > 0 || projects.length > 0 || bundled.length > 0);
   return (
-    <PageFrame active="skills">
+    <>
       <section className={`skills-page plugins-page page-wide${split ? " is-split" : ""}`}>
         <PageHeader
           title={t("skills.title")}
@@ -728,7 +728,7 @@ export function Skills() {
         )}
       </section>
       {adding === "github" || adding === "computer" ? <AddSkill from={adding} projects={projectList} onClose={() => setAdding(undefined)} onInstalled={(name, target) => void installedHere(name, target)} /> : null}
-    </PageFrame>
+    </>
   );
 }
 
