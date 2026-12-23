@@ -6,14 +6,15 @@ import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
 import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
-import { defineEntry } from "../core/entry.ts";
+import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { expandTilde, nameProblem } from "../core/relative.ts";
 import { imageExtension } from "../image/picture.ts";
 import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
-import { chosenDesign } from "../project/paths.ts";
+import { chosenDesign, chosenTitle } from "../project/paths.ts";
 import { isOwnModel } from "../gateway/module.ts";
 import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, piProviderHasModels, readDisabledProviders } from "../providers/custom.ts";
 import { mediaUsageRows } from "../generate/usage.ts";
@@ -34,6 +35,7 @@ import { pluginFolders } from "./agents.ts";
 import { installedPlugins } from "../plugins/manifest.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
+import { exportChat } from "./export.ts";
 import { mcpToolName, permissionOf } from "./permissions.ts";
 import { DAY_MS, isSkillLabPanel, mediaFileStat, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
@@ -362,6 +364,26 @@ export function cutoffOf(before: string, now = Date.now()): number {
   if (!Number.isFinite(time)) throw new EngineError("invalid_input", `${before} isn't a date.`);
   if (time > now) throw new EngineError("invalid_input", `${before} is in the future.`);
   return time;
+}
+
+/** Materializes a chat's current items (including in-flight streaming agent text, live helper progress, and existing media files). */
+function snapshotChatItems(chat: Chat) {
+  return [...chat.items.values()].map((item) => {
+    if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
+    if (item.kind === "tool") {
+      const liveProgress = item.status === "running" ? chat.turn?.helperProgress.get(item.id) : undefined;
+      let next = item;
+      if (item.files?.length) {
+        const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
+        if (existing.length !== item.files.length) {
+          const { files: _dropped, ...rest } = item;
+          next = existing.length ? { ...rest, files: existing } : rest;
+        }
+      }
+      return liveProgress ? { ...next, helperProgress: liveProgress } : next;
+    }
+    return item;
+  });
 }
 
 const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Which chat; the project's latest by default (see `omg chat list`)" }));
@@ -1299,22 +1321,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chat = await named(call.cwd, input.chat);
           const agent = titleOf(chat.meta.agent);
           const said = speakers(chat.items.values(), chat.meta.agent);
-          const items = [...chat.items.values()].map((item) => {
-            if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
-            if (item.kind === "tool") {
-              const liveProgress = item.status === "running" ? chat.turn?.helperProgress.get(item.id) : undefined;
-              let next = item;
-              if (item.files?.length) {
-                const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
-                if (existing.length !== item.files.length) {
-                  const { files: _dropped, ...rest } = item;
-                  next = existing.length ? { ...rest, files: existing } : rest;
-                }
-              }
-              return liveProgress ? { ...next, helperProgress: liveProgress } : next;
-            }
-            return item;
-          });
+          const items = snapshotChatItems(chat);
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
           // What a chat went back from is left out of the text; `data.items` has it, `data.folded` says which.
           const folded = foldedItems(items);
@@ -1323,6 +1330,57 @@ export function chatModule(options: ChatOptions): EngineModule {
           const scheduled = later.list(chat.project, chat.meta.id);
           const foot = [...queued, ...scheduled.map(describeLater), ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
           return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, titleOf(said(item.id)), titleOf)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "chat_export",
+        command: ["chat", "export"],
+        agents: false,
+        summary: "Export a chat transcript as Markdown or JSON for review and sharing",
+        description:
+          "Exports a chat with timestamps, tool calls and results, errors, agents/models, and token/context usage, with secrets redacted. Defaults to Markdown printed to stdout; pass --format json for structured JSON, --include-folded to include earlier retried/edited branches in Markdown, or a file path to write directly to disk (local only, never overwriting an existing file).",
+        risk: "read",
+        scope: "project",
+        positional: ["file"],
+        input: Type.Object({
+          file: Type.Optional(Type.String({ minLength: 1, description: "Optional output file path (not replaced if it exists); prints to stdout when omitted" })),
+          chat: chatInput,
+          format: Type.Union([Type.Literal("markdown"), Type.Literal("json")], { default: "markdown", description: "Output format: markdown (default) or json" }),
+          includeFolded: Type.Boolean({ default: false, description: "Include folded attempts from earlier edits or retries in Markdown (JSON always keeps them)" }),
+        }),
+        async run(input, call) {
+          if (input.file) requireLocal(call);
+          const chat = await named(call.cwd, input.chat);
+          const projectTitle = await chosenTitle(chat.project).catch(() => undefined);
+          const projectName = projectTitle && projectTitle !== UNTITLED_PROJECT ? projectTitle : path.basename(chat.project);
+          const exported = exportChat({
+            chat: chat.summary(),
+            items: snapshotChatItems(chat),
+            projectName,
+            permission: permissionOf(chat.meta),
+            titleOf,
+            format: input.format,
+            includeFolded: input.includeFolded,
+          });
+          if (input.file) {
+            const out = path.resolve(call.cwd ?? process.cwd(), expandTilde(input.file));
+            const problem = nameProblem(path.basename(out));
+            if (problem) throw new EngineError("invalid_input", `${path.basename(out)} can't be a file name; ${problem}.`);
+            await mkdir(path.dirname(out), { recursive: true });
+            await writeFile(out, exported.content, { encoding: "utf8", flag: "wx" }).catch((cause: NodeJS.ErrnoException) => {
+              if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
+              throw cause;
+            });
+            return {
+              text: `Exported chat ${chat.meta.id} to ${out} (${exported.format}, ${formatBytes(exported.bytes)}).`,
+              data: { file: out, format: exported.format, filename: exported.filename, mimeType: exported.mimeType, bytes: exported.bytes, summary: exported.summary },
+              files: [out],
+            };
+          }
+          return {
+            text: exported.content,
+            data: exported,
+          };
         },
       }),
     );

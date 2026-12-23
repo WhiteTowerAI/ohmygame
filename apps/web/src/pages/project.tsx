@@ -55,6 +55,7 @@ import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
+import { ChatExportDialog, type ChatExportTarget } from "./chat-history.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -666,6 +667,7 @@ function Workspace({
 
   const [shareWanted, setShareWanted] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [exportChatTarget, setExportChatTarget] = useState<ChatExportTarget>();
   const assetImport = useAssetImport(project.root, loadAssets);
   // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
   const openCodeFile = useCallback((path: string) => {
@@ -1243,6 +1245,24 @@ function Workspace({
         icon: <MessageSquarePlus size={16} />,
         run: onNewRailChat,
       },
+      ...(chat.current
+        ? [
+            {
+              id: "project-export-chat",
+              group: t("commandMenu.chats"),
+              label: t("chat.export"),
+              keywords: t("commandMenu.keywords.exportChat"),
+              icon: <Download size={16} />,
+              run: () => {
+                const id = chat.current;
+                if (!id) return;
+                const currentChat = chat.chats?.find((item) => item.id === id);
+                const hasFolded = chat.itemsStore.getStructureSnapshot().some((item) => item.kind === "rewound");
+                setExportChatTarget({ id, title: currentChat?.title || t("chat.newConversation"), hasFolded });
+              },
+            },
+          ]
+        : []),
       ...chats.map((item, index) => ({
         id: `chat-${project.root}-${item.id}`,
         group: t("commandMenu.chats"),
@@ -1315,6 +1335,7 @@ function Workspace({
     panelCommandsKey,
     project.root,
     chat.chats,
+    chat.current,
     files,
     canOpenTerminal,
     openTerminal,
@@ -1473,6 +1494,13 @@ function Workspace({
           starredPlugins={projectPlugins.starred}
           onToggleStar={projectPlugins.toggleStar}
         />
+        {exportChatTarget ? (
+          <ChatExportDialog
+            target={exportChatTarget}
+            exportChat={(format, includeFolded) => chat.exportChat(exportChatTarget.id, format, includeFolded)}
+            onClose={() => setExportChatTarget(undefined)}
+          />
+        ) : null}
       </div>
     </Browse.Provider>
   );

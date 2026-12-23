@@ -3889,6 +3889,11 @@ a.project-row-open {
   margin-top: var(--space-3);
 }
 
+.conversation-export {
+  display: grid;
+  gap: var(--space-3);
+}
+
 /* The picture viewer (image-viewer.tsx): the picture as large as fits, the crop box and grid lines over it, as
    OhMyGame's canvas crop (asset-inline-crop), and a row of actions under it. */
 .image-viewer {

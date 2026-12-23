@@ -1708,6 +1708,18 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-large", "--effort", "high"])).toMatchObject({ code: 0, stdout: "Fake agent: Effort: high" });
     expect(run({ home, cwd: game }, ["chat", "send", "what effort now"]).stdout).toBe("Fake agent: Effort: high");
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-small"]).stdout).toBe("Fake agent: Effort: its own");
+    // Export the conversation as Markdown (default), structured JSON, and directly to a file on disk.
+    const exportedMd = run({ home, cwd: game }, ["chat", "export"]);
+    expect(exportedMd.code).toBe(0);
+    expect(exportedMd.stdout).toContain("# use a tool");
+    expect(exportedMd.stdout).toContain("Ran omg status");
+    const exportedJson = run({ home, cwd: game }, ["chat", "export", "--format", "json"]);
+    expect(exportedJson.code).toBe(0);
+    expect(JSON.parse(exportedJson.stdout)).toMatchObject({ version: 1, summary: { turns: expect.any(Number), toolCalls: expect.any(Number) } });
+    const exportPath = path.join(game, "transcript.md");
+    expect(run({ home, cwd: game }, ["chat", "export", exportPath])).toMatchObject({ code: 0, stdout: expect.stringContaining(exportPath) });
+    expect(readFileSync(exportPath, "utf8").trimEnd()).toBe(exportedMd.stdout);
+    expect(run({ home, cwd: game }, ["chat", "export", exportPath])).toMatchObject({ code: 1, stderr: expect.stringContaining("already there") });
     // Any file goes with a message, into the chat's folder; a small picture among them is sent as one.
     writeFileSync(path.join(home, "brief.md"), "# Brief");
     writeFileSync(path.join(home, "dot.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
