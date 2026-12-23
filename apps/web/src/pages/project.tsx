@@ -71,7 +71,8 @@ import { SkillLab } from "./skill-lab.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
-import { classifyProjectChange, createCoalescedLoader, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
+import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
+import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
@@ -299,33 +300,39 @@ function Workspace({
   const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill || freshNew, initialChat });
 
   const playtestSeq = useRef(0);
+  useEffect(() => () => {
+    playtestSeq.current++;
+  }, []);
   const loadPlaytest = useCallback(() => {
     const seq = ++playtestSeq.current;
-    return client
-      .run("playtest_list", {})
-      .then((result) => {
+    return client.run("playtest_list", {}).then(
+      (result) => {
         if (seq === playtestSeq.current) setPlaytests((result.data as { playtests: Playtest[] }).playtests);
-      })
-      .catch(fail);
+      },
+      (cause: unknown) => {
+        if (seq === playtestSeq.current) fail(cause);
+      },
+    );
   }, [client, fail]);
   // Coalesced loaders: bursts of edits run at most one in-flight scan plus one trailing scan, ignoring disposed results.
   const assetsShownRef = useRef(false);
   const filesShownRef = useRef(false);
-  const assetsLoader = useMemo(
-    () =>
-      createCoalescedLoader(async (active) => {
+  const loadAssets = useCoalescedLoader(
+    useCallback(
+      async (active) => {
         try {
           const result = await client.run("project_assets", {});
           if (active()) setAssets((result.data as { assets: Asset[] }).assets);
         } catch (cause) {
           if (active()) fail(cause);
         }
-      }),
-    [client, fail],
+      },
+      [client, fail],
+    ),
   );
-  const filesLoader = useMemo(
-    () =>
-      createCoalescedLoader(async (active) => {
+  const loadFiles = useCoalescedLoader(
+    useCallback(
+      async (active) => {
         try {
           const result = await client.run("project_files", {});
           if (!active()) return;
@@ -338,38 +345,23 @@ function Workspace({
         } catch (cause) {
           if (active()) fail(cause);
         }
-      }),
-    [client, fail],
+      },
+      [client, fail],
+    ),
   );
-  const gitLoader = useMemo(
-    () =>
-      createCoalescedLoader(async (active) => {
+  const loadGit = useCoalescedLoader(
+    useCallback(
+      async (active) => {
         try {
           const result = await client.run("file_changes", {});
           if (active()) setGit(result.data as GitState);
         } catch (cause) {
           if (active()) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
         }
-      }),
-    [client],
+      },
+      [client],
+    ),
   );
-  useEffect(
-    () => () => {
-      assetsLoader.dispose();
-      filesLoader.dispose();
-      gitLoader.dispose();
-    },
-    [assetsLoader, filesLoader, gitLoader],
-  );
-  const loadAssets = useCallback(() => {
-    void assetsLoader.trigger();
-  }, [assetsLoader]);
-  const loadFiles = useCallback(() => {
-    void filesLoader.trigger();
-  }, [filesLoader]);
-  const loadGit = useCallback(() => {
-    void gitLoader.trigger();
-  }, [gitLoader]);
   const loadContents = useCallback(() => {
     loadFiles();
     if (assetsShownRef.current) loadAssets();
@@ -1731,16 +1723,22 @@ function PhonePreviewQrDialog({ url, onRefreshPreview, onClose }: { url: string 
   const urlRef = useRef(url);
   urlRef.current = url;
   const mountedRef = useRef(true);
-  useEffect(() => () => {
-    mountedRef.current = false;
+  const refreshSeq = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeq.current++;
+    };
   }, []);
 
   const refresh = useCallback(
     async (forcePreview = false) => {
       if (!local) return;
+      const seq = ++refreshSeq.current;
       try {
         const result = await engine.run("device_list", {});
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== refreshSeq.current) return;
         const data = result.data as { devices: PairedDevice[]; url?: string };
         setDevices(data.devices);
         setError(undefined);
@@ -1752,7 +1750,7 @@ function PhonePreviewQrDialog({ url, onRefreshPreview, onClose }: { url: string 
         }
         if (forcePreview || (!urlRef.current && data.devices.length > 0 && Boolean(data.url))) void onRefreshPreview();
       } catch (cause) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== refreshSeq.current) return;
         setDevices((prev) => prev ?? []);
         setError(cause instanceof Error ? cause.message : String(cause));
       }

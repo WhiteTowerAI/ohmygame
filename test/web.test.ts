@@ -1226,6 +1226,9 @@ describe("web UI", () => {
     try {
       const context = await browser.newContext({ locale: "en-US" });
       const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
       await page.addInitScript({
         content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
       });
@@ -1646,6 +1649,319 @@ void initLanguage().then(() => {
 
       await page.getByRole("button", { name: enLocale.share.again }).click();
       await expect.poll(() => publishedInput).toEqual({ title: "Fly v2", description: "Brand new description" });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("StrictMode dev replay keeps workspace Code/Assets/Git loaders, studio reloads, PhonePreviewQrDialog, and useAgentModels working", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "strict-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const projectPath = path.join(webRoot, "src/pages/project.tsx");
+    const pluginBuilderPath = path.join(webRoot, "src/pages/plugin-builder.tsx");
+    const skillBuilderPath = path.join(webRoot, "src/pages/skill-builder.tsx");
+    const modelPickerPath = path.join(webRoot, "src/pages/model-picker.tsx");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { StrictMode, createElement as h, useEffect, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { Project } from ${JSON.stringify(projectPath)};
+import { useProjectPlugin } from ${JSON.stringify(pluginBuilderPath)};
+import { useProjectSkill } from ${JSON.stringify(skillBuilderPath)};
+import { useAgentModels } from ${JSON.stringify(modelPickerPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+function StrictProbe() {
+  const [mountCount, setMountCount] = useState(0);
+  const [skillActive, setSkillActive] = useState(true);
+  const pluginClient = projectClient("/tmp/strict-plugin");
+  const skillClient = projectClient("/tmp/strict-skill");
+  const pluginState = useProjectPlugin(pluginClient, "/tmp/strict-plugin", "demo-plugin");
+  const skillState = useProjectSkill(skillClient, "/tmp/strict-skill", skillActive);
+  const { models, load } = useAgentModels(pluginClient);
+
+  useEffect(() => {
+    setMountCount((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    load(["pi"]);
+  }, [load]);
+
+  const piModels = models.pi;
+  const piText = Array.isArray(piModels) ? piModels.map((m) => m.id).join(",") : String(piModels ?? "none");
+  const pluginTitle = pluginState.plugin && pluginState.plugin.problem === undefined ? String(pluginState.plugin.displayName ?? pluginState.plugin.name) : "none";
+  const skillName = skillState.studio ? (skillState.studio.skills[0]?.name ?? "empty") : skillState.studio === null ? "null" : "loading";
+
+  return h(
+    "div",
+    { "data-testid": "strict-probe" },
+    h("span", { "data-testid": "strict-mounts" }, String(mountCount)),
+    h("span", { "data-testid": "probe-plugin" }, pluginTitle),
+    h("span", { "data-testid": "probe-skill" }, skillName),
+    h("span", { "data-testid": "probe-models" }, piText),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "trigger-plugin-log",
+        onClick: () => window.dispatchEvent(new CustomEvent("omg-plugin-logs", { detail: { plugin: "demo-plugin" } })),
+      },
+      "Log",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "toggle-skill-active",
+        onClick: () => setSkillActive((current) => !current),
+      },
+      "ToggleSkill",
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    h(
+      StrictMode,
+      null,
+      h(
+        ToastProvider,
+        null,
+        h(StrictProbe),
+        h(Project, { name: "strict-demo", paid: new Set() }),
+      ),
+    ),
+  );
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        'process.env.NODE_ENV="development"',
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, env: { ...process.env, NODE_ENV: "development" }, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/strict-entry.js"></script></body></html>`,
+    );
+
+    let filesCalls = 0;
+    let assetsCalls = 0;
+    let gitCalls = 0;
+    let pluginCalls = 0;
+    let skillCalls = 0;
+    let deviceCalls = 0;
+    let chatModelsCalls = 0;
+    let releaseFirstFiles!: () => void;
+    const firstFilesGate = new Promise<void>((resolve) => (releaseFirstFiles = resolve));
+    let releaseSlowSkill!: () => void;
+    const slowSkillGate = new Promise<void>((resolve) => (releaseSlowSkill = resolve));
+    let slowSkillStarted!: () => void;
+    const slowSkillReady = new Promise<void>((resolve) => (slowSkillStarted = resolve));
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
+      });
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/ui*", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ values: {} }) }),
+      );
+      await page.route("**/v1/files*", (route) =>
+        route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) =>
+          route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (entryName === "project_list") {
+          return ok({
+            projects: [{ name: "strict-demo", root: "/tmp/strict-demo", missing: false, addedAt: "2026-12-23T00:00:00Z", lastUsedAt: "2026-12-23T00:00:00Z" }],
+          });
+        }
+        if (entryName === "preview") return ok({ url: "about:blank", lanUrl: "http://192.168.1.9:4321", page: true });
+        if (entryName === "project_files") {
+          const call = ++filesCalls;
+          if (call === 1) {
+            // Delay the first StrictMode-mount request so it resolves after the remount's fresh loader.
+            await firstFilesGate;
+            return ok({ files: [{ path: "stale-first.ts", size: 10 }], folders: [] });
+          }
+          const files = [
+            { path: "index.html", size: 120 },
+            { path: "main.ts", size: 480 },
+            ...(call > 2 ? [{ path: "refreshed.ts", size: 64 }] : []),
+          ];
+          return ok({ files, folders: [] });
+        }
+        if (entryName === "project_assets") {
+          const call = ++assetsCalls;
+          return ok({
+            assets: [
+              { path: "hero.png", kind: "image", size: 256, modifiedAt: "2026-12-23T00:00:00Z", inGame: true },
+              ...(call > 1 ? [{ path: "boss.png", kind: "image", size: 512, modifiedAt: "2026-12-23T00:01:00Z", inGame: true }] : []),
+            ],
+          });
+        }
+        if (entryName === "file_changes") {
+          gitCalls++;
+          return ok({ available: true, changes: [{ path: "main.ts", change: "modified" }] });
+        }
+        if (entryName === "device_list") {
+          deviceCalls++;
+          return ok({
+            devices: [{ id: "dev-1", name: "Pixel Phone", lastSeenAt: "2026-12-23T00:00:00Z" }],
+            url: "http://192.168.1.9:4321",
+          });
+        }
+        if (entryName === "project_plugin") {
+          const cwd = decodeURIComponent(route.request().headers()["x-omg-cwd"] ?? "");
+          if (cwd !== "/tmp/strict-plugin") return ok({ plugin: null });
+          const call = ++pluginCalls;
+          return ok({
+            plugin: {
+              name: "demo-plugin",
+              displayName: call <= 2 ? "Demo Plugin v1" : "Demo Plugin v2",
+              description: "Demo",
+              version: "0.1.0",
+              folder: "/tmp/strict-plugin/plugin",
+              relative: "plugin",
+              linked: false,
+              scope: "studio",
+              pages: [],
+              entries: [],
+              uses: [],
+              secrets: [],
+              programs: [],
+              skills: [],
+              templates: [],
+              errorCount: 0,
+            },
+          });
+        }
+        if (entryName === "project_skill") {
+          const call = ++skillCalls;
+          if (call === 3) {
+            slowSkillStarted();
+            await slowSkillGate;
+          }
+          return ok({
+            studio: {
+              folder: "/tmp/strict-skill/skills",
+              relative: "skills",
+              skills: [{ name: call <= 2 ? "demo-skill-v1" : "stale-skill", path: "skills/demo/SKILL.md", description: "Demo", linked: false }],
+            },
+          });
+        }
+        if (entryName === "chat_models") {
+          chatModelsCalls++;
+          return ok({ models: [{ id: "gpt-5", title: "GPT-5", default: true }] });
+        }
+        if (entryName === "playtest_list") return ok({ playtests: [] });
+        if (entryName === "chats") return ok({ chats: [], agents: [] });
+        if (entryName === "skill_list") return ok({ skills: [] });
+        if (entryName === "account_whoami") return ok({ signedIn: false });
+        if (entryName === "agents") return ok({ agents: [] });
+        if (entryName === "plugin_list") return ok({ plugins: [] });
+        return ok({});
+      });
+
+      await page.goto(`${engine.url}/p/strict-demo`);
+
+      // Confirm dev React StrictMode actually replayed mount effects twice.
+      await expect.poll(async () => ({ mounts: await page.getByTestId("strict-mounts").textContent(), errors: [...pageErrors] }), { timeout: 5_000 }).toEqual({
+        mounts: "2",
+        errors: [],
+      });
+
+      // Open Code panel via `+` picker: files and Git changes load under StrictMode instead of rendering an empty `.dock-view`.
+      await page.locator(".dock-area-center .dock-add").click();
+      await page.getByRole("menuitem", { name: enLocale.panels.files }).click();
+      await page.waitForSelector(".code-view");
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("index.html");
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("main.ts");
+      await expect.poll(() => gitCalls).toBeGreaterThan(0);
+      await expect.poll(() => page.locator(".git-change-count").textContent()).toBe("1");
+
+      // Release the delayed first-mount `project_files` response: its disposed loader must not overwrite live files.
+      releaseFirstFiles();
+      await page.waitForTimeout(50);
+      expect(await page.locator(".code-view").textContent()).not.toContain("stale-first.ts");
+      expect(await page.locator(".code-view").textContent()).toContain("main.ts");
+
+      // Manual refresh in Code panel still triggers the active coalesced loader.
+      await page.getByRole("button", { name: enLocale.files.refresh }).click();
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("refreshed.ts");
+
+      // Open Assets panel via `+` picker: assets load and refresh under StrictMode instead of rendering an empty `.dock-view`.
+      await page.locator(".dock-area-center .dock-add").click();
+      await page.getByRole("menuitem", { name: enLocale.panels.assets }).click();
+      await page.waitForSelector(".assets-pane");
+      await expect.poll(() => page.locator(".assets-pane").textContent()).toContain("hero.png");
+      await page.getByRole("button", { name: enLocale.assets.refresh }).click();
+      await expect.poll(() => page.locator(".assets-pane").textContent()).toContain("boss.png");
+
+      // PhonePreviewQrDialog restores `mountedRef.current = true` across StrictMode replay and loads devices.
+      await page.getByRole("tab", { name: enLocale.panels.game }).click();
+      await page.getByRole("button", { name: enLocale.game.more }).click();
+      await page.getByRole("menuitem", { name: enLocale.game.playOnPhone }).click();
+      await expect.poll(() => deviceCalls).toBeGreaterThan(0);
+      await expect.poll(() => page.getByRole("dialog").textContent()).toContain("Pixel Phone");
+      await page.keyboard.press("Escape");
+
+      // Studio hooks keep live coalesced reloads alive after StrictMode replay, and Skill deactivation ignores stale results.
+      await expect.poll(() => page.getByTestId("probe-plugin").textContent()).toBe("Demo Plugin v1");
+      await page.getByTestId("trigger-plugin-log").click();
+      await expect.poll(() => page.getByTestId("probe-plugin").textContent()).toBe("Demo Plugin v2");
+
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("demo-skill-v1");
+      // Toggle off -> on (starts slow call #3) -> off before call #3 resolves; stale response must not overwrite `null`.
+      await page.getByTestId("toggle-skill-active").click();
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("null");
+      await page.getByTestId("toggle-skill-active").click();
+      await slowSkillReady;
+      await page.getByTestId("toggle-skill-active").click();
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("null");
+      releaseSlowSkill();
+      await page.waitForTimeout(50);
+      expect(await page.getByTestId("probe-skill").textContent()).toBe("null");
+
+      // `useAgentModels` recovers cleanly when StrictMode cleanup aborts the initial request on mount.
+      await expect.poll(() => chatModelsCalls).toBeGreaterThanOrEqual(2);
+      await expect.poll(() => page.getByTestId("probe-models").textContent()).toBe("gpt-5");
+      expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
     }
@@ -3956,18 +4272,34 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(runs).toBe(2);
 
   let disposedRuns = 0;
+  const activeChecks: boolean[] = [];
   let releaseDisposed!: () => void;
   const secondPending = new Promise<void>((resolve) => (releaseDisposed = resolve));
-  const disposedLoader = createCoalescedLoader(async () => {
+  const disposedLoader = createCoalescedLoader(async (active) => {
     disposedRuns++;
+    activeChecks.push(active());
     await secondPending;
+    activeChecks.push(active());
   });
   const p2 = disposedLoader.trigger();
   void disposedLoader.trigger();
   disposedLoader.dispose();
+  // Triggering after disposal is a no-op and never interferes with a fresh replacement loader.
+  await disposedLoader.trigger();
+  let replacementRuns = 0;
+  let replacementActiveAfterAwait = false;
+  const replacementLoader = createCoalescedLoader(async (active) => {
+    replacementRuns++;
+    await Promise.resolve();
+    replacementActiveAfterAwait = active();
+  });
+  await replacementLoader.trigger();
   releaseDisposed();
   await p2;
   expect(disposedRuns).toBe(1);
+  expect(activeChecks).toEqual([true, false]);
+  expect(replacementRuns).toBe(1);
+  expect(replacementActiveAfterAwait).toBe(true);
 
   // Scoped `project.changed` classification skips Assets for pure code edits, skips Files/Git for `.ohmygame/*` media,
   // and conservatively refreshes everything on truncated or empty batches.
