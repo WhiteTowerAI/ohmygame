@@ -379,10 +379,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
           });
         }
         if (input.refresh) {
-          const result = await relayCatalog.refresh({ force: true, ignoreEtag: true, signal: context.signal });
-          if (result.status === "failed" && !relayCatalog.models().length) {
-            throw new EngineError("unavailable", result.error ?? "Couldn't refresh OhMyGame's models.", { retryable: true });
-          }
+          await relayCatalog.refresh({ force: true, ignoreEtag: true, strict: true, signal: context.signal });
         } else if (input.ensureFresh || !relayCatalog.models().length) {
           await relayCatalog.ensureFresh({ signal: context.signal });
         }

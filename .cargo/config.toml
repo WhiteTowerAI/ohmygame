@@ -1,0 +1,9 @@
+# Statically link Linux release CLI binaries with Rust's bundled musl libc and rust-lld so omg runs
+# on older glibc distributions (Ubuntu 22.04, Debian 12, containers) without GLIBC_2.39 warnings.
+[target.x86_64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes"]
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = ["-C", "link-self-contained=yes"]

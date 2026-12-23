@@ -18,6 +18,7 @@ import { GATEWAY_PATH } from "../relay-catalog/project.ts";
 import { type RelayCredentials, type StoredRelayCredential } from "./credentials.ts";
 import {
   buildRelayErrorMeta,
+  correlationHeaders,
   extractRelayErrorFields,
   recentRelayErrors,
   relayError,
@@ -330,12 +331,11 @@ export class Gateway {
     } catch (cause) {
       if (aborted.signal.aborted) return;
       if (cause instanceof EngineError) {
-        const isSuspended = cause.reason === "account_suspended";
-        const status = cause.code === "auth_required" ? 401 : isSuspended ? 403 : 503;
+        const status = cause.code === "auth_required" ? 401 : cause.reason === "account_suspended" ? 403 : cause.reason === "rate_limited" ? 429 : 503;
         const code = cause.reason ?? (cause.code === "auth_required" ? "authentication_required" : "model_temporarily_unavailable");
         recentRelayErrors(this.#home).record({ status, code, model: requestedModel, message: cause.message });
         return sendGatewayError(response, status, {
-          type: status === 401 ? "authentication_error" : status === 403 ? "permission_error" : "api_error",
+          type: status === 401 ? "authentication_error" : status === 403 ? "permission_error" : status === 429 ? "rate_limit_error" : "api_error",
           code,
           message: cause.message + (cause.code === "auth_required" ? " Run `omg account login`." : ""),
         });
@@ -351,6 +351,7 @@ export class Gateway {
       body = undefined;
     }
 
+    const trace = correlationHeaders(upstream.headers);
     if (upstream.status === 401) {
       const text = await upstream.text().catch(() => "");
       let parsed: unknown;
@@ -368,6 +369,7 @@ export class Gateway {
         code,
         message,
         requestId: fields.requestId,
+        trace,
       });
     }
 
@@ -423,6 +425,7 @@ export class Gateway {
         message: mapped.message,
         requestId: fields.requestId,
         retryAfter: retryHeader,
+        trace,
       });
     }
 

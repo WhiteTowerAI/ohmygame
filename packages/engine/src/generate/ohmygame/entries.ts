@@ -70,6 +70,13 @@ function assertLiveRoutable(model: string, findModel: (id: string) => RelayModel
   }
 }
 
+/** Why polling stopped: the person cancelled, or we stopped waiting (the job goes on; the same request picks it up again). */
+function stopped(signal: AbortSignal): EngineError {
+  return signal.reason instanceof Error && signal.reason.name === "TimeoutError"
+    ? new EngineError("unavailable", "OhMyGame is still working on it. Run the same request again to pick it up.", { retryable: true })
+    : new EngineError("cancelled", "Cancelled.");
+}
+
 async function waitAbortablePoll(delayMs: number, signal: AbortSignal): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -78,7 +85,7 @@ async function waitAbortablePoll(delayMs: number, signal: AbortSignal): Promise<
     }, delayMs);
     const onAbort = () => {
       clearTimeout(timer);
-      reject(new EngineError("cancelled", "Cancelled."));
+      reject(stopped(signal));
     };
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -445,7 +452,7 @@ function videoEntry(
         if (!directBytes && remoteJobId) {
           let downloadUrl: string | undefined;
           for (;;) {
-            signal.throwIfAborted();
+            if (signal.aborted) throw stopped(signal);
             const pollRes = await gateway.relay(`/videos/${encodeURIComponent(remoteJobId)}`, { method: "GET" }, signal);
             const pollBody = (await pollRes.json().catch(() => undefined)) as VideoResponseBody | undefined;
             if (!pollRes.ok) attachRelayFailure(home, accountState, model, pollRes, pollBody, gateway.accountUrl());
@@ -654,32 +661,33 @@ function cloud3DEntry(
         )
         .digest("hex");
 
-      const existing = findReceipt(home, receiptKey);
-      let remoteJobId = existing?.remoteJobId;
-      if (!remoteJobId) {
-        // Fresh per-attempt UUID so new user generations/retries never collide with completed jobs.
-        const idempotencyKey = `omg3d_${randomUUID()}`;
-        context.progress(`Submitting ${model} 3D job`);
-        const created = await cloud.createCloudJob(
-          {
-            provider,
-            modelId,
-            images,
-            ...(input.targetPolycount !== undefined ? { targetPolycount: input.targetPolycount } : {}),
-            ...(input.texture !== undefined ? { texture: input.texture } : {}),
-            ...(input.pbr !== undefined ? { pbr: input.pbr } : {}),
-          },
-          { idempotencyKey, signal },
-        );
-        remoteJobId = created.id;
-        saveReceipt(home, { key: receiptKey, kind: "3d", remoteJobId, model, createdAt: Date.now() });
-      } else {
-        context.progress(`Resuming ${model} 3D job ${remoteJobId}`);
-      }
+      const receipt = findReceipt(home, receiptKey);
+      let remoteJobId = receipt?.remoteJobId;
 
       try {
+        if (!remoteJobId) {
+          // Kept before asking, so a retry after a lost answer finds the job it started instead of spending credits twice.
+          const pending = { key: receiptKey, kind: "3d" as const, idempotencyKey: receipt?.idempotencyKey ?? `omg3d_${randomUUID()}`, model, createdAt: Date.now() };
+          saveReceipt(home, pending);
+          context.progress(`Submitting ${model} 3D job`);
+          const created = await cloud.createCloudJob(
+            {
+              provider,
+              modelId,
+              images,
+              ...(input.targetPolycount !== undefined ? { targetPolycount: input.targetPolycount } : {}),
+              ...(input.texture !== undefined ? { texture: input.texture } : {}),
+              ...(input.pbr !== undefined ? { pbr: input.pbr } : {}),
+            },
+            { idempotencyKey: pending.idempotencyKey, signal },
+          );
+          remoteJobId = created.id;
+          saveReceipt(home, { ...pending, remoteJobId });
+        } else {
+          context.progress(`Resuming ${model} 3D job ${remoteJobId}`);
+        }
         for (;;) {
-          signal.throwIfAborted();
+          if (signal.aborted) throw stopped(signal);
           const job = await cloud.getCloudJob(remoteJobId, signal);
           if (job.status === "succeeded") break;
           if (job.status === "failed") {

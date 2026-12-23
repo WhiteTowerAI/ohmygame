@@ -130,17 +130,31 @@ export function buildRelayErrorMeta(
   return Object.keys(meta).length ? meta : undefined;
 }
 
+/** Upstream correlation headers kept on rewritten gateway errors, so agents still report request IDs. */
+const CORRELATION_HEADERS = ["x-request-id", "request-id", "anthropic-request-id", "cf-ray"] as const;
+
+export function correlationHeaders(headers: Pick<Headers, "get">): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of CORRELATION_HEADERS) {
+    const value = headers.get(name);
+    if (value) out[name] = value;
+  }
+  return out;
+}
+
 /** Extracts canonical error code, type, message, and request ID from a relay response. */
 export function extractRelayErrorFields(
   body: unknown,
   headers?: Pick<Headers, "get"> | null,
 ): { code?: string; type?: string; message: string; requestId?: string } {
-  const error = (body as { error?: { message?: unknown; type?: unknown; code?: unknown } } | undefined)?.error;
+  const record = body as { error?: unknown; message?: unknown; type?: unknown; code?: unknown } | undefined;
+  // Some upstreams answer flat (`{ message, type, code }`), without the `error` object.
+  const error = (record?.error && typeof record.error === "object" ? record.error : record) as { message?: unknown; type?: unknown; code?: unknown } | undefined;
   const headerCode = headers?.get("x-omg-error-code")?.trim() || undefined;
   const bodyCode = typeof error?.code === "string" && error.code.trim() ? error.code.trim() : undefined;
   const type = typeof error?.type === "string" && error.type.trim() ? error.type.trim() : undefined;
   const message = typeof error?.message === "string" ? error.message.trim() : "";
-  const requestId = headers?.get("x-omg-request-id")?.trim() || headers?.get("x-request-id")?.trim() || undefined;
+  const requestId = ["x-omg-request-id", ...CORRELATION_HEADERS].map((name) => headers?.get(name)?.trim()).find(Boolean);
   return {
     code: headerCode ?? bodyCode,
     type,
@@ -216,6 +230,12 @@ export function relayError(
       retryable: true,
     });
   }
+  if (status === 529 || type === "gateway_error" || effectiveCode === "gateway_model_group_unavailable" || effectiveCode === "overloaded_error") {
+    return new EngineError("unavailable", `OhMyGame's model relay is temporarily unavailable (${status}${message ? `: ${message}` : ""}).`, {
+      ...(effectiveCode ? { reason: effectiveCode } : {}),
+      retryable: true,
+    });
+  }
   if (status === 401 || effectiveCode === "authentication_required" || effectiveCode === "credential_expired") {
     return new EngineError("auth_required", "OhMyGame's model relay didn't take the account's key.", {
       reason: effectiveCode ?? "authentication_required",
@@ -241,9 +261,11 @@ export function sendGatewayError(
     message: string;
     requestId?: string;
     retryAfter?: string;
+    /** The upstream's correlation headers. */
+    trace?: Record<string, string>;
   },
 ): void {
-  const headers: Record<string, string> = { "content-type": "application/json" };
+  const headers: Record<string, string> = { ...options.trace, "content-type": "application/json" };
   if (options.code) headers["x-omg-error-code"] = options.code;
   if (options.requestId) headers["x-omg-request-id"] = options.requestId;
   if (options.retryAfter) headers["retry-after"] = options.retryAfter;

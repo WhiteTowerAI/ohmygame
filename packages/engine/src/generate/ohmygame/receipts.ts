@@ -11,7 +11,9 @@ const RECEIPT_TTL_MS = 24 * 60 * 60_000;
 interface GenerationReceipt {
   key: string;
   kind: "3d" | "video";
-  remoteJobId: string;
+  /** Missing until the submission was answered. */
+  remoteJobId?: string;
+  idempotencyKey?: string;
   model: string;
   createdAt: number;
 }
@@ -34,7 +36,7 @@ function readReceipts(home: string): StoredReceipts {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
       const value = raw as Partial<GenerationReceipt>;
       if (
-        typeof value.remoteJobId === "string" &&
+        (typeof value.remoteJobId === "string" || typeof value.idempotencyKey === "string") &&
         typeof value.model === "string" &&
         typeof value.createdAt === "number" &&
         (value.kind === "3d" || value.kind === "video") &&
@@ -43,7 +45,8 @@ function readReceipts(home: string): StoredReceipts {
         cleaned[key] = {
           key,
           kind: value.kind,
-          remoteJobId: value.remoteJobId,
+          ...(typeof value.remoteJobId === "string" ? { remoteJobId: value.remoteJobId } : {}),
+          ...(typeof value.idempotencyKey === "string" ? { idempotencyKey: value.idempotencyKey } : {}),
           model: value.model,
           createdAt: value.createdAt,
         };

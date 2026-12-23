@@ -216,7 +216,7 @@ export function classifyBillingError(cause: unknown): BillingNotice {
   return { tone: "danger", text: errorMessage(cause) };
 }
 
-type ClassifiedRelayError =
+export type ClassifiedRelayError =
   | { kind: "subscription_required"; model?: string }
   | { kind: "model_not_entitled"; model?: string }
   | { kind: "quota_exhausted"; totalUsd?: number; usedUsd?: number; resetsAt?: string }
@@ -251,7 +251,7 @@ export function classifyRelayError(
       ...(meta?.quotaResetsAt ? { resetsAt: meta.quotaResetsAt } : {}),
     };
   }
-  if (code === "model_temporarily_unavailable" || status === 503) return { kind: "route_unavailable", model };
+  if (code === "model_temporarily_unavailable" || code === "gateway_model_group_unavailable" || code === "overloaded_error" || status === 503 || status === 529) return { kind: "route_unavailable", model };
   if (code === "rate_limited" || status === 429) return { kind: "rate_limited", retryAfterSeconds: meta?.retryAfterSeconds };
   if (code === "account_suspended") return { kind: "account_suspended" };
   if (code === "authentication_required" || code === "credential_expired") return { kind: "auth_required" };

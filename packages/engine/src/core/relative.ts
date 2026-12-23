@@ -62,3 +62,8 @@ export function nameProblem(name: string): string | undefined {
 
 /** `~` at the start of a typed folder, as the person's folder (also `~\` on Windows). */
 export const expandTilde = (value: string): string => value.replace(process.platform === "win32" ? /^~(?=$|[\\/])/ : /^~(?=$|\/)/, userHome());
+
+const OS_METADATA = new Set([".DS_Store", "Thumbs.db", "__MACOSX"]);
+
+/** OS-generated clutter (Finder metadata, AppleDouble `._*` sidecars, Windows thumbnail cache) excluded from archives and folder hashes. */
+export const isOsMetadata = (name: string): boolean => OS_METADATA.has(name) || name.startsWith("._");

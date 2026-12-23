@@ -66,6 +66,8 @@ interface RefreshOptions {
   force?: boolean;
   ignoreEtag?: boolean;
   signal?: AbortSignal;
+  /** Throws why the sync failed instead of reporting it as `stale` or `failed`. */
+  strict?: boolean;
 }
 
 function diffModels(previous: readonly RelayModel[], next: readonly RelayModel[]): { added: string[]; removed: string[]; updated: string[] } {
@@ -136,6 +138,8 @@ export class RelayCatalog {
   #commitSeq = 0;
   #snapshot: StoredRelayCatalog | undefined;
   #syncStatus: RelaySyncStatus | "idle" = "idle";
+  /** Why a sync that reported `error` failed, for `strict` callers. */
+  readonly #failures = new WeakMap<RelaySyncResult, unknown>();
   #lastProjectedUrl: string | undefined;
   #lastTopologyFp = "";
   #lastHealthFp = "";
@@ -305,7 +309,10 @@ export class RelayCatalog {
       if (this.#inFlight?.promise === promise) this.#inFlight = undefined;
     });
     this.#inFlight = { key: scope.key, generation, seq, promise };
-    return withAbort(promise, options.signal);
+    const result = await withAbort(promise, options.signal);
+    const cause = options.strict ? this.#failures.get(result) : undefined;
+    if (cause) throw cause;
+    return result;
   }
 
   /** Cooled (30s) reactive refresh triggered by gateway 403/404/503 responses. */
@@ -385,6 +392,10 @@ export class RelayCatalog {
         };
       }
       const errorMessage = cause instanceof Error ? cause.message : String(cause);
+      const failed = (result: RelaySyncResult): RelaySyncResult => {
+        this.#failures.set(result, cause);
+        return result;
+      };
       const authOrEntitlementLost =
         cause instanceof EngineError &&
         (cause.code === "auth_required" || (cause.code === "failed" && cause.retryable === false));
@@ -396,19 +407,19 @@ export class RelayCatalog {
         this.#syncStatus = "failed";
         deleteStoredRelayCatalog(this.#home);
         await this.#applyProjections([], { forcePi: true, forceMedia: true, notify: true, removedChatIds, cleared: true });
-        return {
+        return failed({
           status: "failed",
           added: [],
           removed,
           updated: [],
           total: 0,
           error: errorMessage,
-        };
+        });
       }
       // Transient 5xx/network error: keep previous snapshot & projections intact, report honest `stale` or `failed`.
       this.#syncStatus = prior ? "stale" : "failed";
       this.#log?.(`OhMyGame relay catalog sync failed: ${errorMessage}`);
-      return {
+      return failed({
         status: prior ? "stale" : "failed",
         ...(prior?.catalogRevision ? { revision: prior.catalogRevision } : {}),
         ...(prior?.healthRevision ? { healthRevision: prior.healthRevision } : {}),
@@ -418,7 +429,7 @@ export class RelayCatalog {
         updated: [],
         total: prior?.models.filter((m) => m.entitled).length ?? 0,
         error: errorMessage,
-      };
+      });
     }
   }
 

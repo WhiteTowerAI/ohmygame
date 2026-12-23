@@ -828,13 +828,42 @@ export function extractDiagnosticsFromText(text: string): Partial<ChatErrorDiagn
     const parsed = Number(statusMatch[1]);
     if (Number.isInteger(parsed) && parsed >= 100 && parsed <= 599) out.status = parsed;
   }
-  const reqMatch =
-    /\b(?:x-request-id|request[_ -]?id|anthropic-request-id|cf-ray)["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]{4,120})/i.exec(text) ??
-    /\b(req_[A-Za-z0-9_-]{6,80})\b/.exec(text);
-  if (reqMatch?.[1]) out.requestId = reqMatch[1].replace(/[.,;)\]}'"]+$/, "");
-  const codeMatch =
-    /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EPIPE|EHOSTUNREACH|ERR_[A-Z0-9_]{3,60}|rate_limit_exceeded|rate_limited|insufficient_quota|insufficient_user_quota|context_length_exceeded|overloaded_error|authentication_error|authentication_required|credential_expired|invalid_api_key|account_suspended|subscription_required|subscription_model_unavailable|model_not_found|model_temporarily_unavailable)\b/.exec(text);
-  if (codeMatch?.[1]) out.code = codeMatch[1];
+  // Parse an embedded JSON error payload (e.g. `422: {"message":"...","type":"gateway_error","code":"gateway_model_group_unavailable"}`).
+  const jsonStart = text.indexOf("{");
+  const jsonEnd = text.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const parsed = JSON.parse(text.slice(jsonStart, jsonEnd + 1)) as {
+        status?: unknown;
+        code?: unknown;
+        type?: unknown;
+        request_id?: unknown;
+        requestId?: unknown;
+        error?: { code?: unknown; type?: unknown; request_id?: unknown; requestId?: unknown };
+      };
+      const inner = parsed?.error && typeof parsed.error === "object" ? parsed.error : parsed;
+      if (out.status === undefined && typeof parsed?.status === "number" && Number.isInteger(parsed.status) && parsed.status >= 100 && parsed.status <= 599) {
+        out.status = parsed.status;
+      }
+      const jsonReq = inner?.request_id ?? inner?.requestId ?? parsed?.request_id ?? parsed?.requestId;
+      if (typeof jsonReq === "string" && /^[A-Za-z0-9_.:-]{4,120}$/.test(jsonReq)) out.requestId = jsonReq;
+      const jsonCode = typeof inner?.code === "string" && inner.code.trim() ? inner.code.trim() : typeof inner?.type === "string" && inner.type.trim() && inner.type !== "error" ? inner.type.trim() : undefined;
+      if (jsonCode && /^[A-Za-z0-9_.:-]{2,80}$/.test(jsonCode)) out.code = jsonCode;
+    } catch {
+      // Not valid JSON; fall back to regex hints below.
+    }
+  }
+  if (!out.requestId) {
+    const reqMatch =
+      /\b(?:x-request-id|request[_ -]?id|anthropic-request-id|cf-ray)["']?\s*[:=]\s*["']?([A-Za-z0-9_.:-]{4,120})/i.exec(text) ??
+      /\b(req_[A-Za-z0-9_-]{6,80})\b/.exec(text);
+    if (reqMatch?.[1]) out.requestId = reqMatch[1].replace(/[.,;)\]}'"]+$/, "");
+  }
+  if (!out.code) {
+    const codeMatch =
+      /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EPIPE|EHOSTUNREACH|ERR_[A-Z0-9_]{3,60}|gateway_model_group_unavailable|gateway_error|rate_limit_exceeded|rate_limited|rate_limit_error|insufficient_quota|insufficient_user_quota|context_length_exceeded|overloaded_error|authentication_error|authentication_required|credential_expired|invalid_api_key|invalid_request_error|account_suspended|permission_error|subscription_required|subscription_model_unavailable|model_not_found|model_temporarily_unavailable|unprocessable_entity|api_error)\b/.exec(text);
+    if (codeMatch?.[1]) out.code = codeMatch[1];
+  }
   return out;
 }
 

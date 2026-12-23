@@ -621,11 +621,11 @@ export function Network() {
             check === "checking"
               ? t("settings.network.checking")
               : check && "failed" in check
-                ? check.failed
+                ? <span className="settings-inline-error" role="alert">{check.failed}</span>
                 : done
                   ? done.reachable
                     ? t("settings.network.reached", { ms: done.ms })
-                    : t("settings.network.unreachable", { error: done.error ?? "" })
+                    : <span className="settings-inline-error" role="alert">{t("settings.network.unreachable", { error: done.error ?? "" })}</span>
                   : undefined
           }
         >
@@ -738,7 +738,7 @@ export function About() {
               : update.state === "installing"
                 ? (macDesktop ? t("update.installingMac") : (update.message ?? t("update.installing")))
                 : update.state === "error"
-                  ? `${t("update.failed")}: ${update.message}`
+                  ? <span className="settings-inline-error" role="alert">{`${t("update.failed")}: ${update.message}`}</span>
                   : idleDescription;
   const action =
     update.state === "available"

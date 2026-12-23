@@ -219,7 +219,7 @@ export function PluginBuilder({
         }
       />
     );
-  if (plugin.problem !== undefined) return <Empty fill title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
+  if (plugin.problem !== undefined) return <Empty fill tone="error" title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
 
   const title = pluginTitle(plugin);
   const pages = plugin.pages;

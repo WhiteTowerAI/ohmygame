@@ -7,7 +7,7 @@
 //
 // Also reads what the old app exported: a ZIP of the folder, or its first format (ohmygame-project.json and the
 // files in workspace/).
-import { isWithinPath, nameProblem } from "../core/relative.ts";
+import { isOsMetadata, isWithinPath, nameProblem } from "../core/relative.ts";
 import { existsSync } from "node:fs";
 import type { ServerResponse } from "node:http";
 import { copyFile, lstat, mkdir, mkdtemp, open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
@@ -24,7 +24,7 @@ import { unzipFile } from "../core/zip.ts";
 /** Larger than this isn't a game to move around as one file. */
 export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_FILES = 0xfffe;
-const SKIP_ANYWHERE = new Set(["node_modules", ".git", ".DS_Store", "__MACOSX", "Thumbs.db"]);
+const SKIP_ANYWHERE = new Set(["node_modules", ".git"]);
 const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/browser", ".ohmygame/checkpoints", ".ohmygame/trash", ".ohmygame/share.json", ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", `.ohmygame/${PENDING_INSTALL_MARKER}`, PENDING_INSTALL_MARKER, ".vite", ".godot", ".tmp"]);
 /** Made again by the game's build script. */
 const BUILD_FOLDERS = new Set(["dist", "build", "out"]);
@@ -118,7 +118,7 @@ export async function projectArchiveFiles(folder: string): Promise<{ files: Pack
   const walk = async (relative: string) => {
     for (const name of (await readdir(path.join(folder, relative))).sort()) {
       const child = relative ? `${relative}/${name}` : name;
-      if (SKIP_ANYWHERE.has(name) || isEnvFile(name) || SKIP_AT_ROOT.has(child) || (!relative && (caches.has(name) || (built && BUILD_FOLDERS.has(name))))) continue;
+      if (SKIP_ANYWHERE.has(name) || isOsMetadata(name) || isEnvFile(name) || SKIP_AT_ROOT.has(child) || (!relative && (caches.has(name) || (built && BUILD_FOLDERS.has(name))))) continue;
       const info = await lstat(path.join(folder, child));
       // Links could point anywhere on this computer; they're left out.
       if (info.isDirectory()) await walk(child);
@@ -188,7 +188,7 @@ export async function exportProjects(
 
 /** The folder in an unpacked archive that holds the project: the one folder a zipped folder has, or the old format's workspace. */
 async function projectIn(unpacked: string, unwrap = true): Promise<string> {
-  const entries = (await readdir(unpacked, { withFileTypes: true })).filter((entry) => !SKIP_ANYWHERE.has(entry.name));
+  const entries = (await readdir(unpacked, { withFileTypes: true })).filter((entry) => !SKIP_ANYWHERE.has(entry.name) && !isOsMetadata(entry.name));
   if (!entries.length) throw new EngineError("invalid_input", "The ZIP is empty.");
   const [only] = entries;
   if (unwrap && entries.length === 1 && only!.isDirectory() && !only!.name.startsWith(".") && only!.name !== OLD_WORKSPACE) return projectIn(path.join(unpacked, only!.name), false);

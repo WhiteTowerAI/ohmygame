@@ -39,7 +39,7 @@ engine runs and packages: [docs/engine.md](docs/engine.md); contributing:
   `--json`.
 - Record decisions and their reasons in `docs/decisions.md`.
 - Code, comments, commit messages and documentation in English
-  (`README.zh-CN.md` and `README.ja.md` follow `README.md`).
+  (`README.zh-CN.md`, `README.ja.md` and `README.ko.md` follow `README.md`).
 - A correction becomes a rule here at once; a rule broken twice becomes a
   test, check or hook, and its text goes.
 - Build UI from the tokens and components in `apps/web/src/ui/` and the page

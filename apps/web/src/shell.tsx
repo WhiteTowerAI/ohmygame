@@ -15,8 +15,6 @@ import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import {
-  ArrowLeft,
-  ArrowRight,
   Balloon,
   Book,
   Box,
@@ -352,7 +350,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
           <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} title={collapsed ? t("sidebar.brandHome") : undefined} onClick={(event) => follow(event, "/")}>
             {/* Collapsed, the logo stands alone above the project icons, at their size. */}
-            <BrandLogo size={collapsed ? 32 : 22} />
+            <BrandLogo seasonal size={collapsed ? 32 : 22} />
             <span>OhMyGame</span>
           </a>
           {/* Expanded, search is an icon at the brand row's end; collapsed, it heads the icons. */}
@@ -592,38 +590,6 @@ export function ProjectCover({ project, className, iconSize, mark = false, lazy 
   );
 }
 
-interface NavigationLike extends EventTarget {
-  canGoBack?: boolean;
-  canGoForward?: boolean;
-}
-
-/** Tracks whether browser/WebView history can navigate back or forward for Windows frameless titlebar buttons. */
-function useHistoryState(): { back: boolean; forward: boolean } {
-  const read = () => {
-    const nav = (window as { navigation?: NavigationLike }).navigation;
-    return {
-      back: typeof nav?.canGoBack === "boolean" ? nav.canGoBack : true,
-      forward: typeof nav?.canGoForward === "boolean" ? nav.canGoForward : true,
-    };
-  };
-  const [state, setState] = useState(read);
-  useEffect(() => {
-    const nav = (window as { navigation?: NavigationLike }).navigation;
-    const sync = () => {
-      const next = read();
-      setState((current) => (current.back === next.back && current.forward === next.forward ? current : next));
-    };
-    sync();
-    nav?.addEventListener("currententrychange", sync);
-    addEventListener("popstate", sync);
-    return () => {
-      nav?.removeEventListener("currententrychange", sync);
-      removeEventListener("popstate", sync);
-    };
-  }, []);
-  return state;
-}
-
 /** Surfaces a danger toast with a Copy link action whenever the desktop shell or browser fails to open an external URL. */
 export function OpenExternalFailureListener(): null {
   const toast = useToast();
@@ -665,7 +631,6 @@ export function WindowControls() {
 }
 
 function WindowsWindowControls() {
-  const historyState = useHistoryState();
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     // Maximizing or restoring resizes the page, by the buttons, the title bar or Windows' own keys.
@@ -678,26 +643,6 @@ function WindowsWindowControls() {
   const resize = maximized ? t("windowControls.restore") : t("windowControls.maximize");
   return (
     <div className="window-controls">
-      <button
-        type="button"
-        className="titlebar-nav-btn"
-        aria-label={t("common.back")}
-        title={t("common.back")}
-        disabled={!historyState.back}
-        onClick={() => window.history.back()}
-      >
-        <ArrowLeft size="sm" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="titlebar-nav-btn"
-        aria-label={t("common.forward")}
-        title={t("common.forward")}
-        disabled={!historyState.forward}
-        onClick={() => window.history.forward()}
-      >
-        <ArrowRight size="sm" aria-hidden="true" />
-      </button>
       <button type="button" aria-label={t("windowControls.minimize")} title={t("windowControls.minimize")} onClick={run("minimize")}>
         <svg className="window-glyph" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M.5 5.5h9" />

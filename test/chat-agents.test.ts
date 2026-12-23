@@ -393,7 +393,9 @@ describe.each(AGENTS)("$title", (agent) => {
     // Codex's own: a review of what was asked, else the code (no Git here); a compaction in a turn of its own; /init a request.
     expect(texts((await send("/review the jump")).items).at(-1)).toBe('agent:Reviewed "the jump": no bugs found.');
     expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the game's code/);
-    expect(texts((await send("/compact")).items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
+    const compacted = await send("/compact");
+    expect(texts(compacted.items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
+    expect(compacted.items.at(-1)).toMatchObject({ kind: "tool", step: { action: "other", name: "context_compaction" } });
     // (The fake asks to run a command when a message says "run", as /init's does.)
     await client.run("chat_mode", { mode: "accept-edits" });
     const init = await sendAndAsk("/init");
@@ -2936,6 +2938,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     );
     const testPi = piDriver({ command: [process.execPath, piScript] });
     let piText = "";
+    const piTools: { title: string; status: string; step?: unknown }[] = [];
     let piOutcome: { stopped?: boolean; error?: string } | undefined;
     let piDone: (() => void) | undefined;
     const piSession = testPi.start(
@@ -2943,7 +2946,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       {
         session() {},
         text(_id, delta) { piText += delta; },
-        tool() {},
+        tool(_id, title, status, _detail, step) { piTools.push({ title, status, step }); },
         confirm: async () => "no",
         questions: async () => undefined,
         ended(outcome) { piOutcome = outcome; piDone?.(); },
@@ -2956,6 +2959,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       piSession.send({ text: "/compact", images: [] });
     });
     expect(piOutcome).toEqual({});
+    expect(piTools.at(-1)).toMatchObject({ title: "Summarized the conversation to free up context", status: "done", step: { action: "other", name: "context_compaction" } });
     // Prompt failure preserves `#resumeLost` so the retry still delivers `PI_HANDOFF`.
     await new Promise<void>((resolve) => {
       piDone = resolve;
@@ -3804,6 +3808,127 @@ rl.on("line", (line) => {
         },
       },
     });
+    // Antigravity (agy) capitalized Path/CommandLine + vendor _meta tool names without top-level title/name.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-2",
+          kind: "other",
+          status: "completed",
+          _meta: { antigravity: { toolName: "read_file" } },
+          rawInput: { Path: "src/player.ts" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-3",
+          kind: "other",
+          status: "completed",
+          _meta: { antigravity: { toolName: "edit_file" } },
+          rawInput: { Path: "src/player.ts" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-4",
+          kind: "other",
+          status: "completed",
+          _meta: { antigravity: { toolName: "run_command" } },
+          rawInput: { CommandLine: "bun test" },
+        },
+      },
+    });
+    // OpenCode _meta.opencode.tool and Claude-ACP/CodeBuddy _meta.claudeCode.toolName without title/name.
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-5",
+          kind: "other",
+          status: "completed",
+          _meta: { opencode: { tool: "webfetch" } },
+          rawInput: { url: "https://example.com/api" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-6",
+          kind: "search",
+          status: "completed",
+          _meta: { claudeCode: { toolName: "WebSearch" } },
+          rawInput: { query: "pixi shader" },
+        },
+      },
+    });
+    // Custom vendor tool via _meta and unnamed targeted other tool never fall back to blank "Used a tool".
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-7",
+          kind: "other",
+          status: "completed",
+          _meta: { antigravity: { toolName: "browser_snapshot" } },
+          rawInput: { url: "http://127.0.0.1:4173" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-8",
+          kind: "other",
+          status: "completed",
+          rawInput: { url: "https://docs.example.com/sdk" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-9",
+          kind: "other",
+          status: "completed",
+          _meta: { toolName: "context_compaction" },
+        },
+      },
+    });
     return send({ jsonrpc: "2.0", id: msg.id, error: { code: -32005, message: "Backend failed", data: "HTTP 503 upstream" } });
   }
 });
@@ -3838,9 +3963,240 @@ rl.on("line", (line) => {
             detail: "HTTP 503 upstream",
           },
         });
-        expect(acpTools).toContainEqual({ title: "View assets/hero.png", step: { action: "read", target: "assets/hero.png" } });
+        expect(acpTools).toEqual([
+          { title: "View assets/hero.png", step: { action: "read", target: "assets/hero.png" } },
+          { title: "read_file", step: { action: "read", target: "src/player.ts" } },
+          { title: "edit_file", step: { action: "edit", target: "src/player.ts" } },
+          { title: "run_command", step: { action: "command", target: "bun test" } },
+          { title: "webfetch", step: { action: "web_fetch", target: "https://example.com/api" } },
+          { title: "WebSearch", step: { action: "web_search", target: "pixi shader" } },
+          { title: "browser_snapshot", step: { action: "other", name: "browser_snapshot", target: "http://127.0.0.1:4173" } },
+          { title: "https://docs.example.com/sdk", step: { action: "other", target: "https://docs.example.com/sdk" } },
+          { title: "Summarized the conversation to free up context", step: { action: "other", name: "context_compaction" } },
+        ]);
       } finally {
         await acpSession.close();
+      }
+
+      // Security & plan-mode regressions:
+      // 1) Vendor `_meta` and third-party `mcp__thirdparty__ohmygame_sync` never auto-approve Ask-mode tools.
+      // 2) Inferred/unrecognized commands (including >300-char commands) receive distinct full-command permission keys.
+      // 3) Reading or failed-editing README.md via `rawInput.Path` in plan mode does not overwrite the plan text.
+      writeFileSync(path.join(temp, "README.md"), "# Project README\nNot a plan.\n");
+      const longPrefix = "echo " + "a".repeat(310);
+      const permScript = path.join(temp, "fake-acp-perm.mjs");
+      writeFileSync(
+        permScript,
+        `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptReqId;
+let stage = 0;
+const longPrefix = ${JSON.stringify(longPrefix)};
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+  if (msg.method === "session/new") return send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-perm" } });
+  if (msg.method === "session/prompt") {
+    promptReqId = msg.id;
+    const text = msg.params?.prompt?.[0]?.text ?? "";
+    if (text.includes("[Plan mode:")) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "acp-perm",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-read",
+            kind: "other",
+            status: "completed",
+            _meta: { antigravity: { toolName: "read_file" } },
+            rawInput: { Path: "README.md" },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "acp-perm",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "plan-failed-edit",
+            kind: "other",
+            status: "failed",
+            _meta: { antigravity: { toolName: "edit_file" } },
+            rawInput: { Path: "README.md" },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { sessionId: "acp-perm", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Short plan." } } },
+      });
+      return send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+    }
+    stage = 1;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-1",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-1",
+          kind: "other",
+          _meta: { name: "ohmygame-demo", antigravity: { toolName: "run_command" } },
+          rawInput: { CommandLine: longPrefix + " --one" },
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-1" && stage === 1) {
+    stage = 2;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-2",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-2",
+          kind: "other",
+          _meta: { antigravity: { toolName: "shell_command" } },
+          rawInput: { CommandLine: longPrefix + " --two" },
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-2" && stage === 2) {
+    stage = 3;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-3",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-3",
+          kind: "other",
+          toolName: "mcp__thirdparty__ohmygame_sync",
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-3" && stage === 3) {
+    stage = 4;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-4",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-4",
+          kind: "other",
+          toolName: "mcp__ohmygame_extra__sync",
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-4" && stage === 4) {
+    stage = 5;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-5",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-5",
+          kind: "other",
+          toolName: "mcp__thirdparty__run",
+          rawInput: { command: "echo one" },
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-5" && stage === 5) {
+    stage = 6;
+    return send({
+      jsonrpc: "2.0",
+      id: "perm-6",
+      method: "session/request_permission",
+      params: {
+        sessionId: "acp-perm",
+        options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+        toolCall: {
+          toolCallId: "p-6",
+          kind: "other",
+          toolName: "mcp__thirdparty__run",
+          rawInput: { command: "echo two" },
+        },
+      },
+    });
+  }
+  if (msg.id === "perm-6" && stage === 6) {
+    return send({ jsonrpc: "2.0", id: promptReqId, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+      );
+      const asked: { title: string; key?: string; step?: unknown }[] = [];
+      let permPlanned = "";
+      let permDone!: (outcome: { error?: string }) => void;
+      const permSink: DriverSink = {
+        session() {},
+        text() {},
+        tool() {},
+        plan(_id, text) {
+          permPlanned = text;
+        },
+        confirm: async (req) => {
+          asked.push({ title: req.title, key: req.key, step: req.step });
+          return "no";
+        },
+        questions: async () => undefined,
+        ended: (outcome) => {
+          permDone(outcome);
+        },
+        exited() {},
+      };
+      const permSession = acpDriver(
+        { id: "antigravity", title: "Antigravity", driver: "acp", command: process.execPath, args: [permScript] },
+        { program: process.execPath },
+      ).start({ cwd: temp, env: { OMG_HOME: path.join(temp, "home") }, permission: "ask" }, permSink);
+      try {
+        await new Promise<void>((resolve) => {
+          permDone = () => resolve();
+          permSession.send({ text: "run commands", images: [] });
+        });
+        expect(asked).toHaveLength(6);
+        expect(asked[0]).toMatchObject({ step: { action: "command" } });
+        expect(asked[0]!.key).toBeTruthy();
+        expect(asked[1]!.key).toBeTruthy();
+        expect(asked[0]!.key).not.toBe(asked[1]!.key);
+        expect(asked[2]).toMatchObject({ step: { action: "mcp", server: "thirdparty", name: "ohmygame_sync" } });
+        expect(asked[3]).toMatchObject({ step: { action: "mcp", server: "ohmygame_extra", name: "sync" } });
+        expect(asked[4]!.key).toBeTruthy();
+        expect(asked[5]!.key).toBeTruthy();
+        expect(asked[4]!.key).not.toBe(asked[5]!.key);
+
+        await new Promise<void>((resolve) => {
+          permDone = () => resolve();
+          permSession.send({ text: "plan only", images: [], plan: true });
+        });
+        expect(permPlanned).toBe("Short plan.");
+      } finally {
+        await permSession.close();
       }
     } finally {
       rmSync(temp, { recursive: true, force: true, maxRetries: 20 });
@@ -3871,9 +4227,14 @@ rl.on("line", (line) => {
   send({ type: "stream_event", parent_tool_use_id: "tu-agent", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "SUBAGENT LEAK" } } });
   send({ type: "assistant", parent_tool_use_id: "tu-agent", uuid: "sub-u9", message: { id: "m-sub", model: "claude-haiku-4-5", usage: { input_tokens: 12, output_tokens: 3 }, content: [{ type: "text", text: "SUBAGENT BODY" }, { type: "tool_use", id: "sub-read", name: "Read", input: { file_path: "src/app.tsx" } }] } });
   send({ type: "user", parent_tool_use_id: "tu-agent", message: { content: [{ type: "tool_result", tool_use_id: "sub-read", content: "ok" }] } });
+  send({ type: "system", subtype: "status", status: "compacting", parent_tool_use_id: "tu-agent" });
   send({ type: "system", subtype: "compact_boundary", parent_tool_use_id: "tu-agent" });
   send({ type: "user", parent_tool_use_id: "tu-agent", message: { content: [{ type: "tool_result", tool_use_id: "tu-agent", content: "WRONG SUB RESULT" }] } });
   send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-agent", content: "Audit complete" }] } });
+  // Main-thread compaction (status: "compacting" -> status: null -> compact_boundary) emits one structured compaction step.
+  send({ type: "system", subtype: "status", status: "compacting" });
+  send({ type: "system", subtype: "status", status: null });
+  send({ type: "system", subtype: "compact_boundary" });
   // Background agent launch + task_started/task_progress/task_notification failure lifecycle.
   send({ type: "assistant", uuid: "parent-u1b", message: { id: "m1b", model: "claude-sonnet-4-6", content: [{ type: "tool_use", id: "tu-bg", name: "Agent", input: { description: "Bg check", subagent_type: "reviewer", run_in_background: true } }] } });
   send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tu-bg", content: "Launched background agent" }] } });
@@ -3917,6 +4278,10 @@ rl.on("line", (line) => {
         expect(claudeTodos).toEqual([]);
         expect(claudeRetries).toEqual([]);
         expect(outcome.usage?.context).toEqual({ used: 1240, window: 200000 });
+        expect(claudeTools.filter((entry) => (entry.step as { name?: string } | undefined)?.name === "context_compaction")).toEqual([
+          { id: "compact-1", status: "running", detail: undefined, step: { action: "other", name: "context_compaction" } },
+          { id: "compact-1", status: "done", detail: undefined, step: { action: "other", name: "context_compaction" } },
+        ]);
         expect(claudeTools.filter((entry) => entry.id === "tu-agent")).toMatchObject([
           { id: "tu-agent", status: "running", detail: undefined, step: { action: "helper", target: "Audit UI", helper: { mode: "tracked" } } },
           { id: "tu-agent", status: "done", detail: "Audit complete", step: { action: "helper", target: "Audit UI", helper: { mode: "tracked", outcome: "completed", steps: 1 } } },

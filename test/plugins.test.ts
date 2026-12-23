@@ -7,6 +7,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
@@ -15,7 +16,7 @@ import { encodePng } from "../packages/engine/src/image/picture.ts";
 import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
-import { unpack } from "../packages/engine/src/plugins/archive.ts";
+import { hashFolder, unpack } from "../packages/engine/src/plugins/archive.ts";
 import { folderProblems, indexedPlugin } from "../packages/engine/src/plugins/check.ts";
 import { readResponseBytes } from "../packages/engine/src/core/network.ts";
 import { pluginHost, retryFetch } from "../packages/engine/src/plugins/host.ts";
@@ -577,10 +578,152 @@ describe("archives", () => {
       writeFileSync(path.join(src, "omg-plugin.json"), JSON.stringify({ name: "evil", version: "0.1.0", description: "bad" }));
       symlinkSync("/", path.join(src, "root"));
       const tgz = path.join(base, "evil.tar.gz");
-      execFileSync("tar", ["-czf", tgz, "-C", base, "evil"]);
+      execFileSync(TAR, ["-czf", tgz, "-C", base, "evil"]);
       const out = path.join(base, "out");
       mkdirSync(out);
       await expect(unpack(readFileSync(tgz), out, "evil")).rejects.toThrow(/link or special file/i);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  /** Reads raw 512-byte tar headers directly (macOS `bsdtar -t` silently hides `._*` AppleDouble entries). */
+  function rawTarEntries(tgz: Buffer): { name: string; type: string; body: string }[] {
+    const raw = gunzipSync(tgz);
+    const entries: { name: string; type: string; body: string }[] = [];
+    let offset = 0;
+    while (offset + 512 <= raw.length) {
+      const header = raw.subarray(offset, offset + 512);
+      if (header.every((byte) => byte === 0)) break;
+      const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
+      const prefix = header.subarray(345, 500).toString("utf8").replace(/\0.*$/, "");
+      const fullName = prefix ? `${prefix}/${name}` : name;
+      const sizeOctal = header.subarray(124, 136).toString("ascii").replace(/\0.*$/, "").trim();
+      const size = sizeOctal ? parseInt(sizeOctal, 8) : 0;
+      const type = String.fromCharCode(header[156]! || 48);
+      const dataStart = offset + 512;
+      const body = type === "x" || type === "g" ? raw.subarray(dataStart, dataStart + size).toString("utf8") : "";
+      entries.push({ name: fullName, type, body });
+      offset = dataStart + Math.ceil(size / 512) * 512;
+    }
+    return entries;
+  }
+
+  /** Builds a standard ustar `.tar.gz` in pure JS so cross-platform tests don't depend on OS tar behavior. */
+  function makeUstarGz(items: { name: string; content?: string | Buffer; type?: "0" | "5" }[]): Buffer {
+    const blocks: Buffer[] = [];
+    for (const item of items) {
+      const type = item.type ?? "0";
+      const data = type === "5" ? Buffer.alloc(0) : Buffer.isBuffer(item.content) ? item.content : Buffer.from(item.content ?? "", "utf8");
+      const header = Buffer.alloc(512, 0);
+      header.write(item.name, 0, 100, "utf8");
+      header.write(type === "5" ? "0000755\0" : "0000644\0", 100, 8, "ascii");
+      header.write("0000000\0", 108, 8, "ascii");
+      header.write("0000000\0", 116, 8, "ascii");
+      header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+      header.write("00000000000\0", 136, 12, "ascii");
+      header.fill(0x20, 148, 156);
+      header.write(type, 156, 1, "ascii");
+      header.write("ustar\0", 257, 6, "ascii");
+      header.write("00", 263, 2, "ascii");
+      let sum = 0;
+      for (const byte of header) sum += byte;
+      header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+      blocks.push(header);
+      if (data.length) {
+        blocks.push(data);
+        const pad = (512 - (data.length % 512)) % 512;
+        if (pad) blocks.push(Buffer.alloc(pad, 0));
+      }
+    }
+    blocks.push(Buffer.alloc(1024, 0));
+    return gzipSync(Buffer.concat(blocks));
+  }
+
+  test("packPlugin strips macOS AppleDouble sidecars and xattr PAX headers", async () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-portable-pack-")));
+    try {
+      const root = path.join(base, "demo");
+      mkdirSync(path.join(root, "pages"), { recursive: true });
+      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "demo", version: "0.1.0", description: "Demo" }));
+      writeFileSync(path.join(root, "pages", "index.html"), "<p>ok</p>");
+      if (process.platform === "darwin") {
+        execFileSync("xattr", ["-w", "com.ohmygame.test", "1", root]);
+        execFileSync("xattr", ["-w", "com.ohmygame.test", "1", path.join(root, "omg-plugin.json")]);
+        execFileSync("xattr", ["-w", "com.ohmygame.test", "1", path.join(root, "pages", "index.html")]);
+      }
+      const bytes = await packPlugin(root, "demo", ["omg-plugin.json", "pages/index.html"]);
+      const entries = rawTarEntries(bytes);
+      const fileNames = entries.filter((entry) => entry.type === "0").map((entry) => entry.name).sort();
+      expect(fileNames).toEqual(["demo/omg-plugin.json", "demo/pages/index.html"]);
+      expect(entries.some((entry) => entry.name.split("/").some((part) => part.startsWith("._") || part === ".DS_Store"))).toBe(false);
+      const pax = entries.filter((entry) => entry.type === "x" || entry.type === "g").map((entry) => entry.body).join("\n");
+      expect(pax).not.toMatch(/LIBARCHIVE\.xattr\.|SCHILY\.xattr\.|SCHILY\.fflags|SCHILY\.acl\./);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("unpack ignores OS metadata beside a single root, strips it, and still rejects extra roots", async () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-appledouble-unpack-")));
+    try {
+      // Valid minimal AppleDouble v2 payload (82 B): macOS bsdtar accepts it cleanly while Linux/Windows extract `._*` verbatim.
+      const appleDouble = Buffer.alloc(82, 0);
+      appleDouble.writeUInt32BE(0x00051607, 0);
+      appleDouble.writeUInt32BE(0x00020000, 4);
+      appleDouble.writeUInt16BE(2, 24);
+      appleDouble.writeUInt32BE(9, 26);
+      appleDouble.writeUInt32BE(50, 30);
+      appleDouble.writeUInt32BE(32, 34);
+      appleDouble.writeUInt32BE(2, 38);
+      appleDouble.writeUInt32BE(82, 42);
+      appleDouble.writeUInt32BE(0, 46);
+      const withAppleDouble = makeUstarGz([
+        { name: "._demo", content: appleDouble },
+        { name: "demo/", type: "5" },
+        { name: ".DS_Store", content: "finder" },
+        { name: "__MACOSX/", type: "5" },
+        { name: "demo/._omg-plugin.json", content: appleDouble },
+        { name: "demo/omg-plugin.json", content: JSON.stringify({ name: "demo", version: "0.1.0", description: "Demo" }) },
+        { name: "demo/.DS_Store", content: "finder" },
+        { name: "demo/entries.mjs", content: "export default [];" },
+      ]);
+      const out = path.join(base, "out");
+      mkdirSync(out);
+      const extracted = await unpack(withAppleDouble, out, "demo");
+      expect(readdirSync(extracted).sort()).toEqual(["entries.mjs", "omg-plugin.json"]);
+
+      const beforeHash = await hashFolder(extracted);
+      writeFileSync(path.join(extracted, ".DS_Store"), "finder");
+      writeFileSync(path.join(extracted, "._entries.mjs"), "appledouble");
+      expect(await hashFolder(extracted)).toBe(beforeHash);
+
+      const multiRoot = makeUstarGz([
+        { name: "demo/", type: "5" },
+        { name: "demo/omg-plugin.json", content: JSON.stringify({ name: "demo", version: "0.1.0", description: "Demo" }) },
+        { name: "extra.txt", content: "not metadata" },
+      ]);
+      const out2 = path.join(base, "out2");
+      mkdirSync(out2);
+      await expect(unpack(multiRoot, out2, "demo")).rejects.toThrow(/no omg-plugin\.json at its top/);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("folderProblems rejects non-semver versions, symlinks, and unpublishable manifest references", async () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-check-problems-")));
+    try {
+      const root = path.join(base, "bad");
+      mkdirSync(path.join(root, ".hidden"), { recursive: true });
+      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "bad", version: "1.0", description: "Bad", entries: "./.hidden/entries.mjs" }));
+      writeFileSync(path.join(root, ".hidden", "entries.mjs"), "export default [];");
+      if (process.platform !== "win32") symlinkSync("omg-plugin.json", path.join(root, "link.json"));
+      const badManifest = await readManifest(root);
+      const { problems } = await folderProblems(root, badManifest);
+      expect(problems.some((line) => /semantic version/i.test(line))).toBe(true);
+      expect(problems.some((line) => /isn't a publishable file/i.test(line))).toBe(true);
+      if (process.platform !== "win32") expect(problems.some((line) => /symlinks/i.test(line))).toBe(true);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -1180,6 +1323,14 @@ describe("working on a plugin", () => {
       expect(repo.files.get("pages/dot.png")).toEqual(dot);
       expect(repo.files.get("pages/panel.js")).toEqual(readFileSync(path.join(folder, "pages/panel.js")));
       expect(repo.releases.map((release) => [release.tag, release.assets.map((asset) => asset.name)])).toEqual([["v0.1.0", ["tinter-0.1.0.tar.gz"]]]);
+      expect(repo.releases[0]!.draft).toBe(false);
+      // Release is created as draft first, asset uploaded, then published so the index never races an incomplete release.
+      const postReleaseAt = fake.requests.indexOf("POST /repos/Octo/tinter/releases");
+      const uploadAssetAt = fake.requests.indexOf("POST /uploads/repos/Octo/tinter/releases/0/assets");
+      const publishReleaseAt = fake.requests.indexOf("PATCH /repos/Octo/tinter/releases/0");
+      expect(postReleaseAt).toBeGreaterThan(-1);
+      expect(uploadAssetAt).toBeGreaterThan(postReleaseAt);
+      expect(publishReleaseAt).toBeGreaterThan(uploadAssetAt);
 
       // The same version again changes nothing.
       await expect(client(home).run("plugin_publish", { folder: "tinter" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict", message: expect.stringContaining("tinter 0.1.0 is already published") } });
@@ -5997,6 +6148,17 @@ export default [
       expect(repo.releases[0]!.assets).toHaveLength(1);
       expect(repo.releases[0]!.assets[0]!.state).toBe("uploaded");
       expect(repo.releases[0]!.assets[0]!.bytes.length).toBeGreaterThan(0);
+
+      // Resuming an unfinished draft release restores a missing topic, uploads the archive, and publishes it.
+      repo.topics = [];
+      repo.releases.push({ tag: "v0.2.0", commit: repo.head, draft: true, assets: [] });
+      const recoverManifest = path.join(home, "recover", "omg-plugin.json");
+      writeFileSync(recoverManifest, JSON.stringify({ ...JSON.parse(readFileSync(recoverManifest, "utf8")), version: "0.2.0" }));
+      const resumedDraft = await client(home).run("plugin_publish", { folder: "recover" }, { yes: true });
+      expect(resumedDraft.data).toMatchObject({ id: "octo/recover", tag: "v0.2.0", asset: "recover-0.2.0.tar.gz" });
+      expect(repo.topics).toEqual(["ohmygame-plugin"]);
+      expect(repo.releases[1]!.draft).toBe(false);
+      expect(repo.releases[1]!.assets.map((asset) => asset.name)).toEqual(["recover-0.2.0.tar.gz"]);
     } finally {
       delete process.env.OMG_GITHUB_API;
       delete process.env.OMG_GITHUB_LOGIN;

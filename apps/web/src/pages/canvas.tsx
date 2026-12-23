@@ -13,10 +13,10 @@ import { fileOfUrl, fileUrl, fileVersion, onNewEvents, upload } from "../engine.
 import { formatBytes } from "../format.ts";
 import { freshId } from "../fresh-id.ts";
 import { t } from "../i18n.ts";
-import { Box, ChevronDown, Clipboard, Columns2, Copy, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame } from "../icons.ts";
+import { Box, ChevronDown, Clipboard, Columns2, Copy, DangerCircle, Download, FileText, Film, Hand, type IconComponent, Image, Layers3, Maximize, Minus, MousePointer2, Music2, Pencil, Play, Plus, Redo2, Scissors, Skill, Trash2, Type, Undo2, Upload, WandSparkles, WindowFrame, X } from "../icons.ts";
 import { download } from "../download.ts";
 import { shortcut } from "../command-menu.tsx";
-import { Button, Dialog, DropdownMenu, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm, useToast } from "../ui/index.ts";
+import { Button, Dialog, DropdownMenu, IconButton, Input, MenuAtPoint, type MenuEntry, Spinner, useConfirm, useToast } from "../ui/index.ts";
 import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
 import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
@@ -2214,11 +2214,19 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
         )}
         {confirmDialog}
         {(failed || data?.issues.length) && (
-          <div className="canvas-issues" role="status">
-            {failed && <p className="is-error">{failed}</p>}
-            {data?.issues.map((issue) => (
-              <p key={issue}>{issue}</p>
-            ))}
+          <div className="canvas-issues" role={failed ? "alert" : "status"}>
+            {failed ? <DangerCircle className="canvas-issues-icon" size="sm" aria-hidden="true" /> : null}
+            <div className="canvas-issues-body">
+              {failed && <p className="is-error">{failed}</p>}
+              {data?.issues.map((issue) => (
+                <p key={issue}>{issue}</p>
+              ))}
+            </div>
+            {failed ? (
+              <IconButton size="sm" className="canvas-issues-dismiss" label={t("common.close")} onClick={() => setFailed(undefined)}>
+                <X size="xs" />
+              </IconButton>
+            ) : null}
           </div>
         )}
       </div>

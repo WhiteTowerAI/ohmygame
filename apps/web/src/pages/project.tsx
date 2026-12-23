@@ -152,6 +152,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
       <PageFrame active="projects">
         <Empty
           fill
+          tone="error"
           title={error}
           action={
             <Button variant="primary" onClick={retry}>
@@ -270,6 +271,7 @@ function Workspace({
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
+  const [codeOpenTick, setCodeOpenTick] = useState(0);
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => {
     setFailed(cause instanceof Error ? cause.message : String(cause));
@@ -668,6 +670,7 @@ function Workspace({
   // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
   const openCodeFile = useCallback((path: string) => {
     setCodeFile(path);
+    setCodeOpenTick((count) => count + 1);
     show("files");
   }, [show]);
   const fileVersions = useMemo(() => {
@@ -859,7 +862,7 @@ function Workspace({
     onReference: handleReference,
     onQuote: handleQuote,
     onAskAgent: (text) => {
-      void chat.send(text);
+      void chat.send(text).catch(() => {});
       if (narrow) show("chat");
     },
     onOpenFile: openCodeFile,
@@ -998,6 +1001,7 @@ function Workspace({
         git={git}
         actions={fileActions}
         selected={codeFile}
+        openTick={codeOpenTick}
         onSelect={setCodeFile}
         onRefresh={loadContents}
         narrow={narrow}
@@ -1092,7 +1096,7 @@ function Workspace({
             { plugin: ownPluginSlug ?? project.name, id, title: id, icon: project.pluginInfo?.icon },
             () =>
               ownPlugin?.problem !== undefined ? (
-                <Empty fill title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
+                <Empty fill tone="error" title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
               ) : (
                 <Loading />
               ),
@@ -1509,7 +1513,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           title={backLabel}
           onClick={(event) => follow(event, backHref)}
         >
-          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo size={windowsWindow() ? 24 : 32} />}
+          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo seasonal size={windowsWindow() ? 24 : 32} />}
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">

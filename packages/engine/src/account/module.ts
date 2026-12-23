@@ -470,8 +470,11 @@ export class Account implements AccountAccess {
           if (refused) throw new EngineError("unauthorized", `The sign-in was refused: ${refused}`);
           const code = answer.get("code");
           if (!code) throw new EngineError("failed", "The browser came back without a sign-in code.");
-          const stored = this.#keep(await this.#ask("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }, options.signal));
-          const user = (await this.syncProfile(options.signal, { force: true })) ?? stored.user;
+          const session = await this.#ask("/auth/v1/token?grant_type=pkce", { auth_code: code, code_verifier: verifier }, options.signal);
+          // Sign-in is committed once the token exchange succeeds: don't let an onChange listener or closing dialog abort profile sync or fail the job.
+          options.signal.removeEventListener("abort", cancelled);
+          const stored = this.#keep(session);
+          const user = (await this.syncProfile(this.#shutdown.signal, { force: true })) ?? stored.user;
           finish(user);
           return user;
         } catch (cause) {

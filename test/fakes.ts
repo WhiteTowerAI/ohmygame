@@ -222,6 +222,8 @@ export interface FakeCloud {
     statusById: Map<string, "queued" | "running" | "succeeded" | "failed" | "submission_unknown">;
     messageById: Map<string, string>;
     nextStatus?: "queued" | "running" | "succeeded" | "failed" | "submission_unknown";
+    /** Drops the connection on the next submission, after the job was made. */
+    loseAnswer?: boolean;
     nextMessage?: string;
     glbBytes: Buffer;
   };
@@ -348,7 +350,7 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
     return json(
       429,
       { error: { message: "Rate limit exceeded", type: "rate_limit_error", code: "rate_limited" } },
-      { "x-omg-error-code": "rate_limited", "x-omg-request-id": "req-429", "retry-after": "5" },
+      { "x-omg-error-code": "rate_limited", "x-omg-request-id": "req-429", "cf-ray": "a6dd1e796d6d1950-LAX", "retry-after": "5" },
     );
   }
   if (denial === "account_suspended") {
@@ -809,6 +811,8 @@ export async function fakeCloud(): Promise<FakeCloud> {
       ) {
         return json(400, { error: "validation_failed", message: "provider, modelId, and PNG/JPEG images are required" });
       }
+      const known = fake.cloudJobs.created.find((job) => job.idempotencyKey === idem);
+      if (known) return json(200, { data: { id: known.id, provider: known.provider, modelId: known.modelId, status: "queued", pollAfterMs: 50 } });
       const id = `cjob_${fake.cloudJobs.created.length + 1}`;
       fake.cloudJobs.created.push({
         id,
@@ -823,6 +827,10 @@ export async function fakeCloud(): Promise<FakeCloud> {
       const finalStatus = fake.cloudJobs.nextStatus ?? "succeeded";
       fake.cloudJobs.statusById.set(id, finalStatus);
       if (fake.cloudJobs.nextMessage) fake.cloudJobs.messageById.set(id, fake.cloudJobs.nextMessage);
+      if (fake.cloudJobs.loseAnswer) {
+        fake.cloudJobs.loseAnswer = false;
+        return void request.socket.destroy();
+      }
       return json(200, {
         data: { id, provider: parsed.provider, modelId: parsed.modelId, status: "queued", pollAfterMs: 50 },
       });

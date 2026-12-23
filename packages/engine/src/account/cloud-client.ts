@@ -2,7 +2,6 @@
 // Uses Supabase Bearer tokens for authenticated endpoints (with single-flight token retry),
 // validates all Cloud-returned URLs (relay origin, Stripe links, dashboard origin), and maps
 // structured Cloud `{ error: { code, message } }` envelopes onto EngineError without legacy fallbacks.
-import { randomUUID } from "node:crypto";
 import type {
   AccountBilling,
   AccountCatalog,
@@ -516,20 +515,18 @@ export class CloudClient {
     return this.#parseData<AccountUsagePayload>(response, "OhMyGame's cloud couldn't read usage");
   }
 
-  /** `POST /api/v1/cloud/jobs` (Hyper3D Rodin free 3D jobs). Always sends an `Idempotency-Key` matching `/^[A-Za-z0-9_-]{16,100}$/`. */
+  /** `POST /api/v1/cloud/jobs` (Hyper3D Rodin free 3D jobs). The key matches `/^[A-Za-z0-9_-]{16,100}$/`. */
   async createCloudJob(
     payload: CreateCloudJobRequest,
-    options: { idempotencyKey?: string; signal?: AbortSignal } = {},
+    options: { idempotencyKey: string; signal?: AbortSignal },
   ): Promise<Cloud3DJobSummary> {
-    const cleaned = options.idempotencyKey?.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 100);
-    const idempotencyKey = cleaned && cleaned.length >= 16 ? cleaned : `omg3d_${randomUUID()}`;
     const response = await this.requestAuthed(
       "/api/v1/cloud/jobs",
       {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          "idempotency-key": idempotencyKey,
+          "idempotency-key": options.idempotencyKey,
         },
         body: JSON.stringify(payload),
       },

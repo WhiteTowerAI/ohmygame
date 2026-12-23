@@ -3,6 +3,7 @@ import type { CanvasBoardData, CanvasNode, CanvasTable, ChatErrorDiagnostics } f
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
 import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
+import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { classifyRelayError, findRelayModel, openPlansDialog, useRelayStore } from "../relay-store.ts";
 import { openSignIn } from "./account.tsx";
@@ -10,7 +11,7 @@ import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
-import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
@@ -21,6 +22,42 @@ import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
+
+/** Compact expandable & copyable error strip for narrow canvas generation nodes. */
+function CanvasNodeError({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const { copied, copy } = useCopied();
+  const display = text.replace(/\s+/g, " ").trim();
+  const isLong = display.length > 72 || text.includes("\n");
+  return (
+    <div className="canvas-media-error" role="alert">
+      <DangerCircle className="canvas-media-error-icon" size="sm" aria-hidden="true" />
+      <p className={`canvas-media-error-text${expanded ? " is-expanded" : ""}`} title={expanded ? undefined : display}>
+        {expanded ? text.trim() : display}
+      </p>
+      <div className="canvas-media-error-actions">
+        <IconButton
+          size="sm"
+          className={copied ? "is-copied" : undefined}
+          label={t(copied ? "common.copied" : "chat.copyDetails")}
+          onClick={() => void copy(text)}
+        >
+          {copied ? <Check size="xs" /> : <Copy size="xs" />}
+        </IconButton>
+        {isLong ? (
+          <IconButton
+            size="sm"
+            className={`canvas-media-error-toggle${expanded ? " is-open" : ""}`}
+            label={t("chat.showDetails")}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <ChevronRight size="xs" />
+          </IconButton>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 /** One upstream or library reference attached to a media node, resolved for display. */
 export interface NodeMediaInput {
@@ -1217,8 +1254,8 @@ function Form({
         </div>
       ) : null}
       {error ? (
-        <div className="canvas-node-error-recovery" role="alert">
-          <p>{error}</p>
+        <div className="canvas-node-error-recovery">
+          <CanvasNodeError text={error} />
           {relayClassified ? (
             <div className="canvas-node-error-actions">
               {(relayClassified.kind === "subscription_required" || relayClassified.kind === "model_not_entitled") ? (

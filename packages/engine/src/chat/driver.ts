@@ -170,6 +170,10 @@ export function shellStep(command: string): ChatStep {
   return step;
 }
 
+/** Shared title and structured step for conversation context compaction across all chat drivers (Codex, Claude Code, Pi, ACP). */
+export const COMPACTION_TITLE = "Summarized the conversation to free up context";
+export const COMPACTION_STEP: ChatStep = { action: "other", name: "context_compaction" };
+
 /** Keep only job ids from a wait, never arbitrary MCP arguments. */
 export function mcpStep(server: string, name: string, args?: Message): ChatStep {
   const step: ChatStep = { action: "mcp", server, name };

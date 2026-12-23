@@ -1,6 +1,26 @@
 {
   "version": 1,
   "releases": {
+    "0.0.0-beta.6.3": {
+      "highlights": [
+        {
+          "en": "Guided onboarding, What's New & ranked search: step-by-step agent and optional game-asset setup, in-app release notes, and upgraded global search with project items.",
+          "zh-CN": "引导式初始化、更新日志与全局搜索升级：分步配置 Agent 与可选素材模型，应用内查看版本亮点，全局搜索支持排序匹配与项目条目直达。"
+        },
+        {
+          "en": "Live subagent progress, Codex /goal & clearer errors: follow helper tasks in real time, run /goal on Codex, handle MCP elicitations, and see clearer turn errors.",
+          "zh-CN": "子 Agent 实时进度、Codex /goal 与清晰错误提示：实时查看并行子任务进展，支持 Codex /goal 与 MCP 交互询问，并重设计回合错误展示。"
+        },
+        {
+          "en": "4K video playback, audio capture & upgraded models: trim videos in Canvas, record game audio in playtests, and generate with Seedream 5.5, Seedance 2.5 Flash, Seed Audio 1.5, GPT Image 2.5 Sunburst, and Nano Banana 3.",
+          "zh-CN": "4K 视频流畅播放、试玩录声与模型升级：画布双击预览裁剪视频，试玩录制采集游戏音频，并新增 Seedream 5.5、Seedance 2.5 Flash、Seed Audio 1.5、GPT Image 2.5 Sunburst 与 Nano Banana 3。"
+        },
+        {
+          "en": "Browser uploads, phone pairing & faster engine: upload files in the Browser panel, pair phones in Play on phone, open project terminals, and run static Linux CLI builds with lower baseline memory.",
+          "zh-CN": "浏览器面板上传、手机配对与性能优化：支持浏览器面板上传文件、手机游玩弹窗直接配对与一键打开终端，并降低基础内存占用与提供静态 Linux CLI。"
+        }
+      ]
+    },
     "0.0.0-beta.6.2": {
       "highlights": [
         {

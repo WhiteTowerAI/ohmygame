@@ -571,16 +571,9 @@ function OhMyGameProviderDetail() {
     try {
       const sync = await refreshOhMyGameModels();
       await load();
-      if (sync.status === "stale") {
-        toast({ title: t("settings.providerRefreshStale"), description: sync.error, tone: "danger" });
-      } else if (sync.added.length || sync.removed.length) {
-        toast({
-          title: t("settings.providerModelsDelta", { added: sync.added.length, removed: sync.removed.length }),
-        });
-      } else {
-        toast({ title: t("settings.providerNoNewModels") });
-      }
+      toast({ title: refreshToastTitle(sync.added.length, sync.removed.length) });
     } catch (cause) {
+      await load();
       toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
     } finally {
       setRefreshing(false);

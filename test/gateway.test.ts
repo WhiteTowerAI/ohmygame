@@ -289,6 +289,7 @@ describe("the gateway to OhMyGame's models", () => {
     const out429 = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
     expect(out429.status).toBe(429);
     expect(out429.headers.get("retry-after")).toBe("5");
+    expect(out429.headers.get("cf-ray")).toBe("a6dd1e796d6d1950-LAX");
     expect(out429.headers.get("x-omg-error-code")).toBe("rate_limited");
     expect(recentRelayErrors(home).match("gpt-5.1")).toMatchObject({
       code: "rate_limited",
@@ -581,6 +582,12 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     });
     expect(cloud.cloudJobs.created[0]!.idempotencyKey).toMatch(/^[A-Za-z0-9_-]{16,100}$/);
 
+    // The answer to a submission got lost: running it again finds that job instead of starting a second one.
+    cloud.cloudJobs.loseAnswer = true;
+    await expect(inGame.run("gen_3d", { images: ["ship.png"], options: { pbr: false } }, { yes: true })).rejects.toMatchObject({ body: { code: "unavailable", retryable: true } });
+    await inGame.run("gen_3d", { images: ["ship.png"], options: { pbr: false } }, { yes: true });
+    expect(cloud.cloudJobs.created).toHaveLength(2);
+
     // `submission_unknown` stops polling cleanly and returns an actionable error naming the job ID.
     cloud.cloudJobs.nextStatus = "submission_unknown";
     cloud.cloudJobs.nextMessage = "Provider timed out confirming submission.";
@@ -588,7 +595,7 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
       body: {
         code: "unavailable",
         reason: "submission_unknown",
-        message: expect.stringMatching(/cjob_2.*Provider timed out confirming submission/),
+        message: expect.stringMatching(/cjob_3.*Provider timed out confirming submission/),
       },
     });
 
@@ -1038,6 +1045,10 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     expect(err429.retryable).toBe(true);
     expect(err429.message).toContain("7s");
 
+    // A flat upstream body, without the `error` object.
+    const err422 = relayError(422, { message: "Model group unavailable", type: "gateway_error", code: "gateway_model_group_unavailable" });
+    expect(err422).toMatchObject({ code: "unavailable", reason: "gateway_model_group_unavailable", retryable: true });
+
     const config = new Config(home);
     const account = makeAccount(FAKE_USER.id);
     const cloudClient = new CloudClient({ config, account });
@@ -1405,5 +1416,41 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     } finally {
       state.stopActivationPolling();
     }
+  });
+
+  test("gateway_status --refresh surfaces why it failed, keeping the models after an outage and clearing them after a refusal", async () => {
+    signIn();
+    let failMode: "none" | "503" | "403" | "429" = "none";
+    const flakyFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (failMode !== "none" && (target.endsWith("/api/v1/me/catalog") || target.endsWith("/api/v1/me/relay-credentials"))) {
+        const code = failMode === "403" ? "account_suspended" : failMode === "429" ? "rate_limited" : "billing_unavailable";
+        return new Response(JSON.stringify({ error: { code, message: "refused" } }), { status: Number(failMode), headers: { "content-type": "application/json" } });
+      }
+      return fetch(input, init);
+    };
+    engine = await startEngine({ home, modules: [projectModule(), generateModule()], fetch: flakyFetch });
+
+    // Cloud limiting the credential trade reaches agents as a 429, so they back off instead of failing the turn.
+    failMode = "429";
+    const limited = await ask("/chat/completions", { body: { model: "gpt-5.1", messages: [{ role: "user", content: "Hi" }] } });
+    expect(limited.status).toBe(429);
+    expect(await limited.json()).toMatchObject({ error: { type: "rate_limit_error", code: "rate_limited" } });
+    failMode = "none";
+    await client().run("gateway_status", { refresh: true });
+
+    failMode = "503";
+    await expect(client().run("gateway_status", { refresh: true })).rejects.toMatchObject({ body: { code: "unavailable", retryable: true } });
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeDefined();
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
+
+    failMode = "403";
+    await expect(client().run("gateway_status", { refresh: true })).rejects.toMatchObject({ body: { code: "failed", reason: "account_suspended", retryable: false } });
+    expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+    expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
+
+    failMode = "none";
+    await client().run("gateway_status", { refresh: true });
+    expect(engine.catalog.get("ohmygame_image")).toBeDefined();
   });
 });

@@ -976,20 +976,15 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             if (!relayCatalog) {
               throw new EngineError("unavailable", "OhMyGame's relay catalog is not initialized on this engine.", { retryable: true });
             }
-            const result = await relayCatalog.refresh({ force: true, ignoreEtag: true, signal: context.signal });
-            if (result.status === "failed") {
-              throw new EngineError("unavailable", result.error ?? "Couldn't refresh OhMyGame's models.", { retryable: true });
-            }
+            const result = await relayCatalog.refresh({ force: true, ignoreEtag: true, strict: true, signal: context.signal });
             const summary =
-              result.status === "stale"
-                ? `Couldn't reach OhMyGame (${result.error ?? "network error"}); keeping ${result.total} cached model${result.total === 1 ? "" : "s"}.`
-                : result.added.length && result.removed.length
-                  ? `Updated OhMyGame: added ${result.added.length}, removed ${result.removed.length} model${result.removed.length === 1 ? "" : "s"}.`
-                  : result.added.length
-                    ? `Found ${result.added.length} new model${result.added.length === 1 ? "" : "s"} for OhMyGame.`
-                    : result.removed.length
-                      ? `Removed ${result.removed.length} unavailable model${result.removed.length === 1 ? "" : "s"} from OhMyGame.`
-                      : `OhMyGame models are up to date (${result.total}).`;
+              result.added.length && result.removed.length
+                ? `Updated OhMyGame: added ${result.added.length}, removed ${result.removed.length} model${result.removed.length === 1 ? "" : "s"}.`
+                : result.added.length
+                  ? `Found ${result.added.length} new model${result.added.length === 1 ? "" : "s"} for OhMyGame.`
+                  : result.removed.length
+                    ? `Removed ${result.removed.length} unavailable model${result.removed.length === 1 ? "" : "s"} from OhMyGame.`
+                    : `OhMyGame models are up to date (${result.total}).`;
             return { text: summary, data: result };
           }
           const before = readProvidersState(home);

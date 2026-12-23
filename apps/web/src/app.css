@@ -338,6 +338,13 @@
   color: var(--color-text);
 }
 
+.file-content-meta {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .file-content-badge {
   flex: none;
   padding: 1px 6px;
@@ -420,10 +427,6 @@
 /* OhMyGame's 280px cover, which a phone's dialog can't fit beside the title. */
 .publication-summary > img {
   width: min(280px, 45%);
-}
-
-.share-sign-in .sign-in-body {
-  padding: 0;
 }
 
 .share-qr {
@@ -569,6 +572,7 @@ textarea.prompt-editor {
   margin: 0;
   color: var(--color-danger);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 /* The canvas, on the old app's canvas classes. What this one adds: notes take the size the board gives them, groups, the
@@ -971,24 +975,49 @@ input.canvas-node-rename.canvas-group-name {
   z-index: 5;
   top: var(--space-3);
   left: 50%;
-  display: grid;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
   max-width: min(480px, calc(100% - 24px));
-  gap: 2px;
-  padding: var(--space-2) var(--space-3);
+  padding: 8px 10px 8px 12px;
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+  line-height: 1.45;
   transform: translate3d(-50%, 0, 0);
+}
+
+[data-appearance="light"] .canvas-issues {
+  background: var(--color-surface);
+}
+
+.canvas-issues-icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--color-danger);
+}
+
+.canvas-issues-body {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
 }
 
 .canvas-issues p {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .canvas-issues .is-error {
-  color: var(--color-danger);
+  color: var(--color-text);
+}
+
+.canvas-issues-dismiss {
+  flex: none;
+  margin: -2px -4px -2px 0;
 }
 
 /* A plugin's panel: its page fills the panel, on the panel's own surface. */
@@ -2057,6 +2086,8 @@ a.settings-nav-item {
 /* The new-project dialog: template or example, then folder. */
 .new-project-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: var(--space-4);
 }
 
@@ -3186,6 +3217,8 @@ a.project-row-open {
 /* Settings → Providers: the custom provider dialog, a field and where to get a key. */
 .provider-key-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: var(--space-2);
 }
 
@@ -4347,7 +4380,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 
 /* A project's models (project-menu.tsx): the settings page's rows, in its type size. */
 /* Export: the two choices, one under the other. */
-.project-export { display: grid; gap: var(--space-4); }
+.project-export { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--space-4); }
 
 .project-models .settings-row {
   font-size: var(--text-md);
@@ -4359,6 +4392,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 .canvas-models-popover {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   width: min(336px, calc(100vw - 16px));
   padding: var(--space-3);
@@ -4386,6 +4420,8 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 }
 .canvas-models-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 6px;
 }
 .canvas-models-row {
@@ -5176,7 +5212,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   font-weight: var(--weight-semibold);
 }
-.canvas-reference-mode span {
+.canvas-reference-mode > div > span {
   overflow: hidden;
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
@@ -5659,6 +5695,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .provider-auth-status-copy small {
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
+  overflow-wrap: anywhere;
 }
 
 .provider-auth-fallback {
@@ -6247,17 +6284,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   background: var(--color-danger);
 }
 
-.publish-contents-notice {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-danger) 8%, transparent);
-  color: var(--color-danger);
-  font-size: var(--text-xs);
-  line-height: 1.5;
-}
-
 .publish-contents ul {
   display: grid;
   gap: 2px;
@@ -6386,6 +6412,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   margin: 0;
   color: var(--color-danger);
   font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 
 .share-qr.is-expired {
@@ -7327,6 +7354,201 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   }
 }
 
+/* Christmas 2026. Draw outside the tiles without moving controls or changing hit targets. */
+.brand-logo:has(.christmas-hat) {
+  overflow: visible;
+}
+
+.christmas-hat,
+.christmas-scene {
+  pointer-events: none;
+}
+
+/* Compact rails without a macOS title bar have only 5–8px above the tile. */
+:root:not(.desktop-macos) .is-sidebar-collapsed .brand-logo:has(.christmas-hat) {
+  transform: translateY(3px) scale(.81);
+}
+
+:root.desktop-windows .project-rail .brand-logo:has(.christmas-hat) {
+  transform: translateY(1px);
+}
+
+/* Move padding inside the scroll ports so the top of the hat stays visible. */
+.desktop-macos .page-frame.is-sidebar-collapsed > .sidebar:has(.christmas-hat) {
+  margin-top: -14px;
+  padding-top: 14px;
+}
+
+.onboarding:has(.christmas-hat) {
+  padding-top: 28px;
+}
+
+.onboarding-content:has(.christmas-hat) {
+  padding-top: 24px;
+}
+
+@media (max-width: 520px), (max-height: 710px) {
+  .onboarding:has(.christmas-hat) {
+    padding-top: 12px;
+  }
+}
+
+.home-section-head:has(.christmas-perch) h2 {
+  flex: none;
+}
+
+.christmas-perch {
+  position: relative;
+  flex: 0 1 110px;
+  align-self: stretch;
+  margin: -10px auto calc(-1 * var(--space-3)) clamp(0px, 8cqi - 18px, 20px);
+}
+
+.christmas-scene {
+  --flake: #aeceda;
+  --snow: #bfd1cf;
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  overflow: visible;
+}
+
+:root[data-appearance="dark"] .christmas-scene {
+  --flake: #cbe4ee;
+  --snow: #456760;
+}
+
+.onboarding-pup:has(.christmas-scene) {
+  --pixel: 2px;
+}
+
+.onboarding-pup .christmas-scene {
+  left: auto;
+  right: calc(-3 * var(--pixel));
+  bottom: 1px;
+  width: calc(55 * var(--pixel));
+  transform: scaleX(-1);
+}
+
+.onboarding-pup:has(.christmas-scene) .onboarding-pup-shadow {
+  display: none;
+}
+
+.onboarding-pup:has(.christmas-scene) .onboarding-pup-hop {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  width: calc(16 * var(--pixel));
+  height: calc(11 * var(--pixel));
+}
+
+.onboarding-pup:has(.christmas-scene) :is(.onboarding-pup-sprite, .onboarding-pup-sprite svg) {
+  width: 100%;
+  height: 100%;
+}
+
+@media (max-width: 520px) {
+  .onboarding-pup:has(.christmas-scene) {
+    --pixel: 1.4px;
+  }
+}
+
+@media (max-width: 420px) {
+  .onboarding-pup:has(.christmas-scene) {
+    --pixel: 1.2px;
+  }
+}
+
+.christmas-heart,
+.christmas-wag {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.sidebar-brand, .onboarding-hero):is(:hover, :focus-visible) .christmas-cap {
+    transform-origin: 103px 23px;
+    animation: christmas-nod 720ms ease-out;
+  }
+
+  :is(.sidebar-brand, .onboarding-hero):is(:hover, :focus-visible) .christmas-tassel {
+    transform-origin: 67px -55px;
+    animation: christmas-bobble 760ms ease-out;
+  }
+
+  .christmas-flakes {
+    animation: christmas-flurry 1.35s ease-in-out;
+  }
+
+  .christmas-perch:hover,
+  .home-section-head:focus-within,
+  .onboarding-pup:is(:hover, :focus-within) {
+    .christmas-pup {
+      transform-origin: 8px 11px;
+      animation: christmas-hop 670ms ease-out;
+    }
+
+    .christmas-sit { animation: christmas-tail 360ms steps(1) 4; }
+    .christmas-wag { animation: christmas-tail 360ms steps(1) 4 reverse; }
+
+    .christmas-gift {
+      transform-origin: 4px 8px;
+      animation: christmas-tilt 540ms 320ms ease-out;
+    }
+
+    .christmas-star {
+      transform-origin: 2.5px 2.5px;
+      animation: christmas-twinkle 930ms 550ms ease-in-out;
+    }
+
+    .christmas-heart { animation: christmas-heart 1.08s 320ms ease-out; }
+  }
+}
+
+@keyframes christmas-nod {
+  20% { transform: rotate(-8deg) translateY(-5px); }
+  50% { transform: rotate(5deg); }
+  72% { transform: rotate(-2.5deg); }
+}
+
+@keyframes christmas-bobble {
+  25% { transform: rotate(17deg); }
+  54% { transform: rotate(-10deg); }
+  75% { transform: rotate(4deg); }
+}
+
+@keyframes christmas-hop {
+  14% { transform: scaleY(.88); }
+  42% { transform: translate(1px, -4px); }
+  71% { transform: scaleY(.91); }
+}
+
+@keyframes christmas-tail {
+  0% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+@keyframes christmas-tilt {
+  25% { transform: translateY(-2px) rotate(8deg); }
+  56% { transform: rotate(-8deg); }
+  81% { transform: rotate(4deg); }
+}
+
+@keyframes christmas-heart {
+  0% { transform: translateY(1px); }
+  18%, 68% { opacity: 1; }
+  100% { transform: translateY(-5px); }
+}
+
+@keyframes christmas-twinkle {
+  50% { transform: scale(1.28); }
+}
+
+@keyframes christmas-flurry {
+  44% { transform: translate(1px, 2px); opacity: 0; }
+  50% { transform: translate(-1px, -2px); opacity: 0; }
+}
+
 .project-chat-pill {
   gap: 6px;
 }
@@ -7982,10 +8204,6 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   top: 46px;
 }
 
-.engine-banner.is-disconnected {
-  border: 1px solid color-mix(in srgb, var(--color-danger) 28%, transparent);
-}
-
 .engine-banner-icon {
   display: grid;
   flex: none;
@@ -8368,6 +8586,11 @@ textarea.skill-builder-textarea {
   color: var(--color-text-secondary);
 }
 
+.skill-lab-verdict.is-error {
+  background: var(--color-stage);
+  color: var(--color-danger);
+}
+
 .skill-lab-verdict-text {
   display: inline-flex;
   align-items: center;
@@ -8390,43 +8613,15 @@ textarea.skill-builder-textarea {
   height: 100%;
 }
 
-/* Compact history back/forward buttons inside Windows frameless .window-controls. */
-.desktop-windows:has(.titlebar-nav-btn) {
-  --window-controls-width: calc(3 * var(--window-button-width) + 68px);
-}
-
-.window-controls .titlebar-nav-btn {
-  width: 32px;
-  height: var(--window-titlebar-height);
-  border-radius: 0;
-  app-region: no-drag;
-  -webkit-app-region: no-drag;
-}
-
-.desktop-windows:has(.project-frame) .window-controls .titlebar-nav-btn {
-  height: var(--titlebar-height, 42px);
-}
-
-.window-controls .titlebar-nav-btn:nth-of-type(2) {
-  margin-inline-end: 4px;
-}
-
-.window-controls .titlebar-nav-btn:disabled {
-  opacity: 0.35;
-  pointer-events: none;
-}
-
-/* Compact collapsible failure diagnostics in chat error cards. */
+/* Compact collapsible failure diagnostics on non-turn chat notes. */
 .chat-diagnostics {
-  margin-top: var(--space-2);
+  margin-top: var(--space-1);
+  padding-left: 21px;
   font-size: var(--text-xs);
 }
 
-.ui-disclosure.is-inline.chat-diagnostics > .chat-diagnostics-pre {
-  margin: var(--space-1) 0 var(--space-2);
-  max-height: 200px;
-  border: 1px solid var(--color-border);
-  background: var(--color-surface);
+.settings-inline-error {
+  color: var(--color-danger);
 }
 
 /* Inline preview for an image read by a tool step inside its expanded .tool-details drawer. */

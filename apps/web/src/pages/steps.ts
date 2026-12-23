@@ -6,6 +6,7 @@ import { t } from "../i18n.ts";
 import { formatTargetPath } from "../paths.ts";
 import { titleIcon } from "./step-icons.ts";
 import {
+  Archive,
   Bolt,
   Bot,
   Box,
@@ -40,6 +41,7 @@ const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   gen_image: { key: "generateImage", icon: WandSparkles },
   codex_image: { key: "generateImage", icon: WandSparkles },
   antigravity_image: { key: "generateImage", icon: WandSparkles },
+  context_compaction: { key: "compactContext", icon: Archive },
   gen_video: { key: "generateVideo", icon: Film },
   gen_3d: { key: "generate3d", icon: Box },
   gen_audio: { key: "generateAudio", icon: Music2 },
@@ -124,6 +126,25 @@ export interface StepDisplay {
   parts?: StepParts;
 }
 
+const OTHER_ENTRIES = new Set(["codex_image", "antigravity_image", "context_compaction"]);
+const GENERIC_TOOL_TITLE = /^(?:used a tool|using a tool)$/i;
+
+/** Returns a meaningful engine-supplied title or target when an `other` step has no structured name. */
+function fallbackTitle(tool: Tool): string | undefined {
+  const trimmed = tool.title?.trim();
+  if (trimmed && !GENERIC_TOOL_TITLE.test(trimmed)) return trimmed;
+  const target = tool.step?.target?.trim();
+  return target || undefined;
+}
+
+/** Formats an MCP step's display label without trailing separators when `name` is empty. */
+function mcpDisplayName(step: ChatStep, localized: boolean): string {
+  const toolName = words(step.name ?? "");
+  if (!step.server || step.server === "ohmygame") return toolName;
+  if (!toolName) return step.server;
+  return localized ? t("steps.serverTool", { server: step.server, tool: toolName }) : `${step.server}: ${toolName}`;
+}
+
 /** The entry a step stands for: an OhMyGame tool, or `omg` run in the shell. */
 function entryOf(step: ChatStep): string | undefined {
   // MCP tools are named by their command's words (`share_publish` is `omg share publish`).
@@ -131,7 +152,7 @@ function entryOf(step: ChatStep): string | undefined {
     const entry = COMMANDS[step.name.replace(/_/g, " ")] ?? step.name;
     if (ENTRIES[entry]) return entry;
   }
-  if (step.action === "other" && (step.name === "codex_image" || step.name === "antigravity_image")) return step.name;
+  if (step.action === "other" && step.name && OTHER_ENTRIES.has(step.name)) return step.name;
   if (step.action === "command") {
     const entry = omgEntry(step.target);
     if (entry && ENTRIES[entry]) return entry;
@@ -214,6 +235,9 @@ export function stepLine(tool: Tool): StepDisplay {
       const label = error?.code === "cancelled" ? t("steps.generationCancelled") : t(`steps.tools.${key}.failed`);
       return { icon, label: status ? `${label} · HTTP ${status}` : label };
     }
+    if (tool.status === "failed" && entry === "context_compaction") {
+      return { icon, label: t("steps.tools.compactContext.failed") };
+    }
     return { icon, label: t(`steps.tools.${key}.${done ? "done" : "running"}`) };
   }
   const target = step.target;
@@ -256,13 +280,14 @@ export function stepLine(tool: Tool): StepDisplay {
       return { icon: helperIcon(step), label: targeted(key, target) };
     }
     case "mcp": {
-      const toolName = words(step.name ?? "");
-      const name = !step.server || step.server === "ohmygame" ? toolName : t("steps.serverTool", { server: step.server, tool: toolName });
-      return { icon: Plug, label: done ? t("steps.used", { tool: name }) : name };
+      const name = mcpDisplayName(step, true);
+      return { icon: Plug, label: name ? (done ? t("steps.used", { tool: name }) : name) : t(done ? "steps.usedTool" : "steps.usingTool") };
     }
     default: {
       const name = words(step.name ?? "");
-      return { icon: Bolt, label: name ? (done ? t("steps.used", { tool: name }) : name) : t(done ? "steps.usedTool" : "steps.usingTool") };
+      if (name) return { icon: Bolt, label: done ? t("steps.used", { tool: name }) : name };
+      const title = fallbackTitle(tool);
+      return { icon: title ? titleIcon(title) : Bolt, label: title ?? t(done ? "steps.usedTool" : "steps.usingTool") };
     }
   }
 }
@@ -314,7 +339,7 @@ export function stepsSummary(tools: Tool[]): string {
   const categories = new Map<string, Tool[]>();
   for (const tool of tools.filter((each) => each.status !== "failed")) {
     const entry = tool.generation && ENTRIES[tool.generation.entry];
-    const category = entry ? `entry:${entry.key}` : categoryOf(tool.step!);
+    const category = entry ? `entry:${entry.key}` : categoryOf(tool);
     categories.set(category, [...(categories.get(category) ?? []), tool]);
   }
   const order = (category: string) => ["edit", "read", "command"].indexOf(category) + 1 || 4;
@@ -326,7 +351,8 @@ export function stepsSummary(tools: Tool[]): string {
   return summary[0]!.toUpperCase() + summary.slice(1);
 }
 
-function categoryOf(step: ChatStep): string {
+function categoryOf(tool: Tool): string {
+  const step = tool.step!;
   const entry = entryOf(step);
   if (entry) return `entry:${ENTRIES[entry]!.key}`;
   if (step.action === "edit" || step.action === "write") return "edit";
@@ -336,7 +362,11 @@ function categoryOf(step: ChatStep): string {
   if (step.action === "web_fetch") return "entry:webFetch";
   if (step.action === "todo") return "entry:updatePlan";
   if (step.action === "helper") return isLaunchHelperStep(step) ? "tool:helper_started" : "tool:helper";
-  return `tool:${step.action === "mcp" ? (!step.server || step.server === "ohmygame" ? "" : `${step.server}: `) : ""}${words(step.name ?? "")}`;
+  if (step.action === "mcp") return `tool:${mcpDisplayName(step, false)}`;
+  const name = words(step.name ?? "");
+  if (name) return `tool:${name}`;
+  const title = fallbackTitle(tool);
+  return title ? `title:${title}` : "tool:";
 }
 
 function phrase(category: string, tools: Tool[]): string {
@@ -361,6 +391,7 @@ function phrase(category: string, tools: Tool[]): string {
   if (category === "tool:helper") {
     return tools.length > 1 ? t("steps.summary.helpersDone", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
   }
+  if (category.startsWith("title:")) return lowerFirst(category.slice(6));
   const name = category.slice(5);
   return name ? t("steps.summary.usedTool", { name }) : t("steps.summary.usedTools");
 }
