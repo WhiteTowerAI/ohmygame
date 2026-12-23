@@ -55,6 +55,7 @@ import {
   DownloadIcon,
   DownloadMinimalisticIcon,
   EyeIcon,
+  EyeOffIcon,
   FileIcon,
   FileTextIcon,
   FireIcon,
@@ -321,6 +322,7 @@ export const Download = icon(DownloadIcon);
 export const Duplicate = icon(DocumentsIcon);
 export const ExternalLink = icon(SquareArrowRightUpIcon);
 export const Eye = icon(EyeIcon);
+export const EyeOff = icon(EyeOffIcon);
 export const FileCode2 = icon(CodeFileIcon);
 export const FileDocument = icon(DocumentTextIcon);
 export const FilePlain = icon(FileIcon);
