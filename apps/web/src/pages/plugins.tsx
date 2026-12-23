@@ -19,7 +19,7 @@ import { within } from "../paths.ts";
 import { Check, ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { PageHeader, ProjectCover, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
@@ -862,7 +862,7 @@ export function Plugins({ selected }: { selected?: string }) {
   };
 
   return (
-    <PageFrame active="plugins">
+    <>
       <section className={`plugins-page page-wide${tab === "installed" && plugins?.length ? " is-split" : ""}`}>
         <PageHeader
           title={t("plugins.title")}
@@ -1037,7 +1037,7 @@ export function Plugins({ selected }: { selected?: string }) {
       ) : null}
       {sourcesOpen ? <PluginSourcesDialog onClose={() => setSourcesOpen(false)} onSaved={refresh} /> : null}
       {confirmDialog}
-    </PageFrame>
+    </>
   );
 }
 

@@ -8258,6 +8258,11 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
 }
 
+.page-sheet > .route-fallback {
+  height: 100%;
+  background: transparent;
+}
+
 /* Skills: activation mode block & Studio promotion / .claude/skills import choices */
 .skill-mode-field {
   display: flex;

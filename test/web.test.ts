@@ -385,7 +385,12 @@ describe("web UI", () => {
       "",
     ]);
 
-    // Matching ?v= (including revision derived from project_assets) returns immutable caching.
+    // Matching ?v= (including revision derived from project_assets and project_list) returns immutable caching.
+    await tokenClient(game).run("project_cover", { image: "assets/ship 1.png" });
+    await tokenClient(game).run("project_icon", { image: "assets/ship 1.png" });
+    const listedProjects = ((await tokenClient(game).run("project_list", {})).data as { projects: { root: string; coverVersion?: string; iconVersion?: string }[] }).projects;
+    const listedGame = listedProjects.find((item) => item.root === realpathSync(game))!;
+    expect([listedGame.coverVersion, listedGame.iconVersion]).toEqual([expectedVersion, expectedVersion]);
     const listed = ((await tokenClient(game).run("project_assets", {})).data as { assets: { path: string; size: number; modifiedAt: string }[] }).assets;
     const shipAsset = listed.find((asset) => asset.path === "assets/ship 1.png")!;
     expect(`${Date.parse(shipAsset.modifiedAt)}-${shipAsset.size}`).toBe(expectedVersion);
@@ -397,13 +402,20 @@ describe("web UI", () => {
       "png",
     ]);
 
-    // Overwriting the file invalidates the old ?v= so a stale request never receives immutable.
+    // Overwriting the file invalidates the old ?v= so a stale request never receives immutable, and project_list exposes the new revision.
     writeFileSync(shipPath, "png-updated");
     const bumped = new Date(Math.trunc(info.mtimeMs) + 2000);
     utimesSync(shipPath, bumped, bumped);
+    const updatedInfo = statSync(shipPath);
+    const updatedVersion = `${Math.trunc(updatedInfo.mtimeMs)}-${updatedInfo.size}`;
     const stale = await files(game, "assets/ship 1.png", { v: expectedVersion });
     expect([stale.status, stale.headers.get("cache-control"), await stale.text()]).toEqual([200, "private, no-cache", "png-updated"]);
     expect(stale.headers.get("etag")).not.toBe(expectedEtag);
+    const listedAfterUpdate = ((await tokenClient(game).run("project_list", {})).data as { projects: { root: string; coverVersion?: string; iconVersion?: string }[] }).projects;
+    const updatedGame = listedAfterUpdate.find((item) => item.root === realpathSync(game))!;
+    expect([updatedGame.coverVersion, updatedGame.iconVersion]).toEqual([updatedVersion, updatedVersion]);
+    const refreshed = await files(game, "assets/ship 1.png", { v: updatedVersion });
+    expect([refreshed.status, refreshed.headers.get("cache-control")]).toEqual([200, "private, max-age=31536000, immutable"]);
 
     const clip = await files(game, "assets/intro.mov");
     expect([clip.status, clip.headers.get("content-type"), await clip.text()]).toEqual([200, "video/quicktime", "MOV"]);
@@ -1189,8 +1201,17 @@ describe("web UI", () => {
     }
   }, 60_000);
 
-  test("Home loads only its entry and active locale chunk, then lazily fetches route and language chunks on demand", async () => {
+  test("Home loads only its entry and active locale chunk, keeps the sidebar mounted across routes, and lazily fetches route and language chunks on demand", async () => {
     buildWeb();
+    const quickGame = path.join(home, "quick-access-game");
+    mkdirSync(quickGame, { recursive: true });
+    // Minimal 1x1 transparent PNG so Quick Access renders a real versioned <img> icon.
+    writeFileSync(
+      path.join(quickGame, "icon.png"),
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64"),
+    );
+    await tokenClient(quickGame).run("project_init", {});
+    await tokenClient(quickGame).run("project_icon", { image: "icon.png" });
     const cookie = await signIn();
     const putUi = await fetch(`${engine.url}/v1/ui`, {
       method: "PUT",
@@ -1209,9 +1230,14 @@ describe("web UI", () => {
         content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
       });
       const fetched: string[] = [];
+      const iconRequestsAfterHome: string[] = [];
+      let trackIconRequests = false;
       page.on("request", (req) => {
-        const pathname = new URL(req.url()).pathname;
-        if (pathname.startsWith("/assets/") && pathname.endsWith(".js")) fetched.push(path.basename(pathname));
+        const parsed = new URL(req.url());
+        if (parsed.pathname.startsWith("/assets/") && parsed.pathname.endsWith(".js")) fetched.push(path.basename(parsed.pathname));
+        if (trackIconRequests && parsed.pathname === "/v1/files" && parsed.searchParams.get("path") === "icon.png") {
+          iconRequestsAfterHome.push(parsed.search);
+        }
       });
 
       await page.goto(openUrl);
@@ -1224,6 +1250,50 @@ describe("web UI", () => {
       for (const deferred of ["zh-CN-", "settings-", "plugins-", "skills-", "community-", "onboarding-", "chat-composer-", "new-game-dialog-"]) {
         expect(fetched.some((name) => name.startsWith(deferred)), `Home should not eagerly fetch ${deferred}`).toBe(false);
       }
+
+      // Quick access renders a versioned eager <img> and keeps both sidebar and icon DOM mounted across route switches.
+      await page.waitForFunction(`(() => { const img = document.querySelector(".sidebar-project-list img"); return Boolean(img && img.complete && img.naturalWidth > 0); })()`);
+      const iconAttrs = await page.evaluate(`(() => {
+        const sidebar = document.querySelector("nav.sidebar");
+        const img = document.querySelector(".sidebar-project-list img");
+        window.__omgSidebar = sidebar;
+        window.__omgQuickIcon = img;
+        return {
+          src: img?.getAttribute("src") ?? "",
+          loading: img?.getAttribute("loading"),
+          decoding: img?.getAttribute("decoding"),
+        };
+      })()`) as { src: string; loading: string | null; decoding: string | null };
+      expect(iconAttrs.src).toContain("/v1/files?");
+      expect(iconAttrs.src).toContain("&v=");
+      expect(iconAttrs.loading).toBeNull();
+      expect(iconAttrs.decoding).toBeNull();
+
+      trackIconRequests = true;
+      await page.locator('nav.sidebar a[href="/projects"]').click();
+      await page.waitForSelector(".projects-import-region");
+      // Force scroll overflow on Projects, then verify navigating to Skills resets .sidebar-page scrollTop to 0.
+      await page.evaluate(`(() => {
+        const region = document.querySelector(".projects-import-region");
+        const scroller = document.querySelector("main.sidebar-page");
+        if (region) region.style.minHeight = "2400px";
+        if (scroller) scroller.scrollTop = 320;
+      })()`);
+      await page.locator('nav.sidebar a[href="/skills"]').click();
+      await page.waitForSelector(".skills-page");
+      expect(await page.evaluate(`document.querySelector("main.sidebar-page")?.scrollTop ?? -1`)).toBe(0);
+      await page.locator('nav.sidebar a[href="/plugins"]').click();
+      await page.waitForSelector(".plugins-page");
+      await page.locator('nav.sidebar a[href="/"]').first().click();
+      await page.waitForSelector(".home-page");
+
+      const preserved = await page.evaluate(`({
+        sameSidebar: window.__omgSidebar === document.querySelector("nav.sidebar"),
+        sameIcon: window.__omgQuickIcon === document.querySelector(".sidebar-project-list img"),
+      })`) as { sameSidebar: boolean; sameIcon: boolean };
+      expect(preserved).toEqual({ sameSidebar: true, sameIcon: true });
+      expect(iconRequestsAfterHome).toEqual([]);
+      trackIconRequests = false;
 
       // Navigating to Settings lazily loads the settings chunk and renders localized content.
       await page.evaluate(`history.pushState(null, "", "/settings/general"); dispatchEvent(new PopStateEvent("popstate"));`);

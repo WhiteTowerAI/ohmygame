@@ -19,7 +19,7 @@ import { useListPage } from "../list-window.tsx";
 import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
-import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
+import { follow, projectPath, useProjects } from "../shell.tsx";
 import { Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { GameLoader } from "./community-loader.tsx";
@@ -303,9 +303,8 @@ export function Community() {
   }, [expandFull, key]);
 
   return (
-    <PageFrame active="community">
-      <div className="community-page-body page-wide">
-        <section ref={section} className="community-section community-list" aria-labelledby="community-heading">
+    <div className="community-page-body page-wide">
+      <section ref={section} className="community-section community-list" aria-labelledby="community-heading">
           {/* The sidebar names the page; the filters start it. */}
           <h1 id="community-heading" className="visually-hidden">
             {t("sidebar.community")}
@@ -367,7 +366,6 @@ export function Community() {
           )}
         </section>
       </div>
-    </PageFrame>
   );
 }
 
@@ -607,10 +605,9 @@ export function CommunityCreator({ id }: { id: string }) {
   const shown = creator ? filtered(creator.games, filters) : [];
   const page = useListPage(shown.length);
   return (
-    <PageFrame active="community">
-      <div className="community-page-body page-wide">
-        <Back
-          actions={
+    <div className="community-page-body page-wide">
+      <Back
+        actions={
             <IconButton label={t("common.refresh")} disabled={loading} onClick={() => setAttempt((value) => value + 1)}>
               <RefreshCw size="sm" className={loading ? "spin" : undefined} />
             </IconButton>
@@ -680,7 +677,6 @@ export function CommunityCreator({ id }: { id: string }) {
           </>
         )}
       </div>
-    </PageFrame>
   );
 }
 
@@ -1046,9 +1042,8 @@ export function CommunityGame({ id }: { id: string }) {
   }
 
   return (
-    <PageFrame active="community">
-      <div className="community-page-body community-game-page">
-        <Back />
+    <div className="community-page-body community-game-page">
+      <Back />
         {failed && !game ? (
           <State tone={failed.missing ? undefined : "error"} icon={<Gamepad2 size="md" />} action={failed.missing ? undefined : <Button onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</Button>}>
             {failed.missing ? t("community.gameMissing") : failed.message}
@@ -1153,7 +1148,6 @@ export function CommunityGame({ id }: { id: string }) {
           </div>
         )}
       </div>
-    </PageFrame>
   );
 }
 
