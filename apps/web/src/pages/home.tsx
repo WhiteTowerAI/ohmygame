@@ -22,7 +22,7 @@ import { useProjectAlerts } from "../run-alerts.ts";
 import { useUser } from "./account.tsx";
 import { HomeChristmasPup } from "./onboarding-pup.tsx";
 import { failure } from "./settings-shared.tsx";
-import { useAccountShares, useShareReconcileSettled } from "./share-health.tsx";
+import { ShareHealthBanner, useAccountShares, useShareReconcileSettled } from "./share-health.tsx";
 
 const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
 
@@ -62,12 +62,11 @@ function DegradedSharesHomeBanner() {
     keepChoice(DEGRADED_BANNER_DISMISSED_KEY, [...next].sort().join(","));
   };
   return (
-    <Alert
-      tone="warning"
+    <ShareHealthBanner
       title={degraded.length === 1 ? t("community.degradedBannerOne") : t("community.degradedBannerMany", { count: degraded.length })}
       onDismiss={dismiss}
       action={
-        <Button size="sm" onClick={() => navigate(`/community/creators/${encodeURIComponent(accountId)}`)}>
+        <Button size="sm" variant="primary" onClick={() => navigate(`/community/creators/${encodeURIComponent(accountId)}`)}>
           {t("community.myGames")}
         </Button>
       }
@@ -77,7 +76,7 @@ function DegradedSharesHomeBanner() {
         : matchedCount > 0
           ? t("community.degradedBannerPartial", { matched: matchedCount, total: degraded.length })
           : t("community.degradedBannerUnmatched")}
-    </Alert>
+    </ShareHealthBanner>
   );
 }
 

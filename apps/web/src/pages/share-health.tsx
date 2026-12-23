@@ -1,9 +1,10 @@
 // Shared per-account deployment health cache + once-per-session silent background reconciliation for unmodified builds.
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { navigate } from "../app.tsx";
 import { engine, pageSettled } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { useToast } from "../ui/index.ts";
+import { TriangleAlert, X } from "../icons.ts";
+import { IconButton, useToast } from "../ui/index.ts";
 import { useUser } from "./account.tsx";
 import type { DeploymentStatus, ShareReconcileRepaired, ShareReconcileResult } from "./community-health.ts";
 
@@ -182,4 +183,41 @@ export function ShareHealthWatcher({ enabled }: { enabled: boolean }) {
   }, [accountId, toast]);
 
   return null;
+}
+
+/** Calm surface card for degraded-build recovery notices on Home and My games, keeping warning hue only on the mark. */
+export function ShareHealthBanner({
+  title,
+  children,
+  action,
+  onDismiss,
+  className,
+}: {
+  title: ReactNode;
+  children?: ReactNode;
+  action?: ReactNode;
+  onDismiss?: () => void;
+  className?: string;
+}) {
+  return (
+    <div className={["share-health-banner", className].filter(Boolean).join(" ")} role="status">
+      <span className="share-health-banner-mark" aria-hidden="true">
+        <TriangleAlert size="md" />
+      </span>
+      <div className="share-health-banner-copy">
+        <strong>{title}</strong>
+        {children ? <span>{children}</span> : null}
+      </div>
+      {action || onDismiss ? (
+        <div className="share-health-banner-actions">
+          {action}
+          {onDismiss ? (
+            <IconButton size="sm" label={t("common.close")} onClick={onDismiss}>
+              <X size="sm" />
+            </IconButton>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }

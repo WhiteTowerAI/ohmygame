@@ -20,11 +20,11 @@ import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalon
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
 import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
-import { Alert, Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
+import { Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { filterCommunityGames, type DeploymentStatus, type ShareReconcileRepaired, type ShareReconcileResult } from "./community-health.ts";
 import { GameLoader } from "./community-loader.tsx";
-import { notifySharesRepaired, registerShareCacheInvalidator } from "./share-health.tsx";
+import { notifySharesRepaired, registerShareCacheInvalidator, ShareHealthBanner } from "./share-health.tsx";
 
 const LazyPublishDialog = lazy(() => import("./share.tsx").then((mod) => ({ default: mod.PublishDialog })));
 const LazyQr = lazy(() => import("./share.tsx").then((mod) => ({ default: mod.Qr })));
@@ -714,39 +714,37 @@ export function CommunityCreator({ id }: { id: string }) {
               </header>
             )}
             {degradedGames.length > 0 ? (
-              <div className="community-health-alert">
-                <Alert
-                  tone="warning"
-                  title={
-                    degradedGames.length === 1
-                      ? t("community.degradedBannerOne")
-                      : t("community.degradedBannerMany", { count: degradedGames.length })
-                  }
-                  action={
-                    syncableGames.length > 0 ? (
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        disabled={syncing}
-                        icon={syncing ? <Spinner size="sm" /> : <Upload size="sm" />}
-                        onClick={() => void syncAllDegraded()}
-                      >
-                        {syncing
-                          ? t("community.syncingBuilds")
-                          : syncableGames.length === 1
-                            ? t("community.syncOneBuild")
-                            : t("community.syncAllBuilds", { count: syncableGames.length })}
-                      </Button>
-                    ) : undefined
-                  }
-                >
-                  {syncableGames.length === degradedGames.length
-                    ? t("community.degradedBannerMatched", { matched: syncableGames.length })
-                    : syncableGames.length > 0
-                      ? t("community.degradedBannerPartial", { matched: syncableGames.length, total: degradedGames.length })
-                      : t("community.degradedBannerUnmatched")}
-                </Alert>
-              </div>
+              <ShareHealthBanner
+                className="community-health-alert"
+                title={
+                  degradedGames.length === 1
+                    ? t("community.degradedBannerOne")
+                    : t("community.degradedBannerMany", { count: degradedGames.length })
+                }
+                action={
+                  syncableGames.length > 0 ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={syncing}
+                      icon={syncing ? <Spinner size="sm" /> : <Upload size="sm" />}
+                      onClick={() => void syncAllDegraded()}
+                    >
+                      {syncing
+                        ? t("community.syncingBuilds")
+                        : syncableGames.length === 1
+                          ? t("community.syncOneBuild")
+                          : t("community.syncAllBuilds", { count: syncableGames.length })}
+                    </Button>
+                  ) : undefined
+                }
+              >
+                {syncableGames.length === degradedGames.length
+                  ? t("community.degradedBannerMatched", { matched: syncableGames.length })
+                  : syncableGames.length > 0
+                    ? t("community.degradedBannerPartial", { matched: syncableGames.length, total: degradedGames.length })
+                    : t("community.degradedBannerUnmatched")}
+              </ShareHealthBanner>
             ) : null}
             <section className="community-section" aria-label={t("community.games")}>
               {creator && creator.games.length > 1 ? (
