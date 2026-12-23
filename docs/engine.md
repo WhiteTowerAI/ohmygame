@@ -243,6 +243,37 @@ Pi's models, taking the models it lists when none are named; an image one
 (`openai-images`) becomes `omg <id> image` and a model `omg gen image` can use.
 `omg provider remove <id>` takes it out again.
 
+### Search with a custom MCP tool
+
+`omg search` can use a Streamable HTTP server whose search tool accepts a
+string `query`. Set the tool name explicitly if it differs from `web_search`.
+For example, to look up engine migration notes using
+[Ateve](https://docs.ateve.ai/get-started/mcp), start with an unused custom
+slot. If replacing a server, clear its stored key with `omg search-key custom ""`
+**before** changing the URL. The custom key is shared across endpoint changes.
+
+```sh
+omg config set search.customUrl https://mcp.ateve.ai/mcp
+omg config set search.customTool ateve_web_search
+omg config set search.customName Ateve
+omg config set search.provider custom
+```
+
+For a server requiring a bearer token, set the custom key locally. In Bash,
+read it without echoing or saving the literal value in shell history. Run this
+only on a trusted machine because the value is passed as a process argument.
+
+```bash
+read -rs -p 'Search key: ' search_key
+omg search-key custom "$search_key"
+unset search_key
+omg search "Godot 4.4 migration guide"
+```
+
+A failed custom lookup does not fall back to Exa or Parallel. To restore the
+default routing, run `omg config set search.provider auto`. Clear the custom
+key separately if you no longer need it.
+
 ## Canvas
 
 The canvas keeps the old app's files in `.ohmygame/canvas/`, apart from the
