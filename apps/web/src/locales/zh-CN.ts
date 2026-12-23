@@ -2752,8 +2752,7 @@ const zhCN: typeof en = {
     pupBark: "汪！",
   },
   whatsNew: {
-    title: "OhMyGame 有哪些新变化",
-    titleVersion: "v{{version}} 更新亮点",
+    title: "这次带来了这些变化",
     fullChangelog: "完整更新日志",
     dismiss: "知道了",
     updatedToast: "已更新至 OhMyGame v{{version}}",

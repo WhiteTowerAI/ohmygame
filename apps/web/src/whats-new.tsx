@@ -5,8 +5,10 @@ import { navigate } from "./app.tsx";
 import { advanceVersionChoice, useChoice } from "./choices.ts";
 import { engine } from "./engine.ts";
 import { language, t, wordsIn } from "./i18n.ts";
+import { ChevronRight } from "./icons.ts";
 import { type InlineNode, parseInline } from "./markdown-inline.ts";
-import { Button, Dialog, useToast } from "./ui/index.ts";
+import { OnboardingPup } from "./pages/onboarding-pup.tsx";
+import { Button, Dialog, Tabs, useToast } from "./ui/index.ts";
 import { LETTER, LETTER_KEY } from "./update-letter.tsx";
 import { resolveWhatsNewPlan, WHATS_NEW_KEY, type WhatsNewPlan } from "./whats-new-state.ts";
 
@@ -35,6 +37,10 @@ function renderInlineNodes(nodes: InlineNode[]): ReactNode {
 
 /** Renders inline Markdown (`code`, **strong**, etc.) in release highlights without turning text into links. */
 const renderInline = (text: string): ReactNode => renderInlineNodes(parseInline(text, { suppressLinks: true }));
+
+function compactVersionLabel(version: string): string {
+  return version.startsWith("0.0.0-") ? version.slice("0.0.0-".length) : `v${version}`;
+}
 
 export function HighlightList({
   entry,
@@ -83,6 +89,7 @@ export function WhatsNew({ ready }: { ready: boolean }) {
   const [visible, setVisible] = useState(() => (typeof document === "undefined" ? true : document.visibilityState === "visible"));
   const [previewOpen, setPreviewOpen] = useState(readForcePreview);
   const [data, setData] = useState<ReleaseNotesResult | undefined>(undefined);
+  const [selectedVersion, setSelectedVersion] = useState<string | undefined>(undefined);
   const toastedVersion = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -173,46 +180,55 @@ export function WhatsNew({ ready }: { ready: boolean }) {
     navigate("/settings/about?notes=1");
   };
 
-  const newest = plan.releases[0];
-  const single = plan.releases.length === 1 && newest?.version === plan.version;
+  const active = plan.releases.find((release) => release.version === selectedVersion) ?? plan.releases[0]!;
+  const multi = plan.releases.length > 1;
 
   return (
     <Dialog
       open={open}
       onClose={dismiss}
-      title={single && newest ? t("whatsNew.titleVersion", { version: newest.version }) : t("whatsNew.title")}
+      size="sm"
+      title={t("whatsNew.title")}
+      description={
+        <span className="whats-new-meta">
+          <span className="whats-new-version-pill">v{active.version}</span>
+          {active.date ? <time dateTime={active.date}>{formatReleaseDate(active.date)}</time> : null}
+        </span>
+      }
       className="whats-new"
+      backdropClassName="whats-new-backdrop"
       footer={
         <>
-          {single && newest?.date ? (
-            <time className="whats-new-date" dateTime={newest.date}>
-              {formatReleaseDate(newest.date)}
-            </time>
-          ) : null}
-          <Button variant="ghost" onClick={openFullChangelog}>
-            {t("whatsNew.fullChangelog")}
-          </Button>
-          <Button variant="primary" autoFocus onClick={dismiss}>
+          <button type="button" className="whats-new-changelog" onClick={openFullChangelog}>
+            <span>{t("whatsNew.fullChangelog")}</span>
+            <ChevronRight size="xs" aria-hidden="true" />
+          </button>
+          <Button size="sm" variant="primary" autoFocus onClick={dismiss}>
             {t("whatsNew.dismiss")}
           </Button>
+          <OnboardingPup className="whats-new-pup" />
         </>
       }
     >
-      {plan.releases.map((release) => (
-        <section key={release.version} className="whats-new-release">
-          {!single ? (
-            <div className="whats-new-release-head">
-              <h3>v{release.version}</h3>
-              {release.date ? (
-                <time className="whats-new-release-date" dateTime={release.date}>
-                  {formatReleaseDate(release.date)}
-                </time>
-              ) : null}
-            </div>
-          ) : null}
-          <HighlightList entry={release} />
-        </section>
-      ))}
+      {multi ? (
+        <Tabs
+          variant="pills"
+          label={t("settings.about.changelog")}
+          value={active.version}
+          onChange={setSelectedVersion}
+          tabs={plan.releases.map((release) => ({
+            value: release.version,
+            label: compactVersionLabel(release.version),
+          }))}
+        />
+      ) : null}
+      {multi ? (
+        <div role="tabpanel" aria-label={`v${active.version}`}>
+          <HighlightList entry={active} />
+        </div>
+      ) : (
+        <HighlightList entry={active} />
+      )}
     </Dialog>
   );
 }

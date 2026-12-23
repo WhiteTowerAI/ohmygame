@@ -2751,8 +2751,7 @@ export default {
     pupBark: "woof!",
   },
   whatsNew: {
-    title: "What's new in OhMyGame",
-    titleVersion: "What's new in v{{version}}",
+    title: "What's new in this update",
     fullChangelog: "Full changelog",
     dismiss: "Got it",
     updatedToast: "Updated to OhMyGame v{{version}}",
