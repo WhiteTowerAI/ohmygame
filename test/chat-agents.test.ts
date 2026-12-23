@@ -1959,10 +1959,11 @@ describe("Pi", () => {
     writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "openrouter", defaultModel: "openai/gpt-4o-mini" }));
     const attribution = { "http-referer": "https://ohmygame.ai/", "x-openrouter-title": "OhMyGame", "x-openrouter-categories": "mine" };
     await piDriver().answer!({ prompt: "credited", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
-    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
+    expect(model.requests.at(-1)).toMatchObject({ model: "openai/gpt-4o-mini", headers: attribution });
+    model.requests.length = 0;
     await client.run("chat_start", { agent: "pi", model: "openrouter/openai/gpt-4o-mini" });
     await send("credited too");
-    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
+    expect(model.requests.at(-1)).toMatchObject({ model: "openai/gpt-4o-mini", headers: attribution });
 
     await engine.close();
     await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });

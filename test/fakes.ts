@@ -1229,6 +1229,12 @@ export async function fakeModel(): Promise<FakeModel> {
       response.writeHead(200, { "content-type": "application/json" });
       return response.end(JSON.stringify({ object: "list", data: [{ id: "listed-1" }, { id: "listed-2" }] }));
     }
+    // Pi also refreshes OpenRouter's GET /models/user in the background. An unsupported
+    // lookup must not be recorded or answered as a chat completion.
+    if (request.method !== "POST") {
+      response.writeHead(404);
+      return response.end();
+    }
     if (request.url?.endsWith("/images/generations")) {
       const asked = JSON.parse((await body(request)).toString()) as { model: string; prompt: string; size?: string };
       requests.push({ model: asked.model, messages: [{ role: "user", content: `${asked.prompt} (${asked.size})` }], ...(request.headers.authorization ? { key: request.headers.authorization } : {}) });
