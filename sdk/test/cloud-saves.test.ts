@@ -398,6 +398,76 @@ describe("cloud saves in the browser SDK", () => {
       spy.mockRestore();
     }
   });
+
+  it("keeps a newer local save intact when an in-flight DELETE or GET finishes", async () => {
+    const storage = browser();
+    const token = () => sign("delete-get-race", "DeleteGetRace");
+    const realFetch = globalThis.fetch;
+
+    let deleteStarted!: () => void;
+    const deleteInFlight = new Promise<void>((resolve) => {
+      deleteStarted = resolve;
+    });
+    let releaseDelete!: () => void;
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    let offlineAfterDelete = false;
+
+    let getStarted!: () => void;
+    const getInFlight = new Promise<void>((resolve) => {
+      getStarted = resolve;
+    });
+    let releaseGet!: () => void;
+    const getGate = new Promise<void>((resolve) => {
+      releaseGet = resolve;
+    });
+
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (init?.method === "DELETE" && url.includes("/saves/slot-del")) {
+        deleteStarted();
+        await deleteGate;
+      } else if (offlineAfterDelete && init?.method === "PUT" && url.includes("/saves/slot-del")) {
+        throw new TypeError("offline");
+      } else if ((!init?.method || init.method === "GET") && url.includes("/saves/slot-get")) {
+        getStarted();
+        await getGate;
+      }
+      return realFetch(input, init);
+    });
+
+    try {
+      const game = await open(storage, { token });
+      await game.storage.set("slot-del", { level: 0 });
+
+      // Start DELETE, write a newer value while DELETE is in flight, then go offline for the queued PUT.
+      const removing = game.storage.remove("slot-del");
+      await deleteInFlight;
+      const writing = game.storage.set("slot-del", { level: 1 });
+      offlineAfterDelete = true;
+      releaseDelete();
+      await Promise.all([removing, writing]);
+
+      // The newer save must still live in localStorage and sync once back online.
+      expect(await game.storage.get("slot-del")).toEqual({ level: 1 });
+      offlineAfterDelete = false;
+      await game.storage.sync();
+      const other = await open(browser(), { token });
+      expect(await other.storage.get("slot-del")).toEqual({ level: 1 });
+
+      // Stale GET finishing after a concurrent local write must not overwrite or wipe the dirty save.
+      const reading = game.storage.get("slot-get");
+      await getInFlight;
+      const concurrentWrite = game.storage.set("slot-get", { level: 5 });
+      releaseGet();
+      expect(await reading).toEqual({ level: 5 });
+      await concurrentWrite;
+      expect(await other.storage.get("slot-get")).toEqual({ level: 5 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe("leaderboards in the browser SDK", () => {
