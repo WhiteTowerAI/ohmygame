@@ -1,8 +1,8 @@
 // An agent's subscription windows (`omg chat limits`), as OhMyGame's agent-usage.tsx shows them: a short label, a bar
 // that turns amber near the limit and red at it, and the share used; a window whose reset passed counts as empty.
-import type { AgentLimit, QuotaBucket } from "@omg/protocol";
+import { usdQuotas, type AccountQuotas, type AgentLimit } from "@omg/protocol";
 import { language, t } from "../i18n.ts";
-import { money, usdBucketAmounts } from "../relay-store.ts";
+import { includedUsagePercent, money } from "../relay-store.ts";
 
 /** "5-hour", "Weekly": what a window covers, from its length; a bucket other than the agent's own is named. */
 function windowLabel(limit: AgentLimit, agent: string): string {
@@ -57,16 +57,19 @@ export function AgentUsageInline({ limits, agent, compact = false, now = Date.no
 }
 
 /** Compact OhMyGame subscription quota row shown inside the Chat ModelPicker when an `ohmygame/*` model is selected. */
-export function OhMyGameQuotaInline({ bucket, planName }: { bucket: QuotaBucket; planName?: string }) {
-  const { totalUsd, remainingUsd, usedPct } = usdBucketAmounts(bucket);
-  const percent = Math.round(usedPct);
-  const resetText = bucket.resets_at
-    ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric" }).format(new Date(bucket.resets_at))
+export function OhMyGameQuotaInline({ quotas, planName }: { quotas?: AccountQuotas; planName?: string }) {
+  const { included, extraUsd } = usdQuotas(quotas);
+  if (!included) return null;
+  const { totalUsd, remainingUsd, resetsAt } = included;
+  const percent = Math.round(includedUsagePercent(included));
+  const resetText = resetsAt
+    ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric" }).format(new Date(resetsAt))
     : undefined;
   const label = planName ? `OhMyGame · ${planName}` : "OhMyGame";
   const tooltip = [
     t("settings.account.includedUsage", { amount: money(remainingUsd), total: money(totalUsd) }),
     ...(resetText ? [t("settings.account.quotaResets", { time: resetText })] : []),
+    ...(extraUsd > 0 ? [t("settings.account.extraBalance", { amount: money(extraUsd) })] : []),
   ].join(" · ");
   return (
     <span className="agent-usage-inline">
@@ -83,7 +86,7 @@ export function OhMyGameQuotaInline({ bucket, planName }: { bucket: QuotaBucket;
         >
           <span style={{ width: `${percent}%` }} />
         </span>
-        <small>{money(remainingUsd)}</small>
+        <small>{money(remainingUsd + extraUsd)}</small>
       </span>
     </span>
   );

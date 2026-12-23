@@ -694,6 +694,13 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
     expect(unsub.text).toBe("Not subscribed. View plans at https://account-staging.ohmygame.ai/plans.");
     expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
 
+    const originalQuotas = cloud.quotas;
+    cloud.quotas = { ...originalQuotas, buckets: [
+      { id: "wallet", kind: "credit", unit: "usd_quota", total: 2_500_000, available: 2_500_000, used: 0, reserved: 0, expires_at: null, resets_at: null },
+    ] };
+    expect((await client().run("account_subscription", { refresh: true })).text).toContain("Activate a plan to use your $5.00 credit.");
+    expect(engine.catalog.get("ohmygame_image")).toBeUndefined();
+    cloud.quotas = originalQuotas;
     const checkout = await client().run("account_checkout", { plan: "plus", browser: false });
     expect(checkout.data).toEqual({ url: "https://checkout.stripe.com/c/pay/cs_test_plus", opened: false });
 

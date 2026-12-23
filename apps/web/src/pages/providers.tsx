@@ -3,6 +3,7 @@
 // Each opens a page of its own (/settings/providers/<id>): its key, its models and the plugin that makes its media.
 // A model service's plugin page shows the same page as its Settings.
 import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { usdQuotas } from "@omg/protocol";
 import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt, RelayModel, RelayStateSnapshot } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
@@ -19,13 +20,11 @@ import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
 import {
-  includedUsdBucket,
   money,
   openPlansDialog,
   paymentIssueStatusLabel,
   refreshAccountBilling,
   refreshOhMyGameModels,
-  usdBucketAmounts,
   useAccountBilling,
   useGatewaySnapshot,
 } from "../relay-store.ts";
@@ -436,8 +435,7 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
   const { billing, quotas, billingLoading, billingError } = useAccountBilling(own.signedIn ? userId : undefined);
   const gateway = useGatewaySnapshot(own.signedIn ? userId : undefined);
   const enabled = own.enabled !== false;
-  const usdBucket = includedUsdBucket(quotas);
-  const remaining = usdBucket ? usdBucketAmounts(usdBucket).remainingUsd : undefined;
+  const { remainingUsd: remaining } = usdQuotas(quotas);
   const entitledCount = gateway ? gateway.models.filter((m) => m.entitled).length : own.models.length;
   const baseMeta = !own.signedIn
     ? t("settings.ownSignIn")
@@ -602,8 +600,7 @@ function OhMyGameProviderDetail() {
   ];
   const kinds: Kind[] = ["language", ...mediaKinds];
 
-  const usdBucket = includedUsdBucket(quotas);
-  const remaining = usdBucket ? usdBucketAmounts(usdBucket).remainingUsd : undefined;
+  const { remainingUsd: remaining } = usdQuotas(quotas);
   const activating = billing?.state === "activating";
   const suspended = billing?.account_status === "suspended";
   const subTitle = suspended

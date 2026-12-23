@@ -3,6 +3,7 @@
 // pending plan change, unambiguous renewal/expiry/reset copy), direct link to OhMyGame provider models,
 // and GitHub publishing account status. Signed-out users can also open PlansDialog to view plans & prices.
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { usdQuotas } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { copyText } from "../clipboard.ts";
 import { engine, isLocal } from "../engine.ts";
@@ -16,7 +17,7 @@ import {
   formatBillingInterval,
   formatBillingReset,
   freeDaily3DBucket,
-  includedUsdBucket,
+  includedUsagePercent,
   money,
   openExternal,
   openPlansDialog,
@@ -24,7 +25,6 @@ import {
   reconcileAccountBilling,
   refreshAccountBilling,
   stripeOpened,
-  usdBucketAmounts,
   useAccountBilling,
   useRelayStore,
   wholeMoney,
@@ -249,9 +249,11 @@ function SubscriptionSection({ userId }: { userId: string }) {
           : undefined
         : t("settings.account.renewsOn", { date: renewDate });
 
-  const usdBucket = includedUsdBucket(quotas);
-  const { totalUsd, usedUsd, reservedUsd, remainingUsd, usedPct, exhausted: usdExhausted } = usdBucketAmounts(usdBucket);
-  const usdReset = formatBillingReset(usdBucket?.resets_at);
+  const { included, promotionalUsd, creditUsd, extraUsd } = usdQuotas(quotas);
+  const { totalUsd = 0, usedUsd = 0, reservedUsd = 0, remainingUsd = 0 } = included ?? {};
+  const usedPct = included ? includedUsagePercent(included) : 0;
+  const usdExhausted = remainingUsd <= 0;
+  const usdReset = formatBillingReset(included?.resetsAt);
 
   const free3D = freeDaily3DBucket(quotas);
   const per3DCredit = free3D?.units_per_credit || 1000;
@@ -294,7 +296,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
       ) : null}
       {portalError ? <Row title={t("settings.account.manageBilling")} description={portalError} /> : null}
       {portalLink ? (
-        <Row title={t("settings.account.manageBilling")} description={t("settings.account.popupBlocked")}>
+        <Row title={t("settings.account.manageBilling")} description={t("settings.account.openManually")}>
           <a className="ui-button ui-button-primary ui-button-sm" href={portalLink} target="_blank" rel="noreferrer">
             {t("settings.account.openBilling")}
             <ExternalLink size="xs" />
@@ -354,7 +356,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
             </Row>
           ) : null}
 
-          {usdBucket ? (
+          {included ? (
             <Row
               title={usdExhausted ? t("settings.account.includedUsageExhausted") : t("settings.account.includedUsage", { amount: money(remainingUsd), total: money(totalUsd) })}
               description={[
@@ -377,6 +379,16 @@ function SubscriptionSection({ userId }: { userId: string }) {
                 </span>
               </div>
             </Row>
+          ) : null}
+
+          {extraUsd > 0 ? (
+            <Row
+              title={t("settings.account.extraBalance", { amount: money(extraUsd) })}
+              description={[
+                ...(promotionalUsd > 0 && creditUsd > 0 ? [t("settings.account.creditSplit", { promo: money(promotionalUsd), credit: money(creditUsd) })] : []),
+                t(current && !suspended ? "settings.account.extraUsage" : "settings.account.extraRequiresPlan"),
+              ].join(" · ")}
+            />
           ) : null}
 
           {free3D ? (

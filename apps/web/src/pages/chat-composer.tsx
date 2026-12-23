@@ -20,7 +20,7 @@ import type { CanvasFocus } from "./canvas.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
 import { formatBytes } from "../format.ts";
 import { AgentUsageInline, OhMyGameQuotaInline } from "./agent-usage.tsx";
-import { includedUsdBucket, useAccountBilling } from "../relay-store.ts";
+import { useAccountBilling } from "../relay-store.ts";
 import { useUser } from "./account.tsx";
 import { ModelPicker } from "./model-picker.tsx";
 import { type ChatState, type Mention, type PickedElement, pickLabel, useChatStructuralItems } from "./chat.tsx";
@@ -1342,12 +1342,9 @@ function ModelSelector({ state }: { state: ChatState }) {
   const user = useUser();
   const isOhMyGame = Boolean(picker.value?.id.startsWith("ohmygame/"));
   const { billing, quotas } = useAccountBilling(isOhMyGame ? user?.id : undefined);
-  const usdBucket = isOhMyGame ? includedUsdBucket(quotas) : undefined;
   // When an `ohmygame/*` model is selected, show OhMyGame period quota and HIDE Claude Code / Codex native 5h/7d windows.
   const extra = isOhMyGame
-    ? usdBucket
-      ? <OhMyGameQuotaInline bucket={usdBucket} planName={billing?.current?.plan_name} />
-      : undefined
+    ? <OhMyGameQuotaInline quotas={quotas} planName={billing?.current?.plan_name} />
     : state.limits.length && state.agent
       ? <AgentUsageInline limits={state.limits} agent={state.agent} compact />
       : undefined;

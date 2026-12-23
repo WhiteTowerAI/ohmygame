@@ -1,6 +1,6 @@
 // Public gateway & subscription catalog entries and barrel exports.
 // Wires CloudClient + AccountState + RelayCatalog + Gateway cleanly into the engine's command catalog.
-import type { AccountBilling, AccountQuotas } from "@omg/protocol";
+import { usdQuotas, type AccountBilling, type AccountQuotas } from "@omg/protocol";
 import { Type } from "typebox";
 import { type CloudClient } from "../account/cloud-client.ts";
 import { type AccountState } from "../account/state.ts";
@@ -24,21 +24,17 @@ function formatIsoDate(iso: string | null | undefined): string | undefined {
   return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : undefined;
 }
 
-function includedBucket(quotas: AccountQuotas | undefined) {
-  return quotas?.buckets.find((bucket) => bucket.kind === "included" && bucket.unit === "usd_quota");
-}
-
 function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefined, dashboardUrl: string): string {
   const { current, payment_issue: paymentIssue, paused, state } = billing;
+  const { included, creditUsd, promotionalUsd } = usdQuotas(quotas);
+  const extras = [
+    ...(promotionalUsd > 0 ? [`${money(promotionalUsd)} promotional credit`] : []),
+    ...(creditUsd > 0 ? [`${money(creditUsd)} credit`] : []),
+  ];
   if (current) {
     const parts = [current.plan_name];
-    const bucket = includedBucket(quotas);
-    if (bucket) {
-      const perUsd = bucket.units_per_usd || 500_000;
-      const totalUsd = bucket.total_usd ?? bucket.total / perUsd;
-      const remainingUsd = bucket.remaining_usd ?? Math.max(bucket.available / perUsd, 0);
-      parts.push(`${money(remainingUsd)} of ${money(totalUsd)} left`);
-    }
+    if (included) parts.push(`${money(included.remainingUsd)} of ${money(included.totalUsd)} left`);
+    parts.push(...extras);
     const renewDate = formatIsoDate(current.period.renews_at);
     const endDate = formatIsoDate(current.period.ends_at);
     if (current.managed_by === "admin" || current.cancel_at_period_end || !renewDate) {
@@ -60,7 +56,8 @@ function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefi
   if (paymentIssue) return `${paymentIssue.plan_name} needs payment (${paymentIssue.status}). Manage at ${dashboardUrl}/billing.`;
   if (paused) return `${paused.plan_name} is paused. Manage at ${dashboardUrl}/billing.`;
   if (billing.account_status === "suspended") return `Account suspended. Manage at ${dashboardUrl}/billing.`;
-  return `Not subscribed. View plans at ${dashboardUrl}/plans.`;
+  const balance = extras.length ? ` Activate a plan to use your ${extras.join(" and ")}.` : "";
+  return `Not subscribed.${balance} View plans at ${dashboardUrl}/plans.`;
 }
 
 interface GatewayEntriesOptions {
@@ -91,9 +88,9 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
     defineEntry({
       name: "account_subscription",
       command: ["account", "subscription"],
-      summary: "Show your OhMyGame subscription plan and included quotas",
+      summary: "Show your OhMyGame subscription, included usage and extra credit",
       description:
-        "Shows your active OhMyGame subscription billing state, renewal or expiry date, and included quota buckets. Pass --refresh to force fresh billing, quotas, and model catalog reads.",
+        "Shows your active OhMyGame subscription billing state, renewal or expiry date, and remaining included and extra credit. Pass --refresh to force fresh billing, quotas, and model catalog reads.",
       risk: "read",
       scope: "global",
       input: Type.Object({

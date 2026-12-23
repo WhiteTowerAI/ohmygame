@@ -413,7 +413,7 @@ export function PlansDialogHost() {
           {checkoutLink ? (
             <Alert
               tone="info"
-              title={t("settings.account.popupBlocked")}
+              title={t("settings.account.openManually")}
               action={
                 <a className="ui-button ui-button-primary ui-button-sm" href={checkoutLink} target="_blank" rel="noreferrer">
                   {t("settings.account.openCheckout")}
@@ -425,7 +425,7 @@ export function PlansDialogHost() {
           {portalLink ? (
             <Alert
               tone="info"
-              title={t("settings.account.popupBlocked")}
+              title={t("settings.account.openManually")}
               action={
                 <a className="ui-button ui-button-primary ui-button-sm" href={portalLink} target="_blank" rel="noreferrer">
                   {t("settings.account.openBilling")}
@@ -548,7 +548,7 @@ export function PlansDialogHost() {
                           <Button
                             size="sm"
                             variant="primary"
-                            disabled={suspended || store.billingLoading || syncing || Boolean(store.billingError) || !plan.available || Boolean(checkingOut)}
+                            disabled={suspended || activating || !billing?.allowed_actions.includes("subscribe") || store.billingLoading || syncing || Boolean(store.billingError) || !plan.available || Boolean(checkingOut)}
                             icon={busy ? <Spinner size="xs" /> : undefined}
                             onClick={() => void handleCheckout(plan.key)}
                           >

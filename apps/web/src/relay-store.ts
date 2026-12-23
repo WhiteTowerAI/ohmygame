@@ -114,23 +114,9 @@ export const money = (amount: number): string => `$${amount !== 0 && Math.abs(am
 /** "$20", or "$19.99" when the amount has cents. */
 export const wholeMoney = (amount: number): string => money(amount).replace(/\.00$/, "");
 
-/** Shared USD quota calculation from a `usd_quota` bucket. */
-export function usdBucketAmounts(bucket: QuotaBucket | undefined): {
-  totalUsd: number;
-  usedUsd: number;
-  reservedUsd: number;
-  remainingUsd: number;
-  usedPct: number;
-  exhausted: boolean;
-} {
-  if (!bucket) return { totalUsd: 0, usedUsd: 0, reservedUsd: 0, remainingUsd: 0, usedPct: 0, exhausted: false };
-  const perUsd = bucket.units_per_usd || 500_000;
-  const totalUsd = bucket.total_usd ?? bucket.total / perUsd;
-  const usedUsd = bucket.used_usd ?? bucket.used / perUsd;
-  const reservedUsd = bucket.reserved_usd ?? bucket.reserved / perUsd;
-  const remainingUsd = bucket.remaining_usd ?? Math.max(bucket.available / perUsd, 0);
-  const usedPct = totalUsd > 0 ? Math.max(0, Math.min(100, ((usedUsd + reservedUsd) / totalUsd) * 100)) : 0;
-  return { totalUsd, usedUsd, reservedUsd, remainingUsd, usedPct, exhausted: remainingUsd <= 0 };
+/** The meter tracks only the included allowance, never funds that survive a reset. */
+export function includedUsagePercent({ totalUsd, usedUsd, reservedUsd }: { totalUsd: number; usedUsd: number; reservedUsd: number }): number {
+  return totalUsd > 0 ? Math.max(0, Math.min(100, ((usedUsd + reservedUsd) / totalUsd) * 100)) : 0;
 }
 
 /** Call when a Stripe page (checkout, billing) was opened, so the plan is current when the person comes back. */
@@ -182,11 +168,6 @@ export function formatBillingReset(resetsAt?: string | null): string | undefined
 
 export function isQuoteMismatchError(cause: unknown): boolean {
   return errorReason(cause) === "quote_mismatch";
-}
-
-/** Returns the active USD included quota bucket from `quotas`, if present. */
-export function includedUsdBucket(quotas: AccountQuotas | undefined): QuotaBucket | undefined {
-  return quotas?.buckets.find((bucket) => bucket.kind === "included" && bucket.unit === "usd_quota");
 }
 
 /** Returns the free daily Hyper3D 3D credits bucket from `quotas`, if present. */

@@ -194,6 +194,16 @@ describe("before the engine runs", () => {
       expect(usageData.quotas.buckets[0]).toMatchObject({ total_usd: 30, used_usd: 4.5 });
       // Subscription, reconcile, plans, checkout, and billing portal entries end-to-end through the Rust CLI.
       expect(await runAsync({ home: other, env }, ["account", "subscription"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
+      // More than one grant can contribute to the balance. Reserved funds and 3D credits do not count.
+      const grant = { unit: "usd_quota", total: 1_000_000, used: 200_000, reserved: 50_000, available: 750_000, resets_at: null, expires_at: null } as const;
+      cloud.quotas.buckets.push(
+        { ...grant, id: "wallet", kind: "credit", units_per_usd: 500_000 },
+        { ...grant, id: "other", kind: "credit", units_per_usd: 250_000 },
+        { ...grant, id: "promo", kind: "promotional", remaining_usd: 1.5 },
+      );
+      expect(await runAsync({ home: other, env }, ["account", "subscription", "--refresh"])).toMatchObject({
+        code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left · $1.50 promotional credit · $4.50 credit"),
+      });
       expect((await runAsync({ home: other, env }, ["account", "subscription", "--reconcile"])).code).not.toBe(0);
       expect(await runAsync({ home: other, env }, ["account", "reconcile", "--session-id", "cs_test_cli"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
       expect(cloud.reconcileCalls).toBeGreaterThanOrEqual(1);

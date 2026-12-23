@@ -346,6 +346,33 @@ export interface AccountQuotas {
   buckets: QuotaBucket[];
 }
 
+/** Cloud returns one current plan bucket and one bucket per additional grant.
+ * Available amounts already exclude reservations. Only the plan bucket resets. */
+export function usdQuotas(quotas?: AccountQuotas) {
+  let included: { totalUsd: number; usedUsd: number; reservedUsd: number; remainingUsd: number; resetsAt: string | null } | undefined;
+  let creditUsd = 0;
+  let promotionalUsd = 0;
+  for (const bucket of quotas?.buckets ?? []) {
+    if (bucket.unit !== "usd_quota") continue;
+    const perUsd = bucket.units_per_usd || 500_000;
+    const remainingUsd = Math.max(0, bucket.remaining_usd ?? bucket.available / perUsd);
+    if (bucket.kind === "credit") creditUsd += remainingUsd;
+    if (bucket.kind === "promotional") promotionalUsd += remainingUsd;
+    if (bucket.kind === "included" && !included) {
+      included = {
+        totalUsd: bucket.total_usd ?? bucket.total / perUsd,
+        usedUsd: bucket.used_usd ?? bucket.used / perUsd,
+        reservedUsd: bucket.reserved_usd ?? bucket.reserved / perUsd,
+        remainingUsd,
+        resetsAt: bucket.resets_at,
+      };
+    }
+  }
+  const extraUsd = creditUsd + promotionalUsd;
+  const remainingUsd = included || extraUsd > 0 ? (included?.remainingUsd ?? 0) + extraUsd : undefined;
+  return { included, creditUsd, promotionalUsd, extraUsd, remainingUsd };
+}
+
 export interface AccountPlanModel {
   id: string;
   name: string;

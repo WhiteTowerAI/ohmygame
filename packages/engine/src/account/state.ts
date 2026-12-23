@@ -1,7 +1,7 @@
 // Engine-owned shared reactive state for OhMyGame billing, quotas, and post-checkout activation polling.
 // Single source of truth inside the engine process so CLI, Web UI, and Gateway share one live snapshot
 // and emit `account.billing.changed` / `account.quotas.changed` only when state actually changes.
-import type { AccountBilling, AccountQuotas, EventType } from "@omg/protocol";
+import { usdQuotas, type AccountBilling, type AccountQuotas, type EventType } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import { type CloudClient } from "./cloud-client.ts";
 import { withAbort } from "./module.ts";
@@ -64,12 +64,10 @@ export class AccountState {
 
   /** Returns the active USD included quota bucket from the cached snapshot, if any. */
   includedQuotaSummary(): { totalUsd: number; usedUsd: number; resetsAt?: string } | undefined {
-    const bucket = this.cachedQuotas()?.buckets.find((each) => each.kind === "included" && each.unit === "usd_quota");
-    if (!bucket) return undefined;
-    const perUsd = bucket.units_per_usd || 500_000;
-    const totalUsd = bucket.total_usd ?? bucket.total / perUsd;
-    const usedUsd = bucket.used_usd ?? bucket.used / perUsd;
-    return { totalUsd, usedUsd, ...(bucket.resets_at ? { resetsAt: bucket.resets_at } : {}) };
+    const { included } = usdQuotas(this.cachedQuotas());
+    if (!included) return undefined;
+    const { totalUsd, usedUsd, resetsAt } = included;
+    return { totalUsd, usedUsd, ...(resetsAt ? { resetsAt } : {}) };
   }
 
   #commitBilling(
