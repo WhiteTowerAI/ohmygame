@@ -8752,3 +8752,42 @@ textarea.skill-builder-textarea {
   font-size: var(--text-sm);
   line-height: 1.55;
 }
+
+/* Deployment health status badges, creator sync alert, and titlebar Publish attention dot. */
+.community-card-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.community-health-alert {
+  margin-bottom: var(--space-4);
+}
+
+.community-health-alert .ui-alert {
+  align-items: center;
+}
+
+@media (max-width: 640px) {
+  .community-health-alert .ui-alert {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+}
+
+.share-health-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--color-on-ink, #fff) 36%, transparent);
+}
+
+.share-health-dot.is-danger {
+  background: var(--color-danger);
+}

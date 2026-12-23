@@ -26,6 +26,11 @@
   color: var(--color-success);
 }
 
+.ui-badge-warning {
+  background: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  color: var(--color-warning);
+}
+
 .ui-badge-danger {
   background: color-mix(in srgb, var(--color-danger) 16%, transparent);
   color: var(--color-danger);
@@ -375,6 +380,24 @@
   font-size: var(--text-md);
 }
 
+.ui-alert-success {
+  background: color-mix(
+    in srgb,
+    var(--color-success) 12%,
+    var(--color-surface)
+  );
+}
+.ui-alert-warning {
+  background: color-mix(
+    in srgb,
+    var(--color-warning) 12%,
+    var(--color-surface)
+  );
+}
+.ui-alert-danger {
+  background: color-mix(in srgb, var(--color-danger) 12%, var(--color-surface));
+}
+
 .ui-alert-icon {
   flex: none;
   margin-top: 2px;
@@ -383,6 +406,9 @@
 
 .ui-alert-success .ui-alert-icon {
   color: var(--color-success);
+}
+.ui-alert-warning .ui-alert-icon {
+  color: var(--color-warning);
 }
 .ui-alert-danger .ui-alert-icon {
   color: var(--color-danger);

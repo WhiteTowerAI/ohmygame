@@ -67,8 +67,39 @@ export async function previewCoverWarning(file: string, label = path.basename(fi
   return undefined;
 }
 
+/**
+ * Downloads an existing public cover WebP (such as `game.coverUrl` in the assets bucket) so background build
+ * reconciliation can preserve the live cover without launching headless Chrome.
+ */
+export async function fetchExistingCoverWebp(
+  url: string | undefined,
+  fetcher: typeof fetch,
+  signal?: AbortSignal,
+): Promise<Buffer | undefined> {
+  if (!url || signal?.aborted) return undefined;
+  try {
+    const timeout = AbortSignal.timeout(15_000);
+    const response = await fetcher(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    if (!response.ok) return undefined;
+    const length = Number(response.headers.get("content-length") ?? 0);
+    if (length > MAX_BYTES) return undefined;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!isWebp(bytes)) return undefined;
+    const stripped = stripImageMetadata(bytes, ".webp");
+    const clean = stripped === bytes ? bytes : Buffer.from(stripped.buffer, stripped.byteOffset, stripped.byteLength);
+    return clean.length <= MAX_BYTES ? clean : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `file` as WebP for the upload (with metadata stripped); returns a warning when it can't be read or drawn (sharing goes on without it). */
-export async function coverWebp(file: string, signal?: AbortSignal, label = path.basename(file)): Promise<CoverConversion> {
+export async function coverWebp(
+  file: string,
+  signal?: AbortSignal,
+  label = path.basename(file),
+  options: { allowBrowser?: boolean } = {},
+): Promise<CoverConversion> {
   if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
   const bytes = await readFile(file).catch(() => undefined);
   if (!bytes) return { warning: `Cover ${label} could not be read; shared without a cover.` };
@@ -79,7 +110,7 @@ export async function coverWebp(file: string, signal?: AbortSignal, label = path
   }
   const type = imageMime(bytes) ?? MIME_TYPES[path.extname(file).toLowerCase()];
   if (!type) return { warning: `Cover ${label} is not a supported image format; save it as .webp, .png, or .jpg.` };
-  if (!hasChromium()) return { warning: browserRequiredWarning(label, false) };
+  if (options.allowBrowser === false || !hasChromium()) return { warning: browserRequiredWarning(label, false) };
   const browser = await launchBrowser().catch(() => undefined);
   if (signal?.aborted) {
     if (browser) await closeBrowser(browser);

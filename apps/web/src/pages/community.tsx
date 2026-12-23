@@ -20,9 +20,11 @@ import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalon
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
 import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
-import { Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
+import { Alert, Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
+import { filterCommunityGames, type DeploymentStatus, type ShareReconcileRepaired, type ShareReconcileResult } from "./community-health.ts";
 import { GameLoader } from "./community-loader.tsx";
+import { notifySharesRepaired, registerShareCacheInvalidator } from "./share-health.tsx";
 
 const LazyPublishDialog = lazy(() => import("./share.tsx").then((mod) => ({ default: mod.PublishDialog })));
 const LazyQr = lazy(() => import("./share.tsx").then((mod) => ({ default: mod.Qr })));
@@ -35,6 +37,7 @@ interface Game {
   avatarUrl?: string;
   url: string;
   playUrl: string;
+  deploymentStatus?: DeploymentStatus;
   coverUrl?: string;
   views?: number;
   likes?: number;
@@ -93,22 +96,16 @@ export function invalidateCommunityCache(): void {
   fullCommunityKeys.clear();
 }
 
+registerShareCacheInvalidator(invalidateCommunityCache);
+
 const count = (value: number) => new Intl.NumberFormat(language(), { notation: "compact", maximumFractionDigits: 1 }).format(value);
 const day = (value: string) => new Date(value).toLocaleDateString(language(), { year: "numeric", month: "short", day: "numeric" });
 const creatorPath = (id: string) => `/community/creators/${encodeURIComponent(id)}`;
-const readable = (url: string) => url.replace(/^https?:\/\//, "");
+const readable = (url: string) => url.replace(/^[a-z]+:\/\//i, "");
 
 /** OhMyGame's filterCommunityGames: words in the title, description or maker; first listed in the period; sorted. */
-function filtered(games: Game[], filters: Filters, now = Date.now()): Game[] {
-  const query = filters.search.trim().toLocaleLowerCase();
-  const since = filters.period === "all" ? -Infinity : now - (filters.period === "week" ? 7 : 30) * 86_400_000;
-  const listed = (game: Game) => game.firstListedAt ?? game.publishedAt;
-  return games
-    .filter((game) => `${game.title} ${game.description ?? ""} ${game.author}`.toLocaleLowerCase().includes(query) && Date.parse(listed(game)) >= since)
-    .sort((a, b) => {
-      const metric = filters.sort === "likes" ? (b.likes ?? -1) - (a.likes ?? -1) : filters.sort === "views" ? (b.views ?? -1) - (a.views ?? -1) : 0;
-      return metric || listed(b).localeCompare(listed(a)) || b.id.localeCompare(a.id);
-    });
+function filtered(games: Game[], filters: Filters, options: { now?: number; demoteDegraded?: boolean } = {}): Game[] {
+  return filterCommunityGames(games, filters, options);
 }
 
 /** Who is signed in ("" for nobody), undefined until known: likes and one's own games depend on it. */
@@ -432,18 +429,28 @@ function GameCard({
   game,
   onChange,
   maker = true,
+  mine = false,
   emphasis,
   menu,
 }: {
   game: Game;
   onChange: (game: Game) => void;
   maker?: boolean;
+  mine?: boolean;
   emphasis?: "views" | "likes";
   menu?: ReactNode;
 }) {
   const [broken, setBroken] = useState(false);
   const href = `/community/${encodeURIComponent(game.id)}`;
   const showViews = game.listed !== false && game.views !== undefined && (game.views > 0 || emphasis === "views");
+  const ownerStatusBadge =
+    mine && game.deploymentStatus === "suspended" ? (
+      <Badge tone="danger">{t("community.suspended")}</Badge>
+    ) : mine && game.deploymentStatus === "degraded" ? (
+      <Badge tone="warning">{t("community.needsUpdate")}</Badge>
+    ) : !mine && game.deploymentStatus === "degraded" ? (
+      <Badge tone="outline">{t("community.updating")}</Badge>
+    ) : null;
   return (
     <article className="community-card">
       {game.coverUrl && !broken ? (
@@ -463,12 +470,16 @@ function GameCard({
       <div className="community-card-meta">
         {maker ? (
           <CreatorLink game={game} />
-        ) : game.listed === false ? (
-          <Badge tone="outline">{t("community.unlisted")}</Badge>
+        ) : game.listed === false || ownerStatusBadge ? (
+          <span className="community-card-badges">
+            {game.listed === false ? <Badge tone="outline">{t("community.unlisted")}</Badge> : null}
+            {ownerStatusBadge}
+          </span>
         ) : (
           <span className="community-card-date">{day(game.firstListedAt ?? game.publishedAt)}</span>
         )}
         <span className="community-card-end">
+          {maker && game.deploymentStatus === "degraded" ? <Badge tone="outline">{t("community.updating")}</Badge> : null}
           {showViews ? (
             <span className={`community-count community-views${emphasis === "views" ? " is-emphasized" : ""}`} aria-label={t("community.views", { count: game.views! })}>
               <Eye size="sm" />
@@ -569,7 +580,9 @@ function Like({ game, onChange, hideZero = false, emphasized = false }: { game: 
 /** A maker's page (/community/creators/<id>): who they are, their games' views and likes in all, and their games. */
 export function CommunityCreator({ id }: { id: string }) {
   const account = useAccount();
+  const toast = useToast();
   const [attempt, setAttempt] = useState(0);
+  const [syncing, setSyncing] = useState(false);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const key = account === undefined ? undefined : `creator:${account}:${id}`;
   const { value: creator, loading, failed, update } = useKeptRead<Creator>(
@@ -586,25 +599,82 @@ export function CommunityCreator({ id }: { id: string }) {
     attempt,
   );
   useFocusRefresh(key, loading, () => setAttempt((value) => value + 1));
-  const changed = (game: Game) => {
-    update((profile) => ({
-      ...profile,
-      likes: profile.likes + (game.likes ?? 0) - (profile.games.find((each) => each.id === game.id)?.likes ?? 0),
-      games: profile.games.map((each) => {
-        if (each.id === game.id) return { ...game, listed: game.listed ?? each.listed, project: game.project ?? each.project };
-        return game.project && each.project === game.project ? { ...each, project: undefined } : each;
-      }),
-    }));
-    if (account !== undefined) changedEverywhere(account, game);
-  };
+  const changed = useCallback(
+    (game: Game) => {
+      update((profile) => ({
+        ...profile,
+        likes: profile.likes + (game.likes ?? 0) - (profile.games.find((each) => each.id === game.id)?.likes ?? 0),
+        games: profile.games.map((each) => {
+          if (each.id === game.id) return { ...game, listed: game.listed ?? each.listed, project: game.project ?? each.project };
+          return game.project && each.project === game.project ? { ...each, project: undefined } : each;
+        }),
+      }));
+      if (account !== undefined) changedEverywhere(account, game);
+    },
+    [account, update],
+  );
+  useEffect(() => {
+    const onRepaired = (event: Event) => {
+      const list = (event as CustomEvent<ShareReconcileRepaired[]>).detail ?? [];
+      if (!list.length) return;
+      const byId = new Map(list.map((item) => [item.gameId, item]));
+      update((profile) => ({
+        ...profile,
+        games: profile.games.map((each) => {
+          const hit = byId.get(each.id);
+          return hit ? { ...each, deploymentStatus: "ready", url: hit.url, playUrl: hit.playUrl, project: hit.project } : each;
+        }),
+      }));
+    };
+    window.addEventListener("omg-shares-repaired", onRepaired);
+    return () => window.removeEventListener("omg-shares-repaired", onRepaired);
+  }, [update]);
   // The other pages' copies first: this page's then keeps its own over the profile's.
   const gone = (game: Game) => {
     if (account !== undefined) goneEverywhere(account, game);
     update((profile) => ({ ...profile, likes: profile.likes - (game.likes ?? 0), games: profile.games.filter((each) => each.id !== game.id) }));
     setFilters(DEFAULT_FILTERS);
   };
+  const degradedGames = creator?.mine ? creator.games.filter((game) => game.deploymentStatus === "degraded") : [];
+  const syncableGames = degradedGames.filter((game) => Boolean(game.project));
+  const syncAllDegraded = async () => {
+    if (syncing || !syncableGames.length) return;
+    setSyncing(true);
+    try {
+      const response = await engine.run("share_reconcile", { autoOnly: false, gameIds: syncableGames.map((game) => game.id) });
+      const data = response.data as ShareReconcileResult;
+      if (data.repaired.length > 0) {
+        const nowIso = new Date().toISOString();
+        for (const item of data.repaired) {
+          const current = creator?.games.find((each) => each.id === item.gameId);
+          if (current) {
+            changed({ ...current, deploymentStatus: "ready", url: item.url, playUrl: item.playUrl, publishedAt: nowIso, project: item.project });
+          }
+        }
+        notifySharesRepaired(data.repaired);
+        toast({
+          tone: "success",
+          title:
+            data.repaired.length === 1
+              ? t("community.restoredOne", { title: data.repaired[0]!.title })
+              : t("community.restoredMany", { count: data.repaired.length }),
+        });
+      }
+      if (data.failed.length > 0) {
+        toast({
+          tone: "danger",
+          title: t("community.restoreFailed", { count: data.failed.length }),
+          description: data.failed[0]!.error,
+        });
+      }
+    } catch (cause) {
+      toast({ tone: "danger", title: t("community.restoreFailed", { count: syncableGames.length }), description: (cause as Error).message });
+    } finally {
+      setSyncing(false);
+    }
+  };
   const views = creator?.games.every((game) => game.views !== undefined) ? creator.games.reduce((sum, game) => sum + game.views!, 0) : undefined;
-  const shown = creator ? filtered(creator.games, filters) : [];
+  const shown = creator ? filtered(creator.games, filters, { demoteDegraded: !creator.mine }) : [];
   const page = useListPage(shown.length);
   return (
     <PageFrame active="community">
@@ -642,6 +712,41 @@ export function CommunityCreator({ id }: { id: string }) {
                 </div>
               </header>
             )}
+            {degradedGames.length > 0 ? (
+              <div className="community-health-alert">
+                <Alert
+                  tone="warning"
+                  title={
+                    degradedGames.length === 1
+                      ? t("community.degradedBannerOne")
+                      : t("community.degradedBannerMany", { count: degradedGames.length })
+                  }
+                  action={
+                    syncableGames.length > 0 ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={syncing}
+                        icon={syncing ? <Spinner size="sm" /> : <Upload size="sm" />}
+                        onClick={() => void syncAllDegraded()}
+                      >
+                        {syncing
+                          ? t("community.syncingBuilds")
+                          : syncableGames.length === 1
+                            ? t("community.syncOneBuild")
+                            : t("community.syncAllBuilds", { count: syncableGames.length })}
+                      </Button>
+                    ) : undefined
+                  }
+                >
+                  {syncableGames.length === degradedGames.length
+                    ? t("community.degradedBannerMatched", { matched: syncableGames.length })
+                    : syncableGames.length > 0
+                      ? t("community.degradedBannerPartial", { matched: syncableGames.length, total: degradedGames.length })
+                      : t("community.degradedBannerUnmatched")}
+                </Alert>
+              </div>
+            ) : null}
             <section className="community-section" aria-label={t("community.games")}>
               {creator && creator.games.length > 1 ? (
                 <div className="community-filters">
@@ -668,6 +773,7 @@ export function CommunityCreator({ id }: { id: string }) {
                         game={game}
                         onChange={changed}
                         maker={false}
+                        mine={creator.mine}
                         emphasis={filters.sort === "latest" ? undefined : filters.sort}
                         menu={creator.mine ? <OwnerMenu game={game} project={game.project} onChange={changed} onGone={() => gone(game)} /> : undefined}
                       />
@@ -708,9 +814,30 @@ function useSharedProjects(on: boolean, account: string | undefined): Map<string
 function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: string; onChange: (game: Game) => void; onGone: () => void }) {
   const account = useAccount();
   const [editing, setEditing] = useState(false);
+  const [restoring, setRestoring] = useState(false);
   const [publishing, setPublishing] = useState<{ root: string; title: string; description: string }>();
   const [confirm, confirmDialog] = useConfirm();
   const toast = useToast();
+  const restoreBuild = async () => {
+    if (restoring || !project) return;
+    setRestoring(true);
+    try {
+      const response = await engine.run("share_reconcile", { autoOnly: false, gameIds: [game.id] });
+      const data = response.data as ShareReconcileResult;
+      const hit = data.repaired[0];
+      if (hit) {
+        onChange({ ...game, deploymentStatus: "ready", url: hit.url, playUrl: hit.playUrl, publishedAt: new Date().toISOString(), project: hit.project });
+        notifySharesRepaired(data.repaired);
+        toast({ tone: "success", title: t("community.restoredOne", { title: hit.title }) });
+      } else if (data.failed[0]) {
+        toast({ tone: "danger", title: t("community.restoreFailed", { count: 1 }), description: data.failed[0].error });
+      }
+    } catch (cause) {
+      toast({ tone: "danger", title: t("community.restoreFailed", { count: 1 }), description: (cause as Error).message });
+    } finally {
+      setRestoring(false);
+    }
+  };
   const unpublish = async () => {
     if (!(await confirm({ title: t("community.unpublishTitle", { title: game.title }), description: t("community.unpublishDescription"), confirmLabel: t("community.unpublish"), danger: true }))) return;
     try {
@@ -721,6 +848,9 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
     }
   };
   const items: MenuEntry[] = [
+    ...(game.deploymentStatus === "degraded" && project
+      ? [{ label: restoring ? t("community.syncingBuilds") : t("community.restoreBuild"), icon: restoring ? <Spinner size="sm" /> : <Upload size="sm" />, disabled: restoring, onSelect: () => void restoreBuild() }]
+      : []),
     { label: t("community.editGame"), icon: <Pencil size="sm" />, onSelect: () => setEditing(true) },
     ...(project ? [{ label: t("community.openProject"), icon: <FolderOpen size="sm" />, onSelect: () => navigate(projectPath({ name: pathName(project) })) }] : []),
     "separator",
@@ -771,7 +901,7 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
                 keep(projectsKey, next);
                 keptAt.set(projectsKey, Date.now());
               }
-              onChange({ ...game, title: updated.title, description: updated.description, url: updated.url, ...(updated.playUrl ? { playUrl: updated.playUrl } : {}), listed: true, project: publishing.root });
+              onChange({ ...game, title: updated.title, description: updated.description, url: updated.url, ...(updated.playUrl ? { playUrl: updated.playUrl } : {}), deploymentStatus: "ready", listed: true, project: publishing.root });
             }}
             onRenamed={(renamed) => onChange({ ...game, url: renamed.url })}
           />

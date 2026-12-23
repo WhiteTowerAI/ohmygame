@@ -8,6 +8,8 @@ import type { Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 
+export type DeploymentStatus = "ready" | "degraded" | "suspended";
+
 export interface CloudGame {
   id: string;
   publisherId: string;
@@ -20,18 +22,24 @@ export interface CloudGame {
   playUrl: string;
   /** The page to send people to; older clouds leave it out. */
   pageUrl?: string;
+  coverUrl?: string;
   currentDeploymentId: string | null;
+  deploymentStatus?: DeploymentStatus;
+  currentArtifactSha256?: string;
 }
 
 export interface CloudDeployment {
   id: string;
   gameId: string;
+  artifactSha256?: string;
+  status?: DeploymentStatus;
   publishedAt: string;
 }
 
 /** One of the account's shared games, as `GET /v1/me/games` lists it (the cloud's ManagedCommunityGame). */
 export interface MyGame extends Omit<CommunityGame, "publishedAt" | "author"> {
   listingStatus: "listed" | "unlisted";
+  artifactSha256?: string;
   publishedAt?: string;
   updatedAt: string;
 }
@@ -56,6 +64,7 @@ export interface CommunityGame {
   id: string;
   title: string;
   description?: string;
+  deploymentStatus?: DeploymentStatus;
   /** The end of its page's address, `<site>/g/<name>`; older clouds leave it out. */
   name?: string;
   playUrl: string;

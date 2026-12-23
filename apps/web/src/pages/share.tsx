@@ -15,8 +15,10 @@ import { pathName } from "../paths.ts";
 import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
 import { Alert, Button, Dialog, DropdownMenu, Field, IconButton, Input, Select, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
+import type { DeploymentStatus, ShareReconcileResult } from "./community-health.ts";
 import { invalidateCommunityCache } from "./community.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
+import { fetchAccountShares, invalidateSharesHealthCache, notifySharesRepaired, useAccountShares } from "./share-health.tsx";
 
 interface PackFile {
   path: string;
@@ -30,6 +32,7 @@ interface Preview {
   /** The end of its page's address, once shared. */
   name?: string;
   url?: string;
+  deploymentStatus?: DeploymentStatus;
   sharedAt?: string;
   source: "files" | "build" | "unbuilt";
   files: PackFile[];
@@ -56,6 +59,7 @@ interface ExistingShare {
   id: string;
   title: string;
   url: string;
+  deploymentStatus?: DeploymentStatus;
   project?: string;
 }
 
@@ -63,7 +67,7 @@ const MAX_SHARE_BYTES = 100 * 1024 * 1024;
 const message = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const code = (cause: unknown) => (cause as { body?: { code?: string } }).body?.code;
 const isReservedError = (cause: unknown) => code(cause) === "invalid_input" && /reserved/i.test(message(cause));
-const readable = (url: string) => url.replace(/^https?:\/\//, "");
+const readable = (url: string) => url.replace(/^[a-z]+:\/\//i, "");
 /** The cloud's rule for a page name. */
 const PAGE_NAME = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 
@@ -83,6 +87,14 @@ export function ShareButton({ onClick }: { onClick?: () => void }) {
 export function Share({ client, root, openAtFirst = false }: { client: EngineClient; root: string; openAtFirst?: boolean }) {
   const user = useUser();
   const [open, setOpen] = useState(false);
+  const accountShares = useAccountShares(user?.id);
+  const linkedShare = accountShares?.find((each) => each.project === root);
+  const healthTone =
+    linkedShare?.deploymentStatus === "suspended"
+      ? "danger"
+      : linkedShare?.deploymentStatus === "degraded"
+        ? "warning"
+        : undefined;
   // Clicked before this loaded: the menu opens now.
   const holder = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -93,18 +105,26 @@ export function Share({ client, root, openAtFirst = false }: { client: EngineCli
     link.href = `/v1/project-export?${new URLSearchParams({ root, web: "1" })}`;
     link.click();
   };
+  const communityHint = !user
+    ? t("share.signInFirst")
+    : healthTone === "danger"
+      ? t("share.suspendedHintShort")
+      : healthTone === "warning"
+        ? t("share.needsUpdateHint")
+        : undefined;
   return (
     <span ref={holder} className="share-menu">
       <DropdownMenu
         placement="bottom-end"
         items={[
-          { label: t("share.toCommunity"), icon: <UsersGroupRounded size="sm" />, ...(user ? {} : { description: t("share.signInFirst") }), onSelect: () => setOpen(true) },
+          { label: t("share.toCommunity"), icon: <UsersGroupRounded size="sm" />, ...(communityHint ? { description: communityHint } : {}), onSelect: () => setOpen(true) },
           "separator",
           { label: t("share.exportWeb"), icon: <Upload size="sm" />, description: t("share.exportWebHint"), onSelect: exportWeb },
         ]}
         trigger={(props) => (
           <Button {...props} variant="primary" size="sm" icon={<Share2 size="sm" />}>
             {t("share.button")}
+            {healthTone ? <span className={`share-health-dot is-${healthTone}`} aria-hidden="true" /> : null}
           </Button>
         )}
       />
@@ -193,11 +213,20 @@ export function PublishDialog({
       if (!active || !data) return;
       if (!nextTarget && !data.url) {
         // Offer existing cloud games so a re-cloned, exported or rebuilt project can update one instead of duplicating it.
-        void engine
-          .run("shares", {})
-          .then((result) => {
+        void fetchAccountShares(userId)
+          .then((shares) => {
             if (!active) return;
-            setExistingGames((result.data as { shares: ExistingShare[] }).shares ?? []);
+            setExistingGames(shares);
+          })
+          .catch(() => {});
+      } else if (data.gameId && !data.deploymentStatus) {
+        void fetchAccountShares(userId)
+          .then((shares) => {
+            if (!active) return;
+            const matched = shares.find((each) => each.id === data.gameId);
+            if (matched?.deploymentStatus) {
+              setPreview((current) => (current && current.gameId === data.gameId ? { ...current, deploymentStatus: matched.deploymentStatus } : current));
+            }
           })
           .catch(() => {});
       }
@@ -233,12 +262,33 @@ export function PublishDialog({
       const { data } = await client.run("share", { ...(activeGameId ? { game: activeGameId } : {}), title: typed, description: description.trim() }, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
       const result = data as { gameId?: string; title: string; description: string; name?: string; url: string; playUrl?: string };
       invalidateCommunityCache();
-      setPreview((current) => current && { ...current, ...(result.gameId ? { gameId: result.gameId } : {}), title: result.title, description: result.description, ...(result.name ? { name: result.name } : {}), url: result.url, sharedAt: new Date().toISOString() });
+      invalidateSharesHealthCache();
+      setPreview((current) => current && { ...current, ...(result.gameId ? { gameId: result.gameId } : {}), title: result.title, description: result.description, ...(result.name ? { name: result.name } : {}), url: result.url, deploymentStatus: "ready", sharedAt: new Date().toISOString() });
       setTitleDraft(undefined);
       setDescriptionDraft(undefined);
       setEditing(false);
       setPublished(true);
       onPublished?.(result);
+    } catch (cause) {
+      setFailed(message(cause));
+    }
+    setBusy(undefined);
+  };
+
+  const restoreNow = async () => {
+    if (busy || !preview?.gameId) return;
+    setBusy(t("share.restoring"));
+    setFailed(undefined);
+    try {
+      const response = await engine.run("share_reconcile", { autoOnly: false, gameIds: [preview.gameId] }, { wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.restoring")) });
+      const data = response.data as ShareReconcileResult;
+      const hit = data.repaired[0];
+      if (!hit) throw new Error(data.failed[0]?.error ?? "Could not restore build.");
+      notifySharesRepaired(data.repaired);
+      const nowIso = new Date().toISOString();
+      setPreview((current) => current && { ...current, url: hit.url, deploymentStatus: "ready", sharedAt: nowIso });
+      setPublished(true);
+      onPublished?.({ gameId: hit.gameId, title: hit.title, description: preview.description, ...(preview.name ? { name: preview.name } : {}), url: hit.url, playUrl: hit.playUrl });
     } catch (cause) {
       setFailed(message(cause));
     }
@@ -275,11 +325,14 @@ export function PublishDialog({
           root={root}
           preview={shown}
           published={published}
+          restoring={Boolean(busy)}
+          restoreError={failed}
           onClose={close}
           onRenamed={(renamed) => {
             setPreview((current) => current && { ...current, ...renamed });
             onRenamed?.(renamed);
           }}
+          onRestore={shown.gameId ? () => void restoreNow() : undefined}
           onUpdate={() => setEditing(true)}
         />
       </Dialog>
@@ -516,22 +569,52 @@ function Publication({
   root,
   preview,
   published,
+  restoring = false,
+  restoreError,
   onClose,
   onRenamed,
+  onRestore,
   onUpdate,
 }: {
   client: EngineClient;
   root: string;
   preview: Preview & { url: string };
   published: boolean;
+  restoring?: boolean;
+  restoreError?: string;
   onClose: () => void;
   onRenamed: (renamed: { name: string; url: string }) => void;
+  onRestore?: () => void;
   onUpdate: () => void;
 }) {
   const [renaming, setRenaming] = useState(false);
   const when = preview.sharedAt ? new Date(preview.sharedAt) : undefined;
   return (
     <div className="publication-details">
+      {!published && preview.deploymentStatus === "degraded" ? (
+        <Alert
+          tone="warning"
+          title={t("share.degradedTitle")}
+          action={
+            onRestore ? (
+              <Button size="sm" variant="primary" disabled={restoring} icon={restoring ? <Spinner size="sm" /> : <Upload size="sm" />} onClick={onRestore}>
+                {restoring ? `${t("share.restoring")}…` : t("share.restoreNow")}
+              </Button>
+            ) : undefined
+          }
+        >
+          {t("share.degradedHint")}
+        </Alert>
+      ) : preview.deploymentStatus === "suspended" ? (
+        <Alert tone="danger" title={t("share.suspendedTitle")}>
+          {t("share.suspendedHint")}
+        </Alert>
+      ) : null}
+      {restoreError ? (
+        <p className="publish-error" role="alert">
+          {restoreError}
+        </p>
+      ) : null}
       <div className="publication-summary">
         {preview.cover ? <img src={fileUrl(root, preview.cover)} alt={t("share.gameCover")} /> : <Check className="publication-check" size="lg" />}
         <div>

@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import type { MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 import { defineEntry, type CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { netFetch } from "../core/network.ts";
 import { parseStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
 import type { EngineModule } from "../core/module.ts";
 import { createArchiveTempDir } from "../project/archive.ts";
@@ -18,8 +19,8 @@ import { chosenCover, chosenTitle, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { ensurePlayable, webBuildOf } from "../project/web.ts";
 import { Cloud, CloudError, type CloudComment, type CloudGame, type CloudProfile, type CommunityGame, type MyGame } from "./cloud.ts";
-import { COVER_PATH, coverWebp, previewCoverWarning, shareCover } from "./cover.ts";
-import { formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
+import { COVER_PATH, coverWebp, fetchExistingCoverWebp, previewCoverWarning, shareCover } from "./cover.ts";
+import { formatBytes, gameContents, latestProjectMtimeMs, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
 import { gameSdkSetup, gameService, localMultiplayer, registerDeployment, sharedManifest } from "./sdk.ts";
 import { relativePath } from "../core/relative.ts";
@@ -179,8 +180,9 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const contents = await gameContents(root, await webBuildOf(home, catalog, root));
       let before = await earlier(root, user.id, url);
       const existing = gameId ? await existingGame(gameId, signal) : undefined;
+      let remote: CloudGame | undefined;
       if (!existing && before && !before.name) {
-        const remote = await cloud.game(before.gameId, signal).catch(() => undefined);
+        remote = await cloud.game(before.gameId, signal).catch(() => undefined);
         if (remote?.name) before = await backfillShare(root, before, remote);
       } else if (existing?.name && before && !before.name && before.gameId === existing.id) {
         before = await backfillShare(root, before, existing);
@@ -189,6 +191,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const targetUrl = existing ? (existing.pageUrl ?? existing.playUrl) : before?.url;
       const targetId = existing?.id ?? before?.gameId;
       const targetName = existing?.name ?? before?.name;
+      const targetDeploymentStatus = existing?.deploymentStatus ?? remote?.deploymentStatus;
       const title = about.title ?? existing?.title ?? before?.title ?? (await gameTitle(root));
       const description = about.description ?? existing?.description ?? before?.description ?? "";
       const cover = await shareCover(root);
@@ -202,7 +205,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         : `Shares "${title}" as ${who(user)} in OhMyGame's community: anyone can find it and play it.`;
       return {
         text: [head, coverLine, ...(coverWarning ? [`Warning: ${coverWarning}`] : []), ...roomsLine, describeContents(contents, root)].join("\n"),
-        data: { title, description, ...(targetName ? { name: targetName } : {}), ...(sameBefore ? { sharedAt: sameBefore.sharedAt } : {}), ...(cover ? { coverFrom: (await chosenCover(root)) ? "chosen" : "playtest" } : {}), ...(rooms ? { multiplayer: { mode: rooms.mode, maxClients: rooms.maxClients } } : {}), ...(coverRelative ? { cover: coverRelative } : {}), ...(coverWarning ? { coverWarning } : {}), ...(targetUrl && targetId ? { url: targetUrl, gameId: targetId } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
+        data: { title, description, ...(targetName ? { name: targetName } : {}), ...(targetDeploymentStatus ? { deploymentStatus: targetDeploymentStatus } : {}), ...(sameBefore ? { sharedAt: sameBefore.sharedAt } : {}), ...(cover ? { coverFrom: (await chosenCover(root)) ? "chosen" : "playtest" } : {}), ...(rooms ? { multiplayer: { mode: rooms.mode, maxClients: rooms.maxClients } } : {}), ...(coverRelative ? { cover: coverRelative } : {}), ...(coverWarning ? { coverWarning } : {}), ...(targetUrl && targetId ? { url: targetUrl, gameId: targetId } : {}), source: contents.source, files: contents.files, bytes: contents.bytes, ...(contents.build ? { build: contents.build } : {}) },
       };
     };
 
@@ -519,14 +522,180 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
               url: game.pageUrl ?? game.playUrl,
               listed: game.listingStatus === "listed",
               updatedAt: game.updatedAt,
+              ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}),
               ...(game.coverUrl ? { coverUrl: game.coverUrl } : {}),
               ...(local.has(game.id) ? { project: local.get(game.id)!.root } : {}),
             }))
             .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           const text = shares.length
-            ? shares.map((share) => `${share.id}  ${share.title}  ${share.listed ? "listed" : "unlisted"}  ${share.url}  ${share.project ? path.basename(share.project) : "(not from a project here)"}`).join("\n")
+            ? shares.map((share) => `${share.id}  ${share.title}  ${share.listed ? "listed" : "unlisted"}${share.deploymentStatus && share.deploymentStatus !== "ready" ? ` (${share.deploymentStatus})` : ""}  ${share.url}  ${share.project ? path.basename(share.project) : "(not from a project here)"}`).join("\n")
             : "You haven't shared a game yet. `omg share publish` in a project shares it.";
           return { text, data: { shares } };
+        },
+      }),
+      defineEntry({
+        name: "share_reconcile",
+        command: ["share", "reconcile"],
+        agents: false,
+        localOnly: true,
+        summary: "Restore degraded cloud deployments from matching local projects",
+        description:
+          "Checks the signed-in account's games for degraded cloud deployments and restores them from matching projects on this computer, keeping each game's listing status, title, description, and cover. With autoOnly (the default), only projects untouched since their last share (or matching the cloud artifact's SHA-256) are uploaded without running build scripts; modified or unbuilt projects are reported in needsConfirmation.",
+        risk: "write",
+        scope: "global",
+        input: Type.Object({
+          autoOnly: Type.Optional(Type.Boolean({ description: "Only restore unmodified, already-built local projects (true by default)" })),
+          gameIds: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { maxItems: 200, description: "Specific game ids to reconcile; all degraded games when left out" })),
+        }),
+        async run(input, context) {
+          const autoOnly = input.autoOnly !== false;
+          const filterIds = input.gameIds?.length ? new Set(input.gameIds) : undefined;
+          const { url: cloudUrl, user } = cloud.ready();
+          const [games, local] = await Promise.all([myGames(context.signal), sharedProjects(user.id, cloudUrl)]);
+          await backfillLocalShares(local, games);
+          const degraded = games.filter((game) => game.deploymentStatus === "degraded" && (!filterIds || filterIds.has(game.id)));
+          const repaired: { gameId: string; title: string; deploymentId: string; url: string; playUrl: string; project: string }[] = [];
+          const needsConfirmation: { gameId: string; title: string; project: string; reason: "modified" | "unbuilt" }[] = [];
+          const unmatched: { gameId: string; title: string }[] = [];
+          const failed: { gameId: string; title: string; project: string; error: string }[] = [];
+          const fetcher = options.fetch ?? netFetch;
+
+          for (const game of degraded) {
+            if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled.");
+            const matched = local.get(game.id);
+            if (!matched) {
+              unmatched.push({ gameId: game.id, title: game.title });
+              continue;
+            }
+            const root = matched.root;
+            try {
+              let contents: GameContents;
+              let unmodifiedByMtime = false;
+              if (autoOnly) {
+                try {
+                  contents = await gameContents(root, await webBuildOf(home, catalog, root));
+                } catch (cause) {
+                  if (cause instanceof EngineError && cause.code === "invalid_input" && /no index\.html/i.test(cause.message)) {
+                    needsConfirmation.push({ gameId: game.id, title: game.title, project: root, reason: "unbuilt" });
+                    continue;
+                  }
+                  throw cause;
+                }
+                if (contents.source === "unbuilt") {
+                  needsConfirmation.push({ gameId: game.id, title: game.title, project: root, reason: "unbuilt" });
+                  continue;
+                }
+                const sharedAtMs = Date.parse(matched.shared.sharedAt);
+                const latestMtime = await latestProjectMtimeMs(root, contents);
+                unmodifiedByMtime = Number.isFinite(sharedAtMs) && latestMtime <= sharedAtMs + 5_000;
+                if (!unmodifiedByMtime && (!game.artifactSha256 || contents.bytes > 25 * 1024 * 1024)) {
+                  needsConfirmation.push({ gameId: game.id, title: game.title, project: root, reason: "modified" });
+                  continue;
+                }
+              } else {
+                context.progress(`Building ${game.title}`);
+                const built = await ensurePlayable(home, catalog, root, context, { rebuild: true });
+                contents = await gameContents(root, built?.web);
+                if (contents.source === "unbuilt") {
+                  throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
+                }
+              }
+
+              const sdk = contents.files.some((entry) => entry.path === "manifest.json");
+              if (autoOnly && !unmodifiedByMtime && sdk) {
+                const hasRooms = Boolean(
+                  localMultiplayer(await readFile(path.join(contents.folder, "manifest.json"), "utf8").then((text) => JSON.parse(text) as unknown, () => undefined)),
+                );
+                if (hasRooms) {
+                  needsConfirmation.push({ gameId: game.id, title: game.title, project: root, reason: "modified" });
+                  continue;
+                }
+              }
+
+              const temporary = await createArchiveTempDir(home, "share-reconcile-");
+              try {
+                context.progress(`Packing ${game.title}`);
+                const file = path.join(temporary, "game.zip");
+                const replaced: Record<string, Buffer> = {};
+                if (sdk) {
+                  const register = async (localRooms: MultiplayerManifestConfig, gamesUrl: string) => {
+                    context.progress(`Putting rooms online for ${game.title}`);
+                    return registerDeployment(gamesUrl, game.id, account, localRooms, context.signal, options.fetch);
+                  };
+                  replaced["manifest.json"] = (await sharedManifest(
+                    contents.folder,
+                    { id: game.id, cloudUrl, gamesUrl: gameService(config.get("games.url").value, cloudUrl), pageUrl: game.pageUrl },
+                    register,
+                  ))!;
+                }
+                const coverFile = await shareCover(root);
+                const coverRelative = coverFile ? relativePath(root, coverFile) : undefined;
+                let cover: Buffer | undefined;
+                if (autoOnly) {
+                  if (coverFile) cover = (await coverWebp(coverFile, context.signal, coverRelative, { allowBrowser: false })).webp;
+                  if (!cover && game.coverUrl) cover = await fetchExistingCoverWebp(game.coverUrl, fetcher, context.signal);
+                  if (!cover && coverFile) cover = (await coverWebp(coverFile, context.signal, coverRelative)).webp;
+                } else {
+                  if (coverFile) cover = (await coverWebp(coverFile, context.signal, coverRelative)).webp;
+                  if (!cover && game.coverUrl) cover = await fetchExistingCoverWebp(game.coverUrl, fetcher, context.signal);
+                }
+                const files = cover ? [...contents.files.filter((entry) => entry.path !== COVER_PATH), { path: COVER_PATH, bytes: cover.length }] : contents.files;
+                if (cover) replaced[COVER_PATH] = cover;
+                const zip = {
+                  file,
+                  ...(await writeZip(contents.folder, files, file, {
+                    replaced,
+                    purpose: "sharing",
+                    stripImages: true,
+                    hash: true,
+                    signal: context.signal,
+                  })),
+                };
+                if (autoOnly && !unmodifiedByMtime && zip.sha256 !== game.artifactSha256) {
+                  needsConfirmation.push({ gameId: game.id, title: game.title, project: root, reason: "modified" });
+                  continue;
+                }
+                context.progress(`Uploading ${game.title} (${formatBytes(zip.bytes)})`);
+                const { game: deployed, deployment } = await cloud.deploy(game.id, zip, context.signal);
+                const latestShared = (await readShared(root).catch(() => undefined)) ?? matched.shared;
+                const nextName = deployed.name ?? game.name ?? latestShared.name;
+                const link = deployed.pageUrl ?? deployed.playUrl;
+                await save(root, {
+                  ...latestShared,
+                  title: deployed.title || latestShared.title,
+                  description: deployed.description ?? latestShared.description ?? "",
+                  ...(nextName ? { name: nextName } : {}),
+                  url: link,
+                  sharedAt: deployment.publishedAt,
+                });
+                repaired.push({
+                  gameId: game.id,
+                  title: deployed.title || game.title,
+                  deploymentId: deployment.id,
+                  url: link,
+                  playUrl: deployed.playUrl,
+                  project: root,
+                });
+              } finally {
+                await rm(temporary, { recursive: true, force: true });
+              }
+            } catch (cause) {
+              if (context.signal.aborted || (cause instanceof EngineError && cause.code === "cancelled")) throw cause;
+              const error = cause instanceof CloudError ? cause.toEngineError().message : cause instanceof Error ? cause.message : String(cause);
+              failed.push({ gameId: game.id, title: game.title, project: root, error });
+            }
+          }
+
+          const summaryParts = [
+            repaired.length ? `Restored ${repaired.length} game${repaired.length === 1 ? "" : "s"}` : "",
+            needsConfirmation.length ? `${needsConfirmation.length} modified or unbuilt locally` : "",
+            unmatched.length ? `${unmatched.length} not on this computer` : "",
+            failed.length ? `${failed.length} failed` : "",
+          ].filter(Boolean);
+          return {
+            text: summaryParts.length ? `${summaryParts.join(", ")}.` : "All shared games are healthy.",
+            data: { repaired, needsConfirmation, unmatched, failed },
+          };
         },
       }),
       defineEntry({
@@ -726,6 +895,7 @@ function communityGame(game: CommunityGame) {
     url: game.pageUrl ?? game.playUrl,
     /** The bare game, to play it in a page of one's own. */
     playUrl: game.playUrl,
+    ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}),
     ...(game.coverUrl ? { coverUrl: game.coverUrl } : {}),
     ...(game.author?.avatarUrl ? { avatarUrl: game.author.avatarUrl } : {}),
     ...(game.stats ? { views: game.stats.viewCount, likes: game.stats.likeCount } : {}),
