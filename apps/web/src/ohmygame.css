@@ -8208,6 +8208,9 @@ summary.work-summary:hover {
     transform: translateY(0);
   }
 }
+.markdown-content {
+  min-width: 0;
+}
 .markdown-content > :first-child {
   margin-top: 0;
 }
@@ -8379,6 +8382,7 @@ summary.work-summary:hover {
 }
 .questionnaire-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 0 0 auto;
   gap: var(--space-3);
   padding: var(--space-3);
@@ -8393,6 +8397,7 @@ summary.work-summary:hover {
 }
 .proposed-plan {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   padding: var(--space-3);
   border: 1px solid var(--color-border);
@@ -8658,6 +8663,7 @@ summary.work-summary:hover {
 }
 .questionnaire-answers {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
   margin: 4px 0 8px 21px;
   overflow-wrap: anywhere;
