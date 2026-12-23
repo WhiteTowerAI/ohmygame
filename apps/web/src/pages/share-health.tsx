@@ -23,7 +23,49 @@ const sharesCache = new Map<string, { at: number; shares: AccountShareSummary[] 
 const sharesInFlight = new Map<string, Promise<AccountShareSummary[]>>();
 const sharesListeners = new Set<() => void>();
 const invalidationHooks = new Set<() => void>();
-const reconciledAccounts = new Set<string>();
+const completedReconciles = new Set<string>();
+const inFlightReconciles = new Map<string, Promise<ShareReconcileResult | undefined>>();
+const reconcileListeners = new Set<() => void>();
+
+function notifyReconcileSettled(): void {
+  for (const listener of reconcileListeners) listener();
+}
+
+function runInitialReconcile(accountId: string): Promise<ShareReconcileResult | undefined> {
+  const existing = inFlightReconciles.get(accountId);
+  if (existing) return existing;
+  const started = pageSettled
+    .then(() => engine.run("share_reconcile", { autoOnly: true }))
+    .then((response) => {
+      completedReconciles.add(accountId);
+      return response.data as ShareReconcileResult | undefined;
+    })
+    .catch(() => {
+      // Offline or unreachable cloud: mark settled for this boot so Home can still fall back cleanly.
+      completedReconciles.add(accountId);
+      return undefined;
+    })
+    .finally(() => {
+      if (inFlightReconciles.get(accountId) === started) inFlightReconciles.delete(accountId);
+      notifyReconcileSettled();
+    });
+  inFlightReconciles.set(accountId, started);
+  return started;
+}
+
+/** True once the initial background `share_reconcile` pass for `accountId` has finished (or when not applicable). */
+export function useShareReconcileSettled(accountId: string | undefined): boolean {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setTick((v) => v + 1);
+    reconcileListeners.add(bump);
+    return () => {
+      reconcileListeners.delete(bump);
+    };
+  }, []);
+  if (!accountId) return true;
+  return completedReconciles.has(accountId);
+}
 
 export function registerShareCacheInvalidator(fn: () => void): () => void {
   invalidationHooks.add(fn);
@@ -66,7 +108,7 @@ export function fetchAccountShares(accountId: string, options: { fresh?: boolean
   return started;
 }
 
-/** Reads the signed-in account's shared games (deduplicated across project titlebars and Publish dialogs). */
+/** Reads the signed-in account's shared games (deduplicated across Home, project titlebars, and Publish dialogs). */
 export function useAccountShares(accountId: string | undefined): AccountShareSummary[] | undefined {
   const [version, setVersion] = useState(0);
   useEffect(() => {
@@ -87,9 +129,9 @@ export function useAccountShares(accountId: string | undefined): AccountShareSum
 }
 
 /**
- * Runs once per signed-in account per session on the local computer after initial paint settles:
- * silently restores unmodified local builds whose cloud deployment is `degraded`, and surfaces modified or unbuilt
- * projects via a non-intrusive toast linking to My games.
+ * Runs once per signed-in account per session on the local computer after initial paint settles (StrictMode-safe):
+ * silently restores unmodified local builds whose cloud deployment is `degraded`, and surfaces any remaining degraded
+ * games (modified locally, unbuilt, or not on this computer) via a non-intrusive toast linking to My games.
  */
 export function ShareHealthWatcher({ enabled }: { enabled: boolean }) {
   const user = useUser();
@@ -97,56 +139,43 @@ export function ShareHealthWatcher({ enabled }: { enabled: boolean }) {
   const accountId = enabled && user?.id ? user.id : undefined;
 
   useEffect(() => {
-    if (!accountId || reconciledAccounts.has(accountId)) return;
+    if (!accountId || completedReconciles.has(accountId)) return;
     let active = true;
-    reconciledAccounts.add(accountId);
-    void pageSettled
-      .then(() => {
-        if (!active) return;
-        return engine.run("share_reconcile", { autoOnly: true });
-      })
-      .then((response) => {
-        if (!response) return;
-        const data = response.data as ShareReconcileResult | undefined;
-        if (!data) return;
-        const { repaired, needsConfirmation } = data;
-        if (repaired.length > 0) {
-          notifySharesRepaired(repaired);
-        }
-        if (!active) return;
-        const openMyGames = () => navigate(`/community/creators/${encodeURIComponent(accountId)}`);
-        if (repaired.length > 0) {
-          const title =
-            repaired.length === 1
-              ? t("community.autoRestoredOne", { title: repaired[0]!.title })
-              : t("community.autoRestoredMany", { count: repaired.length });
-          const description =
-            needsConfirmation.length > 0
-              ? needsConfirmation.length === 1
-                ? t("community.needsConfirmOne", { title: needsConfirmation[0]!.title })
-                : t("community.needsConfirmMany", { count: needsConfirmation.length })
-              : undefined;
-          toast({
-            tone: "success",
-            title,
-            ...(description ? { description } : {}),
-            ...(needsConfirmation.length > 0 ? { action: { label: t("community.myGames"), onClick: openMyGames } } : {}),
-          });
-        } else if (needsConfirmation.length > 0) {
-          const title =
-            needsConfirmation.length === 1
-              ? t("community.needsConfirmOne", { title: needsConfirmation[0]!.title })
-              : t("community.needsConfirmMany", { count: needsConfirmation.length });
-          toast({
-            tone: "info",
-            title,
-            action: { label: t("community.myGames"), onClick: openMyGames },
-          });
-        }
-      })
-      .catch(() => {
-        // Offline or unreachable cloud: stay completely quiet.
-      });
+    void runInitialReconcile(accountId).then((data) => {
+      if (!data) return;
+      const { repaired, needsConfirmation, unmatched, failed } = data;
+      if (repaired.length > 0) {
+        notifySharesRepaired(repaired);
+      }
+      if (!active) return;
+      const remainingCount = needsConfirmation.length + unmatched.length + failed.length;
+      const onlyNeedsConfirm = remainingCount > 0 && unmatched.length === 0 && failed.length === 0;
+      const remainingLabel = onlyNeedsConfirm
+        ? needsConfirmation.length === 1
+          ? t("community.needsConfirmOne", { title: needsConfirmation[0]!.title })
+          : t("community.needsConfirmMany", { count: needsConfirmation.length })
+        : remainingCount === 1
+          ? t("community.degradedBannerOne")
+          : t("community.degradedBannerMany", { count: remainingCount });
+      const openMyGames = () => navigate(`/community/creators/${encodeURIComponent(accountId)}`);
+      if (repaired.length > 0) {
+        const title =
+          repaired.length === 1
+            ? t("community.autoRestoredOne", { title: repaired[0]!.title })
+            : t("community.autoRestoredMany", { count: repaired.length });
+        toast({
+          tone: "success",
+          title,
+          ...(remainingCount > 0 ? { description: remainingLabel, action: { label: t("community.myGames"), onClick: openMyGames } } : {}),
+        });
+      } else if (remainingCount > 0) {
+        toast({
+          tone: "info",
+          title: remainingLabel,
+          action: { label: t("community.myGames"), onClick: openMyGames },
+        });
+      }
+    });
     return () => {
       active = false;
     };

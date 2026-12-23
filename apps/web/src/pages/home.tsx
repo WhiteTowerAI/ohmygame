@@ -18,10 +18,40 @@ import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestF
 import { usePluginPages } from "../plugin-pages.tsx";
 import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
+import { useUser } from "./account.tsx";
 import { HomeChristmasPup } from "./onboarding-pup.tsx";
 import { failure } from "./settings-shared.tsx";
+import { useAccountShares, useShareReconcileSettled } from "./share-health.tsx";
 
 const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
+
+function DegradedSharesHomeBanner() {
+  const user = useUser();
+  const accountId = isLocal() && user?.id ? user.id : undefined;
+  const settled = useShareReconcileSettled(accountId);
+  const shares = useAccountShares(settled ? accountId : undefined);
+  if (!accountId || !shares) return null;
+  const degraded = shares.filter((share) => share.deploymentStatus === "degraded");
+  if (!degraded.length) return null;
+  const matchedCount = degraded.filter((share) => Boolean(share.project)).length;
+  return (
+    <Alert
+      tone="warning"
+      title={degraded.length === 1 ? t("community.degradedBannerOne") : t("community.degradedBannerMany", { count: degraded.length })}
+      action={
+        <Button size="sm" onClick={() => navigate(`/community/creators/${encodeURIComponent(accountId)}`)}>
+          {t("community.myGames")}
+        </Button>
+      }
+    >
+      {matchedCount === degraded.length
+        ? t("community.degradedBannerMatched", { matched: matchedCount })
+        : matchedCount > 0
+          ? t("community.degradedBannerPartial", { matched: matchedCount, total: degraded.length })
+          : t("community.degradedBannerUnmatched")}
+    </Alert>
+  );
+}
 
 /** Reads `--project-shelf-columns` on mount and resize via a callback ref so shelves observe even after conditional mount. */
 function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
@@ -56,6 +86,7 @@ export function Home() {
       <main className="home-page scroll-on-hover">
         <div className="home-body">
           <Missing />
+          <DegradedSharesHomeBanner />
           {!projects && projectsError ? (
             <Alert
               tone="danger"
