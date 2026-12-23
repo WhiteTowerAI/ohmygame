@@ -2,7 +2,7 @@
 // the sidebar with the brand, the sections, the projects and the account, then one sheet holding the page.
 // Narrow windows (a phone) always get the collapsed column, as there.
 import { framelessWindow, macWindow, shellInvoke, windowsWindow } from "./appearance.ts";
-import { type CSSProperties, type ReactNode, type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { copyText } from "./clipboard.ts";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
@@ -13,7 +13,7 @@ import { fileUrl, isGameProject, isLocal, listProjects, onNewEvents, onResync, t
 import { PluginTile } from "./plugin-tile.tsx";
 import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { pathName } from "./paths.ts";
+import { pathName, samePath, within } from "./paths.ts";
 import {
   Balloon,
   Book,
@@ -50,7 +50,8 @@ import {
 import { AccountMenu } from "./pages/account.tsx";
 import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
 import { UpdatePill } from "./update.tsx";
-import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
+import { ErrorBoundary } from "./error-boundary.tsx";
+import { DropdownMenu, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
 import { keepChoice, useChoice } from "./choices.ts";
 import { keepLocal, keptLocal } from "./kept.ts";
 
@@ -152,8 +153,10 @@ function setCollapsed(collapsed: boolean): void {
 }
 
 // The projects, shared by the sidebar and the page that lists them, so one request serves both.
+const PROJECTS_STALE_MS = 20_000;
 let projects: Project[] | undefined;
 let projectsError: string | undefined;
+let projectsFetchedAt = 0;
 const projectListeners = new Set<(state: { projects: Project[] | undefined; error: string | undefined }) => void>();
 
 function notifyProjects(): void {
@@ -195,6 +198,7 @@ function publishProjects(list: Project[]): void {
   const hadError = projectsError !== undefined;
   const next = reconcileProjects(projects, list);
   projectsError = undefined;
+  projectsFetchedAt = Date.now();
   keepLocal("project-count", next.filter((project) => !project.missing && isGameProject(project)).length);
   if (next === projects && !hadError) return;
   projects = next;
@@ -248,6 +252,7 @@ export function projectLabelForRoot(root: string): string {
 }
 
 function loadProjectsOnce(): Promise<Project[]> {
+  if (projects !== undefined && Date.now() - projectsFetchedAt < PROJECTS_STALE_MS) return Promise.resolve(projects);
   if (!loadingProjects) {
     const run = fetchProjects().finally(() => {
       if (loadingProjects === run) loadingProjects = undefined;
@@ -257,15 +262,24 @@ function loadProjectsOnce(): Promise<Project[]> {
   return loadingProjects;
 }
 
-/** Keeps the project list in sync on folder renames (`project.renamed`), `ohmygame.json` edits, and engine resyncs. */
+/** Keeps the project list in sync on folder renames (`project.renamed`), `ohmygame.json` or icon/cover edits, and engine resyncs. */
 function followRenames(): void {
   if (followingRenames) return;
   followingRenames = true;
   onResync(() => void refreshProjects());
   onNewEvents((event) => {
     if (event.type === "project.changed") {
-      const { files } = event.data as ProjectChangedEvent;
-      if (!files.includes("ohmygame.json")) return;
+      const { project: root, files } = event.data as ProjectChangedEvent;
+      if (!files.includes("ohmygame.json")) {
+        const known = projects?.find((item) => samePath(item.root, root));
+        const pictureHit =
+          known &&
+          [known.icon, known.cover].some((file) => {
+            const relative = file ? within(root, file) : undefined;
+            return Boolean(relative && files.includes(relative));
+          });
+        if (!pictureHit) return;
+      }
       void refreshProjects();
       return;
     }
@@ -312,11 +326,32 @@ export function follow(event: React.MouseEvent, to: string): void {
   navigate(to);
 }
 
+export type PageFrameActive = "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`;
+
 /** `bare`: the page brings its own scrolling area, as Home does. */
 /** `active`: the sidebar's item for this page; a plugin's page is `plugin:<name>:<page>`. */
-export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
+export function PageFrame({
+  active,
+  bare = false,
+  scrollKey,
+  boundaryKey,
+  children,
+}: {
+  active: PageFrameActive;
+  bare?: boolean;
+  /** Resets the non-bare sheet's scroll position when navigating between distinct pages while keeping the sidebar mounted. */
+  scrollKey?: string;
+  /** Isolates route render errors and lazy-load suspensions inside `.page-sheet` so the sidebar stays mounted. */
+  boundaryKey?: string;
+  children: ReactNode;
+}) {
   const { collapsed, narrow, width } = useSidebarLayout();
   const frame = useRef<HTMLDivElement>(null);
+  const pageScroll = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (bare || scrollKey === undefined) return;
+    if (pageScroll.current) pageScroll.current.scrollTop = 0;
+  }, [bare, scrollKey]);
   const list = useProjects();
   // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
   const quick = list?.filter((project) => !project.missing && isGameProject(project)) ?? [];
@@ -332,6 +367,13 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
       onSelect: () => keepChoice(QUICK_COUNT_KEY, String(each)),
     })),
   ];
+  const sheetContent = bare ? (
+    children
+  ) : (
+    <main ref={pageScroll} className="sidebar-page scroll-on-hover">
+      <div className="sidebar-page-inner">{children}</div>
+    </main>
+  );
   return (
     <div ref={frame} className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `var(--drag-sidebar-width, ${width}px)` } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
@@ -413,12 +455,12 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
       <div className="page-sheet">
         {/* In the desktop shell, the page's top edge drags the window. */}
         {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
-        {bare ? (
-          children
+        {boundaryKey !== undefined ? (
+          <ErrorBoundary resetKey={boundaryKey}>
+            <Suspense fallback={<Loading />}>{sheetContent}</Suspense>
+          </ErrorBoundary>
         ) : (
-          <main className="sidebar-page scroll-on-hover">
-            <div className="sidebar-page-inner">{children}</div>
-          </main>
+          sheetContent
         )}
       </div>
     </div>
@@ -570,18 +612,21 @@ export function ProjectCover({ project, className, iconSize, mark = false, lazy 
       </span>
     );
   }
-  const picture = mark ? project.icon || (project.symbol ? undefined : project.cover) : project.cover;
+  const usingIcon = mark && Boolean(project.icon);
+  const picture = usingIcon ? project.icon : mark && project.symbol ? undefined : project.cover;
+  const version = usingIcon ? project.iconVersion : project.coverVersion;
+  const src = picture ? fileUrl(project.root, picture, version) : undefined;
   return (
     <span className={className} aria-hidden="true">
-      {picture && failed !== picture ? (
+      {src && failed !== src ? (
         <img
-          src={fileUrl(project.root, picture)}
+          src={src}
           alt=""
           loading={lazy ? "lazy" : undefined}
           fetchPriority={priority ? "high" : undefined}
-          decoding="async"
+          decoding={lazy ? "async" : undefined}
           draggable={false}
-          onError={() => setFailed(picture)}
+          onError={() => setFailed(src)}
         />
       ) : (
         <SymbolTile symbol={projectSymbol(project.name, project.symbol)} iconSize={iconSize} />

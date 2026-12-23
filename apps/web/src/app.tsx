@@ -1,7 +1,7 @@
 // The routes: /login (from `omg open`), /pair (from `omg device pair`), / (home), /projects, /p/<project>, /community[/<game> | /creators/<maker>],
 // /skills, /plugins[/<name>], /plugin/<name>/<page> (a plugin's whole page) and /settings[/<section>] (/settings/providers/<id> a provider's page, /settings/agents/<name> an agent's; a plugin's section is
 // plugin:<name>:<page>). /shot/plugin/<name>/<page>[?root=<project>] is one plugin page alone, for `omg plugin shot`.
-import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { lazy, type ReactNode, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { advanceVersionChoice, type ChoiceSyncState, followChoices, keepChoice, keepChoicesHere, readChoice } from "./choices.ts";
 import { CommandMenuHost } from "./command-menu.tsx";
 import { engine, isLocal, onNewEvents, onResync, onUnauthorized, projectClient } from "./engine.ts";
@@ -16,7 +16,7 @@ import { Projects } from "./pages/projects.tsx";
 import { isPluginSection, isSettingsSection, rememberOutsideSettings } from "./pages/settings-shared.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
 import { watchRuns } from "./run-alerts.ts";
-import { PageFrame } from "./shell.tsx";
+import { PageFrame, type PageFrameActive } from "./shell.tsx";
 import { capturePageview, watchTelemetry } from "./telemetry.ts";
 import { Loading } from "./ui/index.ts";
 import { LETTER, LETTER_KEY, UpdateLetter } from "./update-letter.tsx";
@@ -36,14 +36,7 @@ const CommunityCreator = lazy(() => loadCommunity().then((mod) => ({ default: mo
 const CommunityGame = lazy(() => loadCommunity().then((mod) => ({ default: mod.CommunityGame })));
 const Onboarding = lazy(() => import("./pages/onboarding.tsx").then((mod) => ({ default: mod.Onboarding })));
 
-function RouteFallback({ active }: { active?: "community" | "skills" | "plugins" | `plugin:${string}` }) {
-  if (active) {
-    return (
-      <PageFrame active={active} bare>
-        <Loading />
-      </PageFrame>
-    );
-  }
+function RouteFallback() {
   return (
     <div className="route-fallback">
       <Loading />
@@ -279,45 +272,45 @@ export function App() {
     );
   }
 
-  let fallbackActive: "community" | "skills" | "plugins" | `plugin:${string}` | undefined;
-  let route;
+  let shellRoute: { active: PageFrameActive; bare?: boolean; scrollKey?: string; element: ReactNode } | undefined;
+  let fullRoute: ReactNode;
   if (project) {
-    route = <Project name={decodeURIComponent(project[1]!)} paid={paid} />;
-  } else if (path === "/projects") {
-    route = <Projects paid={paid} />;
+    fullRoute = <Project name={decodeURIComponent(project[1]!)} paid={paid} />;
   } else if (settings) {
-    route = <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} detail={settings[2] ? decodeURIComponent(settings[2]) : undefined} />;
+    fullRoute = <Settings section={isSettingsSection(settingsSection) || isPluginSection(settingsSection) ? settingsSection : undefined} detail={settings[2] ? decodeURIComponent(settings[2]) : undefined} />;
+  } else if (path === "/projects") {
+    shellRoute = { active: "projects", scrollKey: "projects", element: <Projects paid={paid} /> };
   } else if (path === "/community") {
-    fallbackActive = "community";
-    route = <Community />;
+    shellRoute = { active: "community", scrollKey: "community", element: <Community /> };
   } else if (communityCreator) {
-    fallbackActive = "community";
-    route = <CommunityCreator key={communityCreator[1]} id={decodeURIComponent(communityCreator[1]!)} />;
+    shellRoute = { active: "community", scrollKey: path, element: <CommunityCreator key={communityCreator[1]} id={decodeURIComponent(communityCreator[1]!)} /> };
   } else if (communityGame) {
-    fallbackActive = "community";
-    route = <CommunityGame key={communityGame[1]} id={decodeURIComponent(communityGame[1]!)} />;
+    shellRoute = { active: "community", scrollKey: path, element: <CommunityGame key={communityGame[1]} id={decodeURIComponent(communityGame[1]!)} /> };
   } else if (path === "/skills" || path === "/skills/") {
-    fallbackActive = "skills";
-    route = <Skills />;
+    shellRoute = { active: "skills", scrollKey: "skills", element: <Skills /> };
   } else if (pluginPage) {
     const plugin = decodeURIComponent(pluginPage[1]!);
     const page = decodeURIComponent(pluginPage[2]!);
-    fallbackActive = `plugin:${plugin}:${page}`;
-    route = <PluginPage key={path} plugin={plugin} page={page} />;
+    shellRoute = { active: `plugin:${plugin}:${page}`, bare: true, element: <PluginPage key={path} plugin={plugin} page={page} /> };
   } else if (plugins) {
-    fallbackActive = "plugins";
-    route = <Plugins selected={plugins[1] ? decodeURIComponent(plugins[1]) : undefined} />;
+    shellRoute = { active: "plugins", scrollKey: "plugins", element: <Plugins selected={plugins[1] ? decodeURIComponent(plugins[1]) : undefined} /> };
   } else {
-    route = <Home />;
+    shellRoute = { active: "home", bare: true, element: <Home /> };
   }
 
   return (
     <>
       <EngineConnectionBanner />
       <ErrorBoundary resetKey={path} className="error-boundary-page">
-        <Suspense fallback={<RouteFallback active={fallbackActive} />}>
-          {route}
-        </Suspense>
+        {shellRoute ? (
+          <PageFrame active={shellRoute.active} bare={shellRoute.bare} scrollKey={shellRoute.scrollKey} boundaryKey={path}>
+            {shellRoute.element}
+          </PageFrame>
+        ) : (
+          <Suspense fallback={<RouteFallback />}>
+            {fullRoute}
+          </Suspense>
+        )}
       </ErrorBoundary>
       <SignInHost />
       <PlansDialogHost />

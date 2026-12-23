@@ -6,79 +6,120 @@ Older versions are documented in
 
 ## [0.0.0-beta.6.3] - 2026-12-22
 
+### Highlights
+
+- **Trim videos on Canvas**: Double-click any video node on the canvas to preview and trim clips right in place.
+- **Record game audio**: Preview recordings and agent playtests now capture game audio alongside video.
+- **Live subagent progress**: When an agent delegates work to helper tasks, Chat shows each step live as it runs.
+- **Search inside projects**: Press `⌘K` (or `Ctrl+K`) to jump straight to project files, chats, and panels, with recent items boosted in results.
+- **New image, video, and audio models**: Generate with Doubao Seedream 5.5, Seedance 2.5 Flash, Seed Audio 1.5, GPT Image 2.5 Sunburst, and Gemini Nano Banana 3.
+
 ### Added
 
-- **Guided onboarding & per-version What's New**: Step-by-step agent setup and optional game assets configuration during first-run onboarding, a dismissible setup banner, and bundled per-version release notes with an in-app **What's New** dialog and transparent update progress (`omg release notes`).
-  ([#1983](https://github.com/WhiteTowerAI/ohmygame/pull/1983) by @dogxii, [#1979](https://github.com/WhiteTowerAI/ohmygame/pull/1979) by @dogxii, [#1982](https://github.com/WhiteTowerAI/ohmygame/pull/1982) by @dogxii)
-- **Upgraded global search & project utilities**: Ranked fuzzy matching, recent items, and per-project search entries in the command menu, **Open in terminal** from the desktop app, always-available **Copy folder path** in the sidebar context menu, on-demand reveal of hidden and ignored files in the Code panel, and reveal-in-Finder from media preview dialogs.
-  ([#1964](https://github.com/WhiteTowerAI/ohmygame/pull/1964) by @ShiYioo, [#1962](https://github.com/WhiteTowerAI/ohmygame/pull/1962) by @dogxii, [#1932](https://github.com/WhiteTowerAI/ohmygame/pull/1932) by @dogxii, [#1949](https://github.com/WhiteTowerAI/ohmygame/pull/1949) by @dogxii, [#1945](https://github.com/WhiteTowerAI/ohmygame/pull/1945) by @dogxii)
-- **Live subagent progress, Codex `/goal`, and MCP elicitations**: Follow parallel subagent helper steps live in Chat, run `/goal` on Codex via app-server `thread/goal/*` RPCs, and respond to Codex MCP elicitation prompts and browser-complete directives.
-  ([#1988](https://github.com/WhiteTowerAI/ohmygame/pull/1988) by @dogxii, [#1969](https://github.com/WhiteTowerAI/ohmygame/pull/1969) by @dogxii, [#1963](https://github.com/WhiteTowerAI/ohmygame/pull/1963) by @ShiYioo, [#1977](https://github.com/WhiteTowerAI/ohmygame/pull/1977) by @dogxii)
-- **Browser uploads, playtest audio capture & phone pairing**: Upload files and folders in the Browser panel, run play assertions with inline MCP observation images, capture game audio in playtest and preview recordings, and pair or manage LAN phones directly from the **Play on phone** dialog.
-  ([#1976](https://github.com/WhiteTowerAI/ohmygame/pull/1976) by @dogxii, [#1936](https://github.com/WhiteTowerAI/ohmygame/pull/1936) by @dogxii, [#1926](https://github.com/WhiteTowerAI/ohmygame/pull/1926) by @dogxii, [#1972](https://github.com/WhiteTowerAI/ohmygame/pull/1972) by @dogxii)
-- **Canvas video viewer, board ergonomics & upgraded media and platform plugins**: Double-click Canvas video nodes to preview or trim, rely on improved board naming, atomic edits, and generation reliability, install the **Bilibili Toy** plugin and SDK skill, generate with upgraded Volcengine (Doubao Seedream 5.5, Seedance 2.5 Flash, Seed Audio 1.5), OpenAI (GPT Image 2.5 Sunburst), and Gemini (`gemini-nano-banana-3`) models, and update provider plugins independently from bundled seeds.
-  ([#1948](https://github.com/WhiteTowerAI/ohmygame/pull/1948) by @dogxii, [#1938](https://github.com/WhiteTowerAI/ohmygame/pull/1938) by @dogxii, [#1980](https://github.com/WhiteTowerAI/ohmygame/pull/1980) by @dogxii, [#1943](https://github.com/WhiteTowerAI/ohmygame/pull/1943) by @dogxii, [#1942](https://github.com/WhiteTowerAI/ohmygame/pull/1942) by @dogxii)
-- **Korean documentation & Christmas 2026 seasonal detail**: Added `README.ko.md` and a small seasonal Christmas hat and pixel Shiba decoration on Home and Welcome for December 22–25, 2026.
-  ([#1992](https://github.com/WhiteTowerAI/ohmygame/pull/1992) by @bonjin-app, [#2008](https://github.com/WhiteTowerAI/ohmygame/pull/2008) by @dogxii)
+- Double-click Canvas video nodes to preview or trim clips, with cleaner board naming, atomic edits, and more reliable runs.
+  ([#1948](https://github.com/WhiteTowerAI/ohmygame/pull/1948), [#1938](https://github.com/WhiteTowerAI/ohmygame/pull/1938) by @dogxii)
+- Preview recordings and agent playtests capture game audio alongside video.
+  ([#1926](https://github.com/WhiteTowerAI/ohmygame/pull/1926) by @dogxii)
+- Chat shows parallel subagent helper steps live as they run.
+  ([#1988](https://github.com/WhiteTowerAI/ohmygame/pull/1988), [#1969](https://github.com/WhiteTowerAI/ohmygame/pull/1969) by @dogxii)
+- Codex supports `/goal` to keep working toward a target, plus MCP prompt requests and browser-complete actions.
+  ([#1963](https://github.com/WhiteTowerAI/ohmygame/pull/1963) by @ShiYioo, [#1977](https://github.com/WhiteTowerAI/ohmygame/pull/1977) by @dogxii)
+- Global search (`⌘K` / `Ctrl+K`) ranks closer and recent matches first and searches project files, chats, and panels.
+  ([#1964](https://github.com/WhiteTowerAI/ohmygame/pull/1964) by @ShiYioo)
+- Pair and manage LAN phones directly from the **Play on phone** dialog.
+  ([#1972](https://github.com/WhiteTowerAI/ohmygame/pull/1972) by @dogxii)
+- Upload files and folders inside the Browser panel, and use play assertions with inline observation images.
+  ([#1976](https://github.com/WhiteTowerAI/ohmygame/pull/1976), [#1936](https://github.com/WhiteTowerAI/ohmygame/pull/1936) by @dogxii)
+- Open a project folder in the system terminal from the desktop app, copy any project's folder path from the sidebar menu, show hidden or ignored files on demand in the Code panel, and reveal media files from preview dialogs.
+  ([#1962](https://github.com/WhiteTowerAI/ohmygame/pull/1962), [#1932](https://github.com/WhiteTowerAI/ohmygame/pull/1932), [#1949](https://github.com/WhiteTowerAI/ohmygame/pull/1949), [#1945](https://github.com/WhiteTowerAI/ohmygame/pull/1945) by @dogxii)
+- Added Doubao Seedream 5.5, Seedance 2.5 Flash, Seed Audio 1.5, GPT Image 2.5 Sunburst, and Gemini Nano Banana 3, added the **Bilibili Toy** plugin and SDK skill, and decoupled provider plugin updates from app builds.
+  ([#1943](https://github.com/WhiteTowerAI/ohmygame/pull/1943), [#1980](https://github.com/WhiteTowerAI/ohmygame/pull/1980), [#1942](https://github.com/WhiteTowerAI/ohmygame/pull/1942) by @dogxii)
+- Guided first-run setup now walks through local agents and an optional game assets step, with a dismissible setup banner and in-app What's New release notes (`omg release notes`).
+  ([#1983](https://github.com/WhiteTowerAI/ohmygame/pull/1983), [#1979](https://github.com/WhiteTowerAI/ohmygame/pull/1979), [#1982](https://github.com/WhiteTowerAI/ohmygame/pull/1982) by @dogxii)
+- Added a Korean README (`README.ko.md`).
+  ([#1992](https://github.com/WhiteTowerAI/ohmygame/pull/1992) by @bonjin-app)
+- Added a seasonal Christmas hat and pixel Shiba on Home and Welcome for December 22–25, 2026.
+  ([#2008](https://github.com/WhiteTowerAI/ohmygame/pull/2008) by @dogxii)
 
 ### Changed
 
-- **Chat composer & error surfaces**: Streamlined the composer stop/send-now flow with a single action slot, redesigned turn error presentation with unified neutral surfaces, and enabled account identity by default on usage share cards.
-  ([#1933](https://github.com/WhiteTowerAI/ohmygame/pull/1933) by @dogxii, [#2007](https://github.com/WhiteTowerAI/ohmygame/pull/2007) by @dogxii, [#1987](https://github.com/WhiteTowerAI/ohmygame/pull/1987) by @dogxii)
-- **Lower memory, smoother 4K video and 3D previews, and multiplayer throughput**: Cut baseline engine and web memory, fixed SSE replay leaks, eliminated 4K video playback stutter via streaming and HTTP Range handling across viewers and `/v1/files`, eliminated 3D preview `requestAnimationFrame` storms by reusing WebGL contexts and throttling stills, streamlined multiplayer networking with per-seat deltas and adaptive jitter smoothing, and simplified Preview permissions in favor of **Open in browser**.
-  ([#1954](https://github.com/WhiteTowerAI/ohmygame/pull/1954) by @dogxii, [#1981](https://github.com/WhiteTowerAI/ohmygame/pull/1981) by @dogxii, [#1946](https://github.com/WhiteTowerAI/ohmygame/pull/1946) by @dogxii, [#1944](https://github.com/WhiteTowerAI/ohmygame/pull/1944) by @ShiYioo, [#1968](https://github.com/WhiteTowerAI/ohmygame/pull/1968) by @dogxii)
-- **Static Linux CLI builds & Windows titlebar parity**: Linux `omg` binaries now link statically with musl (removing host glibc version mismatches), and the Windows desktop titlebar drops redundant history arrows to match macOS.
-  ([#1996](https://github.com/WhiteTowerAI/ohmygame/pull/1996) by @ShiYioo, [#2000](https://github.com/WhiteTowerAI/ohmygame/pull/2000) by @ShiYioo)
+- Lower baseline engine and web memory, smoother 4K video playback, lower GPU usage in 3D model previews, faster multiplayer sync, and simpler Preview actions in favor of **Open in browser**.
+  ([#1954](https://github.com/WhiteTowerAI/ohmygame/pull/1954), [#1981](https://github.com/WhiteTowerAI/ohmygame/pull/1981), [#1946](https://github.com/WhiteTowerAI/ohmygame/pull/1946), [#1968](https://github.com/WhiteTowerAI/ohmygame/pull/1968) by @dogxii, [#1944](https://github.com/WhiteTowerAI/ohmygame/pull/1944) by @ShiYioo)
+- The chat composer combines stop and send-now into one action slot, turn errors use calmer neutral styling, and usage share cards include your account identity by default.
+  ([#1933](https://github.com/WhiteTowerAI/ohmygame/pull/1933), [#2007](https://github.com/WhiteTowerAI/ohmygame/pull/2007), [#1987](https://github.com/WhiteTowerAI/ohmygame/pull/1987) by @dogxii)
+- Linux `omg` builds now link statically with musl to avoid system library mismatches, and the Windows titlebar drops redundant history arrows to match macOS.
+  ([#1996](https://github.com/WhiteTowerAI/ohmygame/pull/1996), [#2000](https://github.com/WhiteTowerAI/ohmygame/pull/2000) by @ShiYioo)
 
 ### Fixed
 
-- **Chat drivers, ACP diagnostics & tool steps**: Hardened ACP transport diagnostics, session recovery, and setup prompts, resolved generic tool step labels across all drivers, fixed Codex sandbox escalations, async questions, and inline read-image previews, sniffed pasted image MIME types and switched agents cleanly on edit, skipped invalid media paths in tool output, kept user message actions clickable on hover, and fixed Markdown angle-bracket and bare URL link parsing.
-  ([#1990](https://github.com/WhiteTowerAI/ohmygame/pull/1990) by @dogxii, [#2001](https://github.com/WhiteTowerAI/ohmygame/pull/2001) by @ShiYioo, [#1927](https://github.com/WhiteTowerAI/ohmygame/pull/1927) by @dogxii, [#1935](https://github.com/WhiteTowerAI/ohmygame/pull/1935) by @dogxii, [#1937](https://github.com/WhiteTowerAI/ohmygame/pull/1937) by @dogxii, [#1940](https://github.com/WhiteTowerAI/ohmygame/pull/1940) by @dogxii, [#1984](https://github.com/WhiteTowerAI/ohmygame/pull/1984) by @jsdhwfmax, [#1961](https://github.com/WhiteTowerAI/ohmygame/pull/1961) by @dogxii, [#1951](https://github.com/WhiteTowerAI/ohmygame/pull/1951) by @dogxii)
-- **Web UI, Canvas, Code & Desktop reliability**: Recovered automatically from stale asset chunks and external DOM text wrappers (such as browser translate), generated IDs safely when `crypto.randomUUID` is unavailable, coalesced project panel refreshes and deferred preview reloads during agent turns, kept the project rail mounted and eliminated card hover jitter, kept the Canvas floating toolbar above scrolling nodes and preserved concurrent settings across undo/redo, refreshed directly opened hidden files in Code, cleared stuck desktop notification badges once messages are viewed, and hardened video poster extraction and Community avatar fallbacks.
-  ([#1986](https://github.com/WhiteTowerAI/ohmygame/pull/1986) by @ShiYioo, [#1985](https://github.com/WhiteTowerAI/ohmygame/pull/1985) by @jsdhwfmax, [#1978](https://github.com/WhiteTowerAI/ohmygame/pull/1978) by @dogxii, [#1939](https://github.com/WhiteTowerAI/ohmygame/pull/1939) by @dogxii, [#1975](https://github.com/WhiteTowerAI/ohmygame/pull/1975) by @dogxii, [#1965](https://github.com/WhiteTowerAI/ohmygame/pull/1965) by @dogxii, [#1953](https://github.com/WhiteTowerAI/ohmygame/pull/1953) by @jsdhwfmax, [#2005](https://github.com/WhiteTowerAI/ohmygame/pull/2005) by @dogxii, [#1967](https://github.com/WhiteTowerAI/ohmygame/pull/1967) by @xinyang6879, [#1925](https://github.com/WhiteTowerAI/ohmygame/pull/1925) by @dogxii, [#1955](https://github.com/WhiteTowerAI/ohmygame/pull/1955) by @dogxii)
-- **Account, Providers & Sharing**: Prevented sign-in modal overflow and OAuth post-commit cancel races, surfaced relay errors and removed models when refreshing OhMyGame models, reconciled Stripe subscriptions and preserved incomplete checkout notices, and preserved Publish dialog drafts across focus and store refreshes.
-  ([#2004](https://github.com/WhiteTowerAI/ohmygame/pull/2004) by @dogxii, [#2003](https://github.com/WhiteTowerAI/ohmygame/pull/2003) by @ShiYioo, [#1934](https://github.com/WhiteTowerAI/ohmygame/pull/1934) by @dogxii, [#1957](https://github.com/WhiteTowerAI/ohmygame/pull/1957) by @xinyang6879, [#1971](https://github.com/WhiteTowerAI/ohmygame/pull/1971) by @dogxii)
-- **Engine, Preview, Plugins & Godot**: Hardened Windows file locks, HTTP disconnects, and temporary home cleanup, supported dual-stack IPv4/IPv6 preview binding and portable tar ownership, probed suspended `AudioContext` before dropping recording audio and unified preview iframe and capture handling, stripped macOS archive metadata on plugin publish and unpack, hardened generation approvals, builds, and playtest bounds, honored `OMG_NO_BROWSER` on warm engines, and fixed Godot per-run environment overrides, Web export preset detection, asset import failures, and error summaries.
-  ([#1974](https://github.com/WhiteTowerAI/ohmygame/pull/1974) by @ShiYioo, [#1952](https://github.com/WhiteTowerAI/ohmygame/pull/1952) by @jsdhwfmax, [#1996](https://github.com/WhiteTowerAI/ohmygame/pull/1996) by @ShiYioo, [#1947](https://github.com/WhiteTowerAI/ohmygame/pull/1947) by @dogxii, [#1941](https://github.com/WhiteTowerAI/ohmygame/pull/1941) by @dogxii, [#1993](https://github.com/WhiteTowerAI/ohmygame/pull/1993) by @dogxii, [#1950](https://github.com/WhiteTowerAI/ohmygame/pull/1950) by @dogxii, [#1989](https://github.com/WhiteTowerAI/ohmygame/pull/1989) by @dogxii, [#1931](https://github.com/WhiteTowerAI/ohmygame/pull/1931) by @felinae-john, [#1930](https://github.com/WhiteTowerAI/ohmygame/pull/1930) by @sangcodex, [#1929](https://github.com/WhiteTowerAI/ohmygame/pull/1929) by @sangcodex, [#1928](https://github.com/WhiteTowerAI/ohmygame/pull/1928) by @sangcodex)
+- Resolved generic tool step labels across all chat drivers, improved local ACP startup diagnostics and session recovery, and fixed Codex sandbox approvals, async questions, and inline read-image previews.
+  ([#2001](https://github.com/WhiteTowerAI/ohmygame/pull/2001) by @ShiYioo, [#1990](https://github.com/WhiteTowerAI/ohmygame/pull/1990), [#1927](https://github.com/WhiteTowerAI/ohmygame/pull/1927), [#1935](https://github.com/WhiteTowerAI/ohmygame/pull/1935), [#1937](https://github.com/WhiteTowerAI/ohmygame/pull/1937) by @dogxii)
+- Sniffed pasted image formats, switched agents cleanly when editing messages, skipped invalid media paths in tool output, kept message hover actions clickable, and fixed Markdown angle-bracket and bare URL links.
+  ([#1940](https://github.com/WhiteTowerAI/ohmygame/pull/1940), [#1961](https://github.com/WhiteTowerAI/ohmygame/pull/1961), [#1951](https://github.com/WhiteTowerAI/ohmygame/pull/1951) by @dogxii, [#1984](https://github.com/WhiteTowerAI/ohmygame/pull/1984) by @jsdhwfmax)
+- Recovered automatically from stale web asset chunks and browser-translate DOM wrappers, generated IDs safely without `crypto.randomUUID`, kept the project rail steady and eliminated card hover jitter, deferred preview reloads during agent turns, and cleared stuck desktop notification badges once viewed.
+  ([#1986](https://github.com/WhiteTowerAI/ohmygame/pull/1986) by @ShiYioo, [#1985](https://github.com/WhiteTowerAI/ohmygame/pull/1985) by @jsdhwfmax, [#1978](https://github.com/WhiteTowerAI/ohmygame/pull/1978), [#1939](https://github.com/WhiteTowerAI/ohmygame/pull/1939), [#1975](https://github.com/WhiteTowerAI/ohmygame/pull/1975) by @dogxii, [#1967](https://github.com/WhiteTowerAI/ohmygame/pull/1967) by @xinyang6879)
+- Kept the Canvas floating toolbar above scrolling nodes, preserved concurrent parameter edits across undo/redo, refreshed directly opened hidden files in Code, and fixed video poster thumbnails and Community avatar fallbacks.
+  ([#1965](https://github.com/WhiteTowerAI/ohmygame/pull/1965), [#2005](https://github.com/WhiteTowerAI/ohmygame/pull/2005), [#1925](https://github.com/WhiteTowerAI/ohmygame/pull/1925), [#1955](https://github.com/WhiteTowerAI/ohmygame/pull/1955) by @dogxii, [#1953](https://github.com/WhiteTowerAI/ohmygame/pull/1953) by @jsdhwfmax)
+- Prevented sign-in modal overflow and OAuth cancel races, surfaced relay errors and removed models when refreshing OhMyGame models, reconciled Stripe subscriptions and incomplete checkout notices, and kept Publish dialog drafts across focus changes.
+  ([#2004](https://github.com/WhiteTowerAI/ohmygame/pull/2004), [#1934](https://github.com/WhiteTowerAI/ohmygame/pull/1934), [#1971](https://github.com/WhiteTowerAI/ohmygame/pull/1971) by @dogxii, [#2003](https://github.com/WhiteTowerAI/ohmygame/pull/2003) by @ShiYioo, [#1957](https://github.com/WhiteTowerAI/ohmygame/pull/1957) by @xinyang6879)
+- Fixed Windows file locks, HTTP disconnects, temporary cleanup, IPv4/IPv6 preview binding, audio recording wake-up, plugin archive portability, generation approvals, and `OMG_NO_BROWSER` on running engines.
+  ([#1974](https://github.com/WhiteTowerAI/ohmygame/pull/1974), [#1996](https://github.com/WhiteTowerAI/ohmygame/pull/1996) by @ShiYioo, [#1952](https://github.com/WhiteTowerAI/ohmygame/pull/1952) by @jsdhwfmax, [#1947](https://github.com/WhiteTowerAI/ohmygame/pull/1947), [#1941](https://github.com/WhiteTowerAI/ohmygame/pull/1941), [#1993](https://github.com/WhiteTowerAI/ohmygame/pull/1993), [#1950](https://github.com/WhiteTowerAI/ohmygame/pull/1950), [#1989](https://github.com/WhiteTowerAI/ohmygame/pull/1989) by @dogxii)
+- Fixed Godot per-run environment overrides, Web export preset detection, failing asset imports, and failed run summaries.
+  ([#1931](https://github.com/WhiteTowerAI/ohmygame/pull/1931) by @felinae-john, [#1930](https://github.com/WhiteTowerAI/ohmygame/pull/1930), [#1929](https://github.com/WhiteTowerAI/ohmygame/pull/1929), [#1928](https://github.com/WhiteTowerAI/ohmygame/pull/1928) by @sangcodex)
 
 ## [0.0.0-beta.6.2] - 2026-12-19
 
+### Highlights
+
+- **Skill Studio & Sandbox Lab**: Create and test Skills in standalone workspaces via **Skills › Mine › Make with AI**, with inline editing, live token counts, and side-by-side A/B runs.
+- **Antigravity Image & full Pi catalog**: Generate images through Antigravity CLI, browse the full Pi provider catalog, and configure multi-usage custom relays in **Settings › Providers**.
+- **3D model post-processing**: Retexture 3D models in Hyper3D, and retexture, remesh, rig, and animate models in Meshy and Tripo.
+- **Canvas guides & node shortcuts**: Snap nodes with alignment guides, duplicate with Option/Alt-drag, drop ports to add nodes, and filter Assets by source and time.
+- **Automatic engine recovery**: Desktop and browser windows reconnect automatically after system sleep or a WebView crash, with a clear banner if manual action is needed.
+
 ### Added
 
-- **Skill Studio & Sandbox Lab**: Create and iterate on Skills in standalone Studio workspaces (`omg new --kind skill`, **Skills › Mine › Create with AI**) with inline `SKILL.md` editing, live token budgets, `omg skill check`, zero-token `on-demand` global mode, `.claude/skills` adoption, and an isolated clean-room Sandbox Lab for A/B testing; Plugin Studios now start in Studio-only dev scope (`omg plugin dev --studio`) with an upgraded authoring Skill.
-  ([#1906](https://github.com/WhiteTowerAI/ohmygame/pull/1906) by @dogxii, [#1903](https://github.com/WhiteTowerAI/ohmygame/pull/1903) by @dogxii)
-- **Antigravity Image**: Zero-marginal-cost image generation via Antigravity CLI (`antigravity/antigravity-image`), alongside lower-latency `low` reasoning effort and hardening for Codex Image and Antigravity Image runs.
-  ([#1907](https://github.com/WhiteTowerAI/ohmygame/pull/1907) by @dogxii, [#1915](https://github.com/WhiteTowerAI/ohmygame/pull/1915) by @dogxii)
-- **Full Pi language catalog & multi-usage custom providers**: Access the full Pi language provider catalog (including OAuth and cloud sign-in providers) and configure multi-usage custom relays for chat, image, and video through a guided wizard with live model refresh.
-  ([#1901](https://github.com/WhiteTowerAI/ohmygame/pull/1901) by @dogxii, [#1899](https://github.com/WhiteTowerAI/ohmygame/pull/1899) by @dogxii)
-- **3D post-processing & Canvas upgrades**: Retexture, remesh, rig, animate, and inspect/normalize GLB models in Meshy, Tripo, and Hyper3D; Canvas gains alignment guides, port-drop menus, SVG support, agent attribution badges, Option/Alt-drag node and group duplication, an expanded Text node modal editor, per-media-kind parameter memory, debounced auto-save, and confirmation for large multi-file/folder drops.
-  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii, [#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914) by @dogxii)
-- **Assets filtering**: Filter project Assets by source (Generated, Imported, Recorded, Project) and time range with persisted deterministic sorting.
-  ([#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914) by @dogxii)
-- **Opt-out telemetry**: Optional anonymous usage telemetry and redacted crash reporting configurable in Settings (`telemetry.enabled`).
+- Create and test Skills in standalone Skill Studios (`omg new --kind skill`, **Skills › Mine › Make with AI**) with inline `SKILL.md` editing, live token budgets, on-demand global mode, `.claude/skills` adoption, and an isolated Sandbox Lab; Plugin Studios now start in Studio-only dev scope (`omg plugin dev --studio`).
+  ([#1906](https://github.com/WhiteTowerAI/ohmygame/pull/1906), [#1903](https://github.com/WhiteTowerAI/ohmygame/pull/1903) by @dogxii)
+- Generate images through Antigravity CLI (`antigravity/antigravity-image`), with faster low-effort runs and improved reliability for Codex Image and Antigravity Image.
+  ([#1907](https://github.com/WhiteTowerAI/ohmygame/pull/1907), [#1915](https://github.com/WhiteTowerAI/ohmygame/pull/1915) by @dogxii)
+- Access the full Pi language provider catalog (including OAuth and cloud sign-in providers) and set up multi-usage custom relays for chat, image, and video through a guided wizard.
+  ([#1901](https://github.com/WhiteTowerAI/ohmygame/pull/1901), [#1899](https://github.com/WhiteTowerAI/ohmygame/pull/1899) by @dogxii)
+- Retexture 3D models in Hyper3D, and retexture, remesh, rig, and animate models in Meshy and Tripo.
+  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii)
+- Canvas adds alignment guides, port-drop menus, SVG support, agent attribution badges, Option/Alt-drag duplication, an expanded Text node modal, per-kind parameter memory, debounced auto-save, and confirmation for large folder drops; Assets adds source and time filters.
+  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905), [#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914) by @dogxii)
+- Optional anonymous usage telemetry and redacted crash reporting configurable in Settings (`telemetry.enabled`).
   ([#1900](https://github.com/WhiteTowerAI/ohmygame/pull/1900) by @dogxii)
 
 ### Changed
 
-- New chats default to `auto` permission mode so file edits, project commands, and paid generations run smoothly while public actions still prompt.
+- New chats default to `auto` permission mode so file edits, project commands, and paid generations run without extra prompts while public actions still ask.
   ([#1895](https://github.com/WhiteTowerAI/ohmygame/pull/1895) by @dogxii)
-- Community cards now show compact view counts alongside interactive likes, keeping non-active zero counts quiet and emphasizing the active sort metric (**Most viewed** / **Most liked**).
+- Community cards show compact view counts alongside likes and emphasize the active sort metric (**Most viewed** / **Most liked**).
   ([#1920](https://github.com/WhiteTowerAI/ohmygame/pull/1920) by @dogxii)
-- Faster startup, lower memory, and smoother large projects: streaming ZIP packing/extraction, lazy-loaded web bundles, virtualized file trees and canvas tables, incremental JSONL chat caching, lighter Canvas pan/zoom rendering, and atomic paid-task receipts across async media plugins to prevent double billing on restart.
-  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii, [#1917](https://github.com/WhiteTowerAI/ohmygame/pull/1917) by @dogxii)
+- Faster startup, lower memory, and smoother large projects via streaming ZIP handling, lazy web bundles, virtualized trees and tables, lighter Canvas rendering, and atomic paid-task receipts across async media plugins.
+  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905), [#1917](https://github.com/WhiteTowerAI/ohmygame/pull/1917) by @dogxii)
 
 ### Fixed
 
-- Desktop and web clients automatically recover when the local engine stops after idle sleep or a macOS/Windows WebView crashes, and surface an actionable banner when a connection cannot be restored.
-  ([#1898](https://github.com/WhiteTowerAI/ohmygame/pull/1898) by @dogxii, [#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii)
-- Pasting files and folders copied from Finder or Explorer attaches their real local disk paths in Chat, Canvas, and New Game dialogs, and copying PNG images uses one consistent clipboard path.
+- Desktop and web clients automatically recover after idle sleep or a macOS/Windows WebView crash, and show an actionable banner if reconnection fails.
+  ([#1898](https://github.com/WhiteTowerAI/ohmygame/pull/1898), [#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii)
+- Pasting files and folders copied from Finder or Explorer attaches their real disk paths across Chat, Canvas, and New Game dialogs, and copying PNG images uses one consistent clipboard path.
   ([#1911](https://github.com/WhiteTowerAI/ohmygame/pull/1911) by @ShiYioo, [#1919](https://github.com/WhiteTowerAI/ohmygame/pull/1919) by @dogxii)
-- Chat stability and speed: sending messages validates options against cached models without blocking, project Working indicators track live `chat.status` and `activeChats`, the jump-to-latest button avoids jitter during scroll, preview calls inside chats stay read-only, command discovery runs asynchronously, and legacy ACP models and per-turn USD costs report cleanly.
-  ([#1909](https://github.com/WhiteTowerAI/ohmygame/pull/1909) by @ShiYioo, [#1910](https://github.com/WhiteTowerAI/ohmygame/pull/1910) by @ShiYioo, [#1902](https://github.com/WhiteTowerAI/ohmygame/pull/1902) by @dogxii, [#1916](https://github.com/WhiteTowerAI/ohmygame/pull/1916) by @dogxii, [#1918](https://github.com/WhiteTowerAI/ohmygame/pull/1918) by @dogxii, [#1892](https://github.com/WhiteTowerAI/ohmygame/pull/1892) by @dogxii)
-- Plugin and CLI reliability: discover Windows programs across fixed drives and App Paths, make catalog JSON schemas RE2-compatible, parse and complete non-string scalar CLI enums, report `tar` output capture overflows, filter navigation-cancelled network errors in `omg play`, and harden engine downloads, locks, file watches, and plugin lifecycles.
-  ([#1897](https://github.com/WhiteTowerAI/ohmygame/pull/1897) by @ShiYioo, [#1890](https://github.com/WhiteTowerAI/ohmygame/pull/1890) by @senq1337, [#1891](https://github.com/WhiteTowerAI/ohmygame/pull/1891) by @dogxii, [#1893](https://github.com/WhiteTowerAI/ohmygame/pull/1893) by @dogxii, [#1894](https://github.com/WhiteTowerAI/ohmygame/pull/1894) by @dogxii, [#1896](https://github.com/WhiteTowerAI/ohmygame/pull/1896) by @dogxii, [#1908](https://github.com/WhiteTowerAI/ohmygame/pull/1908) by @dogxii, [#1913](https://github.com/WhiteTowerAI/ohmygame/pull/1913) by @dogxii, [#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914) by @dogxii, [#1919](https://github.com/WhiteTowerAI/ohmygame/pull/1919) by @dogxii, [#1921](https://github.com/WhiteTowerAI/ohmygame/pull/1921) by @dogxii)
+- Sending messages no longer blocks on live model checks, project Working badges track live chats accurately, the jump-to-latest button stays steady while scrolling, preview calls inside chats stay read-only, command discovery runs asynchronously, and legacy ACP models and per-turn costs report accurately.
+  ([#1909](https://github.com/WhiteTowerAI/ohmygame/pull/1909), [#1910](https://github.com/WhiteTowerAI/ohmygame/pull/1910) by @ShiYioo, [#1902](https://github.com/WhiteTowerAI/ohmygame/pull/1902), [#1916](https://github.com/WhiteTowerAI/ohmygame/pull/1916), [#1918](https://github.com/WhiteTowerAI/ohmygame/pull/1918), [#1892](https://github.com/WhiteTowerAI/ohmygame/pull/1892) by @dogxii)
+- Fixed Windows program discovery, catalog JSON schemas, scalar CLI enum parsing, `tar` output bounds, `omg play` navigation-cancelled network errors, engine downloads, locks, file watches, and plugin lifecycles.
+  ([#1897](https://github.com/WhiteTowerAI/ohmygame/pull/1897) by @ShiYioo, [#1890](https://github.com/WhiteTowerAI/ohmygame/pull/1890) by @senq1337, [#1891](https://github.com/WhiteTowerAI/ohmygame/pull/1891), [#1893](https://github.com/WhiteTowerAI/ohmygame/pull/1893), [#1894](https://github.com/WhiteTowerAI/ohmygame/pull/1894), [#1896](https://github.com/WhiteTowerAI/ohmygame/pull/1896), [#1908](https://github.com/WhiteTowerAI/ohmygame/pull/1908), [#1913](https://github.com/WhiteTowerAI/ohmygame/pull/1913), [#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914), [#1919](https://github.com/WhiteTowerAI/ohmygame/pull/1919), [#1921](https://github.com/WhiteTowerAI/ohmygame/pull/1921) by @dogxii)
 
 ## [0.0.0-beta.6.1] - 2026-12-17
+
+### Highlights
+
+- **Canvas groups & video references**: Group, ungroup, and rename nodes on Canvas, pass audio or video references to supported video models, and preview `.mov` files directly.
+- **Native system notifications**: Run completion and pending question alerts now deliver natively on macOS and Windows.
+- **Automatic `omg` CLI setup on macOS**: Launching `OhMyGame.app` links `omg` in `~/.local/bin` automatically, with one-click `/usr/local/bin` install in the menu.
+- **Scheduled GitHub plugin checks**: Plugins installed from GitHub now check for new releases on a schedule (`plugins.refresh`).
 
 ### Added
 
@@ -87,11 +128,11 @@ Older versions are documented in
 - Canvas groups gain full group, ungroup, and rename actions, and expand automatically as you drag nodes inside or across their edges.
   ([#1869](https://github.com/WhiteTowerAI/ohmygame/pull/1869) by @xinyang6879)
 - Plugins installed from GitHub check for new releases on a configurable refresh interval (`plugins.refresh`), and **Plugins › Add** separates GitHub, local folder, and ZIP dialogs.
-  ([#1872](https://github.com/WhiteTowerAI/ohmygame/pull/1872) by @dogxii, [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+  ([#1872](https://github.com/WhiteTowerAI/ohmygame/pull/1872), [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
 - Skills support localized display titles and descriptions, publishing categories, and single-skill cover images.
-  ([#1870](https://github.com/WhiteTowerAI/ohmygame/pull/1870) by @dogxii, [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+  ([#1870](https://github.com/WhiteTowerAI/ohmygame/pull/1870), [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
 - TapTap Maker exposes MCP resources (`omg taptap-maker resources` and `resource`) and post-build Git sync (`omg taptap-maker sync`).
-  ([#1879](https://github.com/WhiteTowerAI/ohmygame/pull/1879) by @dogxii, [#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+  ([#1879](https://github.com/WhiteTowerAI/ohmygame/pull/1879), [#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
 
 ### Changed
 
@@ -107,9 +148,9 @@ Older versions are documented in
 ### Fixed
 
 - Run completion and question alerts now deliver natively on macOS (`UNUserNotificationCenter`, with click-to-open and a System Settings link) and Windows (native Toast notifications as OhMyGame), and the Windows taskbar unread badge is smoother and smaller.
-  ([#1881](https://github.com/WhiteTowerAI/ohmygame/pull/1881) by @dogxii, [#1878](https://github.com/WhiteTowerAI/ohmygame/pull/1878) by @dogxii, [#1877](https://github.com/WhiteTowerAI/ohmygame/pull/1877) by @dogxii)
+  ([#1881](https://github.com/WhiteTowerAI/ohmygame/pull/1881), [#1878](https://github.com/WhiteTowerAI/ohmygame/pull/1878), [#1877](https://github.com/WhiteTowerAI/ohmygame/pull/1877) by @dogxii)
 - Polished the Windows frameless window layout, scrollbars, and system typography, eliminated page layout shifts with unified scrollbar gutters, and restricted focus rings to keyboard navigation.
-  ([#1873](https://github.com/WhiteTowerAI/ohmygame/pull/1873) by @dogxii, [#1884](https://github.com/WhiteTowerAI/ohmygame/pull/1884) by @dogxii, [#1871](https://github.com/WhiteTowerAI/ohmygame/pull/1871) by @dogxii)
+  ([#1873](https://github.com/WhiteTowerAI/ohmygame/pull/1873), [#1884](https://github.com/WhiteTowerAI/ohmygame/pull/1884), [#1871](https://github.com/WhiteTowerAI/ohmygame/pull/1871) by @dogxii)
 - Event streams abort cleanly on stall or exit so closed views and clients no longer leak connections.
   ([#1866](https://github.com/WhiteTowerAI/ohmygame/pull/1866) by @ShiYioo)
 - Web and paired-device session cookies are scoped per `OMG_HOME` so dev and test instances never collide with your main session.
@@ -117,7 +158,7 @@ Older versions are documented in
 - Unreferenced checkpoint snapshot objects are reclaimed after failed or read-only chat turns.
   ([#1876](https://github.com/WhiteTowerAI/ohmygame/pull/1876) by @dogxii)
 - Cross-platform Windows file-name checks apply consistently across all project file and folder creation paths.
-  ([#1875](https://github.com/WhiteTowerAI/ohmygame/pull/1875) by @dogxii, [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+  ([#1875](https://github.com/WhiteTowerAI/ohmygame/pull/1875), [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
 - OpenRouter image generation downloads external CDN URLs without sending the OpenRouter API key header.
   ([#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
 - The Windows installer removes leftover legacy `electron-updater` cache folders on install.
@@ -125,58 +166,65 @@ Older versions are documented in
 
 ## [0.0.0-beta.6] - 2026-12-17
 
+### Highlights
+
+- **One local engine everywhere**: The desktop app, browser, `omg` CLI, paired LAN phones, and external agents now share the same local engine and projects.
+- **Projects are ordinary folders**: Canvas boards, design docs, and chats live right inside each project folder so any tool can read or back them up.
+- **Lighter plugins & Skills market**: Star plugins per project from **Plugins & Skills › Plugins**, and install, share, or toggle Skills across projects.
+- **Multi-agent chats & Browser panel**: Switch between the built-in agent, Claude Code, Codex, Antigravity, and OpenCode mid-chat, and watch agents test in the built-in Browser panel.
+
 ### Changed
 
 - OhMyGame is rebuilt around one engine on your computer. The desktop app (macOS on Apple silicon and Intel, Windows), the browser, the `omg` command line, a phone on the same Wi-Fi and your own agents all reach the same projects, and Linux opens it in the browser with `omg open`. A new version shows in the app and installs with one restart.
-  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427) by @dogxii, [#1710](https://github.com/WhiteTowerAI/ohmygame/pull/1710) by @dogxii)
+  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427), [#1710](https://github.com/WhiteTowerAI/ohmygame/pull/1710) by @dogxii)
 - A project is an ordinary folder: its canvas is in `.ohmygame/canvas`, design documents are Markdown files in `docs/`, and chats are in `.ohmygame/chats`.
-  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427) by @dogxii, [#1711](https://github.com/WhiteTowerAI/ohmygame/pull/1711) by @dogxii)
+  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427), [#1711](https://github.com/WhiteTowerAI/ohmygame/pull/1711) by @dogxii)
 - Coming from beta.5: its last update, beta.5.15, installs this version and brings your projects, canvas, chats, shared games, keys, providers, MCP servers, Skills and settings over.
   ([#1472](https://github.com/WhiteTowerAI/ohmygame/pull/1472) by @dogxii)
 - New projects go to Games in your home folder unless Settings › General names another folder; a folder set in beta.5 comes along.
-  ([#1837](https://github.com/WhiteTowerAI/ohmygame/pull/1837) by @dogxii, [#1844](https://github.com/WhiteTowerAI/ohmygame/pull/1844) by @dogxii)
+  ([#1837](https://github.com/WhiteTowerAI/ohmygame/pull/1837), [#1844](https://github.com/WhiteTowerAI/ohmygame/pull/1844) by @dogxii)
 - People coming from beta.5 get a letter from the team once.
   ([#1847](https://github.com/WhiteTowerAI/ohmygame/pull/1847) by @dogxii)
 
 ### Added
 
 - Chats run on the built-in agent or on Claude Code, Codex, Antigravity, OpenCode and other agent CLIs, with permission modes and Fast speed tiers, and can switch agent mid-chat.
-  ([#1619](https://github.com/WhiteTowerAI/ohmygame/pull/1619) by @dogxii, [#1680](https://github.com/WhiteTowerAI/ohmygame/pull/1680) by @dogxii, [#1722](https://github.com/WhiteTowerAI/ohmygame/pull/1722) by @dogxii)
+  ([#1619](https://github.com/WhiteTowerAI/ohmygame/pull/1619), [#1680](https://github.com/WhiteTowerAI/ohmygame/pull/1680), [#1722](https://github.com/WhiteTowerAI/ohmygame/pull/1722) by @dogxii)
 - Plugins for Godot, Unity, Unreal Engine, Blender, Aseprite, Tiled and TapTap Maker from Discover; star them per project, and make your own in a plugin project.
-  ([#1574](https://github.com/WhiteTowerAI/ohmygame/pull/1574) by @dogxii, [#1611](https://github.com/WhiteTowerAI/ohmygame/pull/1611) by @dogxii, [#1661](https://github.com/WhiteTowerAI/ohmygame/pull/1661) by @dogxii)
+  ([#1574](https://github.com/WhiteTowerAI/ohmygame/pull/1574), [#1611](https://github.com/WhiteTowerAI/ohmygame/pull/1611), [#1661](https://github.com/WhiteTowerAI/ohmygame/pull/1661) by @dogxii)
 - Skills from Discover, GitHub, a folder or a ZIP, with updates, a switch per project and moving between every project and one.
   ([#1577](https://github.com/WhiteTowerAI/ohmygame/pull/1577) by @dogxii)
 - A Browser panel the agent can use and you can watch.
   ([#1550](https://github.com/WhiteTowerAI/ohmygame/pull/1550) by @dogxii)
 - Projects can be pinned and reordered, imported in batches from folders and ZIPs, and moved to the Trash when removed.
-  ([#1604](https://github.com/WhiteTowerAI/ohmygame/pull/1604) by @dogxii, [#1683](https://github.com/WhiteTowerAI/ohmygame/pull/1683) by @dogxii, [#1735](https://github.com/WhiteTowerAI/ohmygame/pull/1735) by @dogxii)
+  ([#1604](https://github.com/WhiteTowerAI/ohmygame/pull/1604), [#1683](https://github.com/WhiteTowerAI/ohmygame/pull/1683), [#1735](https://github.com/WhiteTowerAI/ohmygame/pull/1735) by @dogxii)
 - Publishing can update or rename a game already in the Community.
   ([#1733](https://github.com/WhiteTowerAI/ohmygame/pull/1733) by @dogxii)
 - Monthly subscriptions, usage filters, and a choice of app icon.
-  ([#1609](https://github.com/WhiteTowerAI/ohmygame/pull/1609) by @dogxii, [#1728](https://github.com/WhiteTowerAI/ohmygame/pull/1728) by @dogxii, [#1636](https://github.com/WhiteTowerAI/ohmygame/pull/1636) by @dogxii)
+  ([#1609](https://github.com/WhiteTowerAI/ohmygame/pull/1609), [#1728](https://github.com/WhiteTowerAI/ohmygame/pull/1728), [#1636](https://github.com/WhiteTowerAI/ohmygame/pull/1636) by @dogxii)
 - MiniMax (China), Zhipu GLM Coding Plan and Z.ai GLM Coding Plan as built-in providers.
   ([#1807](https://github.com/WhiteTowerAI/ohmygame/pull/1807) by @dogxii)
 
 ### Fixed
 
 - Many fixes to chats, updates, saving project files, previews, playtests and recordings found in the beta.6 review.
-  ([#1708](https://github.com/WhiteTowerAI/ohmygame/pull/1708) by @dogxii, [#1713](https://github.com/WhiteTowerAI/ohmygame/pull/1713) by @dogxii, [#1715](https://github.com/WhiteTowerAI/ohmygame/pull/1715) by @dogxii)
+  ([#1708](https://github.com/WhiteTowerAI/ohmygame/pull/1708), [#1713](https://github.com/WhiteTowerAI/ohmygame/pull/1713), [#1715](https://github.com/WhiteTowerAI/ohmygame/pull/1715) by @dogxii)
 - A failed generation shows its error in the chat step that started it.
   ([#1801](https://github.com/WhiteTowerAI/ohmygame/pull/1801) by @ShiYioo)
 - Files and folders dropped from Finder or Explorer arrive with their paths on macOS and Windows, and the desktop app takes over an idle engine left by another copy of the app.
-  ([#1802](https://github.com/WhiteTowerAI/ohmygame/pull/1802) by @dogxii, [#1797](https://github.com/WhiteTowerAI/ohmygame/pull/1797) by @dogxii)
+  ([#1802](https://github.com/WhiteTowerAI/ohmygame/pull/1802), [#1797](https://github.com/WhiteTowerAI/ohmygame/pull/1797) by @dogxii)
 - Long names, broken images and fast clicks no longer break pages, menus and dialogs.
-  ([#1796](https://github.com/WhiteTowerAI/ohmygame/pull/1796) by @dogxii, [#1798](https://github.com/WhiteTowerAI/ohmygame/pull/1798) by @dogxii, [#1799](https://github.com/WhiteTowerAI/ohmygame/pull/1799) by @dogxii)
+  ([#1796](https://github.com/WhiteTowerAI/ohmygame/pull/1796), [#1798](https://github.com/WhiteTowerAI/ohmygame/pull/1798), [#1799](https://github.com/WhiteTowerAI/ohmygame/pull/1799) by @dogxii)
 - In the desktop app, chats no longer stay loading after the Browser panel was opened a few times: a closed panel frees its connection.
   ([#1783](https://github.com/WhiteTowerAI/ohmygame/pull/1783) by @ShiYioo)
 - While Claude Code waits to try a request again, the chat says so instead of showing Thinking.
   ([#1790](https://github.com/WhiteTowerAI/ohmygame/pull/1790) by @ShiYioo)
 - Refreshing or replacing a custom provider keeps its model list and hidden models right.
-  ([#1777](https://github.com/WhiteTowerAI/ohmygame/pull/1777) by @sangcodex, [#1778](https://github.com/WhiteTowerAI/ohmygame/pull/1778) by @sangcodex)
+  ([#1777](https://github.com/WhiteTowerAI/ohmygame/pull/1777), [#1778](https://github.com/WhiteTowerAI/ohmygame/pull/1778) by @sangcodex)
 - On Windows, Codex chats and Codex Image work when OhMyGame was started from a Codex terminal, and folders and Skills with non-ASCII names, files saved with a BOM, Show in Explorer, cancelled builds, menu shortcuts and the address phones pair with all work.
-  ([#1811](https://github.com/WhiteTowerAI/ohmygame/pull/1811) by @dogxii, [#1819](https://github.com/WhiteTowerAI/ohmygame/pull/1819) by @dogxii, [#1826](https://github.com/WhiteTowerAI/ohmygame/pull/1826) by @dogxii, [#1830](https://github.com/WhiteTowerAI/ohmygame/pull/1830) by @dogxii, [#1831](https://github.com/WhiteTowerAI/ohmygame/pull/1831) by @dogxii)
+  ([#1811](https://github.com/WhiteTowerAI/ohmygame/pull/1811), [#1819](https://github.com/WhiteTowerAI/ohmygame/pull/1819), [#1826](https://github.com/WhiteTowerAI/ohmygame/pull/1826), [#1830](https://github.com/WhiteTowerAI/ohmygame/pull/1830), [#1831](https://github.com/WhiteTowerAI/ohmygame/pull/1831) by @dogxii)
 - Switching back to a project shows its last chat at once, and lists no longer wait on slow program checks.
-  ([#1813](https://github.com/WhiteTowerAI/ohmygame/pull/1813) by @dogxii, [#1814](https://github.com/WhiteTowerAI/ohmygame/pull/1814) by @dogxii)
+  ([#1813](https://github.com/WhiteTowerAI/ohmygame/pull/1813), [#1814](https://github.com/WhiteTowerAI/ohmygame/pull/1814) by @dogxii)
 - Messages sent quickly one after another are answered in the order they were sent.
   ([#1829](https://github.com/WhiteTowerAI/ohmygame/pull/1829) by @dogxii)
 - A playtest says how long its waits may take in all, and a stopped run says where it stopped first.
@@ -186,7 +234,7 @@ Older versions are documented in
 - Chats brought over from beta.5 show commands, reads and edits with their own icons.
   ([#1849](https://github.com/WhiteTowerAI/ohmygame/pull/1849) by @dogxii)
 - On Windows, ZIPs made with Explorer keep their Chinese, Japanese or Korean file names, ZIPs made with PowerShell import, and a file open in another program says so when it can't be saved, renamed or deleted.
-  ([#1848](https://github.com/WhiteTowerAI/ohmygame/pull/1848) by @dogxii, [#1850](https://github.com/WhiteTowerAI/ohmygame/pull/1850) by @dogxii)
+  ([#1848](https://github.com/WhiteTowerAI/ohmygame/pull/1848), [#1850](https://github.com/WhiteTowerAI/ohmygame/pull/1850) by @dogxii)
 - The model picker shows OpenCode's provider beside the model name.
   ([#1828](https://github.com/WhiteTowerAI/ohmygame/pull/1828) by @dogxii)
 - Home offers TapTap Maker again, and the Godot starter says it needs Godot 4.3 or later.

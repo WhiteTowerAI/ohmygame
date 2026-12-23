@@ -219,6 +219,7 @@
   width: 18px;
   height: 18px;
   border-radius: 5px;
+  background: var(--color-surface-raised);
 }
 
 .sidebar-cover img,

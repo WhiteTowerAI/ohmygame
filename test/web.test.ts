@@ -385,7 +385,12 @@ describe("web UI", () => {
       "",
     ]);
 
-    // Matching ?v= (including revision derived from project_assets) returns immutable caching.
+    // Matching ?v= (including revision derived from project_assets and project_list) returns immutable caching.
+    await tokenClient(game).run("project_cover", { image: "assets/ship 1.png" });
+    await tokenClient(game).run("project_icon", { image: "assets/ship 1.png" });
+    const listedProjects = ((await tokenClient(game).run("project_list", {})).data as { projects: { root: string; coverVersion?: string; iconVersion?: string }[] }).projects;
+    const listedGame = listedProjects.find((item) => item.root === realpathSync(game))!;
+    expect([listedGame.coverVersion, listedGame.iconVersion]).toEqual([expectedVersion, expectedVersion]);
     const listed = ((await tokenClient(game).run("project_assets", {})).data as { assets: { path: string; size: number; modifiedAt: string }[] }).assets;
     const shipAsset = listed.find((asset) => asset.path === "assets/ship 1.png")!;
     expect(`${Date.parse(shipAsset.modifiedAt)}-${shipAsset.size}`).toBe(expectedVersion);
@@ -397,13 +402,20 @@ describe("web UI", () => {
       "png",
     ]);
 
-    // Overwriting the file invalidates the old ?v= so a stale request never receives immutable.
+    // Overwriting the file invalidates the old ?v= so a stale request never receives immutable, and project_list exposes the new revision.
     writeFileSync(shipPath, "png-updated");
     const bumped = new Date(Math.trunc(info.mtimeMs) + 2000);
     utimesSync(shipPath, bumped, bumped);
+    const updatedInfo = statSync(shipPath);
+    const updatedVersion = `${Math.trunc(updatedInfo.mtimeMs)}-${updatedInfo.size}`;
     const stale = await files(game, "assets/ship 1.png", { v: expectedVersion });
     expect([stale.status, stale.headers.get("cache-control"), await stale.text()]).toEqual([200, "private, no-cache", "png-updated"]);
     expect(stale.headers.get("etag")).not.toBe(expectedEtag);
+    const listedAfterUpdate = ((await tokenClient(game).run("project_list", {})).data as { projects: { root: string; coverVersion?: string; iconVersion?: string }[] }).projects;
+    const updatedGame = listedAfterUpdate.find((item) => item.root === realpathSync(game))!;
+    expect([updatedGame.coverVersion, updatedGame.iconVersion]).toEqual([updatedVersion, updatedVersion]);
+    const refreshed = await files(game, "assets/ship 1.png", { v: updatedVersion });
+    expect([refreshed.status, refreshed.headers.get("cache-control")]).toEqual([200, "private, max-age=31536000, immutable"]);
 
     const clip = await files(game, "assets/intro.mov");
     expect([clip.status, clip.headers.get("content-type"), await clip.text()]).toEqual([200, "video/quicktime", "MOV"]);
@@ -1189,8 +1201,17 @@ describe("web UI", () => {
     }
   }, 60_000);
 
-  test("Home loads only its entry and active locale chunk, then lazily fetches route and language chunks on demand", async () => {
+  test("Home loads only its entry and active locale chunk, keeps the sidebar mounted across routes, and lazily fetches route and language chunks on demand", async () => {
     buildWeb();
+    const quickGame = path.join(home, "quick-access-game");
+    mkdirSync(quickGame, { recursive: true });
+    // Minimal 1x1 transparent PNG so Quick Access renders a real versioned <img> icon.
+    writeFileSync(
+      path.join(quickGame, "icon.png"),
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64"),
+    );
+    await tokenClient(quickGame).run("project_init", {});
+    await tokenClient(quickGame).run("project_icon", { image: "icon.png" });
     const cookie = await signIn();
     const putUi = await fetch(`${engine.url}/v1/ui`, {
       method: "PUT",
@@ -1205,13 +1226,21 @@ describe("web UI", () => {
     try {
       const context = await browser.newContext({ locale: "en-US" });
       const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
       await page.addInitScript({
         content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
       });
       const fetched: string[] = [];
+      const iconRequestsAfterHome: string[] = [];
+      let trackIconRequests = false;
       page.on("request", (req) => {
-        const pathname = new URL(req.url()).pathname;
-        if (pathname.startsWith("/assets/") && pathname.endsWith(".js")) fetched.push(path.basename(pathname));
+        const parsed = new URL(req.url());
+        if (parsed.pathname.startsWith("/assets/") && parsed.pathname.endsWith(".js")) fetched.push(path.basename(parsed.pathname));
+        if (trackIconRequests && parsed.pathname === "/v1/files" && parsed.searchParams.get("path") === "icon.png") {
+          iconRequestsAfterHome.push(parsed.search);
+        }
       });
 
       await page.goto(openUrl);
@@ -1224,6 +1253,50 @@ describe("web UI", () => {
       for (const deferred of ["zh-CN-", "settings-", "plugins-", "skills-", "community-", "onboarding-", "chat-composer-", "new-game-dialog-"]) {
         expect(fetched.some((name) => name.startsWith(deferred)), `Home should not eagerly fetch ${deferred}`).toBe(false);
       }
+
+      // Quick access renders a versioned eager <img> and keeps both sidebar and icon DOM mounted across route switches.
+      await page.waitForFunction(`(() => { const img = document.querySelector(".sidebar-project-list img"); return Boolean(img && img.complete && img.naturalWidth > 0); })()`);
+      const iconAttrs = await page.evaluate(`(() => {
+        const sidebar = document.querySelector("nav.sidebar");
+        const img = document.querySelector(".sidebar-project-list img");
+        window.__omgSidebar = sidebar;
+        window.__omgQuickIcon = img;
+        return {
+          src: img?.getAttribute("src") ?? "",
+          loading: img?.getAttribute("loading"),
+          decoding: img?.getAttribute("decoding"),
+        };
+      })()`) as { src: string; loading: string | null; decoding: string | null };
+      expect(iconAttrs.src).toContain("/v1/files?");
+      expect(iconAttrs.src).toContain("&v=");
+      expect(iconAttrs.loading).toBeNull();
+      expect(iconAttrs.decoding).toBeNull();
+
+      trackIconRequests = true;
+      await page.locator('nav.sidebar a[href="/projects"]').click();
+      await page.waitForSelector(".projects-import-region");
+      // Force scroll overflow on Projects, then verify navigating to Skills resets .sidebar-page scrollTop to 0.
+      await page.evaluate(`(() => {
+        const region = document.querySelector(".projects-import-region");
+        const scroller = document.querySelector("main.sidebar-page");
+        if (region) region.style.minHeight = "2400px";
+        if (scroller) scroller.scrollTop = 320;
+      })()`);
+      await page.locator('nav.sidebar a[href="/skills"]').click();
+      await page.waitForSelector(".skills-page");
+      expect(await page.evaluate(`document.querySelector("main.sidebar-page")?.scrollTop ?? -1`)).toBe(0);
+      await page.locator('nav.sidebar a[href="/plugins"]').click();
+      await page.waitForSelector(".plugins-page");
+      await page.locator('nav.sidebar a[href="/"]').first().click();
+      await page.waitForSelector(".home-page");
+
+      const preserved = await page.evaluate(`({
+        sameSidebar: window.__omgSidebar === document.querySelector("nav.sidebar"),
+        sameIcon: window.__omgQuickIcon === document.querySelector(".sidebar-project-list img"),
+      })`) as { sameSidebar: boolean; sameIcon: boolean };
+      expect(preserved).toEqual({ sameSidebar: true, sameIcon: true });
+      expect(iconRequestsAfterHome).toEqual([]);
+      trackIconRequests = false;
 
       // Navigating to Settings lazily loads the settings chunk and renders localized content.
       await page.evaluate(`history.pushState(null, "", "/settings/general"); dispatchEvent(new PopStateEvent("popstate"));`);
@@ -1576,6 +1649,319 @@ void initLanguage().then(() => {
 
       await page.getByRole("button", { name: enLocale.share.again }).click();
       await expect.poll(() => publishedInput).toEqual({ title: "Fly v2", description: "Brand new description" });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("StrictMode dev replay keeps workspace Code/Assets/Git loaders, studio reloads, PhonePreviewQrDialog, and useAgentModels working", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "strict-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const projectPath = path.join(webRoot, "src/pages/project.tsx");
+    const pluginBuilderPath = path.join(webRoot, "src/pages/plugin-builder.tsx");
+    const skillBuilderPath = path.join(webRoot, "src/pages/skill-builder.tsx");
+    const modelPickerPath = path.join(webRoot, "src/pages/model-picker.tsx");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { StrictMode, createElement as h, useEffect, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { Project } from ${JSON.stringify(projectPath)};
+import { useProjectPlugin } from ${JSON.stringify(pluginBuilderPath)};
+import { useProjectSkill } from ${JSON.stringify(skillBuilderPath)};
+import { useAgentModels } from ${JSON.stringify(modelPickerPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+function StrictProbe() {
+  const [mountCount, setMountCount] = useState(0);
+  const [skillActive, setSkillActive] = useState(true);
+  const pluginClient = projectClient("/tmp/strict-plugin");
+  const skillClient = projectClient("/tmp/strict-skill");
+  const pluginState = useProjectPlugin(pluginClient, "/tmp/strict-plugin", "demo-plugin");
+  const skillState = useProjectSkill(skillClient, "/tmp/strict-skill", skillActive);
+  const { models, load } = useAgentModels(pluginClient);
+
+  useEffect(() => {
+    setMountCount((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    load(["pi"]);
+  }, [load]);
+
+  const piModels = models.pi;
+  const piText = Array.isArray(piModels) ? piModels.map((m) => m.id).join(",") : String(piModels ?? "none");
+  const pluginTitle = pluginState.plugin && pluginState.plugin.problem === undefined ? String(pluginState.plugin.displayName ?? pluginState.plugin.name) : "none";
+  const skillName = skillState.studio ? (skillState.studio.skills[0]?.name ?? "empty") : skillState.studio === null ? "null" : "loading";
+
+  return h(
+    "div",
+    { "data-testid": "strict-probe" },
+    h("span", { "data-testid": "strict-mounts" }, String(mountCount)),
+    h("span", { "data-testid": "probe-plugin" }, pluginTitle),
+    h("span", { "data-testid": "probe-skill" }, skillName),
+    h("span", { "data-testid": "probe-models" }, piText),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "trigger-plugin-log",
+        onClick: () => window.dispatchEvent(new CustomEvent("omg-plugin-logs", { detail: { plugin: "demo-plugin" } })),
+      },
+      "Log",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "toggle-skill-active",
+        onClick: () => setSkillActive((current) => !current),
+      },
+      "ToggleSkill",
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    h(
+      StrictMode,
+      null,
+      h(
+        ToastProvider,
+        null,
+        h(StrictProbe),
+        h(Project, { name: "strict-demo", paid: new Set() }),
+      ),
+    ),
+  );
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        'process.env.NODE_ENV="development"',
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, env: { ...process.env, NODE_ENV: "development" }, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/strict-entry.js"></script></body></html>`,
+    );
+
+    let filesCalls = 0;
+    let assetsCalls = 0;
+    let gitCalls = 0;
+    let pluginCalls = 0;
+    let skillCalls = 0;
+    let deviceCalls = 0;
+    let chatModelsCalls = 0;
+    let releaseFirstFiles!: () => void;
+    const firstFilesGate = new Promise<void>((resolve) => (releaseFirstFiles = resolve));
+    let releaseSlowSkill!: () => void;
+    const slowSkillGate = new Promise<void>((resolve) => (releaseSlowSkill = resolve));
+    let slowSkillStarted!: () => void;
+    const slowSkillReady = new Promise<void>((resolve) => (slowSkillStarted = resolve));
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
+      });
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/ui*", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ values: {} }) }),
+      );
+      await page.route("**/v1/files*", (route) =>
+        route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) =>
+          route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (entryName === "project_list") {
+          return ok({
+            projects: [{ name: "strict-demo", root: "/tmp/strict-demo", missing: false, addedAt: "2026-12-23T00:00:00Z", lastUsedAt: "2026-12-23T00:00:00Z" }],
+          });
+        }
+        if (entryName === "preview") return ok({ url: "about:blank", lanUrl: "http://192.168.1.9:4321", page: true });
+        if (entryName === "project_files") {
+          const call = ++filesCalls;
+          if (call === 1) {
+            // Delay the first StrictMode-mount request so it resolves after the remount's fresh loader.
+            await firstFilesGate;
+            return ok({ files: [{ path: "stale-first.ts", size: 10 }], folders: [] });
+          }
+          const files = [
+            { path: "index.html", size: 120 },
+            { path: "main.ts", size: 480 },
+            ...(call > 2 ? [{ path: "refreshed.ts", size: 64 }] : []),
+          ];
+          return ok({ files, folders: [] });
+        }
+        if (entryName === "project_assets") {
+          const call = ++assetsCalls;
+          return ok({
+            assets: [
+              { path: "hero.png", kind: "image", size: 256, modifiedAt: "2026-12-23T00:00:00Z", inGame: true },
+              ...(call > 1 ? [{ path: "boss.png", kind: "image", size: 512, modifiedAt: "2026-12-23T00:01:00Z", inGame: true }] : []),
+            ],
+          });
+        }
+        if (entryName === "file_changes") {
+          gitCalls++;
+          return ok({ available: true, changes: [{ path: "main.ts", change: "modified" }] });
+        }
+        if (entryName === "device_list") {
+          deviceCalls++;
+          return ok({
+            devices: [{ id: "dev-1", name: "Pixel Phone", lastSeenAt: "2026-12-23T00:00:00Z" }],
+            url: "http://192.168.1.9:4321",
+          });
+        }
+        if (entryName === "project_plugin") {
+          const cwd = decodeURIComponent(route.request().headers()["x-omg-cwd"] ?? "");
+          if (cwd !== "/tmp/strict-plugin") return ok({ plugin: null });
+          const call = ++pluginCalls;
+          return ok({
+            plugin: {
+              name: "demo-plugin",
+              displayName: call <= 2 ? "Demo Plugin v1" : "Demo Plugin v2",
+              description: "Demo",
+              version: "0.1.0",
+              folder: "/tmp/strict-plugin/plugin",
+              relative: "plugin",
+              linked: false,
+              scope: "studio",
+              pages: [],
+              entries: [],
+              uses: [],
+              secrets: [],
+              programs: [],
+              skills: [],
+              templates: [],
+              errorCount: 0,
+            },
+          });
+        }
+        if (entryName === "project_skill") {
+          const call = ++skillCalls;
+          if (call === 3) {
+            slowSkillStarted();
+            await slowSkillGate;
+          }
+          return ok({
+            studio: {
+              folder: "/tmp/strict-skill/skills",
+              relative: "skills",
+              skills: [{ name: call <= 2 ? "demo-skill-v1" : "stale-skill", path: "skills/demo/SKILL.md", description: "Demo", linked: false }],
+            },
+          });
+        }
+        if (entryName === "chat_models") {
+          chatModelsCalls++;
+          return ok({ models: [{ id: "gpt-5", title: "GPT-5", default: true }] });
+        }
+        if (entryName === "playtest_list") return ok({ playtests: [] });
+        if (entryName === "chats") return ok({ chats: [], agents: [] });
+        if (entryName === "skill_list") return ok({ skills: [] });
+        if (entryName === "account_whoami") return ok({ signedIn: false });
+        if (entryName === "agents") return ok({ agents: [] });
+        if (entryName === "plugin_list") return ok({ plugins: [] });
+        return ok({});
+      });
+
+      await page.goto(`${engine.url}/p/strict-demo`);
+
+      // Confirm dev React StrictMode actually replayed mount effects twice.
+      await expect.poll(async () => ({ mounts: await page.getByTestId("strict-mounts").textContent(), errors: [...pageErrors] }), { timeout: 5_000 }).toEqual({
+        mounts: "2",
+        errors: [],
+      });
+
+      // Open Code panel via `+` picker: files and Git changes load under StrictMode instead of rendering an empty `.dock-view`.
+      await page.locator(".dock-area-center .dock-add").click();
+      await page.getByRole("menuitem", { name: enLocale.panels.files }).click();
+      await page.waitForSelector(".code-view");
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("index.html");
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("main.ts");
+      await expect.poll(() => gitCalls).toBeGreaterThan(0);
+      await expect.poll(() => page.locator(".git-change-count").textContent()).toBe("1");
+
+      // Release the delayed first-mount `project_files` response: its disposed loader must not overwrite live files.
+      releaseFirstFiles();
+      await page.waitForTimeout(50);
+      expect(await page.locator(".code-view").textContent()).not.toContain("stale-first.ts");
+      expect(await page.locator(".code-view").textContent()).toContain("main.ts");
+
+      // Manual refresh in Code panel still triggers the active coalesced loader.
+      await page.getByRole("button", { name: enLocale.files.refresh }).click();
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("refreshed.ts");
+
+      // Open Assets panel via `+` picker: assets load and refresh under StrictMode instead of rendering an empty `.dock-view`.
+      await page.locator(".dock-area-center .dock-add").click();
+      await page.getByRole("menuitem", { name: enLocale.panels.assets }).click();
+      await page.waitForSelector(".assets-pane");
+      await expect.poll(() => page.locator(".assets-pane").textContent()).toContain("hero.png");
+      await page.getByRole("button", { name: enLocale.assets.refresh }).click();
+      await expect.poll(() => page.locator(".assets-pane").textContent()).toContain("boss.png");
+
+      // PhonePreviewQrDialog restores `mountedRef.current = true` across StrictMode replay and loads devices.
+      await page.getByRole("tab", { name: enLocale.panels.game }).click();
+      await page.getByRole("button", { name: enLocale.game.more }).click();
+      await page.getByRole("menuitem", { name: enLocale.game.playOnPhone }).click();
+      await expect.poll(() => deviceCalls).toBeGreaterThan(0);
+      await expect.poll(() => page.getByRole("dialog").textContent()).toContain("Pixel Phone");
+      await page.keyboard.press("Escape");
+
+      // Studio hooks keep live coalesced reloads alive after StrictMode replay, and Skill deactivation ignores stale results.
+      await expect.poll(() => page.getByTestId("probe-plugin").textContent()).toBe("Demo Plugin v1");
+      await page.getByTestId("trigger-plugin-log").click();
+      await expect.poll(() => page.getByTestId("probe-plugin").textContent()).toBe("Demo Plugin v2");
+
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("demo-skill-v1");
+      // Toggle off -> on (starts slow call #3) -> off before call #3 resolves; stale response must not overwrite `null`.
+      await page.getByTestId("toggle-skill-active").click();
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("null");
+      await page.getByTestId("toggle-skill-active").click();
+      await slowSkillReady;
+      await page.getByTestId("toggle-skill-active").click();
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("null");
+      releaseSlowSkill();
+      await page.waitForTimeout(50);
+      expect(await page.getByTestId("probe-skill").textContent()).toBe("null");
+
+      // `useAgentModels` recovers cleanly when StrictMode cleanup aborts the initial request on mount.
+      await expect.poll(() => chatModelsCalls).toBeGreaterThanOrEqual(2);
+      await expect.poll(() => page.getByTestId("probe-models").textContent()).toBe("gpt-5");
+      expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
     }
@@ -2484,18 +2870,24 @@ test("resolveUpdateState never masks a newer available release with an older dow
   expect(resolveUpdateState({ updateActivity: { phase: "installing", targetVersion: "0.3.0" } })).toEqual({ state: "installing", version: "0.3.0" });
 });
 
-test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, downgrades, and beta.6 coexistence", () => {
+test("resolveWhatsNewPlan handles upgrades, multi-version jumps, mixed hotfixes, missing notes, downgrades, and beta.6 coexistence", () => {
   const releases = [
-    { version: "0.0.0-beta.6.3", date: "2026-12-21", highlights: [] },
-    { version: "0.0.0-beta.6.2", date: "2026-12-19", highlights: [{ en: "Skill Studio", "zh-CN": "技能工作室" }] },
+    { version: "0.0.0-beta.6.3", date: "2026-12-21", highlights: [], highlightItems: [] },
+    {
+      version: "0.0.0-beta.6.2",
+      date: "2026-12-19",
+      highlights: [{ en: "Skill Studio: Build Skills", "zh-CN": "技能工作室：构建技能" }],
+      highlightItems: [{ title: { en: "Skill Studio", "zh-CN": "技能工作室" }, body: { en: "Build Skills", "zh-CN": "构建技能" } }],
+    },
     { version: "0.0.0-beta.6.1", date: "2026-12-17", highlights: [{ en: "Canvas groups", "zh-CN": "画布分组" }] },
     { version: "0.0.0-beta.6", date: "2026-12-17", highlights: [{ en: "One engine", "zh-CN": "统一引擎" }] },
   ];
-  const base = { installed: true, letterSeen: "0.0.0-beta.6", letterVersion: "0.0.0-beta.6", releases, truncated: false };
+  const base = { installed: true, letterSeen: "0.0.0-beta.6", letterVersion: "0.0.0-beta.6", releases };
 
-  // Source checkout stays quiet unless forceShow is enabled.
+  // Source checkout stays quiet unless forceShow is enabled (and forceShow never opens an empty all-hotfix modal).
   expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({ kind: "none" });
   expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null, forceShow: true })).toMatchObject({ kind: "modal", version: "0.0.0-beta.6.2" });
+  expect(resolveWhatsNewPlan({ ...base, releases: [releases[0]!], currentVersion: "0.0.0-beta.6.3", lastSeenVersion: null, forceShow: true })).toEqual({ kind: "none" });
 
   // Pending beta.6 letter takes priority so two dialogs never stack.
   expect(resolveWhatsNewPlan({ ...base, letterSeen: null, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null })).toEqual({ kind: "none" });
@@ -2505,7 +2897,6 @@ test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, 
     kind: "modal",
     version: "0.0.0-beta.6.2",
     releases: [releases[1]!],
-    hasMore: false,
   });
 
   // Multi-version jump aggregates unread releases cleanly.
@@ -2513,8 +2904,18 @@ test("resolveWhatsNewPlan handles upgrades, multi-version jumps, hotfix toasts, 
     kind: "modal",
     version: "0.0.0-beta.6.2",
     releases: [releases[1]!, releases[2]!, releases[3]!],
-    hasMore: false,
   });
+
+  // Mixed upgrade (micro-hotfix on top of a feature release) filters out empty hotfix headings while advancing to currentVersion.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({
+    kind: "modal",
+    version: "0.0.0-beta.6.3",
+    releases: [releases[1]!],
+  });
+
+  // Missing or empty release notes must stay quiet instead of emitting a false hotfix toast.
+  expect(resolveWhatsNewPlan({ ...base, releases: [], currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.4", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
 
   // Same version, downgrade, or corrupt stored value stays quiet.
   expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
@@ -3871,18 +4272,34 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   expect(runs).toBe(2);
 
   let disposedRuns = 0;
+  const activeChecks: boolean[] = [];
   let releaseDisposed!: () => void;
   const secondPending = new Promise<void>((resolve) => (releaseDisposed = resolve));
-  const disposedLoader = createCoalescedLoader(async () => {
+  const disposedLoader = createCoalescedLoader(async (active) => {
     disposedRuns++;
+    activeChecks.push(active());
     await secondPending;
+    activeChecks.push(active());
   });
   const p2 = disposedLoader.trigger();
   void disposedLoader.trigger();
   disposedLoader.dispose();
+  // Triggering after disposal is a no-op and never interferes with a fresh replacement loader.
+  await disposedLoader.trigger();
+  let replacementRuns = 0;
+  let replacementActiveAfterAwait = false;
+  const replacementLoader = createCoalescedLoader(async (active) => {
+    replacementRuns++;
+    await Promise.resolve();
+    replacementActiveAfterAwait = active();
+  });
+  await replacementLoader.trigger();
   releaseDisposed();
   await p2;
   expect(disposedRuns).toBe(1);
+  expect(activeChecks).toEqual([true, false]);
+  expect(replacementRuns).toBe(1);
+  expect(replacementActiveAfterAwait).toBe(true);
 
   // Scoped `project.changed` classification skips Assets for pure code edits, skips Files/Git for `.ohmygame/*` media,
   // and conservatively refreshes everything on truncated or empty batches.

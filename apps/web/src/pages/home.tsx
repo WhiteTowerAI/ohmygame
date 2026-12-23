@@ -10,7 +10,7 @@ import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { cachedProjectCount, PageFrame, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
+import { cachedProjectCount, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Alert, Button, IconButton, Loading, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
@@ -52,8 +52,7 @@ export function Home() {
   const homePages = usePluginPages("home") ?? [];
 
   return (
-    <PageFrame active="home" bare>
-      <main className="home-page scroll-on-hover">
+    <main className="home-page scroll-on-hover">
         <div className="home-body">
           <Missing />
           {!projects && projectsError ? (
@@ -156,7 +155,6 @@ export function Home() {
           ))}
         </div>
       </main>
-    </PageFrame>
   );
 }
 

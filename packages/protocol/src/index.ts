@@ -465,12 +465,20 @@ export type LocalizedText = {
   [locale: string]: string;
 };
 
+/** One structured release highlight (`title` + `body`) served by `omg release notes`. */
+export interface ReleaseHighlight {
+  title: LocalizedText;
+  body: LocalizedText;
+}
+
 /** One release entry served by `omg release notes`. */
 export interface ReleaseNoteEntry {
   version: string;
   date: string;
   highlights: LocalizedText[];
+  highlightItems?: ReleaseHighlight[];
   notes?: string;
+  notesZhCN?: string;
 }
 
 /** Result payload for `omg release notes`. */
