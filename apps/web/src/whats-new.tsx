@@ -4,7 +4,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "./app.tsx";
 import { advanceVersionChoice, useChoice } from "./choices.ts";
 import { engine } from "./engine.ts";
-import { language, t, wordsIn } from "./i18n.ts";
+import { t, wordsIn } from "./i18n.ts";
 import { ChevronRight } from "./icons.ts";
 import { type InlineNode, parseInline } from "./markdown-inline.ts";
 import { OnboardingPup } from "./pages/onboarding-pup.tsx";
@@ -69,12 +69,6 @@ export function HighlightList({
       ))}
     </ul>
   );
-}
-
-function formatReleaseDate(date: string): string {
-  const parsed = Date.parse(date);
-  if (Number.isNaN(parsed)) return date;
-  return new Intl.DateTimeFormat(language(), { dateStyle: "long", timeZone: "UTC" }).format(parsed);
 }
 
 function readForcePreview(): boolean {
@@ -188,12 +182,15 @@ export function WhatsNew({ ready }: { ready: boolean }) {
       open={open}
       onClose={dismiss}
       size="sm"
-      title={t("whatsNew.title")}
-      description={
-        <span className="whats-new-meta">
-          <span className="whats-new-version-pill">v{active.version}</span>
-          {active.date ? <time dateTime={active.date}>{formatReleaseDate(active.date)}</time> : null}
-        </span>
+      title={
+        multi ? (
+          t("whatsNew.title")
+        ) : (
+          <span className="whats-new-heading">
+            <span>{t("whatsNew.title")}</span>
+            <span className="whats-new-version-pill">{compactVersionLabel(active.version)}</span>
+          </span>
+        )
       }
       className="whats-new"
       backdropClassName="whats-new-backdrop"
