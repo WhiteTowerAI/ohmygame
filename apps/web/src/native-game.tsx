@@ -5,6 +5,7 @@
 // game standing in. In a browser the panel keeps its frame; the bridge's messages go either way (`gameLink`).
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { inShell, macWindow, shellInvoke as invoke } from "./appearance.ts";
+import { scrollAffects } from "./ui/index.ts";
 
 /** In the desktop shell on macOS the game is a view of its own. */
 export const nativeGame = (): boolean => inShell() && macWindow();
@@ -285,8 +286,11 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       }
     });
     mutations.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class", "hidden", "aria-hidden", "aria-modal"] });
+    const onScroll = (event: Event) => {
+      if (scrollAffects(event.target, element.current)) schedule();
+    };
     window.addEventListener("resize", schedule);
-    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("omg-zoom", rezoom);
     window.addEventListener("omg-game-crashed", onCrashed);
     document.addEventListener("pointerdown", prepare, true);
@@ -300,7 +304,7 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       resize.disconnect();
       mutations.disconnect();
       window.removeEventListener("resize", schedule);
-      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("omg-zoom", rezoom);
       window.removeEventListener("omg-game-crashed", onCrashed);
       document.removeEventListener("pointerdown", prepare, true);

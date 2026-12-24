@@ -13,7 +13,7 @@ import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { ArrowDown, DangerCircle, MessageSquarePlus, RefreshCw } from "../icons.ts";
 import { AgentInstall, CopyCommand } from "./parts.tsx";
-import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
+import { Alert, Button, Empty, FLOATING_OVERLAY_SELECTOR, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { ChatHistory } from "./chat-history.tsx";
@@ -730,11 +730,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         setChats((list) => {
           if (!list) return list;
           let changed = false;
-          const updated = list.map((chat, index) => {
+          const updated = list.map((chat) => {
             if (chat.id !== data.chat) return chat;
             const nextTitle = chat.title || (item.kind === "user" ? item.text : "");
-            // Skip workspace-wide re-renders when the top chat's title is unchanged and `updatedAt` stays in the same minute.
-            if (chat.title === nextTitle && (chat.updatedAt === item.at || (index === 0 && chat.updatedAt.slice(0, 16) === item.at.slice(0, 16)))) return chat;
+            // Skip workspace-wide re-renders when title is unchanged and `updatedAt` stays in the same minute.
+            if (chat.title === nextTitle && (chat.updatedAt === item.at || chat.updatedAt.slice(0, 16) === item.at.slice(0, 16))) return chat;
             changed = true;
             return { ...chat, updatedAt: item.at, title: nextTitle };
           });
@@ -787,7 +787,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
 
   // Listing starts the agent's program, so it waits until the menu is opened; the engine keeps the list a while. Every
   // ready agent's models are offered, so choosing one chooses its agent; in a chat, its own agent's come first.
-  const listedAgents = useMemo(() => (chat ? [...agents.filter((candidate) => candidate.name === chat.agent), ...ready.filter((candidate) => candidate.name !== chat.agent && !candidate.hidden)] : ready.filter((candidate) => !candidate.hidden)), [chat, agents, ready]);
+  const chatAgent = chat?.agent;
+  const listedAgents = useMemo(
+    () => (chatAgent ? [...agents.filter((candidate) => candidate.name === chatAgent), ...ready.filter((candidate) => candidate.name !== chatAgent && !candidate.hidden)] : ready.filter((candidate) => !candidate.hidden)),
+    [chatAgent, agents, ready],
+  );
   const loadModels = useCallback(() => {
     if (!agent) return;
     client.run("chat_limits", { agent }).then(
@@ -1219,7 +1223,10 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
     }
   }, []);
   const pinBottom = useCallback((element: HTMLDivElement) => {
-    element.scrollTop = element.scrollHeight;
+    const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight);
+    if (Math.abs(element.scrollTop - maxScrollTop) > 0.5) {
+      element.scrollTop = element.scrollHeight;
+    }
     scrollState.current = initialChatScrollState(element.scrollTop);
     setBehind(false);
   }, []);
@@ -1356,7 +1363,8 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
           event.altKey ||
           event.shiftKey ||
           isComposing(event) ||
-          document.querySelector('[aria-modal="true"]')
+          document.querySelector('[aria-modal="true"]') ||
+          document.querySelector(FLOATING_OVERLAY_SELECTOR)
         ) {
           return;
         }

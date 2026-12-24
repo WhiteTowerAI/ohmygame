@@ -99,7 +99,16 @@ export function onChatScroll(state: ChatScrollState, metrics: ChatScrollMetrics)
 /** Re-evaluates unpinned scroll state when timeline content, composer height, or viewport size changes without a `scroll` event. */
 export function onChatResize(state: ChatScrollState, metrics: ChatScrollMetrics): ChatScrollState {
   if (state.following || metrics.clientHeight <= 0) return state;
-  return settleFromGap(metrics, state.behind);
+  const gap = gapFromBottom(metrics);
+  // Only re-pin on layout resize when content no longer overflows past the bottom (gap <= 1 px);
+  // otherwise keep `following: false` so a deliberate 10–25 px upward scroll is never snapped back to bottom by streaming deltas.
+  if (gap <= 1) return initialChatScrollState(metrics.scrollTop);
+  return {
+    following: false,
+    jumping: false,
+    behind: nextBehind(state.behind, gap, showLatestThreshold(metrics.clientHeight, metrics.inputHeight)),
+    prevScrollTop: metrics.scrollTop,
+  };
 }
 
 /** Cancels an in-flight smooth jump when the user takes manual control (upward wheel or pointer interaction). */

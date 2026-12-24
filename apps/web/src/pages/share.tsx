@@ -715,7 +715,10 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
   const unchanged = name === current;
   const valid = PAGE_NAME.test(name);
 
-  useEffect(() => input.current?.select(), []);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
   useEffect(() => {
     if (unchanged || !valid) return setCheck(undefined);
     let active = true;

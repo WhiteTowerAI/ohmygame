@@ -266,7 +266,18 @@ function Workspace({
   const [playError, setPlayError] = useState<string>();
   const [assets, setAssets] = useState<Asset[]>();
   const [files, setFiles] = useState<ProjectFile[]>();
-  const knownFiles = useMemo(() => (files ? new Set(files.map((file) => file.path)) : undefined), [files]);
+  const prevKnownFiles = useRef<Set<string> | undefined>(undefined);
+  const knownFiles = useMemo(() => {
+    if (!files) {
+      prevKnownFiles.current = undefined;
+      return undefined;
+    }
+    const prev = prevKnownFiles.current;
+    if (prev && prev.size === files.length && files.every((file) => prev.has(file.path))) return prev;
+    const next = new Set(files.map((file) => file.path));
+    prevKnownFiles.current = next;
+    return next;
+  }, [files]);
   const [folders, setFolders] = useState<string[]>([]);
   const [hiddenFiles, setHiddenFiles] = useState<HiddenEntry[]>([]);
   const [ignoredFiles, setIgnoredFiles] = useState<string[]>([]);
@@ -503,17 +514,22 @@ function Workspace({
   const [maximized, setMaximized] = useState<AreaId>();
   // Where panels open when they aren't in the layout, as the registry has it (plugin pages say so themselves).
   const homes = useRef(new Map<PanelId, AreaId>());
-  const show = (id: PanelId) => {
-    arranged.current = true;
-    setLayout((current) => {
-      const next = showPanel(current, id, homes.current.get(id));
-      saveLayout(project.root, next);
-      return next;
-    });
-    // The area it is in may be hidden behind a maximized one.
-    setMaximized(undefined);
-    if (narrow) setPhoneActive(id);
-  };
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  const show = useCallback(
+    (id: PanelId) => {
+      arranged.current = true;
+      setLayout((current) => {
+        const next = showPanel(current, id, homes.current.get(id));
+        saveLayout(project.root, next);
+        return next;
+      });
+      // The area it is in may be hidden behind a maximized one.
+      setMaximized(undefined);
+      if (narrowRef.current) setPhoneActive(id);
+    },
+    [project.root],
+  );
   const chatNavRef = useRef({ open: chat.open, startNew: chat.startNew, show });
   chatNavRef.current = { open: chat.open, startNew: chat.startNew, show };
   // Respond to same-project `?chat=` / `?new=1` navigation and browser Back/Forward.
@@ -747,8 +763,6 @@ function Workspace({
   useEffect(() => {
     if (playWindowOpen && picking) setPicking(false);
   }, [playWindowOpen, picking]);
-  const narrowRef = useRef(narrow);
-  narrowRef.current = narrow;
   const showRef = useRef(show);
   showRef.current = show;
   useEffect(

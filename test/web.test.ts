@@ -3072,7 +3072,12 @@ test("chat scroll decouples auto-follow from Back to latest with hysteresis, jum
   jumping = onChatScroll(jumping, at(1240)); // gap = 20 <= 28 -> landed
   expect(jumping).toMatchObject({ following: true, jumping: false, behind: false });
 
-  // Resize sync: streaming growth reveals the button when unpinned; collapsing content hides it and re-pins; hidden tabs do nothing.
+  // Resize sync: streaming growth reveals the button when unpinned; modest upward unpin (10-25 px) must never snap back to bottom; collapsing to fit viewport re-pins; hidden tabs do nothing.
+  let nearUnpinned = onChatScroll(initialChatScrollState(1260), at(1248)); // gap = 12 > 8 -> unpinned
+  expect(nearUnpinned).toMatchObject({ following: false, behind: false });
+  nearUnpinned = onChatResize(nearUnpinned, at(1248, 2008)); // gap = 20 <= 28 -> must stay unpinned
+  expect(nearUnpinned).toMatchObject({ following: false, behind: false });
+
   let unpinned = { following: false, jumping: false, behind: false, prevScrollTop: 1200 };
   unpinned = onChatResize(unpinned, at(1200, 2200)); // gap grew from 60 to 260 >= 180
   expect(unpinned).toMatchObject({ following: false, behind: true });
@@ -3756,7 +3761,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       Rocket: unknown;
       ShieldCheck: unknown;
     }>("../apps/web/src/icons.ts");
-    const { parseTurnError, shouldHandleCardShortcut } = await loadTsx<{
+    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut } = await loadTsx<{
       parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
         category: string;
         status?: number;
@@ -3765,8 +3770,16 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         cleanMessage?: string;
         prettyRaw: string;
       };
+      sameTurnFileVersions: (
+        turn: { user?: { images?: string[] }; entries: unknown[] },
+        prev: ReadonlyMap<string, string> | undefined,
+        next: ReadonlyMap<string, string> | undefined,
+      ) => boolean;
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
     }>("../apps/web/src/pages/chat-thread.tsx");
+    const { scrollAffects } = await loadTsx<{
+      scrollAffects: (target: EventTarget | null, element: Element | null) => boolean;
+    }>("../apps/web/src/ui/overlay.tsx");
     const { hasTurnErrorNote } = await loadTsx<{
       hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
     }>("../apps/web/src/pages/chat.tsx");
@@ -3993,9 +4006,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }
     vi.stubGlobal("HTMLElement", FakeEl);
     let modalOpen = false;
+    let popoverOpen = false;
     const cardsInDoc: FakeEl[] = [];
     const fakeDoc: FakeEl["ownerDocument"] = {
-      querySelector: (sel) => (sel === '[aria-modal="true"]' && modalOpen ? new FakeEl("div", fakeDoc) : null),
+      querySelector: (sel) =>
+        (sel === '[aria-modal="true"]' && modalOpen) || (sel === ".ui-popover, .model-picker" && popoverOpen)
+          ? new FakeEl("div", fakeDoc)
+          : null,
       querySelectorAll: (sel) => (sel === ".questionnaire-card" ? cardsInDoc : []),
       defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) },
     };
@@ -4036,12 +4053,45 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     modalOpen = true;
     expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(false);
     modalOpen = false;
+    // Open non-modal popovers or model picker must also block card hotkeys (y/a/n/1-9/Enter/Escape).
+    popoverOpen = true;
+    expect(shouldHandleCardShortcut(makeKey({ key: "y" }), mainCard as unknown as HTMLElement)).toBe(false);
+    popoverOpen = false;
     // With two visible cards, body-level shortcuts are ambiguous and rejected while in-pane shortcuts target only that pane.
     const labCard = labPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
     cardsInDoc.push(labCard);
     expect(shouldHandleCardShortcut(makeKey({ target: body }), mainCard as unknown as HTMLElement)).toBe(false);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
+
+    // scrollAffects only triggers for strict ancestors (or window/document), ignoring sibling transcript scrollers and self.
+    const transcriptScroller = mainPane.append(new FakeEl("div", fakeDoc, { classes: ["agent-body"] }));
+    const popoverList = body.append(new FakeEl("div", fakeDoc, { classes: ["model-picker-list"] }));
+    expect(scrollAffects(transcriptScroller as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(popoverList as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(composerInput as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(mainPane as unknown as EventTarget, composerInput as unknown as Element)).toBe(true);
+    expect(scrollAffects(body as unknown as EventTarget, composerInput as unknown as Element)).toBe(true);
+    expect(scrollAffects(null, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(mainPane as unknown as EventTarget, null)).toBe(false);
+
+    // sameTurnFileVersions keeps historical Turn memoization intact when unrelated project files change.
+    const turnWithMedia = {
+      user: { images: ["assets/ref.png"] },
+      entries: [[{ files: ["assets/out.png"], step: { action: "read", target: "assets/in.png" } }]],
+    };
+    const v1 = new Map([
+      ["assets/ref.png", "100-10"],
+      ["assets/out.png", "200-20"],
+      ["assets/in.png", "300-30"],
+      ["src/game.ts", "400-40"],
+    ]);
+    const vUnrelated = new Map(v1);
+    vUnrelated.set("src/game.ts", "401-42");
+    const vMediaChanged = new Map(v1);
+    vMediaChanged.set("assets/out.png", "201-25");
+    expect(sameTurnFileVersions(turnWithMedia, v1, vUnrelated)).toBe(true);
+    expect(sameTurnFileVersions(turnWithMedia, v1, vMediaChanged)).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();

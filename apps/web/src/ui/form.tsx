@@ -117,7 +117,8 @@ export function SearchInput({
       placeholder={placeholder}
       onChange={(event) => onChange(event.target.value)}
       onKeyDown={(event) => {
-        if (event.key === "Escape" && value) {
+        if (event.key === "Escape" && value && !isComposing(event)) {
+          event.preventDefault();
           event.stopPropagation();
           onChange("");
         }
