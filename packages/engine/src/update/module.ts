@@ -244,7 +244,7 @@ export function macAppUpdateProblem(
     const code = (cause as NodeJS.ErrnoException).code;
     if (code === "EROFS" || code === "EACCES" || code === "EPERM") {
       const suggestion =
-        parent === "/Applications"
+        parent === path.resolve("/Applications")
           ? "Quit OhMyGame, move OhMyGame.app into ~/Applications (or update from an administrator account), open it from there, and update again."
           : "Quit OhMyGame, move OhMyGame.app into /Applications, open it from there, and update again.";
       return {
