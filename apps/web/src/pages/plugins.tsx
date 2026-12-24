@@ -2611,9 +2611,20 @@ export function ModalPanel({
   useEffect(() => {
     if (!hasNav) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const dialogs = document.querySelectorAll('[role="dialog"]');
+      if (panel.current && dialogs.length && dialogs[dialogs.length - 1] !== panel.current) return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          target.closest('[role="tablist"], [role="radiogroup"]'))
+      ) {
+        return;
+      }
       if (event.key === "ArrowLeft" && onPrev) {
         event.preventDefault();
         onPrev();
@@ -2624,7 +2635,7 @@ export function ModalPanel({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [hasNav, onPrev, onNext]);
+  }, [hasNav, onPrev, onNext, panel]);
 
   const navControls = (
     <>

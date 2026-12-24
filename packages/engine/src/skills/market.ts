@@ -49,9 +49,10 @@ export interface MarketSkill {
   collection?: string;
   /** Skills it links to, installed with it. */
   links?: string[];
-  /** Pictures, relative to the index's folder. */
+  /** Pictures and optional human-facing README, relative to the index's folder. */
   cover?: string;
   motion?: string;
+  readme?: string;
   scripts: boolean;
   size: number;
   release: MarketRelease;
@@ -69,6 +70,7 @@ export interface MarketIndex {
     description: string;
     summary?: Record<string, string>;
     cover?: string;
+    readme?: string;
     skills: string[];
   }[];
   skills: MarketSkill[];

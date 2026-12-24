@@ -251,6 +251,7 @@ describe("installing", () => {
         summary: { "zh-CN": "增加画面与反馈张力", en: "" },
         cover: "covers/juice.png",
         motion: "https://elsewhere.example/juice.mp4",
+        readme: "https://elsewhere.example/juice.md",
       },
       await entry("feel"),
       await entry("bent", [], true),
@@ -266,6 +267,7 @@ describe("installing", () => {
         displayName: { "zh-CN": "手感套装", "bad!": "drop" },
         description: "Juice and feel together.",
         summary: { "zh-CN": "爽感与打击感合集" },
+        readme: "docs/feel-pack.md",
         skills: ["ada/juice", "ada/feel"],
       },
     ];
@@ -278,8 +280,8 @@ describe("installing", () => {
     // The listing: signed Skills only, pictures from the market's own host as addresses, sanitized i18n, and installed flags.
     const market = async () =>
       (await client().run("skill_market", {})).data as {
-        collections: { id: string; displayName?: Record<string, string>; summary?: Record<string, string> }[];
-        skills: { id: string; cover?: string; motion?: string; displayName?: Record<string, string>; summary?: Record<string, string> }[];
+        collections: { id: string; readme?: string; displayName?: Record<string, string>; summary?: Record<string, string> }[];
+        skills: { id: string; cover?: string; motion?: string; readme?: string; displayName?: Record<string, string>; summary?: Record<string, string> }[];
         installed: string[];
         saved?: boolean;
       };
@@ -292,10 +294,12 @@ describe("installing", () => {
     });
     expect(before.collections[0]).toMatchObject({
       id: "ada/feel-pack",
+      readme: `${origin}/skills/v2/docs/feel-pack.md`,
       displayName: { "zh-CN": "手感套装" },
       summary: { "zh-CN": "爽感与打击感合集" },
     });
     expect(before.skills[0]).not.toHaveProperty("motion");
+    expect(before.skills[0]).not.toHaveProperty("readme");
     expect(before.installed).toEqual([]);
 
     expect((await add({ source: "ada/juice", project: true })).text).toBe("Installed juice, feel in game");
@@ -372,9 +376,14 @@ describe("installing", () => {
     mkdirSync(path.join(global, "fx", "scripts"));
     writeFileSync(path.join(global, "fx", "scripts", "gen.sh"), "echo ok\n");
     const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+    writeFileSync(path.join(global, "fx", "README.md"), "# FX Guide\n\nHuman-facing usage guide.\n");
     writeFileSync(path.join(global, "fx", "preview.png"), png);
     skill(path.join(game, ".agents/skills"), "local-only", "name: local-only\ndescription: Only here");
 
+    const defaultShow = (await client().run("skill_show", { name: "fx", scope: "global" })).data as { text?: string; readme?: string; readmeFile?: string };
+    expect(defaultShow.text).toContain("name: fx");
+    expect(defaultShow.readme).toContain("Human-facing usage guide.");
+    expect(defaultShow.readmeFile).toBe("README.md");
     // `skill_show` reports folder size, scripts flag, and inline PNG data URL.
     const shown = (await client().run("skill_show", { name: "fx", scope: "global", file: "preview.png" })).data as { skill: { size: number; scripts: boolean }; image?: string };
     expect(shown.skill.scripts).toBe(true);
@@ -612,6 +621,8 @@ describe("archive and market hardening", () => {
     writeFileSync(path.join(juice, "cover.png"), "big-cover-png");
     writeFileSync(path.join(juice, "cover.mp4"), "big-cover-mp4");
     writeFileSync(path.join(juice, "Cover.WEBP"), "big-cover-webp");
+    writeFileSync(path.join(juice, "README.md"), "# Human README");
+    writeFileSync(path.join(juice, "README.zh-CN.md"), "# 中文说明");
     writeFileSync(path.join(juice, "preview.md"), "# Keep top-level markdown file");
     mkdirSync(path.join(juice, "preview", "clips"), { recursive: true });
     writeFileSync(path.join(juice, "preview", "shot.png"), "preview-shot");
@@ -621,6 +632,7 @@ describe("archive and market hardening", () => {
     writeFileSync(path.join(juice, "scripts", "preview", "helper.sh"), "echo nested\n");
     mkdirSync(path.join(juice, "references"), { recursive: true });
     writeFileSync(path.join(juice, "references", "guide.md"), "# Guide");
+    writeFileSync(path.join(juice, "references", "README.md"), "# Nested reference README");
     mkdirSync(path.join(juice, "assets"), { recursive: true });
     writeFileSync(path.join(juice, "assets", "cover.png"), "nested-asset-cover");
     writeFileSync(path.join(juice, "assets", "sprite.png"), "sprite");
@@ -628,18 +640,21 @@ describe("archive and market hardening", () => {
 
     expect(stageSkills([juice], target)).toEqual(["juice"]);
     const staged = path.join(target, "juice");
-    // Top-level showcase media and symlinks are omitted.
+    // Top-level showcase media, human-facing README*.md, and symlinks are omitted.
     expect(existsSync(path.join(staged, "cover.png"))).toBe(false);
     expect(existsSync(path.join(staged, "cover.mp4"))).toBe(false);
     expect(existsSync(path.join(staged, "Cover.WEBP"))).toBe(false);
+    expect(existsSync(path.join(staged, "README.md"))).toBe(false);
+    expect(existsSync(path.join(staged, "README.zh-CN.md"))).toBe(false);
     expect(existsSync(path.join(staged, "preview"))).toBe(false);
     expect(existsSync(path.join(staged, "escape-link"))).toBe(false);
-    // SKILL.md, scripts, references, nested cover/preview paths, and top-level non-dir preview.md stay intact.
+    // SKILL.md, scripts, references, nested cover/preview/README paths, and top-level non-dir preview.md stay intact.
     expect(existsSync(path.join(staged, "SKILL.md"))).toBe(true);
     expect(existsSync(path.join(staged, "preview.md"))).toBe(true);
     expect(existsSync(path.join(staged, "scripts", "run.sh"))).toBe(true);
     expect(existsSync(path.join(staged, "scripts", "preview", "helper.sh"))).toBe(true);
     expect(existsSync(path.join(staged, "references", "guide.md"))).toBe(true);
+    expect(existsSync(path.join(staged, "references", "README.md"))).toBe(true);
     expect(existsSync(path.join(staged, "assets", "cover.png"))).toBe(true);
     expect(existsSync(path.join(staged, "assets", "sprite.png"))).toBe(true);
   });
