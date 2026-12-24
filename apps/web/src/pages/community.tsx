@@ -591,6 +591,9 @@ export function CommunityCreator({ id }: { id: string }) {
   const account = useAccount();
   const [attempt, setAttempt] = useState(0);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const [unpublishingFaulty, setUnpublishingFaulty] = useState(false);
+  const [confirm, confirmDialog] = useConfirm();
+  const toast = useToast();
   const key = account === undefined ? undefined : creatorCacheKey(account, id);
   const { value: creator, loading, failed, update } = useKeptRead<Creator>(
     key,
@@ -625,7 +628,58 @@ export function CommunityCreator({ id }: { id: string }) {
     setFilters(DEFAULT_FILTERS);
   };
   const views = creator?.games.every((game) => game.views !== undefined) ? creator.games.reduce((sum, game) => sum + game.views!, 0) : undefined;
-  const faultyCount = creator?.mine ? creator.games.filter(isFaultyGame).length : 0;
+  const faultyGames = creator?.mine ? creator.games.filter(isFaultyGame) : [];
+  const unpublishAllFaulty = async () => {
+    if (unpublishingFaulty || !faultyGames.length) return;
+    const targets = faultyGames.slice();
+    const joiner = language().startsWith("zh") ? "、" : ", ";
+    const previewNames = targets.slice(0, 5).map((game) => (language().startsWith("zh") ? `「${game.title}」` : `“${game.title}”`));
+    const summary =
+      targets.length > 5
+        ? `${previewNames.join(joiner)} ${t("community.unpublishFaultyMore", { count: targets.length - 5 })}`
+        : previewNames.join(joiner);
+    const confirmed = await confirm({
+      title:
+        targets.length === 1
+          ? t("community.unpublishTitle", { title: targets[0]!.title })
+          : t("community.unpublishFaultyTitle", { count: targets.length }),
+      description:
+        targets.length === 1
+          ? t("community.unpublishDescription")
+          : t("community.unpublishFaultyDescription", { games: summary }),
+      confirmLabel: targets.length === 1 ? t("community.unpublish") : t("community.unpublishFaultyConfirm", { count: targets.length }),
+      danger: true,
+    });
+    if (!confirmed) return;
+    setUnpublishingFaulty(true);
+    let removed = 0;
+    const failedTitles: string[] = [];
+    try {
+      for (const game of targets) {
+        try {
+          await engine.run("unshare", { game: game.id }, { yes: true });
+          gone(game);
+          removed += 1;
+        } catch {
+          failedTitles.push(game.title);
+        }
+      }
+      if (failedTitles.length > 0) {
+        toast({
+          title: t("community.unpublishFaultyFailed", { count: failedTitles.length }),
+          description: failedTitles.join(joiner),
+          tone: "danger",
+        });
+      } else if (removed > 0) {
+        toast({
+          title: removed === 1 ? t("community.unpublishFaultyDoneOne") : t("community.unpublishFaultyDoneMany", { count: removed }),
+          tone: "success",
+        });
+      }
+    } finally {
+      setUnpublishingFaulty(false);
+    }
+  };
   const shown = creator ? filtered(creator.games, filters) : [];
   const page = useListPage(shown.length);
   return (
@@ -664,15 +718,30 @@ export function CommunityCreator({ id }: { id: string }) {
               </header>
             )}
             <section className="community-section" aria-label={t("community.games")}>
-              {creator?.mine && faultyCount > 0 ? (
+              {creator?.mine && faultyGames.length > 0 ? (
                 <div className="community-fault-banner" role="status">
                   <span className="community-fault-banner-icon" aria-hidden="true">
                     <TriangleAlert size="md" />
                   </span>
                   <div className="community-fault-banner-copy">
-                    <strong>{faultyCount === 1 ? t("community.faultBannerOne") : t("community.faultBannerMany", { count: faultyCount })}</strong>
+                    <strong>{faultyGames.length === 1 ? t("community.faultBannerOne") : t("community.faultBannerMany", { count: faultyGames.length })}</strong>
                     <span>{t("community.faultBannerHint")}</span>
                   </div>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    className="community-fault-banner-action"
+                    disabled={unpublishingFaulty}
+                    aria-busy={unpublishingFaulty || undefined}
+                    icon={unpublishingFaulty ? <Spinner size="sm" aria-hidden="true" /> : <CircleStop size="sm" />}
+                    onClick={() => void unpublishAllFaulty()}
+                  >
+                    {unpublishingFaulty
+                      ? t("community.unpublishing")
+                      : faultyGames.length === 1
+                        ? t("community.unpublish")
+                        : t("community.unpublishFaultyAll", { count: faultyGames.length })}
+                  </Button>
                 </div>
               ) : null}
               {creator && creator.games.length > 1 ? (
@@ -712,6 +781,7 @@ export function CommunityCreator({ id }: { id: string }) {
             </section>
           </>
         )}
+        {confirmDialog}
       </div>
   );
 }

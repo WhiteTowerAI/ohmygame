@@ -8864,6 +8864,21 @@ textarea.skill-builder-textarea {
   line-height: 1.45;
 }
 
+.community-fault-banner-action {
+  flex: none;
+}
+
+@media (max-width: 640px) {
+  .community-fault-banner {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .community-fault-banner-action {
+    margin-inline-start: calc(30px + var(--space-3));
+  }
+}
+
 .community-card-badges {
   display: inline-flex;
   flex-wrap: wrap;
