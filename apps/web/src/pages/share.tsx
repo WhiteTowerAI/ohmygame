@@ -15,6 +15,7 @@ import { pathName } from "../paths.ts";
 import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
 import { Alert, Button, Dialog, DropdownMenu, Field, IconButton, Input, Select, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
+import { markMyGameHealthy } from "../community-faults.tsx";
 import { invalidateCommunityCache } from "./community.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 
@@ -233,6 +234,7 @@ export function PublishDialog({
       const { data } = await client.run("share", { ...(activeGameId ? { game: activeGameId } : {}), title: typed, description: description.trim() }, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
       const result = data as { gameId?: string; title: string; description: string; name?: string; url: string; playUrl?: string };
       invalidateCommunityCache();
+      markMyGameHealthy(userId, result.gameId ?? activeGameId);
       setPreview((current) => current && { ...current, ...(result.gameId ? { gameId: result.gameId } : {}), title: result.title, description: result.description, ...(result.name ? { name: result.name } : {}), url: result.url, sharedAt: new Date().toISOString() });
       setTitleDraft(undefined);
       setDescriptionDraft(undefined);

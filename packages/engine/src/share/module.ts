@@ -519,6 +519,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
               url: game.pageUrl ?? game.playUrl,
               listed: game.listingStatus === "listed",
               updatedAt: game.updatedAt,
+              ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}),
               ...(game.coverUrl ? { coverUrl: game.coverUrl } : {}),
               ...(local.has(game.id) ? { project: local.get(game.id)!.root } : {}),
             }))
@@ -735,5 +736,6 @@ function communityGame(game: CommunityGame) {
     // The page filters by when a game was first listed and finds it by its description, as OhMyGame's does.
     ...(game.firstListedAt ? { firstListedAt: game.firstListedAt } : {}),
     ...(game.description ? { description: game.description } : {}),
+    ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}),
   };
 }

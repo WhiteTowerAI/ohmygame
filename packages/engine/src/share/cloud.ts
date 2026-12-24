@@ -8,6 +8,8 @@ import { serviceUrlProblem, type Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
 import { fetchErrorReason, netFetch } from "../core/network.ts";
 
+export type DeploymentStatus = "ready" | "degraded" | "suspended";
+
 export interface CloudGame {
   id: string;
   publisherId: string;
@@ -21,6 +23,7 @@ export interface CloudGame {
   /** The page to send people to; older clouds leave it out. */
   pageUrl?: string;
   currentDeploymentId: string | null;
+  deploymentStatus?: DeploymentStatus;
 }
 
 export interface CloudDeployment {
@@ -56,6 +59,7 @@ export interface CommunityGame {
   id: string;
   title: string;
   description?: string;
+  deploymentStatus?: DeploymentStatus;
   /** The end of its page's address, `<site>/g/<name>`; older clouds leave it out. */
   name?: string;
   playUrl: string;
