@@ -486,7 +486,7 @@ export function BrowserPanel({ root, client }: { root: string; client: EngineCli
           }}
           onBlur={() => setEditing(false)}
           onChange={(event) => setAddress(event.target.value)}
-          onKeyDown={(event) => event.key === "Escape" && event.currentTarget.blur()}
+          onKeyDown={(event) => event.key === "Escape" && !isComposing(event) && event.currentTarget.blur()}
         />
         <DropdownMenu
           placement="bottom-end"

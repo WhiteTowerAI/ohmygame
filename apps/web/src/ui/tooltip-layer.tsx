@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { isComposing } from "../keys.ts";
 import { isKeyboardFocusModality } from "./focus-modality.js";
+import { scrollAffects } from "./overlay.js";
 
 /** How long the pointer rests on a control before its tip shows. */
 const SHOW_DELAY_MS = 550;
@@ -148,7 +150,7 @@ export function TooltipLayer() {
       quiet = current;
       hide();
     };
-    const key = (event: KeyboardEvent) => { if (event.key === "Escape" && current) hide(); };
+    const key = (event: KeyboardEvent) => { if (event.key === "Escape" && !isComposing(event) && current) hide(); };
     const away = () => { if (current) hide(); };
 
     document.addEventListener("pointerover", over, true);
@@ -204,14 +206,18 @@ function Tip({ text, anchor }: { text: string; anchor: Element }) {
       let top = anchor.closest(ABOVE) && above > EDGE ? above : a.bottom + GAP;
       if (top + height > innerHeight - EDGE && above > EDGE) top = above;
       const left = Math.min(Math.max(EDGE, a.left + a.width / 2 - width / 2), innerWidth - width - EDGE);
-      setStyle({ top: Math.max(EDGE, top), left });
+      const nextTop = Math.max(EDGE, top);
+      setStyle((prev) => (prev.opacity === undefined && prev.top === nextTop && prev.left === left ? prev : { top: nextTop, left }));
+    };
+    const onScroll = (event: Event) => {
+      if (scrollAffects(event.target, anchor)) place();
     };
     place();
     addEventListener("resize", place);
-    addEventListener("scroll", place, true);
+    addEventListener("scroll", onScroll, true);
     return () => {
       removeEventListener("resize", place);
-      removeEventListener("scroll", place, true);
+      removeEventListener("scroll", onScroll, true);
     };
   }, [anchor, text]);
   return (
