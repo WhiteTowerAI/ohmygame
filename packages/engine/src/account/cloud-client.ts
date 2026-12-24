@@ -11,9 +11,9 @@ import type {
   FreeTierInfo,
   PlanChangePreview,
 } from "@omg/protocol";
-import type { Config } from "../core/config.ts";
+import { serviceUrlProblem, type Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchErrorReason, netFetch } from "../core/network.ts";
 import { DEFAULT_ACCOUNT_URL, retryAfterHint } from "../gateway/errors.ts";
 import { type AccountAccess, fetchWithTokenRetry } from "./module.ts";
 
@@ -178,7 +178,7 @@ function transportFailure(cause: unknown, signal: AbortSignal | undefined, targe
     }
     return new EngineError("cancelled", "Cancelled.");
   }
-  return new EngineError("unavailable", `Couldn't reach ${target} (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+  return new EngineError("unavailable", `Couldn't reach ${target} (${fetchErrorReason(cause)}).`, { retryable: true });
 }
 
 function mapCloudError(response: Response, body: CloudErrorEnvelope | undefined, fallback: string): EngineError {
@@ -272,7 +272,8 @@ export class CloudClient {
   }
 
   cloudUrl(): string | undefined {
-    return this.#config.get("cloud.url").value?.replace(/\/+$/, "") || undefined;
+    const url = this.#config.get("cloud.url").value;
+    return url && !serviceUrlProblem("cloud.url", url) ? url : undefined;
   }
 
   signedIn(): boolean {
@@ -297,13 +298,15 @@ export class CloudClient {
   }
 
   #requireCloudUrl(): string {
-    const url = this.cloudUrl();
+    const url = this.#config.get("cloud.url").value;
     if (!url) {
       throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", {
         next: "omg config set cloud.url <url>",
         retryable: false,
       });
     }
+    const problem = serviceUrlProblem("cloud.url", url);
+    if (problem) throw new EngineError("invalid_input", `Invalid cloud.url (${problem}).`, { next: "omg config set cloud.url <url>", retryable: false });
     return url;
   }
 

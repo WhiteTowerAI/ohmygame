@@ -1,7 +1,7 @@
 {
   "name": "cocos-creator",
   "displayName": "Cocos Creator",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": {"en": "Work on Cocos Creator 3.x projects: the Creator version a project needs, builds for the web and mini-game platforms, the editor, and the web build the preview plays", "zh-CN": "开发 Cocos Creator 3.x 项目：找到项目需要的 Creator 版本，构建网页和小游戏平台，打开编辑器，预览播放网页构建"},
   "about": {
     "en": "Matches each project to its Cocos Creator 3.x version installed via Cocos Dashboard, triggers headless builds for web and mini-game platforms, launches the Creator Editor, and serves the exported web build directly in OhMyGame's preview.",
@@ -17,6 +17,11 @@
       "find": ["/Applications/Cocos/Creator/*/CocosCreator.app/Contents/MacOS/CocosCreator", "/Applications/CocosCreator/Creator/*/CocosCreator.app/Contents/MacOS/CocosCreator", "~/Applications/Cocos/Creator/*/CocosCreator.app/Contents/MacOS/CocosCreator", "C:/ProgramData/cocos/editors/Creator/*/CocosCreator.exe"]
     }
   },
-  "web": { "when": "settings/v2/packages/project.json", "build": "export", "folder": ".ohmygame/build/web" },
+  "web": {
+    "when": "settings/v2/packages/project.json",
+    "match": { "file": "package.json", "json": "creator.version", "prefix": "3." },
+    "build": "export",
+    "folder": ".ohmygame/build/web"
+  },
   "entries": "./entries.mjs"
 }

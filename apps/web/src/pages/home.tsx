@@ -12,16 +12,73 @@ import { pathName } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
 import { cachedProjectCount, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Alert, Button, IconButton, Loading, Skeleton, Tooltip, useModal } from "../ui/index.ts";
+import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
 import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
+import { useUser } from "./account.tsx";
 import { HomeChristmasPup } from "./onboarding-pup.tsx";
 import { failure } from "./settings-shared.tsx";
+import { ShareHealthBanner, useAccountShares, useShareReconcileSettled } from "./share-health.tsx";
 
 const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
+
+const DEGRADED_BANNER_DISMISSED_KEY = "omg.degradedBannerDismissed";
+
+function parseDismissedGameIds(raw: string | null): Set<string> {
+  if (!raw) return new Set();
+  return new Set(
+    raw
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+}
+
+function DegradedSharesHomeBanner() {
+  const user = useUser();
+  const accountId = isLocal() && user?.id ? user.id : undefined;
+  const settled = useShareReconcileSettled(accountId);
+  const shares = useAccountShares(settled ? accountId : undefined);
+  const rawDismissed = useChoice(DEGRADED_BANNER_DISMISSED_KEY);
+  const degraded = shares?.filter((share) => share.deploymentStatus === "degraded") ?? [];
+
+  useEffect(() => {
+    if (settled && shares && degraded.length === 0 && rawDismissed) {
+      keepChoice(DEGRADED_BANNER_DISMISSED_KEY, null);
+    }
+  }, [settled, shares, degraded.length, rawDismissed]);
+
+  if (!accountId || !shares || !degraded.length) return null;
+  const dismissedIds = parseDismissedGameIds(rawDismissed);
+  if (degraded.every((share) => dismissedIds.has(share.id))) return null;
+
+  const matchedCount = degraded.filter((share) => Boolean(share.project)).length;
+  const dismiss = () => {
+    const next = new Set([...dismissedIds, ...degraded.map((share) => share.id)]);
+    keepChoice(DEGRADED_BANNER_DISMISSED_KEY, [...next].sort().join(","));
+  };
+  return (
+    <ShareHealthBanner
+      title={degraded.length === 1 ? t("community.degradedBannerOne") : t("community.degradedBannerMany", { count: degraded.length })}
+      onDismiss={dismiss}
+      action={
+        <Button size="sm" variant="primary" onClick={() => navigate(`/community/creators/${encodeURIComponent(accountId)}`)}>
+          {t("community.myGames")}
+        </Button>
+      }
+    >
+      {matchedCount === degraded.length
+        ? t("community.degradedBannerMatched", { matched: matchedCount })
+        : matchedCount > 0
+          ? t("community.degradedBannerPartial", { matched: matchedCount, total: degraded.length })
+          : t("community.degradedBannerUnmatched")}
+    </ShareHealthBanner>
+  );
+}
 
 /** Reads `--project-shelf-columns` on mount and resize via a callback ref so shelves observe even after conditional mount. */
 function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
@@ -55,6 +112,7 @@ export function Home() {
     <main className="home-page scroll-on-hover">
         <div className="home-body">
           <Missing />
+          <DegradedSharesHomeBanner />
           {!projects && projectsError ? (
             <Alert
               tone="danger"
@@ -167,7 +225,7 @@ interface Example {
 const exampleCoverUrl = (id: string) => `/v1/example-cover?${new URLSearchParams({ id })}`;
 
 /**
- * 从模板开始, as OhMyGame's: two rows of the example games, each cover from the engine. Clicking a card plays the
+ * Start from a template, as OhMyGame's: all of the example games, each cover from the engine. Clicking a card plays the
  * example in place (`omg example play`); Remix copies it into a new project beside the others and opens it.
  */
 function Examples({ projects }: { projects: Project[] | undefined }) {
@@ -177,8 +235,6 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
   const playTrigger = useRef<HTMLButtonElement | null>(null);
   const [starting, setStarting] = useState<string>();
   const [failed, setFailed] = useState<{ id: string; message: string }>();
-  // As many as two of the shelf's rows hold: its columns are the container's (--project-shelf-columns).
-  const [columns, grid] = useShelfColumns();
   useEffect(() => {
     engine.run("project_examples", {}).then(
       (result) => setExamples(keep("examples", (result.data as { examples: Example[] }).examples)),
@@ -206,16 +262,16 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
         <h2 id="home-examples-heading">{t("home.startFromTemplate")}</h2>
       </header>
       {failed && failed.id !== playing?.id ? <Alert tone="danger" title={failed.message} /> : null}
-      <div className="home-continue-body" ref={grid} aria-busy={!examples || undefined} aria-label={examples ? undefined : t("common.loading")}>
+      <div className="home-continue-body" aria-busy={!examples || undefined} aria-label={examples ? undefined : t("common.loading")}>
         {!examples
-          ? Array.from({ length: columns * 2 }, (_, index) => (
+          ? Array.from({ length: 8 }, (_, index) => (
               <div key={index} className="project-card example-card example-card-skeleton">
                 <Skeleton height="auto" radius={12} />
                 <Skeleton width="55%" height={19} />
               </div>
             ))
           : null}
-        {(examples ?? []).slice(0, columns * 2).map((example) => (
+        {(examples ?? []).map((example) => (
           <article key={example.id} className="project-card example-card">
             <button
               type="button"

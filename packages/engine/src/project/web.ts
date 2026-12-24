@@ -2,16 +2,17 @@
 // Godot plugin makes in .ohmygame/build/web. The preview, `omg play` and `omg share publish` use that folder, and build it
 // first when the project changed since the last build.
 import { existsSync } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { entryPrefix, installedPlugins, readManifest } from "../plugins/manifest.ts";
+import { isWithinPath, relativePath } from "../core/relative.ts";
+import { parseJson } from "../core/stored.ts";
+import { entryPrefix, installedPlugins, readManifest, type WebMatch } from "../plugins/manifest.ts";
 import { builtFolder, buildGame, hasPendingInstall, needsBuildInstall } from "../share/pack.ts";
 import { isPreviewSourceFile, projectFiles } from "./contents.ts";
-import { chosenDesign } from "./paths.ts";
-import { relativePath } from "../core/relative.ts";
+import { chosenDesign, projectPlugins } from "./paths.ts";
 
 export interface WebBuild {
   plugin: string;
@@ -23,17 +24,105 @@ export interface WebBuild {
   folder: string;
 }
 
+const MAX_WEB_MATCH_BYTES = 1024 * 1024;
+
+interface WebMatchCheck {
+  ok: boolean;
+  target: string;
+  actual?: string;
+  invalidJson?: boolean;
+}
+
+async function evalWebMatch(root: string, rootReal: string, when: string, match: WebMatch): Promise<WebMatchCheck> {
+  const rel = match.file ?? when;
+  const target = match.json ? `${rel}'s ${match.json}` : rel;
+  const resolved = await realpath(path.join(root, rel)).catch(() => undefined);
+  if (!resolved || !isWithinPath(rootReal, resolved)) return { ok: false, target };
+  const info = await stat(resolved).catch(() => undefined);
+  if (!info?.isFile() || info.size > MAX_WEB_MATCH_BYTES) return { ok: false, target };
+  const text = await readFile(resolved, "utf8").catch(() => undefined);
+  if (text === undefined) return { ok: false, target };
+  const prefixes = Array.isArray(match.prefix) ? match.prefix : [match.prefix];
+  if (match.json) {
+    let cursor: unknown;
+    try {
+      cursor = parseJson(text);
+    } catch {
+      return { ok: false, target: rel, invalidJson: true };
+    }
+    for (const key of match.json.split(".")) {
+      if (!cursor || typeof cursor !== "object" || Array.isArray(cursor) || !Object.hasOwn(cursor, key)) {
+        cursor = undefined;
+        break;
+      }
+      cursor = (cursor as Record<string, unknown>)[key];
+    }
+    if (typeof cursor !== "string" || !cursor) return { ok: false, target };
+    return { ok: prefixes.some((prefix) => cursor.startsWith(prefix)), target, actual: cursor };
+  }
+  const ok = text.split(/\r?\n/).some((line) => {
+    const trimmed = line.trim();
+    return prefixes.some((prefix) => trimmed.startsWith(prefix));
+  });
+  return { ok, target };
+}
+
+const formatExpected = (prefix: string | string[]) => (Array.isArray(prefix) ? prefix : [prefix]).map((item) => `${item}*`).join(" or ");
+
 /** The web build an installed plugin makes for the project at `root`, if one does. */
 export async function webBuildOf(home: string, catalog: EntryCatalog, root: string): Promise<WebBuild | undefined> {
   const plugins = path.join(home, "plugins");
   const active = new Set(installedPlugins(home));
+  const starred = projectPlugins(root);
+  const rootReal = await realpath(root).catch(() => path.resolve(root));
+  const matched: { build: WebBuild; specific: boolean; starIndex: number; loaded: boolean }[] = [];
+  const rejected: { plugin: string; match: WebMatch; check: WebMatchCheck }[] = [];
   for (const name of (await readdir(plugins).catch(() => [] as string[])).sort()) {
     if (!active.has(name)) continue;
     const manifest = await readManifest(path.join(plugins, name)).catch(() => undefined);
     if (!manifest?.web || !existsSync(path.join(root, manifest.web.when))) continue;
     const entry = `${entryPrefix(manifest.name)}_${manifest.web.build}`;
-    const command = catalog.get(entry)?.descriptor.command ?? [manifest.name, ...manifest.web.build.split("_")];
-    return { plugin: manifest.name, entry, command: `omg ${command.join(" ")}`, folder: path.join(root, manifest.web.folder) };
+    const loadedEntry = catalog.get(entry);
+    const command = loadedEntry?.descriptor.command ?? [manifest.name, ...manifest.web.build.split("_")];
+    const build: WebBuild = { plugin: manifest.name, entry, command: `omg ${command.join(" ")}`, folder: path.join(root, manifest.web.folder) };
+    if (manifest.web.match) {
+      const check = await evalWebMatch(root, rootReal, manifest.web.when, manifest.web.match);
+      if (!check.ok) {
+        rejected.push({ plugin: manifest.name, match: manifest.web.match, check });
+        continue;
+      }
+      matched.push({ build, specific: true, starIndex: starred.indexOf(manifest.name), loaded: Boolean(loadedEntry) });
+    } else {
+      matched.push({ build, specific: false, starIndex: starred.indexOf(manifest.name), loaded: Boolean(loadedEntry) });
+    }
+  }
+  if (matched.length) {
+    matched.sort(
+      (a, b) =>
+        Number(b.specific) - Number(a.specific) ||
+        (a.starIndex >= 0 ? a.starIndex : Infinity) - (b.starIndex >= 0 ? b.starIndex : Infinity) ||
+        Number(b.loaded) - Number(a.loaded) ||
+        a.build.plugin.localeCompare(b.build.plugin),
+    );
+    return matched[0]!.build;
+  }
+  if (rejected.length && !existsSync(path.join(root, "index.html")) && !(await builtFolder(root))) {
+    const first = rejected[0]!.check;
+    const sameTarget = rejected.every((each) => each.check.target === first.target);
+    const expectations = rejected
+      .map((each) => `${each.plugin} expects ${sameTarget ? "" : `${each.check.target} `}${formatExpected(each.match.prefix)}`)
+      .join("; ");
+    if (first.invalidJson) throw new EngineError("invalid_input", `${first.target} is not valid JSON (${expectations}).`);
+    if (sameTarget && first.actual !== undefined) {
+      throw new EngineError("invalid_input", `${first.target} is "${first.actual}", which doesn't match any installed plugin (${expectations}).`);
+    }
+    if (sameTarget && rejected.every((each) => Boolean(each.match.json))) {
+      throw new EngineError("invalid_input", `${first.target} is missing (${expectations}).`);
+    }
+    throw new EngineError(
+      "invalid_input",
+      sameTarget ? `${first.target} doesn't match any installed plugin (${expectations}).` : `This project doesn't match any installed web-build plugin (${expectations}).`,
+    );
   }
   return undefined;
 }

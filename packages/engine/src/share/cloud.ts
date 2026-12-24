@@ -4,9 +4,11 @@
 import { randomUUID } from "node:crypto";
 import { openAsBlob } from "node:fs";
 import { fetchWithTokenRetry, withAbort, type AccountAccess } from "../account/module.ts";
-import type { Config } from "../core/config.ts";
+import { serviceUrlProblem, type Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchErrorReason, netFetch } from "../core/network.ts";
+
+export type DeploymentStatus = "ready" | "degraded" | "suspended";
 
 export interface CloudGame {
   id: string;
@@ -20,18 +22,24 @@ export interface CloudGame {
   playUrl: string;
   /** The page to send people to; older clouds leave it out. */
   pageUrl?: string;
+  coverUrl?: string;
   currentDeploymentId: string | null;
+  deploymentStatus?: DeploymentStatus;
+  currentArtifactSha256?: string;
 }
 
 export interface CloudDeployment {
   id: string;
   gameId: string;
+  artifactSha256?: string;
+  status?: DeploymentStatus;
   publishedAt: string;
 }
 
 /** One of the account's shared games, as `GET /v1/me/games` lists it (the cloud's ManagedCommunityGame). */
 export interface MyGame extends Omit<CommunityGame, "publishedAt" | "author"> {
   listingStatus: "listed" | "unlisted";
+  artifactSha256?: string;
   publishedAt?: string;
   updatedAt: string;
 }
@@ -56,6 +64,7 @@ export interface CommunityGame {
   id: string;
   title: string;
   description?: string;
+  deploymentStatus?: DeploymentStatus;
   /** The end of its page's address, `<site>/g/<name>`; older clouds leave it out. */
   name?: string;
   playUrl: string;
@@ -93,10 +102,12 @@ export class Cloud {
     this.#communityCacheVersion += 1;
   }
 
-  /** The cloud's address; throws when there is none. */
+  /** The cloud's address; throws when there is none or when malformed. */
   url(): string {
     const url = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!url) throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", { next: "omg config set cloud.url <url>", retryable: false });
+    const problem = serviceUrlProblem("cloud.url", url);
+    if (problem) throw new EngineError("invalid_input", `Invalid cloud.url (${problem}).`, { next: "omg config set cloud.url <url>", retryable: false });
     return url;
   }
 
@@ -173,6 +184,8 @@ export class Cloud {
   ready(): { url: string; user: NonNullable<ReturnType<AccountAccess["user"]>> } {
     const url = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!url) throw new EngineError("unavailable", "Sharing isn't set up on this engine: it needs OhMyGame's cloud address.", { next: "omg config set cloud.url <url>", retryable: false });
+    const problem = serviceUrlProblem("cloud.url", url);
+    if (problem) throw new EngineError("invalid_input", `Invalid cloud.url (${problem}).`, { next: "omg config set cloud.url <url>", retryable: false });
     const user = this.#account.user();
     if (!user) throw new EngineError("auth_required", "Sharing needs you signed in to OhMyGame.", { next: "omg account login" });
     return { url, user };
@@ -286,7 +299,7 @@ export class Cloud {
     } catch (cause) {
       if (cause instanceof EngineError) throw cause;
       if (options.signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${fetchErrorReason(cause)}).`, { retryable: true });
     }
     if (response.ok && options.method && options.method !== "GET") this.clearCommunityCache();
     if (response.status === 204) return undefined as T;

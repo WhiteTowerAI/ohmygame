@@ -7,6 +7,7 @@
 const WEB_FOLDER = ".ohmygame/build/web";
 const LOG_FILE = ".ohmygame/build/cocos-build.log";
 const VERSION = /\b(\d+\.\d+\.\d+)\b/;
+const CREATOR_3 = /^3\./;
 /**
  * Creator's exit codes for --build: 36 built, 32 bad parameters, 34 the build failed (its log says why). 3.0–3.2 add
  * 300, which an exit status cut to a byte makes 80 and 76.
@@ -37,6 +38,9 @@ async function editors(host) {
 /** The Creator of the project's version; another one would migrate the project, so it's never picked for it. */
 async function editorFor(host) {
   const version = await projectVersion(host);
+  if (!CREATOR_3.test(version)) {
+    throw new Error(`This project uses Cocos ${version} (package.json creator.version), while the cocos-creator plugin is for Cocos Creator 3.x projects.`);
+  }
   const found = await editors(host);
   const editor = found.find((each) => each.version === version);
   if (editor) return editor;
@@ -86,6 +90,12 @@ export default [
       if (!host.project) return { text: have, data: { editors: found } };
       const version = await projectVersion(host).catch(() => undefined);
       if (!version) return { text: `${have}\nThis folder isn't a Cocos Creator project (its package.json names no creator.version).`, data: { editors: found } };
+      if (!CREATOR_3.test(version)) {
+        return {
+          text: `This project uses Cocos ${version} (package.json creator.version); cocos-creator is for Cocos Creator 3.x projects.\n${have}`,
+          data: { needs: version, unsupported: true, editors: found },
+        };
+      }
       const editor = found.find((each) => each.version === version);
       const line = editor ? `The project needs Cocos Creator ${version}: found.` : `The project needs Cocos Creator ${version}, which isn't here. Install it with Cocos Dashboard.`;
       return { text: `${line}\n${have}`, data: { needs: version, ...(editor ? { editor: editor.at } : {}), editors: found } };

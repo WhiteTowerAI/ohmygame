@@ -634,7 +634,7 @@ describe("projects", () => {
     );
     process.env.OMG_EXAMPLES_URL = examples.url;
     try {
-      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/);
+      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/m);
       const made = await client(home).run("project_new", { folder: "lanes", example: "toy-lanes" });
       expect(made.text).toBe("Made lanes from the example Toy Lanes: game.js, index.html, ohmygame.json.\nNext: cd lanes, then omg play");
       expect(await (await fetch(new URL("game.js", (await client(path.join(home, "lanes")).run("preview", {})).text))).text()).toBe("roads()");
@@ -660,6 +660,60 @@ describe("projects", () => {
       const later = new Date(Date.now() + 5000);
       utimesSync(path.join(circuit, "src/main.ts"), later, later);
       expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>rebuilt</h1>');
+
+      // Local ohmygame-examples checkout: reads catalog, covers, play builds (dist/ or build/) and remix files straight from disk without node_modules.
+      const localRepo = path.join(home, "local-examples");
+      mkdirSync(path.join(localRepo, "covers"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/node_modules/pkg"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/dist/ohmygame"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/ohmygame"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/src"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-out/build"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-out/src"), { recursive: true });
+      writeFileSync(
+        path.join(localRepo, "catalog.json"),
+        JSON.stringify({
+          version: 1,
+          examples: [
+            { id: "local-chess", type: "web-game", name: "Local Chess", description: "Glass board", path: "web-game/local-chess", cover: "covers/local-chess.webp" },
+            { id: "local-out", type: "web-game", name: "Local Out", description: "Custom build dir", path: "web-game/local-out" },
+          ],
+        }),
+      );
+      writeFileSync(path.join(localRepo, "covers/local-chess.webp"), "RIFFwebp");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/package.json"), JSON.stringify({ scripts: { build: "node -e 0" } }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/src/main.ts"), "board()");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/manifest.json"), JSON.stringify({ name: "Local Chess" }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/ohmygame/client.js"), "export {}");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/index.html"), "<h1>local-chess-dist</h1>");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/manifest.json"), JSON.stringify({ name: "Local Chess" }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/ohmygame/client.js"), "export {}");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/node_modules/pkg/index.js"), "skip()");
+      writeFileSync(path.join(localRepo, "web-game/local-out/package.json"), JSON.stringify({ scripts: { build: "node -e 'process.exit(1)'" } }));
+      writeFileSync(path.join(localRepo, "web-game/local-out/src/main.ts"), "custom()");
+      writeFileSync(path.join(localRepo, "web-game/local-out/build/index.html"), "<h1>local-build-folder</h1>");
+      process.env.OMG_EXAMPLES_URL = localRepo;
+
+      expect((await client(home).run("project_examples", {})).text).toBe("local-chess  Local Chess  Glass board\nlocal-out    Local Out  Custom build dir");
+      const coverRes = await fetch(`${engine.url}/v1/example-cover?id=local-chess`, { headers: { authorization: `Bearer ${engine.token}` } });
+      expect([coverRes.status, await coverRes.text()]).toEqual([200, "RIFFwebp"]);
+      const playedLocal = (await client(home).run("example_play", { id: "local-chess" })).data as { url: string };
+      expect(await (await fetch(playedLocal.url)).text()).toBe("<h1>local-chess-dist</h1>");
+      // Static example_play never rewrites manifest.json to the local game service.
+      expect(await (await fetch(new URL("/manifest.json", playedLocal.url))).json()).toEqual({ name: "Local Chess" });
+      const remixed = path.join(home, "remixed-chess");
+      await client(home).run("project_new", { folder: remixed, example: "local-chess" });
+      expect(existsSync(path.join(remixed, "node_modules"))).toBe(false);
+      expect(readFileSync(path.join(remixed, "dist/index.html"), "utf8")).toBe("<h1>local-chess-dist</h1>");
+      const remixedPreviewUrl = (await client(remixed).run("preview", {})).text;
+      expect(await (await fetch(remixedPreviewUrl)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-chess-dist</h1>');
+      expect(await (await fetch(new URL("/manifest.json", remixedPreviewUrl))).json()).toMatchObject({ name: "Local Chess", cloud: { gameId: expect.stringMatching(/^local-/) } });
+
+      // Non-dist build folder (build/) is copied and marked fresh on remix without triggering a rebuild.
+      const remixedOut = path.join(home, "remixed-out");
+      await client(home).run("project_new", { folder: remixedOut, example: "local-out" });
+      expect(readFileSync(path.join(remixedOut, "build/index.html"), "utf8")).toBe("<h1>local-build-folder</h1>");
+      expect(await (await fetch((await client(remixedOut).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-build-folder</h1>');
     } finally {
       delete process.env.OMG_EXAMPLES_URL;
       await examples.close();

@@ -872,6 +872,9 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
     });
     expect(Object.keys((reconcileDescriptor.input.properties as Record<string, unknown>) ?? {})).toEqual(["sessionId"]);
 
+    process.env.OMG_CLOUD_URL = "bad host name";
+    await expect(client().run("account_plans", {})).rejects.toMatchObject({ body: { code: "invalid_input", retryable: false } });
+    process.env.OMG_CLOUD_URL = cloud.url;
     cloud.dashboardUrl = "https://account-staging.ohmygame.ai/";
     cloud.plans[0]!.currency = "EUR";
     const plans = await client().run("account_plans", {});

@@ -732,13 +732,12 @@ test("checkout refreshes quotas and the catalog on first activation, and pending
 
 test("Cloud distinguishes declined payments and exhausted daily credits from transient rate limits", async () => {
   const cloud = new CloudClient({
-    config: new Config(home),
+    config: new Config(home, { "cloud.url": "https://cloud.invalid" }),
     account: { user: () => ({ id: "pat", name: "Pat" }), accessToken: async () => "access" },
     fetch: async () => Response.json({ error: { code: reason, message: "Declined" } }, { status }),
   });
   let status = 402;
   let reason = "subscription_payment_issue";
-  vi.spyOn(cloud, "cloudUrl").mockReturnValue("https://cloud.invalid");
   await expect(cloud.applyChange("pro", { quoteToken: "quote" })).rejects.toMatchObject({ code: "failed", reason, retryable: false });
   status = 429;
   reason = "personal_exhausted";

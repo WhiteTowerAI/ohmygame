@@ -75,29 +75,39 @@ export const CONFIG_KEYS = {
     description: "OhMyGame's cloud (publish API) address, where `omg share publish` uploads",
     env: "OMG_CLOUD_URL",
     builtIn: true,
+    normalize: normalizeServiceUrl,
+    check: (value: string) => serviceUrlProblem("cloud.url", value),
     localOnly: true,
   },
   "auth.url": {
     description: "The sign-in service (Supabase Auth) address, e.g. https://<project>.supabase.co",
     env: "OMG_AUTH_URL",
     builtIn: true,
+    normalize: normalizeServiceUrl,
+    check: (value: string) => serviceUrlProblem("auth.url", value),
     localOnly: true,
   },
   "auth.key": {
     description: "The sign-in service's public (publishable) key",
     env: "OMG_AUTH_KEY",
     builtIn: true,
+    normalize: (value: string) => value.trim(),
+    check: authKeyProblem,
+    show: shownAuthKey,
     localOnly: true,
   },
   "games.url": {
     description: "The game service shared games keep cloud saves and leaderboards on (the game SDK's `cloud`); https://games.ohmygame.ai/ when cloud.url is OhMyGame's own",
     env: "OMG_GAMES_URL",
     builtIn: true,
+    normalize: normalizeServiceUrl,
+    check: (value: string) => serviceUrlProblem("games.url", value, { httpsOnly: true }),
     localOnly: true,
   },
   "examples.url": {
-    description: "Where `omg new --example` downloads example games: a manifest per catalog commit and archives named by their SHA-256",
+    description: "Where `omg new --example` and `omg example play` get example games: a URL with a manifest per catalog commit and archives named by their SHA-256, or a local ohmygame-examples folder",
     env: "OMG_EXAMPLES_URL",
+    path: true,
     localOnly: true,
   },
   "update.url": {
@@ -218,6 +228,77 @@ export const CONFIG_KEYS = {
   },
 } satisfies Record<string, KeySpec>;
 
+/**
+ * Trims whitespace, prepends `http://` for bare loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) or `https://` for
+ * bare remote domains (e.g. `ohmygame-cloud-staging.up.railway.app`), and strips trailing slashes on valid base URLs.
+ */
+export function normalizeServiceUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const withScheme = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(trimmed)
+    ? trimmed
+    : `${/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/i.test(trimmed) ? "http" : "https"}://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname && !parsed.search && !parsed.hash) {
+      return withScheme.replace(/\/+$/, "");
+    }
+  } catch {
+    // Fall through so validation reports the malformed input.
+  }
+  return withScheme;
+}
+
+/** Why `value` cannot be used as a service base URL (`cloud.url`, `auth.url`, `games.url`), or undefined when valid. */
+export function serviceUrlProblem(key: string, value: string, options?: { httpsOnly?: boolean }): string | undefined {
+  const normalized = normalizeServiceUrl(value);
+  let url: URL;
+  try {
+    url = new URL(normalized);
+  } catch {
+    return `${key} must be a valid ${options?.httpsOnly ? "https" : "http(s)"} URL`;
+  }
+  if (options?.httpsOnly ? url.protocol !== "https:" : url.protocol !== "http:" && url.protocol !== "https:") {
+    return `${key} must start with ${options?.httpsOnly ? "https://" : "http:// or https://"}`;
+  }
+  if (!url.hostname || /\s/.test(normalized)) {
+    return `${key} must be a valid ${options?.httpsOnly ? "https" : "http(s)"} URL`;
+  }
+  if (url.username || url.password) {
+    return `${key} must not include credentials`;
+  }
+  if (url.search || url.hash) {
+    return `${key} must not include query parameters or a #hash`;
+  }
+  return undefined;
+}
+
+function isSecretAuthKey(value: string): boolean {
+  if (/^sb_secret_/i.test(value)) return true;
+  const parts = value.split(".");
+  if (parts.length === 3 && parts[0]?.startsWith("eyJ")) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1]!, "base64url").toString("utf8")) as { role?: unknown };
+      if (payload?.role === "service_role") return true;
+    } catch {
+      // Ignore opaque non-JSON segments.
+    }
+  }
+  return false;
+}
+
+/** Rejects empty/whitespace values and Supabase secret/service-role keys accidentally configured as `auth.key`. */
+export function authKeyProblem(value: string): string | undefined {
+  if (!value || /\s/.test(value)) return "auth.key must not be empty or contain whitespace";
+  if (/^sb_secret_/i.test(value)) return "auth.key must be a public (publishable) key, not an sb_secret_ server key";
+  if (isSecretAuthKey(value)) return "auth.key must be a public (publishable/anon) key, not a service_role key";
+  return undefined;
+}
+
+function shownAuthKey(value: string): string {
+  return isSecretAuthKey(value) ? "[removed]" : value;
+}
+
 /** Why a sidebar order can't be used: each entry once, as words the web UI names its entries with. */
 function sidebarProblem(value: string): string | undefined {
   const ids = value.split(",").map((each) => each.trim().replace(/^-/, ""));
@@ -272,12 +353,24 @@ export class Config {
 
   /** The value in effect, and where it comes from. */
   get(key: ConfigKey): { value: string | undefined; from: "env" | "file" | "default" | "unset" } {
-    const env = (CONFIG_KEYS[key] as KeySpec).env;
-    if (env && process.env[env]) return { value: process.env[env], from: "env" };
+    const spec = CONFIG_KEYS[key] as KeySpec;
+    const normalize = (raw: string) => (spec.normalize ? spec.normalize(raw) : raw);
+    const env = spec.env;
+    if (env && process.env[env]) {
+      const normalized = normalize(process.env[env]!);
+      if (normalized) return { value: normalized, from: "env" };
+    }
     const value = this.#read().value[key];
-    if (value !== undefined) return { value, from: "file" };
+    if (value !== undefined) {
+      const normalized = normalize(value);
+      if (normalized) return { value: normalized, from: "file" };
+    }
     const fallback = this.#defaults[key];
-    return fallback === undefined ? { value: undefined, from: "unset" } : { value: fallback, from: "default" };
+    if (fallback !== undefined) {
+      const normalized = normalize(fallback);
+      if (normalized) return { value: normalized, from: "default" };
+    }
+    return { value: undefined, from: "unset" };
   }
 
   set(key: ConfigKey, value: string | undefined): void {
@@ -360,8 +453,9 @@ export function configEntries(config: Config): Entry[] {
         const spec = CONFIG_KEYS[input.key] as KeySpec;
         if (spec.localOnly) requireLocal(context);
         // A folder typed with ~, as people do (the web page has no shell to expand it).
-        const typed = spec.path ? expandTilde(input.value) : input.value;
-        const resolved = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const isPath = spec.path && !/^https?:\/\//.test(input.value);
+        const typed = isPath ? expandTilde(input.value) : input.value;
+        const resolved = isPath ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
         const value = spec.normalize ? spec.normalize(resolved) : resolved;
         const problem = spec.check?.(value);
         if (problem) throw new EngineError("invalid_input", problem);

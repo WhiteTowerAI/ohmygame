@@ -13,7 +13,7 @@ import { ENDPOINT_FILE } from "@omg/protocol";
 import type { CloudClient } from "../account/cloud-client.ts";
 import type { AccountState } from "../account/state.ts";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchErrorReason, netFetch } from "../core/network.ts";
 import { GATEWAY_PATH } from "../relay-catalog/project.ts";
 import { type RelayCredentials, type StoredRelayCredential } from "./credentials.ts";
 import {
@@ -250,7 +250,7 @@ export class Gateway {
           ? new EngineError("unavailable", "OhMyGame's model relay took too long to answer.", { retryable: true })
           : new EngineError("cancelled", "Cancelled.");
       }
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`, {
+      throw new EngineError("unavailable", `Couldn't reach OhMyGame's model relay (${fetchErrorReason(cause)}).`, {
         retryable: true,
       });
     }
@@ -364,7 +364,7 @@ export class Gateway {
           message: cause.message + (cause.code === "auth_required" ? " Run `omg account login`." : ""),
         });
       }
-      const message = `Couldn't reach OhMyGame's model relay (${cause instanceof Error ? cause.message : String(cause)}).`;
+      const message = `Couldn't reach OhMyGame's model relay (${fetchErrorReason(cause)}).`;
       recentRelayErrors(this.#home).record({ status: 502, code: "model_temporarily_unavailable", model: requestedModel, message });
       return sendGatewayError(response, 502, {
         type: "api_error",

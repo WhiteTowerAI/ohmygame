@@ -14,6 +14,7 @@ import { EngineConnectionBanner } from "./pages/parts.tsx";
 import { PlansDialogHost } from "./pages/plans-dialog.tsx";
 import { Projects } from "./pages/projects.tsx";
 import { isPluginSection, isSettingsSection, rememberOutsideSettings } from "./pages/settings-shared.tsx";
+import { ShareHealthWatcher } from "./pages/share-health.tsx";
 import { SignedOut } from "./pages/signed-out.tsx";
 import { watchRuns } from "./run-alerts.ts";
 import { PageFrame, type PageFrameActive } from "./shell.tsx";
@@ -314,6 +315,7 @@ export function App() {
       </ErrorBoundary>
       <SignInHost />
       <PlansDialogHost />
+      <ShareHealthWatcher enabled={Boolean(signedIn && isLocal() && !authPage && !shotPage)} />
       <UpdateLetter ready={isLocal() && choicesSync === "synced" && onboardingDone} />
       <WhatsNew ready={isLocal() && choicesSync === "synced" && onboardingDone} />
       <CommandMenuHost />
