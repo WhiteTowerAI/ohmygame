@@ -2,22 +2,59 @@
 import type { CanvasBoardData, CanvasNode, CanvasTable } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
 import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
+import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
-import { ArrowUp, Ban, Box, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
+import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
 import { Markdown } from "../markdown.tsx";
-import { useMediaThumbnail, useNearViewport } from "../media-thumbnails.ts";
+import { useForegroundVideo, useMediaThumbnail, useNearViewport, useVideoLifecycle } from "../media-thumbnails.ts";
 import { pathName, pathParent } from "../paths.ts";
 import { LARGE_MODEL_BYTES, ModelDialog, ModelStill, ModelView, viewable } from "./model-view.tsx";
 import { ImageDialog } from "../image-viewer.tsx";
 import type { MediaTool } from "../media-tools.ts";
 import { displayModelName, providerLabel } from "../providers/icons.ts";
 import { VideoDialog } from "../video-trimmer.tsx";
+
+/** Compact expandable & copyable error strip for narrow canvas generation nodes. */
+function CanvasNodeError({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const { copied, copy } = useCopied();
+  const display = text.replace(/\s+/g, " ").trim();
+  const isLong = display.length > 72 || text.includes("\n");
+  return (
+    <div className="canvas-media-error" role="alert">
+      <DangerCircle className="canvas-media-error-icon" size="sm" aria-hidden="true" />
+      <p className={`canvas-media-error-text${expanded ? " is-expanded" : ""}`} title={expanded ? undefined : display}>
+        {expanded ? text.trim() : display}
+      </p>
+      <div className="canvas-media-error-actions">
+        <IconButton
+          size="sm"
+          className={copied ? "is-copied" : undefined}
+          label={t(copied ? "common.copied" : "chat.copyDetails")}
+          onClick={() => void copy(text)}
+        >
+          {copied ? <Check size="xs" /> : <Copy size="xs" />}
+        </IconButton>
+        {isLong ? (
+          <IconButton
+            size="sm"
+            className={`canvas-media-error-toggle${expanded ? " is-open" : ""}`}
+            label={t("chat.showDetails")}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <ChevronRight size="xs" />
+          </IconButton>
+        ) : null}
+      </div>
+    </div>
+  );
+}
 
 /** One upstream or library reference attached to a media node, resolved for display. */
 export interface NodeMediaInput {
@@ -604,10 +641,13 @@ function CanvasVideoStage({
   onOpen?: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const near = useNearViewport(stageRef, { rootMargin: "200px", trackExit: true });
   const [playingFile, setPlayingFile] = useState<string>();
   const playing = playingFile === file && near && !suspended;
-  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing });
+  const thumb = useMediaThumbnail(stageRef, file, "video", { rootMargin: "200px", trackExit: true, active: !playing && !suspended });
+  useVideoLifecycle(videoRef, playing ? file : undefined);
+  useForegroundVideo(playing);
 
   useEffect(() => {
     if ((!near || suspended) && playingFile) setPlayingFile(undefined);
@@ -628,6 +668,8 @@ function CanvasVideoStage({
     >
       {playing ? (
         <video
+          key={file}
+          ref={videoRef}
           className="nodrag"
           src={file}
           controls
@@ -1135,7 +1177,7 @@ function Form({ node, inputs, canPickOnCanvas, running, jobId, error }: { node: 
         />
       </div>
       {refIssue && <p role="alert">{refIssue}</p>}
-      {error && <p>{error}</p>}
+      {error && <CanvasNodeError text={error} />}
       <div className="canvas-media-controls">
         {media && (
           <DropdownMenu

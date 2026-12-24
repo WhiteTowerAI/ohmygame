@@ -73,10 +73,24 @@ the package by hand.
 1. In a `chore/<short-name>` PR into `dev`, set the version in
    `packages/engine/src/core/version.ts`, `crates/omg/Cargo.toml`, and the desktop
    shell's `apps/desktop/Cargo.toml` and `tauri.conf.json` (`scripts/release.ts`
-   checks all four against the tag), and add the
-   release's section to [CHANGELOG.md](../CHANGELOG.md):
-   `## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item
-   linking its PRs. Ordinary PRs do not update the changelog. List compat code
+   checks all four against the tag), and add the release's section to both
+   [CHANGELOG.md](../CHANGELOG.md) and [CHANGELOG.zh-CN.md](../CHANGELOG.zh-CN.md)
+   (`## [0.0.0-beta.6] - YYYY-MM-DD`):
+   - Start feature releases with `### Highlights` (`### 重点更新` in
+     `CHANGELOG.zh-CN.md`), containing up to 5 bullets (typically 2–5) in
+     `- **Title**: Body` (`- **标题**：正文`) form, with no PR links. Each bullet
+     covers one concrete user-facing change and names the exact UI path,
+     shortcut, or command when helpful (avoid bundling unrelated changes into
+     one sentence). Omit the highlights heading in both files for silent
+     micro-hotfixes (which surface a toast instead of a modal).
+   - Follow with `### Added`, `### Changed`, and `### Fixed` (`### 新增`,
+     `### 变更`, `### 修复`) using concise single-topic bullets. Credit every
+     contributor and fold consecutive PRs by the same author, e.g.
+     `([#1964](...) by @ShiYioo, [#1962](...), [#1932](...) by @dogxii)`.
+   `scripts/release.ts` validates both changelogs strictly (date, highlight
+   count, and PR/author parity), bundles `release-notes.json` into packaged
+   engines, and renders the GitHub Release body via `--notes-file`. Ordinary
+   PRs do not update the changelog. List compat code
    that is due with `git grep -n "compat:"` and remove it first; `bun run lint`
    fails once a marker's version is out.
 2. Check the candidate: `bun run check`, `bun run bench`, and the parts that

@@ -20,6 +20,7 @@ import { Check, ChevronLeft, ChevronRight, CircleCheck, DangerCircle, InfoCircle
 import { t } from "../i18n.js";
 import { isComposing } from "../keys.ts";
 import { Button, IconButton } from "./button.js";
+import { rankCommands, type SearchableCommand, type TextRange } from "./command-search.ts";
 import { Kbd } from "./display.js";
 import "./overlay.css";
 
@@ -761,59 +762,75 @@ export function useConfirm(): [confirm: (request: ConfirmRequest) => Promise<boo
   return [confirm, dialog];
 }
 
-export interface Command {
-  id: string;
-  label: string;
-  /** The heading it lists under; commands keep their order within it. */
-  group: string;
+export interface Command extends SearchableCommand {
   icon?: ReactNode;
   shortcut?: string;
-  /** More words it matches, such as an English name. */
-  keywords?: string;
   run: () => void;
+}
+
+function HighlightedText({ text, ranges }: { text: string; ranges: readonly TextRange[] }) {
+  if (!ranges.length) return <>{text}</>;
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start > cursor) nodes.push(text.slice(cursor, range.start));
+    nodes.push(
+      <mark key={`${range.start}-${range.end}`} className="ui-command-match">
+        {text.slice(range.start, range.end)}
+      </mark>,
+    );
+    cursor = range.end;
+  }
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return <>{nodes}</>;
 }
 
 /**
  * The command menu: type to filter, arrows to move, Enter to run. Commands list
- * under their group's heading, in the order given.
+ * under their group's heading, ranked by match relevance while searching.
  */
 export function CommandMenu({
   open,
   onClose,
   commands,
   placeholder,
+  recentIds,
+  onSelect,
 }: {
   open: boolean;
   onClose: () => void;
   commands: readonly Command[];
   placeholder?: string;
+  recentIds?: readonly string[];
+  onSelect?: (command: Command) => void;
 }) {
   const panel = useModal(open, onClose);
   const id = useId();
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [activeId, setActiveId] = useState<string>();
   const list = useRef<HTMLDivElement>(null);
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const matching = needle
-      ? commands.filter((command) => `${command.label} ${command.group} ${command.keywords ?? ""}`.toLowerCase().includes(needle))
-      : commands;
-    // Grouped in the order the groups first appear, so the list reads top to bottom.
-    const groups = [...new Set(matching.map((command) => command.group))];
-    return groups.flatMap((group) => matching.filter((command) => command.group === group));
-  }, [commands, query]);
+  const filtered = useMemo(
+    () => rankCommands(commands, query, { recentIds, recentGroup: t("commandMenu.recent") }),
+    [commands, query, recentIds],
+  );
+  const active = useMemo(() => {
+    if (!filtered.length) return 0;
+    if (!activeId) return 0;
+    const found = filtered.findIndex((item) => item.command.id === activeId);
+    return found >= 0 ? found : 0;
+  }, [filtered, activeId]);
   useEffect(() => {
-    if (!open) return;
+    if (open) return;
     setQuery("");
-    setActive(0);
+    setActiveId(undefined);
   }, [open]);
-  useEffect(() => setActive(0), [query]);
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
   if (!open) return null;
   const run = (command?: Command) => {
     if (!command) return;
+    onSelect?.(command);
     onClose();
     command.run();
   };
@@ -837,17 +854,20 @@ export function CommandMenu({
             aria-controls={`${id}-list`}
             aria-activedescendant={filtered[active] ? option(active) : undefined}
             aria-autocomplete="list"
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActiveId(undefined);
+            }}
             onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
+              if (event.key === "ArrowDown" && filtered.length) {
                 event.preventDefault();
-                setActive((index) => Math.min(filtered.length - 1, index + 1));
-              } else if (event.key === "ArrowUp") {
+                setActiveId(filtered[(active + 1) % filtered.length]?.command.id);
+              } else if (event.key === "ArrowUp" && filtered.length) {
                 event.preventDefault();
-                setActive((index) => Math.max(0, index - 1));
+                setActiveId(filtered[(active - 1 + filtered.length) % filtered.length]?.command.id);
               } else if (event.key === "Enter" && !isComposing(event)) {
                 event.preventDefault();
-                run(filtered[active]);
+                run(filtered[active]?.command);
               } else if (event.key === "Escape" && !isComposing(event)) {
                 // Closes the menu before Escape reaches a dialog beneath that
                 // listens for it on the document or window.
@@ -860,24 +880,36 @@ export function CommandMenu({
           <Kbd>Esc</Kbd>
         </div>
         <div ref={list} id={`${id}-list`} className="ui-command-list" role="listbox" aria-label={t("commandMenu.label")}>
-          {filtered.length ? filtered.map((command, index) => (
-            <Fragment key={command.id}>
-              {command.group !== filtered[index - 1]?.group ? <div className="ui-command-heading" role="presentation">{command.group}</div> : null}
-              <div
-                id={option(index)}
-                data-index={index}
-                role="option"
-                aria-selected={index === active}
-                className={`ui-command-item${index === active ? " is-active" : ""}`}
-                onPointerMove={() => setActive(index)}
-                onClick={() => run(command)}
-              >
-                <span className="ui-command-icon" aria-hidden="true">{command.icon}</span>
-                <span className="ui-command-label">{command.label}</span>
-                {command.shortcut ? <kbd>{command.shortcut}</kbd> : null}
-              </div>
-            </Fragment>
-          )) : <p className="ui-command-empty">{t("commandMenu.empty", { query: query.trim() })}</p>}
+          {filtered.length ? filtered.map((entry, index) => {
+            const { command, group, labelRanges, subtitleRanges } = entry;
+            return (
+              <Fragment key={command.id}>
+                {group !== filtered[index - 1]?.group ? <div className="ui-command-heading" role="presentation">{group}</div> : null}
+                <div
+                  id={option(index)}
+                  data-index={index}
+                  role="option"
+                  aria-selected={index === active}
+                  className={`ui-command-item${index === active ? " is-active" : ""}`}
+                  onPointerMove={() => setActiveId(command.id)}
+                  onClick={() => run(command)}
+                >
+                  <span className="ui-command-icon" aria-hidden="true">{command.icon}</span>
+                  <span className="ui-command-text">
+                    <span className="ui-command-label">
+                      <HighlightedText text={command.label} ranges={labelRanges} />
+                    </span>
+                    {command.subtitle ? (
+                      <span className="ui-command-subtitle">
+                        <HighlightedText text={command.subtitle} ranges={subtitleRanges} />
+                      </span>
+                    ) : null}
+                  </span>
+                  {command.shortcut ? <kbd>{command.shortcut}</kbd> : null}
+                </div>
+              </Fragment>
+            );
+          }) : <p className="ui-command-empty">{t("commandMenu.empty", { query: query.trim() })}</p>}
         </div>
       </div>
     </div>,

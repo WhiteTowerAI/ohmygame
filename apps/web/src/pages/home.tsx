@@ -10,14 +10,15 @@ import { t, wordsIn } from "../i18n.ts";
 import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { cachedProjectCount, PageFrame, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
+import { cachedProjectCount, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { Alert, Button, IconButton, Loading, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
-import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
+import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
+import { HomeChristmasPup } from "./onboarding-pup.tsx";
 import { failure } from "./settings-shared.tsx";
 
 const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
@@ -39,7 +40,6 @@ function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
 
 export function Home() {
   const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
-  const checks = useChecks();
   const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
   const [continueColumns, continueGrid] = useShelfColumns();
@@ -52,10 +52,9 @@ export function Home() {
   const homePages = usePluginPages("home") ?? [];
 
   return (
-    <PageFrame active="home" bare>
-      <main className="home-page scroll-on-hover">
+    <main className="home-page scroll-on-hover">
         <div className="home-body">
-          <Missing checks={checks} />
+          <Missing />
           {!projects && projectsError ? (
             <Alert
               tone="danger"
@@ -70,6 +69,7 @@ export function Home() {
           <section className="home-section home-new" aria-labelledby="home-new-heading">
             <header className="home-section-head">
               <h2 id="home-new-heading">{t("home.newGame")}</h2>
+              <HomeChristmasPup />
               {/* + opens the dialog on a general game (also ⌘N); plugins can add kinds, which the mark only says. */}
               <span className="home-section-actions">
                 <Tooltip content={t("projectTypeChoice.pluginsAddTypes")}>
@@ -155,7 +155,6 @@ export function Home() {
           ))}
         </div>
       </main>
-    </PageFrame>
   );
 }
 

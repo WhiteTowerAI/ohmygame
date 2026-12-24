@@ -49,11 +49,12 @@ import zhipu from "./zhipu-color.svg";
 
 export interface ProviderIcon {
   src: string;
-  tone: "color" | "monochrome";
+  tone: "color" | "monochrome" | "dark-invert";
 }
 
 const color = (src: string): ProviderIcon => ({ src, tone: "color" });
 const monochrome = (src: string): ProviderIcon => ({ src, tone: "monochrome" });
+const darkInvert = (src: string): ProviderIcon => ({ src, tone: "dark-invert" });
 
 export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   "amazon-bedrock": color(bedrock),
@@ -72,7 +73,7 @@ export const PROVIDER_ICONS: Readonly<Partial<Record<string, ProviderIcon>>> = {
   fireworks: color(fireworks),
   "github-copilot": monochrome(githubCopilot),
   huggingface: color(huggingFace),
-  "kimi-coding": color(kimi),
+  "kimi-coding": darkInvert(kimi),
   lmstudio: monochrome(lmstudio),
   meta: color(meta),
   nvidia: color(nvidia),

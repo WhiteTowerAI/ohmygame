@@ -2,7 +2,7 @@
 // the sidebar with the brand, the sections, the projects and the account, then one sheet holding the page.
 // Narrow windows (a phone) always get the collapsed column, as there.
 import { framelessWindow, macWindow, shellInvoke, windowsWindow } from "./appearance.ts";
-import { type CSSProperties, type ReactNode, type RefObject, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { copyText } from "./clipboard.ts";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
@@ -13,10 +13,8 @@ import { fileUrl, isGameProject, isLocal, listProjects, onNewEvents, onResync, t
 import { PluginTile } from "./plugin-tile.tsx";
 import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { pathName } from "./paths.ts";
+import { pathName, samePath, within } from "./paths.ts";
 import {
-  ArrowLeft,
-  ArrowRight,
   Balloon,
   Book,
   Box,
@@ -52,7 +50,8 @@ import {
 import { AccountMenu } from "./pages/account.tsx";
 import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
 import { UpdatePill } from "./update.tsx";
-import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
+import { ErrorBoundary } from "./error-boundary.tsx";
+import { DropdownMenu, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
 import { keepChoice, useChoice } from "./choices.ts";
 import { keepLocal, keptLocal } from "./kept.ts";
 
@@ -154,8 +153,10 @@ function setCollapsed(collapsed: boolean): void {
 }
 
 // The projects, shared by the sidebar and the page that lists them, so one request serves both.
+const PROJECTS_STALE_MS = 20_000;
 let projects: Project[] | undefined;
 let projectsError: string | undefined;
+let projectsFetchedAt = 0;
 const projectListeners = new Set<(state: { projects: Project[] | undefined; error: string | undefined }) => void>();
 
 function notifyProjects(): void {
@@ -168,10 +169,39 @@ const parseProjectCount = (raw: unknown): number | undefined => (typeof raw === 
 /** Last known count of live non-plugin projects, so Home and Projects reserve matching skeletons on cold reload. */
 export const cachedProjectCount = (): number | undefined => keptLocal("project-count", parseProjectCount);
 
+function sameRecord(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameRecord(item, b[index]));
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameRecord((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+/** Reuses unchanged project object references (and the list itself when nothing changed) so passive focus refreshes don't re-render trees. */
+export function reconcileProjects(previous: Project[] | undefined, next: Project[]): Project[] {
+  if (!previous) return next;
+  const byRoot = new Map(previous.map((item) => [item.root, item]));
+  let unchanged = previous.length === next.length;
+  const merged = next.map((item, index) => {
+    const kept = byRoot.get(item.root);
+    const chosen = kept && sameRecord(kept, item) ? kept : item;
+    if (unchanged && previous[index] !== chosen) unchanged = false;
+    return chosen;
+  });
+  return unchanged ? previous : merged;
+}
+
 function publishProjects(list: Project[]): void {
-  projects = list;
+  const hadError = projectsError !== undefined;
+  const next = reconcileProjects(projects, list);
   projectsError = undefined;
-  keepLocal("project-count", list.filter((project) => !project.missing && isGameProject(project)).length);
+  projectsFetchedAt = Date.now();
+  keepLocal("project-count", next.filter((project) => !project.missing && isGameProject(project)).length);
+  if (next === projects && !hadError) return;
+  projects = next;
   notifyProjects();
 }
 
@@ -222,6 +252,7 @@ export function projectLabelForRoot(root: string): string {
 }
 
 function loadProjectsOnce(): Promise<Project[]> {
+  if (projects !== undefined && Date.now() - projectsFetchedAt < PROJECTS_STALE_MS) return Promise.resolve(projects);
   if (!loadingProjects) {
     const run = fetchProjects().finally(() => {
       if (loadingProjects === run) loadingProjects = undefined;
@@ -231,15 +262,24 @@ function loadProjectsOnce(): Promise<Project[]> {
   return loadingProjects;
 }
 
-/** Keeps the project list in sync on folder renames (`project.renamed`), `ohmygame.json` edits, and engine resyncs. */
+/** Keeps the project list in sync on folder renames (`project.renamed`), `ohmygame.json` or icon/cover edits, and engine resyncs. */
 function followRenames(): void {
   if (followingRenames) return;
   followingRenames = true;
   onResync(() => void refreshProjects());
   onNewEvents((event) => {
     if (event.type === "project.changed") {
-      const { files } = event.data as ProjectChangedEvent;
-      if (!files.includes("ohmygame.json")) return;
+      const { project: root, files } = event.data as ProjectChangedEvent;
+      if (!files.includes("ohmygame.json")) {
+        const known = projects?.find((item) => samePath(item.root, root));
+        const pictureHit =
+          known &&
+          [known.icon, known.cover].some((file) => {
+            const relative = file ? within(root, file) : undefined;
+            return Boolean(relative && files.includes(relative));
+          });
+        if (!pictureHit) return;
+      }
       void refreshProjects();
       return;
     }
@@ -286,11 +326,32 @@ export function follow(event: React.MouseEvent, to: string): void {
   navigate(to);
 }
 
+export type PageFrameActive = "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`;
+
 /** `bare`: the page brings its own scrolling area, as Home does. */
 /** `active`: the sidebar's item for this page; a plugin's page is `plugin:<name>:<page>`. */
-export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
+export function PageFrame({
+  active,
+  bare = false,
+  scrollKey,
+  boundaryKey,
+  children,
+}: {
+  active: PageFrameActive;
+  bare?: boolean;
+  /** Resets the non-bare sheet's scroll position when navigating between distinct pages while keeping the sidebar mounted. */
+  scrollKey?: string;
+  /** Isolates route render errors and lazy-load suspensions inside `.page-sheet` so the sidebar stays mounted. */
+  boundaryKey?: string;
+  children: ReactNode;
+}) {
   const { collapsed, narrow, width } = useSidebarLayout();
   const frame = useRef<HTMLDivElement>(null);
+  const pageScroll = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (bare || scrollKey === undefined) return;
+    if (pageScroll.current) pageScroll.current.scrollTop = 0;
+  }, [bare, scrollKey]);
   const list = useProjects();
   // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
   const quick = list?.filter((project) => !project.missing && isGameProject(project)) ?? [];
@@ -306,6 +367,13 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
       onSelect: () => keepChoice(QUICK_COUNT_KEY, String(each)),
     })),
   ];
+  const sheetContent = bare ? (
+    children
+  ) : (
+    <main ref={pageScroll} className="sidebar-page scroll-on-hover">
+      <div className="sidebar-page-inner">{children}</div>
+    </main>
+  );
   return (
     <div ref={frame} className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `var(--drag-sidebar-width, ${width}px)` } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
@@ -324,7 +392,7 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
           <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} title={collapsed ? t("sidebar.brandHome") : undefined} onClick={(event) => follow(event, "/")}>
             {/* Collapsed, the logo stands alone above the project icons, at their size. */}
-            <BrandLogo size={collapsed ? 32 : 22} />
+            <BrandLogo seasonal size={collapsed ? 32 : 22} />
             <span>OhMyGame</span>
           </a>
           {/* Expanded, search is an icon at the brand row's end; collapsed, it heads the icons. */}
@@ -387,12 +455,12 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
       <div className="page-sheet">
         {/* In the desktop shell, the page's top edge drags the window. */}
         {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
-        {bare ? (
-          children
+        {boundaryKey !== undefined ? (
+          <ErrorBoundary resetKey={boundaryKey}>
+            <Suspense fallback={<Loading />}>{sheetContent}</Suspense>
+          </ErrorBoundary>
         ) : (
-          <main className="sidebar-page scroll-on-hover">
-            <div className="sidebar-page-inner">{children}</div>
-          </main>
+          sheetContent
         )}
       </div>
     </div>
@@ -544,56 +612,27 @@ export function ProjectCover({ project, className, iconSize, mark = false, lazy 
       </span>
     );
   }
-  const picture = mark ? project.icon || (project.symbol ? undefined : project.cover) : project.cover;
+  const usingIcon = mark && Boolean(project.icon);
+  const picture = usingIcon ? project.icon : mark && project.symbol ? undefined : project.cover;
+  const version = usingIcon ? project.iconVersion : project.coverVersion;
+  const src = picture ? fileUrl(project.root, picture, version) : undefined;
   return (
     <span className={className} aria-hidden="true">
-      {picture && failed !== picture ? (
+      {src && failed !== src ? (
         <img
-          src={fileUrl(project.root, picture)}
+          src={src}
           alt=""
           loading={lazy ? "lazy" : undefined}
           fetchPriority={priority ? "high" : undefined}
-          decoding="async"
+          decoding={lazy ? "async" : undefined}
           draggable={false}
-          onError={() => setFailed(picture)}
+          onError={() => setFailed(src)}
         />
       ) : (
         <SymbolTile symbol={projectSymbol(project.name, project.symbol)} iconSize={iconSize} />
       )}
     </span>
   );
-}
-
-interface NavigationLike extends EventTarget {
-  canGoBack?: boolean;
-  canGoForward?: boolean;
-}
-
-/** Tracks whether browser/WebView history can navigate back or forward for Windows frameless titlebar buttons. */
-function useHistoryState(): { back: boolean; forward: boolean } {
-  const read = () => {
-    const nav = (window as { navigation?: NavigationLike }).navigation;
-    return {
-      back: typeof nav?.canGoBack === "boolean" ? nav.canGoBack : true,
-      forward: typeof nav?.canGoForward === "boolean" ? nav.canGoForward : true,
-    };
-  };
-  const [state, setState] = useState(read);
-  useEffect(() => {
-    const nav = (window as { navigation?: NavigationLike }).navigation;
-    const sync = () => {
-      const next = read();
-      setState((current) => (current.back === next.back && current.forward === next.forward ? current : next));
-    };
-    sync();
-    nav?.addEventListener("currententrychange", sync);
-    addEventListener("popstate", sync);
-    return () => {
-      nav?.removeEventListener("currententrychange", sync);
-      removeEventListener("popstate", sync);
-    };
-  }, []);
-  return state;
 }
 
 /** Surfaces a danger toast with a Copy link action whenever the desktop shell or browser fails to open an external URL. */
@@ -637,7 +676,6 @@ export function WindowControls() {
 }
 
 function WindowsWindowControls() {
-  const historyState = useHistoryState();
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     // Maximizing or restoring resizes the page, by the buttons, the title bar or Windows' own keys.
@@ -650,26 +688,6 @@ function WindowsWindowControls() {
   const resize = maximized ? t("windowControls.restore") : t("windowControls.maximize");
   return (
     <div className="window-controls">
-      <button
-        type="button"
-        className="titlebar-nav-btn"
-        aria-label={t("common.back")}
-        title={t("common.back")}
-        disabled={!historyState.back}
-        onClick={() => window.history.back()}
-      >
-        <ArrowLeft size="sm" aria-hidden="true" />
-      </button>
-      <button
-        type="button"
-        className="titlebar-nav-btn"
-        aria-label={t("common.forward")}
-        title={t("common.forward")}
-        disabled={!historyState.forward}
-        onClick={() => window.history.forward()}
-      >
-        <ArrowRight size="sm" aria-hidden="true" />
-      </button>
       <button type="button" aria-label={t("windowControls.minimize")} title={t("windowControls.minimize")} onClick={run("minimize")}>
         <svg className="window-glyph" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M.5 5.5h9" />

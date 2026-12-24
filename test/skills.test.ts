@@ -320,6 +320,10 @@ describe("installing", () => {
     await client().run("skill_market", { refresh: true });
     const withUpdate = ((await client().run("skill_list")).data as { skills: { name: string; update?: string }[] }).skills;
     expect(withUpdate.find((each) => each.name === "juice")?.update).toBe("fedcba9876543210");
+    // OS clutter like Finder's `.DS_Store` must not falsely mark the Skill as edited locally.
+    writeFileSync(path.join(game, ".agents/skills/juice/.DS_Store"), "finder");
+    const cleanPreview = await client().call("skill_update", { name: "juice", project: true });
+    expect(cleanPreview).toMatchObject({ confirm: { data: { updates: [{ name: "juice", modified: false }] } } });
     // Local edit is flagged in `skill_update` preview before overwriting.
     writeFileSync(path.join(game, ".agents/skills/juice/SKILL.md"), "---\nname: juice\ndescription: Local edit\n---\nEdited locally.\n");
     const updatePreview = await client().call("skill_update", { name: "juice", project: true });

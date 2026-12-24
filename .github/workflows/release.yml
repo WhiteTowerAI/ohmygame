@@ -44,8 +44,8 @@ jobs:
         include:
           - { os: macos-15, platform: darwin-arm64 }
           - { os: macos-15-intel, platform: darwin-x64 }
-          - { os: ubuntu-24.04, platform: linux-x64 }
-          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: ubuntu-24.04, platform: linux-x64, rust_target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, rust_target: aarch64-unknown-linux-musl }
           - { os: windows-latest, platform: win32-x64 }
     runs-on: ${{ matrix.os }}
     # Notarizing waits on Apple, which can take a while.
@@ -62,6 +62,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+          targets: ${{ matrix.rust_target }}
       - run: bun install --frozen-lockfile
       - name: Signing certificate
         if: runner.os == 'macOS' && env.SIGNING == 'true'
@@ -143,6 +144,9 @@ jobs:
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    concurrency:
+      group: release-r2-mirror
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -163,10 +167,10 @@ jobs:
           pattern: omg-*
           path: ${{ runner.temp }}/release
           merge-multiple: true
-      # scripts/release.ts imports only the engine's version, so no install is needed.
+      # scripts/release.ts imports only zero-dependency repo files, so no install is needed.
       - run: |
           set -eu
-          args=(scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME")
+          args=(scripts/release.ts collect "$RUNNER_TEMP/release" --tag "$GITHUB_REF_NAME" --github-body "$RUNNER_TEMP/release-body.md")
           if [ -n "${DESKTOP_UPDATE_URL:-}" ]; then
             args+=(--mac-update-base "${DESKTOP_UPDATE_URL%/}/omg/$GITHUB_REF_NAME")
           fi
@@ -179,9 +183,13 @@ jobs:
             --cache-control "public,max-age=86400" \
             --endpoint-url "https://$R2_ACCOUNT_ID.r2.cloudflarestorage.com" --no-progress
           curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/$GITHUB_REF_NAME/SHA256SUMS?run=$GITHUB_RUN_ID" | cmp - "$RUNNER_TEMP/release/SHA256SUMS"
-      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --generate-notes "$RUNNER_TEMP"/release/*
+      - run: gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "OhMyGame ${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/release-body.md" "$RUNNER_TEMP"/release/*
         env:
           GH_TOKEN: ${{ github.token }}
+      # Keep latest/ and the newest three version folders (always protecting this tag and live latest/ pointers),
+      # well within R2's 10 GB-month free tier.
+      - name: Prune old releases on the mirror
+        run: node scripts/release.ts prune-r2 --tag "$GITHUB_REF_NAME"
   # A download mirror for mainland China, where R2 downloads are slow: the DMGs and the Windows installer, taken from
   # this version's folder on R2. Its own job, after the release, so a slow upload neither holds up nor cancels the
   # draft, and a failed one can be re-run alone (or started by hand for a tag: Actions › Release › Run workflow).
@@ -251,6 +259,9 @@ jobs:
     if: github.event_name == 'release' && !github.event.release.prerelease
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: release-r2-mirror
+      cancel-in-progress: false
     env:
       TAG: ${{ github.event.release.tag_name }}
       R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
@@ -261,6 +272,10 @@ jobs:
       AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: auto
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
       - name: Make it the mirror's latest
         run: |
           set -eu
@@ -271,3 +286,5 @@ jobs:
           r2 --exclude "*.version" --exclude "macos-update.json"
           r2 --exclude "*" --include "*.version" --include "macos-update.json"
           curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/latest/SHA256SUMS?run=$GITHUB_RUN_ID" | cmp - <(curl -fsS "${DESKTOP_UPDATE_URL%/}/omg/$TAG/SHA256SUMS?run=$GITHUB_RUN_ID")
+      - name: Prune old releases on the mirror
+        run: node scripts/release.ts prune-r2 --tag "$TAG"

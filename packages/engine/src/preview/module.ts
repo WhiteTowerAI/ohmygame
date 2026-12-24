@@ -3,7 +3,8 @@
 // (project/web.ts) is served from its build, made first when the project changed.
 import { existsSync } from "node:fs";
 import { realpath } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { Type } from "typebox";
 import type { PreviewChangedEvent } from "@omg/protocol";
@@ -16,9 +17,10 @@ import type { EngineModule } from "../core/module.ts";
 import { editedSince } from "../core/watch.ts";
 import { BROWSER_HELP, findBrowser } from "./browser.ts";
 import { hasSdk, LocalGameService, localGameId, previewManifest } from "./game-service.ts";
+import { editorCaches, isPreviewSourceFile } from "../project/contents.ts";
 import { DEFAULT_EXAMPLES_URL, exampleCatalog, exampleFolder } from "../project/examples.ts";
 import { projectRoot } from "../project/module.ts";
-import { chosenSkill } from "../project/paths.ts";
+import { chosenSkill, configuredDesignPathSync, normalizeProjectRelative, PROJECT_FILE } from "../project/paths.ts";
 import { DEFAULT_WATCH_IDLE_MS, type RootWatchHandle, type RootWatchRegistry, sharedWatch } from "../project/watch.ts";
 import { ensurePlayable } from "../project/web.ts";
 import { isConsoleError, listPlaytests, MAX_PLAYERS, parseSteps, play, PLAYERS_HELP, type PlayReport, STEP_HELP } from "./play.ts";
@@ -42,12 +44,20 @@ export interface Preview {
 }
 
 interface Listening {
-  server: Server;
+  servers: Server[];
   url: string;
 }
 
-/** Not the game: the engine's and tools' own folders. A plugin's build lands in .ohmygame, so it can't loop. */
-const NOT_THE_GAME = /^(?:\.ohmygame|\.git|\.godot|\.vite|node_modules|dist|build|out)(?:[\\/]|$)/;
+interface PreviewWatchState {
+  handle: RootWatchHandle;
+  timer?: NodeJS.Timeout;
+  idleTimer?: NodeJS.Timeout;
+  files: Set<string>;
+  caches: Set<string>;
+  design?: string;
+  used: number;
+}
+
 const SETTLE_MS = 400;
 /** Cap on open preview HTTP servers / recursive watchers across long uptimes; oldest unused previews close first. */
 const MAX_PREVIEWS = 16;
@@ -69,7 +79,7 @@ export class Previews {
   readonly #registry: RootWatchRegistry;
   readonly #watchIdleMs: number;
   /** Each previewed project's folder, sharing a recursive OS watcher via `RootWatchRegistry` so a page showing the game can reload it. */
-  readonly #watchers = new Map<string, { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number }>();
+  readonly #watchers = new Map<string, PreviewWatchState>();
   readonly #onChange: (root: string, files: string[]) => void;
   /** A game's manifest.json as its preview serves it (game-service.ts), or undefined for as it is. */
   readonly #manifest: ((root: string, text: string) => Promise<string | undefined>) | undefined;
@@ -187,7 +197,7 @@ export class Previews {
     watching.handle.release();
   }
 
-  #armWatchIdle(root: string, state: { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number }): void {
+  #armWatchIdle(root: string, state: PreviewWatchState): void {
     if (this.#watchIdleMs <= 0) return;
     const remaining = this.#watchIdleMs - (Date.now() - state.used);
     if (remaining <= 0) {
@@ -212,16 +222,25 @@ export class Previews {
     }
     try {
       const edited = editedSince(root, { filesOnly: true });
-      const state: { handle: RootWatchHandle; timer?: NodeJS.Timeout; idleTimer?: NodeJS.Timeout; files: Set<string>; used: number } = {
+      const state: PreviewWatchState = {
         handle: { release: () => {} },
         files: new Set(),
+        caches: new Set(),
+        design: configuredDesignPathSync(root),
         used: Date.now(),
       };
       state.handle = this.#registry.acquire(root, {
         onEvent: (event, name) => {
-          if (!name || NOT_THE_GAME.test(name) || !edited(event, name)) return;
+          if (!name) return;
+          const normalized = normalizeProjectRelative(name);
+          if (!normalized) return;
+          if (normalized.toLowerCase() === PROJECT_FILE) {
+            state.design = configuredDesignPathSync(root);
+            return;
+          }
+          if (!isPreviewSourceFile(normalized, { caches: state.caches, design: state.design }) || !edited(event, name)) return;
           state.used = Date.now();
-          state.files.add(name.split("\\").join("/"));
+          state.files.add(normalized);
           clearTimeout(state.timer);
           state.timer = setTimeout(() => {
             const files = [...state.files].sort().slice(0, 20);
@@ -235,13 +254,19 @@ export class Previews {
       });
       this.#watchers.set(root, state);
       this.#armWatchIdle(root, state);
+      void editorCaches(root)
+        .then((found) => {
+          if (this.#watchers.get(root) !== state) return;
+          for (const folder of found) state.caches.add(folder);
+        })
+        .catch(() => {});
     } catch {
       // Not watchable (a network drive): the page's reload button still works.
     }
   }
 
   async #listen(root: string, address: string, allows?: (request: IncomingMessage) => boolean): Promise<Listening> {
-    const server = createServer((request, response) => {
+    const handle = (request: IncomingMessage, response: ServerResponse) => {
       if (allows && !allows(request)) {
         response.writeHead(401, { "content-type": "text/plain; charset=utf-8" });
         response.end("This device isn't paired. Run `omg device pair` on the computer.");
@@ -265,22 +290,50 @@ export class Previews {
         ...(manifest ? { manifest: (text: string) => manifest(root, text) } : {}),
         request,
       }).catch(() => response.destroy());
-    });
-    let host = address;
-    let port: number;
+    };
     if (address === "localhost") {
-      try {
-        port = await listenHttp(server, "localhost");
-      } catch (cause) {
-        const code = (cause as NodeJS.ErrnoException).code;
-        if (code !== "EADDRNOTAVAIL" && code !== "EAFNOSUPPORT" && code !== "ENOTFOUND") throw cause;
-        host = "127.0.0.1";
-        port = await listenHttp(server, host);
+      // `localhost` resolves to both 127.0.0.1 and ::1 on dual-stack hosts, while Node binds only one family.
+      // Bind the sibling loopback address on the same port so IPv4- and IPv6-only clients (such as `curl` in Linux
+      // containers) both reach `http://localhost:<port>/`. Retry with a fresh port on EADDRINUSE so a busy sibling
+      // address never silently routes one family to a different local service.
+      let lastCollision: unknown;
+      for (let attempt = 0; attempt < MAX_LOCALHOST_BIND_ATTEMPTS; attempt++) {
+        const primary = createServer(handle);
+        let port: number;
+        try {
+          port = await listenHttp(primary, "localhost");
+        } catch (cause) {
+          const code = (cause as NodeJS.ErrnoException).code;
+          if (!code || !UNSUPPORTED_FAMILY_CODES.has(code)) throw cause;
+          const fallback = createServer(handle);
+          port = await listenHttp(fallback, "127.0.0.1");
+          return { servers: [fallback], url: `http://${formatHost("127.0.0.1", port)}/` };
+        }
+        const bound = (primary.address() as AddressInfo | null)?.address;
+        const sibling = bound === "127.0.0.1" ? "::1" : bound === "::1" ? "127.0.0.1" : undefined;
+        if (!sibling) return { servers: [primary], url: `http://${formatHost("localhost", port)}/` };
+        const companion = createServer(handle);
+        try {
+          await listenHttp(companion, sibling, port);
+          return { servers: [primary, companion], url: `http://${formatHost("localhost", port)}/` };
+        } catch (cause) {
+          const code = (cause as NodeJS.ErrnoException).code;
+          if (code && UNSUPPORTED_FAMILY_CODES.has(code)) {
+            return { servers: [primary], url: `http://${formatHost("localhost", port)}/` };
+          }
+          await stop({ servers: [primary], url: "" });
+          if (code === "EADDRINUSE" || code === "EACCES") {
+            lastCollision = cause;
+            continue;
+          }
+          throw cause;
+        }
       }
-    } else {
-      port = await listenHttp(server, address);
+      throw lastCollision;
     }
-    return { server, url: `http://${formatHost(host, port)}/` };
+    const server = createServer(handle);
+    const port = await listenHttp(server, address);
+    return { servers: [server], url: `http://${formatHost(address, port)}/` };
   }
 
   /** On the network, only paired devices, and only at this address (not another name resolving here). */
@@ -317,9 +370,16 @@ export class Previews {
   }
 }
 
-function stop({ server }: Listening): Promise<void> {
-  server.closeAllConnections();
-  return new Promise<void>((resolve) => server.close(() => resolve()));
+const MAX_LOCALHOST_BIND_ATTEMPTS = 8;
+const UNSUPPORTED_FAMILY_CODES = new Set(["EADDRNOTAVAIL", "EAFNOSUPPORT", "ENOTFOUND"]);
+
+function stop({ servers }: Listening): Promise<void> {
+  return Promise.all(
+    servers.map((server) => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => server.close(() => resolve()));
+    }),
+  ).then(() => {});
 }
 
 export function previewModule(): EngineModule {

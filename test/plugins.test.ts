@@ -7,6 +7,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { ConfirmRequired, EngineClient } from "../packages/client/src/index.ts";
 import { CHAT_HEADER, CWD_HEADER } from "../packages/protocol/src/index.ts";
@@ -15,7 +16,7 @@ import { encodePng } from "../packages/engine/src/image/picture.ts";
 import { fakePluginIndex, type FakePluginIndex, linkIfAllowed, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 import { TAR, tarFailure } from "../packages/engine/src/core/process.ts";
-import { unpack } from "../packages/engine/src/plugins/archive.ts";
+import { hashFolder, unpack } from "../packages/engine/src/plugins/archive.ts";
 import { folderProblems, indexedPlugin } from "../packages/engine/src/plugins/check.ts";
 import { readResponseBytes } from "../packages/engine/src/core/network.ts";
 import { pluginHost, retryFetch } from "../packages/engine/src/plugins/host.ts";
@@ -235,6 +236,23 @@ describe("installing", () => {
     expect(onlyPreview.text).toContain("It adds coding agents to chats");
     const installedOnly = await client().run("plugin_add", { source: agentOnly }, { yes: true });
     expect(installedOnly.text).toBe("Installed gem-only 0.1.0: 1 agent (gem-only; omg chat agents)");
+    const checkedOnly = await client().run("plugin_check", { folder: agentOnly });
+    expect(checkedOnly.text).toContain("1 agent");
+    expect(checkedOnly.data).toMatchObject({ name: "gem-only", agents: ["gem-only"] });
+    // plugin_check rejects non-acp drivers and built-in agent ids that pluginAgents() would otherwise silently ignore.
+    const badDriver = path.join(home, "gem-claude");
+    writePlugin(badDriver, { name: "gem-claude", version: "0.1.0", description: "Bad driver", agents: [{ id: "gem-c", title: "Gem C", driver: "claude" }] });
+    await expect(client().run("plugin_check", { folder: badDriver })).rejects.toThrow('must use driver "acp"');
+    const reservedId = path.join(home, "gem-reserved");
+    writePlugin(reservedId, { name: "gem-reserved", version: "0.1.0", description: "Reserved", agents: [{ ...agent, id: "codex" }] });
+    await expect(client().run("plugin_check", { folder: reservedId })).rejects.toThrow("belongs to OhMyGame");
+    // Disabling, re-enabling, and removing cleans up agent program overrides in programs.json.
+    await client().run("plugin_enable", { name: "gem-only", enabled: false });
+    const reenabled = await client().run("plugin_enable", { name: "gem-only", enabled: true });
+    expect(reenabled.text).toContain("1 agent (gem-only; omg chat agents)");
+    writeFileSync(path.join(home, "programs.json"), JSON.stringify({ version: 1, "gem-only": process.execPath }));
+    await client().run("plugin_remove", { name: "gem-only" }, { yes: true });
+    expect(JSON.parse(readFileSync(path.join(home, "programs.json"), "utf8"))).toEqual({ version: 1 });
     const linkedOnly = await client().run("plugin_dev", { folder: agentOnly }, { yes: true });
     expect(linkedOnly.text).toContain("1 agent (gem-only; omg chat agents)");
   });
@@ -560,10 +578,152 @@ describe("archives", () => {
       writeFileSync(path.join(src, "omg-plugin.json"), JSON.stringify({ name: "evil", version: "0.1.0", description: "bad" }));
       symlinkSync("/", path.join(src, "root"));
       const tgz = path.join(base, "evil.tar.gz");
-      execFileSync("tar", ["-czf", tgz, "-C", base, "evil"]);
+      execFileSync(TAR, ["-czf", tgz, "-C", base, "evil"]);
       const out = path.join(base, "out");
       mkdirSync(out);
       await expect(unpack(readFileSync(tgz), out, "evil")).rejects.toThrow(/link or special file/i);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  /** Reads raw 512-byte tar headers directly (macOS `bsdtar -t` silently hides `._*` AppleDouble entries). */
+  function rawTarEntries(tgz: Buffer): { name: string; type: string; body: string }[] {
+    const raw = gunzipSync(tgz);
+    const entries: { name: string; type: string; body: string }[] = [];
+    let offset = 0;
+    while (offset + 512 <= raw.length) {
+      const header = raw.subarray(offset, offset + 512);
+      if (header.every((byte) => byte === 0)) break;
+      const name = header.subarray(0, 100).toString("utf8").replace(/\0.*$/, "");
+      const prefix = header.subarray(345, 500).toString("utf8").replace(/\0.*$/, "");
+      const fullName = prefix ? `${prefix}/${name}` : name;
+      const sizeOctal = header.subarray(124, 136).toString("ascii").replace(/\0.*$/, "").trim();
+      const size = sizeOctal ? parseInt(sizeOctal, 8) : 0;
+      const type = String.fromCharCode(header[156]! || 48);
+      const dataStart = offset + 512;
+      const body = type === "x" || type === "g" ? raw.subarray(dataStart, dataStart + size).toString("utf8") : "";
+      entries.push({ name: fullName, type, body });
+      offset = dataStart + Math.ceil(size / 512) * 512;
+    }
+    return entries;
+  }
+
+  /** Builds a standard ustar `.tar.gz` in pure JS so cross-platform tests don't depend on OS tar behavior. */
+  function makeUstarGz(items: { name: string; content?: string | Buffer; type?: "0" | "5" }[]): Buffer {
+    const blocks: Buffer[] = [];
+    for (const item of items) {
+      const type = item.type ?? "0";
+      const data = type === "5" ? Buffer.alloc(0) : Buffer.isBuffer(item.content) ? item.content : Buffer.from(item.content ?? "", "utf8");
+      const header = Buffer.alloc(512, 0);
+      header.write(item.name, 0, 100, "utf8");
+      header.write(type === "5" ? "0000755\0" : "0000644\0", 100, 8, "ascii");
+      header.write("0000000\0", 108, 8, "ascii");
+      header.write("0000000\0", 116, 8, "ascii");
+      header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+      header.write("00000000000\0", 136, 12, "ascii");
+      header.fill(0x20, 148, 156);
+      header.write(type, 156, 1, "ascii");
+      header.write("ustar\0", 257, 6, "ascii");
+      header.write("00", 263, 2, "ascii");
+      let sum = 0;
+      for (const byte of header) sum += byte;
+      header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+      blocks.push(header);
+      if (data.length) {
+        blocks.push(data);
+        const pad = (512 - (data.length % 512)) % 512;
+        if (pad) blocks.push(Buffer.alloc(pad, 0));
+      }
+    }
+    blocks.push(Buffer.alloc(1024, 0));
+    return gzipSync(Buffer.concat(blocks));
+  }
+
+  test("packPlugin strips macOS AppleDouble sidecars and xattr PAX headers", async () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-portable-pack-")));
+    try {
+      const root = path.join(base, "demo");
+      mkdirSync(path.join(root, "pages"), { recursive: true });
+      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "demo", version: "0.1.0", description: "Demo" }));
+      writeFileSync(path.join(root, "pages", "index.html"), "<p>ok</p>");
+      if (process.platform === "darwin") {
+        execFileSync("xattr", ["-w", "com.ohmygame.test", "1", root]);
+        execFileSync("xattr", ["-w", "com.ohmygame.test", "1", path.join(root, "omg-plugin.json")]);
+        execFileSync("xattr", ["-w", "com.ohmygame.test", "1", path.join(root, "pages", "index.html")]);
+      }
+      const bytes = await packPlugin(root, "demo", ["omg-plugin.json", "pages/index.html"]);
+      const entries = rawTarEntries(bytes);
+      const fileNames = entries.filter((entry) => entry.type === "0").map((entry) => entry.name).sort();
+      expect(fileNames).toEqual(["demo/omg-plugin.json", "demo/pages/index.html"]);
+      expect(entries.some((entry) => entry.name.split("/").some((part) => part.startsWith("._") || part === ".DS_Store"))).toBe(false);
+      const pax = entries.filter((entry) => entry.type === "x" || entry.type === "g").map((entry) => entry.body).join("\n");
+      expect(pax).not.toMatch(/LIBARCHIVE\.xattr\.|SCHILY\.xattr\.|SCHILY\.fflags|SCHILY\.acl\./);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("unpack ignores OS metadata beside a single root, strips it, and still rejects extra roots", async () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-appledouble-unpack-")));
+    try {
+      // Valid minimal AppleDouble v2 payload (82 B): macOS bsdtar accepts it cleanly while Linux/Windows extract `._*` verbatim.
+      const appleDouble = Buffer.alloc(82, 0);
+      appleDouble.writeUInt32BE(0x00051607, 0);
+      appleDouble.writeUInt32BE(0x00020000, 4);
+      appleDouble.writeUInt16BE(2, 24);
+      appleDouble.writeUInt32BE(9, 26);
+      appleDouble.writeUInt32BE(50, 30);
+      appleDouble.writeUInt32BE(32, 34);
+      appleDouble.writeUInt32BE(2, 38);
+      appleDouble.writeUInt32BE(82, 42);
+      appleDouble.writeUInt32BE(0, 46);
+      const withAppleDouble = makeUstarGz([
+        { name: "._demo", content: appleDouble },
+        { name: "demo/", type: "5" },
+        { name: ".DS_Store", content: "finder" },
+        { name: "__MACOSX/", type: "5" },
+        { name: "demo/._omg-plugin.json", content: appleDouble },
+        { name: "demo/omg-plugin.json", content: JSON.stringify({ name: "demo", version: "0.1.0", description: "Demo" }) },
+        { name: "demo/.DS_Store", content: "finder" },
+        { name: "demo/entries.mjs", content: "export default [];" },
+      ]);
+      const out = path.join(base, "out");
+      mkdirSync(out);
+      const extracted = await unpack(withAppleDouble, out, "demo");
+      expect(readdirSync(extracted).sort()).toEqual(["entries.mjs", "omg-plugin.json"]);
+
+      const beforeHash = await hashFolder(extracted);
+      writeFileSync(path.join(extracted, ".DS_Store"), "finder");
+      writeFileSync(path.join(extracted, "._entries.mjs"), "appledouble");
+      expect(await hashFolder(extracted)).toBe(beforeHash);
+
+      const multiRoot = makeUstarGz([
+        { name: "demo/", type: "5" },
+        { name: "demo/omg-plugin.json", content: JSON.stringify({ name: "demo", version: "0.1.0", description: "Demo" }) },
+        { name: "extra.txt", content: "not metadata" },
+      ]);
+      const out2 = path.join(base, "out2");
+      mkdirSync(out2);
+      await expect(unpack(multiRoot, out2, "demo")).rejects.toThrow(/no omg-plugin\.json at its top/);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("folderProblems rejects non-semver versions, symlinks, and unpublishable manifest references", async () => {
+    const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-check-problems-")));
+    try {
+      const root = path.join(base, "bad");
+      mkdirSync(path.join(root, ".hidden"), { recursive: true });
+      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "bad", version: "1.0", description: "Bad", entries: "./.hidden/entries.mjs" }));
+      writeFileSync(path.join(root, ".hidden", "entries.mjs"), "export default [];");
+      if (process.platform !== "win32") symlinkSync("omg-plugin.json", path.join(root, "link.json"));
+      const badManifest = await readManifest(root);
+      const { problems } = await folderProblems(root, badManifest);
+      expect(problems.some((line) => /semantic version/i.test(line))).toBe(true);
+      expect(problems.some((line) => /isn't a publishable file/i.test(line))).toBe(true);
+      if (process.platform !== "win32") expect(problems.some((line) => /symlinks/i.test(line))).toBe(true);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -1163,6 +1323,14 @@ describe("working on a plugin", () => {
       expect(repo.files.get("pages/dot.png")).toEqual(dot);
       expect(repo.files.get("pages/panel.js")).toEqual(readFileSync(path.join(folder, "pages/panel.js")));
       expect(repo.releases.map((release) => [release.tag, release.assets.map((asset) => asset.name)])).toEqual([["v0.1.0", ["tinter-0.1.0.tar.gz"]]]);
+      expect(repo.releases[0]!.draft).toBe(false);
+      // Release is created as draft first, asset uploaded, then published so the index never races an incomplete release.
+      const postReleaseAt = fake.requests.indexOf("POST /repos/Octo/tinter/releases");
+      const uploadAssetAt = fake.requests.indexOf("POST /uploads/repos/Octo/tinter/releases/0/assets");
+      const publishReleaseAt = fake.requests.indexOf("PATCH /repos/Octo/tinter/releases/0");
+      expect(postReleaseAt).toBeGreaterThan(-1);
+      expect(uploadAssetAt).toBeGreaterThan(postReleaseAt);
+      expect(publishReleaseAt).toBeGreaterThan(uploadAssetAt);
 
       // The same version again changes nothing.
       await expect(client(home).run("plugin_publish", { folder: "tinter" }, { yes: true })).rejects.toMatchObject({ body: { code: "conflict", message: expect.stringContaining("tinter 0.1.0 is already published") } });
@@ -1582,12 +1750,12 @@ describe("the plugin index", () => {
   });
 
   test("seeded provider plugins stay bundled, match provider host lists, install offline, update from signed market without downgrade, and bind shared keys strictly", async () => {
-    // 1. Repository invariants: all 11 seeded provider plugins are listed in plugins/market.json,
+    // 1. Repository invariants: all 12 seeded provider plugins are listed in plugins/market.json,
     // remain bundled (not excluded), and their manifests' primary key hosts match PROVIDERS.
     const repoPlugins = path.resolve(import.meta.dirname, "../plugins");
     const published = new Set(marketPlugins(repoPlugins));
     const excluded = excludedFromBundle(repoPlugins);
-    expect(SEEDED_PROVIDER_PLUGINS.size).toBe(11);
+    expect(SEEDED_PROVIDER_PLUGINS.size).toBe(12);
     for (const provider of PROVIDERS) {
       if (!provider.plugin) continue;
       expect(published.has(provider.plugin.name), `${provider.plugin.name} in market.json`).toBe(true);
@@ -2791,6 +2959,188 @@ describe("the Xiaohongshu plugin", () => {
   });
 });
 
+describe("the Bilibili Toy plugin", () => {
+  let log: string;
+  let project: string;
+  let pluginDir: string;
+  const calls = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
+  const message = (text: string | RegExp) => ({ body: { message: typeof text === "string" ? text : expect.stringMatching(text) } });
+
+  /** Minimal 24-byte PNG header with arbitrary IHDR dimensions. */
+  const pngHeader = (width: number, height: number) => {
+    const buf = Buffer.alloc(24);
+    buf.writeUInt32BE(0x89504e47, 0);
+    buf.writeUInt32BE(0x0d0a1a0a, 4);
+    buf.writeUInt32BE(13, 8);
+    buf.write("IHDR", 12, "ascii");
+    buf.writeUInt32BE(width, 16);
+    buf.writeUInt32BE(height, 20);
+    return buf;
+  };
+
+  beforeEach(() => {
+    const fakeBin = writeProgram(path.join(home, "bin/toy"), path.resolve("test/fixtures/fake-toy.mjs"));
+    pluginDir = path.join(home, "bilibili-toy-plugin");
+    cpSync(path.resolve("plugins/bilibili-toy"), pluginDir, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(pluginDir, "omg-plugin.json"), "utf8"));
+    manifest.programs.toy.find = [fakeBin];
+    writeFileSync(path.join(pluginDir, "omg-plugin.json"), JSON.stringify(manifest));
+
+    project = path.join(home, "StarHopper");
+    mkdirSync(path.join(project, "assets"), { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(project, "index.html"),
+      '<!doctype html><script src="//s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js"></script><link rel="stylesheet" href="./style.css"><script src="./game.js"></script>',
+    );
+    writeFileSync(path.join(project, "style.css"), "body { background: url(./assets/sky.png); }");
+    writeFileSync(path.join(project, "game.js"), "if (window.toy?.available?.()) window.toy.getCloudStorage(['save']);");
+    writeFileSync(path.join(project, "game.js.map"), "{}");
+    writeFileSync(path.join(project, "assets/sky.png"), pngHeader(256, 256));
+    writeFileSync(path.join(project, "assets/raw.flac"), "FLAC");
+    writeFileSync(path.join(project, "assets/icon.png"), pngHeader(128, 128));
+
+    log = path.join(home, "toy.log");
+    process.env.FAKE_TOY_LOG = log;
+  });
+
+  afterEach(() => {
+    delete process.env.FAKE_TOY_LOG;
+    delete process.env.FAKE_TOY_FAIL;
+  });
+
+  test("packs and validates offline even without toy CLI, rejecting white-screen and size violations", async () => {
+    // Strip the toy binary lookup to verify offline pack works without `toy` installed.
+    const offlinePlugin = path.join(home, "bilibili-toy-offline");
+    cpSync(path.resolve("plugins/bilibili-toy"), offlinePlugin, { recursive: true });
+    const manifest = JSON.parse(readFileSync(path.join(offlinePlugin, "omg-plugin.json"), "utf8"));
+    manifest.programs.toy.find = [path.join(home, "missing/toy")];
+    writeFileSync(path.join(offlinePlugin, "omg-plugin.json"), JSON.stringify(manifest));
+
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: offlinePlugin }, { yes: true });
+
+    const st = await client(project).run("bilibili_toy_status", {});
+    expect(st.text).toContain("There's no `toy` CLI");
+    expect(st.text).toContain("Offline packing still works");
+
+    // Valid project packs cleanly: strips .map and skips .flac, keeps protocol-relative toy-sdk.js.
+    const packed = await client(project).run("bilibili_toy_pack", {});
+    expect(packed.text).toMatch(/^Packed 5 files into \.ohmygame\/build\/bilibili-toy\.zip/);
+    expect(packed.text).toContain("assets/raw.flac: skipped");
+    expect(packed.text).toContain("307044");
+    const out = path.join(home, "toy-unpacked");
+    const unpacked = await unzip(readFileSync(path.join(project, ".ohmygame/build/bilibili-toy.zip")), out, { maxFiles: 100, maxBytes: 1_000_000 });
+    expect(unpacked.sort()).toEqual(["assets/icon.png", "assets/sky.png", "game.js", "index.html", "style.css"]);
+
+    // Root-absolute asset paths and >= 10000 px images are rejected and remove any stale zip.
+    writeFileSync(path.join(project, "index.html"), '<!doctype html><script src="/assets/app.js"></script><link rel="stylesheet" href="./style.css">');
+    writeFileSync(path.join(project, "style.css"), "body { background: url(/img/bg.png); }");
+    writeFileSync(path.join(project, "assets/sky.png"), pngHeader(10000, 64));
+    await expect(client(project).run("bilibili_toy_pack", {})).rejects.toMatchObject({
+      body: {
+        message: expect.stringMatching(/10000x64 px[\s\S]*root-absolute asset "\/assets\/app\.js"[\s\S]*root-absolute URL "\/img\/bg\.png"/),
+      },
+    });
+    expect(existsSync(path.join(project, ".ohmygame/build/bilibili-toy.zip"))).toBe(false);
+
+    // index.html > 1 MB uncompressed is rejected (error 307000).
+    writeFileSync(path.join(project, "assets/sky.png"), pngHeader(256, 256));
+    writeFileSync(path.join(project, "style.css"), "body {}");
+    writeFileSync(path.join(project, "index.html"), `<!doctype html><p>${"a".repeat(1024 * 1024 + 32)}</p>`);
+    await expect(client(project).run("bilibili_toy_pack", {})).rejects.toMatchObject(message(/limit 1 MB, error 307000/));
+
+    // Unguarded window.toy emits a warning without blocking pack.
+    writeFileSync(path.join(project, "index.html"), '<!doctype html><script src="./game.js"></script>');
+    writeFileSync(path.join(project, "game.js"), "window.toy.getUserProfile();");
+    const warned = await client(project).run("bilibili_toy_pack", {});
+    expect(warned.text).toContain("without checking window.toy?.available?.()");
+  });
+
+  test("enforces preview fingerprint before publish/update, handles tri-state flags, video bind, stats, and auth errors", async () => {
+    engine = await startEngine({ home, modules: [projectModule(), pluginsModule()] });
+    await client().run("plugin_add", { source: pluginDir }, { yes: true });
+
+    const st = await client(project).run("bilibili_toy_status", {});
+    expect(st.text).toContain("toy v0.9.0 (fake)");
+    expect(st.text).toContain("signed in (TestUP)");
+
+    // Publishing is public (requires confirmation) and refuses without a matching preview.
+    await expect(client(project).run("bilibili_toy_publish", { title: "Star Hopper", slug: "demo-toy", category: "GAME" })).rejects.toBeInstanceOf(ConfirmRequired);
+    await expect(client(project).run("bilibili_toy_publish", { title: "Star Hopper", slug: "demo-toy", category: "GAME" }, { yes: true })).rejects.toMatchObject(
+      message(/Package does not match the last preview/),
+    );
+
+    // Icon format/dimension limits and password visibility requirements are validated before upload.
+    writeFileSync(path.join(project, "assets/big-icon.png"), pngHeader(2048, 2048));
+    await expect(client(project).run("bilibili_toy_preview", { icon: "assets/big-icon.png" })).rejects.toMatchObject(message(/limit 1024x1024 px/));
+    await expect(client(project).run("bilibili_toy_preview", { icon: "style.css" })).rejects.toMatchObject(message(/must be a PNG or JPEG/));
+    await expect(client(project).run("bilibili_toy_preview", { visibility: "password" })).rejects.toMatchObject(message(/--access-password is required/));
+
+    // Preview uploads without --yes and records the package fingerprint.
+    const prev = await client(project).run("bilibili_toy_preview", { title: "Star Hopper", slug: "demo-toy", category: "GAME", icon: "assets/icon.png" });
+    expect(prev.text).toContain("Preview ready: https://www.bilibili.com/toy/preview/demo-toy?token=abc");
+    expect(calls().at(-1)).toContain("--slug demo-toy");
+    expect(calls().at(-1)).not.toContain("--yes");
+
+    // Editing a file after preview invalidates the fingerprint and blocks publish.
+    writeFileSync(path.join(project, "game.js"), "console.log('edited after preview');");
+    await expect(
+      client(project).run("bilibili_toy_publish", { title: "Star Hopper", slug: "demo-toy", category: "GAME", icon: "assets/icon.png" }, { yes: true }),
+    ).rejects.toMatchObject(message(/Package does not match the last preview/));
+
+    // Fresh preview followed by publish succeeds and links Toy #9001 in .ohmygame/bilibili-toy.json.
+    await client(project).run("bilibili_toy_preview", { title: "Star Hopper", slug: "demo-toy", category: "GAME", icon: "assets/icon.png" });
+    const pub = await client(project).run(
+      "bilibili_toy_publish",
+      { title: "Star Hopper", slug: "demo-toy", category: "GAME", visibility: "public", watermark: true, icon: "assets/icon.png" },
+      { yes: true },
+    );
+    expect(pub.text).toContain("Submitted new Bilibili Toy #9001 (slug: demo-toy) for review.");
+    expect(calls().at(-1)).toContain("--watermark");
+    expect(calls().at(-1)).toContain("--yes");
+
+    // Second publish refuses to duplicate an already-linked Toy unless --force-new is given.
+    await expect(client(project).run("bilibili_toy_publish", { title: "Star Hopper" }, { yes: true })).rejects.toMatchObject(
+      message(/already linked to Bilibili Toy #9001/),
+    );
+
+    // Package update requires a fresh update preview for Toy #9001 first.
+    await expect(client(project).run("bilibili_toy_update", {}, { yes: true })).rejects.toMatchObject(message(/Package does not match the last preview for Toy #9001/));
+    const updPrev = await client(project).run("bilibili_toy_preview", {});
+    expect(updPrev.text).toContain("https://www.bilibili.com/toy/preview/update-9001?token=def");
+    const upd = await client(project).run("bilibili_toy_update", { watermark: false, appOnly: false, activity: "" }, { yes: true });
+    expect(upd.text).toContain("Submitted update for Bilibili Toy #9001.");
+    expect(calls().at(-1)).toContain("--watermark=false");
+    expect(calls().at(-1)).toContain("--app-only=false");
+    expect(calls().at(-1)).toContain("--activity=");
+
+    // Metadata-only update skips package preview and rejects empty metadata.
+    await expect(client(project).run("bilibili_toy_update", { metadataOnly: true }, { yes: true })).rejects.toMatchObject(message(/Pass at least one metadata field/));
+    const metaUpd = await client(project).run("bilibili_toy_update", { metadataOnly: true, title: "Star Hopper DX" }, { yes: true });
+    expect(metaUpd.text).toContain("Submitted metadata update for Bilibili Toy #9001.");
+    expect(calls().at(-1)).toBe("update 9001 --title Star Hopper DX --yes --json");
+
+    // Read-only queries and video bind/unbind default to linked Toy #9001.
+    expect((await client(project).run("bilibili_toy_list", {})).text).toContain("#9001 Star Hopper (demo-toy) [published]");
+    expect((await client(project).run("bilibili_toy_review", {})).text).toContain("审核中");
+    expect((await client(project).run("bilibili_toy_stats", { days: 7 })).text).toContain('"pv": 420');
+    expect((await client(project).run("bilibili_toy_stats", { from: "2026-12-01", to: "2026-12-07" })).text).toContain('"pv": 420');
+    expect(calls().at(-1)).toBe("stats 9001 --start 2026-12-01 --end 2026-12-07 --json");
+    expect((await client().run("plugin_check", { folder: path.resolve("plugins/bilibili-toy") })).text).toContain("bilibili-toy");
+    expect((await client(project).run("bilibili_toy_videos", { mine: true, keyword: "Devlog" })).text).toContain("BV1xx411c7QG");
+    await expect(client(project).run("bilibili_toy_bind", { video: "BV1xx411c7QG" })).rejects.toBeInstanceOf(ConfirmRequired);
+    expect((await client(project).run("bilibili_toy_bind", { video: "BV1xx411c7QG" }, { yes: true })).text).toContain("Bound video BV1xx411c7QG to Bilibili Toy #9001.");
+    expect((await client(project).run("bilibili_toy_bind", { video: "BV1xx411c7QG", unbind: true }, { yes: true })).text).toContain(
+      "Unbound video BV1xx411c7QG from Bilibili Toy #9001.",
+    );
+
+    // Expired session surfaces actionable toy login instructions.
+    process.env.FAKE_TOY_FAIL = "login";
+    await expect(client(project).run("bilibili_toy_list", {})).rejects.toMatchObject(message(/^Sign in once in a terminal: `toy login`\./));
+  });
+});
+
 describe("the Aseprite plugin", () => {
   const PATH = process.env.PATH;
   let log: string;
@@ -3599,6 +3949,51 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(bal.requests[0]!.url).toBe("https://api.hyper3d.com/api/v2/check_balance");
     expect(bal.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
     expect(bal.result).toEqual({ text: "Hyper3D balance: 4.5 credits", data: { balance: 4.5 } });
+  });
+
+  test("Voxa3D submits with a stable Idempotency-Key, downloads GLB without the API key, enforces size/magic guards, and handles rigging", async () => {
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]);
+    const scheme = ["https", "://"].join("");
+    const voxaApi = `${scheme}${["voxa3d", "ai"].join(".")}/openapi/v1`;
+    const cdnGlb = `${scheme}${["files", "example", "com"].join(".")}/vx-1.glb`;
+    let downloadAuth: string | null = "unset";
+    let submitIdempotencyKey: string | null = null;
+    const made = await sent("voxa3d", "model", { prompt: "brass lantern", texture: false }, (url, init) => {
+      const headers = new Headers(init.headers);
+      if (url === `${voxaApi}/text-to-3d`) {
+        submitIdempotencyKey = headers.get("idempotency-key");
+        return json({ id: "vx-1" });
+      }
+      if (url === `${voxaApi}/tasks/vx-1?wait=20`) {
+        return json({ status: "SUCCEEDED", model_id: "mdl-1", model_urls: { glb: cdnGlb } });
+      }
+      downloadAuth = headers.get("authorization");
+      return new Response(glbBytes);
+    });
+    expect(made.failed).toBeUndefined();
+    expect(submitIdempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(downloadAuth).toBeNull();
+    expect(made.requests[0]).toEqual({ url: `${voxaApi}/text-to-3d`, method: "POST", body: { prompt: "brass lantern", mode: "mesh" } });
+    expect(made.saved[0]).toMatch(/^voxa3d-mesh-\d+\.glb$/);
+    expect(made.result).toEqual({ text: "Made it with Voxa3D (mesh):", data: { mode: "mesh", task: "vx-1", modelId: "mdl-1" } });
+
+    // Oversized GLB Content-Length is rejected before buffering, and rig without GLB requires model_id.
+    const huge = await sent("voxa3d", "remesh", { modelId: "mdl-1", targetFaces: 2000 }, (url) => {
+      if (url.endsWith("/remesh")) return json({ id: "vx-rm" });
+      if (url.includes("/tasks/vx-rm")) return json({ status: "SUCCEEDED", result: { model_id: "mdl-2", model_url: cdnGlb } });
+      return new Response(glbBytes, { headers: { "content-length": String(250 * 1024 * 1024) } });
+    });
+    expect(huge.failed).toContain("exceeds the 200 MB download limit");
+
+    const riggedIdOnly = await sent("voxa3d", "rig", { modelId: "mdl-1" }, (url) =>
+      url.endsWith("/rigging") ? json({ id: "vx-rig" }) : json({ status: "SUCCEEDED", result: { model_id: "mdl-rigged" } }),
+    );
+    expect(riggedIdOnly.failed).toBeUndefined();
+    expect(riggedIdOnly.result).toEqual({ text: "Rigged with Voxa3D (modelId: mdl-rigged)", data: { task: "vx-rig", modelId: "mdl-rigged" } });
+    const riggedEmpty = await sent("voxa3d", "rig", { modelId: "mdl-1" }, (url) =>
+      url.endsWith("/rigging") ? json({ id: "vx-rig2" }) : json({ status: "SUCCEEDED", result: {} }),
+    );
+    expect(riggedEmpty.failed).toContain("without a rigged model_id or GLB");
   });
 
   test("MiniMax sends the prompt and frames as content, follows the task and downloads the video", async () => {
@@ -5798,6 +6193,17 @@ export default [
       expect(repo.releases[0]!.assets).toHaveLength(1);
       expect(repo.releases[0]!.assets[0]!.state).toBe("uploaded");
       expect(repo.releases[0]!.assets[0]!.bytes.length).toBeGreaterThan(0);
+
+      // Resuming an unfinished draft release restores a missing topic, uploads the archive, and publishes it.
+      repo.topics = [];
+      repo.releases.push({ tag: "v0.2.0", commit: repo.head, draft: true, assets: [] });
+      const recoverManifest = path.join(home, "recover", "omg-plugin.json");
+      writeFileSync(recoverManifest, JSON.stringify({ ...JSON.parse(readFileSync(recoverManifest, "utf8")), version: "0.2.0" }));
+      const resumedDraft = await client(home).run("plugin_publish", { folder: "recover" }, { yes: true });
+      expect(resumedDraft.data).toMatchObject({ id: "octo/recover", tag: "v0.2.0", asset: "recover-0.2.0.tar.gz" });
+      expect(repo.topics).toEqual(["ohmygame-plugin"]);
+      expect(repo.releases[1]!.draft).toBe(false);
+      expect(repo.releases[1]!.assets.map((asset) => asset.name)).toEqual(["recover-0.2.0.tar.gz"]);
     } finally {
       delete process.env.OMG_GITHUB_API;
       delete process.env.OMG_GITHUB_LOGIN;

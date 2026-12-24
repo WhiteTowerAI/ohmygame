@@ -1939,6 +1939,9 @@ fn make_main(app: &AppHandle, address: Result<Url, StartupError>) -> tauri::Resu
         }
         WindowEvent::Focused(true) => {
             ensure_engine_on_focus(tracked.app_handle());
+            if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
+                let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
+            }
         }
         WindowEvent::Destroyed => {
             MAIN_LOADED.store(false, Ordering::Relaxed);
@@ -2119,6 +2122,9 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                         window.on_window_event(move |event| match event {
                             WindowEvent::Focused(true) => {
                                 ensure_engine_on_focus(tracked.app_handle());
+                                if let Some(page) = tracked.app_handle().get_webview(tracked.label()) {
+                                    let _ = page.eval("dispatchEvent(new Event('omg-window-focus'))");
+                                }
                             }
                             WindowEvent::Destroyed => {
                                 clear_crash_history(tracked.label());
@@ -2144,6 +2150,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                     MAIN_LOADED.store(false, Ordering::Relaxed);
                 }
                 game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
+                update_webview_badge(window.app_handle(), window.label(), None);
             }
             if matches!(payload.event(), PageLoadEvent::Finished) {
                 // The page tells the shell its appearance once it knows the shell is there (appearance.ts).
@@ -2166,7 +2173,7 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                 });
             }
         });
-    title_bar(builder, label)
+    title_bar(builder, label).initialization_script(include_str!("context-menu.js"))
 }
 
 /// On macOS, as OhMyGame's window: no title bar of its own; the page's top row (42px) is it, with the window's controls
@@ -2397,6 +2404,8 @@ fn build_menu(app: &AppHandle, zh: bool) -> tauri::Result<Menu<tauri::Wry>> {
             #[cfg(target_os = "macos")]
             &MenuItem::with_id(app, "check-updates", say("Check for Updates…", "检查更新…"), true, None::<&str>)?,
             #[cfg(target_os = "macos")]
+            &MenuItem::with_id(app, "whats-new", say("What's New…", "更新日志…"), true, None::<&str>)?,
+            #[cfg(target_os = "macos")]
             &MenuItem::with_id(app, "install-cli", say("Install omg Command…", "安装 omg 命令…"), mac_install::bundled_cli().is_some(), None::<&str>)?,
             &separator()?,
             &item("settings", "Settings…", "设置…", "CmdOrCtrl+,")?,
@@ -2526,6 +2535,7 @@ fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
         "install-cli" => return mac_install::install_cli(app),
         "settings" => return navigate_or_queue(app, "/settings"),
         "check-updates" => return navigate_or_queue(app, "/settings/about?check=1"),
+        "whats-new" => return navigate_or_queue(app, "/settings/about?notes=1"),
         "quit" => return app.exit(0),
         _ => {}
     }

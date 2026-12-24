@@ -16,10 +16,10 @@ import { language, t } from "../i18n.ts";
 import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { useListPage } from "../list-window.tsx";
-import { COMMUNITY_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
+import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
 import { nativeGame, useGameWindow, useNativeGame } from "../native-game.tsx";
 import { pathName } from "../paths.ts";
-import { follow, PageFrame, projectPath, useProjects } from "../shell.tsx";
+import { follow, projectPath, useProjects } from "../shell.tsx";
 import { Badge, Button, Dialog, DropdownMenu, Empty, Field, FilterChips, IconButton, Input, type MenuEntry, SearchInput, Select, Skeleton, Textarea, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
 import { GameLoader } from "./community-loader.tsx";
@@ -303,9 +303,8 @@ export function Community() {
   }, [expandFull, key]);
 
   return (
-    <PageFrame active="community">
-      <div className="community-page-body page-wide">
-        <section ref={section} className="community-section community-list" aria-labelledby="community-heading">
+    <div className="community-page-body page-wide">
+      <section ref={section} className="community-section community-list" aria-labelledby="community-heading">
           {/* The sidebar names the page; the filters start it. */}
           <h1 id="community-heading" className="visually-hidden">
             {t("sidebar.community")}
@@ -367,7 +366,6 @@ export function Community() {
           )}
         </section>
       </div>
-    </PageFrame>
   );
 }
 
@@ -447,7 +445,9 @@ function GameCard({
   return (
     <article className="community-card">
       {game.coverUrl && !broken ? (
-        <img className="community-card-cover" src={game.coverUrl} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+        <span className="community-card-cover" aria-hidden="true">
+          <img src={game.coverUrl} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
+        </span>
       ) : (
         <span className="community-card-cover is-empty" aria-hidden="true">
           <Gamepad2 size={28} />
@@ -605,10 +605,9 @@ export function CommunityCreator({ id }: { id: string }) {
   const shown = creator ? filtered(creator.games, filters) : [];
   const page = useListPage(shown.length);
   return (
-    <PageFrame active="community">
-      <div className="community-page-body page-wide">
-        <Back
-          actions={
+    <div className="community-page-body page-wide">
+      <Back
+        actions={
             <IconButton label={t("common.refresh")} disabled={loading} onClick={() => setAttempt((value) => value + 1)}>
               <RefreshCw size="sm" className={loading ? "spin" : undefined} />
             </IconButton>
@@ -678,7 +677,6 @@ export function CommunityCreator({ id }: { id: string }) {
           </>
         )}
       </div>
-    </PageFrame>
   );
 }
 
@@ -1044,9 +1042,8 @@ export function CommunityGame({ id }: { id: string }) {
   }
 
   return (
-    <PageFrame active="community">
-      <div className="community-page-body community-game-page">
-        <Back />
+    <div className="community-page-body community-game-page">
+      <Back />
         {failed && !game ? (
           <State tone={failed.missing ? undefined : "error"} icon={<Gamepad2 size="md" />} action={failed.missing ? undefined : <Button onClick={() => setAttempt((value) => value + 1)}>{t("common.retry")}</Button>}>
             {failed.missing ? t("community.gameMissing") : failed.message}
@@ -1076,7 +1073,7 @@ export function CommunityGame({ id }: { id: string }) {
                     onLoad={() => setLoaded(game.playUrl)}
                     // A published game may open the OhMyGame sign-in popup, and save and copy what players make.
                     sandbox={GAME_IFRAME_SANDBOX}
-                    allow={COMMUNITY_IFRAME_ALLOW}
+                    allow={GAME_IFRAME_ALLOW}
                     referrerPolicy="no-referrer"
                   />
                 ) : null}
@@ -1151,7 +1148,6 @@ export function CommunityGame({ id }: { id: string }) {
           </div>
         )}
       </div>
-    </PageFrame>
   );
 }
 

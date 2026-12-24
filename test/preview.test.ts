@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, watch, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
@@ -9,15 +9,17 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
 import { browserModule } from "../packages/engine/src/browser/module.ts";
-import { serveFile, streamFile } from "../packages/engine/src/core/files.ts";
+import { isClientDisconnect, serveFile, streamFile } from "../packages/engine/src/core/files.ts";
 import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
+import { UiChoices } from "../packages/engine/src/core/ui.ts";
 import { closeBrowser, launchBrowser, playwrightProxy } from "../packages/engine/src/preview/browser.ts";
 import { isConsoleError, listPlaytests, parseSteps, play, trackPageNavigations } from "../packages/engine/src/preview/play.ts";
 import { checkDocs } from "../scripts/check-docs.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
-import { projectFiles } from "../packages/engine/src/project/contents.ts";
+import { isPreviewSourceFile, projectFiles } from "../packages/engine/src/project/contents.ts";
 import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
+import { webBuildFresh } from "../packages/engine/src/project/web.ts";
 import { latestShot, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { CanvasWatch } from "../packages/engine/src/canvas/module.ts";
 import { ProjectWatch, RootWatchRegistry } from "../packages/engine/src/project/watch.ts";
@@ -71,7 +73,15 @@ describe("preview", () => {
     const { url, root } = data as { url: string; root: string };
     expect(root).toBe(game);
     expect(url).toMatch(/^http:\/\/localhost:\d+\/$/);
+    const port = new URL(url).port;
     expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/bridge.js"></script><h1>hi</h1>' });
+    // Dual-stack localhost: IPv4 loopback must answer directly, and IPv6 loopback too whenever the host supports ::1.
+    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    const probe = createServer();
+    const hasIpv6 = await new Promise<boolean>((resolve) => {
+      probe.once("error", () => resolve(false)).listen(0, "::1", () => probe.close(() => resolve(true)));
+    });
+    if (hasIpv6) expect((await fetch(`http://[::1]:${port}/`)).status).toBe(200);
     expect(await get(url, "/src/main.js")).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
     expect((await get(url, "/../secret.txt")).status).toBe(404);
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
@@ -1118,6 +1128,144 @@ describe("projects", () => {
     }
   });
 
+  test("streamFile uses live handle metadata, filters inbound disconnects without masking upstream errors, and handles Windows locks", async () => {
+    // isClientDisconnect requires inbound disconnect evidence when request/response are passed so upstream errors aren't masked.
+    expect(isClientDisconnect(Object.assign(new Error("Premature close"), { code: "ERR_STREAM_PREMATURE_CLOSE" }))).toBe(true);
+    expect(isClientDisconnect(Object.assign(new Error("Cannot pipe to a closed or destroyed stream"), { code: "ERR_STREAM_DESTROYED" }))).toBe(true);
+    expect(isClientDisconnect(new Error("aborted"), { destroyed: true, complete: false } as never)).toBe(true);
+    expect(
+      isClientDisconnect(
+        Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+        { destroyed: true, complete: true, aborted: false } as never,
+        { destroyed: false, writableEnded: false, closed: false } as never,
+      ),
+    ).toBe(false);
+    expect(isClientDisconnect(Object.assign(new Error("EBUSY"), { code: "EBUSY" }))).toBe(false);
+    expect(isClientDisconnect(new Error("boom"))).toBe(false);
+
+    // Client disconnects mid-stream and aborted request bodies are never reported to onUnexpectedError,
+    // while an upstream ECONNRESET on a connected client IS still reported.
+    const bigFile = path.join(home, "big.bin");
+    writeFileSync(bigFile, Buffer.alloc(2 * 1024 * 1024, 0x61));
+    const resizedFile = path.join(home, "resized.bin");
+    writeFileSync(resizedFile, "hello");
+    const unexpected: unknown[] = [];
+    const routes = new Map([
+      ["big", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(bigFile, 2 * 1024 * 1024, "application/octet-stream", res, req)],
+      ["resized", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(resizedFile, 9999, "text/plain; charset=utf-8", res, req)],
+      ["upstream-reset", async () => { throw Object.assign(new Error("upstream reset"), { code: "ECONNRESET" }); }],
+    ]);
+    const srv = createEngineServer({
+      catalog: new EntryCatalog("0.0.0-test"),
+      jobs: new Jobs(new EventLog()),
+      events: new EventLog(),
+      token: "tok",
+      home,
+      ui: new UiChoices(home),
+      routes,
+      onUnexpectedError: (cause) => unexpected.push(cause),
+    });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port } = srv.address() as { port: number };
+      // Live handle.stat() wins over stale caller-supplied size (both 200 and 206 Range).
+      const fullRes = await fetch(`http://127.0.0.1:${port}/v1/resized`, { headers: { authorization: "Bearer tok" } });
+      expect(fullRes.status).toBe(200);
+      expect(fullRes.headers.get("content-length")).toBe("5");
+      expect(await fullRes.text()).toBe("hello");
+      const rangeRes = await fetch(`http://127.0.0.1:${port}/v1/resized`, { headers: { authorization: "Bearer tok", range: "bytes=1-3" } });
+      expect(rangeRes.status).toBe(206);
+      expect(rangeRes.headers.get("content-range")).toBe("bytes 1-3/5");
+      expect(await rangeRes.text()).toBe("ell");
+
+      // 1. Abort mid-stream while downloading big.bin.
+      await new Promise<void>((resolve) => {
+        const req = httpRequest({ hostname: "127.0.0.1", port, path: "/v1/big", headers: { authorization: "Bearer tok" } }, (res) => {
+          res.once("data", () => {
+            req.destroy();
+            resolve();
+          });
+        });
+        req.on("error", () => resolve());
+        req.end();
+      });
+      // 2. Abort mid-body on PUT /v1/ui (enters readBody -> triggers abortIncoming).
+      await new Promise<void>((resolve) => {
+        const req = httpRequest({ hostname: "127.0.0.1", port, method: "PUT", path: "/v1/ui", headers: { authorization: "Bearer tok", "content-length": "1000" } });
+        req.on("error", () => resolve());
+        req.write("{");
+        setTimeout(() => {
+          req.destroy();
+          resolve();
+        }, 20);
+      });
+      await delay(80);
+      expect(unexpected).toEqual([]);
+
+      // 3. Upstream ECONNRESET while the inbound client stays connected returns 500 AND reports to onUnexpectedError.
+      const upstreamRes = await fetch(`http://127.0.0.1:${port}/v1/upstream-reset`, { headers: { authorization: "Bearer tok" } });
+      expect(upstreamRes.status).toBe(500);
+      expect(unexpected).toHaveLength(1);
+      unexpected.length = 0;
+
+      // 4. Windows exclusive file locks: brief locks succeed via retry; prolonged locks return 503 instead of crashing/reporting.
+      if (process.platform === "win32") {
+        const lockedFile = path.join(home, "locked-asset.glb");
+        writeFileSync(lockedFile, "glb-payload");
+        const lockRoute = new Map([["asset", (_url: URL, res: ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(lockedFile, 11, "model/gltf-binary", res, req)]]);
+        const lockSrv = createEngineServer({
+          catalog: new EntryCatalog("0.0.0-test"),
+          jobs: new Jobs(new EventLog()),
+          events: new EventLog(),
+          token: "tok",
+          home,
+          routes: lockRoute,
+          onUnexpectedError: (cause) => unexpected.push(cause),
+        });
+        await new Promise<void>((resolve) => lockSrv.listen(0, "127.0.0.1", () => resolve()));
+        try {
+          const { port: lockPort } = lockSrv.address() as { port: number };
+          const holdLock = async (ms: number) => {
+            const child = spawn("powershell", ["-NoProfile", "-Command", `$f = [IO.File]::Open('${lockedFile}', 'Open', 'ReadWrite', 'None'); 'held'; Start-Sleep -Milliseconds ${ms}; $f.Close()`]);
+            const exited = new Promise<void>((done) => child.once("exit", () => done()));
+            await new Promise<void>((held, fail) => {
+              child.stdout.once("data", () => held());
+              child.once("exit", () => fail(new Error("lock holder exited before signaling")));
+            });
+            return { exited, kill: () => { if (child.exitCode === null) child.kill(); } };
+          };
+          // Brief exclusive lock (200ms) -> retried and served with 200.
+          const shortHold = await holdLock(200);
+          try {
+            const okRes = await fetch(`http://127.0.0.1:${lockPort}/v1/asset`, { headers: { authorization: "Bearer tok" } });
+            expect(okRes.status).toBe(200);
+            expect(await okRes.text()).toBe("glb-payload");
+          } finally {
+            await shortHold.exited;
+          }
+
+          // Prolonged exclusive lock (1200ms) -> clean 503 with Retry-After, zero unexpected errors.
+          const longHold = await holdLock(1200);
+          try {
+            const busyRes = await fetch(`http://127.0.0.1:${lockPort}/v1/asset`, { headers: { authorization: "Bearer tok" } });
+            expect(busyRes.status).toBe(503);
+            expect(busyRes.headers.get("retry-after")).toBe("1");
+          } finally {
+            longHold.kill();
+            await longHold.exited;
+          }
+          expect(unexpected).toEqual([]);
+        } finally {
+          lockSrv.closeAllConnections();
+          await new Promise<void>((resolve) => lockSrv.close(() => resolve()));
+        }
+      }
+    } finally {
+      srv.closeAllConnections();
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
   test("projectFiles parallel scan preserves deterministic sorted BFS order, exclusions, symlinks, and truncation cap", async () => {
     const root = path.join(home, "parallel-scan");
     mkdirSync(root, { recursive: true });
@@ -1299,35 +1447,126 @@ describe("projects", () => {
   });
 });
 
-test("preview.changed says which of a previewed game's files changed, not the engine's own", async () => {
+test("preview.changed says which of a previewed game's files changed, not the engine's own or non-game docs", async () => {
+  // Pre-create a custom-folder text file that will be designated as `design` after the watcher starts.
+  mkdirSync(path.join(game, "specs"), { recursive: true });
+  writeFileSync(path.join(game, "specs", "test-plan.txt"), "v1\n");
   await client().run("preview", {});
   const events: PreviewChangedEvent[] = [];
+  const projectEvents: ProjectChangedEvent[] = [];
   const controller = new AbortController();
   const listening = (async () => {
     try {
-      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) {
+        if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+        else if (event.type === "project.changed") projectEvents.push(event.data as ProjectChangedEvent);
+      }
     } catch {
       // Aborted.
     }
   })();
+  // Register ProjectWatch too so we verify doc edits still refresh Design/Code (`project.changed`) while keeping the game quiet.
+  await client().run("project_files", {});
   // macOS replays the setup's writes to a new watcher; those aren't this test's.
   await delay(600);
   events.length = 0;
+  projectEvents.length = 0;
   mkdirSync(path.join(game, ".ohmygame", "playtest"), { recursive: true });
   writeFileSync(path.join(game, ".ohmygame", "playtest", "1.png"), "x");
   mkdirSync(path.join(game, "build"), { recursive: true });
   mkdirSync(path.join(game, "out"), { recursive: true });
   writeFileSync(path.join(game, "build", "index.html"), "<h1>build</h1>");
   writeFileSync(path.join(game, "out", "index.html"), "<h1>out</h1>");
+  // Non-code docs, design notes, project settings, dotfiles, and dynamic `design` targets must not reload the game preview.
+  await client().run("file_write", { path: "docs/design.md", content: "# Game Design\n" });
+  writeFileSync(path.join(game, "docs", "playtest.txt"), "boss feels too fast\n");
+  writeFileSync(path.join(game, "README.md"), "# Readme\n");
+  mkdirSync(path.join(game, "notes"), { recursive: true });
+  writeFileSync(path.join(game, "notes", "playtest.md"), "# Playtest notes\n");
+  writeFileSync(path.join(game, "notes.txt"), "check jump height\n");
+  mkdirSync(path.join(game, ".agents", "skills", "demo"), { recursive: true });
+  writeFileSync(path.join(game, ".agents", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: demo\n---\n");
+  await client().run("project_title", { title: "Renamed Live" });
+  await client().run("project_design", { path: "specs/test-plan.txt" });
+  // Wait for ohmygame.json change to refresh the watcher's cached design path, then edit the custom design file.
+  await delay(200);
+  await client().run("file_write", { path: "specs/test-plan.txt", content: "v2\n" });
   await delay(700);
   expect(events).toEqual([]);
+  expect(projectEvents.flatMap((event) => event.files)).toContain("docs/design.md");
+  // Actual game code and runtime subfolder assets still trigger preview.changed.
+  mkdirSync(path.join(game, "data"), { recursive: true });
+  writeFileSync(path.join(game, "data", "words.txt"), "apple\n");
   writeFileSync(path.join(game, "src", "main.js"), "console.log(2)");
   writeFileSync(path.join(game, "index.html"), "<h1>bye</h1>");
   for (let tries = 0; tries < 300 && !events.length; tries++) await delay(10);
   await delay(100);
-  expect(events).toEqual([{ project: game, files: ["index.html", "src/main.js"] }]);
+  expect(events).toEqual([{ project: game, files: ["data/words.txt", "index.html", "src/main.js"] }]);
   controller.abort();
   await listening;
+});
+
+test("isPreviewSourceFile and webBuildFresh ignore non-game docs, metadata, and caches while tracking game files", async () => {
+  const caches = new Set(["Library", "Temp"]);
+  const opts = { caches, design: "specs/test-plan.txt", buildFolder: "dist" };
+  for (const ignored of [
+    "ohmygame.json",
+    "OHMYGAME.JSON",
+    "README.md",
+    "AGENTS.md",
+    "docs/design.md",
+    "DOCS\\playtest.txt",
+    "notes/playtest.md",
+    "guides/Combat.MARKDOWN",
+    "notes.txt",
+    "TODO.TXT",
+    "specs/test-plan.txt",
+    "specs\\TEST-PLAN.TXT",
+    ".ohmygame/playtest/1.png",
+    ".agents/skills/foo/SKILL.md",
+    "assets/.DS_Store",
+    "src/._main.js",
+    "sub/node_modules/pkg/index.js",
+    "dist/index.html",
+    "build/app.js",
+    "out/game.js",
+    "Library/Artifacts/blob.bin",
+    "src/main.js.1234.tmp",
+    "src/main.js.swp",
+    "builds.log",
+    "docs",
+  ]) {
+    expect(isPreviewSourceFile(ignored, opts), ignored).toBe(false);
+  }
+  for (const included of ["index.html", "src/main.js", "src\\game.ts", "assets/ship.png", "data/words.txt", "levels/level1.txt", "package.json"]) {
+    expect(isPreviewSourceFile(included, opts), included).toBe(true);
+  }
+
+  // webBuildFresh stays true when only non-game docs or ohmygame.json are newer than the build output.
+  const built = path.join(home, "fresh-docs-game");
+  mkdirSync(path.join(built, "src"), { recursive: true });
+  mkdirSync(path.join(built, "dist"), { recursive: true });
+  mkdirSync(path.join(built, "docs"), { recursive: true });
+  mkdirSync(path.join(built, "notes"), { recursive: true });
+  mkdirSync(path.join(built, "specs"), { recursive: true });
+  writeFileSync(path.join(built, "ohmygame.json"), JSON.stringify({ design: "specs/gdd.txt" }));
+  writeFileSync(path.join(built, "src", "main.js"), "console.log(1)\n");
+  writeFileSync(path.join(built, "dist", "index.html"), "<h1>built</h1>");
+  const past = new Date(Date.now() - 10_000);
+  const builtAt = new Date(Date.now() - 5_000);
+  utimesSync(path.join(built, "src", "main.js"), past, past);
+  utimesSync(path.join(built, "dist", "index.html"), builtAt, builtAt);
+  writeFileSync(path.join(built, "docs", "design.md"), "# Design\n");
+  writeFileSync(path.join(built, "docs", "notes.txt"), "playtest note\n");
+  writeFileSync(path.join(built, "README.md"), "# Readme\n");
+  writeFileSync(path.join(built, "notes", "playtest.md"), "# Notes\n");
+  writeFileSync(path.join(built, "notes.txt"), "todo\n");
+  writeFileSync(path.join(built, "specs", "gdd.txt"), "custom design\n");
+  expect(await webBuildFresh(built, { folder: path.join(built, "dist") })).toBe(true);
+
+  // Editing an actual source file or nested runtime text asset marks the build stale.
+  writeFileSync(path.join(built, "src", "main.js"), "console.log(2)\n");
+  expect(await webBuildFresh(built, { folder: path.join(built, "dist") })).toBe(false);
 });
 
 test("project.changed reports .ohmygame/media/ and game files without reloading preview, and works without a preview", async () => {
@@ -2133,6 +2372,198 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     });
     expect((failed.data as { stoppedAt?: string }).stoppedAt).toContain('expected #status to contain "Wrong"');
     await expect(client(qaGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
+  }, 60_000);
+
+  test("browser file chooser captures single, multiple, and directory uploads safely and rejects arbitrary paths", async () => {
+    const uploadSite = createServer((req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      if (req.url === "/other") {
+        res.end("<title>Other</title><p>Navigated away</p>");
+        return;
+      }
+      res.end(`<!doctype html><title>Upload Test</title>
+        <input id="single" type="file" accept=".zip,.txt" />
+        <button id="btn-single" onclick="document.getElementById('single').click()">Pick Single</button>
+        <input id="multi" type="file" multiple />
+        <button id="btn-multi" onclick="document.getElementById('multi').click()">Pick Multi</button>
+        <input id="dir" type="file" webkitdirectory />
+        <button id="btn-dir" onclick="document.getElementById('dir').click()">Pick Folder</button>
+        <button id="btn-read" onclick="readLater()">Read Selected</button>
+        <p id="out">none</p>
+        <script>
+          async function report(files) {
+            const list = [];
+            for (const f of files) list.push((f.webkitRelativePath || f.name) + ':' + await f.text());
+            document.getElementById('out').textContent = list.sort().join('|');
+          }
+          document.getElementById('single').addEventListener('change', (e) => report(e.target.files));
+          document.getElementById('multi').addEventListener('change', (e) => report(e.target.files));
+          document.getElementById('dir').addEventListener('change', (e) => report(e.target.files));
+          window.readLater = () => report(document.getElementById('single').files);
+        </script>`);
+    });
+    await new Promise<void>((resolve) => uploadSite.listen(0, "127.0.0.1", () => resolve()));
+    const { port } = uploadSite.address() as { port: number };
+    const siteUrl = `http://127.0.0.1:${port}/`;
+    const browserHome = path.join(home, "browser-upload-home");
+    const browserEngine = await startEngine({ home: browserHome, modules: [projectModule(), browserModule()] });
+    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
+    const stageFile = async (name: string, body: string): Promise<string> => {
+      const response = await fetch(`${browserEngine.url}/v1/uploads?${new URLSearchParams({ name })}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${browserEngine.token}` },
+        body,
+      });
+      expect(response.status).toBe(200);
+      const data = (await response.json()) as { path: string };
+      return data.path;
+    };
+    const waitChooser = async (): Promise<{ id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string }> => {
+      for (let i = 0; i < 40; i++) {
+        const state = (await browserClient.run("browser_state", {})).data as { fileChooser?: { id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string } };
+        if (state.fileChooser) return state.fileChooser;
+        await delay(50);
+      }
+      throw new Error("Timed out waiting for fileChooser");
+    };
+    try {
+      const opened = await browserClient.run("browser_open", { url: siteUrl, screenshot: true });
+      const openData = opened.data as { pageId: string; capture?: { format: string; previewFile: string } };
+      expect(openData.capture?.format).toBe("jpeg");
+      expect(existsSync(openData.capture!.previewFile)).toBe(true);
+
+      // 1. Single-file chooser triggered by button click.
+      const singleBtn = /button "Pick Single" \[ref=(e\d+)\]/.exec(opened.text)![1]!;
+      const clickedSingle = await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      expect(clickedSingle.text).toContain("File chooser open");
+      const fc1 = await waitChooser();
+      expect(fc1).toMatchObject({ pageId: openData.pageId, origin: `http://127.0.0.1:${port}`, multiple: false, directory: false, accept: ".zip,.txt" });
+
+      // Arbitrary host path (even with a UUID-shaped filename) is rejected by uploadsRoot containment AND never deleted.
+      await stageFile("init.txt", "init");
+      const untouchedFile = path.join(browserHome, "00000000-0000-4000-8000-000000000000.txt");
+      writeFileSync(untouchedFile, "secret");
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc1.id,
+          pageId: fc1.pageId,
+          uploads: [{ path: untouchedFile, name: "do-not-delete.txt" }],
+        }),
+      ).rejects.toThrow(/upload directory/i);
+      expect(existsSync(untouchedFile)).toBe(true);
+
+      // Re-open chooser (previous attempt claimed it), reject multi-file on single input without consuming chooser, then fulfill with one staged file.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fc2 = await waitChooser();
+      expect(fc2.id).not.toBe(fc1.id);
+      const stagedA = await stageFile("build.txt", "hello-single");
+      const stagedB = await stageFile("extra.txt", "extra");
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc2.id,
+          pageId: fc2.pageId,
+          uploads: [
+            { path: stagedA, name: "build.txt" },
+            { path: stagedB, name: "extra.txt" },
+          ],
+        }),
+      ).rejects.toThrow(/only one file/i);
+      // Fulfill legitimately; staged temp file is consumed immediately via FilePayload and delayed page reads still work.
+      const uploadedSingle = await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fc2.id,
+        pageId: fc2.pageId,
+        uploads: [{ path: stagedA, name: "build.txt", mimeType: "text/plain" }],
+      });
+      expect(uploadedSingle.text).toContain("Selected build.txt");
+      expect(existsSync(stagedA)).toBe(false);
+      // Second submission against the same chooserId fails with conflict.
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fc2.id,
+          pageId: fc2.pageId,
+          uploads: [{ path: stagedB, name: "extra.txt" }],
+        }),
+      ).rejects.toThrow(/no longer active/i);
+      const afterSingle = await browserClient.run("browser_look", {});
+      expect(afterSingle.text).toContain("build.txt:hello-single");
+      // Delayed read still sees the selected file even though stagedA was unlinked.
+      const readBtn = /button "Read Selected" \[ref=(e\d+)\]/.exec(afterSingle.text)![1]!;
+      const readLater = await browserClient.run("browser_act", { action: "click", ref: readBtn });
+      expect(readLater.text).toContain("build.txt:hello-single");
+
+      // 2. Cancel chooser dismisses engine state without wiping the previously selected file.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fcCancel = await waitChooser();
+      await browserClient.run("browser_input", { type: "cancelChooser", chooserId: fcCancel.id });
+      const stateAfterCancel = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
+      expect(stateAfterCancel.fileChooser).toBeUndefined();
+      const stillSelected = await browserClient.run("browser_act", { action: "click", ref: readBtn });
+      expect(stillSelected.text).toContain("build.txt:hello-single");
+
+      // 3. Multiple files upload.
+      const multiBtn = /button "Pick Multi" \[ref=(e\d+)\]/.exec(stillSelected.text)![1]!;
+      await browserClient.run("browser_act", { action: "click", ref: multiBtn });
+      const fcMulti = await waitChooser();
+      expect(fcMulti.multiple).toBe(true);
+      const m1 = await stageFile("cover.jpg", "jpg-bytes");
+      const m2 = await stageFile("icon.png", "png-bytes");
+      await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fcMulti.id,
+        pageId: fcMulti.pageId,
+        uploads: [
+          { path: m1, name: "cover.jpg", mimeType: "image/jpeg" },
+          { path: m2, name: "icon.png", mimeType: "image/png" },
+        ],
+      });
+      const afterMulti = await browserClient.run("browser_look", {});
+      expect(afterMulti.text).toContain("cover.jpg:jpg-bytes|icon.png:png-bytes");
+
+      // 4. Directory upload (webkitdirectory) preserves nested relative paths and cleans up on navigation.
+      const dirBtn = /button "Pick Folder" \[ref=(e\d+)\]/.exec(afterMulti.text)![1]!;
+      await browserClient.run("browser_act", { action: "click", ref: dirBtn });
+      const fcDir = await waitChooser();
+      expect(fcDir.directory).toBe(true);
+      const d1 = await stageFile("index.html", "<h1>hi</h1>");
+      const d2 = await stageFile("game.js", "console.log(1)");
+      await browserClient.run("browser_input", {
+        type: "upload",
+        chooserId: fcDir.id,
+        pageId: fcDir.pageId,
+        uploads: [
+          { path: d1, name: "index.html", relativePath: "dist/index.html" },
+          { path: d2, name: "game.js", relativePath: "dist/src/game.js" },
+        ],
+      });
+      const afterDir = await browserClient.run("browser_look", {});
+      expect(afterDir.text).toContain("dist/index.html:<h1>hi</h1>|dist/src/game.js:console.log(1)");
+      const stagedDirsBeforeNav = readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"));
+      expect(stagedDirsBeforeNav.length).toBe(1);
+
+      // 5. Navigating away invalidates any pending chooser and removes staged directory.
+      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
+      const fcNav = await waitChooser();
+      await browserClient.run("browser_open", { url: `${siteUrl}other` });
+      const stateAfterNav = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
+      expect(stateAfterNav.fileChooser).toBeUndefined();
+      for (let i = 0; i < 20 && readdirSync(path.join(browserHome, "uploads")).some((name) => name.startsWith("browser-")); i++) await delay(25);
+      expect(readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"))).toEqual([]);
+      await expect(
+        browserClient.run("browser_input", {
+          type: "upload",
+          chooserId: fcNav.id,
+          pageId: fcNav.pageId,
+          uploads: [{ path: stagedB, name: "extra.txt" }],
+        }),
+      ).rejects.toThrow(/no longer active/i);
+    } finally {
+      await browserEngine.close();
+      uploadSite.close();
+    }
   }, 60_000);
 
   test("serveFile preserves custom response headers on injected HTML and rewritten manifest responses", async () => {

@@ -15,6 +15,7 @@ import {
   InfoCircle,
   Spinner as SpinnerIcon,
   TriangleAlert,
+  X,
 } from "../icons.js";
 import { IconButton } from "./button.js";
 import { t } from "../i18n.js";
@@ -292,11 +293,13 @@ export function Alert({
   title,
   children,
   action,
+  onDismiss,
 }: {
   tone?: "info" | "success" | "danger";
   title: ReactNode;
   children?: ReactNode;
   action?: ReactNode;
+  onDismiss?: () => void;
 }) {
   const Icon =
     tone === "success"
@@ -315,6 +318,11 @@ export function Alert({
         {children ? <span>{children}</span> : null}
       </div>
       {action ? <span className="ui-alert-action">{action}</span> : null}
+      {onDismiss ? (
+        <IconButton size="sm" className="ui-alert-dismiss" label={t("common.close")} onClick={onDismiss}>
+          <X size="sm" />
+        </IconButton>
+      ) : null}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 // and its questions wait as cards anyone can answer, here or on another device. Everything comes from the chat
 // entries and the event stream; `omg chat` sees the same chat.
 import { EngineCallError, type EngineClient } from "@omg/client";
-import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type AgentLimit, type ChatAnswer, type ChatQuestionAnswers, type ChatChangedEvent, type ChatCommand, type ChatDeltaEvent, type ChatHelperEvent, type ChatItem, type ChatItemEvent, type ChatLater, type ChatLaterEvent, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatSummary, type JobState } from "@omg/protocol";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { useChoiceValue } from "../choices.ts";
@@ -11,9 +11,8 @@ import { keepPermissionChoice, readPermissionChoice } from "../preferences.ts";
 import { onNewEvents } from "../engine.ts";
 import { type FileDiff } from "../diff-view.tsx";
 import { t, type Words, wordsIn } from "../i18n.ts";
-import { ArrowDown, DangerCircle, ExternalLink, MessageSquarePlus } from "../icons.ts";
-import { CopyCommand } from "./parts.tsx";
-import { openSignIn } from "./account.tsx";
+import { ArrowDown, DangerCircle, MessageSquarePlus, RefreshCw } from "../icons.ts";
+import { AgentInstall, CopyCommand } from "./parts.tsx";
 import { Alert, Button, Empty, IconButton, Loading } from "../ui/index.ts";
 import { scrollMotion } from "../ui/motion.ts";
 import type { CanvasFocus } from "./canvas.tsx";
@@ -25,6 +24,21 @@ import { useTextPick } from "./text-pick.tsx";
 import { type Picks, type Asks, Composer } from "./chat-composer.tsx";
 import { chatDraftKey, deleteChatDraft, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
 import type { OpenFile } from "./project.tsx";
+
+/** True when the latest turn already carries a terminal error note (so the timeline must not duplicate it as a raw `failed` event). */
+export function hasTurnErrorNote(items: readonly ChatItem[], message?: string): boolean {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.kind === "user") return false;
+    if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) {
+      if (!message) return true;
+      const a = item.text.trim();
+      const b = message.trim();
+      if (!a || !b || a === b || a.includes(b) || b.includes(a)) return true;
+    }
+  }
+  return false;
+}
 
 interface Agent {
   name: string;
@@ -53,6 +67,18 @@ export interface ChatInstructions {
   own?: string;
   skills: string[];
   mcp: string[];
+}
+
+export type ChatExportScope = "all" | "messages" | "user" | "agent";
+
+/** `chat_export`'s data when returning content directly to a frontend. */
+export interface ChatExportData {
+  format: "markdown" | "json";
+  scope: ChatExportScope;
+  filename: string;
+  mimeType: string;
+  content: string;
+  bytes: number;
 }
 
 /** A plugin with commands or Skills, or a Skill, that `@name` in a message tells the agent about (the engine's `chat_send`). */
@@ -227,8 +253,10 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
       this.#removed.delete(item.id);
       this.#touched.set(item.id, this.#epoch);
     }
-    const nextRaw = upsert(this.#raw, item);
-    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, item) : this.#standIn;
+    const existing = item.kind === "tool" && item.status === "running" && !item.helperProgress ? this.#raw.find((each) => each.id === item.id) : undefined;
+    const preserved = existing?.kind === "tool" && existing.helperProgress ? { ...item, helperProgress: existing.helperProgress } : item;
+    const nextRaw = upsert(this.#raw, preserved);
+    const nextStandIn = this.#standIn && isClearRetry ? upsert(this.#standIn, preserved) : this.#standIn;
     if (nextRaw === this.#raw && nextStandIn === this.#standIn) return;
     this.#raw = nextRaw;
     this.#standIn = nextStandIn;
@@ -248,6 +276,53 @@ export class ChatItemsStoreImpl implements ChatItemsStore {
       changed = true;
     }
     if (changed) this.#commit(true);
+  }
+
+  clearHelperProgress(): void {
+    let changed = false;
+    const strip = (list: ChatItem[]) => {
+      let next = list;
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i]!;
+        if (item.kind === "tool" && item.helperProgress) {
+          if (next === list) next = [...list];
+          const { helperProgress: _dropped, ...rest } = item;
+          next[i] = rest;
+          changed = true;
+        }
+      }
+      return next;
+    };
+    this.#raw = strip(this.#raw);
+    if (this.#standIn) this.#standIn = strip(this.#standIn);
+    if (changed) this.#commit(false);
+  }
+
+  applyHelperProgress(event: ChatHelperEvent, activeChat: string | undefined): void {
+    if (event.chat !== activeChat) return;
+    let index = -1;
+    for (let i = this.#raw.length - 1; i >= 0; i--) {
+      if (this.#raw[i]!.id === event.item && this.#raw[i]!.kind === "tool") {
+        index = i;
+        break;
+      }
+    }
+    if (index === -1) return;
+    const item = this.#raw[index] as ChatItem & { kind: "tool" };
+    if (event.progress === null) {
+      if (!item.helperProgress) return;
+      const next = [...this.#raw];
+      const { helperProgress: _dropped, ...rest } = item;
+      next[index] = rest;
+      this.#raw = next;
+      this.#commit(false);
+      return;
+    }
+    if (item.status !== "running") return;
+    const next = [...this.#raw];
+    next[index] = { ...item, helperProgress: event.progress };
+    this.#raw = next;
+    this.#commit(false);
   }
 
   applyDeltas(batch: ChatDeltaEvent[], activeChat: string | undefined, onMissing: (chatId: string) => void): void {
@@ -422,11 +497,17 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       void client
         .job(jobId, 0)
         .then((result) => {
-          if (!result.ok && "error" in result) fail(new EngineCallError(result.error));
+          if (!result.ok && "error" in result) {
+            // Removing a message from the queue or cancelling a job is user-initiated, not an error.
+            if (result.error.code === "cancelled" || result.error.reason === "unqueued") return;
+            // Turn errors are already persisted as a terminal `note` item and rendered by `<TurnError>`.
+            if (hasTurnErrorNote(itemsStore.getSnapshot(), result.error.message)) return;
+            fail(new EngineCallError(result.error));
+          }
         })
         .catch(() => {});
     },
-    [client, fail],
+    [client, fail, itemsStore],
   );
   const syncSeq = useRef(0);
   const statusEpoch = useRef(0);
@@ -582,7 +663,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         return;
       }
       if (!event.type.startsWith("chat.")) return;
-      const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatQueueEvent | ChatLaterEvent;
+      const data = event.data as ChatStatusEvent | ChatItemEvent | ChatDeltaEvent | ChatHelperEvent | ChatQueueEvent | ChatLaterEvent;
       if (data.project !== root) return;
       if (event.type === "chat.changed") {
         flushDeltas();
@@ -632,7 +713,10 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           statusEpoch.current += 1;
           clearStarting();
           setStatus(next);
-          if (next === "idle" || next === "off") itemsStore.clearRetryingNotes();
+          if (next === "idle" || next === "off") {
+            itemsStore.clearRetryingNotes();
+            itemsStore.clearHelperProgress();
+          }
         }
         // A turn that ended may have found the agent signed out: what it needs is asked again.
         if (next === "idle") void loadList().catch(() => {});
@@ -656,7 +740,16 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
           });
           return changed ? updated : list;
         });
-        if (data.chat === currentRef.current) itemsStore.upsert(item);
+        if (data.chat === currentRef.current) {
+          itemsStore.upsert(item);
+          if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) {
+            setFailed(undefined);
+          }
+        }
+        return;
+      }
+      if (event.type === "chat.helper") {
+        itemsStore.applyHelperProgress(data as ChatHelperEvent, currentRef.current);
         return;
       }
       if (event.type !== "chat.delta" || data.chat !== currentRef.current) return;
@@ -712,7 +805,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     const lists = listedAgents.map((each) => ({ each, list: models[each.name] }));
     const loaded = lists.flatMap(({ each, list }) => (Array.isArray(list) ? pickerModels(each, list) : []));
     const pending = lists.some(({ list }) => list === "loading" || list === undefined);
-    return { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && lists.length > 0 && lists.every(({ list }) => list === "failed") };
+    return { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && !pending && lists.some(({ list }) => list === "failed") };
   }, [listedAgents, models]);
   const ownModels = agent ? models[agent] : undefined;
   const ownList = Array.isArray(ownModels) ? ownModels : [];
@@ -740,8 +833,9 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         commandsSeq.current += 1;
         setMentions(undefined);
         setCommands({});
+        if (event.type === "plugin.changed") void loadList().catch(() => {});
       }),
-    [root],
+    [root, loadList],
   );
   const loadMentions = useCallback(() => {
     if (mentions) return;
@@ -771,9 +865,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     );
   }, [client, agent, commands]);
   const agentReady = Boolean(agent && ready.some((candidate) => candidate.name === agent));
+  const nativeAgent = agent === "pi" || agent === "claude" || agent === "codex";
   useEffect(() => {
-    if (agentReady && !commands[agent!]) loadCommands();
-  }, [agentReady, agent, commands, loadCommands]);
+    // Only preload `/` commands eagerly for built-in agents or an already-live session; cold ACP CLIs load on `/` so
+    // opening a chat does not spawn a second parallel ACP subprocess alongside `chat_models`.
+    if (agentReady && !commands[agent!] && (nativeAgent || (current && status !== "off"))) loadCommands();
+  }, [agentReady, nativeAgent, current, status, agent, commands, loadCommands]);
 
   /**
    * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
@@ -877,6 +974,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     open: (id: string | undefined) => {
       userChose.current = true;
       currentRef.current = id;
+      setFailed(undefined);
       setCurrent(id);
       setFocusRequest((count) => count + 1);
     },
@@ -884,6 +982,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     startNew: () => {
       userChose.current = true;
       currentRef.current = undefined;
+      setFailed(undefined);
       setCurrent(undefined);
       // Back to the model chosen last.
       setNewAgent(undefined);
@@ -1053,6 +1152,11 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     remove: (id: string) => client.run("chat_delete", { chat: id }, { yes: true }).then(() => undefined),
     /** What OhMyGame tells the chat's agent (`omg chat instructions`). */
     instructions: (id: string) => client.run("chat_instructions", { chat: id }).then((result) => result.data as ChatInstructions),
+    /** Exports a chat transcript as redacted Markdown or structured JSON (`omg chat export`). */
+    exportChat: (id: string, format: "markdown" | "json", scope: ChatExportScope = "all", includeFolded = false) =>
+      client
+        .run("chat_export", { chat: id, format, ...(scope !== "all" ? { scope } : {}), ...(includeFolded ? { includeFolded: true } : {}) })
+        .then((result) => result.data as ChatExportData),
     /** A new chat with the conversation through the turn `item` is in; it is shown. */
     branch: (item: string) =>
       void client
@@ -1216,7 +1320,17 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
 
   if (chats === undefined)
     return failed ? (
-      <Empty fill tone="error" title={t("chat.loadFailed")} description={failed} />
+      <Empty
+        fill
+        tone="error"
+        title={t("chat.loadFailed")}
+        description={failed}
+        action={
+          <Button size="sm" variant="secondary" icon={<RefreshCw size="sm" />} onClick={state.checkAgain}>
+            {t("common.retry")}
+          </Button>
+        }
+      />
     ) : (
       <section className="agent-pane" aria-label={t("panels.chat")}>
         <div className="chat-empty-loading">
@@ -1285,7 +1399,7 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
               <Loading />
             </div>
           ) : null}
-          {failed && <Event icon={DangerCircle} error wrap text={failed} />}
+          {failed && !hasTurnErrorNote(items, failed) && <Event icon={DangerCircle} error wrap text={failed} />}
         </div>
       </div>
       <div ref={inputRef} className="chat-input">
@@ -1343,11 +1457,11 @@ function AgentSetup({ agent, needs, onCheck }: { agent: Agent; needs: "signIn" |
           title={t("projects.keyMissing")}
           action={
             <>
-              <Button size="sm" variant="primary" onClick={openSignIn}>
-                {t("sidebar.signIn")}
-              </Button>
-              <Button size="sm" onClick={() => navigate("/settings/providers")}>
+              <Button size="sm" variant="primary" onClick={() => navigate("/settings/providers")}>
                 {t("projects.keyMissingAdd")}
+              </Button>
+              <Button size="sm" onClick={() => navigate("/settings/agents")}>
+                {t("projects.keyMissingAgents")}
               </Button>
             </>
           }
@@ -1383,26 +1497,11 @@ function NoAgent({ agents, onCheck }: { agents: Agent[]; onCheck: () => void }) 
       description={t("chat.noAgentHint")}
       action={
         <div className="agent-install">
-          {agents.flatMap((agent) => (agent.install ? [<InstallRow key={agent.name} title={agent.title} install={agent.install} />] : []))}
+          {agents.flatMap((agent) => (agent.install ? [<AgentInstall key={agent.name} title={agent.title} install={agent.install} />] : []))}
           <Button onClick={onCheck}>{t("chat.checkAgain")}</Button>
         </div>
       }
     />
-  );
-}
-
-function InstallRow({ title, install }: { title: string; install: NonNullable<Agent["install"]> }) {
-  return (
-    <div className="agent-install-row">
-      <div className="agent-install-head">
-        <strong>{title}</strong>
-        <a href={install.url} target="_blank" rel="noreferrer">
-          {t("chat.installGuide")}
-          <ExternalLink size="sm" />
-        </a>
-      </div>
-      <CopyCommand command={install.command} />
-    </div>
   );
 }
 

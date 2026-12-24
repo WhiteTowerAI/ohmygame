@@ -1,12 +1,17 @@
 // Shared headless Chrome session for the Browser panel and agents: persistent profile in <home>/browser, one tab
 // per project, per-tab operation serialization, page versioning, dialog/error tracking, and JPEG screencast streaming.
+import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, mkdir, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import type { BrowserContext, Download, Page } from "playwright-core";
+import type { BrowserFileChooserState } from "@omg/protocol";
+import type { BrowserContext, Download, FileChooser, Frame, Page } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
+import { redactSecrets } from "../core/redact.ts";
+import { samePath } from "../core/relative.ts";
+import { UPLOADS } from "../core/server.ts";
 import { closeContext, launchProfile } from "../preview/browser.ts";
 
 export const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
@@ -20,6 +25,44 @@ export const LOAD_MS = 8_000;
 export const INPUT_MS = 5_000;
 const SEARCH = "https://www.bing.com/search?q=";
 const MAX_DIAGNOSTICS = 10;
+const CHOOSER_TTL_MS = 5 * 60_000;
+const STAGED_UPLOAD_TTL_MS = 30 * 60_000;
+export const MAX_UPLOAD_FILES = 50;
+export const MAX_DIRECTORY_UPLOAD_FILES = 500;
+export const MAX_INLINE_PAYLOAD_BYTES = 20 * 1024 * 1024;
+export const MAX_TOTAL_UPLOAD_BYTES = 256 * 1024 * 1024;
+const UPLOAD_FILE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{1,10}$/i;
+
+export interface BrowserUploadItem {
+  /** Engine-staged path returned by `/v1/uploads` (strictly verified under `<home>/uploads`). */
+  path: string;
+  /** Original display filename to present to the website. */
+  name: string;
+  /** Optional relative path inside a selected directory (`webkitRelativePath`). */
+  relativePath?: string;
+  /** Optional MIME type reported by the browser file picker. */
+  mimeType?: string;
+}
+
+export interface PendingFileChooser {
+  id: string;
+  pageId: string;
+  page: Page;
+  frame?: Frame;
+  origin: string;
+  multiple: boolean;
+  directory: boolean;
+  accept?: string;
+  chooser: FileChooser;
+  claimed: boolean;
+  timer: NodeJS.Timeout;
+}
+
+interface StagedUploadBatch {
+  dir: string;
+  page: Page;
+  timer: NodeJS.Timeout;
+}
 
 export interface NavigationInfo {
   requestedUrl: string;
@@ -59,6 +102,14 @@ export interface Tab {
     folder: string;
     captured: Promise<string | undefined>[];
   };
+  /** Active file chooser waiting for the person to pick files in the Browser panel. */
+  fileChooser?: PendingFileChooser;
+  /** Latest chooser sequence accepted on this tab, guarding against out-of-order async metadata reads. */
+  latestChooserSeq: number;
+  /** Engine-owned staged upload directories kept alive for the current document lifetime. */
+  stagedUploads: Set<StagedUploadBatch>;
+  /** Last document URL (without hash) per page so same-document fragment updates do not purge staged uploads. */
+  pageDocUrls: WeakMap<Page, string>;
 }
 
 export interface BrowserState {
@@ -71,6 +122,7 @@ export interface BrowserState {
   pageId?: string;
   pages?: number;
   show?: boolean;
+  fileChooser?: BrowserFileChooserState;
 }
 
 export function frameSizeFor(viewport: { width: number; height: number }): { width: number; height: number } {
@@ -128,7 +180,61 @@ export function pageIdOf(tab: Tab): string {
   return `p${tab.pageSeq}`;
 }
 
+export function fileChooserOf(tab: Tab): BrowserFileChooserState | undefined {
+  const fc = tab.fileChooser;
+  if (!fc || fc.claimed || fc.pageId !== pageIdOf(tab) || fc.page.isClosed()) return undefined;
+  return {
+    id: fc.id,
+    pageId: fc.pageId,
+    origin: fc.origin,
+    multiple: fc.multiple,
+    directory: fc.directory,
+    ...(fc.accept ? { accept: fc.accept } : {}),
+  };
+}
+
+function docUrlOf(rawUrl: string): string {
+  const hash = rawUrl.indexOf("#");
+  return hash === -1 ? rawUrl : rawUrl.slice(0, hash);
+}
+
+function originOf(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.origin;
+  } catch {}
+  const cleaned = redactSecrets(rawUrl).trim();
+  return cleaned && cleaned !== "about:blank" ? cleaned.slice(0, 120) : "this page";
+}
+
+function sanitizeUploadSegment(raw: string, fallback: string): string {
+  let safe = raw.replace(/[\\/:*?"<>|\p{Cc}]/gu, "_").replace(/[. ]+$/, "").trim();
+  if (!safe || safe === "." || safe === "..") safe = fallback;
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(\.|$)/i.test(safe)) safe = `_${safe}`;
+  return safe.slice(0, 200);
+}
+
+function sanitizeUploadName(raw: string): string {
+  const base = path.basename(raw.replaceAll("\\", "/")).replace(/^\.+/, "");
+  return sanitizeUploadSegment(base, "upload");
+}
+
+function sanitizeRelativeSegments(raw: string): string[] {
+  const normalized = raw.replaceAll("\\", "/").replace(/^\/+/, "");
+  const rawParts = normalized.split("/").filter((part) => part.length > 0);
+  if (!rawParts.length) throw new EngineError("invalid_input", "Uploaded directory entry has an empty path.");
+  const parts: string[] = [];
+  for (const rawPart of rawParts) {
+    if (rawPart === "." || rawPart === "..") throw new EngineError("invalid_input", "Uploaded directory path cannot contain '.' or '..'.");
+    const safe = sanitizeUploadSegment(rawPart, "");
+    if (!safe) throw new EngineError("invalid_input", "Uploaded directory path contains an invalid segment.");
+    parts.push(safe);
+  }
+  return parts;
+}
+
 export class SharedBrowser {
+  readonly #home: string;
   readonly #profile: string;
   readonly #changed: (project: string, state: BrowserState) => void;
   #context?: Promise<BrowserContext>;
@@ -137,9 +243,11 @@ export class SharedBrowser {
   readonly #tabs = new Map<string, Tab>();
   readonly #opening = new Map<string, Promise<Tab>>();
   readonly #queues = new Map<string, Promise<void>>();
+  #chooserSeq = 0;
   #idle?: NodeJS.Timeout;
 
   constructor(home: string, changed: (project: string, state: BrowserState) => void) {
+    this.#home = home;
     this.#profile = path.join(home, "browser");
     this.#changed = changed;
   }
@@ -209,19 +317,294 @@ export class SharedBrowser {
     tab.pageSeq += 1;
     tab.frame = undefined;
     tab.framePageId = undefined;
+    this.#clearChooser(project, tab, false);
     await page.setViewportSize(tab.viewport).catch(() => {});
     this.#watch(project, tab, page);
     this.#sync(tab);
     this.tell(project);
   }
 
+  #clearChooser(project: string, tab: Tab, notify: boolean): void {
+    const fc = tab.fileChooser;
+    if (!fc) return;
+    tab.fileChooser = undefined;
+    clearTimeout(fc.timer);
+    void fc.chooser.element().dispose().catch(() => {});
+    if (notify) this.tell(project);
+  }
+
+  #clearStagedUploads(tab: Tab, page?: Page): void {
+    for (const batch of tab.stagedUploads) {
+      if (page && batch.page !== page) continue;
+      tab.stagedUploads.delete(batch);
+      clearTimeout(batch.timer);
+      void rm(batch.dir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async #onFileChooser(project: string, tab: Tab, page: Page, chooser: FileChooser): Promise<void> {
+    if (this.#tabs.get(project) !== tab || this.page(tab) !== page || page.isClosed()) {
+      void chooser.element().dispose().catch(() => {});
+      return;
+    }
+    const seq = ++this.#chooserSeq;
+    tab.latestChooserSeq = seq;
+    const pageId = pageIdOf(tab);
+    const element = chooser.element();
+    const [frame, meta] = await Promise.all([
+      element.ownerFrame().catch(() => null),
+      element
+        .evaluate((el) => {
+          const node = el as { webkitdirectory?: boolean; getAttribute?: (name: string) => string | null };
+          const accept = node.getAttribute?.("accept")?.trim() ?? "";
+          return { directory: Boolean(node.webkitdirectory), accept };
+        })
+        .catch(() => ({ directory: false, accept: "" })),
+    ]);
+    if (
+      this.#tabs.get(project) !== tab ||
+      this.page(tab) !== page ||
+      page.isClosed() ||
+      pageIdOf(tab) !== pageId ||
+      tab.latestChooserSeq !== seq ||
+      frame?.isDetached()
+    ) {
+      void element.dispose().catch(() => {});
+      return;
+    }
+    this.#clearChooser(project, tab, false);
+    const id = `fc${seq}`;
+    const origin = originOf(frame?.url() || page.url());
+    const cleanAccept = redactSecrets(meta.accept.replace(/[\r\n\0]+/g, " ").trim());
+    const accept = cleanAccept && cleanAccept.length <= 500 ? cleanAccept : undefined;
+    const timer = setTimeout(() => {
+      if (tab.fileChooser?.id === id) this.#clearChooser(project, tab, true);
+    }, CHOOSER_TTL_MS);
+    timer.unref();
+    tab.fileChooser = {
+      id,
+      pageId,
+      page,
+      ...(frame ? { frame } : {}),
+      origin,
+      multiple: chooser.isMultiple(),
+      directory: meta.directory,
+      ...(accept ? { accept } : {}),
+      chooser,
+      claimed: false,
+      timer,
+    };
+    this.tell(project);
+  }
+
+  cancelFileChooser(project: string, tab: Tab, chooserId?: string): boolean {
+    const fc = tab.fileChooser;
+    if (!fc || fc.claimed) return false;
+    if (chooserId && fc.id !== chooserId) return false;
+    this.#clearChooser(project, tab, true);
+    return true;
+  }
+
+  /**
+   * Fulfills a pending `filechooser` strictly from engine-owned files staged under `<home>/uploads`.
+   * Small regular files transfer via Playwright `FilePayload` (unlinking the temp file immediately);
+   * large files and directories move into a per-batch staging directory cleaned up when the document unloads or expires.
+   */
+  async fulfillFileChooser(
+    project: string,
+    tab: Tab,
+    input: { chooserId: string; pageId: string; uploads: readonly BrowserUploadItem[] },
+  ): Promise<string> {
+    const fc = tab.fileChooser;
+    if (!fc || fc.claimed || fc.id !== input.chooserId || fc.pageId !== input.pageId || pageIdOf(tab) !== input.pageId || this.page(tab) !== fc.page || fc.page.isClosed()) {
+      throw new EngineError("conflict", "The file picker is no longer active. Click the upload button on the page again.");
+    }
+    const maxCount = fc.directory ? MAX_DIRECTORY_UPLOAD_FILES : MAX_UPLOAD_FILES;
+    if (!input.uploads.length || input.uploads.length > maxCount) {
+      throw new EngineError("invalid_input", `Choose between 1 and ${maxCount} files.`);
+    }
+    if (!fc.directory && !fc.multiple && input.uploads.length > 1) {
+      throw new EngineError("invalid_input", "This upload field accepts only one file.");
+    }
+    // Validate directory relative paths up front before claiming the chooser so malformed requests do not consume it.
+    const parsedSegments = fc.directory
+      ? input.uploads.map((item) => sanitizeRelativeSegments(item.relativePath || item.name))
+      : undefined;
+
+    // Atomically claim before any async filesystem or Playwright I/O so concurrent callers cannot double-submit.
+    fc.claimed = true;
+    tab.fileChooser = undefined;
+    clearTimeout(fc.timer);
+    this.tell(project);
+
+    const disposeElement = () => void fc.chooser.element().dispose().catch(() => {});
+    const verified: { file: string; size: number; item: BrowserUploadItem }[] = [];
+    let stageDir: string | undefined;
+    try {
+      for (const item of input.uploads) {
+        if (!path.isAbsolute(item.path)) throw new EngineError("invalid_input", "Uploaded file must come from the upload endpoint.");
+        if (!UPLOAD_FILE_PATTERN.test(path.basename(item.path))) {
+          throw new EngineError("invalid_input", "Uploaded file is not a valid staged upload.");
+        }
+      }
+      const uploadsDir = path.join(this.#home, UPLOADS);
+      const dirInfo = await lstat(uploadsDir).catch(() => {
+        throw new EngineError("invalid_input", "Uploaded file is missing or expired.");
+      });
+      if (dirInfo.isSymbolicLink() || !dirInfo.isDirectory()) {
+        throw new EngineError("invalid_input", "Upload staging directory is invalid.");
+      }
+      const uploadsRoot = await realpath(uploadsDir).catch(() => {
+        throw new EngineError("invalid_input", "Uploaded file is missing or expired.");
+      });
+      const seen = new Set<string>();
+      let totalBytes = 0;
+      for (const item of input.uploads) {
+        const info = await lstat(item.path).catch(() => {
+          throw new EngineError("invalid_input", "Uploaded file is missing or already consumed.");
+        });
+        if (info.isSymbolicLink() || !info.isFile()) {
+          throw new EngineError("invalid_input", "Uploaded file must be a regular staged file.");
+        }
+        const real = await realpath(item.path).catch(() => {
+          throw new EngineError("invalid_input", "Uploaded file is missing or already consumed.");
+        });
+        if (!samePath(path.dirname(real), uploadsRoot)) {
+          throw new EngineError("invalid_input", "Uploaded file must stay inside the engine upload directory.");
+        }
+        if (seen.has(real)) throw new EngineError("invalid_input", "Duplicate staged upload reference.");
+        seen.add(real);
+        totalBytes += info.size;
+        if (totalBytes > MAX_TOTAL_UPLOAD_BYTES) {
+          throw new EngineError("invalid_input", `Selected files exceed the ${Math.round(MAX_TOTAL_UPLOAD_BYTES / (1024 * 1024))} MB limit.`);
+        }
+        verified.push({ file: real, size: info.size, item });
+      }
+
+      if (fc.page.isClosed() || pageIdOf(tab) !== input.pageId) {
+        throw new EngineError("conflict", "The page changed before the files could be attached.");
+      }
+
+      if (!fc.directory && totalBytes <= MAX_INLINE_PAYLOAD_BYTES) {
+        const payloads: { name: string; mimeType: string; buffer: Buffer }[] = [];
+        const openFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+        let readBytes = 0;
+        for (const entry of verified) {
+          const handle = await open(entry.file, openFlags);
+          let buffer: Buffer;
+          try {
+            const fdStat = await handle.stat();
+            if (!fdStat.isFile()) throw new EngineError("invalid_input", "Uploaded file must be a regular staged file.");
+            readBytes += fdStat.size;
+            if (readBytes > MAX_INLINE_PAYLOAD_BYTES) {
+              throw new EngineError("invalid_input", "Uploaded file size changed during transfer.");
+            }
+            buffer = await handle.readFile();
+          } finally {
+            await handle.close().catch(() => {});
+          }
+          await rm(entry.file, { force: true }).catch(() => {});
+          payloads.push({
+            name: sanitizeUploadName(entry.item.name),
+            mimeType: entry.item.mimeType?.trim() || "application/octet-stream",
+            buffer,
+          });
+        }
+        await fc.chooser.setFiles(payloads);
+        return payloads.length === 1 ? `Selected ${payloads[0]!.name}.` : `Selected ${payloads.length} files.`;
+      }
+
+      stageDir = path.join(uploadsRoot, `browser-${randomUUID()}`);
+      await mkdir(stageDir, { recursive: true, mode: 0o700 });
+
+      if (fc.directory) {
+        const firstRoots = new Set(parsedSegments!.map((segments) => (segments.length > 1 ? segments[0]! : "")));
+        const onlyRoot = firstRoots.size === 1 ? [...firstRoots][0] : undefined;
+        const rootDir = path.join(stageDir, onlyRoot || "folder");
+        await mkdir(rootDir, { recursive: true, mode: 0o700 });
+        const seenDest = new Set<string>();
+        for (let i = 0; i < verified.length; i++) {
+          const segments = parsedSegments![i]!;
+          const rel = firstRoots.size === 1 && segments.length > 1 ? segments.slice(1) : segments;
+          const destKey = rel.join("/").toLowerCase();
+          if (seenDest.has(destKey)) throw new EngineError("invalid_input", "Duplicate file path inside uploaded folder.");
+          seenDest.add(destKey);
+          const dest = path.join(rootDir, ...rel);
+          await mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+          await rename(verified[i]!.file, dest);
+        }
+        await fc.chooser.setFiles(rootDir);
+      } else {
+        const usedNames = new Set<string>();
+        const stagedPaths: string[] = [];
+        for (const entry of verified) {
+          const base = sanitizeUploadName(entry.item.name);
+          const ext = path.extname(base);
+          const stem = ext ? base.slice(0, -ext.length) : base;
+          let candidate = base;
+          for (let n = 1; usedNames.has(candidate.toLowerCase()); n++) candidate = `${stem} (${n})${ext}`;
+          usedNames.add(candidate.toLowerCase());
+          const dest = path.join(stageDir, candidate);
+          await rename(entry.file, dest);
+          stagedPaths.push(dest);
+        }
+        await fc.chooser.setFiles(stagedPaths);
+      }
+
+      if (fc.page.isClosed() || pageIdOf(tab) !== input.pageId || this.#tabs.get(project) !== tab) {
+        await rm(stageDir, { recursive: true, force: true }).catch(() => {});
+        stageDir = undefined;
+        throw new EngineError("conflict", "The page changed before the files could be attached.");
+      }
+
+      const dirToClean = stageDir;
+      stageDir = undefined;
+      const batch: StagedUploadBatch = {
+        dir: dirToClean,
+        page: fc.page,
+        timer: setTimeout(() => {
+          tab.stagedUploads.delete(batch);
+          void rm(dirToClean, { recursive: true, force: true }).catch(() => {});
+        }, STAGED_UPLOAD_TTL_MS),
+      };
+      batch.timer.unref();
+      tab.stagedUploads.add(batch);
+      return fc.directory
+        ? `Selected folder (${verified.length} ${verified.length === 1 ? "file" : "files"}).`
+        : verified.length === 1
+          ? `Selected ${sanitizeUploadName(verified[0]!.item.name)}.`
+          : `Selected ${verified.length} files.`;
+    } catch (cause) {
+      if (stageDir) await rm(stageDir, { recursive: true, force: true }).catch(() => {});
+      for (const entry of verified) await rm(entry.file, { force: true }).catch(() => {});
+      throw cause;
+    } finally {
+      disposeElement();
+    }
+  }
+
   #watch(project: string, tab: Tab, page: Page): void {
+    tab.pageDocUrls.set(page, docUrlOf(page.url()));
     page.on("framenavigated", (frame) => {
-      if (frame !== page.mainFrame()) return;
-      tab.pageSeq += 1;
-      tab.frame = undefined;
-      tab.framePageId = undefined;
-      this.tell(project);
+      if (frame === page.mainFrame()) {
+        const nextDoc = docUrlOf(frame.url());
+        const prevDoc = tab.pageDocUrls.get(page);
+        tab.pageDocUrls.set(page, nextDoc);
+        tab.pageSeq += 1;
+        tab.frame = undefined;
+        tab.framePageId = undefined;
+        this.#clearChooser(project, tab, false);
+        if (prevDoc !== undefined && prevDoc !== nextDoc) this.#clearStagedUploads(tab, page);
+        this.tell(project);
+      } else if (tab.fileChooser?.frame === frame) {
+        this.#clearChooser(project, tab, true);
+      }
+    });
+    page.on("framedetached", (frame) => {
+      if (tab.fileChooser?.frame === frame) this.#clearChooser(project, tab, true);
+    });
+    page.on("filechooser", (chooser) => {
+      void this.#onFileChooser(project, tab, page, chooser);
     });
     page.on("load", () => this.tell(project));
     page.on("dialog", (dialog) => {
@@ -247,6 +630,8 @@ export class SharedBrowser {
       }
     });
     page.on("close", () => {
+      if (tab.fileChooser?.page === page) this.#clearChooser(project, tab, false);
+      this.#clearStagedUploads(tab, page);
       tab.pages = tab.pages.filter((each) => each !== page);
       if (!tab.pages.length) return this.#drop(project, tab);
       tab.pageSeq += 1;
@@ -260,6 +645,8 @@ export class SharedBrowser {
   #drop(project: string, tab: Tab): void {
     if (this.#tabs.get(project) !== tab) return;
     this.#tabs.delete(project);
+    this.#clearChooser(project, tab, false);
+    this.#clearStagedUploads(tab);
     for (const viewer of tab.viewers) if (!viewer.destroyed && !viewer.writableEnded) viewer.end();
     tab.viewers.clear();
     this.#changed(project, { open: false });
@@ -295,6 +682,9 @@ export class SharedBrowser {
       pendingShow: false,
       dialogs: [],
       errors: [],
+      latestChooserSeq: 0,
+      stagedUploads: new Set(),
+      pageDocUrls: new WeakMap(),
     };
     this.#tabs.set(project, tab);
     this.#watch(project, tab, page);
@@ -311,6 +701,7 @@ export class SharedBrowser {
     const page = this.page(tab);
     const title = await page.title().catch(() => "");
     const history = await page.evaluate<number>("history.length").catch(() => 1);
+    const fileChooser = fileChooserOf(tab);
     return {
       open: true,
       url: page.url(),
@@ -321,6 +712,7 @@ export class SharedBrowser {
       pageId: pageIdOf(tab),
       pages: tab.pages.length,
       ...(show ? { show: true } : {}),
+      ...(fileChooser ? { fileChooser } : {}),
     };
   }
 

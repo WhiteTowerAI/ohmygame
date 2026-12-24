@@ -890,7 +890,7 @@ describe("with the engine", () => {
   test("plugins that come with OhMyGame: the agents and model services count as installed (omg plugin list --all), omg plugin add <name>; a plugin that makes media is a provider", () => {
     type Row = { name: string; builtIn?: true; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
     const listed = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[]; available: { name: string }[] } } }).result.data;
-    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
+    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine", "voxa3d"]);
     expect(listed.plugins.every((plugin) => plugin.builtIn)).toBe(true);
     expect(listed.available).toEqual([]);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
@@ -1369,6 +1369,38 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg open honors caller OMG_NO_BROWSER=1 and --no-browser even against a warm engine started without OMG_NO_BROWSER", () => {
+    const openHome = path.join(home, "open-home");
+    const bin = path.join(openHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    const told = path.join(openHome, "opened.txt");
+    for (const name of ["open", "xdg-open"]) writeProgram(path.join(bin, name), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(told)}, process.argv.slice(2).join(" ") + "\\n");`);
+    const warmEnv = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_NO_BROWSER: "" };
+    try {
+      // Start the engine without OMG_NO_BROWSER=1 first.
+      expect(run({ home: openHome, env: warmEnv }, ["status"]).code).toBe(0);
+      // Caller-side OMG_NO_BROWSER=1 forwards x-omg-no-browser so the already-running engine does not launch the browser.
+      const envSuppressed = run({ home: openHome, env: { ...warmEnv, OMG_NO_BROWSER: "1" } }, ["open", "--json"]);
+      expect(envSuppressed.code).toBe(0);
+      expect(JSON.parse(envSuppressed.stdout).result.data).toMatchObject({ opened: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      // Explicit --no-browser also suppresses launching the browser.
+      const flagSuppressed = run({ home: openHome, env: warmEnv }, ["open", "--no-browser", "--json"]);
+      expect(flagSuppressed.code).toBe(0);
+      expect(JSON.parse(flagSuppressed.stdout).result.data).toMatchObject({ opened: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(existsSync(told)).toBe(false);
+      if (process.platform !== "win32") {
+        const opened = run({ home: openHome, env: warmEnv }, ["open", "--json"]);
+        expect(opened.code).toBe(0);
+        const data = JSON.parse(opened.stdout).result.data as { opened: boolean; url: string };
+        expect(data.opened).toBe(true);
+        for (let wait = 0; !existsSync(told) && wait < 50; wait++) pause(100);
+        expect(readFileSync(told, "utf8").trim()).toBe(data.url);
+      }
+    } finally {
+      run({ home: openHome }, ["stop", "--no-start"]);
+    }
+  }, 60_000);
+
   test("omg file makes, renames, deletes and brings back files inside the project only, and opens them in an editor", () => {
     // Its own engine, whose PATH has fake open, xdg-open, explorer, code and zed that write down what they were given.
     const filesHome = path.join(home, "files-home");
@@ -1676,6 +1708,30 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-large", "--effort", "high"])).toMatchObject({ code: 0, stdout: "Fake agent: Effort: high" });
     expect(run({ home, cwd: game }, ["chat", "send", "what effort now"]).stdout).toBe("Fake agent: Effort: high");
     expect(run({ home, cwd: game }, ["chat", "send", "what effort", "--model", "fake-small"]).stdout).toBe("Fake agent: Effort: its own");
+    // Export the conversation as Markdown (default), structured JSON, and directly to a file on disk.
+    const exportedMd = run({ home, cwd: game }, ["chat", "export"]);
+    expect(exportedMd.code).toBe(0);
+    expect(exportedMd.stdout).toContain("# use a tool");
+    expect(exportedMd.stdout).toContain("Ran omg status");
+    const exportedJson = run({ home, cwd: game }, ["chat", "export", "--format", "json"]);
+    expect(exportedJson.code).toBe(0);
+    expect(JSON.parse(exportedJson.stdout)).toMatchObject({ version: 1, scope: "all", summary: { turns: expect.any(Number), toolCalls: expect.any(Number) } });
+    const exportedUser = run({ home, cwd: game }, ["chat", "export", "--scope", "user"]);
+    expect(exportedUser.code).toBe(0);
+    expect(exportedUser.stdout).toContain("User messages only");
+    expect(exportedUser.stdout).toContain("use a tool");
+    expect(exportedUser.stdout).not.toContain("Ran omg status");
+    expect(exportedUser.stdout).not.toContain("Fake agent:");
+    const exportedAgentJson = run({ home, cwd: game }, ["chat", "export", "--scope", "agent", "--format", "json"]);
+    expect(exportedAgentJson.code).toBe(0);
+    const agentPayload = JSON.parse(exportedAgentJson.stdout) as { scope: string; items: { kind: string }[] };
+    expect(agentPayload.scope).toBe("agent");
+    expect(agentPayload.items.length).toBeGreaterThan(0);
+    expect(agentPayload.items.every((item) => item.kind === "agent" || item.kind === "plan")).toBe(true);
+    const exportPath = path.join(game, "transcript.md");
+    expect(run({ home, cwd: game }, ["chat", "export", exportPath])).toMatchObject({ code: 0, stdout: expect.stringContaining(exportPath) });
+    expect(readFileSync(exportPath, "utf8").trimEnd()).toBe(exportedMd.stdout);
+    expect(run({ home, cwd: game }, ["chat", "export", exportPath])).toMatchObject({ code: 1, stderr: expect.stringContaining("already there") });
     // Any file goes with a message, into the chat's folder; a small picture among them is sent as one.
     writeFileSync(path.join(home, "brief.md"), "# Brief");
     writeFileSync(path.join(home, "dot.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
@@ -1883,6 +1939,13 @@ describe("with the engine", () => {
       expect(jpegSize(first)).toEqual({ width: 1280, height: 960 });
       expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "resize", "--width", "500", "--height", "400"])).toMatchObject({ code: 0 });
       expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ viewport: { width: 500, height: 400 } });
+      expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "cancelChooser"])).toMatchObject({ code: 0 });
+      expect(
+        await runAsync(
+          { home, cwd: game2 },
+          ["browser", "input", "--input", JSON.stringify({ type: "upload", chooserId: "fc999", pageId: "p1", uploads: [{ path: "/tmp/not-staged.txt", name: "a.txt" }] })],
+        ),
+      ).toMatchObject({ code: 1 });
       frames.abort();
       // `browser clear` previews without --yes and clears with --yes.
       expect(await inGame("browser", "clear")).toMatchObject({ code: 7, stdout: expect.stringContaining("delete all saved sign-ins") });
@@ -3116,4 +3179,61 @@ describe("omg mcp", () => {
       run({ home: bigHome }, ["stop", "--no-start"]);
     }
   }, 60_000);
+
+  test("omg release notes returns bundled highlights, respects --since/--limit/--details, and stays off default MCP tools", async () => {
+    const notes = omg("release", "notes", "--limit", "1");
+    expect(notes.code).toBe(0);
+    expect(notes.stdout).toContain("OhMyGame ");
+
+    const range = omg("release", "notes", "--since", "0.0.0-beta.6", "--limit", "6", "--json");
+    expect(range.code).toBe(0);
+    const parsed = JSON.parse(range.stdout) as {
+      result: {
+        data: {
+          currentVersion: string;
+          installed: boolean;
+          releases: {
+            version: string;
+            highlights: { en: string; "zh-CN"?: string }[];
+            highlightItems?: { title: { en: string; "zh-CN"?: string }; body: { en: string; "zh-CN"?: string } }[];
+            notes?: string;
+            notesZhCN?: string;
+          }[];
+        };
+      };
+    };
+    expect(parsed.result.data.installed).toBe(false);
+    expect(parsed.result.data.releases.length).toBeGreaterThanOrEqual(1);
+    for (const entry of parsed.result.data.releases) {
+      expect(Array.isArray(entry.highlights)).toBe(true);
+      expect(Array.isArray(entry.highlightItems)).toBe(true);
+      expect(entry.notes).toBeUndefined();
+      expect(entry.notesZhCN).toBeUndefined();
+      for (const item of entry.highlightItems ?? []) {
+        expect(item.title.en).toBeTruthy();
+        expect(item.title["zh-CN"]).toBeTruthy();
+        expect(item.body.en).toBeTruthy();
+        expect(item.body["zh-CN"]).toBeTruthy();
+      }
+    }
+
+    const detailed = omg("release", "notes", "--limit", "1", "--details", "--json");
+    expect(detailed.code).toBe(0);
+    const detailedData = JSON.parse(detailed.stdout) as { result: { data: { releases: { notes?: string; notesZhCN?: string }[] } } };
+    expect(detailedData.result.data.releases[0]!.notes).toBeTruthy();
+    expect(detailedData.result.data.releases[0]!.notesZhCN).toBeTruthy();
+
+    expect(omg("release", "notes", "--since", "bad-version")).toMatchObject({ code: 2, stderr: expect.stringContaining("Invalid version") });
+
+    // `agents: false`: excluded from default MCP tools/list.
+    const mcp = await session({ OMG_HOME: home });
+    try {
+      await mcp.request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "notes-test", version: "1" } });
+      const listed = (await mcp.request("tools/list", {})) as { result: { tools: { name: string }[] } };
+      expect(listed.result.tools.some((tool) => tool.name === "release_notes")).toBe(false);
+    } finally {
+      mcp.child.stdin!.end();
+      await new Promise((resolve) => mcp.child.once("exit", resolve));
+    }
+  });
 });

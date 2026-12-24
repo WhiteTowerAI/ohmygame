@@ -6,7 +6,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, 
 import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, isLocal, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
+import { engine, isLocal, onEvents, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
 import { type Language, language, t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Ban, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
@@ -18,7 +18,7 @@ import { PluginTile } from "../plugin-tile.tsx";
 import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
 import { runPluginUpdate } from "./plugin-dialogs.tsx";
-import { money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
+import { type AccountSubscription, money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
 import {
   ALL_CUSTOM_APIS,
   AddCustomModelDialog,
@@ -34,6 +34,9 @@ import {
   type CustomModelConfig,
   type CustomPresetId,
   type CustomProviderSummary,
+  providerName as nameOf,
+  ownsKey,
+  providerKeyLink,
   type LocalProviderPreset,
 } from "./custom-provider.tsx";
 
@@ -53,7 +56,6 @@ const POPULAR_BY_LANG: Record<Language, readonly string[]> = {
   "zh-CN": ["deepseek", "moonshotai-cn", "kimi-coding", "zhipu", "minimax-cn", "qwen-token-plan-cn", "volcengine", "openai", "anthropic", "google"],
 };
 
-const nameOf = (provider: ModelProvider) => (provider.displayName ? wordsIn(provider.displayName) : provider.title);
 const pagePath = (provider: ModelProvider) => `/settings/providers/${encodeURIComponent(provider.id)}`;
 const refreshToastTitle = (added: number, removed: number) =>
   added && removed
@@ -485,34 +487,36 @@ function OhMyGameProviderDetail() {
   const local = isLocal();
   const toast = useToast();
   const user = useUser();
+  const userId = user?.id;
   const [own, setOwn] = useState<OwnModels>();
   const [hiddenModels, setHiddenModels] = useState<Set<string>>(new Set());
   const [media, setMedia] = useState<Record<string, PageModel[]>>({});
-  const { subscription: sub, loading: subLoading, error: subError } = useAccountSubscription(own?.signedIn === false ? undefined : user?.id);
+  const { subscription: sub, loading: subLoading, error: subError } = useAccountSubscription(own?.signedIn === false ? undefined : userId);
   const [failed, setFailed] = useState<string>();
   const [refreshing, setRefreshing] = useState(false);
   const seq = useRef(0);
 
-  const load = useCallback(async (): Promise<string[]> => {
+  const load = useCallback(async (): Promise<string[] | undefined> => {
     const id = ++seq.current;
     try {
       const [offered, listed] = await Promise.all([engine.run("providers", {}), engine.run("models", { all: true })]);
-      if (id !== seq.current) return [];
       const offeredData = offered.data as { ohmygame?: OwnModels; hiddenModels?: string[] };
-      const ownData = offeredData.ohmygame ?? { signedIn: Boolean(user), enabled: true, models: [] };
+      const ownData = offeredData.ohmygame ?? { signedIn: Boolean(userId), enabled: true, models: [] };
       const nextMedia = Object.fromEntries(
         (listed.data as { media: { media: string; models: PageModel[] }[] }).media.map((list) => [list.media, list.models.filter((model) => model.name.startsWith("ohmygame/"))]),
       );
-      setOwn(ownData);
-      setHiddenModels(new Set(offeredData.hiddenModels ?? []));
-      setMedia(nextMedia);
-      setFailed(undefined);
+      if (id === seq.current) {
+        setOwn(ownData);
+        setHiddenModels(new Set(offeredData.hiddenModels ?? []));
+        setMedia(nextMedia);
+        setFailed(undefined);
+      }
       return [...ownData.models.map((model) => `ohmygame/${model}`), ...Object.values(nextMedia).flat().map((model) => model.name)];
     } catch (cause) {
       if (id === seq.current) setFailed(failure(cause));
-      return [];
+      return undefined;
     }
-  }, [user]);
+  }, [userId]);
 
   useEffect(() => {
     void load();
@@ -527,12 +531,30 @@ function OhMyGameProviderDetail() {
     setFailed(undefined);
     const before = new Set([...(own?.models ?? []).map((id) => `ohmygame/${id}`), ...Object.values(media).flat().map((model) => model.name)]);
     try {
-      if (user?.id) await refreshAccountSubscription(user.id, { refresh: true, reconcile: true, throwOnError: true });
-      else await engine.run("account_subscription", { refresh: true, reconcile: true });
+      let sub: AccountSubscription | undefined;
+      if (user?.id) {
+        sub = await refreshAccountSubscription(user.id, { refresh: true, reconcile: true, throwOnError: true });
+      } else {
+        try {
+          sub = (await engine.run("account_subscription", { refresh: true, reconcile: true })).data as AccountSubscription;
+        } catch (cause) {
+          if ((cause as { body?: { code?: string } } | undefined)?.body?.code !== "not_found") throw cause;
+        }
+      }
+      if (!sub) {
+        await engine.run("gateway_status", { refresh: true });
+      } else if (sub.modelsError) {
+        throw new Error(sub.modelsError);
+      }
       const after = await load();
-      const added = after.filter((name) => !before.has(name)).length;
-      toast({ title: added ? t("settings.providerNewModels", { count: added }) : t("settings.providerNoNewModels") });
+      if (after) {
+        const afterSet = new Set(after);
+        const added = [...afterSet].filter((name) => !before.has(name)).length;
+        const removed = [...before].filter((name) => !afterSet.has(name)).length;
+        toast({ title: refreshToastTitle(added, removed) });
+      }
     } catch (cause) {
+      await load();
       toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
     } finally {
       setRefreshing(false);
@@ -876,6 +898,145 @@ export function ProviderCard({ plugin, fallback, onChanged }: { plugin: string; 
   );
 }
 
+const otherKeys = (provider: ModelProvider, from?: PluginRow) => from ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
+
+function providerCredentialState(provider: ModelProvider, from?: PluginRow) {
+  const isOAuth = provider.authType === "oauth";
+  const oauthMethod = provider.authMethods?.find((method) => method.type === "oauth");
+  const isMultiStep = Boolean(provider.multiStepApiKey);
+  const ownKey = ownsKey(provider);
+  const pluginKeys = otherKeys(provider, from);
+  return { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys };
+}
+
+/** The same credential fields are used in Settings and during first run. */
+function ProviderFields({
+  provider, from, switchingToKey = false, onKeySaved, load,
+}: {
+  provider: ModelProvider;
+  from?: PluginRow;
+  switchingToKey?: boolean;
+  onKeySaved?: () => void;
+  load: () => Promise<unknown>;
+}) {
+  const local = isLocal();
+  const name = nameOf(provider);
+  const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
+  const hasMediaKinds = provider.kinds.some((kind) => kind !== "language");
+  const showOwnKeyRow = ownKey && (!isOAuth || switchingToKey) && (!provider.custom || provider.custom.auth !== "none" || provider.set);
+  return (
+    <>
+      {showOwnKeyRow ? (
+        <EditableRow
+          title={t("settings.providerApiKey")}
+          description={
+            provider.custom && !provider.set
+              ? t("settings.providerKeyOptional")
+              : isOAuth && switchingToKey
+                ? hasMediaKinds
+                  ? t("settings.providerReplaceSignInMediaHint")
+                  : t("settings.providerReplaceSignInHint")
+                : undefined
+          }
+          secret
+          set={Boolean(provider.keySet ?? (provider.set && !isOAuth))}
+          defaultOpen={(!provider.set && !provider.custom && !oauthMethod) || switchingToKey}
+          editable={local}
+          placeholder={t("plugins.keyPlaceholder")}
+          onSave={async (value) => {
+            await engine.run("provider_key", { provider: provider.id, value });
+            onKeySaved?.();
+            await load();
+          }}
+        />
+      ) : provider.custom?.auth === "none" ? (
+        <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} />
+      ) : null}
+      {provider.canBaseUrl && !isOAuth ? (
+        <EditableRow
+          title={t("settings.providerBaseUrl")}
+          description={
+            provider.requiresBaseUrl && !provider.baseUrl
+              ? t("settings.providerAzureBaseUrlHint")
+              : provider.baseUrl && provider.plugin
+                ? t("settings.providerBaseUrlLanguageOnly")
+                : undefined
+          }
+          value={provider.baseUrl}
+          defaultValue={provider.defaultBaseUrl}
+          defaultOpen={Boolean(provider.requiresBaseUrl && !provider.baseUrl)}
+          editable={local}
+          placeholder={provider.requiresBaseUrl ? "https://<resource>.openai.azure.com/openai/v1" : (provider.defaultBaseUrl ?? "https://api.example.com/v1")}
+          onSave={async (next) => {
+            await engine.run("provider_url", { provider: provider.id, url: next });
+            await load();
+          }}
+        />
+      ) : null}
+      {pluginKeys.map((key) => {
+        const keyLabel = pluginSecretTitle(from, key);
+        return (
+          <EditableRow
+            key={key}
+            title={keyLabel}
+            label={`${name} ${keyLabel}`}
+            description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}
+            secret
+            set={from!.keys[key]!}
+            defaultOpen={!ownKey && pluginKeys.length === 1 && !from!.keys[key]}
+            editable={local}
+            placeholder={t("plugins.keyPlaceholder")}
+            onSave={async (value) => {
+              await engine.run("plugin_config", { plugin: provider.plugin!, key, value });
+              await load();
+            }}
+          />
+        );
+      })}
+      {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
+    </>
+  );
+}
+
+/** Guided setup without leaving the current step. Auth flows own their cancellation on unmount. */
+export function ProviderSetup({ provider, load, onClose, switchingToKey = false }: { provider: ModelProvider; load: () => Promise<unknown>; onClose: () => void; switchingToKey?: boolean }) {
+  const [from, setFrom] = useState<PluginRow>();
+  const [failed, setFailed] = useState<string>();
+  const method = switchingToKey ? undefined : provider.oauthOnly ? "oauth" : provider.multiStepApiKey ? "api_key" : undefined;
+  const plugin = method ? undefined : provider.plugin;
+  const reload = useCallback(async () => {
+    if (!plugin) return;
+    try {
+      const result = await engine.run("plugin_list", { all: true });
+      const found = (result.data as { plugins: PluginRow[] }).plugins.find((entry) => entry.name === plugin);
+      setFrom(found);
+      setFailed(found ? undefined : t("settings.providerMissing"));
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, [plugin]);
+  useEffect(() => void reload(), [reload]);
+  if (method) {
+    return <ProviderAuthFlow provider={provider} method={method} onClose={onClose} onCompleted={async () => {
+      onClose();
+      void load();
+    }} />;
+  }
+  if (failed) return <Alert tone="danger" title={failed} action={<Button onClick={() => void reload()}>{t("common.retry")}</Button>} />;
+  if (plugin && !from) return <Loading />;
+  return (
+    <Group title={t("settings.providerConnection")} footer={providerKeyLink(provider)}>
+      <ProviderFields
+        provider={provider}
+        from={from}
+        switchingToKey={switchingToKey}
+        onKeySaved={switchingToKey ? onClose : undefined}
+        load={async () => { await Promise.all([load(), reload()]); }}
+      />
+    </Group>
+  );
+}
+
 /** One provider's page: its key, Base URL, models by kind, and linked plugin. */
 function ProviderDetail({ id }: { id: string }) {
   const local = isLocal();
@@ -946,15 +1107,7 @@ function ProviderDetail({ id }: { id: string }) {
   if (provider === null) return <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
   const configured = provider.set || Boolean(provider.custom);
-  const oauthMethod = provider.authMethods?.find((method) => method.type === "oauth");
-  const isOAuth = provider.authType === "oauth";
-  const isMultiStep = Boolean(provider.multiStepApiKey);
-  const hasMediaKinds = provider.kinds.some((kind) => kind !== "language");
-  // The provider's own key (a plugin's one key is it), then the plugin's other keys (e.g. second region or speech
-  // service; saving one on a bundled provider plugin auto-installs it, matching primary apiKey).
-  const ownKey = !provider.oauthOnly && !isMultiStep && (!provider.plugin || Boolean(provider.pluginKey));
-  const showOwnKeyRow = ownKey && (!isOAuth || switchingToKey) && (!provider.custom || provider.custom.auth !== "none" || provider.set);
-  const pluginKeys = from ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
+  const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
   const hasPluginKey = pluginKeys.some((key) => from?.keys[key]);
   const signOut = async () => {
     setSigningOut(true);
@@ -1140,13 +1293,7 @@ function ProviderDetail({ id }: { id: string }) {
             </IconButton>
           ) : undefined
         }
-        footer={
-          provider.keyUrl ? (
-            <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
-              {t("settings.providerGetKey", { name })} <ExternalLink size="xs" />
-            </a>
-          ) : undefined
-        }
+        footer={providerKeyLink(provider)}
       >
         {provider.custom ? (
           <>
@@ -1223,71 +1370,7 @@ function ProviderDetail({ id }: { id: string }) {
             }}
           />
         ) : null}
-        {showOwnKeyRow ? (
-          <EditableRow
-            title={t("settings.providerApiKey")}
-            description={
-              provider.custom && !provider.set
-                ? t("settings.providerKeyOptional")
-                : isOAuth && switchingToKey
-                  ? hasMediaKinds
-                    ? t("settings.providerReplaceSignInMediaHint")
-                    : t("settings.providerReplaceSignInHint")
-                  : undefined
-            }
-            secret
-            set={Boolean(provider.keySet ?? (provider.set && !isOAuth))}
-            defaultOpen={(!provider.set && !provider.custom && !oauthMethod) || switchingToKey}
-            editable={local}
-            placeholder={t("plugins.keyPlaceholder")}
-            onSave={async (value) => {
-              await engine.run("provider_key", { provider: provider.id, value });
-              setSwitchingToKey(false);
-              await load();
-            }}
-          />
-        ) : provider.custom?.auth === "none" ? (
-          <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} />
-        ) : null}
-        {provider.canBaseUrl && !isOAuth ? (
-          <EditableRow
-            title={t("settings.providerBaseUrl")}
-            description={
-              provider.requiresBaseUrl && !provider.baseUrl
-                ? t("settings.providerAzureBaseUrlHint")
-                : provider.baseUrl && provider.plugin
-                  ? t("settings.providerBaseUrlLanguageOnly")
-                  : undefined
-            }
-            value={provider.baseUrl}
-            defaultValue={provider.defaultBaseUrl}
-            defaultOpen={Boolean(provider.requiresBaseUrl && !provider.baseUrl)}
-            editable={local}
-            placeholder={provider.requiresBaseUrl ? "https://<resource>.openai.azure.com/openai/v1" : (provider.defaultBaseUrl ?? "https://api.example.com/v1")}
-            onSave={async (next) => {
-              await engine.run("provider_url", { provider: provider.id, url: next });
-              await load();
-            }}
-          />
-        ) : null}
-        {pluginKeys.map((key) => {
-          const keyLabel = pluginSecretTitle(from, key);
-          return (
-            <EditableRow
-              key={key}
-              title={keyLabel}
-              label={`${name} ${keyLabel}`}
-              description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}
-              secret
-              set={from!.keys[key]!}
-              defaultOpen={!ownKey && pluginKeys.length === 1 && !from!.keys[key]}
-              editable={local}
-              placeholder={t("plugins.keyPlaceholder")}
-              onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await load())}
-            />
-          );
-        })}
-        {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
+        <ProviderFields provider={provider} from={from} switchingToKey={switchingToKey} onKeySaved={() => setSwitchingToKey(false)} load={load} />
       </Group>
       <Group
         title={t("settings.providerModelsTitle")}
@@ -1657,7 +1740,7 @@ function ProviderAuthFlow({
 
   useEffect(() => {
     if (!operationId) return;
-    return onNewEvents((event) => {
+    return onEvents((event) => {
       if (event.type !== "provider.auth") return;
       const payload = event.data as ProviderAuthEvent | undefined;
       if (payload?.operationId === operationId) applyEvent(payload);

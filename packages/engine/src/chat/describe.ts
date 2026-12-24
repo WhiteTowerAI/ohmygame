@@ -51,8 +51,24 @@ export function describeItem(item: ChatItem, agent: string, titleOf: (name: stri
       return `You [${item.id}]: ${item.text}${item.images?.length ? ` [${item.images.length === 1 ? "a picture" : `${item.images.length} pictures`}: ${item.images.join(", ")}]` : ""}${item.files?.length ? ` [${item.files.length === 1 ? "a file" : `${item.files.length} files`}: ${item.files.join(", ")}]` : ""}${item.folders?.length ? ` [${item.folders.length === 1 ? "a folder" : `${item.folders.length} folders`}: ${item.folders.join(", ")}]` : ""}${item.canvas ? ` [board "${item.canvas.name}"${item.canvas.selected ? `, ${item.canvas.selected} selected` : ""}]` : ""}${item.elements?.length ? ` [picked in the game: ${item.elements.join(", ")}]` : ""}${item.document ? ` [document "${item.document}"]` : ""}${item.skill ? (item.style ? " [save the style as a Skill]" : " [save as a Skill]") : ""}${item.plan ? " [plan mode]" : ""}`;
     case "agent":
       return `${agent}: ${item.text}`;
-    case "tool":
+    case "tool": {
+      if (item.step?.action === "helper") {
+        const parts: string[] = [];
+        if (item.status === "running") {
+          parts.push("running");
+          if (item.helperProgress?.steps) parts.push(`${item.helperProgress.steps} ${item.helperProgress.steps === 1 ? "step" : "steps"}`);
+          if (item.helperProgress?.activityTitle) parts.push(oneLine(item.helperProgress.activityTitle, 60));
+        } else if (item.status === "failed") {
+          parts.push(item.step.helper?.outcome === "interrupted" ? "stopped" : "failed");
+          if (item.step.helper?.steps) parts.push(`${item.step.helper.steps} ${item.step.helper.steps === 1 ? "step" : "steps"}`);
+        } else {
+          if (item.step.helper?.outcome === "unknown") parts.push("still running in background");
+          else if (item.step.helper?.steps) parts.push(`${item.step.helper.steps} ${item.step.helper.steps === 1 ? "step" : "steps"}`);
+        }
+        return `  · ${item.title}${parts.length ? ` (${parts.join(" · ")})` : ""}`;
+      }
       return `  · ${item.title}${item.status === "running" ? " (running)" : item.status === "failed" ? " (failed)" : ""}`;
+    }
     case "confirm":
       return `  ? [${item.id}] ${item.title}${item.detail ? ` (${item.detail})` : ""}: ${item.answer ?? "waiting"}`;
     case "questions":
@@ -89,12 +105,12 @@ export function describeItem(item: ChatItem, agent: string, titleOf: (name: stri
 }
 
 /** 950, 12.3k, 1.2M. */
-const tokens = (count: number) => (count < 1000 ? String(count) : count < 1_000_000 ? `${Number((count / 1000).toFixed(1))}k` : `${Number((count / 1_000_000).toFixed(1))}M`);
+export const formatTokens = (count: number) => (count < 1000 ? String(count) : count < 1_000_000 ? `${Number((count / 1000).toFixed(1))}k` : `${Number((count / 1_000_000).toFixed(1))}M`);
 
 /** "152.3k tokens in (140k from cache), 1.2k out; $0.04 at API prices". */
 export function describeUsage(usage: ChatUsage): string {
   const read = usage.input + usage.cacheRead + usage.cacheWrite;
-  return `${tokens(read)} tokens in${usage.cacheRead ? ` (${tokens(usage.cacheRead)} from cache)` : ""}, ${tokens(usage.output)} out${usage.costUsd ? `; $${usage.costUsd < 0.01 ? usage.costUsd.toFixed(4) : usage.costUsd.toFixed(2)} at API prices` : ""}${usage.context ? `; context ${Math.round((usage.context.used / usage.context.window) * 100)}% full` : ""}`;
+  return `${formatTokens(read)} tokens in${usage.cacheRead ? ` (${formatTokens(usage.cacheRead)} from cache)` : ""}, ${formatTokens(usage.output)} out${usage.costUsd ? `; $${usage.costUsd < 0.01 ? usage.costUsd.toFixed(4) : usage.costUsd.toFixed(2)} at API prices` : ""}${usage.context ? `; context ${Math.round((usage.context.used / usage.context.window) * 100)}% full` : ""}`;
 }
 
 /** What a chat's turns spent together, by what their agents reported; undefined when none reported. */

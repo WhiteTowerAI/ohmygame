@@ -9,8 +9,7 @@ import { ago, engine, isGameProject, onNewEvents, prepareProjectExport, type Pro
 import { formatBytes } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
-import { cachedProjectCount, follow, PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
-import { openSignIn } from "./account.tsx";
+import { cachedProjectCount, follow, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
@@ -71,7 +70,6 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const dragDepth = useRef(0);
   const regionRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string>();
-  const checks = useChecks();
   useFileDrop(regionRef, {
     disabled: Boolean(importing),
     onHover: setDropping,
@@ -95,7 +93,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const page = useListPage(shown?.length ?? 0, { keepAs: "projects-list" });
   const selection = useProjectsSelection(shown ?? []);
   return (
-    <PageFrame active="projects">
+    <>
       {/* As OhMyGame's: a folder or ZIP dropped anywhere on the page opens the from-file dialog with it. */}
       <div
         ref={regionRef}
@@ -166,7 +164,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
             </div>
           }
         />
-        <Missing checks={checks} />
+        <Missing />
         {error ? (
           <div className="projects-missing">
             <Alert tone="danger" title={error} />
@@ -176,6 +174,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
           projectsError ? (
             <Empty
               fill
+              tone="error"
               title={projectsError}
               action={
                 <Button variant="primary" onClick={retryProjects}>
@@ -236,7 +235,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
       {selection.bar}
       {selection.dialogs}
       {importing && projects && projectsFolder && <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} dropped={importing.sources} onClose={() => setImporting(false)} />}
-    </PageFrame>
+    </>
   );
 }
 
@@ -1130,10 +1129,14 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
   );
 }
 
-/** `omg doctor`'s checks, asked again when the person comes back to the page (from installing an agent, say). */
-export function useChecks(): DoctorCheck[] | undefined {
+const SETUP_BANNER_DISMISSED_KEY = "omg.setupBannerDismissed";
+
+/** A dismissible notice when no agent is ready to chat (`omg doctor`'s Agents ✗); broken plugins belong on Plugins, not Home. */
+export function Missing() {
+  const dismissed = useChoice(SETUP_BANNER_DISMISSED_KEY) === "1";
   const [checks, setChecks] = useState<DoctorCheck[]>();
   useEffect(() => {
+    if (dismissed) return;
     const check = () =>
       void engine
         .run("doctor", {})
@@ -1141,20 +1144,15 @@ export function useChecks(): DoctorCheck[] | undefined {
         .catch(() => {});
     check();
     addEventListener("focus", check);
-    // Signed in, OhMyGame's models arrive a moment later.
-    const stop = onNewEvents((event) => event.type === "providers.changed" && check());
+    // Providers, plugins (ACP agents), or account subscriptions may make an agent ready.
+    const stop = onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "account.changed") && check());
     return () => {
       removeEventListener("focus", check);
       stop();
     };
-  }, []);
-  return checks;
-}
-
-/** A notice when no agent is ready to chat (`omg doctor`'s Agents ✗); broken plugins belong on Plugins, not Home. */
-export function Missing({ checks }: { checks: DoctorCheck[] | undefined }) {
+  }, [dismissed]);
   const agent = checks?.find((check) => check.name === "Agents" && check.status === "fail");
-  if (!agent) return null;
+  if (!agent || dismissed) return null;
   const none = agent.code === "agents.none";
   const signedOut = agent.code === "agents.signedOut" ? agent : undefined;
   return (
@@ -1162,20 +1160,27 @@ export function Missing({ checks }: { checks: DoctorCheck[] | undefined }) {
       <Alert
         tone="info"
         title={none ? t("projects.agentMissing") : t("projects.keyMissing")}
+        onDismiss={() => keepChoice(SETUP_BANNER_DISMISSED_KEY, "1")}
         action={
           none ? (
             <Button size="sm" onClick={() => navigate("/settings/about")}>
               {t("projects.agentMissingAction")}
             </Button>
-          ) : (
+          ) : signedOut ? (
             <>
-              <Button size="sm" variant="primary" onClick={openSignIn}>
-                {t("sidebar.signIn")}
+              <Button size="sm" variant="primary" onClick={() => navigate("/settings/agents")}>
+                {t("projects.keyMissingAgents")}
               </Button>
               <Button size="sm" onClick={() => navigate("/settings/providers")}>
                 {t("projects.keyMissingAdd")}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/agents")}>
+            </>
+          ) : (
+            <>
+              <Button size="sm" variant="primary" onClick={() => navigate("/settings/providers")}>
+                {t("projects.keyMissingAdd")}
+              </Button>
+              <Button size="sm" onClick={() => navigate("/settings/agents")}>
                 {t("projects.keyMissingAgents")}
               </Button>
             </>

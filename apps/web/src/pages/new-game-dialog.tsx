@@ -6,6 +6,7 @@ import { navigate } from "../app.tsx";
 import { handlePasteFiles } from "../clipboard.ts";
 import { engine, projectClient, type Project } from "../engine.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
+import { freshId } from "../fresh-id.ts";
 import { language, t, wordsIn } from "../i18n.ts";
 import { ArrowUp, FilePlus, FolderOpen, Lightbulb, Plus, Spinner, X } from "../icons.ts";
 import { isComposing } from "../keys.ts";
@@ -94,7 +95,7 @@ function useNewChatModel() {
     model: picked?.model,
     effort: picked?.effort,
     speed: validSpeed(value, picked?.speed),
-    picker: { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && lists.length > 0 && lists.every(({ list }) => list === "failed"), value },
+    picker: { models: loaded.length || !pending ? loaded : undefined, failed: !loaded.length && !pending && lists.some(({ list }) => list === "failed"), value },
     load,
     pick: (option: PickerModel, level?: string, chosenSpeed?: string) =>
       setPicked({
@@ -383,7 +384,7 @@ function NewGameDialog({
       total += file.size;
       chosen.push(file);
     }
-    const added = await Promise.all(chosen.map(async (file) => ({ id: crypto.randomUUID(), url: await dataUrl(file), bytes: file.size })));
+    const added = await Promise.all(chosen.map(async (file) => ({ id: freshId(), url: await dataUrl(file), bytes: file.size })));
     if (added.length) setPictures((list) => [...list, ...added]);
   };
 
@@ -398,7 +399,7 @@ function NewGameDialog({
         continue;
       }
       total += entry.size;
-      added.push({ id: crypto.randomUUID(), url: entry.preview, bytes: entry.size });
+      added.push({ id: freshId(), url: entry.preview, bytes: entry.size });
     }
     if (added.length) setPictures((list) => [...list, ...added]);
   };

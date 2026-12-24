@@ -60,7 +60,7 @@ const READS = new Set(["read", "scandir", "opendir", "stat", "lstat", "access", 
 export function fileProblem(cause: unknown): string | undefined {
   const error = cause as (NodeJS.ErrnoException & { dest?: string }) | undefined;
   if (!(error instanceof Error) || typeof error.path !== "string") return undefined;
-  const file = error.path.replace(/\.(?:[0-9a-f-]{8,}|\d+)\.tmp$|\.tmp$/i, "");
+  const file = error.path.replace(/(?:\.\d+\.[0-9a-f]{8}|\.\d+\.\d{13,}|\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\.[0-9a-f]{8}|\.\d+)?\.tmp$/i, "");
   // Windows won't move, replace or delete a file another program opened without sharing it: EBUSY, or EPERM when
   // replacing one that isn't read-only.
   if (error.code === "EBUSY" || (process.platform === "win32" && error.code === "EPERM" && error.syscall === "rename" && writable(error.dest)))

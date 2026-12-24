@@ -10,7 +10,9 @@ import {
 } from "react";
 import { Pause, Play } from "./icons.ts";
 import { t } from "./i18n.ts";
+import { useForegroundVideo, useVideoLifecycle } from "./media-thumbnails.ts";
 import {
+  canTrim,
   clampVideoTrim,
   isWholeVideo,
   MIN_TRIM_SECONDS,
@@ -34,30 +36,34 @@ export interface VideoTrimEditorState {
   pause: () => void;
 }
 
+function percentOf(seconds: number, duration: number | undefined): string {
+  return `${duration ? (Math.min(Math.max(seconds / duration, 0), 1) * 100).toFixed(3) : 0}%`;
+}
+
 /** Shared Asset Studio timeline. Persistence belongs to its caller, not this UI. */
 export function VideoTrimEditor({
   url,
   label,
-  loadSource,
   trim,
   onTrimChange,
   disabled = false,
+  visible = true,
   onDurationChange,
   renderFooter,
 }: {
   url: string;
   label: string;
-  loadSource: () => Promise<Blob>;
   trim?: VideoTrim;
   onTrimChange: (trim: VideoTrim | undefined) => void;
   disabled?: boolean;
+  visible?: boolean;
   onDurationChange?: (duration: number) => void;
   renderFooter?: (state: VideoTrimEditorState) => ReactNode;
 }) {
   const video = useRef<HTMLVideoElement>(null);
   const track = useRef<HTMLDivElement>(null);
-  const loadSourceRef = useRef(loadSource);
-  loadSourceRef.current = loadSource;
+  const playhead = useRef<HTMLSpanElement>(null);
+  const lastDisplayTenth = useRef(-1);
   const previousTrim = useRef(trim);
   const [duration, setDuration] = useState<number>();
   const [time, setTime] = useState(0);
@@ -71,19 +77,28 @@ export function VideoTrimEditor({
   const kept = trim ?? (duration ? { start: 0, end: duration } : undefined);
   const changed = Boolean(duration && kept && !isWholeVideo(kept, duration));
 
+  useVideoLifecycle(video, url);
+  useForegroundVideo(visible && playing);
+
   useEffect(() => {
-    let cancelled = false;
-    void loadSourceRef
-      .current()
-      .then((blob) => videoFilmstrip(blob, FILMSTRIP_FRAMES, FILMSTRIP_HEIGHT))
+    if (!visible) video.current?.pause();
+  }, [visible]);
+
+  useEffect(() => {
+    setFrames([]);
+    if (!visible || !canTrim()) return;
+    const controller = new AbortController();
+    void videoFilmstrip(url, FILMSTRIP_FRAMES, FILMSTRIP_HEIGHT, {
+      signal: controller.signal,
+    })
       .then((strip) => {
-        if (!cancelled) setFrames(strip);
+        if (!controller.signal.aborted) setFrames(strip);
       })
       .catch(() => undefined);
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [url]);
+  }, [url, visible]);
 
   // Numeric edits and Reset use the same preview as dragging the handles.
   useEffect(() => {
@@ -99,12 +114,15 @@ export function VideoTrimEditor({
           : (trim?.start ?? 0),
         Math.max(0, duration - 0.001),
       );
+      lastDisplayTenth.current = Math.round(element.currentTime * 10);
       setTime(element.currentTime);
     }
     if (disabled) element.pause();
   }, [trim?.start, trim?.end, duration, disabled]);
 
-  // While playing, the playhead follows the video and stops at the end of the kept part.
+  const fraction = (seconds: number) => percentOf(seconds, duration);
+
+  // While playing, move the playhead imperatively on every frame and update React text/ARIA at 10 Hz (matching m:ss.t).
   useEffect(() => {
     if (!playing) return;
     let frame = requestAnimationFrame(function tick() {
@@ -114,18 +132,34 @@ export function VideoTrimEditor({
         element.pause();
         element.currentTime = kept.end;
       }
-      setTime(element.currentTime);
+      const current = element.currentTime;
+      if (playhead.current && duration) {
+        playhead.current.style.left = percentOf(current, duration);
+      }
+      const tenth = Math.round(current * 10);
+      if (tenth !== lastDisplayTenth.current) {
+        lastDisplayTenth.current = tenth;
+        setTime(current);
+      }
       frame = requestAnimationFrame(tick);
     });
     return () => cancelAnimationFrame(frame);
-  }, [playing, kept?.end, changed]);
+  }, [playing, kept?.end, changed, duration]);
+
+  const commitTime = (seconds: number) => {
+    lastDisplayTenth.current = Math.round(seconds * 10);
+    if (playhead.current && duration) {
+      playhead.current.style.left = percentOf(seconds, duration);
+    }
+    setTime(seconds);
+  };
 
   const seek = (seconds: number) => {
     const element = video.current;
     if (!element || !duration) return;
     const next = Math.min(Math.max(seconds, 0), duration);
     element.currentTime = next;
-    setTime(next);
+    commitTime(next);
   };
 
   const togglePlay = () => {
@@ -223,16 +257,14 @@ export function VideoTrimEditor({
     else seek(time + delta);
   };
 
-  const fraction = (seconds: number) =>
-    `${duration ? (Math.min(Math.max(seconds / duration, 0), 1) * 100).toFixed(3) : 0}%`;
-
   return (
     <div className="video-trimmer" onKeyDown={(event) => onKey(event)}>
       <video
+        key={url}
         ref={video}
         src={url}
         playsInline
-        preload="auto"
+        preload="metadata"
         aria-label={label}
         onClick={togglePlay}
         onLoadedMetadata={(event) => {
@@ -247,7 +279,7 @@ export function VideoTrimEditor({
             trim?.start ?? 0,
             Math.max(0, length - 0.001),
           );
-          setTime(event.currentTarget.currentTime);
+          commitTime(event.currentTarget.currentTime);
           onDurationChange?.(length);
         }}
         onError={() => {
@@ -255,14 +287,16 @@ export function VideoTrimEditor({
           setError(t("videoTrim.unavailable"));
           onDurationChange?.(0);
         }}
-        onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
+        onTimeUpdate={(event) => {
+          if (!playing) commitTime(event.currentTarget.currentTime);
+        }}
         onEnded={() => setPlaying(false)}
         onPlay={() => setPlaying(true)}
         onPause={(event) => {
           setPlaying(false);
-          setTime(event.currentTarget.currentTime);
+          commitTime(event.currentTarget.currentTime);
         }}
-        onSeeked={(event) => setTime(event.currentTarget.currentTime)}
+        onSeeked={(event) => commitTime(event.currentTarget.currentTime)}
       />
       <div className="video-trimmer-bar">
         <button
@@ -341,6 +375,7 @@ export function VideoTrimEditor({
             </>
           ) : null}
           <span
+            ref={playhead}
             className="video-trimmer-playhead"
             style={{ left: fraction(time) }}
           />

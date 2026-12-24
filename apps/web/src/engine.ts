@@ -54,9 +54,24 @@ export function isLocal(): boolean {
   return typeof location !== "undefined" && (location.hostname === "127.0.0.1" || location.hostname === "localhost" || location.hostname === "[::1]");
 }
 
-/** A client for one project's entries: they act on the folder a call comes from. */
+const PROJECT_CLIENT_LIMIT = 64;
+const projectClients = new Map<string, EngineClient>();
+
+/** A client for one project's entries: they act on the folder a call comes from. Cached per root for stable references. */
 export function projectClient(root: string): EngineClient {
-  return new EngineClient({ url: "", cwd: root, fetch: trackedFetch });
+  const cached = projectClients.get(root);
+  if (cached) {
+    projectClients.delete(root);
+    projectClients.set(root, cached);
+    return cached;
+  }
+  if (projectClients.size >= PROJECT_CLIENT_LIMIT) {
+    const oldest = projectClients.keys().next().value;
+    if (oldest !== undefined) projectClients.delete(oldest);
+  }
+  const client = new EngineClient({ url: "", cwd: root, fetch: trackedFetch });
+  projectClients.set(root, client);
+  return client;
 }
 
 export type ProjectKind = "game" | "plugin" | "skill";
@@ -86,8 +101,12 @@ export interface Project {
   addedAt: string;
   lastUsedAt: string;
   cover?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `cover`, matching `/v1/files`'s `?v=` immutable cache check. */
+  coverVersion?: string;
   /** Its own icon (`omg project icon`): the sidebar shows it before the cover. */
   icon?: string;
+  /** Revision token (`<mtimeMs>-<bytes>`) for `icon`, matching `/v1/files`'s `?v=` immutable cache check. */
+  iconVersion?: string;
   /** The library icon and background it chose (`omg project icon --symbol`). */
   symbol?: { icon?: string; tone?: number };
   /** It makes a plugin (a plugin project). */

@@ -4,7 +4,7 @@ import { navigate } from "../app.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
 import { copyText } from "../clipboard.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
-import { GAME_IFRAME_SANDBOX, previewIframeAllow } from "../game-frame.ts";
+import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX } from "../game-frame.ts";
 import { nativeGame, useNativeGame } from "../native-game.tsx";
 import { ago, fileUrl, fileVersion, isLocal, projectClient, useNow } from "../engine.ts";
 import { within } from "../paths.ts";
@@ -13,12 +13,13 @@ import { ChevronLeft, ChevronRight, DangerCircle, Eye, FolderOpen, Image, Messag
 import { refreshProjects } from "../shell.tsx";
 import { Button, CategoryMark, ContextMenu, Empty, IconButton, MediaTile, SearchInput, Select, Tabs, useToast } from "../ui/index.ts";
 import { useListPage } from "../list-window.tsx";
-import { useMediaThumbnail } from "../media-thumbnails.ts";
+import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { beginPointerDrag, type ChatDropItem } from "./chat-drop.ts";
 import type { useFileActions } from "./code-actions.tsx";
 import { intoProject } from "./media-picker.tsx";
 import { LARGE_MODEL_BYTES, ModelStill, viewable } from "./model-view.tsx";
 import { type Playtest, type Asset, useOpenFile } from "./project.tsx";
+import { ASSET_EXTENSIONS, isSupportedAsset } from "./project-refresh.ts";
 import { formatBytes } from "../format.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { filesInEntry } from "../pick.ts";
@@ -48,7 +49,6 @@ export function GamePanel({
   onOpenFile,
   onFix,
   frame,
-  allowMedia = false,
   picking,
   away = false,
   onPlayHere,
@@ -67,7 +67,6 @@ export function GamePanel({
   onOpenFile?: (path: string) => void;
   onFix: (what: "start" | "crash", error: string) => void;
   frame: RefObject<HTMLIFrameElement | null>;
-  allowMedia?: boolean;
   picking: boolean;
   away?: boolean;
   onPlayHere?: () => void;
@@ -125,7 +124,7 @@ export function GamePanel({
         <div className="viewer-stage viewer-stage-fit">
           {/* A device's size, smaller where the panel is: the game sees the size it really gets. */}
           <div className="preview-frame-wrap" style={GAME_SIZES[size] ? { maxWidth: GAME_SIZES[size][0], maxHeight: GAME_SIZES[size][1] } : undefined}>
-            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} allowMedia={allowMedia} />)}
+            {preview && (nativeGame() ? <NativeGamePreview url={preview} reload={reloads} title={title} /> : <IframeGamePreview frame={frame} url={preview} reload={reloads} title={title} />)}
           </div>
         </div>
         {picking ? (
@@ -273,9 +272,8 @@ function GameError({
 }
 
 /** Browser game preview iframe: hides the unstyled document until `load` so project switches and reloads never flash white. */
-function IframeGamePreview({ frame, url, reload, title, allowMedia }: { frame: RefObject<HTMLIFrameElement | null>; url: string; reload: number; title: string; allowMedia: boolean }) {
-  // Include `allowMedia` in the key so toggling camera/microphone remounts the iframe with the new Permissions Policy.
-  const loadKey = `${url}#${reload}:${allowMedia ? 1 : 0}`;
+function IframeGamePreview({ frame, url, reload, title }: { frame: RefObject<HTMLIFrameElement | null>; url: string; reload: number; title: string }) {
+  const loadKey = `${url}#${reload}`;
   const [loadedKey, setLoadedKey] = useState<string>();
   const ready = loadedKey === loadKey;
   useEffect(() => {
@@ -291,7 +289,7 @@ function IframeGamePreview({ frame, url, reload, title, allowMedia }: { frame: R
       src={url}
       title={title}
       sandbox={GAME_IFRAME_SANDBOX}
-      allow={previewIframeAllow(allowMedia)}
+      allow={GAME_IFRAME_ALLOW}
       referrerPolicy="origin"
       onLoad={() => setLoadedKey(loadKey)}
     />
@@ -318,11 +316,55 @@ function outcome(playtest: Playtest): { text: string; tone: string; problems: st
   return { text: t("playtest.clean"), tone: "is-success", problems };
 }
 
+/** Playtest recording player with explicit decoder teardown, foreground priority, and pause when hidden. */
+function PlaytestVideo({ src, poster, visible }: { src: string; poster?: string; visible: boolean }) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  useVideoLifecycle(videoRef, src);
+  useForegroundVideo(visible && playing);
+  useEffect(() => {
+    if (!visible) videoRef.current?.pause();
+  }, [visible]);
+
+  return (
+    <video
+      key={src}
+      ref={videoRef}
+      className="playtest-video"
+      src={src}
+      poster={poster}
+      controls
+      playsInline
+      preload="metadata"
+      aria-label={t("playtest.recording")}
+      onPlay={() => setPlaying(true)}
+      onPause={() => setPlaying(false)}
+      onEnded={() => setPlaying(false)}
+    />
+  );
+}
+
 /**
  * The playtests kept, newest first: the one chosen with all its screenshots and its recording. An AI playtest is often
  * several runs of `omg play`, so each can be looked at; a new one is shown unless the person explicitly selected an older run.
  */
-export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onAsk }: { root: string; playtests: Playtest[] | undefined; error?: string; playing: boolean; onPlaytest: () => void; onAsk: () => void }) {
+export function PlaytestPanel({
+  root,
+  playtests,
+  error,
+  playing,
+  visible = true,
+  onPlaytest,
+  onAsk,
+}: {
+  root: string;
+  playtests: Playtest[] | undefined;
+  error?: string;
+  playing: boolean;
+  visible?: boolean;
+  onPlaytest: () => void;
+  onAsk: () => void;
+}) {
   const [chosen, setChosen] = useState<string>();
   if (playtests === undefined) return null;
   // AI playtest: the chat's agent plays it, as the game toolbar's button asks; the quick check needs no agent.
@@ -380,15 +422,11 @@ export function PlaytestPanel({ root, playtests, error, playing, onPlaytest, onA
       </div>
       {error && <p className="playtest-problems is-danger">{error}</p>}
       {playtest.video && (
-        <video
+        <PlaytestVideo
           key={playtest.video}
-          className="playtest-video"
           src={fileUrl(root, playtest.video)}
           poster={playtest.screenshots.length ? fileUrl(root, playtest.screenshots.at(-1)!) : undefined}
-          controls
-          playsInline
-          preload="metadata"
-          aria-label={t("playtest.recording")}
+          visible={visible}
         />
       )}
       <div className="playtest-shots">
@@ -438,14 +476,8 @@ function Job({ subject, startedAt }: { subject: string; startedAt: string }) {
 
 /** `cover` is the card's picture: a chosen one is an asset here, marked and with a menu to go back to the playtest's. */
 const KINDS = ["image", "audio", "video", "model"] as const satisfies readonly Asset["kind"][];
-/** Extensions `project_assets` recognizes, so every imported file appears in the list. */
-const ASSET_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "mov", "glb", "gltf", "fbx", "obj"]);
 const ASSET_ACCEPT = [...ASSET_EXTENSIONS].map((ext) => `.${ext}`).join(",");
 const MAX_IMPORT_BATCH = 50;
-const isSupportedAsset = (name: string) => {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && ASSET_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
-};
 
 const IS_MAC = /Mac/.test(navigator.platform);
 

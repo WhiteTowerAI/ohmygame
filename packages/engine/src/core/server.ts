@@ -5,7 +5,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
+import { CHAT_HEADER, CWD_HEADER, EVENTS_BOOT_HEADER, EVENTS_LATEST_HEADER, EVENTS_OLDEST_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER, HTTP_STATUS, PAGE_HEADER, PROTOCOL_VERSION, type CallResponse, type EntryDescriptor, type ErrorBody, type JobState } from "@omg/protocol";
 import { Default } from "typebox/value";
 import type { EntryCatalog } from "./catalog.ts";
 import { askFirst, asksInChat, type AskInChat, type PageCalls } from "./consent.ts";
@@ -17,6 +17,7 @@ import type { Jobs } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
 import type { Lan } from "../lan/module.ts";
+import { isClientDisconnect } from "./files.ts";
 import { browserMayAsk, serveApp, type WebAccess } from "./web.ts";
 
 /** A GET route a module adds under /v1/, behind the same sign-in as the rest. */
@@ -129,7 +130,7 @@ export function createEngineServer(options: ServerOptions): Server {
 
   const server = createServer((request, response) => {
     handle(request, response).catch((cause) => {
-      if (!(cause instanceof EngineError)) options.onUnexpectedError?.(cause);
+      if (!(cause instanceof EngineError) && !isClientDisconnect(cause, request, response)) options.onUnexpectedError?.(cause);
       if (!response.headersSent && !response.destroyed) send(response, statusOf(errorBody(cause)), { ok: false, error: errorBody(cause) });
       else response.destroy();
     });
@@ -164,7 +165,7 @@ export function createEngineServer(options: ServerOptions): Server {
       }
       if (request.method === "GET" && (options.web || options.lan)) {
         options.onActivity?.();
-        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""));
+        return serveApp(options.webDirectory, url.pathname, response, String(request.headers["accept-encoding"] ?? ""), request);
       }
       return fail(response, new EngineError("not_found", `No route ${url.pathname}`));
     }
@@ -193,6 +194,7 @@ export function createEngineServer(options: ServerOptions): Server {
       options.lan.reconcileIdle();
       // Kept before the phone gets its cookie, so an engine that restarts right after still knows it.
       await options.lan.devices.flush();
+      options.lan.notifyDevices();
       response.setHeader("set-cookie", options.lan.devices.cookie(token));
       return send(response, 200, { ok: true, device });
     }
@@ -201,7 +203,11 @@ export function createEngineServer(options: ServerOptions): Server {
         response,
         options.lan
           ? new EngineError("unauthorized", "This device isn't paired. Run `omg device pair` on the computer and scan the code.")
-          : new EngineError("unauthorized", "Missing or wrong engine token. The engine may have restarted; read its endpoint again.", { retryable: true }),
+          : new EngineError(
+              "unauthorized",
+              "Missing or wrong engine token. The engine may have restarted; read its URL and token from run/endpoint.json under OMG_HOME (default ~/.ohmygame/run/endpoint.json).",
+              { retryable: true },
+            ),
       );
     options.onActivity?.();
 
@@ -228,14 +234,19 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "PATCH uploads" && parts.length === 3) return appendUpload(request, response, decodeSegment(parts[2]!));
     if (route === "POST uploads" && parts.length === 4 && parts[3] === "finish") return finishUpload(response, decodeSegment(parts[2]!));
     if (route === "DELETE uploads" && parts.length === 3) return abortUpload(response, decodeSegment(parts[2]!));
-    if (route === "GET ui" && parts.length === 2 && options.ui) return send(response, 200, { ok: true, values: options.ui.all(), event: options.events.latest });
+    if (route === "GET ui" && parts.length === 2 && options.ui) {
+      // Capture the event watermark before awaiting the async read so concurrent PUTs are replayed rather than skipped.
+      const event = options.events.latest;
+      const ui = await options.ui.snapshot();
+      return send(response, 200, { ok: true, values: ui.values, event, ...(ui.unreadable ? { unreadable: true } : {}) });
+    }
     if (route === "PUT ui" && parts.length === 2 && options.ui) {
-      const { values } = await readJsonBody(request);
-      const changed = options.ui.change(values);
+      const { values, ifValues } = await readJsonBody(request);
+      const changed = await options.ui.change(values, ifValues);
       if (Object.keys(changed).length) options.events.publish("ui.changed", { values: changed });
       return send(response, 200, { ok: true, changed });
     }
-    if (request.method === "GET" && parts.length === 2) {
+    if ((request.method === "GET" || (request.method === "HEAD" && parts[1] === "files")) && parts.length === 2) {
       const handler = options.routes?.get(parts[1]!) ?? (options.lan ? undefined : options.localRoutes?.get(parts[1]!));
       if (handler) {
         if (!options.lan) return handler(url, response, request);
@@ -291,7 +302,8 @@ export function createEngineServer(options: ServerOptions): Server {
     const chat = typeof chatHeader === "string" && /^[a-z0-9]+$/.test(chatHeader) ? chatHeader : undefined;
     if (chat && (entry.descriptor.risk === "secret" || (entry.descriptor.agents === false && entry.descriptor.risk !== "read")))
       return fail(response, new EngineError("unauthorized", `Only the person can run omg ${entry.descriptor.command.join(" ")}, not an agent in a chat.`));
-    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), ...(options.lan ? { lan: true } : {}), home: options.home };
+    const noBrowser = request.headers[NO_BROWSER_HEADER] === "1";
+    const base = { ...(cwd ? { cwd } : {}), ...(chat ? { chat } : {}), ...(options.lan ? { lan: true } : {}), ...(noBrowser ? { noBrowser: true } : {}), home: options.home };
     // A chat's own agents use `omg mcp` too; only those outside a chat are counted, or refused when it is off.
     const mcpHeader = request.headers[MCP_CLIENT_HEADER];
     if (!chat && typeof mcpHeader === "string" && mcpHeader) {

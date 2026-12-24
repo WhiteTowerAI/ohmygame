@@ -5,7 +5,8 @@ import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { readAssets, readJobs } from "../canvas/store.ts";
 import { EngineError } from "../core/errors.ts";
-import { isWithinPath } from "../core/relative.ts";
+import { isOsMetadata, isWithinPath } from "../core/relative.ts";
+import { normalizeProjectRelative, PROJECT_FILE } from "./paths.ts";
 
 /** OS clutter that never surfaces in project listings, even when showing hidden entries. */
 export const OS_JUNK = new Set([".DS_Store", "Thumbs.db"]);
@@ -13,6 +14,12 @@ export const OS_JUNK = new Set([".DS_Store", "Thumbs.db"]);
 export const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "Thumbs.db", ".vite", ".godot", ".tmp"]);
 /** Build output folders excluded only at the project root so nested folders (e.g. `plugin/dist`) stay visible. */
 export const SKIP_AT_ROOT = new Set(["dist"]);
+/** Web build output folders recognized at the project root across preview, build, share, and export. */
+export const BUILD_FOLDERS = ["dist", "build", "out"] as const;
+const BUILD_FOLDER_SET = new Set<string>(BUILD_FOLDERS);
+const DOC_EXTENSIONS = /\.(?:md|markdown)$/i;
+const ROOT_NOTE_EXTENSIONS = /\.(?:md|markdown|txt)$/i;
+const TEMP_OR_LOG_FILE = /(?:\.(?:tmp|swp|swo|bak|pid|log)|~)$/i;
 export const MAX_FILES = 5000;
 /** Media OhMyGame generated or brought in (canvas imports, asset sources), kept out of the game's folders. */
 export const MEDIA_FOLDER = ".ohmygame/media";
@@ -38,6 +45,45 @@ const SCAN_CONCURRENCY = 32;
 export function isChatInternalPath(relative: string): boolean {
   const parts = relative.toLowerCase().split("/");
   return parts[0] === ".ohmygame" && parts[1] === "chats";
+}
+
+export interface PreviewSourceOptions {
+  /** Top-level editor cache folders (from `editorCaches(root)`), e.g. Unity `Library/`, Unreal `Intermediate/`. */
+  caches?: ReadonlySet<string>;
+  /** Configured main design document path relative to the project root (`ohmygame.json`'s `design`). */
+  design?: string;
+  /** Build output folder relative to the project root (e.g. `dist`, `.ohmygame/build/web`) to exclude alongside `BUILD_FOLDERS`. */
+  buildFolder?: string;
+}
+
+/**
+ * Whether a project-relative file path can affect the running game preview or web build.
+ * Excludes dotfiles/dotfolders, `node_modules`, OS metadata, build outputs, editor caches, temporary/swap/log
+ * files, `ohmygame.json`, `docs/`, Markdown documentation (`*.md`/`*.markdown`), root `*.txt` notes, and the
+ * project's configured `design` document so editing design or test notes never interrupts live gameplay or
+ * invalidates web builds.
+ */
+export function isPreviewSourceFile(filePath: string, options: PreviewSourceOptions = {}): boolean {
+  const normalized = normalizeProjectRelative(filePath);
+  if (!normalized) return false;
+  const parts = normalized.split("/");
+  const top = parts[0]!;
+  const topLower = top.toLowerCase();
+  const base = parts.at(-1)!;
+  const baseLower = base.toLowerCase();
+  if (parts.some((part) => part.startsWith(".") || part.toLowerCase() === "node_modules" || isOsMetadata(part))) return false;
+  if (BUILD_FOLDER_SET.has(topLower) || options.caches?.has(top)) return false;
+  const normalizedLower = normalized.toLowerCase();
+  if (options.buildFolder) {
+    const inside = normalizeProjectRelative(options.buildFolder).toLowerCase();
+    if (inside && (normalizedLower === inside || normalizedLower.startsWith(`${inside}/`))) return false;
+  }
+  if (TEMP_OR_LOG_FILE.test(base)) return false;
+  if (normalizedLower === PROJECT_FILE || topLower === "docs") return false;
+  if (options.design && normalizedLower === normalizeProjectRelative(options.design).toLowerCase()) return false;
+  if (DOC_EXTENSIONS.test(baseLower)) return false;
+  if (parts.length === 1 && ROOT_NOTE_EXTENSIONS.test(baseLower)) return false;
+  return true;
 }
 
 /** Resolves a sorted list of non-symlink dirents into `files` and `folders` in bounded parallel `lstat` chunks. */

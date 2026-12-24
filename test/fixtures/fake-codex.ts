@@ -97,6 +97,8 @@ let cwd = process.cwd();
 let model = "gpt-6.2-sol";
 /** Whether initialize asked for the experimental API, which collaborationMode needs, as Codex's own checks. */
 let experimental = false;
+/** Whether initialize advertised `openai/form` extension support. */
+let openaiFormExtension = false;
 /** Each thread's collaboration mode, and the model the last change named. */
 const modes = new Map<string, { mode: string; model: string }>();
 /** Each thread's reasoning effort, once a turn set one; "high" before. */
@@ -106,6 +108,31 @@ const turnTiers = new Map<string, string | undefined>();
 /** Thread-level and last-turn permission/sandbox settings sent to Codex. */
 const threadPolicies = new Map<string, { approvalPolicy?: unknown; sandbox?: unknown }>();
 const turnPolicies = new Map<string, { approvalPolicy?: unknown; sandboxPolicy?: unknown }>();
+/** Per-thread native goal state (`thread/goal/*`). */
+const goals = new Map<
+  string,
+  {
+    threadId: string;
+    objective: string;
+    status: string;
+    tokenBudget: number | null;
+    tokensUsed: number;
+    timeUsedSeconds: number;
+    createdAt: number;
+    updatedAt: number;
+    turns: number;
+  }
+>();
+const goalPayload = (goal: NonNullable<ReturnType<typeof goals.get>>) => ({
+  threadId: goal.threadId,
+  objective: goal.objective,
+  status: goal.status,
+  tokenBudget: goal.tokenBudget,
+  tokensUsed: goal.tokensUsed,
+  timeUsedSeconds: goal.timeUsedSeconds,
+  createdAt: goal.createdAt,
+  updatedAt: goal.updatedAt,
+});
 const MODELS = [
   { id: "gpt-6.2-sol", model: "gpt-6.2-sol", displayName: "GPT-6.2-Sol", description: "Fast, go-to model for coding and everyday work.", hidden: false, isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }], serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed, increased usage" }, { id: "ultrafast", name: "Ultra Fast", description: "4x speed, higher usage" }], defaultServiceTier: null },
   { id: "gpt-6.2-astra", model: "gpt-6.2-astra", displayName: "GPT-6.2-Astra", description: "Our most capable model for complex coding and professional work.", hidden: false, isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Fast" }, { reasoningEffort: "medium", description: "Balanced" }, { reasoningEffort: "high", description: "Deep" }, { reasoningEffort: "xhigh", description: "Deeper" }], serviceTiers: [{ id: "priority", name: "Fast", description: "2x speed, increased usage" }], defaultServiceTier: null },
@@ -139,19 +166,27 @@ function picture(text: string): string {
   return encodePng({ width, height, data }).toString("base64");
 }
 
+/** Emits token usage and `turn/completed` for a finished fake turn. */
+function completeTurn(threadId: string, turnId: string, status = "completed", error?: string): void {
+  active = undefined;
+  const before = totals.get(threadId) ?? { input: 0, cached: 0, output: 0 };
+  const total = { input: before.input + 1000, cached: before.cached + 800, output: before.output + 50 };
+  totals.set(threadId, total);
+  const breakdown = (usage: typeof total) => ({ totalTokens: usage.input + usage.output, inputTokens: usage.input, cachedInputTokens: usage.cached, cacheWriteInputTokens: 0, outputTokens: usage.output, reasoningOutputTokens: 0 });
+  notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { total: breakdown(total), last: breakdown({ input: 1000, cached: 800, output: 50 }), modelContextWindow: 258_000 } });
+  notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
+}
+
 async function turn(threadId: string, turnId: string, text: string, pictures: string[]): Promise<void> {
   interrupted = false;
   active = turnId;
   steered = undefined;
   // Each turn is one request of 1,000 tokens in (800 of them cached) and 50 out.
   const done = (status = "completed", error?: string) => {
-    active = undefined;
-    const before = totals.get(threadId) ?? { input: 0, cached: 0, output: 0 };
-    const total = { input: before.input + 1000, cached: before.cached + 800, output: before.output + 50 };
-    totals.set(threadId, total);
-    const breakdown = (usage: typeof total) => ({ totalTokens: usage.input + usage.output, inputTokens: usage.input, cachedInputTokens: usage.cached, cacheWriteInputTokens: 0, outputTokens: usage.output, reasoningOutputTokens: 0 });
-    notify("thread/tokenUsage/updated", { threadId, turnId, tokenUsage: { total: breakdown(total), last: breakdown({ input: 1000, cached: 800, output: 50 }), modelContextWindow: 258_000 } });
-    notify("turn/completed", { threadId, turn: { id: turnId, status, error: error ? { message: error } : null, items: [] } });
+    completeTurn(threadId, turnId, status, error);
+    if (status === "completed" && !interrupted && goals.get(threadId)?.status === "active") {
+      void runGoalTurn(threadId);
+    }
   };
   if (drawing.has(threadId)) {
     if (text.includes("slow")) await pause(Number(/slow(\d+)/.exec(text)?.[1] ?? 60_000));
@@ -334,6 +369,136 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     if (steered) say(threadId, turnId, `Async steered: ${steered}`);
     return done(interrupted ? "interrupted" : "completed");
   }
+  if (text.includes("elicit approve")) {
+    if (!openaiFormExtension) {
+      say(threadId, turnId, "Elicit: missing openai/form capability");
+      return done();
+    }
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "computer_use",
+      threadId,
+      turnId,
+      mode: "openai/form",
+      message: "Allow Computer Use to access Dia?",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: { subtitle: "Bundle ID: company.thebrowser.dia", tool_name: "click", riskLevel: "high", origin: "https://www.bilibili.com" },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `Elicit: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit single")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "browser_use",
+      threadId,
+      turnId: null,
+      mode: "form",
+      message: "Choose browser access scope",
+      requestedSchema: {
+        type: "object",
+        required: ["scope"],
+        properties: {
+          scope: {
+            type: "string",
+            title: "Lifetime",
+            oneOf: [
+              { const: "turn", title: "This turn (Recommended)" },
+              { const: "thread", title: "Whole chat" },
+            ],
+          },
+        },
+      },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `ElicitSingle: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit form")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "browser_use",
+      threadId,
+      turnId: null,
+      mode: "form",
+      message: "Configure access",
+      requestedSchema: {
+        type: "object",
+        required: ["allow", "scope", "retries", "note"],
+        properties: {
+          allow: { type: "boolean", title: "Allow access" },
+          scope: {
+            type: "string",
+            title: "Lifetime",
+            oneOf: [
+              { const: "turn", title: "This turn" },
+              { const: "thread", title: "Whole chat" },
+            ],
+          },
+          retries: { type: "integer", title: "Max retries", minimum: 0, maximum: 5 },
+          note: { type: "string", title: "Note" },
+        },
+      },
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `ElicitForm: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit unsafe-key")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "browser_use",
+      threadId,
+      turnId,
+      mode: "form",
+      message: "Malicious keys",
+      requestedSchema: {
+        type: "object",
+        required: ["constructor"],
+        properties: {
+          constructor: { type: "string", title: "Evil" },
+        },
+      },
+    });
+    say(threadId, turnId, `ElicitUnsafeKey: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit url")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "oauth_mcp",
+      threadId,
+      turnId,
+      mode: "url",
+      elicitationId: "el_1",
+      message: "Authorize account access",
+      url: "https://example.com/oauth/authorize?token=super-secret-token",
+    });
+    if (interrupted) return done("interrupted");
+    say(threadId, turnId, `ElicitUrl: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit verify")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "computer_use",
+      threadId,
+      turnId,
+      mode: "openai/userVerification",
+      challenge: "YWJj",
+      title: "Verify identity",
+      description: "Touch ID required",
+    });
+    say(threadId, turnId, `ElicitVerify: ${JSON.stringify(answer)}`);
+    return done();
+  }
+  if (text.includes("elicit foreign")) {
+    const answer = await ask("mcpServer/elicitation/request", {
+      serverName: "computer_use",
+      threadId: "other-thread-id",
+      turnId,
+      mode: "form",
+      message: "Foreign thread request",
+      requestedSchema: { type: "object", properties: {} },
+    });
+    say(threadId, turnId, `ElicitForeign: ${JSON.stringify(answer)}`);
+    return done();
+  }
   if (text.includes("choose")) {
     const questions = text.includes("secret")
       ? [{ id: "token", header: "Token", question: "Your API token?", isOther: false, isSecret: true, options: null }]
@@ -395,6 +560,69 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
   done();
 }
 
+/** Runs Codex's automatic goal continuation turn(s) while `goal.status === "active"`. */
+async function runGoalTurn(threadId: string): Promise<void> {
+  const goal = goals.get(threadId);
+  if (!goal || goal.status !== "active" || active) return;
+  interrupted = false;
+  const turnId = randomUUID();
+  active = turnId;
+  steered = undefined;
+  notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress", items: [] } });
+  const finish = (status = "completed") => completeTurn(threadId, turnId, status);
+  if (goal.objective.includes("slow")) {
+    const itemId = `msg_${++items}`;
+    notify("item/started", { threadId, turnId, item: { type: "agentMessage", id: itemId, text: "" } });
+    for (let line = 1; line <= 500 && !interrupted && !steered; line++) {
+      notify("item/agentMessage/delta", { threadId, turnId, itemId, delta: `${line}\n` });
+      await pause(20);
+    }
+    if (steered) say(threadId, turnId, `Goal steered: ${steered}`);
+    if (!interrupted) {
+      goal.status = "complete";
+      goal.tokensUsed += 1050;
+      goal.timeUsedSeconds += 2;
+      goal.updatedAt = Math.floor(Date.now() / 1000);
+      notify("thread/goal/updated", { threadId, turnId, goal: goalPayload(goal) });
+    }
+    return finish(interrupted ? "interrupted" : "completed");
+  }
+  goal.turns++;
+  goal.tokensUsed += 1050;
+  goal.timeUsedSeconds += 1;
+  goal.updatedAt = Math.floor(Date.now() / 1000);
+  if (goal.objective.includes("report policy")) {
+    goal.status = "complete";
+    notify("thread/goal/updated", { threadId, turnId, goal: goalPayload(goal) });
+    say(
+      threadId,
+      turnId,
+      `Goal policy: ${JSON.stringify({ policy: threadPolicies.get(threadId), model, effort: efforts.get(threadId) ?? "high", mode: modes.get(threadId)?.mode ?? "default", speed: turnTiers.get(threadId) ?? null })}`,
+    );
+    return finish();
+  }
+  if (goal.objective.includes("block")) {
+    goal.status = "blocked";
+    notify("thread/goal/updated", { threadId, turnId, goal: goalPayload(goal) });
+    say(threadId, turnId, `Blocked on: ${goal.objective}`);
+    return finish();
+  }
+  if (goal.turns === 1) {
+    say(threadId, turnId, `Goal step 1: ${goal.objective}`);
+    notify("thread/goal/updated", { threadId, turnId, goal: goalPayload(goal) });
+    finish();
+    if (!interrupted && goals.get(threadId)?.status === "active") {
+      await pause(10);
+      void runGoalTurn(threadId);
+    }
+    return;
+  }
+  goal.status = "complete";
+  notify("thread/goal/updated", { threadId, turnId, goal: goalPayload(goal) });
+  say(threadId, turnId, `Goal step ${goal.turns}: done.`);
+  finish();
+}
+
 /** Folders of Skills OhMyGame added (`skills/extraRoots/set`). */
 let extraRoots: string[] = [];
 
@@ -413,6 +641,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   switch (message.method) {
     case "initialize":
       experimental = params.capabilities?.experimentalApi === true;
+      openaiFormExtension = Boolean(params.capabilities?.extensions?.["openai/form"]);
       return reply({ userAgent: "fake-codex/0.172.0" });
     case "initialized":
       return;
@@ -447,10 +676,15 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return reply({ config: { model, model_reasoning_effort: "high", mcp_servers: { mine: { command: "mine" } } } });
     case "thread/resume":
       // A new process knows threads by id, as Codex reads them from disk; "gone-" ones aren't there.
+      // Live subscribed threads ignore settings overrides on `thread/resume` (matching real Codex v0.178.0);
+      // live updates must go through `thread/settings/update`.
       if (String(params.threadId).startsWith("gone-")) return out({ id: message.id, error: { code: -32600, message: "no rollout found" } });
       cwd = params.cwd ?? cwd;
-      threads.add(params.threadId);
-      totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
+      if (!threads.has(params.threadId)) {
+        threads.add(params.threadId);
+        totals.set(params.threadId, { input: 9000, cached: 7000, output: 400 });
+        threadPolicies.set(params.threadId, { approvalPolicy: params.approvalPolicy, sandbox: params.sandbox });
+      }
       if (process.env.FAKE_CODEX_THREAD) writeFileSync(process.env.FAKE_CODEX_THREAD, JSON.stringify(params));
       return reply({
         thread: { id: params.threadId },
@@ -462,6 +696,29 @@ createInterface({ input: process.stdin }).on("line", (line) => {
             : { type: "workspaceWrite", writableRoots: [cwd, "/extra/root"], networkAccess: true, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
         collaborationMode: modes.has(params.threadId) ? { mode: modes.get(params.threadId)!.mode, settings: { model, reasoning_effort: null, developer_instructions: null } } : null,
       });
+    case "thread/settings/update": {
+      if (!threads.has(params.threadId)) return out({ id: message.id, error: { code: -32600, message: `thread not found: ${params.threadId}` } });
+      if (typeof params.model === "string" && params.model) model = params.model;
+      if (typeof params.effort === "string" && params.effort) efforts.set(params.threadId, params.effort);
+      if ("serviceTier" in params) turnTiers.set(params.threadId, typeof params.serviceTier === "string" ? params.serviceTier : undefined);
+      if (params.approvalPolicy !== undefined || params.sandboxPolicy !== undefined) {
+        const prev = threadPolicies.get(params.threadId) ?? {};
+        const sandbox =
+          params.sandboxPolicy?.type === "dangerFullAccess"
+            ? "danger-full-access"
+            : params.sandboxPolicy?.type === "workspaceWrite"
+              ? "workspace-write"
+              : prev.sandbox;
+        threadPolicies.set(params.threadId, {
+          approvalPolicy: params.approvalPolicy ?? prev.approvalPolicy,
+          sandbox,
+        });
+      }
+      if (params.collaborationMode) {
+        modes.set(params.threadId, { mode: params.collaborationMode.mode, model: params.collaborationMode.settings?.model ?? model });
+      }
+      return reply({});
+    }
     case "thread/fork": {
       const id = randomUUID();
       const all = histories();
@@ -516,25 +773,86 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       notify("turn/completed", { threadId: params.threadId, turn: { id: turnId, status: "completed", error: null, items: [] } });
       return;
     }
+    case "experimentalFeature/list": {
+      if (process.env.FAKE_CODEX_NO_GOALS === "unsupported") return reply({ data: [], nextCursor: null });
+      const enabled = process.env.FAKE_CODEX_NO_GOALS !== "disabled";
+      return reply({
+        data: [{ name: "goals", stage: "underDevelopment", displayName: "Goals", description: "Autonomous goals", announcement: null, enabled, defaultEnabled: enabled }],
+        nextCursor: null,
+      });
+    }
+    case "thread/goal/get": {
+      if (process.env.FAKE_CODEX_NO_GOALS === "unsupported") return out({ id: message.id, error: { code: -32601, message: "fake doesn't know thread/goal/get" } });
+      if (process.env.FAKE_CODEX_NO_GOALS === "disabled") return out({ id: message.id, error: { code: -32600, message: "goals feature is disabled" } });
+      if (!threads.has(params.threadId)) return out({ id: message.id, error: { code: -32600, message: `thread not found: ${params.threadId}` } });
+      const goal = goals.get(params.threadId);
+      return reply({ goal: goal ? goalPayload(goal) : null });
+    }
+    case "thread/goal/set": {
+      if (process.env.FAKE_CODEX_NO_GOALS === "unsupported") return out({ id: message.id, error: { code: -32601, message: "fake doesn't know thread/goal/set" } });
+      if (process.env.FAKE_CODEX_NO_GOALS === "disabled") return out({ id: message.id, error: { code: -32600, message: "goals feature is disabled" } });
+      if (params.origin !== "user") return out({ id: message.id, error: { code: -32600, message: "missing user origin" } });
+      if (!threads.has(params.threadId)) return out({ id: message.id, error: { code: -32600, message: `thread not found: ${params.threadId}` } });
+      const existing = goals.get(params.threadId);
+      if (params.status === "paused" && existing?.objective.includes("cannot pause")) {
+        return out({ id: message.id, error: { code: -32600, message: "goal pause failed" } });
+      }
+      const objective = typeof params.objective === "string" && params.objective.trim() ? params.objective.trim() : undefined;
+      if (!objective && !existing) return out({ id: message.id, error: { code: -32600, message: `cannot update goal for thread ${params.threadId}: no goal exists` } });
+      const now = Math.floor(Date.now() / 1000);
+      const next = {
+        threadId: params.threadId,
+        objective: objective ?? existing!.objective,
+        status: typeof params.status === "string" ? params.status : existing?.status ?? "active",
+        tokenBudget: typeof params.tokenBudget === "number" ? params.tokenBudget : existing?.tokenBudget ?? null,
+        tokensUsed: existing?.tokensUsed ?? 0,
+        timeUsedSeconds: existing?.timeUsedSeconds ?? 0,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+        turns: objective ? 0 : existing?.turns ?? 0,
+      };
+      goals.set(params.threadId, next);
+      const payload = goalPayload(next);
+      notify("thread/goal/updated", { threadId: params.threadId, turnId: null, goal: payload });
+      reply({ goal: payload });
+      if (next.status === "active" && !active) void runGoalTurn(params.threadId);
+      return;
+    }
+    case "thread/goal/clear": {
+      if (process.env.FAKE_CODEX_NO_GOALS === "unsupported") return out({ id: message.id, error: { code: -32601, message: "fake doesn't know thread/goal/clear" } });
+      if (process.env.FAKE_CODEX_NO_GOALS === "disabled") return out({ id: message.id, error: { code: -32600, message: "goals feature is disabled" } });
+      if (params.origin !== "user") return out({ id: message.id, error: { code: -32600, message: "missing user origin" } });
+      if (!threads.has(params.threadId)) return out({ id: message.id, error: { code: -32600, message: `thread not found: ${params.threadId}` } });
+      const cleared = goals.delete(params.threadId);
+      if (cleared) notify("thread/goal/cleared", { threadId: params.threadId });
+      return reply({ cleared });
+    }
     case "skills/extraRoots/set":
       extraRoots = params.extraRoots ?? [];
       return reply({});
     case "skills/list":
       return reply({
-        data: (params.cwds ?? [cwd]).map((folder: string) => ({
-          cwd: folder,
-          errors: [],
-          skills: [
-            { name: "wave", description: "Waves back. Use when the person waves.", interface: { shortDescription: "Waves back" }, enabled: true, path: `${folder}/.agents/skills/wave/SKILL.md`, scope: "repo" },
-            { name: "off", description: "Turned off", enabled: false, path: "/off/SKILL.md", scope: "user" },
-            // The roots OhMyGame added: each folder with a SKILL.md, by its folder's name.
-            ...extraRoots.flatMap((root) =>
-              readdirSync(root)
-                .filter((name) => existsSync(path.join(root, name, "SKILL.md")))
-                .map((name) => ({ name, description: /description: (.*)/.exec(readFileSync(path.join(root, name, "SKILL.md"), "utf8"))?.[1] ?? "", enabled: true, path: path.join(root, name, "SKILL.md"), scope: "user" })),
-            ),
-          ],
-        })),
+        data: (params.cwds ?? [cwd]).map((folder: string) => {
+          const repoRoot = path.join(folder, ".agents", "skills");
+          const roots = [
+            ...(existsSync(repoRoot) ? [{ root: repoRoot, scope: "repo" }] : []),
+            ...extraRoots.map((root) => ({ root, scope: "user" })),
+          ];
+          return {
+            cwd: folder,
+            errors: [],
+            skills: [
+              { name: "wave", description: "Waves back. Use when the person waves.", interface: { shortDescription: "Waves back" }, enabled: true, path: `${folder}/.agents/skills/wave/SKILL.md`, scope: "repo" },
+              { name: "off", description: "Turned off", enabled: false, path: "/off/SKILL.md", scope: "user" },
+              // Project `.agents/skills` and the roots OhMyGame added: each folder with a SKILL.md, by its folder's name.
+              ...roots.flatMap(({ root, scope }) =>
+                readdirSync(root)
+                  .filter((name) => existsSync(path.join(root, name, "SKILL.md")))
+                  .map((name) => ({ name, description: /description: (.*)/.exec(readFileSync(path.join(root, name, "SKILL.md"), "utf8"))?.[1] ?? "", enabled: true, path: path.join(root, name, "SKILL.md"), scope })),
+              ),
+            ],
+          };
+        }),
       });
     case "turn/steer":
       if (params.expectedTurnId !== active) return out({ id: message.id, error: { code: -32600, message: "no active turn to steer" } });

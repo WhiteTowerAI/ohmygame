@@ -1,0 +1,240 @@
+# 更新日志
+
+这里记录从 `0.0.0-beta.6` 起每个版本用户可见的变化，更早版本见
+[CHANGELOG.md](CHANGELOG.md) 或 [GitHub Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。
+
+## [0.0.0-beta.6.3] - 2026-12-22
+
+### 重点更新
+
+- **画布视频支持裁剪**：双击画布里的视频节点，可以直接预览和裁剪片段。
+- **录屏和试玩现在带声音**：在预览面板录屏或让 Agent 试玩录制时，游戏声音会一起录下来。
+- **实时查看子 Agent 进展**：Agent 派出子任务时，对话里会实时显示每一步正在做什么。
+- **`⌘K` 可以直接搜进项目里**：按 `⌘K`（Windows 为 `Ctrl+K`）可以直接找项目里的文件、对话和面板，并优先提升最近打开的结果。
+- **新增多款图片、视频与音频模型**：支持 Doubao Seedream 5.5、Seedance 2.5 Flash、Seed Audio 1.5、GPT Image 2.5 Sunburst 与 Gemini Nano Banana 3。
+
+### 新增
+
+- 双击画布里的视频节点可直接预览和裁剪片段，画板命名、保存和生成也更稳定。
+  ([#1948](https://github.com/WhiteTowerAI/ohmygame/pull/1948), [#1938](https://github.com/WhiteTowerAI/ohmygame/pull/1938) by @dogxii)
+- 预览面板录屏与 Agent 试玩录制现在会同步录下游戏声音。
+  ([#1926](https://github.com/WhiteTowerAI/ohmygame/pull/1926) by @dogxii)
+- Agent 派出并行子任务时，对话里会实时展示每一步进展。
+  ([#1988](https://github.com/WhiteTowerAI/ohmygame/pull/1988), [#1969](https://github.com/WhiteTowerAI/ohmygame/pull/1969) by @dogxii)
+- Codex 支持发送 `/goal` 围绕目标持续推进，并支持响应 MCP 询问与浏览器完成指令。
+  ([#1963](https://github.com/WhiteTowerAI/ohmygame/pull/1963) by @ShiYioo, [#1977](https://github.com/WhiteTowerAI/ohmygame/pull/1977) by @dogxii)
+- 全局搜索（`⌘K` / `Ctrl+K`）按匹配度与最近使用排序，可直接搜索项目里的文件、对话和面板。
+  ([#1964](https://github.com/WhiteTowerAI/ohmygame/pull/1964) by @ShiYioo)
+- 在「在手机上玩」弹窗里可以直接扫码配对并管理局域网手机。
+  ([#1972](https://github.com/WhiteTowerAI/ohmygame/pull/1972) by @dogxii)
+- 浏览器面板支持上传本地文件和文件夹，试玩断言支持附带画面截图。
+  ([#1976](https://github.com/WhiteTowerAI/ohmygame/pull/1976), [#1936](https://github.com/WhiteTowerAI/ohmygame/pull/1936) by @dogxii)
+- 桌面端支持在系统终端中打开项目目录；侧栏右键菜单常驻「复制文件夹路径」；代码面板可按需显示隐藏或忽略的文件；媒体预览弹窗支持在文件管理器中定位文件。
+  ([#1962](https://github.com/WhiteTowerAI/ohmygame/pull/1962), [#1932](https://github.com/WhiteTowerAI/ohmygame/pull/1932), [#1949](https://github.com/WhiteTowerAI/ohmygame/pull/1949), [#1945](https://github.com/WhiteTowerAI/ohmygame/pull/1945) by @dogxii)
+- 新增 Doubao Seedream 5.5、Seedance 2.5 Flash、Seed Audio 1.5、GPT Image 2.5 Sunburst 与 Gemini Nano Banana 3；新增 **Bilibili Toy** 插件及 SDK Skill；服务商插件支持独立更新。
+  ([#1943](https://github.com/WhiteTowerAI/ohmygame/pull/1943), [#1980](https://github.com/WhiteTowerAI/ohmygame/pull/1980), [#1942](https://github.com/WhiteTowerAI/ohmygame/pull/1942) by @dogxii)
+- 首次启动引导支持分步配置本机 Agent 与可选的游戏素材模型，顶部引导条支持关闭，并新增应用内更新提示与 `omg release notes`。
+  ([#1983](https://github.com/WhiteTowerAI/ohmygame/pull/1983), [#1979](https://github.com/WhiteTowerAI/ohmygame/pull/1979), [#1982](https://github.com/WhiteTowerAI/ohmygame/pull/1982) by @dogxii)
+- 新增韩语文档（`README.ko.md`）。
+  ([#1992](https://github.com/WhiteTowerAI/ohmygame/pull/1992) by @bonjin-app)
+- 在 2026 年 12 月 22–25 日为首页和欢迎页加入圣诞帽与像素柴犬装饰。
+  ([#2008](https://github.com/WhiteTowerAI/ohmygame/pull/2008) by @dogxii)
+
+### 变更
+
+- 降低引擎和前端基础内存占用，4K 视频播放更流畅，降低 3D 模型预览 GPU 占用，加快多人联机同步，并精简预览权限开关改为引导「在浏览器中打开」。
+  ([#1954](https://github.com/WhiteTowerAI/ohmygame/pull/1954), [#1981](https://github.com/WhiteTowerAI/ohmygame/pull/1981), [#1946](https://github.com/WhiteTowerAI/ohmygame/pull/1946), [#1968](https://github.com/WhiteTowerAI/ohmygame/pull/1968) by @dogxii, [#1944](https://github.com/WhiteTowerAI/ohmygame/pull/1944) by @ShiYioo)
+- 对话输入框的停止与立即发送收口到同一按钮位，错误提示改为更克制的中性样式，用量分享卡片默认展示账号信息。
+  ([#1933](https://github.com/WhiteTowerAI/ohmygame/pull/1933), [#2007](https://github.com/WhiteTowerAI/ohmygame/pull/2007), [#1987](https://github.com/WhiteTowerAI/ohmygame/pull/1987) by @dogxii)
+- Linux 版 `omg` CLI 改为静态构建以减少系统库兼容问题，Windows 标题栏去掉多余的前进/后退箭头与 macOS 保持一致。
+  ([#1996](https://github.com/WhiteTowerAI/ohmygame/pull/1996), [#2000](https://github.com/WhiteTowerAI/ohmygame/pull/2000) by @ShiYioo)
+
+### 修复
+
+- 修复各 Agent 通用工具步骤名称显示不全、本地 ACP 启动诊断与会话恢复问题，以及 Codex 沙盒确认、异步提问和读取图片内联预览问题。
+  ([#2001](https://github.com/WhiteTowerAI/ohmygame/pull/2001) by @ShiYioo, [#1990](https://github.com/WhiteTowerAI/ohmygame/pull/1990), [#1927](https://github.com/WhiteTowerAI/ohmygame/pull/1927), [#1935](https://github.com/WhiteTowerAI/ohmygame/pull/1935), [#1937](https://github.com/WhiteTowerAI/ohmygame/pull/1937) by @dogxii)
+- 自动识别粘贴图片的实际格式，编辑历史消息时正常切换 Agent，跳过工具输出中的无效媒体路径，保持消息悬停操作可点击，并修复 Markdown 尖括号和裸链接解析。
+  ([#1940](https://github.com/WhiteTowerAI/ohmygame/pull/1940), [#1961](https://github.com/WhiteTowerAI/ohmygame/pull/1961), [#1951](https://github.com/WhiteTowerAI/ohmygame/pull/1951) by @dogxii, [#1984](https://github.com/WhiteTowerAI/ohmygame/pull/1984) by @jsdhwfmax)
+- 自动从过期前端资源或浏览器翻译插件改写的 DOM 中恢复，在无 `crypto.randomUUID` 环境下安全生成 ID，消除切换项目闪烁与卡片悬停抖动，Agent 运行期间延后刷新预览，并修复桌面端已读消息后红点不消失的问题。
+  ([#1986](https://github.com/WhiteTowerAI/ohmygame/pull/1986) by @ShiYioo, [#1985](https://github.com/WhiteTowerAI/ohmygame/pull/1985) by @jsdhwfmax, [#1978](https://github.com/WhiteTowerAI/ohmygame/pull/1978), [#1939](https://github.com/WhiteTowerAI/ohmygame/pull/1939), [#1975](https://github.com/WhiteTowerAI/ohmygame/pull/1975) by @dogxii, [#1967](https://github.com/WhiteTowerAI/ohmygame/pull/1967) by @xinyang6879)
+- 保持画布悬浮工具栏在节点上方，撤销/重做时不覆盖并发修改的参数，代码面板直接打开隐藏文件时同步刷新，并修复视频封面抽取与社区头像加载失败回退。
+  ([#1965](https://github.com/WhiteTowerAI/ohmygame/pull/1965), [#2005](https://github.com/WhiteTowerAI/ohmygame/pull/2005), [#1925](https://github.com/WhiteTowerAI/ohmygame/pull/1925), [#1955](https://github.com/WhiteTowerAI/ohmygame/pull/1955) by @dogxii, [#1953](https://github.com/WhiteTowerAI/ohmygame/pull/1953) by @jsdhwfmax)
+- 修复登录弹窗溢出与 OAuth 取消竞态、刷新 OhMyGame 模型时未提示报错或清理下线模型、Stripe 订阅状态对账与未完成结账提示、以及发布弹窗切屏丢草稿的问题。
+  ([#2004](https://github.com/WhiteTowerAI/ohmygame/pull/2004), [#1934](https://github.com/WhiteTowerAI/ohmygame/pull/1934), [#1971](https://github.com/WhiteTowerAI/ohmygame/pull/1971) by @dogxii, [#2003](https://github.com/WhiteTowerAI/ohmygame/pull/2003) by @ShiYioo, [#1957](https://github.com/WhiteTowerAI/ohmygame/pull/1957) by @xinyang6879)
+- 修复 Windows 文件锁、断连处理、临时目录清理、IPv4/IPv6 预览地址绑定、录音音频唤醒、插件包跨平台兼容、生成审批与运行中引擎遵循 `OMG_NO_BROWSER` 等问题。
+  ([#1974](https://github.com/WhiteTowerAI/ohmygame/pull/1974), [#1996](https://github.com/WhiteTowerAI/ohmygame/pull/1996) by @ShiYioo, [#1952](https://github.com/WhiteTowerAI/ohmygame/pull/1952) by @jsdhwfmax, [#1947](https://github.com/WhiteTowerAI/ohmygame/pull/1947), [#1941](https://github.com/WhiteTowerAI/ohmygame/pull/1941), [#1993](https://github.com/WhiteTowerAI/ohmygame/pull/1993), [#1950](https://github.com/WhiteTowerAI/ohmygame/pull/1950), [#1989](https://github.com/WhiteTowerAI/ohmygame/pull/1989) by @dogxii)
+- 修复 Godot 单次运行环境变量覆盖、Web 导出预设识别、资源导入失败未中止以及运行失败摘要丢失的问题。
+  ([#1931](https://github.com/WhiteTowerAI/ohmygame/pull/1931) by @felinae-john, [#1930](https://github.com/WhiteTowerAI/ohmygame/pull/1930), [#1929](https://github.com/WhiteTowerAI/ohmygame/pull/1929), [#1928](https://github.com/WhiteTowerAI/ohmygame/pull/1928) by @sangcodex)
+
+## [0.0.0-beta.6.2] - 2026-12-19
+
+### 重点更新
+
+- **技能工作室与沙盒实验室**：在「技能 › 我的 › 用 AI 做一个」中独立编写和调试 Skill，实时查看 Token 占用，并在沙盒里做对照测试。
+- **Antigravity 生图与完整 Pi 模型目录**：支持通过 Antigravity CLI 直接生图，并在「设置 › 服务商」接入完整 Pi 目录与多用途自定义中转。
+- **3D 模型后处理**：Hyper3D 支持 3D 贴图重绘，Meshy 与 Tripo 支持贴图重绘、重拓扑、绑骨与动画。
+- **画布对齐参考线与快捷操作**：画布新增对齐参考线、Option/Alt 拖拽复制与端口拖放菜单，素材页支持按来源与时间筛选。
+- **引擎断线自动恢复**：系统休眠唤醒或窗口异常中断后会自动重连本地引擎，无法恢复时给出清晰操作提示。
+
+### 新增
+
+- 新增独立的技能工作室（`omg new --kind skill`、「技能 › 我的 › 用 AI 做一个」），支持在线编辑 `SKILL.md`、实时查看 Token 占用、按需全局加载、导入 `.claude/skills` 与隔离沙盒实验室；插件工作室默认仅在当前工作室生效（`omg plugin dev --studio`）。
+  ([#1906](https://github.com/WhiteTowerAI/ohmygame/pull/1906), [#1903](https://github.com/WhiteTowerAI/ohmygame/pull/1903) by @dogxii)
+- 支持通过 Antigravity CLI 生图（`antigravity/antigravity-image`），并降低生图等待延迟、提升 Codex Image 与 Antigravity Image 稳定性。
+  ([#1907](https://github.com/WhiteTowerAI/ohmygame/pull/1907), [#1915](https://github.com/WhiteTowerAI/ohmygame/pull/1915) by @dogxii)
+- 接入完整的 Pi 语言模型服务商目录（含 OAuth 与云端登录），并通过向导支持多用途自定义中转配置。
+  ([#1901](https://github.com/WhiteTowerAI/ohmygame/pull/1901), [#1899](https://github.com/WhiteTowerAI/ohmygame/pull/1899) by @dogxii)
+- Hyper3D 支持 3D 贴图重绘，Meshy 与 Tripo 新增贴图重绘、重拓扑、绑骨与动画等 3D 后处理能力。
+  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii)
+- 画布新增对齐参考线、端口拖放菜单、SVG 支持、Agent 来源标记、Option/Alt 拖拽复制、文本节点大窗编辑、分类型参数记忆、自动保存防抖与大文件夹拖入确认；素材页新增按来源与时间筛选。
+  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905), [#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914) by @dogxii)
+- 支持在设置中开关匿名使用统计与脱敏崩溃上报（`telemetry.enabled`）。
+  ([#1900](https://github.com/WhiteTowerAI/ohmygame/pull/1900) by @dogxii)
+
+### 变更
+
+- 新建对话默认采用 `auto` 权限模式，编辑文件、执行项目命令和付费生成可直接运行，公开发布等操作仍会询问确认。
+  ([#1895](https://github.com/WhiteTowerAI/ohmygame/pull/1895) by @dogxii)
+- 社区卡片在点赞数旁展示紧凑浏览量，并突出当前排序维度（最多浏览 / 最多点赞）。
+  ([#1920](https://github.com/WhiteTowerAI/ohmygame/pull/1920) by @dogxii)
+- 通过流式 ZIP 打包解压、前端按需分包、虚拟滚动文件树与画布表格、更轻量的画布渲染以及异步媒体任务防重复扣费机制，加快启动并降低大项目内存占用。
+  ([#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905), [#1917](https://github.com/WhiteTowerAI/ohmygame/pull/1917) by @dogxii)
+
+### 修复
+
+- 系统休眠唤醒或 macOS/Windows 窗口进程异常退出后，桌面端与浏览器可自动重连恢复，无法恢复时弹出可操作的提示条。
+  ([#1898](https://github.com/WhiteTowerAI/ohmygame/pull/1898), [#1905](https://github.com/WhiteTowerAI/ohmygame/pull/1905) by @dogxii)
+- 从访达或资源管理器复制的文件与文件夹，在对话、画布和新建游戏弹窗中粘贴时会直接带上本机路径；复制 PNG 图片统一走同一剪贴板路径。
+  ([#1911](https://github.com/WhiteTowerAI/ohmygame/pull/1911) by @ShiYioo, [#1919](https://github.com/WhiteTowerAI/ohmygame/pull/1919) by @dogxii)
+- 发消息不再因模型校验卡顿，项目运行中标记与活跃对话保持同步，回到底部按钮滚动不抖动，对话内预览调用保持只读、命令扫描改为异步，旧版 ACP 模型和单轮费用正常显示。
+  ([#1909](https://github.com/WhiteTowerAI/ohmygame/pull/1909), [#1910](https://github.com/WhiteTowerAI/ohmygame/pull/1910) by @ShiYioo, [#1902](https://github.com/WhiteTowerAI/ohmygame/pull/1902), [#1916](https://github.com/WhiteTowerAI/ohmygame/pull/1916), [#1918](https://github.com/WhiteTowerAI/ohmygame/pull/1918), [#1892](https://github.com/WhiteTowerAI/ohmygame/pull/1892) by @dogxii)
+- 改进 Windows 程序探测、目录 JSON Schema 兼容、CLI 枚举参数解析、`tar` 输出上限、`omg play` 网络错误过滤，以及引擎下载、文件锁、文件监听与插件生命周期稳定性。
+  ([#1897](https://github.com/WhiteTowerAI/ohmygame/pull/1897) by @ShiYioo, [#1890](https://github.com/WhiteTowerAI/ohmygame/pull/1890) by @senq1337, [#1891](https://github.com/WhiteTowerAI/ohmygame/pull/1891), [#1893](https://github.com/WhiteTowerAI/ohmygame/pull/1893), [#1894](https://github.com/WhiteTowerAI/ohmygame/pull/1894), [#1896](https://github.com/WhiteTowerAI/ohmygame/pull/1896), [#1908](https://github.com/WhiteTowerAI/ohmygame/pull/1908), [#1913](https://github.com/WhiteTowerAI/ohmygame/pull/1913), [#1914](https://github.com/WhiteTowerAI/ohmygame/pull/1914), [#1919](https://github.com/WhiteTowerAI/ohmygame/pull/1919), [#1921](https://github.com/WhiteTowerAI/ohmygame/pull/1921) by @dogxii)
+
+## [0.0.0-beta.6.1] - 2026-12-17
+
+### 重点更新
+
+- **画布分组与音视频参考**：画布支持节点分组、解组和重命名，视频生成支持音视频参考，并可直接播放预览 `.mov` 视频。
+- **原生系统通知**：任务完成和待确认提问现已支持 macOS 与 Windows 原生系统通知。
+- **macOS 自动配置 `omg` 命令**：启动 `OhMyGame.app` 时自动在 `~/.local/bin` 链接 `omg` 命令，并支持在菜单一键安装到 `/usr/local/bin`。
+- **GitHub 插件定时检查更新**：从 GitHub 安装的插件支持按设定周期自动检查新版本（`plugins.refresh`）。
+
+### 新增
+
+- 画布视频生成支持向 MiniMax、OpenRouter、Seedance 等模型传入音频和视频参考，并支持正常播放预览 `.mov` 视频。
+  ([#1865](https://github.com/WhiteTowerAI/ohmygame/pull/1865) by @xinyang6879, [#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+- 画布新增分组、解组和重命名操作，拖动节点进出分组边缘时会自动扩展分组范围。
+  ([#1869](https://github.com/WhiteTowerAI/ohmygame/pull/1869) by @xinyang6879)
+- 从 GitHub 安装的插件支持按设定周期自动检查新版本（`plugins.refresh`），「插件 › 添加」拆分为 GitHub、本地文件夹与 ZIP 三个入口。
+  ([#1872](https://github.com/WhiteTowerAI/ohmygame/pull/1872), [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+- 技能支持多语言显示标题与简介、发布分类及单技能封面图。
+  ([#1870](https://github.com/WhiteTowerAI/ohmygame/pull/1870), [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+- TapTap Maker 插件暴露 MCP 资源查询（`omg taptap-maker resources` / `resource`）与构建后 Git 同步（`omg taptap-maker sync`）。
+  ([#1879](https://github.com/WhiteTowerAI/ohmygame/pull/1879), [#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+
+### 变更
+
+- macOS 启动 `OhMyGame.app` 时自动在 `~/.local/bin` 链接 `omg` 和 `ohmygame`（菜单与「设置 › 外部调用」支持一键安装到 `/usr/local/bin`），并提供可复制的外部 Agent 配置提示词。
+  ([#1874](https://github.com/WhiteTowerAI/ohmygame/pull/1874) by @dogxii)
+- 切换项目时侧栏项目列表保持原有位置顺序不乱跳。
+  ([#1868](https://github.com/WhiteTowerAI/ohmygame/pull/1868) by @dogxii)
+- 对话与媒体模型选择器去掉模型名称中多余的厂商前缀。
+  ([#1864](https://github.com/WhiteTowerAI/ohmygame/pull/1864) by @dogxii)
+- Meshy 升级至 API v2，使用 Meshy 7 在单次任务中同时完成建模与贴图。
+  ([#1664](https://github.com/WhiteTowerAI/ohmygame/pull/1664) by @ChenZiHong-Gavin, [#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+
+### 修复
+
+- 运行完成与待确认提问现已接入 macOS 与 Windows 原生系统通知，并优化 Windows 任务栏未读角标外观。
+  ([#1881](https://github.com/WhiteTowerAI/ohmygame/pull/1881), [#1878](https://github.com/WhiteTowerAI/ohmygame/pull/1878), [#1877](https://github.com/WhiteTowerAI/ohmygame/pull/1877) by @dogxii)
+- 细化 Windows 无边框窗口布局、滚动条与系统字体，统一滚动条占位消除页面抖动，并仅在键盘导航时显示焦点外框。
+  ([#1873](https://github.com/WhiteTowerAI/ohmygame/pull/1873), [#1884](https://github.com/WhiteTowerAI/ohmygame/pull/1884), [#1871](https://github.com/WhiteTowerAI/ohmygame/pull/1871) by @dogxii)
+- 事件流卡顿或页面关闭时自动断开连接，避免连接泄漏。
+  ([#1866](https://github.com/WhiteTowerAI/ohmygame/pull/1866) by @ShiYioo)
+- 按 `OMG_HOME` 隔离网页与局域网设备会话 Cookie，避免开发或测试实例与正式会话冲突。
+  ([#1883](https://github.com/WhiteTowerAI/ohmygame/pull/1883) by @dogxii)
+- 回收失败或只读对话回合产生的无引用检查点快照对象。
+  ([#1876](https://github.com/WhiteTowerAI/ohmygame/pull/1876) by @dogxii)
+- 在所有项目文件和文件夹创建路径统一校验 Windows 非法文件名。
+  ([#1875](https://github.com/WhiteTowerAI/ohmygame/pull/1875), [#1886](https://github.com/WhiteTowerAI/ohmygame/pull/1886) by @dogxii)
+- OpenRouter 生图下载外部 CDN 图片时不再附带 OpenRouter API 密钥请求头。
+  ([#1885](https://github.com/WhiteTowerAI/ohmygame/pull/1885) by @dogxii)
+- Windows 安装程序在安装时清理旧版 `electron-updater` 残留缓存目录。
+  ([#1882](https://github.com/WhiteTowerAI/ohmygame/pull/1882) by @dogxii)
+
+## [0.0.0-beta.6] - 2026-12-17
+
+### 重点更新
+
+- **一个本地引擎，处处可用**：桌面应用、浏览器、`omg` 命令行、局域网手机与外部 Agent 现已共用同一本地引擎和项目。
+- **项目就是普通文件夹**：画布、设计文档与对话记录都直接保存在项目文件夹里，任何工具都能打开和备份。
+- **更轻的插件与技能市场**：在项目菜单「插件与技能 › 插件」中按项目标星启用插件，一站式安装、分享或按项目开关 Skill。
+- **多 Agent 对话与内置浏览器**：对话中途可在内置 Agent、Claude Code、Codex、Antigravity 与 OpenCode 间切换，并在内置浏览器面板实时查看试玩。
+
+### 变更
+
+- OhMyGame 围绕单一本地引擎重构：macOS（Apple 芯片与 Intel）和 Windows 桌面应用、浏览器、`omg` 命令行、同一 Wi-Fi 下的手机及外部 Agent 均可访问同一批项目；Linux 可用 `omg open` 在浏览器打开，新版本在应用内一键重启更新。
+  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427), [#1710](https://github.com/WhiteTowerAI/ohmygame/pull/1710) by @dogxii)
+- 项目就是普通文件夹：画布存于 `.ohmygame/canvas`，设计文档为 `docs/` 下的 Markdown 文件，对话保存在 `.ohmygame/chats`。
+  ([#1427](https://github.com/WhiteTowerAI/ohmygame/pull/1427), [#1711](https://github.com/WhiteTowerAI/ohmygame/pull/1711) by @dogxii)
+- 从 beta.5 迁移：beta.5.15 会自动安装此版本并带入已有项目、画布、对话、分享的游戏、密钥、服务商、MCP 服务器、技能和设置。
+  ([#1472](https://github.com/WhiteTowerAI/ohmygame/pull/1472) by @dogxii)
+- 新项目默认保存在用户目录下的 `Games` 文件夹（可在「设置 › 通用」修改；beta.5 设置过的目录会自动继承）。
+  ([#1837](https://github.com/WhiteTowerAI/ohmygame/pull/1837), [#1844](https://github.com/WhiteTowerAI/ohmygame/pull/1844) by @dogxii)
+- 从 beta.5 迁移过来的用户会收到一封来自团队的说明信。
+  ([#1847](https://github.com/WhiteTowerAI/ohmygame/pull/1847) by @dogxii)
+
+### 新增
+
+- 对话支持内置 Agent 以及 Claude Code、Codex、Antigravity、OpenCode 等命令行 Agent，支持权限模式、Fast 速度档位及对话中途切换 Agent。
+  ([#1619](https://github.com/WhiteTowerAI/ohmygame/pull/1619), [#1680](https://github.com/WhiteTowerAI/ohmygame/pull/1680), [#1722](https://github.com/WhiteTowerAI/ohmygame/pull/1722) by @dogxii)
+- 在「插件 › 发现」中提供 Godot、Unity、Unreal Engine、Blender、Aseprite、Tiled 与 TapTap Maker 插件，按项目加星标启用，并支持在插件项目中编写自己的插件。
+  ([#1574](https://github.com/WhiteTowerAI/ohmygame/pull/1574), [#1611](https://github.com/WhiteTowerAI/ohmygame/pull/1611), [#1661](https://github.com/WhiteTowerAI/ohmygame/pull/1661) by @dogxii)
+- 支持从发现页、GitHub、本地文件夹或 ZIP 安装技能，支持检查更新、按项目开关以及全局与单项目间移动。
+  ([#1577](https://github.com/WhiteTowerAI/ohmygame/pull/1577) by @dogxii)
+- 新增内置浏览器面板，供 Agent 操作并实时观看。
+  ([#1550](https://github.com/WhiteTowerAI/ohmygame/pull/1550) by @dogxii)
+- 项目支持置顶排序、批量从文件夹和 ZIP 导入，移除时移入废纸篓。
+  ([#1604](https://github.com/WhiteTowerAI/ohmygame/pull/1604), [#1683](https://github.com/WhiteTowerAI/ohmygame/pull/1683), [#1735](https://github.com/WhiteTowerAI/ohmygame/pull/1735) by @dogxii)
+- 发布游戏时支持更新或重命名已发布到社区的作品。
+  ([#1733](https://github.com/WhiteTowerAI/ohmygame/pull/1733) by @dogxii)
+- 新增按月订阅、用量筛选与应用图标切换。
+  ([#1609](https://github.com/WhiteTowerAI/ohmygame/pull/1609), [#1728](https://github.com/WhiteTowerAI/ohmygame/pull/1728), [#1636](https://github.com/WhiteTowerAI/ohmygame/pull/1636) by @dogxii)
+- 内置 MiniMax（中国区）、智谱 GLM Coding Plan 与 Z.ai GLM Coding Plan 服务商。
+  ([#1807](https://github.com/WhiteTowerAI/ohmygame/pull/1807) by @dogxii)
+
+### 修复
+
+- 修复 beta.6 审查中发现的多项对话、更新、文件保存、预览、试玩与录制问题。
+  ([#1708](https://github.com/WhiteTowerAI/ohmygame/pull/1708), [#1713](https://github.com/WhiteTowerAI/ohmygame/pull/1713), [#1715](https://github.com/WhiteTowerAI/ohmygame/pull/1715) by @dogxii)
+- 生成失败时在发起该任务的对话步骤中直接显示错误。
+  ([#1801](https://github.com/WhiteTowerAI/ohmygame/pull/1801) by @ShiYioo)
+- 从访达或资源管理器拖入的文件和文件夹在 macOS 与 Windows 上均正确带上路径，桌面应用可自动接管其他副本留下的空闲引擎。
+  ([#1802](https://github.com/WhiteTowerAI/ohmygame/pull/1802), [#1797](https://github.com/WhiteTowerAI/ohmygame/pull/1797) by @dogxii)
+- 修复长名称、失效图片和连续快点导致页面、菜单或弹窗错乱的问题。
+  ([#1796](https://github.com/WhiteTowerAI/ohmygame/pull/1796), [#1798](https://github.com/WhiteTowerAI/ohmygame/pull/1798), [#1799](https://github.com/WhiteTowerAI/ohmygame/pull/1799) by @dogxii)
+- 桌面端多次打开浏览器面板后不再卡住对话加载，关闭面板会及时释放连接。
+  ([#1783](https://github.com/WhiteTowerAI/ohmygame/pull/1783) by @ShiYioo)
+- Claude Code 等待重试请求时直接提示等待重试，不再一直显示「思考中」。
+  ([#1790](https://github.com/WhiteTowerAI/ohmygame/pull/1790) by @ShiYioo)
+- 刷新或替换自定义服务商时正确保留模型列表与隐藏模型配置。
+  ([#1777](https://github.com/WhiteTowerAI/ohmygame/pull/1777), [#1778](https://github.com/WhiteTowerAI/ohmygame/pull/1778) by @sangcodex)
+- 修复 Windows 上从 Codex 终端启动后的对话与生图、非 ASCII 目录与技能名、带 BOM 文件、在资源管理器中显示、取消构建、菜单快捷键及手机配对地址等问题。
+  ([#1811](https://github.com/WhiteTowerAI/ohmygame/pull/1811), [#1819](https://github.com/WhiteTowerAI/ohmygame/pull/1819), [#1826](https://github.com/WhiteTowerAI/ohmygame/pull/1826), [#1830](https://github.com/WhiteTowerAI/ohmygame/pull/1830), [#1831](https://github.com/WhiteTowerAI/ohmygame/pull/1831) by @dogxii)
+- 切回项目立即显示上次对话，列表不再被耗时的程序探测阻塞。
+  ([#1813](https://github.com/WhiteTowerAI/ohmygame/pull/1813), [#1814](https://github.com/WhiteTowerAI/ohmygame/pull/1814) by @dogxii)
+- 连续快速发送的多条消息按发送顺序依次回复。
+  ([#1829](https://github.com/WhiteTowerAI/ohmygame/pull/1829) by @dogxii)
+- 试玩测试明确提示总等待时长，中途停止时说明最初停止的位置。
+  ([#1812](https://github.com/WhiteTowerAI/ohmygame/pull/1812) by @dogxii)
+- macOS 上 Agent 启动的工具不再在程序坞里多出一个 node 图标。
+  ([#1834](https://github.com/WhiteTowerAI/ohmygame/pull/1834) by @dogxii)
+- 从 beta.5 迁移过来的对话以对应图标区分命令、读取与编辑步骤。
+  ([#1849](https://github.com/WhiteTowerAI/ohmygame/pull/1849) by @dogxii)
+- 修复 Windows 资源管理器压缩的 ZIP 中文/日文/韩文文件名、PowerShell 压缩包导入，以及文件被其他程序占用时的保存/重命名/删除提示。
+  ([#1848](https://github.com/WhiteTowerAI/ohmygame/pull/1848), [#1850](https://github.com/WhiteTowerAI/ohmygame/pull/1850) by @dogxii)
+- 模型选择器在 OpenCode 模型旁标出所属服务商。
+  ([#1828](https://github.com/WhiteTowerAI/ohmygame/pull/1828) by @dogxii)
+- 首页恢复提供 TapTap Maker 入口，Godot 模板明确提示需要 Godot 4.3 或更高版本。
+  ([#1821](https://github.com/WhiteTowerAI/ohmygame/pull/1821) by @dogxii)

@@ -101,7 +101,18 @@ export function ForgetProjectDialog({ project, onClose }: { project: Project; on
 }
 
 /** `open` is a card's: its menu opens and pins the project too. */
-export function useProjectMenu(project: Project, open?: () => void): { menu: MenuEntry[]; dialogs: ReactNode; openPlugins: () => void; openModels: () => void; openTerminal: () => Promise<void> } {
+export function useProjectMenu(
+  project: Project,
+  open?: () => void,
+): {
+  menu: MenuEntry[];
+  dialogs: ReactNode;
+  openPlugins: () => void;
+  openModels: () => void;
+  openSettings: () => void;
+  openExport: () => void;
+  openTerminal: () => Promise<void>;
+} {
   const [settingsTab, setSettingsTab] = useState<"general" | "models">();
   const [extensionsTab, setExtensionsTab] = useState<"plugins" | "skills">();
   const [history, setHistory] = useState(false);
@@ -180,7 +191,11 @@ export function useProjectMenu(project: Project, open?: () => void): { menu: Men
       {forgetting ? <ForgetProjectDialog project={project} onClose={() => setForgetting(false)} /> : null}
     </>
   );
-  return { menu, dialogs, openPlugins: () => setExtensionsTab("plugins"), openModels: () => setSettingsTab("models"), openTerminal };
+  const openPlugins = useCallback(() => setExtensionsTab("plugins"), []);
+  const openModels = useCallback(() => setSettingsTab("models"), []);
+  const openSettings = useCallback(() => setSettingsTab("general"), []);
+  const openExport = useCallback(() => setExporting(true), []);
+  return { menu, dialogs, openPlugins, openModels, openSettings, openExport, openTerminal };
 }
 
 /** Combined Project Plugins & Skills dialog. */

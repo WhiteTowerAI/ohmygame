@@ -6,7 +6,7 @@ import { PIXEL_ART } from "./ui/index.ts";
 const THUMB_MAX = 320;
 const SMALL_IMAGE_BYTES = 32 * 1024;
 const IMAGE_CONCURRENCY = 4;
-const VIDEO_CONCURRENCY = 2;
+const VIDEO_CONCURRENCY = 1;
 const VIDEO_TIMEOUT_MS = 6_000;
 const VIDEO_SEEK_TIMEOUT_MS = 1_200;
 const VIDEO_NUDGE_TIMEOUT_MS = 800;
@@ -74,6 +74,80 @@ export function createSemaphore(limit: number): Semaphore {
 
 const imageSemaphore = createSemaphore(IMAGE_CONCURRENCY);
 const videoSemaphore = createSemaphore(VIDEO_CONCURRENCY);
+
+// --- Foreground video playback priority & explicit decoder teardown ---
+
+let foregroundVideos = 0;
+const foregroundWaiters = new Set<() => void>();
+
+/** Defers uncached background video poster extraction while a foreground `<video>` is active. */
+export function beginForegroundVideo(): () => void {
+  foregroundVideos += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    foregroundVideos = Math.max(0, foregroundVideos - 1);
+    if (foregroundVideos === 0) {
+      const wake = Array.from(foregroundWaiters);
+      foregroundWaiters.clear();
+      for (const resolve of wake) resolve();
+    }
+  };
+}
+
+/** Resolves once no foreground video player is active, aborting immediately when `signal` cancels. */
+export function waitForegroundVideoIdle(signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(new DOMException("Aborted", "AbortError"));
+  if (foregroundVideos === 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      foregroundWaiters.delete(onIdle);
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const onIdle = () => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    foregroundWaiters.add(onIdle);
+  });
+}
+
+/** React hook that holds foreground video priority while `active` is true. */
+export function useForegroundVideo(active: boolean): void {
+  useEffect(() => {
+    if (!active) return;
+    return beginForegroundVideo();
+  }, [active]);
+}
+
+/** Pauses a `<video>` element and drops its `src` so WebKit/Chromium release hardware decoders and HTTP streams at once. */
+export function releaseVideo(video: HTMLVideoElement | null): void {
+  if (!video) return;
+  video.pause();
+  if (video.hasAttribute("src") || video.currentSrc) {
+    video.removeAttribute("src");
+    video.load();
+  }
+}
+
+/**
+ * Explicitly tears down a mounted `<video>` decoder on URL change or unmount while restoring `src` across
+ * React StrictMode development remounts.
+ */
+export function useVideoLifecycle(ref: RefObject<HTMLVideoElement | null>, url: string | undefined): void {
+  useEffect(() => {
+    const video = ref.current;
+    if (!video) return;
+    if (url && video.getAttribute("src") !== url) {
+      video.setAttribute("src", url);
+    }
+    return () => {
+      releaseVideo(video);
+    };
+  }, [ref, url]);
+}
 
 // --- Shared IntersectionObserver pool (one observer per rootMargin) ---
 
@@ -817,10 +891,7 @@ async function captureViaVideoElement(url: string, signal: AbortSignal): Promise
     if (uniformFallback) return { blob: uniformFallback, duration };
     throw new Error("Video rendered a blank frame");
   } finally {
-    video.pause();
-    video.removeAttribute("src");
-    video.src = "";
-    video.load();
+    releaseVideo(video);
     if (video.parentNode) video.parentNode.removeChild(video);
     sampler?.dispose();
   }
@@ -878,7 +949,9 @@ async function generateVideoThumb(url: string, cacheKey: string, versioned: bool
     const cached = await readCachedThumb(cacheKey);
     if (cached) return { kind: "blob", blob: cached.blob, duration: cached.duration };
   }
+  await waitForegroundVideoIdle(signal);
   return videoSemaphore.run(async () => {
+    await waitForegroundVideoIdle(signal);
     let captured: { blob: Blob; duration?: number };
     try {
       captured = await captureViaVideoElement(url, signal);

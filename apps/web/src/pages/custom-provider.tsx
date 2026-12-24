@@ -4,9 +4,9 @@
 import { type FormEvent, useId, useMemo, useState } from "react";
 import type { ProviderAuthMethod, ProviderAuthMethodType } from "@omg/protocol";
 import { engine } from "../engine.ts";
-import { t, type Words } from "../i18n.ts";
+import { t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Plus, Spinner, Trash2 } from "../icons.ts";
+import { ExternalLink, Plus, Spinner, Trash2 } from "../icons.ts";
 import { Alert, Button, Checkbox, Dialog, Field, IconButton, Input, SearchInput, Select, Switch, Tabs, Tooltip } from "../ui/index.ts";
 import { displayModelName } from "../providers/icons.ts";
 import { effortLabel } from "./model-picker.tsx";
@@ -171,6 +171,18 @@ export interface CustomProviderSummary {
     discoveredModels?: string[];
     modelConfigs?: Record<string, CustomModelConfig>;
   };
+}
+
+export const providerName = (provider: CustomProviderSummary) => provider.displayName ? wordsIn(provider.displayName) : provider.title;
+
+export const ownsKey = (provider: CustomProviderSummary) => !provider.oauthOnly && !provider.multiStepApiKey && (!provider.plugin || Boolean(provider.pluginKey));
+
+export function providerKeyLink(provider: CustomProviderSummary) {
+  return provider.keyUrl ? (
+    <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
+      {t("settings.providerGetKey", { name: providerName(provider) })} <ExternalLink size="xs" aria-hidden="true" />
+    </a>
+  ) : null;
 }
 
 type UsageKind = "language" | "image" | "video";

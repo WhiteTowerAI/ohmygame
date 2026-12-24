@@ -14,8 +14,13 @@ import { StringDecoder } from "node:string_decoder";
 import { promisify } from "node:util";
 import { EngineError } from "./errors.ts";
 
-/** Windows' own tar (10 1803 and later): a Git for Windows tar earlier on PATH takes `C:` for a remote host. */
-export const TAR = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+/** Windows' own tar (10 1803 and later) and macOS's Apple bsdtar: avoids Git for Windows tar (`C:` as remote host) and Homebrew GNU tar rejecting BSD flags. */
+export const TAR =
+  process.platform === "win32"
+    ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe")
+    : process.platform === "darwin"
+      ? "/usr/bin/tar"
+      : "tar";
 const POWERSHELL = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
 const REG = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "reg.exe") : "reg.exe";
 const WINDOWS_MSIX_PACKAGES_KEY = "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
@@ -428,6 +433,43 @@ export function tarFailure(result: { error?: NodeJS.ErrnoException; status: numb
   return result.signal ? `tar was stopped (${result.signal})` : `tar exited with code ${result.status} and said nothing`;
 }
 
+/** Selects `0:0` tar ownership flags supported by a Linux `tar --version` banner (omitting them for BusyBox tar). */
+export function linuxTarOwnerFlags(versionOutput: string): readonly string[] {
+  if (/\bGNU tar\b/i.test(versionOutput)) return ["--owner=0", "--group=0", "--numeric-owner"];
+  if (/\b(?:bsdtar|libarchive)\b/i.test(versionOutput)) return ["--uid", "0", "--gid", "0", "--uname", "", "--gname", ""];
+  return [];
+}
+
+let cachedLinuxTarFlags: readonly string[] | undefined;
+
+function detectLinuxTarOwnerFlags(): readonly string[] {
+  if (cachedLinuxTarFlags) return cachedLinuxTarFlags;
+  const probe = spawnSync(TAR, ["--version"], { encoding: "utf8", windowsHide: true });
+  const banner = probe.status === 0 ? `${probe.stdout ?? ""}\n${probe.stderr ?? ""}` : "";
+  cachedLinuxTarFlags = linuxTarOwnerFlags(banner);
+  return cachedLinuxTarFlags;
+}
+
+/**
+ * Packs `entries` under `cwd` into a portable `.tar.gz` at `archive`: suppresses macOS AppleDouble (`._*`) sidecars
+ * and extended-attribute/flag/ACL PAX headers, and normalizes ownership to `0:0` when the host `tar` supports it
+ * (GNU tar / bsdtar) so Linux containers and Windows unpack cleanly without `chown` errors or xattr warnings.
+ */
+export function createTarGz(cwd: string, archive: string, entries: readonly string[]) {
+  const platformFlags =
+    process.platform === "darwin"
+      ? ["--no-mac-metadata", "--no-xattrs", "--no-fflags", "--no-acls", "--uid", "0", "--gid", "0", "--uname", "", "--gname", ""]
+      : process.platform === "linux"
+        ? detectLinuxTarOwnerFlags()
+        : [];
+  return spawnSync(TAR, [...platformFlags, "-czf", tarPath(cwd, archive), ...entries], {
+    cwd,
+    env: { ...process.env, COPYFILE_DISABLE: "1" },
+    encoding: "utf8",
+    windowsHide: true,
+  });
+}
+
 /**
  * Safely extracts a `.tar.gz` archive into `out`: validates entry types (files and directories only; no symlinks,
  * hardlinks, or special files), rejects absolute or `..` paths, enforces entry and unpacked-size limits, and verifies
@@ -454,11 +496,11 @@ export async function extractTarGz(
   const nameLines = names.stdout.split(/\r?\n/).filter((line) => line.length > 0);
   if (nameLines.length !== lines.length) throw new EngineError("invalid_input", `${label} contains an unsafe path`);
   for (const raw of nameLines) {
-    const clean = raw.replace(/^\.\//, "");
+    const clean = raw.replace(/^(?:\.\/)+/, "");
     if (clean.startsWith("/") || /^[A-Za-z]:/.test(clean) || clean.split(/[\\/]/).includes(".."))
       throw new EngineError("invalid_input", `${label} contains an unsafe path (${raw})`);
   }
-  const result = spawnSync(TAR, ["-xzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true });
+  const result = spawnSync(TAR, ["-xzf", archiveArg], { cwd: out, encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
   if (result.status !== 0) throw new EngineError("invalid_input", `${label} didn't unpack: ${tarFailure(result)}`);
   const realOut = await realpath(out);
   const realPrefix = `${realOut}${path.sep}`;
@@ -1152,16 +1194,17 @@ export interface Ran {
   code: number | null;
 }
 
+/** The `Error` an aborted `AbortSignal` carries, or a standard `AbortError` when it carried none. */
+export const abortError = (signal?: AbortSignal): Error =>
+  signal?.reason instanceof Error ? signal.reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
+
 /**
  * Runs `command` to the end and gives what it printed, as `execFile` would; rejects only when it couldn't start.
  * `timeout` kills it after that many milliseconds; output past `maxBuffer` bytes is dropped.
  */
 export function execProgram(command: string, args: readonly string[], options: SpawnOptions & { timeout?: number; maxBuffer?: number; input?: string } = {}): Promise<Ran> {
   const { timeout, maxBuffer = 1024 * 1024, input, signal, ...spawnOptions } = options;
-  if (signal?.aborted) {
-    const reason = signal.reason instanceof Error ? signal.reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
-    return Promise.reject(reason);
-  }
+  if (signal?.aborted) return Promise.reject(abortError(signal));
   return new Promise((resolve, reject) => {
     const detached = process.platform !== "win32" ? (spawnOptions.detached ?? true) : spawnOptions.detached;
     const child = spawnProgram(command, args, { ...spawnOptions, ...(detached !== undefined ? { detached } : {}), stdio: ["pipe", "pipe", "pipe"] });
@@ -1183,8 +1226,7 @@ export function execProgram(command: string, args: readonly string[], options: S
       if (settled) return;
       settled = true;
       cleanup();
-      const reason = signal?.reason instanceof Error ? signal.reason : Object.assign(new Error("The operation was aborted"), { name: "AbortError" });
-      reject(reason);
+      reject(abortError(signal));
     };
     child.stdout!.setEncoding("utf8").on("data", (chunk: string) => (stdout = (stdout + chunk).slice(0, maxBuffer)));
     child.stderr!.setEncoding("utf8").on("data", (chunk: string) => (stderr = (stderr + chunk).slice(0, maxBuffer)));
@@ -1247,28 +1289,41 @@ export class Lines {
     if (this.#pieces.length) this.#take();
   }
 
+  /** Unterminated text buffered since the last newline, for diagnostics if a stream stalls. */
+  tail(): string {
+    return this.#pieces.join("").replace(/^\uFEFF/, "").replace(/\r$/, "");
+  }
+
   #take(): void {
-    const line = this.#pieces.join("").replace(/\r$/, "");
+    const line = this.#pieces.join("").replace(/^\uFEFF/, "").replace(/\r$/, "");
     this.#pieces = [];
     if (line.trim()) this.#line(line);
   }
 }
 
-/** Calls `record` with each JSON record a program writes, one a line; lines that aren't one are skipped. */
-export function readRecords(stream: Readable, record: (record: Message) => void): void {
+/** Calls `record` with each JSON object a program writes, one a line; non-object lines go to `onText` when given. */
+export function readRecords(
+  stream: Readable,
+  record: (record: Message) => void,
+  options?: { onText?: (line: string) => void; onEnd?: () => void },
+): { tail(): string } {
   const decoder = new StringDecoder("utf8");
   const lines = new Lines((line) => {
-    let parsed: Message;
+    let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
+      options?.onText?.(line);
       return;
     }
-    record(parsed);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) record(parsed as Message);
+    else options?.onText?.(line);
   });
   stream.on("data", (chunk: Buffer) => lines.push(decoder.write(chunk)));
   stream.on("end", () => {
     lines.push(decoder.end());
     lines.end();
+    options?.onEnd?.();
   });
+  return { tail: () => lines.tail() };
 }

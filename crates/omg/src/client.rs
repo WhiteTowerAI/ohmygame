@@ -1,7 +1,7 @@
 //! HTTP calls to the engine.
 
 use crate::output::{CliError, Exit};
-use crate::protocol::{Endpoint, CHAT_HEADER, CWD_HEADER, MCP_CLIENT_HEADER};
+use crate::protocol::{Endpoint, CHAT_HEADER, CWD_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER};
 use serde_json::Value;
 use std::io::Read;
 use std::time::Duration;
@@ -68,6 +68,7 @@ impl Client {
             Some(chat) => request.set(CHAT_HEADER, &chat),
             None => request,
         };
+        let request = if std::env::var("OMG_NO_BROWSER").as_deref() == Ok("1") { request.set(NO_BROWSER_HEADER, "1") } else { request };
         match &self.cwd {
             Some(cwd) => request.set(CWD_HEADER, &percent_encode(&cwd.to_string_lossy())),
             None => request,

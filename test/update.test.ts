@@ -12,6 +12,14 @@ import { startEngine } from "../packages/engine/src/index.ts";
 import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
 import { Config } from "../packages/engine/src/core/config.ts";
 import { applyUpdate, bySetup, describeUpdateFsError, findStaged, installStaged, isMacApp, macAppUpdateProblem, macPlatformKey, newer, newest, packageName, setupName, setupUpdateArgs, stageUpdate, updateEntries } from "../packages/engine/src/update/module.ts";
+import {
+  buildReleaseNotesBundle,
+  parseChangelog,
+  queryReleaseNotes,
+  renderGithubReleaseBody,
+  serializeReleaseNotesBundle,
+} from "../packages/engine/src/update/changelog-format.ts";
+import { buildRepoReleaseNotes } from "../scripts/release-notes.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
 
 let temp: string;
@@ -162,7 +170,7 @@ describe("applying an update", () => {
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
       expect(await newest(["http://127.0.0.1:1/", url])).toEqual({ version: "0.3.0", source: url });
       // How much has come, as it comes.
-      const fractions: number[] = [];
+      const fractions: (number | undefined)[] = [];
       const staged = await stageUpdate(root, url, undefined, (fraction) => fractions.push(fraction));
       expect(fractions.at(-1)).toBe(1);
       expect(await installStaged(root, staged)).toBe("0.3.0");
@@ -542,6 +550,246 @@ describe("omg update", () => {
     } finally {
       server.closeAllConnections();
       server.close();
+    }
+  });
+
+  test("expectedVersion pins update targets and installOnExit skips superseded staged packages", async () => {
+    const installDir = path.join(temp, "pin-install", "omg");
+    const home = path.join(temp, "pin-home");
+    layout(installDir, "0.1.0");
+    publish("0.2.0");
+    process.env.OMG_DOWNLOAD_URL = release;
+    const engine = await startEngine({ home, installRoot: installDir });
+    const client = new EngineClient({ url: engine.url, token: engine.token });
+    try {
+      expect((await client.run("update", { check: true })).data).toMatchObject({ latest: "0.2.0", available: true });
+      expect((await client.run("status", {})).data).toMatchObject({
+        updateAvailable: "0.2.0",
+        updateCheck: { state: "checked", checkedAt: expect.any(Number) },
+      });
+      await expect(client.run("update", { download: true, expectedVersion: "0.3.0" })).rejects.toMatchObject({
+        body: { code: "conflict", reason: "version_changed" },
+      });
+      expect((await client.run("update", { download: true, expectedVersion: "0.2.0" })).data).toMatchObject({ downloaded: "0.2.0" });
+
+      // A newer 0.3.0 arrives: status hides 0.2.0 and exit auto-install must not silently apply the superseded 0.2.0.
+      publish("0.3.0");
+      expect((await client.run("update", { check: true })).data).toMatchObject({ latest: "0.3.0", available: true });
+      expect((await client.run("config_set", { key: "update.auto", value: "on" })).data).toMatchObject({ value: "on" });
+    } finally {
+      // Point update.url elsewhere before close so background auto-download doesn't immediately fetch 0.3.0.
+      process.env.OMG_DOWNLOAD_URL = path.join(temp, "gone");
+      await engine.close();
+      delete process.env.OMG_DOWNLOAD_URL;
+    }
+    expect(readFileSync(path.join(installDir, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+  });
+
+  test("release notes bundler validates bilingual changelogs, folded PR credits, byte budgets, and serves bundled release-notes.json", async () => {
+    const repoBundle = buildRepoReleaseNotes(undefined, { strict: true });
+    expect(repoBundle.version).toBe(2);
+    expect(repoBundle.releases.length).toBeGreaterThan(0);
+    expect(repoBundle.releases.length).toBeLessThanOrEqual(6);
+    expect(Buffer.byteLength(serializeReleaseNotesBundle(repoBundle), "utf8")).toBeLessThanOrEqual(64 * 1024);
+    const repoBody = renderGithubReleaseBody(repoBundle.releases[0]!);
+    expect(repoBody).toContain("### ");
+    expect(repoBody).toContain(`/blob/v${repoBundle.releases[0]!.version}/CHANGELOG.zh-CN.md`);
+
+    const sampleEn = [
+      "# Changelog",
+      "",
+      "## [0.4.0] - 2026-12-20",
+      "",
+      "### Fixed",
+      "- Hotfix four. ([#4](https://github.com/WhiteTowerAI/ohmygame/pull/4) by @dogxii)",
+      "",
+      "## [0.3.0] - 2026-12-19",
+      "",
+      "### Highlights",
+      "",
+      "- **Trim: clips**: Preview and trim clips",
+      "  right on Canvas.",
+      "",
+      "### Added",
+      "- Feature three. ([#3](https://github.com/WhiteTowerAI/ohmygame/pull/3) by @alice, [#5](https://github.com/WhiteTowerAI/ohmygame/pull/5), [#6](https://github.com/WhiteTowerAI/ohmygame/pull/6) by @bob)",
+      "",
+      "## [0.2.0] - 2026-12-18",
+      "",
+      "### Fixed",
+      "- Fix two. ([#2](https://github.com/WhiteTowerAI/ohmygame/pull/2) by @dogxii)",
+    ].join("\n");
+    const sampleZh = [
+      "# 更新日志",
+      "",
+      "## [0.4.0] - 2026-12-20",
+      "",
+      "### 修复",
+      "- 紧急修复四。([#4](https://github.com/WhiteTowerAI/ohmygame/pull/4) by @dogxii)",
+      "",
+      "## [0.3.0] - 2026-12-19",
+      "",
+      "### 重点更新",
+      "",
+      "- **裁剪：片段**：在画布直接预览",
+      "  并裁剪视频。",
+      "",
+      "### 新增",
+      "- 功能三。([#3](https://github.com/WhiteTowerAI/ohmygame/pull/3) by @alice, [#5](https://github.com/WhiteTowerAI/ohmygame/pull/5), [#6](https://github.com/WhiteTowerAI/ohmygame/pull/6) by @bob)",
+      "",
+      "## [0.2.0] - 2026-12-18",
+      "",
+      "### 修复",
+      "- 修复二。([#2](https://github.com/WhiteTowerAI/ohmygame/pull/2) by @dogxii)",
+    ].join("\n");
+
+    const parsedEn = parseChangelog(sampleEn);
+    expect(parsedEn).toHaveLength(3);
+    expect(parsedEn[0]!.highlights).toEqual([]);
+    expect(parsedEn[1]!.highlights).toEqual([{ title: "Trim: clips", body: "Preview and trim clips right on Canvas." }]);
+    expect(parsedEn[1]!.notes).not.toContain("### Highlights");
+    expect(parsedEn[1]!.credits).toEqual([
+      { pr: "3", author: "alice" },
+      { pr: "5", author: "bob" },
+      { pr: "6", author: "bob" },
+    ]);
+    const parsedZh = parseChangelog(sampleZh, { locale: "zh-CN" });
+    expect(parsedZh[1]!.highlights).toEqual([{ title: "裁剪：片段", body: "在画布直接预览并裁剪视频。" }]);
+
+    // Validation rejections: malformed highlights, PR links in highlights, bad credits, and bilingual mismatches.
+    expect(() => parseChangelog("## [0.3.0] - 2026-12-19\n\n### Highlights\n\n### Added\n- X")).toThrow(/empty/i);
+    expect(() => parseChangelog("## [0.3.0] - 2026-12-19\n\n### Added\n- X\n\n### Highlights\n- **A**: B")).toThrow(/first subsection/);
+    expect(() => parseChangelog("## [0.3.0] - 2026-12-19\n\n### 重点更新\n- **A**：B\n\n### Added\n- X")).toThrow(/### Highlights/);
+    expect(() => parseChangelog("## [0.3.0] - 2026-12-19\n\n### Highlights\n- Plain bullet without title\n\n### Added\n- X")).toThrow(/\*\*Title\*\*: Body/);
+    expect(() =>
+      parseChangelog(
+        "## [0.3.0] - 2026-12-19\n\n### Highlights\n- **A**: See [#1](https://github.com/WhiteTowerAI/ohmygame/pull/1)\n\n### Added\n- X",
+      ),
+    ).toThrow(/pull request links/);
+    expect(() =>
+      parseChangelog(
+        `## [0.3.0] - 2026-12-19\n\n### Highlights\n${Array.from({ length: 6 }, (_, i) => `- **T${i}**: B${i}`).join("\n")}\n\n### Added\n- X`,
+      ),
+    ).toThrow(/maximum is 5/);
+    expect(() =>
+      parseChangelog("## [0.3.0] - 2026-12-19\n\n### Added\n- X ([#1](https://github.com/WhiteTowerAI/ohmygame/pull/1), [#2](https://github.com/WhiteTowerAI/ohmygame/pull/2))"),
+    ).toThrow(/without its author/);
+    expect(() =>
+      parseChangelog("## [0.3.0] - 2026-12-19\n\n### Added\n- X ([#1](https://github.com/WhiteTowerAI/ohmygame/pull/2) by @alice)"),
+    ).toThrow(/labels PR #1 with URL for #2/);
+    expect(() =>
+      buildReleaseNotesBundle({
+        appVersion: "0.3.0",
+        changelog: sampleEn,
+        changelogZhCN: sampleZh.replace("2026-12-19", "2026-12-18"),
+        strict: true,
+      }),
+    ).toThrow(/date mismatch/);
+    expect(() =>
+      buildReleaseNotesBundle({
+        appVersion: "0.3.0",
+        changelog: sampleEn,
+        changelogZhCN: sampleZh.replace("by @bob", "by @alice"),
+        strict: true,
+      }),
+    ).toThrow(/attributes PR #5/);
+    expect(() =>
+      buildReleaseNotesBundle({
+        appVersion: "0.3.0",
+        changelog: sampleEn,
+        changelogZhCN: sampleZh.replace("### 重点更新\n\n- **裁剪：片段**：在画布直接预览\n  并裁剪视频。\n\n", ""),
+        strict: true,
+      }),
+    ).toThrow(/highlight\(s\)/);
+    expect(() =>
+      buildReleaseNotesBundle({
+        appVersion: "0.3.0",
+        changelog: `## [0.5.0] - 2026-12-21\n\n### Added\n- Future release.\n\n${sampleEn}`,
+        changelogZhCN: sampleZh,
+        strict: true,
+      }),
+    ).toThrow(/CHANGELOG\.zh-CN\.md is missing a section for 0\.5\.0/);
+
+    // Coverage boundary: `since` is exclusive, so `since === coverageAfter` is not truncated.
+    const capped = buildReleaseNotesBundle({
+      appVersion: "0.3.0",
+      changelog: sampleEn,
+      changelogZhCN: sampleZh,
+      maxReleases: 1,
+      strict: true,
+    });
+    expect(capped.releases.map((r) => r.version)).toEqual(["0.3.0"]);
+    expect(capped.coverageAfter).toBe("0.2.0");
+    expect(queryReleaseNotes(capped, { since: "0.2.0", limit: 3, details: false })).toMatchObject({
+      truncated: false,
+      releases: [
+        {
+          version: "0.3.0",
+          highlights: [{ en: "Trim: clips: Preview and trim clips right on Canvas.", "zh-CN": "裁剪：片段：在画布直接预览并裁剪视频。" }],
+          highlightItems: [
+            {
+              title: { en: "Trim: clips", "zh-CN": "裁剪：片段" },
+              body: { en: "Preview and trim clips right on Canvas.", "zh-CN": "在画布直接预览并裁剪视频。" },
+            },
+          ],
+        },
+      ],
+    });
+    expect(queryReleaseNotes(capped, { since: "0.1.0", limit: 3, details: false }).truncated).toBe(true);
+    expect(queryReleaseNotes(capped, { since: "0.1.0", limit: 3, details: false }).releases[0]!.notes).toBeUndefined();
+    expect(queryReleaseNotes(capped, { since: "0.1.0", limit: 3, details: false }).releases[0]!.notesZhCN).toBeUndefined();
+
+    // GitHub Release body: includes Highlights when present, omits heading on micro-hotfix, links tag-pinned Chinese changelog.
+    const full030 = buildReleaseNotesBundle({ appVersion: "0.3.0", changelog: sampleEn, changelogZhCN: sampleZh, strict: true });
+    expect(renderGithubReleaseBody(full030.releases[0]!)).toContain("## Highlights\n\n- **Trim: clips**: Preview and trim clips right on Canvas.");
+    expect(renderGithubReleaseBody(full030.releases[0]!)).toContain("/blob/v0.3.0/CHANGELOG.zh-CN.md");
+    const hotfix040 = buildReleaseNotesBundle({ appVersion: "0.4.0", changelog: sampleEn, changelogZhCN: sampleZh, strict: true });
+    expect(renderGithubReleaseBody(hotfix040.releases[0]!)).not.toContain("## Highlights");
+    expect(renderGithubReleaseBody(hotfix040.releases[0]!)).toContain("Hotfix four.");
+
+    // Byte budget strips oldest release's EN and zh-CN notes together, and rejects an oversized single release.
+    const fullBytes = Buffer.byteLength(serializeReleaseNotesBundle(full030), "utf8");
+    const tight = buildReleaseNotesBundle({
+      appVersion: "0.3.0",
+      changelog: sampleEn,
+      changelogZhCN: sampleZh,
+      maxBytes: fullBytes - 40,
+      strict: true,
+    });
+    expect(tight.releases.map((r) => r.version)).toEqual(["0.3.0", "0.2.0"]);
+    expect(tight.releases[0]!.notes).toBeTruthy();
+    expect(tight.releases[0]!.notesZhCN).toBeTruthy();
+    expect(tight.releases[1]!.notes).toBeUndefined();
+    expect(tight.releases[1]!.notesZhCN).toBeUndefined();
+    expect(queryReleaseNotes(tight, { limit: 6, details: false }).truncated).toBe(false);
+    expect(queryReleaseNotes(tight, { limit: 6, details: true }).truncated).toBe(true);
+    expect(() =>
+      buildReleaseNotesBundle({ appVersion: "0.3.0", changelog: sampleEn, changelogZhCN: sampleZh, maxBytes: 120, strict: true }),
+    ).toThrow(/exceeds the 120-byte budget/);
+
+    const installDir = path.join(temp, "notes-install", "omg");
+    layout(installDir, "0.3.0");
+    mkdirSync(path.join(installDir, "lib", "omg", "engine"), { recursive: true });
+    writeFileSync(path.join(installDir, "lib", "omg", "engine", "release-notes.json"), serializeReleaseNotesBundle(full030));
+    const engine = await startEngine({ home: path.join(temp, "notes-home"), installRoot: installDir });
+    const client = new EngineClient({ url: engine.url, token: engine.token });
+    try {
+      const res = await client.run("release_notes", { since: "0.2.0", limit: 3, details: true });
+      expect(res.data).toMatchObject({
+        currentVersion: "0.3.0",
+        installed: true,
+        truncated: false,
+        releases: [
+          {
+            version: "0.3.0",
+            highlightItems: [{ title: { en: "Trim: clips", "zh-CN": "裁剪：片段" } }],
+            notes: expect.stringContaining("Feature three."),
+            notesZhCN: expect.stringContaining("功能三。"),
+          },
+        ],
+      });
+      await expect(client.run("release_notes", { since: "not-a-version" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    } finally {
+      await engine.close();
     }
   });
 });

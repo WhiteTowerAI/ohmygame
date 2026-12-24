@@ -7,15 +7,16 @@
 //
 // Also reads what the old app exported: a ZIP of the folder, or its first format (ohmygame-project.json and the
 // files in workspace/).
-import { isWithinPath, nameProblem } from "../core/relative.ts";
-import { createReadStream, existsSync } from "node:fs";
+import { isOsMetadata, isWithinPath, nameProblem } from "../core/relative.ts";
+import { existsSync } from "node:fs";
 import type { ServerResponse } from "node:http";
-import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, open, readdir, rm, stat, type FileHandle } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { EngineError } from "../core/errors.ts";
-import { editorCaches } from "./contents.ts";
+import { isClientDisconnect, markSourceStreamError, responseGone } from "../core/files.ts";
+import { BUILD_FOLDERS, editorCaches } from "./contents.ts";
 import { PROJECT_FILE } from "./paths.ts";
 import { type PackFile, PENDING_INSTALL_MARKER, writeZip } from "../share/pack.ts";
 import { unzipFile } from "../core/zip.ts";
@@ -23,10 +24,10 @@ import { unzipFile } from "../core/zip.ts";
 /** Larger than this isn't a game to move around as one file. */
 export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_FILES = 0xfffe;
-const SKIP_ANYWHERE = new Set(["node_modules", ".git", ".DS_Store", "__MACOSX", "Thumbs.db"]);
+const SKIP_ANYWHERE = new Set(["node_modules", ".git"]);
 const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/browser", ".ohmygame/checkpoints", ".ohmygame/trash", ".ohmygame/share.json", ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", `.ohmygame/${PENDING_INSTALL_MARKER}`, PENDING_INSTALL_MARKER, ".vite", ".godot", ".tmp"]);
 /** Made again by the game's build script. */
-const BUILD_FOLDERS = new Set(["dist", "build", "out"]);
+const BUILD_FOLDER_SET = new Set<string>(BUILD_FOLDERS);
 const isEnvFile = (name: string) => name === ".env" || (name.startsWith(".env.") && !/\.(example|sample|template)$/.test(name));
 // The old app's first archive format.
 const OLD_MANIFEST = "ohmygame-project.json";
@@ -58,10 +59,14 @@ export async function streamTempArchive(
   folder: string,
   downloadName: string,
 ): Promise<void> {
+  let handle: FileHandle | undefined;
+  let handedOff = false;
+  let sourceError = false;
   try {
-    if (response.destroyed) return;
-    const size = (await stat(file)).size;
-    if (response.destroyed) return;
+    if (responseGone(response)) return;
+    handle = await open(file, "r");
+    const size = (await handle.stat()).size;
+    if (responseGone(response)) return;
     const ascii = downloadName.replace(/[^\x20-\x7e]|["\\]/g, "_");
     response.writeHead(200, {
       "content-type": "application/zip",
@@ -69,8 +74,21 @@ export async function streamTempArchive(
       "content-disposition": `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(downloadName).replace(/'/g, "%27")}`,
       "cache-control": "no-store",
     });
-    await pipeline(createReadStream(file), response).catch(() => {});
+    if (size === 0) {
+      response.end();
+      return;
+    }
+    const stream = handle.createReadStream({ start: 0, end: size - 1, autoClose: true });
+    stream.on("error", (err) => {
+      if (!responseGone(response) || !isClientDisconnect(err, undefined, response)) sourceError = true;
+    });
+    handedOff = true;
+    await pipeline(stream, response);
+  } catch (cause) {
+    if (sourceError) throw markSourceStreamError(cause);
+    if (!isClientDisconnect(cause, undefined, response)) throw cause;
   } finally {
+    if (handle && !handedOff) await handle.close().catch(() => {});
     await rm(folder, { recursive: true, force: true }).catch(() => {});
   }
 }
@@ -100,7 +118,7 @@ export async function projectArchiveFiles(folder: string): Promise<{ files: Pack
   const walk = async (relative: string) => {
     for (const name of (await readdir(path.join(folder, relative))).sort()) {
       const child = relative ? `${relative}/${name}` : name;
-      if (SKIP_ANYWHERE.has(name) || isEnvFile(name) || SKIP_AT_ROOT.has(child) || (!relative && (caches.has(name) || (built && BUILD_FOLDERS.has(name))))) continue;
+      if (SKIP_ANYWHERE.has(name) || isOsMetadata(name) || isEnvFile(name) || SKIP_AT_ROOT.has(child) || (!relative && (caches.has(name) || (built && BUILD_FOLDER_SET.has(name))))) continue;
       const info = await lstat(path.join(folder, child));
       // Links could point anywhere on this computer; they're left out.
       if (info.isDirectory()) await walk(child);
@@ -170,7 +188,7 @@ export async function exportProjects(
 
 /** The folder in an unpacked archive that holds the project: the one folder a zipped folder has, or the old format's workspace. */
 async function projectIn(unpacked: string, unwrap = true): Promise<string> {
-  const entries = (await readdir(unpacked, { withFileTypes: true })).filter((entry) => !SKIP_ANYWHERE.has(entry.name));
+  const entries = (await readdir(unpacked, { withFileTypes: true })).filter((entry) => !SKIP_ANYWHERE.has(entry.name) && !isOsMetadata(entry.name));
   if (!entries.length) throw new EngineError("invalid_input", "The ZIP is empty.");
   const [only] = entries;
   if (unwrap && entries.length === 1 && only!.isDirectory() && !only!.name.startsWith(".") && only!.name !== OLD_WORKSPACE) return projectIn(path.join(unpacked, only!.name), false);

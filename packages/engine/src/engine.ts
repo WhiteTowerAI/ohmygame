@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor, type JobFinishedEvent } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
-import { Account, accountEntries } from "./account/module.ts";
+import { Account, accountEntries, withAbort } from "./account/module.ts";
 import { EntryCatalog } from "./core/catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./core/config.ts";
 import { coreEntries, othersRunning } from "./core/status.ts";
@@ -28,11 +28,11 @@ import { createEngineServer, type RouteHandler } from "./core/server.ts";
 import { archiveCacheDir, clearStaleArchives } from "./project/archive.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./core/web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
-import { Gateway, gatewayEntries } from "./gateway/module.ts";
+import { Gateway, gatewayEntries, isRelayRefusal, readSyncedModels, type RelayModel } from "./gateway/module.ts";
 import { syncOhMyGameMedia } from "./generate/ohmygame.ts";
 import { OHMYGAME_PROVIDER } from "./providers/custom.ts";
 import { providerKeys } from "./providers/module.ts";
-import { replaceWith } from "./core/stored.ts";
+import { heldOpen, isTransientFsCode, readText, sleepSync, writeAtomicSync, writeTempFile } from "./core/stored.ts";
 import { type EntryTelemetryMeta, entryTelemetryMeta, Telemetry } from "./core/telemetry.ts";
 
 export { ENGINE_VERSION } from "./core/version.ts";
@@ -113,6 +113,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let server: ReturnType<typeof createEngineServer> | undefined;
   let lan: Lan | undefined;
   let telemetry: Telemetry | undefined;
+  let activeAccount: Account | undefined;
+  let ui: UiChoices | undefined;
+  let profileSync: Promise<unknown> | undefined;
+  const shutdownAbort = new AbortController();
   const modules: ReturnType<EngineModule>[] = [];
   const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
   try {
@@ -161,7 +165,22 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     });
     const activeProcesses = () => modules.reduce((sum, mod) => sum + (mod.activeProcesses?.() ?? 0), 0);
     const activeChats = () => modules.flatMap((mod) => mod.activeChats?.() ?? []);
-    catalog.register(...coreEntries({ version, startedAt, jobs, ...(desktopRuntime ? { desktopRuntime } : {}), stop: () => void close(), update: updates.available, downloaded: updates.downloaded, activeProcesses, activeChats, telemetry: () => activeTelemetry.status() }));
+    catalog.register(
+      ...coreEntries({
+        version,
+        startedAt,
+        jobs,
+        ...(desktopRuntime ? { desktopRuntime } : {}),
+        stop: () => void close(),
+        update: updates.available,
+        downloaded: updates.downloaded,
+        updateCheck: updates.check,
+        updateActivity: updates.activity,
+        activeProcesses,
+        activeChats,
+        telemetry: () => activeTelemetry.status(),
+      }),
+    );
     catalog.register(...updates.entries);
     catalog.register(...configEntries(config));
     catalog.register(...networkEntries());
@@ -224,21 +243,76 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     });
     const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls };
     const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
-    // Pi's OhMyGame provider follows the account; its address follows this engine's.
+    // Pi's OhMyGame provider and `omg gen`'s OhMyGame media entries follow the account; Pi's address follows this engine's.
     // Chats with Pi that wait start again with them, and the pages that list models read them again.
-    const syncPi = () =>
-      gateway
-        .syncPi(home, url)
-        .then((changed) => {
-          if (!changed) return;
-          providerKeys(home).changed(OHMYGAME_PROVIDER);
-          events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
-        })
-        .catch((cause: unknown) => log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`));
-    // `omg gen`'s OhMyGame models follow the account too.
-    const syncMedia = () => syncOhMyGameMedia(catalog, gateway).catch((cause: unknown) => log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`));
-    const refreshModels = async () => {
-      await Promise.all([syncPi(), syncMedia()]);
+    const applyModels = async (outcome?: { models?: RelayModel[]; error?: unknown; beforeRelay?: string }, strict = false): Promise<boolean> => {
+      let ok = true;
+      const syncPiPromise = gateway.syncPi(home, url, outcome).then((changed) => {
+        if (!changed) return;
+        providerKeys(home).changed(OHMYGAME_PROVIDER);
+        events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
+      });
+      const syncMediaPromise = syncOhMyGameMedia(catalog, gateway, undefined, outcome);
+      if (strict) {
+        await Promise.all([syncPiPromise, syncMediaPromise]);
+        return true;
+      }
+      await Promise.all([
+        syncPiPromise.catch((cause: unknown) => {
+          ok = false;
+          log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }),
+        syncMediaPromise.catch((cause: unknown) => {
+          ok = false;
+          log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }),
+      ]);
+      return ok;
+    };
+    let refreshSeq = 0;
+    const refreshModels = async (refreshOptions?: { signal?: AbortSignal; strict?: boolean }): Promise<{ synced: boolean; error?: string }> => {
+      const seq = ++refreshSeq;
+      if (!gateway.signedIn()) {
+        const applied = await applyModels(undefined, Boolean(refreshOptions?.strict));
+        return { synced: applied, ...(applied ? {} : { error: "Couldn't apply OhMyGame models." }) };
+      }
+      const generation = gateway.generation();
+      const cloudUrl = gateway.cloudUrl();
+      const modelsRev = gateway.modelsRevision();
+      const isCurrent = () =>
+        gateway.generation() === generation &&
+        gateway.cloudUrl() === cloudUrl &&
+        gateway.modelsRevision() === modelsRev &&
+        refreshSeq === seq;
+      // Capture the prior snapshot before `gateway.models()` updates `relay-models.json` on disk so image-only or
+      // capability changes still report `changed = true` and publish `providers.changed`.
+      const beforeRelay = JSON.stringify(readSyncedModels(home));
+      const pending = gateway.models();
+      let models: RelayModel[];
+      try {
+        models = await withAbort(pending, refreshOptions?.signal);
+      } catch (cause) {
+        if (refreshOptions?.signal?.aborted) {
+          // The shared relay fetch is decoupled from one caller's signal; reconcile Pi and media when it settles only
+          // if no newer refresh or account/cloud change has superseded this revision.
+          void pending.then(
+            (settled) => {
+              if (isCurrent()) void applyModels({ models: settled, beforeRelay });
+            },
+            (err) => {
+              if (isCurrent()) void applyModels({ error: err, beforeRelay });
+            },
+          );
+          if (refreshOptions.strict) throw cause;
+          return { synced: false, error: cause instanceof Error ? cause.message : String(cause) };
+        }
+        const applied = isCurrent() ? await applyModels({ error: cause, beforeRelay }) : false;
+        if (refreshOptions?.strict) throw cause;
+        return { synced: applied && isRelayRefusal(cause), error: cause instanceof Error ? cause.message : String(cause) };
+      }
+      if (!isCurrent()) return { synced: false };
+      const applied = await applyModels({ models, beforeRelay }, Boolean(refreshOptions?.strict));
+      return { synced: applied, ...(applied ? {} : { error: "Couldn't apply OhMyGame models." }) };
     };
     activeTelemetry.setAccount(account.user()?.id ?? null);
     account.onChange.push(({ user, previous, switched }) => {
@@ -249,12 +323,15 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       if (!user || previous) gateway.forget();
       void refreshModels();
     });
+    activeAccount = account;
     catalog.register(...gatewayEntries(gateway, () => url, { openBrowser, refreshModels }));
-    server = createEngineServer({ ...shared, token, web, account, gateway, ui: new UiChoices(home), localRoutes });
+    ui = new UiChoices(home);
+    server = createEngineServer({ ...shared, token, web, account, gateway, ui, localRoutes });
     const localLan: Lan = new Lan({
       devices: new Devices(home),
       makeServer: () => createEngineServer({ ...shared, lan: localLan }),
       ...(options.lanAddress ? { address: options.lanAddress } : {}),
+      onDevicesChanged: (event) => void events.publish("devices.changed", event),
     });
     lan = localLan;
     catalog.register(...lanEntries(localLan));
@@ -271,8 +348,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     url = `http://127.0.0.1:${port}`;
     // Track initial model sync in `loading` (bounded so an unreachable cloud never delays `catalog?settle=`).
     loading(Promise.race([refreshModels(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
-    if (account.user()) void account.syncProfile().catch(() => {});
-    const writeCatalog = () => writePrivate(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()));
+    if (account.user()) profileSync = account.syncProfile(shutdownAbort.signal).catch(() => {});
+    const writeCatalog = () => writeAtomicSync(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()), 0o600);
     // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
     const holders: {
       release: (root: string, options?: { moving?: boolean }) => Promise<string | undefined> | string | undefined;
@@ -337,7 +414,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         update
           ? { name: "Updates", status: "warn", detail: `omg ${update} is available`, commands: [{ command: "omg update" }], code: "updates.available", values: { version: update } }
           : root
-            ? { name: "Updates", status: "ok", detail: "no newer version found (looked for daily)", code: "updates.none" }
+            ? { name: "Updates", status: "ok", detail: "no newer version found (checked every 2 hours)", code: "updates.none" }
             : { name: "Updates", status: "ok", detail: "running from a source checkout; updates are for installed copies", code: "updates.source" },
       ];
       return found;
@@ -351,7 +428,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       events.publish("catalog.changed", { entries: catalog.document().entries.length });
     };
     const endpoint: Endpoint = { protocolVersion: PROTOCOL_VERSION, url, token, pid: process.pid, startedAt: new Date(startedAt).toISOString() };
-    writePrivate(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint));
+    writeAtomicSync(path.join(home, ENDPOINT_FILE), JSON.stringify(endpoint), 0o600);
     events.publish("engine.ready", { url, pid: process.pid });
     activeTelemetry.recordActive("engine");
     // Paired devices find the engine where they left it.
@@ -364,6 +441,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
 
   async function shutdown(): Promise<void> {
     clearTimeout(idleTimer);
+    shutdownAbort.abort();
     jobs.refuse("OhMyGame is stopping.");
     // Keep engine.lock mtime fresh during shutdown so a peer starter doesn't mistake an active shutdown for a stale recycled PID.
     const touchLock = () => {
@@ -424,7 +502,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         server.closeAllConnections();
         if (server.listening) await new Promise<void>((resolve) => server!.close(() => resolve()));
       }
-      await archiveSweep;
+      await Promise.all([profileSync, activeAccount?.close(), ui?.close(), archiveSweep]);
       clearInterval(shutdownHeartbeat);
       releaseLock();
       resolveClosed();
@@ -443,18 +521,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   };
 }
 
-/** Atomic write, readable only by this user. */
-function writePrivate(file: string, text: string): void {
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, text, { mode: 0o600 });
-  replaceWith(temporary, file);
-}
-
 const LOCK_STARTUP_GRACE_MS = 2_000;
 const LOCK_POLL_MS = 50;
 const LOCK_RECLAIM_STALE_MS = 10_000;
 const HEALTH_PROBE_TIMEOUT_MS = 750;
-const TRANSIENT_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 
 /** Removes a lock or endpoint file, retrying briefly on transient Windows `EPERM`/`EBUSY`/`EACCES` locks. */
 export function removeFileWithRetry(
@@ -471,19 +541,17 @@ export function removeFileWithRetry(
     } catch (cause) {
       const code = (cause as NodeJS.ErrnoException).code ?? "";
       if (code === "ENOENT") return;
-      if (attempt >= retries || !TRANSIENT_FS_CODES.has(code)) throw cause;
-      sleepMs(delayMs);
+      if (attempt >= retries || !isTransientFsCode(cause)) throw cause;
+      sleepSync(delayMs);
     }
   }
 }
 
 async function acquireLock(home: string): Promise<() => void> {
   const file = path.join(home, LOCK_FILE);
-  const claim = `${process.pid}\n`;
   // Write the PID to a temp file and hard-link it into place so a racing process never sees a 0-byte lock.
-  const temporary = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  const temporary = await writeTempFile(file, `${process.pid}\n`, 0o600);
   const reclaim = `${file}.reclaim`;
-  writeFileSync(temporary, claim, { mode: 0o600 });
   const release = () => {
     // Only remove the lock if it is still ours.
     try {
@@ -499,7 +567,7 @@ async function acquireLock(home: string): Promise<() => void> {
         return release;
       } catch (cause) {
         const code = (cause as NodeJS.ErrnoException).code ?? "";
-        if (process.platform === "win32" && TRANSIENT_FS_CODES.has(code)) {
+        if (heldOpen(cause)) {
           await delay(25);
           continue;
         }
@@ -516,7 +584,7 @@ async function acquireLock(home: string): Promise<() => void> {
           linkSync(temporary, reclaim);
         } catch (reclaimCause) {
           const reclaimCode = (reclaimCause as NodeJS.ErrnoException).code ?? "";
-          if (process.platform === "win32" && TRANSIENT_FS_CODES.has(reclaimCode)) {
+          if (heldOpen(reclaimCause)) {
             await delay(25);
             continue;
           }
@@ -557,7 +625,7 @@ async function acquireLock(home: string): Promise<() => void> {
             return release;
           } catch (takeCause) {
             const takeCode = (takeCause as NodeJS.ErrnoException).code ?? "";
-            if (takeCode !== "EEXIST" && !(process.platform === "win32" && TRANSIENT_FS_CODES.has(takeCode))) throw takeCause;
+            if (takeCode !== "EEXIST" && !heldOpen(takeCause)) throw takeCause;
           }
         } finally {
           try {
@@ -709,27 +777,10 @@ async function isOwnerActiveEngine(home: string, lockFile: string, owner: number
 }
 
 function readLockOwner(file: string): number | "missing" | undefined {
-  let text: string;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      text = readFileSync(file, "utf8").trim();
-      break;
-    } catch (cause) {
-      const code = (cause as NodeJS.ErrnoException).code ?? "";
-      if (code === "ENOENT") return "missing";
-      if (process.platform === "win32" && TRANSIENT_FS_CODES.has(code) && attempt < 5) {
-        sleepMs(20);
-        continue;
-      }
-      throw cause;
-    }
-  }
-  const owner = Number(text);
+  const text = readText(file);
+  if (text === undefined) return "missing";
+  const owner = Number(text.trim());
   return Number.isInteger(owner) && owner > 0 ? owner : undefined;
-}
-
-function sleepMs(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 function alive(pid: number): boolean {

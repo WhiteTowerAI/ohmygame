@@ -9,16 +9,16 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rm, writeFile } from "
 import path from "node:path";
 import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { isWithinPath, userHome } from "../core/relative.ts";
+import { isOsMetadata, isWithinPath, userHome } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
 import { crc32, createDeflateRaw } from "node:zlib";
 import { EngineError } from "../core/errors.ts";
+import { BUILD_FOLDERS } from "../project/contents.ts";
 import { assertProjectOutput, chosenDesign, PROJECT_FILE } from "../project/paths.ts";
 import { stripImageMetadata } from "./media.ts";
 
 /** The cloud takes deployments up to this size. */
 export const MAX_SHARE_BYTES = 100 * 1024 * 1024;
-const BUILD_FOLDERS = ["dist", "build", "out"];
 const MAX_ZIP32_BYTES = 0xfffffffe;
 const CHUNK_BYTES = 64 * 1024;
 const HASH_CHUNK_BYTES = 256 * 1024;
@@ -329,7 +329,7 @@ async function filesIn(folder: string, relative: string, projectRoot: boolean, d
   const designLower = design?.toLowerCase();
   for (const name of names) {
     const lower = name.toLowerCase();
-    if (name.startsWith(".") || lower === "node_modules") continue;
+    if (name.startsWith(".") || lower === "node_modules" || isOsMetadata(name)) continue;
     if (projectRoot && !relative && (lower === PROJECT_FILE || lower.endsWith(".md") || lower.endsWith(".markdown"))) continue;
     const child = relative ? `${relative}/${name}` : name;
     if (projectRoot && designLower && child.toLowerCase() === designLower) continue;

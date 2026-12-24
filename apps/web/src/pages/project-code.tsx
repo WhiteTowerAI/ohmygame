@@ -1,14 +1,17 @@
 // The project page's Code panel: the file tree, a file's view and its Git changes.
+import type { ProjectChangedEvent } from "@omg/protocol";
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { HighlightedCode } from "../highlighted-code.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
-import { fileUrl, fileVersion, projectClient } from "../engine.ts";
+import { fileUrl, fileVersion, onNewEvents, onResync, projectClient } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { useVirtualRows } from "../list-window.tsx";
 import {
   ChevronLeft,
   ChevronRight,
   CircleCheck,
+  Eye,
+  EyeOff,
   FileCode2,
   FileDocument,
   FilePlain,
@@ -27,9 +30,10 @@ import { fileProtection, type FileTarget, useFileActions } from "./code-actions.
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "../ui/index.ts";
 import { ModelView, viewable } from "./model-view.tsx";
-import { saveTrimmed, videoFile, VideoTrimmer } from "../video-trimmer.tsx";
+import { VideoFileView } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
+import { affectedLazyDirs, fileChangeTouchesPath, hasPathPrefix, reconcileSelectedPath } from "./project-refresh.ts";
 
 export interface HiddenEntry {
   path: string;
@@ -53,18 +57,6 @@ const EMPTY_HIDDEN: HiddenEntry[] = [];
 const EMPTY_IGNORED: string[] = [];
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
-/** Whether `target` itself or any ancestor directory is contained in `prefixes`. */
-function hasPathPrefix(target: string, prefixes: ReadonlySet<string>): boolean {
-  if (!prefixes.size) return false;
-  if (prefixes.has(target)) return true;
-  let slash = target.indexOf("/");
-  while (slash !== -1) {
-    if (prefixes.has(target.slice(0, slash))) return true;
-    slash = target.indexOf("/", slash + 1);
-  }
-  return false;
-}
 
 export const extensionOf = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
 
@@ -92,7 +84,7 @@ const TREE_ROW_HEIGHT = 24;
 
 /** A file's icon from its extension, tinted with the kind of file it is, as OhMyGame's code panel. Whole class names: the
  * style copy keeps the classes the code names. */
-function fileIcon(name: string): { icon: IconComponent; tone: string } {
+export function fileIcon(name: string): { icon: IconComponent; tone: string } {
   const extension = extensionOf(name);
   if (["ts", "tsx", "js", "jsx", "mjs", "cjs", "gd", "cs", "py"].includes(extension)) return { icon: FileCode2, tone: "tone-code" };
   if (["css", "scss"].includes(extension)) return { icon: FileStyle, tone: "tone-video" };
@@ -119,9 +111,11 @@ export function CodePanel({
   git,
   actions,
   selected,
+  openTick = 0,
   onSelect,
   onRefresh,
   narrow,
+  visible = true,
   referenced,
   onReference,
   onQuote,
@@ -137,9 +131,11 @@ export function CodePanel({
   git: GitState | undefined;
   actions: ReturnType<typeof useFileActions>;
   selected: string | undefined;
+  openTick?: number;
   onSelect: (path: string | undefined) => void;
   onRefresh: () => void;
   narrow: boolean;
+  visible?: boolean;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
   onQuote?: (text: string) => void;
@@ -147,6 +143,7 @@ export function CodePanel({
 }) {
   const client = useMemo(() => projectClient(root), [root]);
   const ownKnownFiles = useMemo(() => (knownFiles || !files ? undefined : new Set(files.map((item) => item.path))), [knownFiles, files]);
+  const fileSet = knownFiles ?? ownKnownFiles;
   const showHidden = useChoice(SHOW_HIDDEN_KEY) === "1";
   const toggleShowHidden = useCallback(() => keepChoice(SHOW_HIDDEN_KEY, showHidden ? null : "1"), [showHidden]);
   const [filter, setFilter] = useState("");
@@ -222,23 +219,40 @@ export function CodePanel({
       }
     }
   }, [showHidden, open, lazyFolders, loadedDirs, loadingDirs, loadDir]);
-  // Keep already-expanded lazy directories in sync when project files reload (manual refresh, file ops, or external edits).
-  const prevFiles = useRef(files);
+  // Reload only expanded lazy directories affected by a `project.changed` batch (or all of them on manual refresh / resync / truncated batch).
+  const [manualRefresh, setManualRefresh] = useState(0);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const lazyFoldersRef = useRef(lazyFolders);
+  lazyFoldersRef.current = lazyFolders;
   useEffect(() => {
-    if (prevFiles.current === files) return;
-    prevFiles.current = files;
     if (!showHidden) return;
-    for (const dir of open) {
-      if (lazyFolders.has(dir)) loadDir(dir);
-    }
-  }, [files, showHidden, open, lazyFolders, loadDir]);
+    const reloadAll = () => {
+      for (const dir of affectedLazyDirs(openRef.current, lazyFoldersRef.current, { truncated: true })) loadDir(dir);
+    };
+    const stopEvents = onNewEvents((event) => {
+      if (event.type !== "project.changed") return;
+      const changed = event.data as ProjectChangedEvent;
+      if (changed.project !== root) return;
+      for (const dir of affectedLazyDirs(openRef.current, lazyFoldersRef.current, changed)) loadDir(dir);
+    });
+    const stopResync = onResync(reloadAll);
+    return () => {
+      stopEvents();
+      stopResync();
+    };
+  }, [root, showHidden, loadDir]);
   const handleRefresh = useCallback(() => {
     dirSeq.current++;
     failedDirs.current.clear();
     setLoadingDirs(new Set());
+    if (showHidden) {
+      for (const dir of affectedLazyDirs(openRef.current, lazyFoldersRef.current, { truncated: true })) loadDir(dir);
+    }
+    setManualRefresh((count) => count + 1);
     onRefresh();
-  }, [onRefresh]);
-  // A file picked from elsewhere, such as a link in a Markdown file, shows in the tree.
+  }, [loadDir, onRefresh, showHidden]);
+  // A file picked from elsewhere, such as a link in chat or Markdown, shows in the tree.
   useEffect(() => {
     if (!selected) return;
     setView("files");
@@ -247,7 +261,25 @@ export function CodePanel({
     if (!selected.includes("/")) return;
     const parts = selected.split("/").slice(0, -1);
     setOpen((current) => new Set([...current, ...parts.map((_, index) => parts.slice(0, index + 1).join("/"))]));
-  }, [selected]);
+  }, [selected, openTick]);
+  // Reconcile newly created hidden roots or stale expanded hidden dirs once per open (ProjectWatch ignores `dist`, `.git`, etc.).
+  const reconciled = useRef<{ key: string; root: boolean; dirs: Set<string> }>({ key: "", root: false, dirs: new Set() });
+  useEffect(() => {
+    if (!selected || !fileSet) return;
+    const key = `${selected}\0${openTick}`;
+    if (reconciled.current.key !== key) reconciled.current = { key, root: false, dirs: new Set() };
+    const { needsRootRefresh, staleDir } = reconcileSelectedPath(selected, fileSet, hiddenSet, loadedDirs);
+    if (needsRootRefresh) {
+      if (reconciled.current.root) return;
+      reconciled.current.root = true;
+      onRefresh();
+      return;
+    }
+    if (showHidden && staleDir && !loadingDirs.has(staleDir) && !reconciled.current.dirs.has(staleDir)) {
+      reconciled.current.dirs.add(staleDir);
+      loadDir(staleDir);
+    }
+  }, [selected, openTick, fileSet, hiddenSet, loadedDirs, loadingDirs, showHidden, onRefresh, loadDir]);
   const [width, setWidth] = useState(240);
   const [compactPane, setCompactPane] = useState(false);
   const box = useRef<HTMLDivElement>(null);
@@ -340,7 +372,7 @@ export function CodePanel({
     if (index < 0) return;
     pendingScroll.current = undefined;
     scrollTreeTo(index);
-  }, [rows, selected, changing, scrollTreeTo]);
+  }, [rows, selected, openTick, changing, scrollTreeTo]);
   const matchedFile = selected ? (files?.find((each) => each.path === selected) ?? loadedFileMap.get(selected)) : undefined;
   const directOpen = Boolean(selected && !matchedFile);
   const file = matchedFile ?? (selected ? { path: selected, size: 0 } : undefined);
@@ -384,8 +416,14 @@ export function CodePanel({
           .slice(0, 3)
           .map((entry) => nameOf(entry.path))
           .join(", ")}…`;
+  const hiddenToggleLabel = showHidden
+    ? hidden.length
+      ? `${t("files.hideHidden")} · ${t("files.hiddenShowing", { count: hidden.length })}`
+      : t("files.hideHidden")
+    : `${t("files.showHidden")} · ${t("files.hiddenSummary", { count: hidden.length, names: hiddenPreview })}`;
   const isSelectedReadOnly = Boolean(file && fileProtection(file.path) === "own");
-  const isSelectedHidden = Boolean(file && (directOpen || hasPathPrefix(file.path, hiddenSet)));
+  const isSelectedInHidden = Boolean(file && hasPathPrefix(file.path, hiddenSet));
+  const isSelectedHidden = Boolean(file && (directOpen || isSelectedInHidden));
   const showDesktopHeader = Boolean(file && !compact && (directOpen || isSelectedReadOnly));
   return (
     <div className="code-view" ref={box} style={{ "--file-explorer-width": `var(--drag-file-explorer-width, ${width}px)` } as CSSProperties}>
@@ -584,23 +622,24 @@ export function CodePanel({
           })}
           {treeVirtual.bottom > 0 ? <div aria-hidden="true" style={{ height: treeVirtual.bottom }} /> : null}
         </div>
-        {!changing && truncated ? (
-          <div className="file-explorer-footer file-explorer-truncated">
-            <span className="file-explorer-footer-text" title={t("files.truncatedList", { count: files.length.toLocaleString() })}>
-              {t("files.truncatedList", { count: files.length.toLocaleString() })}
-            </span>
-          </div>
-        ) : null}
-        {!changing && hidden.length > 0 ? (
-          <div className="file-explorer-footer">
-            <span className="file-explorer-footer-text" title={hidden.map((entry) => entry.path).join(", ")}>
-              {showHidden
-                ? t("files.hiddenShowing", { count: hidden.length })
-                : t("files.hiddenSummary", { count: hidden.length, names: hiddenPreview })}
-            </span>
-            <button type="button" className="file-explorer-footer-action" onClick={toggleShowHidden}>
-              {t(showHidden ? "files.hide" : "files.show")}
-            </button>
+        {!changing && (truncated || hidden.length > 0 || showHidden) ? (
+          <div className={`file-explorer-footer${truncated ? " is-truncated" : ""}`}>
+            {truncated ? (
+              <span className="file-explorer-footer-text" title={t("files.truncatedList", { count: files.length.toLocaleString() })}>
+                {t("files.truncatedList", { count: files.length.toLocaleString() })}
+              </span>
+            ) : null}
+            {hidden.length > 0 || showHidden ? (
+              <IconButton
+                size="sm"
+                className="file-explorer-hidden-toggle"
+                active={showHidden}
+                label={hiddenToggleLabel}
+                onClick={toggleShowHidden}
+              >
+                {showHidden ? <Eye size="sm" /> : <EyeOff size="sm" />}
+              </IconButton>
+            ) : null}
           </div>
         ) : null}
         <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target, menuAt.target ? undefined : extraMenu) : []} onClose={() => setMenuAt(undefined)} />
@@ -635,7 +674,23 @@ export function CodePanel({
       <div className="file-content" aria-label={changing ? changePath : file?.path} hidden={compact && !showFile}>
         {changing ? (
           changePath && changes?.some((item) => item.path === changePath) ? (
-            <GitDiff key={changePath} root={root} path={changePath} first={!(git as { head?: string }).head} reload={git} narrow={compact} onBack={() => setChangePath(undefined)} />
+            (() => {
+              const selectedChange = changes.find((item) => item.path === changePath)!;
+              const gitHead = (git as { head?: string }).head ?? "";
+              const changeSig = `${gitHead}\0${selectedChange.change}\0${selectedChange.untracked ? 1 : 0}\0${selectedChange.added ?? ""}\0${selectedChange.removed ?? ""}`;
+              return (
+                <GitDiff
+                  key={changePath}
+                  root={root}
+                  path={changePath}
+                  first={!gitHead}
+                  changeSig={changeSig}
+                  manualRefresh={manualRefresh}
+                  narrow={compact}
+                  onBack={() => setChangePath(undefined)}
+                />
+              );
+            })()
           ) : (
             <Empty fill icon={<CircleCheck size="md" />} title={changes?.length ? t("files.pick") : t("files.gitClean")} />
           )
@@ -651,11 +706,20 @@ export function CodePanel({
                 <span className="file-content-path" title={file.path}>
                   {file.path}
                 </span>
-                {isSelectedReadOnly ? (
-                  <span className="file-content-badge">{t("files.readOnly")}</span>
-                ) : isSelectedHidden ? (
-                  <span className="file-content-badge">{t("files.hiddenFile")}</span>
-                ) : null}
+                {(isSelectedReadOnly || isSelectedHidden) && (
+                  <span className="file-content-meta">
+                    {isSelectedReadOnly ? (
+                      <span className="file-content-badge">{t("files.readOnly")}</span>
+                    ) : isSelectedHidden ? (
+                      <span className="file-content-badge">{t("files.hiddenFile")}</span>
+                    ) : null}
+                    {!compact && !showHidden && isSelectedInHidden ? (
+                      <button type="button" className="file-explorer-footer-action" onClick={toggleShowHidden}>
+                        {t("files.showInTree")}
+                      </button>
+                    ) : null}
+                  </span>
+                )}
                 {compact && (
                   /* What right-click has in the tree: a phone has no right-click. */
                   <DropdownMenu
@@ -674,7 +738,9 @@ export function CodePanel({
               key={file.path}
               root={root}
               file={file}
-              knownFiles={knownFiles ?? ownKnownFiles}
+              knownFiles={fileSet}
+              visible={visible}
+              refreshTick={manualRefresh + openTick}
               onOpen={(path) => onSelect(path)}
               referenced={referenced}
               onReference={onReference}
@@ -741,16 +807,12 @@ function treeRows(
 }
 
 /** One file as OhMyGame's code panel shows it. */
-/** A video in the code panel, as OhMyGame's: it plays and trims in place; the kept part is saved beside it and opened. */
-function FileVideo({ root, path, url, onSaved }: { root: string; path: string; url: string; onSaved: (path: string) => void }) {
-  const load = useCallback(() => videoFile(url, path), [url, path]);
-  return <VideoTrimmer url={url} label={nameOf(path)} loadSource={load} onSave={async (video) => onSaved(await saveTrimmed(root, path, video))} />;
-}
-
 function FileView({
   root,
   file,
   knownFiles,
+  visible = true,
+  refreshTick = 0,
   onOpen,
   referenced,
   onReference,
@@ -760,6 +822,8 @@ function FileView({
   root: string;
   file: ProjectFile;
   knownFiles?: ReadonlySet<string>;
+  visible?: boolean;
+  refreshTick?: number;
   onOpen: (path: string) => void;
   referenced?: string;
   onReference?: (document: DesignReference | undefined) => void;
@@ -808,11 +872,17 @@ function FileView({
       current = false;
       controller.abort();
     };
-  }, [url, media, isMarkdown, file.path, file.size, file.modifiedAt]);
+  }, [url, media, isMarkdown, file.path, file.size, file.modifiedAt, refreshTick]);
   if (media)
     return (
       <div className="workspace-media-preview">
-        {media === "image" ? <img src={url} alt={nameOf(file.path)} /> : media === "audio" ? <audio src={url} controls /> : <FileVideo root={root} path={file.path} url={url} onSaved={onOpen} />}
+        {media === "image" ? (
+          <img src={url} alt={nameOf(file.path)} />
+        ) : media === "audio" ? (
+          <audio src={url} controls />
+        ) : (
+          <VideoFileView key={url} root={root} path={file.path} url={url} visible={visible} onSaved={onOpen} />
+        )}
       </div>
     );
   if (viewable(file.path))
@@ -828,6 +898,7 @@ function FileView({
         root={root}
         filePath={file.path}
         knownFiles={knownFiles}
+        refreshTick={refreshTick}
         referenced={referenced}
         onReference={onReference}
         onQuote={onQuote}
@@ -861,8 +932,38 @@ interface GitChange {
 export type GitState = { available: false } | { available: true; head?: string; changes: GitChange[]; truncated?: true } | { failed: string };
 
 /** One file against the last commit, as OhMyGame's Changes view: its path, counts and base, then the lines. */
-function GitDiff({ root, path, first, reload, narrow, onBack }: { root: string; path: string; first: boolean; reload: unknown; narrow: boolean; onBack: () => void }) {
+function GitDiff({
+  root,
+  path,
+  first,
+  changeSig,
+  manualRefresh,
+  narrow,
+  onBack,
+}: {
+  root: string;
+  path: string;
+  first: boolean;
+  changeSig: string;
+  manualRefresh: number;
+  narrow: boolean;
+  onBack: () => void;
+}) {
   const [diff, setDiff] = useState<FileDiff | { failed: string }>();
+  const [fileTick, setFileTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setFileTick((tick) => tick + 1);
+    const stopEvents = onNewEvents((event) => {
+      if (event.type !== "project.changed") return;
+      const changed = event.data as ProjectChangedEvent;
+      if (changed.project === root && fileChangeTouchesPath(changed, path)) bump();
+    });
+    const stopResync = onResync(bump);
+    return () => {
+      stopEvents();
+      stopResync();
+    };
+  }, [root, path]);
   useEffect(() => {
     let live = true;
     void projectClient(root)
@@ -874,7 +975,7 @@ function GitDiff({ root, path, first, reload, narrow, onBack }: { root: string; 
     return () => {
       live = false;
     };
-  }, [root, path, reload]);
+  }, [root, path, changeSig, manualRefresh, fileTick]);
   let body: ReactNode;
   if (!diff) body = <Loading label={t("files.loading")} />;
   else if ("failed" in diff)

@@ -5,7 +5,7 @@
 import type { EntryDescriptor } from "@omg/protocol";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { isLocal, onNewEvents, pluginTitle, type projectClient } from "../engine.ts";
+import { isLocal, onNewEvents, onResync, pluginTitle, type projectClient } from "../engine.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { CircleCheck, ExternalLink, MoreHorizontal, Play, Spinner, Terminal, Upload, X } from "../icons.ts";
 import type { PagePlace } from "../plugin-pages.tsx";
@@ -14,6 +14,8 @@ import { refreshProjects } from "../shell.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Textarea, useConfirm, type MenuEntry } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugins.tsx";
+import { shouldReloadPluginBuilder } from "./project-refresh.ts";
+import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 type Client = ReturnType<typeof projectClient>;
 
@@ -70,11 +72,16 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
   const [failed, setFailed] = useState<string>();
   const loadSeq = useRef(0);
   const lastSignature = useRef<string | undefined>(undefined);
+  const pluginRef = useRef<ProjectPlugin | null | undefined>(undefined);
+  pluginRef.current = plugin;
+  const lastKnownNameRef = useRef<string | undefined>(initialName);
+  lastKnownNameRef.current = lastKnownName;
 
   const reload = useCallback(async () => {
     const seq = ++loadSeq.current;
     try {
       const found = ((await client.run("project_plugin", {})).data as { plugin: ProjectPlugin | null }).plugin;
+      if (seq !== loadSeq.current) return undefined;
       const nextCommands =
         found && found.problem === undefined && found.linked
           ? (await client.catalog()).entries.filter((entry) => found.entries.includes(entry.name))
@@ -98,35 +105,54 @@ export function useProjectPlugin(client: Client, root: string, initialName?: str
     }
   }, [client]);
 
+  const scheduleReload = useCoalescedLoader(reload);
+
   useEffect(() => {
     lastSignature.current = undefined;
     setPlugin(undefined);
     setCommands([]);
     setLastKnownName(initialName);
     setFailed(undefined);
-    void reload();
-  }, [reload, root]);
+    scheduleReload();
+    return () => {
+      loadSeq.current++;
+    };
+  }, [scheduleReload, root]);
 
+  const noPlugin = plugin === null;
   useEffect(() => {
-    if (plugin === null) return;
-    return onNewEvents((event) => {
-      if (event.type === "plugin.changed") void reload();
-      else if (event.type === "chat.status") {
+    if (noPlugin) return;
+    const stopEvents = onNewEvents((event) => {
+      if (event.type === "plugin.changed") {
+        const current = pluginRef.current;
+        const data = event.data as { name?: string; startup?: boolean; installed?: boolean };
+        const currentName = current && current.problem === undefined ? current.name : undefined;
+        if (shouldReloadPluginBuilder(data, currentName, lastKnownNameRef.current, !current || current.problem !== undefined)) {
+          scheduleReload();
+        }
+      } else if (event.type === "chat.status") {
         const data = event.data as { project?: string; status?: string };
-        if (data.project === root && data.status === "idle") void reload();
+        if (data.project === root && data.status === "idle") scheduleReload();
       }
     });
-  }, [plugin, reload, root]);
+    const stopResync = onResync(() => {
+      scheduleReload();
+    });
+    return () => {
+      stopEvents();
+      stopResync();
+    };
+  }, [noPlugin, scheduleReload, root]);
 
   useEffect(() => {
     if (!plugin || plugin.problem !== undefined) return;
     const onLog = (event: Event) => {
       const detail = (event as CustomEvent<{ plugin?: string }>).detail;
-      if (!detail?.plugin || detail.plugin === plugin.name) void reload();
+      if (!detail?.plugin || detail.plugin === plugin.name) scheduleReload();
     };
     addEventListener("omg-plugin-logs", onLog);
     return () => removeEventListener("omg-plugin-logs", onLog);
-  }, [plugin, reload]);
+  }, [plugin, scheduleReload]);
 
   const link = useCallback(
     async (scope: "studio" | "global" = "studio") => {
@@ -191,7 +217,7 @@ export function PluginBuilder({
         }
       />
     );
-  if (plugin.problem !== undefined) return <Empty fill title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
+  if (plugin.problem !== undefined) return <Empty fill tone="error" title={t("pluginBuilder.broken", { folder: plugin.relative })} description={plugin.problem} />;
 
   const title = pluginTitle(plugin);
   const pages = plugin.pages;

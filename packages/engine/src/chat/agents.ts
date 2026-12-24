@@ -59,13 +59,23 @@ export function pluginFolders(home: string): Map<string, string> {
 
 const cache = new Map<string, { stamp: string; drivers: Record<string, AgentDriver> }>();
 
+/** Drops the cached plugin agent drivers for `home` (or all homes) so plugin install/remove/dev-reload takes effect immediately. */
+export function invalidatePluginAgents(home?: string): void {
+  if (home === undefined) cache.clear();
+  else cache.delete(home);
+}
+
 /**
  * The ACP agents plugins declare, by id (the first plugin to declare an id has it). The same drivers come back while
  * the installed plugins are the same, so what they listed stays cached.
  */
 export function pluginAgents(home: string): Record<string, AgentDriver> {
   const list = path.join(home, "plugins.json");
-  const stamp = existsSync(list) ? String(statSync(list).mtimeMs) : "";
+  let stamp = "";
+  if (existsSync(list)) {
+    const info = statSync(list);
+    stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
+  }
   const known = cache.get(home);
   if (known?.stamp === stamp) return known.drivers;
   const drivers: Record<string, AgentDriver> = {};

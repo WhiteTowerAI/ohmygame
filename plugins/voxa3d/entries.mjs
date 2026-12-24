@@ -124,14 +124,64 @@ async function pollTask(host, taskId, label) {
   }
 }
 
-/** Downloads a signed GLB URL without forwarding the API key and checks its glTF magic header. */
+const MAX_GLB_BYTES = 200 * 1024 * 1024;
+
+function modelUrlOf(state) {
+  return state?.result?.model_url ?? state?.model_urls?.glb;
+}
+
+function modelIdOf(state) {
+  if (typeof state?.result?.model_id === "string" && state.result.model_id) return state.result.model_id;
+  if (typeof state?.model_id === "string" && state.model_id) return state.model_id;
+  return undefined;
+}
+
+/** Reads a fetch Response body up to `maxBytes`, aborting early if either Content-Length or streamed bytes exceed it. */
+async function readBoundedBytes(response, maxBytes, label) {
+  const declared = Number(response.headers.get("content-length") ?? 0);
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${label} exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB download limit`);
+  }
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > maxBytes) throw new Error(`${label} exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB download limit`);
+    return bytes;
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`${label} exceeds the ${Math.round(maxBytes / (1024 * 1024))} MB download limit`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/** Downloads a signed GLB URL without forwarding the API key, enforces a 200 MB cap, and checks its glTF magic header. */
 async function downloadGlb(host, url, filename) {
   if (typeof url !== "string" || !url.startsWith("https://")) throw new Error("Voxa3D finished without a GLB link");
   host.progress("Downloading GLB");
   const response = await host.fetch(url, { signal: host.signal });
   if (!response.ok) throw new Error(`Could not download Voxa3D's model (HTTP ${response.status})`);
-  const bytes = await response.arrayBuffer();
-  const header = Buffer.from(bytes.slice(0, 4)).toString("latin1");
+  const bytes = await readBoundedBytes(response, MAX_GLB_BYTES, "Voxa3D's GLB");
+  const header = Buffer.from(bytes.subarray(0, 4)).toString("latin1");
   if (header !== "glTF") throw new Error("Voxa3D download is not a valid GLB file");
   await host.save(filename, bytes);
 }
@@ -172,11 +222,11 @@ export default [
         task = await submit(host, "text-to-3d", { prompt, mode });
       }
       const state = await pollTask(host, task, "Voxa3D is making the model");
-      await downloadGlb(host, state.model_urls?.glb, `voxa3d-${mode}-${Date.now()}.glb`);
-      let modelId = typeof state.model_id === "string" ? state.model_id : undefined;
+      await downloadGlb(host, modelUrlOf(state), `voxa3d-${mode}-${Date.now()}.glb`);
+      let modelId = modelIdOf(state);
       if (!modelId) {
         const beta = await call(host, `tasks/${encodeURIComponent(task)}?include_beta=true`).catch(() => ({}));
-        if (typeof beta.model_id === "string") modelId = beta.model_id;
+        modelId = modelIdOf(beta);
       }
       return { text: `Made it with Voxa3D (${mode}):`, data: { mode, task, ...(modelId ? { modelId } : {}) } };
     },
@@ -198,16 +248,16 @@ export default [
       },
     },
     async run(input, host) {
-      if (input.targetFaces && input.quality) throw new Error("Pass either targetFaces or quality, not both");
+      if (input.targetFaces !== undefined && input.quality !== undefined) throw new Error("Pass either targetFaces or quality, not both");
       const payload = {
         model_id: input.modelId,
-        ...(input.targetFaces ? { target_faces: input.targetFaces } : { quality: input.quality ?? "medium" }),
+        ...(input.targetFaces !== undefined ? { target_faces: input.targetFaces } : { quality: input.quality ?? "medium" }),
       };
       host.progress("Submitting remesh task to Voxa3D");
       const task = await submit(host, "remesh", payload);
       const state = await pollTask(host, task, "Voxa3D is remeshing");
-      await downloadGlb(host, state.result?.model_url, `voxa3d-remesh-${Date.now()}.glb`);
-      return { text: "Remeshed with Voxa3D:", data: { task, modelId: state.result?.model_id } };
+      await downloadGlb(host, modelUrlOf(state), `voxa3d-remesh-${Date.now()}.glb`);
+      return { text: "Remeshed with Voxa3D:", data: { task, modelId: modelIdOf(state) } };
     },
   },
   {
@@ -231,8 +281,8 @@ export default [
       host.progress("Submitting texture task to Voxa3D");
       const task = await submit(host, "texture", { model_id: input.modelId, image_id: imageId });
       const state = await pollTask(host, task, "Voxa3D is retexturing");
-      await downloadGlb(host, state.result?.model_url, `voxa3d-textured-${Date.now()}.glb`);
-      return { text: "Retextured with Voxa3D:", data: { task, modelId: state.result?.model_id } };
+      await downloadGlb(host, modelUrlOf(state), `voxa3d-textured-${Date.now()}.glb`);
+      return { text: "Retextured with Voxa3D:", data: { task, modelId: modelIdOf(state) } };
     },
   },
   {
@@ -253,8 +303,14 @@ export default [
       host.progress("Submitting rigging task to Voxa3D");
       const task = await submit(host, "rigging", { model_id: input.modelId });
       const state = await pollTask(host, task, "Voxa3D is rigging the character");
-      if (state.result?.model_url) await downloadGlb(host, state.result.model_url, `voxa3d-rigged-${Date.now()}.glb`);
-      return { text: "Rigged with Voxa3D:", data: { task, modelId: state.result?.model_id } };
+      const glbUrl = modelUrlOf(state);
+      const modelId = modelIdOf(state);
+      if (glbUrl) {
+        await downloadGlb(host, glbUrl, `voxa3d-rigged-${Date.now()}.glb`);
+        return { text: "Rigged with Voxa3D:", data: { task, ...(modelId ? { modelId } : {}) } };
+      }
+      if (!modelId) throw new Error("Voxa3D finished rigging without a rigged model_id or GLB");
+      return { text: `Rigged with Voxa3D (modelId: ${modelId})`, data: { task, modelId } };
     },
   },
   {
@@ -283,8 +339,8 @@ export default [
       host.progress("Submitting animation task to Voxa3D");
       const task = await submit(host, "animations", payload);
       const state = await pollTask(host, task, "Voxa3D is animating the character");
-      await downloadGlb(host, state.result?.model_url, `voxa3d-anim-${Date.now()}.glb`);
-      return { text: "Animated with Voxa3D:", data: { task, modelId: state.result?.model_id } };
+      await downloadGlb(host, modelUrlOf(state), `voxa3d-anim-${Date.now()}.glb`);
+      return { text: "Animated with Voxa3D:", data: { task, modelId: modelIdOf(state) } };
     },
   },
 ];
