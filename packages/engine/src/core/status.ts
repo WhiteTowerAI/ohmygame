@@ -39,6 +39,13 @@ function duration(ms: number): string {
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
+/** True unless `OMG_SHARE_HEALTH_BANNER` explicitly disables degraded-share recovery banners (`0`, `false`, `off`, `no`). */
+export function shareHealthBannerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.OMG_SHARE_HEALTH_BANNER?.trim().toLowerCase();
+  if (!raw) return true;
+  return raw !== "0" && raw !== "false" && raw !== "off" && raw !== "no";
+}
+
 /** The engine's own entries: what it is doing, its jobs, and stopping it. */
 export function coreEntries(options: CoreOptions): Entry[] {
   return [
@@ -73,6 +80,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
           home: context.home,
           cwd: context.cwd ?? null,
           ...(options.telemetry ? { telemetry: options.telemetry() } : {}),
+          ...(shareHealthBannerEnabled() ? {} : { shareHealthBanner: false }),
         };
         const lines = [
           `Engine ${options.version} · pid ${process.pid} · up ${duration(data.uptimeMs)}`,

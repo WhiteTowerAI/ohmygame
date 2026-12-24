@@ -6,7 +6,7 @@ import { t } from "../i18n.ts";
 import { TriangleAlert, X } from "../icons.ts";
 import { IconButton, useToast } from "../ui/index.ts";
 import { useUser } from "./account.tsx";
-import type { DeploymentStatus, ShareReconcileRepaired, ShareReconcileResult } from "./community-health.ts";
+import { isShareHealthBannerEnabled, type DeploymentStatus, type ShareReconcileRepaired, type ShareReconcileResult } from "./community-health.ts";
 
 export interface AccountShareSummary {
   id: string;
@@ -27,6 +27,45 @@ const invalidationHooks = new Set<() => void>();
 const completedReconciles = new Set<string>();
 const inFlightReconciles = new Map<string, Promise<ShareReconcileResult | undefined>>();
 const reconcileListeners = new Set<() => void>();
+const BUILD_SHARE_HEALTH_BANNER = typeof __OMG_SHARE_HEALTH_BANNER__ === "boolean" ? __OMG_SHARE_HEALTH_BANNER__ : true;
+let runtimeBannerEnabled = true;
+let statusBannerProbe: Promise<void> | undefined;
+const bannerListeners = new Set<() => void>();
+
+function setRuntimeBannerEnabled(next: boolean): void {
+  if (runtimeBannerEnabled === next) return;
+  runtimeBannerEnabled = next;
+  for (const listener of bannerListeners) listener();
+}
+
+function ensureRuntimeBannerProbed(): void {
+  if (!BUILD_SHARE_HEALTH_BANNER || statusBannerProbe) return;
+  statusBannerProbe = engine
+    .run("status", {})
+    .then((result) => {
+      const flag = (result.data as { shareHealthBanner?: boolean } | undefined)?.shareHealthBanner;
+      if (typeof flag === "boolean") setRuntimeBannerEnabled(isShareHealthBannerEnabled(flag));
+    })
+    .catch(() => {});
+}
+
+/**
+ * Whether degraded-build recovery banners are enabled (`OMG_SHARE_HEALTH_BANNER`, enabled by default).
+ * Honors both Vite build-time injection (`__OMG_SHARE_HEALTH_BANNER__`) and runtime engine `OMG_SHARE_HEALTH_BANNER`.
+ */
+export function useShareHealthBannerEnabled(): boolean {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!BUILD_SHARE_HEALTH_BANNER) return;
+    const bump = () => setTick((v) => v + 1);
+    bannerListeners.add(bump);
+    ensureRuntimeBannerProbed();
+    return () => {
+      bannerListeners.delete(bump);
+    };
+  }, []);
+  return BUILD_SHARE_HEALTH_BANNER && runtimeBannerEnabled;
+}
 
 function notifyReconcileSettled(): void {
   for (const listener of reconcileListeners) listener();
@@ -97,7 +136,11 @@ export function fetchAccountShares(accountId: string, options: { fresh?: boolean
   const started = engine
     .run("shares", {})
     .then((result) => {
-      const list = ((result.data as { shares?: AccountShareSummary[] } | undefined)?.shares ?? []).slice();
+      const payload = result.data as { shares?: AccountShareSummary[]; healthBanner?: boolean } | undefined;
+      if (typeof payload?.healthBanner === "boolean") {
+        setRuntimeBannerEnabled(isShareHealthBannerEnabled(payload.healthBanner));
+      }
+      const list = (payload?.shares ?? []).slice();
       sharesCache.set(accountId, { at: Date.now(), shares: list });
       for (const listener of sharesListeners) listener();
       return list;
@@ -141,6 +184,7 @@ export function ShareHealthWatcher({ enabled }: { enabled: boolean }) {
 
   useEffect(() => {
     if (!accountId || completedReconciles.has(accountId)) return;
+    ensureRuntimeBannerProbed();
     let active = true;
     void runInitialReconcile(accountId).then((data) => {
       if (!data) return;
@@ -149,6 +193,7 @@ export function ShareHealthWatcher({ enabled }: { enabled: boolean }) {
         notifySharesRepaired(repaired);
       }
       if (!active) return;
+      const showPrompts = BUILD_SHARE_HEALTH_BANNER && runtimeBannerEnabled;
       const remainingCount = needsConfirmation.length + unmatched.length + failed.length;
       const onlyNeedsConfirm = remainingCount > 0 && unmatched.length === 0 && failed.length === 0;
       const remainingLabel = onlyNeedsConfirm
@@ -167,9 +212,9 @@ export function ShareHealthWatcher({ enabled }: { enabled: boolean }) {
         toast({
           tone: "success",
           title,
-          ...(remainingCount > 0 ? { description: remainingLabel, action: { label: t("community.myGames"), onClick: openMyGames } } : {}),
+          ...(showPrompts && remainingCount > 0 ? { description: remainingLabel, action: { label: t("community.myGames"), onClick: openMyGames } } : {}),
         });
-      } else if (remainingCount > 0) {
+      } else if (showPrompts && remainingCount > 0) {
         toast({
           tone: "info",
           title: remainingLabel,
@@ -199,6 +244,8 @@ export function ShareHealthBanner({
   onDismiss?: () => void;
   className?: string;
 }) {
+  const enabled = useShareHealthBannerEnabled();
+  if (!enabled) return null;
   return (
     <div className={["share-health-banner", className].filter(Boolean).join(" ")} role="status">
       <span className="share-health-banner-mark" aria-hidden="true">

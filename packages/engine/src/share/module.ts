@@ -13,6 +13,7 @@ import { defineEntry, type CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { parseStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
+import { shareHealthBannerEnabled } from "../core/status.ts";
 import type { EngineModule } from "../core/module.ts";
 import { createArchiveTempDir } from "../project/archive.ts";
 import { chosenCover, chosenTitle, projectRoot } from "../project/paths.ts";
@@ -542,7 +543,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
           const text = shares.length
             ? shares.map((share) => `${share.id}  ${share.title}  ${share.listed ? "listed" : "unlisted"}${share.deploymentStatus && share.deploymentStatus !== "ready" ? ` (${share.deploymentStatus})` : ""}  ${share.url}  ${share.project ? path.basename(share.project) : "(not from a project here)"}`).join("\n")
             : "You haven't shared a game yet. `omg share publish` in a project shares it.";
-          return { text, data: { shares } };
+          return { text, data: { shares, ...(shareHealthBannerEnabled() ? {} : { healthBanner: false }) } };
         },
       }),
       defineEntry({
