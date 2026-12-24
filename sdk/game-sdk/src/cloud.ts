@@ -240,20 +240,24 @@ export class CloudStorage implements GameStorage {
       return mine.value as T | undefined;
     }
     const seq = this.writeSeq.get(slot) ?? 0;
+    const currentValue = (): T | undefined => {
+      const latestPending = this.pending.get(slot);
+      if (latestPending?.latest) return latestPending.latest.value as T | undefined;
+      return this.local(owner, key)?.value as T | undefined;
+    };
     let remote: SaveRecord | undefined;
     try {
       const response = await this.request(`/saves/${key}`, {}, [404]);
       remote = response.status === 404 ? undefined : ((await response.json()) as SaveRecord);
     } catch (cause) {
-      if (unreachable(cause)) return mine?.value as T | undefined;
+      if (unreachable(cause)) {
+        if ((this.writeSeq.get(slot) ?? 0) !== seq || this.local(owner, key)?.dirty) return currentValue();
+        return mine?.value as T | undefined;
+      }
       throw cause;
     }
     // A write that started while GET was in flight (pending, dirty, or already settled) wins over the stale read.
-    if ((this.writeSeq.get(slot) ?? 0) !== seq) {
-      const latestPending = this.pending.get(slot);
-      if (latestPending?.latest) return latestPending.latest.value as T | undefined;
-      return this.local(owner, key)?.value as T | undefined;
-    }
+    if ((this.writeSeq.get(slot) ?? 0) !== seq) return currentValue();
     const latestLocal = this.local(owner, key);
     if (latestLocal?.dirty) return latestLocal.value as T | undefined;
     if (remote) {

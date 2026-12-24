@@ -414,14 +414,23 @@ describe("cloud saves in the browser SDK", () => {
     });
     let offlineAfterDelete = false;
 
-    let getStarted!: () => void;
-    const getInFlight = new Promise<void>((resolve) => {
-      getStarted = resolve;
-    });
-    let releaseGet!: () => void;
-    const getGate = new Promise<void>((resolve) => {
-      releaseGet = resolve;
-    });
+    const getGates = new Map<string, { started: () => void; gate: Promise<void>; offline?: boolean }>();
+    const gateGet = (slot: string, offline = false) => {
+      let started!: () => void;
+      const inFlight = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      getGates.set(slot, { started, gate, offline });
+      return { inFlight, release };
+    };
+    const slotGet = gateGet("slot-get");
+    const slotSettled = gateGet("slot-settled");
+    const slotRemoved = gateGet("slot-removed");
+    const slotOffline = gateGet("slot-offline", true);
 
     const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -430,9 +439,21 @@ describe("cloud saves in the browser SDK", () => {
         await deleteGate;
       } else if (offlineAfterDelete && init?.method === "PUT" && url.includes("/saves/slot-del")) {
         throw new TypeError("offline");
-      } else if ((!init?.method || init.method === "GET") && url.includes("/saves/slot-get")) {
-        getStarted();
-        await getGate;
+      } else if (!init?.method || init.method === "GET") {
+        for (const [slot, entry] of getGates) {
+          if (url.includes(`/saves/${slot}`)) {
+            getGates.delete(slot);
+            if (entry.offline) {
+              entry.started();
+              await entry.gate;
+              throw new TypeError("offline");
+            }
+            const response = await realFetch(input, init);
+            entry.started();
+            await entry.gate;
+            return response;
+          }
+        }
       }
       return realFetch(input, init);
     });
@@ -458,12 +479,39 @@ describe("cloud saves in the browser SDK", () => {
 
       // Stale GET finishing after a concurrent local write must not overwrite or wipe the dirty save.
       const reading = game.storage.get("slot-get");
-      await getInFlight;
+      await slotGet.inFlight;
       const concurrentWrite = game.storage.set("slot-get", { level: 5 });
-      releaseGet();
+      slotGet.release();
       expect(await reading).toEqual({ level: 5 });
       await concurrentWrite;
       expect(await other.storage.get("slot-get")).toEqual({ level: 5 });
+
+      // Stale 200 GET finishing AFTER a concurrent set() has already settled (pending & dirty cleared) must still lose via writeSeq.
+      await other.storage.set("slot-settled", { level: 1 });
+      const readingSettled = game.storage.get("slot-settled");
+      await slotSettled.inFlight;
+      await game.storage.set("slot-settled", { level: 9 });
+      slotSettled.release();
+      expect(await readingSettled).toEqual({ level: 9 });
+      expect(await game.storage.get("slot-settled")).toEqual({ level: 9 });
+
+      // Stale 200 GET finishing AFTER a concurrent remove() has already settled must not resurrect the deleted save.
+      await other.storage.set("slot-removed", { level: 3 });
+      const readingRemoved = game.storage.get("slot-removed");
+      await slotRemoved.inFlight;
+      await game.storage.remove("slot-removed");
+      slotRemoved.release();
+      expect(await readingRemoved).toBeUndefined();
+      expect(await game.storage.get("slot-removed")).toBeUndefined();
+
+      // Offline GET failing after a concurrent local write must return the newer write, not the stale pre-flight cache.
+      await game.storage.set("slot-offline", { level: 2 });
+      const readingOffline = game.storage.get("slot-offline");
+      await slotOffline.inFlight;
+      const newerOffline = game.storage.set("slot-offline", { level: 7 });
+      slotOffline.release();
+      expect(await readingOffline).toEqual({ level: 7 });
+      await newerOffline;
     } finally {
       spy.mockRestore();
     }
