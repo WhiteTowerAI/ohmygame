@@ -13,7 +13,7 @@ import { isOsMetadata, isWithinPath, userHome } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
 import { crc32, createDeflateRaw } from "node:zlib";
 import { EngineError } from "../core/errors.ts";
-import { BUILD_FOLDERS } from "../project/contents.ts";
+import { BUILD_FOLDER_SET, BUILD_FOLDERS } from "../project/contents.ts";
 import { assertProjectOutput, chosenDesign, PROJECT_FILE } from "../project/paths.ts";
 import { stripImageMetadata } from "./media.ts";
 
@@ -409,7 +409,7 @@ export async function latestProjectMtimeMs(root: string, contents: GameContents)
       for (const name of names) {
         const lower = name.toLowerCase();
         if (name.startsWith(".") || lower === "node_modules" || isOsMetadata(name)) continue;
-        if (!relative && (BUILD_FOLDERS.some((folder) => folder === lower) || lower === "docs" || lower === PROJECT_FILE || lower.endsWith(".md") || lower.endsWith(".markdown"))) continue;
+        if (!relative && (BUILD_FOLDER_SET.has(lower) || lower === "docs" || lower === PROJECT_FILE || lower.endsWith(".md") || lower.endsWith(".markdown"))) continue;
         const child = relative ? `${relative}/${name}` : name;
         if (design && child.toLowerCase() === design) continue;
         const full = path.join(root, child);

@@ -16,7 +16,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { EngineError } from "../core/errors.ts";
 import { isClientDisconnect, markSourceStreamError, responseGone } from "../core/files.ts";
-import { BUILD_FOLDERS, editorCaches } from "./contents.ts";
+import { BUILD_FOLDER_SET, editorCaches } from "./contents.ts";
 import { PROJECT_FILE } from "./paths.ts";
 import { type PackFile, PENDING_INSTALL_MARKER, writeZip } from "../share/pack.ts";
 import { unzipFile } from "../core/zip.ts";
@@ -26,8 +26,6 @@ export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_FILES = 0xfffe;
 const SKIP_ANYWHERE = new Set(["node_modules", ".git"]);
 const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/browser", ".ohmygame/checkpoints", ".ohmygame/trash", ".ohmygame/share.json", ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", `.ohmygame/${PENDING_INSTALL_MARKER}`, PENDING_INSTALL_MARKER, ".vite", ".godot", ".tmp"]);
-/** Made again by the game's build script. */
-const BUILD_FOLDER_SET = new Set<string>(BUILD_FOLDERS);
 const isEnvFile = (name: string) => name === ".env" || (name.startsWith(".env.") && !/\.(example|sample|template)$/.test(name));
 // The old app's first archive format.
 const OLD_MANIFEST = "ohmygame-project.json";
