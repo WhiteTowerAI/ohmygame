@@ -1088,7 +1088,7 @@ export interface PluginChangedEvent {
   problems: string[];
 }
 
-/** `preview.changed`: files of a previewed game changed (the engine's own folders aside), a moment after the last. */
+/** `preview.changed`: runnable game files of a previewed project changed (excluding non-game docs, metadata, and engine/build folders), a moment after the last. */
 export interface PreviewChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */

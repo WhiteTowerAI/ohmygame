@@ -67,6 +67,22 @@ export function isReservedProjectPath(relative: string): boolean {
   return top === ".ohmygame" || top === ".git" || lower === PROJECT_FILE;
 }
 
+/** Normalizes a project-relative path to POSIX forward slashes without leading `./` or trailing `/`. */
+export function normalizeProjectRelative(raw: string): string {
+  return raw.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+}
+
+/** Lightweight synchronous read of `ohmygame.json`'s configured `design` path (normalized POSIX relative), or undefined. */
+export function configuredDesignPathSync(root: string, settings?: Record<string, unknown>): string | undefined {
+  const raw = settings ? settings.design : readProjectSettingsSync(root).design;
+  if (typeof raw !== "string") return undefined;
+  const cleaned = normalizeProjectRelative(raw.trim());
+  if (!cleaned || path.posix.isAbsolute(cleaned) || /^[a-z]:/i.test(cleaned)) return undefined;
+  const normalized = path.posix.normalize(cleaned).replace(/\/+$/, "");
+  if (!normalized || normalized === "." || normalized === ".." || normalized.startsWith("../")) return undefined;
+  return isReservedProjectPath(normalized) ? undefined : normalized;
+}
+
 /**
  * The Markdown/document file ohmygame.json names as the game's main design document (`"design": "docs/design.md"`),
  * as a normalized project-relative path when it exists inside the project (excluding `.ohmygame`, `.git`, `ohmygame.json`, and symlinks out).
@@ -74,7 +90,7 @@ export function isReservedProjectPath(relative: string): boolean {
 export async function chosenDesign(root: string, settings?: Record<string, unknown>): Promise<string | undefined> {
   const raw = settings ? settings.design : await projectSetting(root, "design");
   if (typeof raw !== "string") return undefined;
-  const cleaned = raw.trim().replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/\/+$/, "");
+  const cleaned = normalizeProjectRelative(raw.trim());
   if (!cleaned) return undefined;
   const full = path.resolve(root, cleaned);
   const relative = path.relative(root, full);

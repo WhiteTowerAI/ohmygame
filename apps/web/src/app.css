@@ -17,6 +17,8 @@
 
 .assets-pane {
   position: relative;
+  display: flex;
+  flex-direction: column;
   height: 100%;
   min-height: 0;
 }
@@ -41,7 +43,9 @@
 /* Panels OhMyGame doesn't have, in its panel look: a padded column on the panel's surface. */
 .playtest,
 .assets {
+  flex: 1;
   height: 100%;
+  min-height: 0;
   overflow-y: auto;
   padding: var(--space-4);
   font-size: var(--text-sm);
@@ -303,14 +307,29 @@
 .file-explorer-footer {
   display: flex;
   flex: none;
-  min-height: 28px;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: var(--space-2);
-  padding: 4px var(--space-2);
-  border-top: 1px solid var(--color-border);
+  padding: 4px var(--space-2) var(--space-2);
   color: var(--color-text-tertiary);
   font-size: var(--text-xs);
+}
+
+.file-explorer-footer.is-truncated {
+  min-height: 28px;
+  justify-content: space-between;
+  padding: 4px var(--space-2);
+  border-top: 1px solid var(--color-border);
+}
+
+.file-explorer-hidden-toggle:not(.is-active) {
+  color: var(--color-text-tertiary);
+  opacity: 0.45;
+}
+
+.file-explorer-hidden-toggle:not(.is-active):hover,
+.file-explorer-hidden-toggle:not(.is-active):focus-visible {
+  opacity: 1;
 }
 
 .file-explorer-footer-text {
@@ -3887,6 +3906,11 @@ a.project-row-open {
 .proposed-plan-actions {
   display: flex;
   margin-top: var(--space-3);
+}
+
+.conversation-export {
+  display: grid;
+  gap: var(--space-3);
 }
 
 /* The picture viewer (image-viewer.tsx): the picture as large as fits, the crop box and grid lines over it, as

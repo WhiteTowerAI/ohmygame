@@ -2835,4 +2835,202 @@ describe("chats", () => {
     const finalShow = await client.run("chat_show", { chat: liveEvent.chat });
     expect(finalShow.text).toContain("still running in background");
   });
+
+  test("chat_export formats redacted Markdown and structured JSON with failures, folded turns, usage, and local-only file output", async () => {
+    const seededId = "exp00001";
+    const t0 = "2026-12-23T08:00:00.000Z";
+    const t1 = "2026-12-23T08:01:00.000Z";
+    const t2 = "2026-12-23T08:02:00.000Z";
+    const t3 = "2026-12-23T08:03:00.000Z";
+    mkdirSync(path.join(project, ".ohmygame", "chats"), { recursive: true });
+    writeFileSync(path.join(project, "ohmygame.json"), `${JSON.stringify({ title: "Star Runner" })}\n`);
+    const lines = [
+      {
+        meta: {
+          version: 1,
+          id: seededId,
+          agent: "fake",
+          model: "openrouter/anthropic/claude-3.7-sonnet",
+          title: "Fix combat & Bearer sk-secret-token-12345678",
+          createdAt: t0,
+          session: "secret-native-session-id",
+          permission: "auto",
+        },
+      },
+      // Folded earlier attempt.
+      { item: { id: "1", at: t0, kind: "user", text: "Old attempt that was rewound" } },
+      { item: { id: "2", at: t0, kind: "agent", text: "Old reply" } },
+      { item: { id: "3", at: t1, kind: "rewound", from: "1", edited: true } },
+      // Active turn with tool success, repeated tool failure, error diagnostics, plan, changes, usage, and secrets.
+      { item: { id: "4", at: t1, kind: "user", text: "Run tests with Bearer secret-token-abcdef12", plan: true } },
+      {
+        item: {
+          id: "5",
+          at: t1,
+          kind: "tool",
+          title: "Ran npm test",
+          status: "failed",
+          detail: "Error with key sk-ant-1234567890abcdef and ```triple``` fence",
+          step: { action: "command", target: "npm test" },
+        },
+      },
+      {
+        item: {
+          id: "6",
+          at: t1,
+          kind: "tool",
+          title: "Ran npm test",
+          status: "failed",
+          detail: "Second failure",
+          step: { action: "command", target: "npm test" },
+        },
+      },
+      {
+        item: {
+          id: "7",
+          at: t2,
+          kind: "tool",
+          title: "Read <App>.tsx",
+          status: "done",
+          detail: "export const ok = true;",
+          step: { action: "read", target: "src/<App>.tsx" },
+        },
+      },
+      {
+        item: {
+          id: "8",
+          at: t2,
+          kind: "note",
+          about: "error",
+          text: "Request failed for https://user:hunter2@proxy.local:8080",
+          diagnostics: { status: 429, provider: "openrouter", model: "openrouter/anthropic/claude-3.7-sonnet", retries: 2, requestId: "req_123" },
+        },
+      },
+      { item: { id: "8b", at: t2, kind: "plan", text: "1. Patch combat loop\n2. Re-run tests" } },
+      { item: { id: "9", at: t2, kind: "agent", text: "Fixed the combat loop." } },
+      {
+        item: {
+          id: "10",
+          at: t3,
+          kind: "usage",
+          agent: "fake",
+          model: "openrouter/anthropic/claude-3.7-sonnet",
+          usage: { input: 1200, cacheRead: 8000, cacheWrite: 500, output: 450, costUsd: 0.03, context: { used: 64000, window: 200000 } },
+        },
+      },
+    ];
+    writeFileSync(path.join(project, ".ohmygame", "chats", `${seededId}.jsonl`), `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+
+    // Default Markdown export omits folded attempts, redacts secrets, escapes HTML in <summary>, and expands failed tools.
+    const mdRes = await client.run("chat_export", { chat: seededId });
+    const mdData = mdRes.data as { format: string; filename: string; mimeType: string; content: string; summary: { turns: number; foldedTurns: number; toolCalls: number; failedToolCalls: number; failedTools: { name: string; count: number }[]; errors: number } };
+    expect(mdData.format).toBe("markdown");
+    expect(mdData.mimeType).toBe("text/markdown; charset=utf-8");
+    expect(mdData.filename).toMatch(/\.md$/);
+    expect(mdRes.text).toBe(mdData.content);
+    expect(mdData.content).toContain("**Project**: Star Runner");
+    expect(mdData.content).toContain("`openrouter/anthropic/claude-3.7-sonnet` (provider: `openrouter`)");
+    expect(mdData.content).toContain("`command: npm test` ×2");
+    expect(mdData.content).toContain("Latest context**: 32% (64k / 200k)");
+    expect(mdData.content).toContain("Read &lt;App&gt;.tsx");
+    expect(mdData.content).toContain("````\nError with key [redacted] and ```triple``` fence\n````");
+    expect(mdData.content).not.toContain("Old attempt that was rewound");
+    // Secrets and native session ID must never appear in exported text.
+    for (const secret of ["sk-secret-token-12345678", "secret-token-abcdef12", "sk-ant-1234567890abcdef", "hunter2", "secret-native-session-id"]) {
+      expect(mdData.content).not.toContain(secret);
+    }
+
+    // With includeFolded: true, Markdown includes the earlier rewound attempt.
+    const withFolded = await client.run("chat_export", { chat: seededId, includeFolded: true });
+    expect(withFolded.text).toContain("Earlier attempt #1 (rewound)");
+    expect(withFolded.text).toContain("Old attempt that was rewound");
+
+    // JSON export includes version 1, structured summary, folded list, redacted items, and no session ID.
+    const jsonRes = await client.run("chat_export", { chat: seededId, format: "json" });
+    const parsed = JSON.parse(jsonRes.text);
+    expect(parsed.version).toBe(1);
+    expect(parsed.project.name).toBe("Star Runner");
+    expect(parsed.chat).toMatchObject({ id: seededId, agent: "fake", model: "openrouter/anthropic/claude-3.7-sonnet", provider: "openrouter", permission: "auto" });
+    expect(parsed.chat.session).toBeUndefined();
+    expect(parsed.folded).toEqual(["1", "2"]);
+    expect(parsed.summary).toMatchObject({
+      turns: 1,
+      foldedTurns: 1,
+      toolCalls: 3,
+      failedToolCalls: 2,
+      failedTools: [{ name: "command: npm test", count: 2 }],
+      errors: 1,
+      latestContext: { used: 64000, window: 200000 },
+    });
+    for (const secret of ["sk-secret-token-12345678", "secret-token-abcdef12", "sk-ant-1234567890abcdef", "hunter2", "secret-native-session-id"]) {
+      expect(jsonRes.text).not.toContain(secret);
+    }
+
+    // Scoped exports filter to user prompts, agent replies (+ plans), or conversation messages without tool/usage noise.
+    const userMd = await client.run("chat_export", { chat: seededId, scope: "user" });
+    const userMdData = userMd.data as { scope: string; filename: string; content: string };
+    expect(userMdData.scope).toBe("user");
+    expect(userMdData.filename).toMatch(/-user-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(userMdData.content).toContain("**Scope**: User messages only");
+    expect(userMdData.content).toContain("**Messages**: 1");
+    expect(userMdData.content).toContain("Run tests with Bearer [redacted]");
+    expect(userMdData.content).not.toContain("Fixed the combat loop.");
+    expect(userMdData.content).not.toContain("Patch combat loop");
+    expect(userMdData.content).not.toContain("Ran npm test");
+    expect(userMdData.content).not.toContain("Old attempt that was rewound");
+
+    const userMdFolded = await client.run("chat_export", { chat: seededId, scope: "user", includeFolded: true });
+    expect(userMdFolded.text).toContain("**Messages**: 2");
+    expect(userMdFolded.text).toContain("Old attempt that was rewound");
+    expect(userMdFolded.text).not.toContain("Old reply");
+
+    const userJson = JSON.parse((await client.run("chat_export", { chat: seededId, format: "json", scope: "user" })).text);
+    expect(userJson.scope).toBe("user");
+    expect(userJson.folded).toEqual(["1"]);
+    expect(userJson.items.map((item: { id: string; kind: string }) => [item.id, item.kind])).toEqual([
+      ["1", "user"],
+      ["4", "user"],
+    ]);
+
+    const agentMd = await client.run("chat_export", { chat: seededId, scope: "agent" });
+    const agentMdData = agentMd.data as { scope: string; filename: string; content: string };
+    expect(agentMdData.scope).toBe("agent");
+    expect(agentMdData.filename).toMatch(/-agent-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(agentMdData.content).toContain("**Scope**: Agent replies only");
+    expect(agentMdData.content).toContain("Proposed plan · Fake agent");
+    expect(agentMdData.content).toContain("Patch combat loop");
+    expect(agentMdData.content).toContain("Fixed the combat loop.");
+    expect(agentMdData.content).not.toContain("Run tests with");
+    expect(agentMdData.content).not.toContain("Ran npm test");
+    expect(agentMdData.content).not.toContain("Old reply");
+
+    const agentJson = JSON.parse((await client.run("chat_export", { chat: seededId, format: "json", scope: "agent" })).text);
+    expect(agentJson.scope).toBe("agent");
+    expect(agentJson.folded).toEqual(["2"]);
+    expect(agentJson.items.map((item: { id: string; kind: string }) => [item.id, item.kind])).toEqual([
+      ["2", "agent"],
+      ["8b", "plan"],
+      ["9", "agent"],
+    ]);
+
+    const messagesMd = await client.run("chat_export", { chat: seededId, scope: "messages" });
+    const messagesMdData = messagesMd.data as { scope: string; filename: string; content: string };
+    expect(messagesMdData.scope).toBe("messages");
+    expect(messagesMdData.filename).toMatch(/-messages-\d{4}-\d{2}-\d{2}\.md$/);
+    expect(messagesMdData.content).toContain("**Scope**: Conversation (user & agent)");
+    expect(messagesMdData.content).toContain("Run tests with Bearer [redacted]");
+    expect(messagesMdData.content).toContain("Patch combat loop");
+    expect(messagesMdData.content).toContain("Fixed the combat loop.");
+    expect(messagesMdData.content).not.toContain("Ran npm test");
+    expect(messagesMdData.content).not.toContain("Read &lt;App&gt;.tsx");
+    expect(messagesMdData.content).not.toContain("Request failed");
+    expect(messagesMdData.content).not.toContain("_Usage (");
+
+    // Writing to a file works locally and refuses to overwrite an existing file.
+    const outFile = path.join(temp, "review.md");
+    const written = await client.run("chat_export", { chat: seededId, file: outFile });
+    expect(written.text).toContain(outFile);
+    expect(readFileSync(outFile, "utf8")).toBe(mdData.content);
+    await expect(client.run("chat_export", { chat: seededId, file: outFile })).rejects.toMatchObject({ body: { code: "conflict" } });
+  });
 });

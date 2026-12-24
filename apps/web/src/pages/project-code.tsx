@@ -10,6 +10,8 @@ import {
   ChevronLeft,
   ChevronRight,
   CircleCheck,
+  Eye,
+  EyeOff,
   FileCode2,
   FileDocument,
   FilePlain,
@@ -414,6 +416,11 @@ export function CodePanel({
           .slice(0, 3)
           .map((entry) => nameOf(entry.path))
           .join(", ")}…`;
+  const hiddenToggleLabel = showHidden
+    ? hidden.length
+      ? `${t("files.hideHidden")} · ${t("files.hiddenShowing", { count: hidden.length })}`
+      : t("files.hideHidden")
+    : `${t("files.showHidden")} · ${t("files.hiddenSummary", { count: hidden.length, names: hiddenPreview })}`;
   const isSelectedReadOnly = Boolean(file && fileProtection(file.path) === "own");
   const isSelectedInHidden = Boolean(file && hasPathPrefix(file.path, hiddenSet));
   const isSelectedHidden = Boolean(file && (directOpen || isSelectedInHidden));
@@ -615,23 +622,24 @@ export function CodePanel({
           })}
           {treeVirtual.bottom > 0 ? <div aria-hidden="true" style={{ height: treeVirtual.bottom }} /> : null}
         </div>
-        {!changing && truncated ? (
-          <div className="file-explorer-footer file-explorer-truncated">
-            <span className="file-explorer-footer-text" title={t("files.truncatedList", { count: files.length.toLocaleString() })}>
-              {t("files.truncatedList", { count: files.length.toLocaleString() })}
-            </span>
-          </div>
-        ) : null}
-        {!changing && hidden.length > 0 ? (
-          <div className="file-explorer-footer">
-            <span className="file-explorer-footer-text" title={hidden.map((entry) => entry.path).join(", ")}>
-              {showHidden
-                ? t("files.hiddenShowing", { count: hidden.length })
-                : t("files.hiddenSummary", { count: hidden.length, names: hiddenPreview })}
-            </span>
-            <button type="button" className="file-explorer-footer-action" onClick={toggleShowHidden}>
-              {t(showHidden ? "files.hide" : "files.show")}
-            </button>
+        {!changing && (truncated || hidden.length > 0 || showHidden) ? (
+          <div className={`file-explorer-footer${truncated ? " is-truncated" : ""}`}>
+            {truncated ? (
+              <span className="file-explorer-footer-text" title={t("files.truncatedList", { count: files.length.toLocaleString() })}>
+                {t("files.truncatedList", { count: files.length.toLocaleString() })}
+              </span>
+            ) : null}
+            {hidden.length > 0 || showHidden ? (
+              <IconButton
+                size="sm"
+                className="file-explorer-hidden-toggle"
+                active={showHidden}
+                label={hiddenToggleLabel}
+                onClick={toggleShowHidden}
+              >
+                {showHidden ? <Eye size="sm" /> : <EyeOff size="sm" />}
+              </IconButton>
+            ) : null}
           </div>
         ) : null}
         <MenuAtPoint point={menuAt} items={menuAt ? actions.menu(menuAt.target, menuAt.target ? undefined : extraMenu) : []} onClose={() => setMenuAt(undefined)} />
