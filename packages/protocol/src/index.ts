@@ -220,6 +220,17 @@ export interface UpdateActivityStatus {
   targetVersion: string;
   fraction?: number;
   waitingFor?: number;
+  /** True when triggered silently by background auto-update rather than an explicit user action. */
+  background?: boolean;
+}
+
+/** Persisted failure from a background auto-download or exit/installer update attempt. */
+export interface UpdateFailureStatus {
+  phase: "download" | "install";
+  version?: string;
+  reason: string;
+  message: string;
+  at: number;
 }
 
 /** Localized human-facing text with English as the required fallback. */

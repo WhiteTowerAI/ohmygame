@@ -2949,9 +2949,24 @@ test("resolveUpdateState never masks a newer available release with an older dow
   expect(resolveUpdateState({ updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0" } })).toEqual({ state: "downloading", version: "0.3.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42 } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42, background: true } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0", background: true });
   expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0" } })).toEqual({ state: "verifying", version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0", background: true } })).toEqual({ state: "verifying", version: "0.3.0", background: true });
   expect(resolveUpdateState({ updateActivity: { phase: "waiting", targetVersion: "0.3.0", waitingFor: 2 } })).toEqual({ state: "waiting", count: 2, version: "0.3.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "installing", targetVersion: "0.3.0" } })).toEqual({ state: "installing", version: "0.3.0" });
+  expect(
+    resolveUpdateState({
+      updateAvailable: "0.3.0",
+      updateFailure: { phase: "download", version: "0.3.0", reason: "disk_full", message: "Not enough disk space.", at: 1 },
+    }),
+  ).toEqual({ state: "error", message: "Not enough disk space.", download: true, reason: "disk_full", version: "0.3.0", background: true });
+  expect(
+    resolveUpdateState({
+      updateAvailable: "0.3.0",
+      updateDownloaded: "0.3.0",
+      updateFailure: { phase: "install", version: "0.3.0", reason: "install_incomplete", message: "Did not finish.", at: 1 },
+    }),
+  ).toEqual({ state: "error", message: "Did not finish.", download: false, reason: "install_incomplete", version: "0.3.0", background: true });
 });
 
 test("resolveWhatsNewPlan handles upgrades, multi-version jumps, mixed hotfixes, missing notes, downgrades, and beta.6 coexistence", () => {

@@ -117,7 +117,7 @@ export const CONFIG_KEYS = {
     localOnly: true,
   },
   "update.auto": {
-    description: "on: download new versions in the background and install them when OhMyGame exits; off (the default): wait until you ask",
+    description: "on (the default): download new versions in the background and install them when OhMyGame exits cleanly; off: wait until you ask",
     check: (value: string) => (["on", "off"].includes(value) ? undefined : "update.auto is on or off"),
     localOnly: true,
   },

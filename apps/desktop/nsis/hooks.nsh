@@ -31,8 +31,12 @@ Var OmgPowerShell
 ; or NSIS silently truncates it and PowerShell exits 1 without signaling the window or returning 2.
 !macro OMG_STOP_RUNNING DIR
   ${If} ${FileExists} "${DIR}\bin\omg.exe"
-    nsExec::ExecToLog '"${DIR}\bin\omg.exe" stop --no-start'
+    nsExec::ExecToLog '"${DIR}\bin\omg.exe" stop --no-start --maintenance'
     Pop $0
+    ${If} $0 != "0"
+      nsExec::ExecToLog '"${DIR}\bin\omg.exe" stop --no-start'
+      Pop $0
+    ${EndIf}
   ${EndIf}
   System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_SETUP_DIR", w "${DIR}")'
   System::Call 'kernel32::SetEnvironmentVariableW(w "OMG_DESKTOP_EXE", w "${MAINBINARYNAME}.exe")'
@@ -75,7 +79,10 @@ Var OmgPowerShell
   ${AndIf} $0 != ""
     System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i r0) p .r1'
     ${If} $1 != 0
-      System::Call 'kernel32::WaitForSingleObject(p r1, i 30000)'
+      System::Call 'kernel32::WaitForSingleObject(p r1, i 30000) i .r2'
+      ${If} $2 != 0
+        DetailPrint "Warning: timed out waiting for previous engine PID $0 (code $2)."
+      ${EndIf}
       System::Call 'kernel32::CloseHandle(p r1)'
     ${EndIf}
   ${EndIf}

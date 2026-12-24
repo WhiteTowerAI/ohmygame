@@ -409,6 +409,35 @@ fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
     }
 }
 
+/// Stops a conflicting or mismatched engine without triggering exit auto-update (falling back for older `omg` engines).
+pub(crate) fn stop_engine_for_maintenance() -> bool {
+    run_omg(&["stop", "--no-start", "--maintenance"]).is_ok() || run_omg(&["stop", "--no-start"]).is_ok()
+}
+
+/// Asks an idle engine to stop and apply a staged auto-update when the desktop shell exits cleanly.
+fn stop_engine_if_update_ready() {
+    if smoke() || current_engine_origin().is_none() {
+        return;
+    }
+    if std::env::var_os("OMG_DESKTOP_DEV_URL").is_some_and(|value| !value.is_empty())
+        || std::env::var_os("OMG_BIN").is_some_and(|value| !value.is_empty())
+    {
+        return;
+    }
+    let mut command = quiet(omg());
+    command
+        .args(["stop", "--no-start", "--if-update-ready"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let _ = command.spawn();
+}
+
 #[derive(Debug)]
 pub(crate) struct StartupError {
     pub message: String,
@@ -722,7 +751,7 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
         return serde_json::json!({ "status": "healthy" });
     }
     if stop_first {
-        let _ = run_omg(&["stop", "--no-start"]);
+        let _ = stop_engine_for_maintenance();
     }
     match sign_in_address() {
         Ok(new_url) => {
@@ -1854,7 +1883,7 @@ fn spawn_main(app: AppHandle, stop_first: bool) {
     std::thread::spawn(move || {
         let guard = ClearFlag(&SHOWING_MAIN);
         if stop_first {
-            let _ = run_omg(&["stop", "--no-start"]);
+            let _ = stop_engine_for_maintenance();
         }
         let address = sign_in_address();
         let handle = app.clone();
@@ -2821,7 +2850,12 @@ fn main() {
         if let tauri::RunEvent::Exit = event {
             window_state::flush_pending_bounds();
             #[cfg(target_os = "macos")]
-            mac_install::restart_on_exit(_app);
+            let relaunching = mac_install::restart_on_exit(_app);
+            #[cfg(not(target_os = "macos"))]
+            let relaunching = false;
+            if !relaunching {
+                stop_engine_if_update_ready();
+            }
         }
     });
 }
