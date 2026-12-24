@@ -10,16 +10,19 @@
       var kept = null;
       var palette = null;
       var lang = null;
+      var chatFont = null;
       if (!location.pathname.startsWith("/shot/plugin/")) {
         try {
           kept = localStorage.getItem("omg.appearance");
           palette = localStorage.getItem("omg.palette");
           lang = localStorage.getItem("omg.language");
+          chatFont = localStorage.getItem("omg.chatFont");
         } catch (error) {}
       }
       var dark = kept === "dark" || (kept !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
       document.documentElement.dataset.appearance = dark ? "dark" : "light";
       if (palette === "warm" || palette === "contrast") document.documentElement.dataset.palette = palette;
+      if (chatFont === "serif") document.documentElement.dataset.chatFont = "serif";
       if (lang !== "en" && lang !== "zh-CN") {
         var tags = navigator.languages || (navigator.language ? [navigator.language] : []);
         for (var i = 0; i < tags.length; i++) {
