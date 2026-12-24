@@ -560,6 +560,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
           data: {
             catalog_revision: fake.relay.catalogRevision,
             currency: "USD",
+            dashboard_url: fake.dashboardUrl,
             free_tier: fake.freeTier,
             plans: fake.plans,
             catalog_warnings: [],

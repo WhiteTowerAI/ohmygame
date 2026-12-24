@@ -1,6 +1,6 @@
 // Public gateway & subscription catalog entries and barrel exports.
 // Wires CloudClient + AccountState + RelayCatalog + Gateway cleanly into the engine's command catalog.
-import { usdQuotas, type AccountBilling, type AccountQuotas } from "@omg/protocol";
+import { billingMoney as money, usdQuotas, type AccountBilling, type AccountQuotas } from "@omg/protocol";
 import { Type } from "typebox";
 import { type CloudClient } from "../account/cloud-client.ts";
 import { type AccountState } from "../account/state.ts";
@@ -15,8 +15,6 @@ export { hasOhMyGameChatModels, ownModels, readRelaySnapshot, RelayCatalog, rela
 export { RelayCredentials } from "./credentials.ts";
 export { parseRetryAfterMs, recentRelayErrors, relayError } from "./errors.ts";
 export { Gateway, gatewayAccess } from "./proxy.ts";
-
-const money = (amount: number) => `$${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
 
 function formatIsoDate(iso: string | null | undefined): string | undefined {
   if (!iso) return undefined;
@@ -164,7 +162,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
                 const quota = plan.quota_usd ? ` · ${money(plan.quota_usd)}/${plan.interval} included` : "";
                 const count = plan.models.length ? ` · ${plan.models.length} models` : "";
                 const status = plan.available ? "" : " (unavailable)";
-                return `  ${plan.key}  ${plan.name}  ${money(plan.price)}/${plan.interval}${quota}${count}${status}`;
+                return `  ${plan.key}  ${plan.name}  ${money(plan.price, plan.currency)}/${plan.interval}${quota}${count}${status}`;
               }),
               `Subscribe with \`omg account checkout <plan>\` or at ${dashboardUrl}/plans.`,
             ]
@@ -240,7 +238,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
       }),
       async run(input, context) {
         const preview = await cloud.changePreview(input.plan.trim(), context.signal);
-        const charge = preview.immediate_charge_minor > 0 ? ` (${money(preview.immediate_charge_minor / 100)} charged now)` : "";
+        const charge = preview.immediate_charge_minor > 0 ? ` (${money(preview.immediate_charge_minor / 100, preview.currency)} charged now)` : "";
         const text =
           preview.kind === "upgrade"
             ? `Upgrade from ${preview.current_plan_key} to ${preview.target_plan_name}${charge}; new quota ${money(preview.new_quota_usd)}.`

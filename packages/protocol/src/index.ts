@@ -346,6 +346,12 @@ export interface AccountQuotas {
   buckets: QuotaBucket[];
 }
 
+/** Plan charges use the payment currency. Usage and credits are denominated in USD. */
+export function billingMoney(amount: number, currency = "USD"): string {
+  const code = currency.toUpperCase();
+  return `${code === "USD" ? "$" : code + " "}${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
+}
+
 /** Cloud returns one current plan bucket and one bucket per additional grant.
  * Available amounts already exclude reservations. Only the plan bucket resets. */
 export function usdQuotas(quotas?: AccountQuotas) {

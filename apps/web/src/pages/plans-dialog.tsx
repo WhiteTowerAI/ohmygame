@@ -96,8 +96,8 @@ function buildComparisonMatrix(tiers: readonly AccountPlan[]): { columns: Matrix
 function changeFacts(preview: PlanChangePreview, target: AccountPlan | undefined): [string, string][] {
   const upgrade = preview.kind === "upgrade";
   return [
-    [t("settings.account.planFactChargedNow"), wholeMoney(preview.immediate_charge_minor / 100)],
-    ...(target && !upgrade ? [[t("settings.account.planFactPrice"), `${wholeMoney(target.price)} / ${formatBillingInterval(target.interval, target.interval_count)}`] as [string, string]] : []),
+    [t("settings.account.planFactChargedNow"), wholeMoney(preview.immediate_charge_minor / 100, preview.currency)],
+    ...(target && !upgrade ? [[t("settings.account.planFactPrice"), `${wholeMoney(target.price, target.currency)} / ${formatBillingInterval(target.interval, target.interval_count)}`] as [string, string]] : []),
     [t("settings.account.planFactUsage"), wholeMoney(preview.new_quota_usd)],
     [t("settings.account.planFactStarts"), upgrade ? t("settings.account.planFactNow") : (formatBillingDate(preview.effective_at) ?? preview.effective_at)],
   ];
@@ -163,9 +163,7 @@ export function PlansDialogHost() {
 
   const canUpgrade = Boolean(billing?.allowed_actions.includes("upgrade"));
   const canDowngrade = Boolean(billing?.allowed_actions.includes("downgrade"));
-  const currentPrice = current
-    ? (current.price ?? (current.price_minor !== undefined ? current.price_minor / 100 : (tiers.find((p) => p.key === current.plan_key)?.price ?? 0)))
-    : 0;
+  const currentPrice = current?.price ?? (current?.price_minor !== undefined ? current.price_minor / 100 : undefined);
 
   const handleSyncPayment = async () => {
     if (!user?.id) return;
@@ -277,7 +275,7 @@ export function PlansDialogHost() {
             {t("common.back")}
           </Button>
           <Button variant="primary" disabled={applyingChange} icon={applyingChange ? <Spinner size="xs" /> : undefined} onClick={() => void handleConfirmChange()}>
-            {applyingChange ? t("settings.account.planApplyingChange") : t(preview.kind === "upgrade" ? "settings.account.planConfirmUpgrade" : "settings.account.planConfirmDowngrade", { amount: wholeMoney(preview.immediate_charge_minor / 100) })}
+            {applyingChange ? t("settings.account.planApplyingChange") : t(preview.kind === "upgrade" ? "settings.account.planConfirmUpgrade" : "settings.account.planConfirmDowngrade", { amount: wholeMoney(preview.immediate_charge_minor / 100, preview.currency) })}
           </Button>
         </>
       ) : (
@@ -472,9 +470,12 @@ export function PlansDialogHost() {
                   const isCurrent = plan.key === currentPlanKey;
                   const isScheduledTarget = pendingChange?.plan_key === plan.key;
                   const busy = checkingOut === plan.key || previewingKey === plan.key;
-                  const interval = formatBillingInterval(plan.interval, plan.interval_count);
-                  const isHigher = Boolean(current && !granted && plan.price > currentPrice);
-                  const isLower = plan.price < (tiers.find((each) => each.key === currentPlanKey)?.price ?? currentPrice);
+                  const billed = isCurrent && current && !granted && currentPrice !== undefined;
+                  const interval = billed ? formatBillingInterval(current.interval, current.interval_count) : formatBillingInterval(plan.interval, plan.interval_count);
+                  const comparable = current && !granted && plan.currency === billing?.currency
+                    && current.interval === plan.interval && (current.interval_count ?? 1) === plan.interval_count;
+                  const isHigher = comparable && currentPrice !== undefined && plan.price > currentPrice;
+                  const isLower = comparable && currentPrice !== undefined && plan.price < currentPrice;
                   const includesHighlight = Boolean(highlightModel && plan.models.some((m) => m.id === highlightModel));
 
                   return (
@@ -495,7 +496,7 @@ export function PlansDialogHost() {
                         <p className="settings-plan-tagline">{tierTagline(plan, index, tiers.length)}</p>
                       </header>
                       <p className="settings-plan-price">
-                        <span className="settings-plan-amount">{wholeMoney(plan.price)}</span>
+                        <span className="settings-plan-amount">{billed ? wholeMoney(currentPrice, billing?.currency) : wholeMoney(plan.price, plan.currency)}</span>
                         <span className="settings-plan-interval"> / {interval}</span>
                       </p>
                       <ul className="settings-plan-features">
@@ -520,7 +521,7 @@ export function PlansDialogHost() {
                           </Button>
                         ) : isScheduledTarget ? (
                           <p className="settings-plan-status">{t("settings.account.planScheduled")}</p>
-                        ) : current && !granted && isHigher && canUpgrade ? (
+                        ) : isHigher && canUpgrade ? (
                           <Button
                             size="sm"
                             variant="primary"
@@ -530,7 +531,7 @@ export function PlansDialogHost() {
                           >
                             {t("settings.account.planUpgrade", { plan: plan.name })}
                           </Button>
-                        ) : current && !granted && isLower && canDowngrade ? (
+                        ) : isLower && canDowngrade ? (
                           <Button
                             size="sm"
                             variant="secondary"

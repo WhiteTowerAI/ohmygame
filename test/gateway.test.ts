@@ -662,7 +662,13 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
     });
     expect(Object.keys((reconcileDescriptor.input.properties as Record<string, unknown>) ?? {})).toEqual(["sessionId"]);
 
+    cloud.dashboardUrl = "https://account-staging.ohmygame.ai/";
+    cloud.plans[0]!.currency = "EUR";
     const plans = await client().run("account_plans", {});
+    expect(plans.text).toContain("EUR ");
+    expect(plans.text).toContain("https://account-staging.ohmygame.ai/plans");
+    expect(plans.data).toMatchObject({ plansUrl: "https://account-staging.ohmygame.ai/plans" });
+    cloud.plans[0]!.currency = "USD";
     expect(plans.text).toContain("Plus");
     expect(plans.data).toMatchObject({
       plans: [{ key: "plus" }, { key: "pro" }],

@@ -32,6 +32,7 @@ interface CloudErrorEnvelope {
 }
 
 interface PublicPlansPayload {
+  dashboard_url?: string;
   catalog_revision: string;
   currency: string;
   free_tier: FreeTierInfo;
@@ -369,6 +370,7 @@ export class CloudClient {
     const catalogRevision = response.headers.get("x-catalog-revision") ?? undefined;
     if (response.status === 304) return { notModified: true, etag: etag ?? options.etag, catalogRevision };
     const data = await this.#parseData<PublicPlansPayload>(response, "OhMyGame's cloud couldn't list plans");
+    this.rememberDashboardUrl(data.dashboard_url);
     return { notModified: false, data, etag, catalogRevision: catalogRevision ?? data.catalog_revision };
   }
 

@@ -1,6 +1,7 @@
 // Shared root reactive store for OhMyGame billing, quotas, relay catalog, public plans,
 // global PlansDialog control, and canonical relay error classification across all pages.
 import { useEffect, useSyncExternalStore } from "react";
+import { billingMoney as money } from "@omg/protocol";
 import type {
   AccountBilling,
   AccountPlan,
@@ -108,11 +109,10 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** Dollars as people read them: cents, and 4 decimals for small sub-cent amounts. */
-export const money = (amount: number): string => `$${amount !== 0 && Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
+export { money };
 
 /** "$20", or "$19.99" when the amount has cents. */
-export const wholeMoney = (amount: number): string => money(amount).replace(/\.00$/, "");
+export const wholeMoney = (amount: number, currency?: string): string => money(amount, currency).replace(/\.00$/, "");
 
 /** The meter tracks only the included allowance, never funds that survive a reset. */
 export function includedUsagePercent({ totalUsd, usedUsd, reservedUsd }: { totalUsd: number; usedUsd: number; reservedUsd: number }): number {

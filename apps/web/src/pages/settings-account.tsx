@@ -317,7 +317,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
             <Row title={current.plan_name} description={planDateHint}>
               {!granted && current.price !== undefined && current.interval ? (
                 <span className="settings-credits-amount">
-                  {wholeMoney(current.price)} / {formatBillingInterval(current.interval, current.interval_count ?? 1)}
+                  {wholeMoney(current.price, billing?.currency)} / {formatBillingInterval(current.interval, current.interval_count ?? 1)}
                 </span>
               ) : null}
             </Row>

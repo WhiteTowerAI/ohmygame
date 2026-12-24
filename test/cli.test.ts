@@ -208,7 +208,10 @@ describe("before the engine runs", () => {
       expect(await runAsync({ home: other, env }, ["account", "reconcile", "--session-id", "cs_test_cli"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus · $25.50 of $30.00 left") });
       expect(cloud.reconcileCalls).toBeGreaterThanOrEqual(1);
       expect(cloud.lastReconcileSessionId).toBe("cs_test_cli");
-      expect(await runAsync({ home: other, env }, ["account", "plans"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus") });
+      cloud.dashboardUrl = "https://account-staging.ohmygame.ai";
+      const plans = await runAsync({ home: other, env }, ["account", "plans"]);
+      expect(plans).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus") });
+      expect(plans.stdout).toContain("https://account-staging.ohmygame.ai/plans");
       expect(await runAsync({ home: other, env }, ["account", "checkout", "plus", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://checkout.stripe.com/c/pay/cs_test_plus" });
       expect(await runAsync({ home: other, env }, ["account", "billing", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://billing.stripe.com/p/session/bps_test_123" });
     } finally {
