@@ -3799,13 +3799,16 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 
     // 3D frame scheduler: synchronous re-entrant wake() inside onFrame (e.g. OrbitControls "change") must never
     // double-schedule rAF callbacks; delta clamps at 0.1s; pause and dispose cancel pending frames.
-    const { createFrameScheduler } = await loadTsx<{
+    const { createFrameScheduler, parseModel } = await loadTsx<{
       createFrameScheduler: (options: {
         onFrame(deltaSeconds: number): boolean;
         requestFrame?: (cb: (now: number) => void) => number;
         cancelFrame?: (id: number) => void;
         now?: () => number;
       }) => { wake(): void; setPaused(paused: boolean): void; dispose(): void };
+      parseModel: (bytes: ArrayBuffer, folder: string, resolve: (relative: string) => string) => Promise<{
+        scene: { traverse(fn: (obj: { isMesh?: boolean; geometry?: { attributes?: { position?: { count: number } }; index?: { array: ArrayLike<number> } } }) => void): void };
+      }>;
     }>("../apps/web/src/pages/model-scene.ts");
     let nextRafId = 1;
     let clockMs = 1000;
@@ -3864,6 +3867,76 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     scheduler.dispose();
     scheduler.wake();
     expect(pendingRafs.size).toBe(0);
+
+    // 3D model parser decodes EXT_meshopt_compression GLB buffers (e.g. gltfpack / Tripo Studio exports).
+    const meshoptPositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const meshoptIndices = new Uint8Array(18); // meshopt TRIANGLES v1: 0xe1 header, 0xf0 fresh triangle [0,1,2], 16-byte tail
+    meshoptIndices[0] = 0xe1;
+    meshoptIndices[1] = 0xf0;
+    const binLen = (meshoptPositions.byteLength + meshoptIndices.byteLength + 3) & ~3;
+    const binChunk = new Uint8Array(binLen);
+    binChunk.set(new Uint8Array(meshoptPositions.buffer), 0);
+    binChunk.set(meshoptIndices, meshoptPositions.byteLength);
+    const gltfJson = Buffer.from(
+      JSON.stringify({
+        asset: { version: "2.0" },
+        extensionsUsed: ["EXT_meshopt_compression"],
+        extensionsRequired: ["EXT_meshopt_compression"],
+        scene: 0,
+        scenes: [{ nodes: [0] }],
+        nodes: [{ mesh: 0 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+        buffers: [{ byteLength: binLen }, { byteLength: 6, extensions: { EXT_meshopt_compression: { fallback: true } } }],
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: meshoptPositions.byteLength },
+          {
+            buffer: 1,
+            byteOffset: 0,
+            byteLength: 6,
+            extensions: {
+              EXT_meshopt_compression: {
+                buffer: 0,
+                byteOffset: meshoptPositions.byteLength,
+                byteLength: meshoptIndices.byteLength,
+                byteStride: 2,
+                count: 3,
+                mode: "TRIANGLES",
+              },
+            },
+          },
+        ],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] },
+          { bufferView: 1, componentType: 5123, count: 3, type: "SCALAR" },
+        ],
+      }),
+    );
+    const jsonPad = (gltfJson.byteLength + 3) & ~3;
+    const glb = new ArrayBuffer(12 + 8 + jsonPad + 8 + binLen);
+    const glbView = new DataView(glb);
+    const glbBytes = new Uint8Array(glb);
+    glbView.setUint32(0, 0x46546c67, true); // "glTF"
+    glbView.setUint32(4, 2, true);
+    glbView.setUint32(8, glb.byteLength, true);
+    glbView.setUint32(12, jsonPad, true);
+    glbView.setUint32(16, 0x4e4f534a, true); // "JSON"
+    glbBytes.set(gltfJson, 20);
+    glbBytes.fill(0x20, 20 + gltfJson.byteLength, 20 + jsonPad);
+    const binHeader = 20 + jsonPad;
+    glbView.setUint32(binHeader, binLen, true);
+    glbView.setUint32(binHeader + 4, 0x004e4942, true); // "BIN\0"
+    glbBytes.set(binChunk, binHeader + 8);
+    const parsedMeshopt = await parseModel(glb, "", (relative) => relative);
+    const decodedMeshes: { vertices: number; indices: number[] }[] = [];
+    parsedMeshopt.scene.traverse((obj) => {
+      if (obj.isMesh) {
+        decodedMeshes.push({
+          vertices: obj.geometry?.attributes?.position?.count ?? 0,
+          indices: obj.geometry?.index ? Array.from(obj.geometry.index.array) : [],
+        });
+      }
+    });
+    expect(decodedMeshes).toEqual([{ vertices: 3, indices: [0, 1, 2] }]);
 
     // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers.
     const { stillCacheKey } = await loadTsx<{
