@@ -1,15 +1,15 @@
 // Settings' Agents section and About's diagnostics: each agent's state, the instructions every chat gets, and what this
 // computer has.
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
-import { engine, isLocal } from "../engine.ts";
+import { engine, isLocal, onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { ChevronLeft, ChevronRight, CircleCheck, CircleX, FileText, FolderOpen, Plug, RefreshCw, TriangleAlert } from "../icons.ts";
 import { displayModelName } from "../providers/icons.ts";
 import { Alert, Badge, Button, Collapsible, Empty, IconButton, Loading, Select, Switch, Textarea } from "../ui/index.ts";
-import { agentSignInCommand, CopyCommand } from "./parts.tsx";
+import { AgentInstall, agentSignInCommand, CopyCommand } from "./parts.tsx";
 import { AgentUsageInline, AgentUsageRows } from "./agent-usage.tsx";
 import type { AgentLimit, ChatModel } from "@omg/protocol";
 import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
@@ -49,6 +49,7 @@ export interface AgentRow {
   name: string;
   title: string;
   plugin?: string;
+  pluginInstalled?: boolean;
   icon?: string;
   installed: boolean;
   hidden: boolean;
@@ -99,24 +100,43 @@ export const agentStateOf = (agent: AgentRow) => {
 function useAgents() {
   const [agents, setAgents] = useState<AgentRow[]>();
   const [failed, setFailed] = useState<string>();
+  const [rescanning, setRescanning] = useState(false);
   const [limits, setLimits] = useState<Record<string, AgentLimit[]>>({});
+  const seq = useRef(0);
   const load = useCallback(async () => {
+    const id = ++seq.current;
+    setRescanning(true);
     engine.run("chat_limits", {}).then(
-      (result) => setLimits(Object.fromEntries((result.data as { agents: { agent: string; limits: AgentLimit[] }[] }).agents.map((each) => [each.agent, each.limits]))),
+      (result) => {
+        if (id !== seq.current) return;
+        setLimits(Object.fromEntries((result.data as { agents: { agent: string; limits: AgentLimit[] }[] }).agents.map((each) => [each.agent, each.limits])));
+      },
       () => {},
     );
     try {
-      setAgents(((await engine.run("agents", {})).data as { agents: AgentRow[] }).agents);
+      const next = ((await engine.run("agents", {})).data as { agents: AgentRow[] }).agents;
+      if (id !== seq.current) return;
+      setAgents(next);
       setFailed(undefined);
     } catch (cause) {
+      if (id !== seq.current) return;
       setFailed(failure(cause));
+    } finally {
+      if (id === seq.current) setRescanning(false);
     }
   }, []);
   useEffect(() => {
     void load();
-    // Installed or signed in in a terminal meanwhile: seen when the person comes back.
-    addEventListener("focus", load);
-    return () => removeEventListener("focus", load);
+    // Installed or signed in in a terminal meanwhile: seen when the person comes back, or when plugins/account change.
+    const onFocus = () => void load();
+    addEventListener("focus", onFocus);
+    const stop = onNewEvents((event) => {
+      if (event.type === "plugin.changed" || event.type === "account.changed" || event.type === "providers.changed") void load();
+    });
+    return () => {
+      removeEventListener("focus", onFocus);
+      stop();
+    };
   }, [load]);
   const run = async (work: () => Promise<unknown>) => {
     try {
@@ -126,7 +146,7 @@ function useAgents() {
       setFailed(failure(cause));
     }
   };
-  return { agents, failed, limits, load, run };
+  return { agents, failed, rescanning, limits, load, run };
 }
 
 /** Settings › Agent: the agents on this computer, each opening its page (`detail`); how chats go; the person's instructions. */
@@ -149,9 +169,8 @@ export function Agents({ detail }: { detail?: string }) {
       setToggling(undefined);
     }
   };
-  // Only the agents on this computer (or pointed to in Settings), as OhMyGame's; built-in OhMyGame (Pi) sits on its own
-  // at the top, followed by local CLI agents and the link to Plugins.
-  const here = agents.filter((agent) => agent.installed || agent.programSet);
+  // Show agents on this computer, pointed to in Settings, or explicitly installed as a plugin (so missing CLIs stay discoverable).
+  const here = agents.filter((agent) => agent.installed || agent.programSet || agent.pluginInstalled);
   const builtIn = here.filter((agent) => agent.name === "pi");
   const localAgents = here.filter((agent) => agent.name !== "pi");
   const agentRow = (agent: AgentRow) => (
@@ -196,8 +215,8 @@ export function Agents({ detail }: { detail?: string }) {
       <Group
         title={t("settings.agentsHere")}
         actions={
-          <IconButton size="sm" label={t("settings.agentsRescan")} onClick={() => void load()}>
-            <RefreshCw size="sm" />
+          <IconButton size="sm" label={t("settings.agentsRescan")} disabled={state.rescanning} onClick={() => void load()}>
+            <RefreshCw size="sm" className={state.rescanning ? "spin" : undefined} />
           </IconButton>
         }
       >
@@ -319,15 +338,29 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           </Row>
         </Group>
       ) : null}
+      {!agent.installed && agent.install ? (
+        <Group
+          title={t("chat.installGuide")}
+          actions={
+            <Button size="sm" onClick={() => void state.load()}>
+              {t("settings.checkAgain")}
+            </Button>
+          }
+        >
+          <div className="settings-agent-command">
+            <AgentInstall title={agent.title} install={agent.install} />
+          </div>
+        </Group>
+      ) : null}
       {agent.needs === "signIn" && signIn ? (
         <Group title={t("settings.agentSignIn")}>
-          <Row title={t("settings.agentSignedOutTitle")} description={inShell() ? t("settings.agentSignInShell") : t("settings.agentSignInCopy")}>
-            {inShell() ? <Button size="sm" variant="primary" onClick={() => void run(() => shellInvoke("open_terminal", { command: signIn }))}>{t("settings.agentSignInOpen")}</Button> : null}
-            <Button size="sm" onClick={() => void state.load()}>{t("settings.checkAgain")}</Button>
-          </Row>
-          <div className="settings-agent-command">
-            <CopyCommand command={signIn} />
-          </div>
+          <AgentSignInRows
+            title={t("settings.agentSignedOutTitle")}
+            command={signIn}
+            primary
+            onOpenTerminal={(cmd) => void run(() => shellInvoke("open_terminal", { command: cmd }))}
+            extra={<Button size="sm" onClick={() => void state.load()}>{t("settings.checkAgain")}</Button>}
+          />
         </Group>
       ) : null}
       {agent.name === "pi" || agent.needs === "key" ? (
@@ -347,7 +380,9 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           <AgentUsageRows limits={limits} agent={agent.name} />
         </Group>
       ) : null}
-      {agent.name !== "pi" && agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? <AgentModels key={`${agent.name}:${agent.program ?? ""}`} agent={agent.name} /> : null}
+      {agent.name !== "pi" && agent.installed && agent.needs !== "signIn" && agent.needs !== "key" ? (
+        <AgentModels key={`${agent.name}:${agent.program ?? ""}`} agent={agent.name} program={agent.program ?? undefined} signIn={signIn} onOpenTerminal={(cmd) => void run(() => shellInvoke("open_terminal", { command: cmd }))} />
+      ) : null}
       {hasOptions ? (
         <Group title={t("settings.agentOptions")}>
           {agent.identifyAsOhMyGame !== undefined ? (
@@ -357,7 +392,12 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
           ) : null}
           {agent.program !== undefined ? (
             agent.programFixed ? (
-              <Row title={t("settings.agentProgram")} description={t("settings.agentProgramEnv", { name: `OMG_${agent.name.toUpperCase().replaceAll("-", "_")}` })} />
+              <Row
+                title={t("settings.agentProgram")}
+                description={
+                  [agent.program, t("settings.agentProgramEnv", { name: `OMG_${agent.name.toUpperCase().replaceAll("-", "_")}` })].filter(Boolean).join(" · ")
+                }
+              />
             ) : (
               <EditableRow
                 title={t("settings.agentProgram")}
@@ -389,29 +429,73 @@ function AgentPage({ agent, agents, limits, state }: { agent: AgentRow; agents: 
   );
 }
 
+function AgentSignInRows({
+  title,
+  command,
+  primary,
+  onOpenTerminal,
+  extra,
+}: {
+  title: string;
+  command: string;
+  primary?: boolean;
+  onOpenTerminal?: (command: string) => void;
+  extra?: ReactNode;
+}) {
+  return (
+    <>
+      <Row title={title} description={inShell() ? t("settings.agentSignInShell") : t("settings.agentSignInCopy")}>
+        {inShell() && onOpenTerminal ? (
+          <Button size="sm" variant={primary ? "primary" : undefined} onClick={() => onOpenTerminal(command)}>
+            {t("settings.agentSignInOpen")}
+          </Button>
+        ) : null}
+        {extra}
+      </Row>
+      <div className="settings-agent-command">
+        <CopyCommand command={command} />
+      </div>
+    </>
+  );
+}
+
 /** Models offered by an agent (`omg chat models`), with a manual refresh button that bypasses the engine's cache. */
 const FEW_AGENT_MODELS = 8;
 
-function AgentModels({ agent }: { agent: string }) {
+function AgentModels({
+  agent,
+  program,
+  signIn,
+  onOpenTerminal,
+}: {
+  agent: string;
+  program?: string;
+  signIn?: string;
+  onOpenTerminal?: (command: string) => void;
+}) {
   const [models, setModels] = useState<ChatModel[]>();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string>();
   const [showAll, setShowAll] = useState(false);
   const seq = useRef(0);
+  const controller = useRef<AbortController | undefined>(undefined);
 
   const load = useCallback(
     async (refresh = false) => {
+      controller.current?.abort();
+      const abort = new AbortController();
+      controller.current = abort;
       const id = ++seq.current;
       if (refresh) setRefreshing(true);
       else setLoading(true);
       setError(undefined);
       try {
-        const data = (await engine.run("chat_models", { agent, ...(refresh ? { refresh: true } : {}) })).data as { models: ChatModel[] };
+        const data = (await engine.run("chat_models", { agent, ...(refresh ? { refresh: true } : {}) }, { signal: abort.signal })).data as { models: ChatModel[] };
         if (id !== seq.current) return;
         setModels(data.models);
       } catch (cause) {
-        if (id !== seq.current) return;
+        if (id !== seq.current || abort.signal.aborted) return;
         setError(failure(cause));
       } finally {
         if (id === seq.current) {
@@ -427,7 +511,19 @@ function AgentModels({ agent }: { agent: string }) {
     setShowAll(false);
     setModels(undefined);
     void load(false);
+    return () => {
+      seq.current += 1;
+      controller.current?.abort();
+    };
   }, [load]);
+
+  // Returning from signing in or updating the CLI in a terminal recovers an errored probe automatically.
+  useEffect(() => {
+    if (!error) return;
+    const onFocus = () => void load(true);
+    addEventListener("focus", onFocus);
+    return () => removeEventListener("focus", onFocus);
+  }, [error, load]);
 
   const list = models ?? [];
   const shown = showAll ? list : list.slice(0, FEW_AGENT_MODELS);
@@ -440,7 +536,24 @@ function AgentModels({ agent }: { agent: string }) {
         </IconButton>
       }
     >
-      {error ? <Alert tone="danger" title={error} /> : null}
+      {error ? (
+        <>
+          <Alert
+            tone="danger"
+            title={error}
+            action={
+              <Button size="sm" disabled={loading || refreshing} onClick={() => void load(true)}>
+                {t("common.retry")}
+              </Button>
+            }
+          >
+            {program ? <span className="plugins-mono">{t("settings.agentProgramRunning", { program })}</span> : null}
+          </Alert>
+          {signIn ? (
+            <AgentSignInRows title={t("settings.agentSignIn")} command={signIn} onOpenTerminal={onOpenTerminal} />
+          ) : null}
+        </>
+      ) : null}
       {loading && !models ? (
         <div className="settings-row">
           <span className="settings-row-text">

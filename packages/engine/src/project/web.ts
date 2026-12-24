@@ -9,7 +9,8 @@ import type { CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { entryPrefix, installedPlugins, readManifest } from "../plugins/manifest.ts";
 import { builtFolder, buildGame, hasPendingInstall, needsBuildInstall } from "../share/pack.ts";
-import { projectFiles } from "./contents.ts";
+import { isPreviewSourceFile, projectFiles } from "./contents.ts";
+import { chosenDesign } from "./paths.ts";
 import { relativePath } from "../core/relative.ts";
 
 export interface WebBuild {
@@ -37,15 +38,16 @@ export async function webBuildOf(home: string, catalog: EntryCatalog, root: stri
   return undefined;
 }
 
-/** True when the build is there and no project file changed after it (dot-folders, like Godot's .godot, don't count). */
+/** True when the build is there and no preview/build source file changed after it (non-game docs, dot-folders, and caches don't count). */
 export async function webBuildFresh(root: string, build: Pick<WebBuild, "folder">): Promise<boolean> {
   // Whole milliseconds, as modifiedAt has them: a time set with utimes can come back as 556.999 for 557.
   const built = await stat(path.join(build.folder, "index.html")).catch(() => undefined);
   if (!built) return false;
   const inside = path.relative(root, build.folder).split(path.sep).join("/");
   // Every file: a change past the first MAX_FILES would leave the old build playing.
-  const { files } = await projectFiles(root, Infinity);
-  return files.every((file) => file.path.split("/").some((part) => part.startsWith(".")) || file.path.startsWith(`${inside}/`) || Date.parse(file.modifiedAt) <= Math.ceil(built.mtimeMs));
+  const [design, { files }] = await Promise.all([chosenDesign(root).catch(() => undefined), projectFiles(root, Infinity)]);
+  const builtAt = Math.ceil(built.mtimeMs);
+  return files.every((file) => !isPreviewSourceFile(file.path, { design, buildFolder: inside }) || Date.parse(file.modifiedAt) <= builtAt);
 }
 
 /** Builds the project's web build when it is stale; returns it, or undefined for a game that plays from its folder. */

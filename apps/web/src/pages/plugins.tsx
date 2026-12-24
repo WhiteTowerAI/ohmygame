@@ -19,7 +19,7 @@ import { within } from "../paths.ts";
 import { Check, ChevronLeft, ChevronRight, CirclePlus, Code, FolderOpen, FolderPlus, Globe2, MoreHorizontal, Play, RefreshCw, Search, SlidersHorizontal, Sparkles, Spinner, Star, Terminal, Trash2, TriangleAlert, X } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { PageFrame, PageHeader, ProjectCover, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
+import { PageHeader, ProjectCover, projectPath, refreshProjects, useProjects, useSidebarLayout } from "../shell.tsx";
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
@@ -862,7 +862,7 @@ export function Plugins({ selected }: { selected?: string }) {
   };
 
   return (
-    <PageFrame active="plugins">
+    <>
       <section className={`plugins-page page-wide${tab === "installed" && plugins?.length ? " is-split" : ""}`}>
         <PageHeader
           title={t("plugins.title")}
@@ -1037,7 +1037,7 @@ export function Plugins({ selected }: { selected?: string }) {
       ) : null}
       {sourcesOpen ? <PluginSourcesDialog onClose={() => setSourcesOpen(false)} onSaved={refresh} /> : null}
       {confirmDialog}
-    </PageFrame>
+    </>
   );
 }
 
@@ -1670,7 +1670,7 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
               skills={plugin.skills}
               name={titleOf(plugin)}
               agents={plugin.agents}
-              openAgent
+              openAgent={!plugin.disabled}
               onTemplate={local && !plugin.disabled ? (name) => void useTemplate(name) : undefined}
               templateBusy={templateBusy}
               onSkill={!plugin.disabled ? (skill) => setSkillPreview(skill) : undefined}
@@ -1951,7 +1951,7 @@ function AvailableDialog({ plugin, local, hasNav, onPrev, onNext, onClose, onAdd
                 </dl>
               </section>
             ) : null}
-            <p className="plugins-note">{t("plugins.codeWarning")}</p>
+            {plugin.code !== false ? <p className="plugins-note">{t("plugins.codeWarning")}</p> : null}
           </div>
           <Information source={plugin.source ?? plugin.name} repository={plugin.repository} homepage={plugin.homepage} name={plugin.name} facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length }} version={plugin.version} stars={plugin.stars} />
         </div>

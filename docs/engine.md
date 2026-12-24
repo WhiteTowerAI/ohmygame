@@ -14,7 +14,10 @@ keys taken out, to send with a problem report.
 From a checkout, `bun run dev` starts the engine on the source in a home of
 its own (`~/.ohmygame-dev`, or `OMG_HOME`) and the web UI's
 dev server against it (`OMG_ENGINE_URL`), and opens the page signed in, with
-hot reload; `--desktop` opens it in the desktop shell, which shows the dev
+hot reload (`--no-browser` or `OMG_NO_BROWSER=1`, or non-interactive stdin,
+prints the address instead of opening a browser; `OMG_NO_BROWSER=1` also
+suppresses browser launches in `omg` calls against an already-running engine);
+`--desktop` opens it in the desktop shell, which shows the dev
 server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Ctrl-C stops the
 services started by that launcher. If the home already has an engine, stop it
 or choose another `OMG_HOME` before starting a new dev session. Without the dev
@@ -34,7 +37,10 @@ Command…** (or the button in **Settings › External agents**) links them in
 
 On Linux and Windows, `bun run package` builds one folder and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
-nothing else installed. Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
+nothing else installed. On Linux, `bin/omg` links statically with musl so it runs
+across older glibc distributions; install the host target once before packaging
+locally (`rustup target add x86_64-unknown-linux-musl` or
+`aarch64-unknown-linux-musl`). Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
 (a release includes the desktop shell on both macOS and Windows). Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
 `OMG_DEFAULT_GAMES_URL` while building to give the package defaults for the
@@ -81,7 +87,7 @@ progress phases through `omg status`, pins target versions with
 `--expected-version`, swaps in the new package once no chat or generation is
 running, and starts the engine again (`--download` only fetches it). Packaged
 builds also bundle `release-notes.json` (built from `CHANGELOG.md` and
-`packages/engine/src/update/highlights.json`), served offline to every frontend
+`CHANGELOG.zh-CN.md`), served offline to every frontend
 via `omg release notes` (`--since`, `--limit`, `--details`) and surfaced once
 per upgrade in the local web UI's What's New dialog. On macOS, updates stage and swap
 `OhMyGame.app` on its own volume (including APFS external drives), verify
@@ -156,8 +162,8 @@ the file; `OMG_KEYCHAIN=<path>` uses that macOS keychain file.
 When a generation tool returns a job ID, its chat item can include `generation` with the job ID, entry and any error. The tool stays in progress until that job settles, even if a shell pipeline already exited successfully. Immediate failures of in-chat `omg gen` calls include `error.jobId`, printed as `[job <id>]` in text. Standalone waits expose `step.waitForJobs` for grouping. A failed image relay request can include `error.provider` with the model, HTTP status and available error code, type and request ID. Expand the step to inspect or copy details, including associated waits. Older records without job IDs keep their recorded status.
 
 Chats with coding agents: `omg chat send "<message>"` talks
-to the project's latest chat; `omg chat list`, `omg chat show`, `stop` and
-`answer` do the rest. The engine runs the agent and puts what it says and
+to the project's latest chat; `omg chat list`, `omg chat show`, `omg chat export`,
+`stop` and `answer` do the rest. The engine runs the agent and puts what it says and
 does on the event stream (`chat.status`, `chat.item`, `chat.delta`); when it
 needs a yes, a `confirm` item waits for whichever frontend answers first
 (`chat_answer`). Chats are kept in the project's `.ohmygame/chats/`, left out

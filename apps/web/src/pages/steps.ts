@@ -6,20 +6,28 @@ import { t } from "../i18n.ts";
 import { formatTargetPath } from "../paths.ts";
 import { titleIcon } from "./step-icons.ts";
 import {
+  Archive,
   Bolt,
+  Bot,
   Box,
+  Code2,
+  Compass,
   Cpu,
   FileText,
   Film,
   Gamepad2,
   Globe2,
+  Image,
   ClipboardList,
   LayoutGrid,
+  Lightbulb,
   Music2,
   Pencil,
   Plug,
+  Rocket,
   Search,
   Share2,
+  ShieldCheck,
   Terminal,
   UsersGroupRounded,
   WandSparkles,
@@ -33,6 +41,7 @@ const ENTRIES: Record<string, { key: string; icon: IconComponent }> = {
   gen_image: { key: "generateImage", icon: WandSparkles },
   codex_image: { key: "generateImage", icon: WandSparkles },
   antigravity_image: { key: "generateImage", icon: WandSparkles },
+  context_compaction: { key: "compactContext", icon: Archive },
   gen_video: { key: "generateVideo", icon: Film },
   gen_3d: { key: "generate3d", icon: Box },
   gen_audio: { key: "generateAudio", icon: Music2 },
@@ -117,6 +126,25 @@ export interface StepDisplay {
   parts?: StepParts;
 }
 
+const OTHER_ENTRIES = new Set(["codex_image", "antigravity_image", "context_compaction"]);
+const GENERIC_TOOL_TITLE = /^(?:used a tool|using a tool)$/i;
+
+/** Returns a meaningful engine-supplied title or target when an `other` step has no structured name. */
+function fallbackTitle(tool: Tool): string | undefined {
+  const trimmed = tool.title?.trim();
+  if (trimmed && !GENERIC_TOOL_TITLE.test(trimmed)) return trimmed;
+  const target = tool.step?.target?.trim();
+  return target || undefined;
+}
+
+/** Formats an MCP step's display label without trailing separators when `name` is empty. */
+function mcpDisplayName(step: ChatStep, localized: boolean): string {
+  const toolName = words(step.name ?? "");
+  if (!step.server || step.server === "ohmygame") return toolName;
+  if (!toolName) return step.server;
+  return localized ? t("steps.serverTool", { server: step.server, tool: toolName }) : `${step.server}: ${toolName}`;
+}
+
 /** The entry a step stands for: an OhMyGame tool, or `omg` run in the shell. */
 function entryOf(step: ChatStep): string | undefined {
   // MCP tools are named by their command's words (`share_publish` is `omg share publish`).
@@ -124,7 +152,7 @@ function entryOf(step: ChatStep): string | undefined {
     const entry = COMMANDS[step.name.replace(/_/g, " ")] ?? step.name;
     if (ENTRIES[entry]) return entry;
   }
-  if (step.action === "other" && (step.name === "codex_image" || step.name === "antigravity_image")) return step.name;
+  if (step.action === "other" && step.name && OTHER_ENTRIES.has(step.name)) return step.name;
   if (step.action === "command") {
     const entry = omgEntry(step.target);
     if (entry && ENTRIES[entry]) return entry;
@@ -150,6 +178,49 @@ function targetedPath(key: string, target: string | undefined): { label: string;
   };
 }
 
+function isLaunchHelperStep(step?: ChatStep): boolean {
+  if (!step || step.action !== "helper") return false;
+  return step.helper ? step.helper.mode === "launch" : step.name === "start";
+}
+
+/** True when a helper step only represents an async launch (e.g. ACP `invoke_subagent`) rather than tracked execution. */
+export function isLaunchHelper(tool: Tool): boolean {
+  return isLaunchHelperStep(tool.step);
+}
+
+function matchHelperIcon(hint: string): IconComponent | undefined {
+  if (!hint) return undefined;
+  const lower = hint.toLowerCase();
+  if (/(?:explore|research|search|inspect|discover|survey|find|调研|探索|搜索|检索)/.test(lower)) return Compass;
+  if (/(?:review|audit|critic|security|verify|check|qa\b|test|审查|评审|检查|测试|验证)/.test(lower)) return ShieldCheck;
+  if (/(?:art|ui\b|ux\b|design|visual|sprite|asset|style|shader|canvas|icon|美术|视觉|界面|设计|贴图|画布)/.test(lower)) return Image;
+  if (/(?:audio|sound|music|sfx|voice|音频|音效|音乐|配音)/.test(lower)) return Music2;
+  if (/(?:game|level|playtest|physics|gameplay|combat|游戏|关卡|试玩|玩法|物理)/.test(lower)) return Gamepad2;
+  if (/(?:code|engineer|build|fix|refactor|debug|engine|protocol|arch|backend|frontend|api\b|代码|架构|引擎|协议|开发|修复)/.test(lower)) return Code2;
+  if (/(?:plan|doc|guide|spec|strategy|write|文档|策划|方案|规划)/.test(lower)) return Lightbulb;
+  return undefined;
+}
+
+/** Pure monochrome icon for one helper based on its role/assignment (`Rocket` for launch-only, `Bot` fallback). */
+export function helperIcon(step?: ChatStep): IconComponent {
+  if (!step || step.action !== "helper") return Bot;
+  if (isLaunchHelperStep(step)) return Rocket;
+  return matchHelperIcon(step.helper?.role ?? "") ?? matchHelperIcon(step.target ?? "") ?? Bot;
+}
+
+/** Concise localized live activity line for a running helper, when reported by the driver. */
+export function helperActivityLabel(tool: Tool): string | undefined {
+  const progress = tool.helperProgress;
+  if (!progress) return undefined;
+  if (progress.activity) {
+    return stepLine({ id: tool.id, at: tool.at, kind: "tool", title: progress.activityTitle ?? "", status: "running", step: progress.activity }).label;
+  }
+  if (progress.activityTitle) return progress.activityTitle;
+  if (progress.state === "starting") return t("steps.helperState.starting");
+  if (progress.state === "waiting") return t("steps.helperState.waiting");
+  return undefined;
+}
+
 /** One step's icon and line, running or done, as OhMyGame's toolPresentation and completedToolPresentation. */
 export function stepLine(tool: Tool): StepDisplay {
   const step = tool.step;
@@ -163,6 +234,9 @@ export function stepLine(tool: Tool): StepDisplay {
       const status = error?.provider?.httpStatus;
       const label = error?.code === "cancelled" ? t("steps.generationCancelled") : t(`steps.tools.${key}.failed`);
       return { icon, label: status ? `${label} · HTTP ${status}` : label };
+    }
+    if (tool.status === "failed" && entry === "context_compaction") {
+      return { icon, label: t("steps.tools.compactContext.failed") };
     }
     return { icon, label: t(`steps.tools.${key}.${done ? "done" : "running"}`) };
   }
@@ -187,18 +261,33 @@ export function stepLine(tool: Tool): StepDisplay {
     case "todo":
       return { icon: ClipboardList, label: t(`steps.tools.updatePlan.${done ? "done" : "running"}`) };
     case "helper": {
-      const launchOnly = step.name === "start";
-      const key = tool.status === "failed" ? "helperFailed" : done ? (launchOnly ? "startedHelper" : "helped") : launchOnly ? "startingHelper" : "helping";
-      return { icon: UsersGroupRounded, label: targeted(key, target) };
+      const launchOnly = isLaunchHelper(tool);
+      const outcome = step.helper?.outcome;
+      const key =
+        tool.status === "failed"
+          ? outcome === "interrupted"
+            ? "helperStopped"
+            : "helperFailed"
+          : done
+            ? outcome === "unknown"
+              ? "helperBackground"
+              : launchOnly
+                ? "startedHelper"
+                : "helped"
+            : launchOnly
+              ? "startingHelper"
+              : "helping";
+      return { icon: helperIcon(step), label: targeted(key, target) };
     }
     case "mcp": {
-      const toolName = words(step.name ?? "");
-      const name = !step.server || step.server === "ohmygame" ? toolName : t("steps.serverTool", { server: step.server, tool: toolName });
-      return { icon: Plug, label: done ? t("steps.used", { tool: name }) : name };
+      const name = mcpDisplayName(step, true);
+      return { icon: Plug, label: name ? (done ? t("steps.used", { tool: name }) : name) : t(done ? "steps.usedTool" : "steps.usingTool") };
     }
     default: {
       const name = words(step.name ?? "");
-      return { icon: Bolt, label: name ? (done ? t("steps.used", { tool: name }) : name) : t(done ? "steps.usedTool" : "steps.usingTool") };
+      if (name) return { icon: Bolt, label: done ? t("steps.used", { tool: name }) : name };
+      const title = fallbackTitle(tool);
+      return { icon: title ? titleIcon(title) : Bolt, label: title ?? t(done ? "steps.usedTool" : "steps.usingTool") };
     }
   }
 }
@@ -209,8 +298,8 @@ export function runningStepsSummary(steps: Tool[]): StepDisplay | undefined {
   if (!running.length) return undefined;
   if (running.length === 1) return stepLine(running[0]!);
   if (running.every((step) => step.step?.action === "helper")) {
-    const allStart = running.every((step) => step.step?.name === "start");
-    return { icon: UsersGroupRounded, label: t(allStart ? "steps.helpersStarting" : "steps.helpersRunning", { count: running.length }) };
+    const allStart = running.every(isLaunchHelper);
+    return { icon: allStart ? Rocket : UsersGroupRounded, label: t(allStart ? "steps.helpersStarting" : "steps.helpersRunning", { count: running.length }) };
   }
   return { icon: Bolt, label: t("steps.runningMany", { count: running.length }) };
 }
@@ -250,7 +339,7 @@ export function stepsSummary(tools: Tool[]): string {
   const categories = new Map<string, Tool[]>();
   for (const tool of tools.filter((each) => each.status !== "failed")) {
     const entry = tool.generation && ENTRIES[tool.generation.entry];
-    const category = entry ? `entry:${entry.key}` : categoryOf(tool.step!);
+    const category = entry ? `entry:${entry.key}` : categoryOf(tool);
     categories.set(category, [...(categories.get(category) ?? []), tool]);
   }
   const order = (category: string) => ["edit", "read", "command"].indexOf(category) + 1 || 4;
@@ -262,7 +351,8 @@ export function stepsSummary(tools: Tool[]): string {
   return summary[0]!.toUpperCase() + summary.slice(1);
 }
 
-function categoryOf(step: ChatStep): string {
+function categoryOf(tool: Tool): string {
+  const step = tool.step!;
   const entry = entryOf(step);
   if (entry) return `entry:${ENTRIES[entry]!.key}`;
   if (step.action === "edit" || step.action === "write") return "edit";
@@ -271,8 +361,12 @@ function categoryOf(step: ChatStep): string {
   if (step.action === "web_search") return "web";
   if (step.action === "web_fetch") return "entry:webFetch";
   if (step.action === "todo") return "entry:updatePlan";
-  if (step.action === "helper") return step.name === "start" ? "tool:helper_started" : "tool:helper";
-  return `tool:${step.action === "mcp" ? (!step.server || step.server === "ohmygame" ? "" : `${step.server}: `) : ""}${words(step.name ?? "")}`;
+  if (step.action === "helper") return isLaunchHelperStep(step) ? "tool:helper_started" : "tool:helper";
+  if (step.action === "mcp") return `tool:${mcpDisplayName(step, false)}`;
+  const name = words(step.name ?? "");
+  if (name) return `tool:${name}`;
+  const title = fallbackTitle(tool);
+  return title ? `title:${title}` : "tool:";
 }
 
 function phrase(category: string, tools: Tool[]): string {
@@ -297,6 +391,7 @@ function phrase(category: string, tools: Tool[]): string {
   if (category === "tool:helper") {
     return tools.length > 1 ? t("steps.summary.helpersDone", { count: tools.length }) : lowerFirst(stepLine(tools[0]!).label);
   }
+  if (category.startsWith("title:")) return lowerFirst(category.slice(6));
   const name = category.slice(5);
   return name ? t("steps.summary.usedTool", { name }) : t("steps.summary.usedTools");
 }

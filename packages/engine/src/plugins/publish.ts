@@ -3,17 +3,17 @@
 // at the top, the topic the plugin index searches for, and a release `v<version>` carrying the plugin packed as
 // `<name>-<version>.tar.gz`, which `omg plugin add <login>/<repository>` and the index's mirror take. A version is
 // published once; a repository of that name that isn't this plugin is left alone. All through GitHub's REST API.
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
-import { cp, mkdir } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { TAR, tarFailure, tarPath } from "../core/process.ts";
+import { createTarGz, tarFailure } from "../core/process.ts";
 import type { GitHubApi } from "../github/account.ts";
 import { alreadyExists, commitFiles, isValidRepositoryName, type RepositoryFile } from "../github/commit.ts";
+import { SEMVER_TAG } from "./archive.ts";
 import { type Manifest, MANIFEST, wordsIn } from "./manifest.ts";
-import { TOPIC } from "./market.ts";
+import { MAX_ARCHIVE_BYTES, TOPIC } from "./market.ts";
 
 export interface PublishedPlugin {
   /** What the plugin index calls it: `<login>/<name>`. */
@@ -25,21 +25,35 @@ export interface PublishedPlugin {
   asset: string;
 }
 
-/** Packs `files` of the plugin at `root` as `<name>/…` in a .tar.gz, as installing unpacks it. */
-export async function packPlugin(root: string, name: string, files: readonly string[]): Promise<Buffer> {
+function readSnapshot(root: string, files: readonly string[]): RepositoryFile[] {
+  return files.map((file) => ({
+    path: file,
+    bytes: readFileSync(path.join(root, file)),
+    mode: statSync(path.join(root, file)).mode & 0o111 ? "100755" : "100644",
+  }));
+}
+
+async function packSnapshot(name: string, files: readonly RepositoryFile[]): Promise<Buffer> {
   const work = mkdtempSync(path.join(os.tmpdir(), "omg-plugin-pack-"));
   try {
     for (const file of files) {
-      await mkdir(path.dirname(path.join(work, name, file)), { recursive: true });
-      await cp(path.join(root, file), path.join(work, name, file));
+      const target = path.join(work, name, file.path);
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, file.bytes);
+      if (file.mode === "100755" && process.platform !== "win32") await chmod(target, 0o755);
     }
     const archive = path.join(work, "plugin.tar.gz");
-    const packed = spawnSync(TAR, ["-czf", tarPath(work, archive), name], { cwd: work, encoding: "utf8", windowsHide: true });
+    const packed = createTarGz(work, archive, [name]);
     if (packed.status !== 0) throw new EngineError("failed", `Packing the plugin failed: ${tarFailure(packed)}`);
     return readFileSync(archive);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+}
+
+/** Packs `files` of the plugin at `root` as `<name>/…` in a .tar.gz, as installing unpacks it. */
+export async function packPlugin(root: string, name: string, files: readonly string[]): Promise<Buffer> {
+  return packSnapshot(name, readSnapshot(root, files));
 }
 
 /**
@@ -48,6 +62,13 @@ export async function packPlugin(root: string, name: string, files: readonly str
  */
 export async function publishPlugin(github: GitHubApi, root: string, manifest: Manifest, files: readonly string[], repository = manifest.name, wait?: (ms: number) => Promise<unknown>): Promise<PublishedPlugin> {
   if (!isValidRepositoryName(repository)) throw new EngineError("invalid_input", "A repository's name has letters, digits, '.', '-' and '_' (and cannot be '.' or '..')");
+  if (!SEMVER_TAG.test(manifest.version)) throw new EngineError("invalid_input", `${MANIFEST} "version" (${manifest.version}) must be a semantic version, such as "0.1.0"`);
+  const committed = readSnapshot(root, files);
+  const first = committed.find((file) => file.path === MANIFEST);
+  if (!first) throw new EngineError("invalid_input", `${MANIFEST} must be a regular file at the top of the plugin folder`);
+  const archive = await packSnapshot(manifest.name, committed);
+  if (archive.length > MAX_ARCHIVE_BYTES) throw new EngineError("invalid_input", `The packed archive is larger than ${Math.round(MAX_ARCHIVE_BYTES / 1024 / 1024)} MB`);
+
   const login = String((await github.ok("GET", "/user")).login);
   const id = `${login.toLowerCase()}/${manifest.name}`;
   const tag = `v${manifest.version}`;
@@ -64,6 +85,12 @@ export async function publishPlugin(github: GitHubApi, root: string, manifest: M
   if (view.fork || view.private || String(view.full_name).toLowerCase() !== `${login}/${repository}`.toLowerCase()) throw taken();
   const branch = String(view.default_branch);
   const topics: string[] = Array.isArray(view.topics) ? view.topics : [];
+  const ensureTopic = async () => {
+    if (!topics.includes(TOPIC)) {
+      await github.ok("PUT", `${repo}/topics`, { names: [...topics, TOPIC] });
+      topics.push(TOPIC);
+    }
+  };
   const head = await github.request("GET", `${repo}/git/ref/heads/${branch}`);
   let parent: string | undefined;
   if (head.status === 200) {
@@ -74,41 +101,58 @@ export async function publishPlugin(github: GitHubApi, root: string, manifest: M
     if (manifestName(top.data?.content) !== manifest.name) throw taken();
   } else if (head.status !== 404 && head.status !== 409) github.check("GET", `${repo}/git/ref/heads/${branch}`, head);
   const asset = `${manifest.name}-${manifest.version}.tar.gz`;
-  const attach = async (release: any) => {
-    const upload = `${String(release.upload_url).replace(/\{.*\}$/, "")}?name=${encodeURIComponent(asset)}`;
-    await github.upload(upload, await packPlugin(root, manifest.name, files), "application/gzip");
-    return { id, repository: String(view.html_url), tag, release: String(release.html_url), asset };
+  const finish = async (release: any): Promise<PublishedPlugin> => {
+    await ensureTopic();
+    const assets = (release.assets ?? []) as { id?: number; name?: string; state?: string }[];
+    const uploaded = assets.some((each) => each.name === asset && each.state !== "starter");
+    if (!uploaded) {
+      for (const broken of assets) {
+        if (broken.name === asset && broken.state === "starter" && broken.id !== undefined) {
+          await github.ok("DELETE", `${repo}/releases/assets/${broken.id}`);
+        }
+      }
+      const upload = `${String(release.upload_url).replace(/\{.*\}$/, "")}?name=${encodeURIComponent(asset)}`;
+      await github.upload(upload, archive, "application/gzip");
+    }
+    const finalRelease = release.draft ? await github.ok("PATCH", `${repo}/releases/${release.id}`, { draft: false }) : release;
+    return { id, repository: String(view.html_url), tag, release: String(finalRelease.html_url), asset };
   };
   // An empty repository has no tags; GitHub answers 409 there.
   const released = parent ? await github.request("GET", `${repo}/git/ref/tags/${encodeURIComponent(tag)}`) : { status: 404, data: undefined };
   if (released.status === 200) {
-    // A publish stopped after making the release (or mid-upload, leaving a GitHub "starter" asset) gets its archive now.
+    // A publish stopped after making a published release (or mid-upload, leaving a GitHub "starter" asset) gets its archive now.
     const stopped = await github.request("GET", `${repo}/releases/tags/${encodeURIComponent(tag)}`);
     if (stopped.status === 200) {
       const assets = (stopped.data.assets ?? []) as { id?: number; name?: string; state?: string }[];
       const uploaded = assets.some((each) => each.name === asset && each.state !== "starter");
-      if (!uploaded) {
-        for (const broken of assets) {
-          if (broken.name === asset && broken.state === "starter" && broken.id !== undefined) {
-            await github.ok("DELETE", `${repo}/releases/assets/${broken.id}`);
-          }
-        }
-        return attach(stopped.data);
-      }
+      if (!uploaded) return finish(stopped.data);
     }
     throw new EngineError("conflict", `${manifest.name} ${manifest.version} is already published (${view.html_url}/releases/tag/${tag}). Raise "version" in ${MANIFEST} to publish again.`);
   }
   if (released.status !== 404) github.check("GET", `${repo}/git/ref/tags/${tag}`, released);
-  if (!topics.includes(TOPIC)) await github.ok("PUT", `${repo}/topics`, { names: [...topics, TOPIC] });
+  // Resume an unfinished draft release for this tag (created before asset upload completed).
+  if (parent) {
+    const listed = await github.request("GET", `${repo}/releases?per_page=100`);
+    if (listed.status === 200 && Array.isArray(listed.data)) {
+      const draft = listed.data.find((each: any) => each?.draft === true && each?.tag_name === tag);
+      if (draft) return finish(draft);
+    }
+  }
+  await ensureTopic();
 
-  const committed: RepositoryFile[] = files.map((file) => ({ path: file, bytes: readFileSync(path.join(root, file)), mode: statSync(path.join(root, file)).mode & 0o111 ? "100755" : "100644" }));
   // What was published before and isn't now goes; hidden files (a workflow) and a license added on GitHub stay.
   const ours = (file: string) => !file.split("/").some((part) => part.startsWith(".")) && !/^(?:LICEN[CS]E|COPYING)(?:\.[^/]*)?$/i.test(file);
   // The manifest goes first, so a publish stopped after it finds the repository the plugin's.
-  const first = committed.find((file) => file.path === MANIFEST)!;
   const commit = await commitFiles(github, repo, branch, parent, committed, `${manifest.name} ${manifest.version}`, ours, first, wait);
-  const release = await github.ok("POST", `${repo}/releases`, { tag_name: tag, target_commitish: commit, name: `${manifest.displayName ? wordsIn(manifest.displayName) : manifest.name} ${manifest.version}`, body: wordsIn(manifest.description) });
-  return attach(release);
+  // Create as draft first so the plugin index never sees the release before its .tar.gz asset is uploaded.
+  const release = await github.ok("POST", `${repo}/releases`, {
+    tag_name: tag,
+    target_commitish: commit,
+    name: `${manifest.displayName ? wordsIn(manifest.displayName) : manifest.name} ${manifest.version}`,
+    body: wordsIn(manifest.description),
+    draft: true,
+  });
+  return finish(release);
 }
 
 function manifestName(content: unknown): string | undefined {

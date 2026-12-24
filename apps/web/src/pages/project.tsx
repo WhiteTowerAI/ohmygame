@@ -55,6 +55,7 @@ import { useMediaTools } from "../media-tools.ts";
 import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
+import { ChatExportDialog, type ChatExportTarget, currentExportTarget } from "./chat-history.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
 import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
@@ -71,7 +72,8 @@ import { SkillLab } from "./skill-lab.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
 import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon } from "./project-code.tsx";
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
-import { classifyProjectChange, createCoalescedLoader, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
+import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
+import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
@@ -152,6 +154,7 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
       <PageFrame active="projects">
         <Empty
           fill
+          tone="error"
           title={error}
           action={
             <Button variant="primary" onClick={retry}>
@@ -270,6 +273,7 @@ function Workspace({
   const [filesTruncated, setFilesTruncated] = useState(false);
   const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
+  const [codeOpenTick, setCodeOpenTick] = useState(0);
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => {
     setFailed(cause instanceof Error ? cause.message : String(cause));
@@ -297,33 +301,39 @@ function Workspace({
   const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill || freshNew, initialChat });
 
   const playtestSeq = useRef(0);
+  useEffect(() => () => {
+    playtestSeq.current++;
+  }, []);
   const loadPlaytest = useCallback(() => {
     const seq = ++playtestSeq.current;
-    return client
-      .run("playtest_list", {})
-      .then((result) => {
+    return client.run("playtest_list", {}).then(
+      (result) => {
         if (seq === playtestSeq.current) setPlaytests((result.data as { playtests: Playtest[] }).playtests);
-      })
-      .catch(fail);
+      },
+      (cause: unknown) => {
+        if (seq === playtestSeq.current) fail(cause);
+      },
+    );
   }, [client, fail]);
   // Coalesced loaders: bursts of edits run at most one in-flight scan plus one trailing scan, ignoring disposed results.
   const assetsShownRef = useRef(false);
   const filesShownRef = useRef(false);
-  const assetsLoader = useMemo(
-    () =>
-      createCoalescedLoader(async (active) => {
+  const loadAssets = useCoalescedLoader(
+    useCallback(
+      async (active) => {
         try {
           const result = await client.run("project_assets", {});
           if (active()) setAssets((result.data as { assets: Asset[] }).assets);
         } catch (cause) {
           if (active()) fail(cause);
         }
-      }),
-    [client, fail],
+      },
+      [client, fail],
+    ),
   );
-  const filesLoader = useMemo(
-    () =>
-      createCoalescedLoader(async (active) => {
+  const loadFiles = useCoalescedLoader(
+    useCallback(
+      async (active) => {
         try {
           const result = await client.run("project_files", {});
           if (!active()) return;
@@ -336,38 +346,23 @@ function Workspace({
         } catch (cause) {
           if (active()) fail(cause);
         }
-      }),
-    [client, fail],
+      },
+      [client, fail],
+    ),
   );
-  const gitLoader = useMemo(
-    () =>
-      createCoalescedLoader(async (active) => {
+  const loadGit = useCoalescedLoader(
+    useCallback(
+      async (active) => {
         try {
           const result = await client.run("file_changes", {});
           if (active()) setGit(result.data as GitState);
         } catch (cause) {
           if (active()) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
         }
-      }),
-    [client],
+      },
+      [client],
+    ),
   );
-  useEffect(
-    () => () => {
-      assetsLoader.dispose();
-      filesLoader.dispose();
-      gitLoader.dispose();
-    },
-    [assetsLoader, filesLoader, gitLoader],
-  );
-  const loadAssets = useCallback(() => {
-    void assetsLoader.trigger();
-  }, [assetsLoader]);
-  const loadFiles = useCallback(() => {
-    void filesLoader.trigger();
-  }, [filesLoader]);
-  const loadGit = useCallback(() => {
-    void gitLoader.trigger();
-  }, [gitLoader]);
   const loadContents = useCallback(() => {
     loadFiles();
     if (assetsShownRef.current) loadAssets();
@@ -664,10 +659,12 @@ function Workspace({
 
   const [shareWanted, setShareWanted] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [exportChatTarget, setExportChatTarget] = useState<ChatExportTarget>();
   const assetImport = useAssetImport(project.root, loadAssets);
   // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
   const openCodeFile = useCallback((path: string) => {
     setCodeFile(path);
+    setCodeOpenTick((count) => count + 1);
     show("files");
   }, [show]);
   const fileVersions = useMemo(() => {
@@ -859,7 +856,7 @@ function Workspace({
     onReference: handleReference,
     onQuote: handleQuote,
     onAskAgent: (text) => {
-      void chat.send(text);
+      void chat.send(text).catch(() => {});
       if (narrow) show("chat");
     },
     onOpenFile: openCodeFile,
@@ -998,6 +995,7 @@ function Workspace({
         git={git}
         actions={fileActions}
         selected={codeFile}
+        openTick={codeOpenTick}
         onSelect={setCodeFile}
         onRefresh={loadContents}
         narrow={narrow}
@@ -1092,7 +1090,7 @@ function Workspace({
             { plugin: ownPluginSlug ?? project.name, id, title: id, icon: project.pluginInfo?.icon },
             () =>
               ownPlugin?.problem !== undefined ? (
-                <Empty fill title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
+                <Empty fill tone="error" title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
               ) : (
                 <Loading />
               ),
@@ -1239,6 +1237,21 @@ function Workspace({
         icon: <MessageSquarePlus size={16} />,
         run: onNewRailChat,
       },
+      ...(chat.current
+        ? [
+            {
+              id: "project-export-chat",
+              group: t("commandMenu.chats"),
+              label: t("chat.export"),
+              keywords: t("commandMenu.keywords.exportChat"),
+              icon: <Download size={16} />,
+              run: () => {
+                const target = currentExportTarget(chat);
+                if (target) setExportChatTarget(target);
+              },
+            },
+          ]
+        : []),
       ...chats.map((item, index) => ({
         id: `chat-${project.root}-${item.id}`,
         group: t("commandMenu.chats"),
@@ -1311,6 +1324,7 @@ function Workspace({
     panelCommandsKey,
     project.root,
     chat.chats,
+    chat.current,
     files,
     canOpenTerminal,
     openTerminal,
@@ -1469,6 +1483,13 @@ function Workspace({
           starredPlugins={projectPlugins.starred}
           onToggleStar={projectPlugins.toggleStar}
         />
+        {exportChatTarget ? (
+          <ChatExportDialog
+            target={exportChatTarget}
+            exportChat={(format, scope, includeFolded) => chat.exportChat(exportChatTarget.id, format, scope, includeFolded)}
+            onClose={() => setExportChatTarget(undefined)}
+          />
+        ) : null}
       </div>
     </Browse.Provider>
   );
@@ -1509,7 +1530,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
           title={backLabel}
           onClick={(event) => follow(event, backHref)}
         >
-          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo size={windowsWindow() ? 24 : 32} />}
+          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo seasonal size={windowsWindow() ? 24 : 32} />}
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">
@@ -1727,16 +1748,22 @@ function PhonePreviewQrDialog({ url, onRefreshPreview, onClose }: { url: string 
   const urlRef = useRef(url);
   urlRef.current = url;
   const mountedRef = useRef(true);
-  useEffect(() => () => {
-    mountedRef.current = false;
+  const refreshSeq = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeq.current++;
+    };
   }, []);
 
   const refresh = useCallback(
     async (forcePreview = false) => {
       if (!local) return;
+      const seq = ++refreshSeq.current;
       try {
         const result = await engine.run("device_list", {});
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== refreshSeq.current) return;
         const data = result.data as { devices: PairedDevice[]; url?: string };
         setDevices(data.devices);
         setError(undefined);
@@ -1748,7 +1775,7 @@ function PhonePreviewQrDialog({ url, onRefreshPreview, onClose }: { url: string 
         }
         if (forcePreview || (!urlRef.current && data.devices.length > 0 && Boolean(data.url))) void onRefreshPreview();
       } catch (cause) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || seq !== refreshSeq.current) return;
         setDevices((prev) => prev ?? []);
         setError(cause instanceof Error ? cause.message : String(cause));
       }

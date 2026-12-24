@@ -75,6 +75,52 @@ export interface FileChangeBatch {
   files?: readonly string[];
 }
 
+/** Whether `target` itself or any ancestor directory is contained in `prefixes`. */
+export function hasPathPrefix(target: string, prefixes: ReadonlySet<string>): boolean {
+  if (!prefixes.size) return false;
+  if (prefixes.has(target)) return true;
+  let slash = target.indexOf("/");
+  while (slash !== -1) {
+    if (prefixes.has(target.slice(0, slash))) return true;
+    slash = target.indexOf("/", slash + 1);
+  }
+  return false;
+}
+
+export interface SelectedPathReconcile {
+  /** `target` is absent from `files` and not under any known `hidden` entry (e.g. a newly created `dist/` folder). */
+  needsRootRefresh: boolean;
+  /** First already-loaded lazy hidden ancestor missing the next path segment toward `target`. */
+  staleDir?: string;
+}
+
+/**
+ * Determines whether opening `target` directly requires refreshing the root file/hidden scan or reloading a stale
+ * already-expanded lazy hidden folder (since `ProjectWatch` intentionally ignores `dist`, `.git`, `node_modules`, etc.).
+ */
+export function reconcileSelectedPath(
+  target: string,
+  knownFiles: ReadonlySet<string>,
+  hiddenSet: ReadonlySet<string>,
+  loadedDirs: ReadonlyMap<string, { files: readonly { path: string }[]; folders: readonly string[] }>,
+): SelectedPathReconcile {
+  if (knownFiles.has(target)) return { needsRootRefresh: false };
+  if (!hasPathPrefix(target, hiddenSet)) return { needsRootRefresh: true };
+  const parts = target.split("/");
+  if (parts.length <= 1) return { needsRootRefresh: false };
+  for (let i = 0; i < parts.length - 1; i++) {
+    const dir = parts.slice(0, i + 1).join("/");
+    if (!hasPathPrefix(dir, hiddenSet)) continue;
+    const loaded = loadedDirs.get(dir);
+    if (!loaded) return { needsRootRefresh: false };
+    const nextPath = parts.slice(0, i + 2).join("/");
+    const expectFolder = i < parts.length - 2;
+    const found = expectFolder ? loaded.folders.includes(nextPath) : loaded.files.some((item) => item.path === nextPath);
+    if (!found) return { needsRootRefresh: false, staleDir: dir };
+  }
+  return { needsRootRefresh: false };
+}
+
 /** Expanded lazy directories in CodePanel that overlap with a file change batch. */
 export function affectedLazyDirs(
   open: ReadonlySet<string>,
@@ -233,7 +279,7 @@ export interface CoalescedLoader {
  * one trailing refresh if new invalidations arrived while it ran. Passes `active()` so callers skip state writes
  * after `dispose()`.
  */
-export function createCoalescedLoader(run: (active: () => boolean) => Promise<void>): CoalescedLoader {
+export function createCoalescedLoader(run: (active: () => boolean) => Promise<unknown>): CoalescedLoader {
   const state: { inFlight?: Promise<void>; pending: boolean; disposed: boolean } = {
     pending: false,
     disposed: false,

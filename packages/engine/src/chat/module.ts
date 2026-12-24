@@ -6,20 +6,22 @@ import { UPLOADS } from "../core/server.ts";
 import path from "node:path";
 import { type ChatCommand, type ChatLaterEvent, type ChatModel, type ChatPermissionMode, type EntryDescriptor, UNTITLED_PROJECT } from "@omg/protocol";
 import { type Static, Type } from "typebox";
-import { defineEntry } from "../core/entry.ts";
+import { defineEntry, requireLocal } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { expandTilde, nameProblem } from "../core/relative.ts";
 import { imageExtension } from "../image/picture.ts";
 import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
-import { chosenDesign } from "../project/paths.ts";
+import { chosenDesign, chosenTitle } from "../project/paths.ts";
 import { isOwnModel } from "../gateway/module.ts";
 import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, piProviderHasModels, readDisabledProviders } from "../providers/custom.ts";
 import { mediaUsageRows } from "../generate/usage.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
 import { unified } from "../core/line-diff.ts";
+import { agentSetting } from "./acp.ts";
 import { type AgentAuth, type AgentInstall, agentUpdateCommand, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
 import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
@@ -30,8 +32,10 @@ import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
 import { pluginFolders } from "./agents.ts";
+import { installedPlugins } from "../plugins/manifest.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
+import { exportChat } from "./export.ts";
 import { mcpToolName, permissionOf } from "./permissions.ts";
 import { DAY_MS, isSkillLabPanel, mediaFileStat, SKILL_LAB_PANEL, type ChatOptions, type Outgoing, Chat, Chats } from "./chats.ts";
 
@@ -362,6 +366,26 @@ export function cutoffOf(before: string, now = Date.now()): number {
   return time;
 }
 
+/** Materializes a chat's current items (including in-flight streaming agent text, live helper progress, and existing media files). */
+function snapshotChatItems(chat: Chat) {
+  return [...chat.items.values()].map((item) => {
+    if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
+    if (item.kind === "tool") {
+      const liveProgress = item.status === "running" ? chat.turn?.helperProgress.get(item.id) : undefined;
+      let next = item;
+      if (item.files?.length) {
+        const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
+        if (existing.length !== item.files.length) {
+          const { files: _dropped, ...rest } = item;
+          next = existing.length ? { ...rest, files: existing } : rest;
+        }
+      }
+      return liveProgress ? { ...next, helperProgress: liveProgress } : next;
+    }
+    return item;
+  });
+}
+
 const chatInput = Type.Optional(Type.String({ pattern: "^[a-z0-9]+$", description: "Which chat; the project's latest by default (see `omg chat list`)" }));
 
 export function chatModule(options: ChatOptions): EngineModule {
@@ -596,6 +620,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           await userPathRead();
           const hidden = chats.hidden;
           const programs = agentPrograms(context.home);
+          const installedPluginSet = new Set(installedPlugins(context.home));
           const found = await Promise.all(
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
@@ -610,7 +635,7 @@ export function chatModule(options: ChatOptions): EngineModule {
               const client = name === "claude" ? { identifyAsOhMyGame: chats.identifyClaudeAsOhMyGame } : {};
               const authInfo = auth ? { signedIn: auth.signedIn, ...(auth.account ? { account: auth.account } : {}), ...(auth.detail ? { authDetail: auth.detail } : {}) } : {};
               const icon = await driver?.icon?.().catch(() => undefined);
-              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(driver?.plugin ? { plugin: driver.plugin } : {}), ...(icon ? { icon } : {}), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(updateCommand ? { updateCommand } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
+              return { name, title: titleOf(name), installed, hidden: hidden.has(name), ...(driver?.plugin ? { plugin: driver.plugin, ...(installedPluginSet.has(driver.plugin) ? { pluginInstalled: true } : {}) } : {}), ...(icon ? { icon } : {}), ...(version ? { version } : {}), ...(driver?.install ? { install: driver.install } : {}), ...(updateCommand ? { updateCommand } : {}), ...(needs ? { needs } : {}), ...authInfo, ...program, ...client };
             }),
           );
           // The default once every agent has said whether it is signed in: one asked later may change it.
@@ -637,9 +662,12 @@ export function chatModule(options: ChatOptions): EngineModule {
         input: Type.Object({ agent: Type.String({ minLength: 1, description: "The agent, as `omg chat agents` names it" }), path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })) }),
         async run(input) {
           if (!chats.drivers[input.agent]?.program) throw new EngineError("invalid_input", `${input.agent} has no program to point to; \`omg chat agents\` lists the agents.`);
+          const title = titleOf(input.agent);
+          if (programFromEnv(input.agent)) {
+            throw new EngineError("invalid_input", `${title}'s program is set by ${agentSetting(input.agent)} in the environment and can't be changed here.`);
+          }
           const typed = setProgram(context.home, input.agent, input.path);
           chats.programChanged(input.agent);
-          const title = titleOf(input.agent);
           return { text: typed ? `${title} runs ${typed}.` : `${title} is looked for again on this computer.`, data: { agent: input.agent, program: typed ?? null } };
         },
       }),
@@ -673,13 +701,14 @@ export function chatModule(options: ChatOptions): EngineModule {
           all: Type.Optional(Type.Boolean({ default: false, description: "Include models hidden in Settings" })),
           refresh: Type.Optional(Type.Boolean({ default: false, description: "Ask the agent's program again instead of using the cached list" })),
         }),
-        async run(input) {
+        async run(input, call) {
           const agent = input.agent ?? chats.defaultAgent ?? "";
           let models: ChatModel[];
           try {
-            models = await chats.models(agent, input.all, input.refresh);
+            models = await chats.models(agent, input.all, input.refresh, call.signal);
           } catch (cause) {
             if (cause instanceof EngineError) throw cause;
+            if (call.signal.aborted) throw new EngineError("cancelled", "Cancelled.");
             throw new EngineError("unavailable", cause instanceof Error ? cause.message : String(cause));
           }
           const text = models.length
@@ -1292,17 +1321,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           const chat = await named(call.cwd, input.chat);
           const agent = titleOf(chat.meta.agent);
           const said = speakers(chat.items.values(), chat.meta.agent);
-          const items = [...chat.items.values()].map((item) => {
-            if (item.kind === "agent" && chat.open.has(item.id)) return { ...item, text: chat.open.get(item.id)! };
-            if (item.kind === "tool" && item.files?.length) {
-              const existing = item.files.filter((file) => mediaFileStat(path.join(chat.project, file)));
-              if (existing.length !== item.files.length) {
-                const { files: _dropped, ...rest } = item;
-                return existing.length ? { ...rest, files: existing } : rest;
-              }
-            }
-            return item;
-          });
+          const items = snapshotChatItems(chat);
           const head = `Chat ${chat.meta.id} with ${agent} (${chat.status})${chat.meta.title ? `: ${chat.meta.title}` : ""}`;
           // What a chat went back from is left out of the text; `data.items` has it, `data.folded` says which.
           const folded = foldedItems(items);
@@ -1311,6 +1330,62 @@ export function chatModule(options: ChatOptions): EngineModule {
           const scheduled = later.list(chat.project, chat.meta.id);
           const foot = [...queued, ...scheduled.map(describeLater), ...(usage ? [`Used ${describeUsage(usage)}, over ${usage.turns} turn${usage.turns === 1 ? "" : "s"} that reported it.`] : [])];
           return { text: [head, ...items.filter((item) => !folded.has(item.id)).map((item) => describeItem(item, titleOf(said(item.id)), titleOf)), ...foot].join("\n"), data: { chat: chat.summary(), items, folded: [...folded], later: scheduled, ...(usage ? { usage } : {}) } };
+        },
+      }),
+      defineEntry({
+        name: "chat_export",
+        command: ["chat", "export"],
+        agents: false,
+        summary: "Export a chat transcript as Markdown or JSON for review and sharing",
+        description:
+          "Exports a chat with timestamps, tool calls and results, errors, agents/models, and token/context usage, with secrets redacted. Defaults to Markdown printed to stdout; pass --format json for structured JSON, --scope messages|user|agent to filter who is included, --include-folded to include earlier retried/edited branches in Markdown, or a file path to write directly to disk (local only, never overwriting an existing file).",
+        risk: "read",
+        scope: "project",
+        positional: ["file"],
+        input: Type.Object({
+          file: Type.Optional(Type.String({ minLength: 1, description: "Optional output file path (not replaced if it exists); prints to stdout when omitted" })),
+          chat: chatInput,
+          format: Type.Union([Type.Literal("markdown"), Type.Literal("json")], { default: "markdown", description: "Output format: markdown (default) or json" }),
+          scope: Type.Union([Type.Literal("all"), Type.Literal("messages"), Type.Literal("user"), Type.Literal("agent")], {
+            default: "all",
+            description: "What to include: all (default, with tools and usage), messages (user and agent only), user (user messages only), or agent (agent replies only)",
+          }),
+          includeFolded: Type.Boolean({ default: false, description: "Include folded attempts from earlier edits or retries in Markdown (JSON always keeps them)" }),
+        }),
+        async run(input, call) {
+          if (input.file) requireLocal(call);
+          const chat = await named(call.cwd, input.chat);
+          const projectTitle = await chosenTitle(chat.project).catch(() => undefined);
+          const projectName = projectTitle && projectTitle !== UNTITLED_PROJECT ? projectTitle : path.basename(chat.project);
+          const exported = exportChat({
+            chat: chat.summary(),
+            items: snapshotChatItems(chat),
+            projectName,
+            permission: permissionOf(chat.meta),
+            titleOf,
+            format: input.format,
+            scope: input.scope,
+            includeFolded: input.includeFolded,
+          });
+          if (input.file) {
+            const out = path.resolve(call.cwd ?? process.cwd(), expandTilde(input.file));
+            const problem = nameProblem(path.basename(out));
+            if (problem) throw new EngineError("invalid_input", `${path.basename(out)} can't be a file name; ${problem}.`);
+            await mkdir(path.dirname(out), { recursive: true });
+            await writeFile(out, exported.content, { encoding: "utf8", flag: "wx" }).catch((cause: NodeJS.ErrnoException) => {
+              if (cause.code === "EEXIST") throw new EngineError("conflict", `${out} is already there; give another name.`);
+              throw cause;
+            });
+            return {
+              text: `Exported chat ${chat.meta.id} to ${out} (${exported.format}, ${formatBytes(exported.bytes)}).`,
+              data: { file: out, format: exported.format, scope: exported.scope, filename: exported.filename, mimeType: exported.mimeType, bytes: exported.bytes, summary: exported.summary },
+              files: [out],
+            };
+          }
+          return {
+            text: exported.content,
+            data: exported,
+          };
         },
       }),
     );

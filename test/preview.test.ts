@@ -17,8 +17,9 @@ import { isConsoleError, listPlaytests, parseSteps, play, trackPageNavigations }
 import { checkDocs } from "../scripts/check-docs.ts";
 import { Previews } from "../packages/engine/src/preview/module.ts";
 import { projectArchiveFiles } from "../packages/engine/src/project/archive.ts";
-import { projectFiles } from "../packages/engine/src/project/contents.ts";
+import { isPreviewSourceFile, projectFiles } from "../packages/engine/src/project/contents.ts";
 import { chosenDesign, writeInside } from "../packages/engine/src/project/paths.ts";
+import { webBuildFresh } from "../packages/engine/src/project/web.ts";
 import { latestShot, ProjectRegistry } from "../packages/engine/src/project/registry.ts";
 import { CanvasWatch } from "../packages/engine/src/canvas/module.ts";
 import { ProjectWatch, RootWatchRegistry } from "../packages/engine/src/project/watch.ts";
@@ -72,7 +73,15 @@ describe("preview", () => {
     const { url, root } = data as { url: string; root: string };
     expect(root).toBe(game);
     expect(url).toMatch(/^http:\/\/localhost:\d+\/$/);
+    const port = new URL(url).port;
     expect(await get(url, "/")).toMatchObject({ status: 200, type: "text/html; charset=utf-8", body: '<script src="/__ohmygame/bridge.js"></script><h1>hi</h1>' });
+    // Dual-stack localhost: IPv4 loopback must answer directly, and IPv6 loopback too whenever the host supports ::1.
+    expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    const probe = createServer();
+    const hasIpv6 = await new Promise<boolean>((resolve) => {
+      probe.once("error", () => resolve(false)).listen(0, "::1", () => probe.close(() => resolve(true)));
+    });
+    if (hasIpv6) expect((await fetch(`http://[::1]:${port}/`)).status).toBe(200);
     expect(await get(url, "/src/main.js")).toMatchObject({ status: 200, type: "text/javascript; charset=utf-8" });
     expect((await get(url, "/../secret.txt")).status).toBe(404);
     expect((await get(url, "/%2e%2e/secret.txt")).status).toBe(404);
@@ -1438,35 +1447,126 @@ describe("projects", () => {
   });
 });
 
-test("preview.changed says which of a previewed game's files changed, not the engine's own", async () => {
+test("preview.changed says which of a previewed game's files changed, not the engine's own or non-game docs", async () => {
+  // Pre-create a custom-folder text file that will be designated as `design` after the watcher starts.
+  mkdirSync(path.join(game, "specs"), { recursive: true });
+  writeFileSync(path.join(game, "specs", "test-plan.txt"), "v1\n");
   await client().run("preview", {});
   const events: PreviewChangedEvent[] = [];
+  const projectEvents: ProjectChangedEvent[] = [];
   const controller = new AbortController();
   const listening = (async () => {
     try {
-      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+      for await (const event of client().events({ signal: controller.signal }) as AsyncIterable<EngineEvent>) {
+        if (event.type === "preview.changed") events.push(event.data as PreviewChangedEvent);
+        else if (event.type === "project.changed") projectEvents.push(event.data as ProjectChangedEvent);
+      }
     } catch {
       // Aborted.
     }
   })();
+  // Register ProjectWatch too so we verify doc edits still refresh Design/Code (`project.changed`) while keeping the game quiet.
+  await client().run("project_files", {});
   // macOS replays the setup's writes to a new watcher; those aren't this test's.
   await delay(600);
   events.length = 0;
+  projectEvents.length = 0;
   mkdirSync(path.join(game, ".ohmygame", "playtest"), { recursive: true });
   writeFileSync(path.join(game, ".ohmygame", "playtest", "1.png"), "x");
   mkdirSync(path.join(game, "build"), { recursive: true });
   mkdirSync(path.join(game, "out"), { recursive: true });
   writeFileSync(path.join(game, "build", "index.html"), "<h1>build</h1>");
   writeFileSync(path.join(game, "out", "index.html"), "<h1>out</h1>");
+  // Non-code docs, design notes, project settings, dotfiles, and dynamic `design` targets must not reload the game preview.
+  await client().run("file_write", { path: "docs/design.md", content: "# Game Design\n" });
+  writeFileSync(path.join(game, "docs", "playtest.txt"), "boss feels too fast\n");
+  writeFileSync(path.join(game, "README.md"), "# Readme\n");
+  mkdirSync(path.join(game, "notes"), { recursive: true });
+  writeFileSync(path.join(game, "notes", "playtest.md"), "# Playtest notes\n");
+  writeFileSync(path.join(game, "notes.txt"), "check jump height\n");
+  mkdirSync(path.join(game, ".agents", "skills", "demo"), { recursive: true });
+  writeFileSync(path.join(game, ".agents", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: demo\n---\n");
+  await client().run("project_title", { title: "Renamed Live" });
+  await client().run("project_design", { path: "specs/test-plan.txt" });
+  // Wait for ohmygame.json change to refresh the watcher's cached design path, then edit the custom design file.
+  await delay(200);
+  await client().run("file_write", { path: "specs/test-plan.txt", content: "v2\n" });
   await delay(700);
   expect(events).toEqual([]);
+  expect(projectEvents.flatMap((event) => event.files)).toContain("docs/design.md");
+  // Actual game code and runtime subfolder assets still trigger preview.changed.
+  mkdirSync(path.join(game, "data"), { recursive: true });
+  writeFileSync(path.join(game, "data", "words.txt"), "apple\n");
   writeFileSync(path.join(game, "src", "main.js"), "console.log(2)");
   writeFileSync(path.join(game, "index.html"), "<h1>bye</h1>");
   for (let tries = 0; tries < 300 && !events.length; tries++) await delay(10);
   await delay(100);
-  expect(events).toEqual([{ project: game, files: ["index.html", "src/main.js"] }]);
+  expect(events).toEqual([{ project: game, files: ["data/words.txt", "index.html", "src/main.js"] }]);
   controller.abort();
   await listening;
+});
+
+test("isPreviewSourceFile and webBuildFresh ignore non-game docs, metadata, and caches while tracking game files", async () => {
+  const caches = new Set(["Library", "Temp"]);
+  const opts = { caches, design: "specs/test-plan.txt", buildFolder: "dist" };
+  for (const ignored of [
+    "ohmygame.json",
+    "OHMYGAME.JSON",
+    "README.md",
+    "AGENTS.md",
+    "docs/design.md",
+    "DOCS\\playtest.txt",
+    "notes/playtest.md",
+    "guides/Combat.MARKDOWN",
+    "notes.txt",
+    "TODO.TXT",
+    "specs/test-plan.txt",
+    "specs\\TEST-PLAN.TXT",
+    ".ohmygame/playtest/1.png",
+    ".agents/skills/foo/SKILL.md",
+    "assets/.DS_Store",
+    "src/._main.js",
+    "sub/node_modules/pkg/index.js",
+    "dist/index.html",
+    "build/app.js",
+    "out/game.js",
+    "Library/Artifacts/blob.bin",
+    "src/main.js.1234.tmp",
+    "src/main.js.swp",
+    "builds.log",
+    "docs",
+  ]) {
+    expect(isPreviewSourceFile(ignored, opts), ignored).toBe(false);
+  }
+  for (const included of ["index.html", "src/main.js", "src\\game.ts", "assets/ship.png", "data/words.txt", "levels/level1.txt", "package.json"]) {
+    expect(isPreviewSourceFile(included, opts), included).toBe(true);
+  }
+
+  // webBuildFresh stays true when only non-game docs or ohmygame.json are newer than the build output.
+  const built = path.join(home, "fresh-docs-game");
+  mkdirSync(path.join(built, "src"), { recursive: true });
+  mkdirSync(path.join(built, "dist"), { recursive: true });
+  mkdirSync(path.join(built, "docs"), { recursive: true });
+  mkdirSync(path.join(built, "notes"), { recursive: true });
+  mkdirSync(path.join(built, "specs"), { recursive: true });
+  writeFileSync(path.join(built, "ohmygame.json"), JSON.stringify({ design: "specs/gdd.txt" }));
+  writeFileSync(path.join(built, "src", "main.js"), "console.log(1)\n");
+  writeFileSync(path.join(built, "dist", "index.html"), "<h1>built</h1>");
+  const past = new Date(Date.now() - 10_000);
+  const builtAt = new Date(Date.now() - 5_000);
+  utimesSync(path.join(built, "src", "main.js"), past, past);
+  utimesSync(path.join(built, "dist", "index.html"), builtAt, builtAt);
+  writeFileSync(path.join(built, "docs", "design.md"), "# Design\n");
+  writeFileSync(path.join(built, "docs", "notes.txt"), "playtest note\n");
+  writeFileSync(path.join(built, "README.md"), "# Readme\n");
+  writeFileSync(path.join(built, "notes", "playtest.md"), "# Notes\n");
+  writeFileSync(path.join(built, "notes.txt"), "todo\n");
+  writeFileSync(path.join(built, "specs", "gdd.txt"), "custom design\n");
+  expect(await webBuildFresh(built, { folder: path.join(built, "dist") })).toBe(true);
+
+  // Editing an actual source file or nested runtime text asset marks the build stale.
+  writeFileSync(path.join(built, "src", "main.js"), "console.log(2)\n");
+  expect(await webBuildFresh(built, { folder: path.join(built, "dist") })).toBe(false);
 });
 
 test("project.changed reports .ohmygame/media/ and game files without reloading preview, and works without a preview", async () => {

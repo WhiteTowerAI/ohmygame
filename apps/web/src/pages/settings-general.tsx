@@ -25,8 +25,9 @@ import {
   ZOOMS,
   zoomChoice,
 } from "../appearance.ts";
-import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t, wordsIn } from "../i18n.ts";
+import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
+import { HighlightList } from "../whats-new.tsx";
 import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "../ui/index.ts";
 import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
 import {
@@ -621,11 +622,11 @@ export function Network() {
             check === "checking"
               ? t("settings.network.checking")
               : check && "failed" in check
-                ? check.failed
+                ? <span className="settings-inline-error" role="alert">{check.failed}</span>
                 : done
                   ? done.reachable
                     ? t("settings.network.reached", { ms: done.ms })
-                    : t("settings.network.unreachable", { error: done.error ?? "" })
+                    : <span className="settings-inline-error" role="alert">{t("settings.network.unreachable", { error: done.error ?? "" })}</span>
                   : undefined
           }
         >
@@ -665,6 +666,8 @@ export function About() {
   const [version, setVersion] = useState<string | undefined>(() => __OMG_APP_VERSION__ || undefined);
   const [telemetry, setTelemetry] = useState<TelemetryStatus>();
   const [starHover, setStarHover] = useState(false);
+  const [preferCurrentNotes, setPreferCurrentNotes] = useState(() => new URLSearchParams(location.search).get("notes") === "1");
+  const [notesFocusNonce, setNotesFocusNonce] = useState(0);
   const changelogRef = useRef<HTMLDivElement>(null);
   const update = useUpdate();
   const updateCheck = useUpdateCheck();
@@ -698,6 +701,8 @@ export function About() {
         return;
       }
       if (params.get("notes") === "1") {
+        setPreferCurrentNotes(true);
+        setNotesFocusNonce((count) => count + 1);
         history.replaceState(null, "", location.pathname);
         requestAnimationFrame(() => changelogRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
       }
@@ -738,7 +743,7 @@ export function About() {
               : update.state === "installing"
                 ? (macDesktop ? t("update.installingMac") : (update.message ?? t("update.installing")))
                 : update.state === "error"
-                  ? `${t("update.failed")}: ${update.message}`
+                  ? <span className="settings-inline-error" role="alert">{`${t("update.failed")}: ${update.message}`}</span>
                   : idleDescription;
   const action =
     update.state === "available"
@@ -813,7 +818,12 @@ export function About() {
       </div>
       {version ? (
         <div ref={changelogRef}>
-          <ChangelogPanel currentVersion={version} availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined} />
+          <ChangelogPanel
+            currentVersion={version}
+            availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined}
+            preferCurrent={preferCurrentNotes}
+            focusNonce={notesFocusNonce}
+          />
         </div>
       ) : null}
       <Diagnostics />
@@ -863,8 +873,18 @@ function UsageDataSettings({ envDisabled }: { envDisabled: boolean }) {
 const RELEASES_URL = "https://github.com/WhiteTowerAI/ohmygame/releases";
 const SHOWN_RELEASES = 6;
 
-/** Release notes served by the engine (`omg release notes`), with curated highlights and expandable full changelog. */
-function ChangelogPanel({ currentVersion, availableVersion }: { currentVersion: string; availableVersion?: string }) {
+/** Release notes served by the engine (`omg release notes`), showing localized full changelog notes with fallback highlights. */
+function ChangelogPanel({
+  currentVersion,
+  availableVersion,
+  preferCurrent,
+  focusNonce,
+}: {
+  currentVersion: string;
+  availableVersion?: string;
+  preferCurrent?: boolean;
+  focusNonce: number;
+}) {
   const [bundle, setBundle] = useState<ReleaseNotesResult | undefined>();
   useEffect(() => {
     let live = true;
@@ -888,13 +908,14 @@ function ChangelogPanel({ currentVersion, availableVersion }: { currentVersion: 
   if (availableVersion && availableVersion !== currentVersion && !entries.some((entry) => entry.version === availableVersion)) {
     entries.unshift({ version: availableVersion, date: "", highlights: [] });
   }
-  const initialOpen = availableVersion ?? currentVersion;
+  const initialOpen = preferCurrent ? currentVersion : (availableVersion ?? currentVersion);
   const shown = entries.slice(0, SHOWN_RELEASES);
   if (!shown.some((entry) => entry.version === initialOpen)) {
     const target = entries.find((entry) => entry.version === initialOpen);
     if (target) shown.push(target);
   }
   const hasMore = Boolean(bundle?.truncated) || entries.length > shown.length;
+  const zh = language() === "zh-CN";
   return (
     <Group
       title={t("settings.about.changelog")}
@@ -906,29 +927,34 @@ function ChangelogPanel({ currentVersion, availableVersion }: { currentVersion: 
         ) : undefined
       }
     >
-      {shown.map((entry) => (
-        <Collapsible key={entry.version} title={`v${entry.version}`} meta={entry.date ? <time dateTime={entry.date}>{entry.date}</time> : undefined} defaultOpen={entry.version === initialOpen}>
-          {entry.highlights.length ? (
-            <ul className="settings-changelog-highlights">
-              {entry.highlights.map((item, index) => (
-                <li key={index}>{wordsIn(item)}</li>
-              ))}
-            </ul>
-          ) : null}
-          {entry.notes ? (
-            <div className="settings-changelog">
-              <Markdown text={entry.notes} />
-            </div>
-          ) : !entry.highlights.length ? (
-            <p className="settings-changelog settings-changelog-empty">
-              {t("settings.about.notesUnavailable")}{" "}
-              <a href={`${RELEASES_URL}/tag/v${encodeURIComponent(entry.version)}`} target="_blank" rel="noreferrer">
-                {t("settings.about.viewRelease")}
-              </a>
-            </p>
-          ) : null}
-        </Collapsible>
-      ))}
+      {shown.map((entry) => {
+        const detail = zh && entry.notesZhCN ? entry.notesZhCN : entry.notes;
+        const key = preferCurrent && entry.version === currentVersion ? `${entry.version}:${focusNonce}` : entry.version;
+        return (
+          <Collapsible
+            key={key}
+            title={`v${entry.version}`}
+            meta={entry.date ? <time dateTime={entry.date}>{entry.date}</time> : undefined}
+            defaultOpen={entry.version === initialOpen}
+          >
+            {detail ? (
+              <div className="settings-changelog">
+                <Markdown text={detail} />
+              </div>
+            ) : (
+              <>
+                <HighlightList entry={entry} className="whats-new-items settings-changelog-highlights" />
+                <p className="settings-changelog settings-changelog-empty">
+                  {t("settings.about.notesUnavailable")}{" "}
+                  <a href={`${RELEASES_URL}/tag/v${encodeURIComponent(entry.version)}`} target="_blank" rel="noreferrer">
+                    {t("settings.about.viewRelease")}
+                  </a>
+                </p>
+              </>
+            )}
+          </Collapsible>
+        );
+      })}
     </Group>
   );
 }

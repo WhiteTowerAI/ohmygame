@@ -6,7 +6,11 @@ export const MODAL_RELEASES = 3;
 export type WhatsNewPlan =
   | { kind: "none" }
   | { kind: "toast"; version: string }
-  | { kind: "modal"; version: string; releases: ReleaseNoteEntry[]; hasMore: boolean };
+  | { kind: "modal"; version: string; releases: ReleaseNoteEntry[] };
+
+function hasHighlights(release: ReleaseNoteEntry): boolean {
+  return (release.highlightItems?.length ?? 0) > 0 || release.highlights.length > 0;
+}
 
 export function resolveWhatsNewPlan(input: {
   currentVersion: string;
@@ -15,21 +19,19 @@ export function resolveWhatsNewPlan(input: {
   letterSeen: string | null;
   letterVersion: string;
   releases: ReleaseNoteEntry[];
-  truncated: boolean;
   forceShow?: boolean;
 }): WhatsNewPlan {
-  const { currentVersion, installed, lastSeenVersion, letterSeen, letterVersion, releases, truncated, forceShow } = input;
+  const { currentVersion, installed, lastSeenVersion, letterSeen, letterVersion, releases, forceShow } = input;
   if (!isReleaseVersion(currentVersion)) return { kind: "none" };
 
   if (forceShow) {
     const filtered = releases.filter((release) => compareVersion(release.version, currentVersion) <= 0);
-    const shown = filtered.slice(0, MODAL_RELEASES);
+    const shown = filtered.filter(hasHighlights).slice(0, MODAL_RELEASES);
     if (!shown.length) return { kind: "none" };
     return {
       kind: "modal",
       version: currentVersion,
       releases: shown,
-      hasMore: truncated || filtered.length > MODAL_RELEASES,
     };
   }
 
@@ -44,20 +46,20 @@ export function resolveWhatsNewPlan(input: {
     unread = releases.filter(
       (release) => compareVersion(release.version, lastSeenVersion) > 0 && compareVersion(release.version, currentVersion) <= 0,
     );
+    // Missing or stale release notes must not masquerade as a micro-hotfix or consume lastSeenVersion.
+    if (!unread.some((release) => release.version === currentVersion)) return { kind: "none" };
   } else {
     // Existing user who finished onboarding and saw the beta.6 letter: show only the current release on first rollout.
     unread = releases.filter((release) => release.version === currentVersion);
     if (!unread.length) return { kind: "none" };
   }
 
-  const shown = unread.slice(0, MODAL_RELEASES);
-  const hasMore = truncated || unread.length > MODAL_RELEASES;
-  if (shown.some((release) => release.highlights.length > 0)) {
+  const shown = unread.filter(hasHighlights).slice(0, MODAL_RELEASES);
+  if (shown.length) {
     return {
       kind: "modal",
       version: currentVersion,
       releases: shown,
-      hasMore,
     };
   }
 

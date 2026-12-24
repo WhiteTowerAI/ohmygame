@@ -12,13 +12,13 @@
 
 <p><a href="https://trendshift.io/repositories/291307?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-291307" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/291307" alt="WhiteTowerAI%2Fohmygame | Trendshift" width="250" height="55"/></a></p>
 
-<p><a href="README.md">English</a> | <b>简体中文</b> | <a href="README.ja.md">日本語</a></p>
+<p><a href="README.md">English</a> | <b>简体中文</b> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a></p>
 
 <p>
   <a href="https://ohmygame.ai/zh/">官网</a> ·
   <a href="https://ohmygame.ai/docs/">文档</a> ·
   <a href="https://ohmygame.ai/zh/community/">社区游戏</a> ·
-  <a href="CHANGELOG.md">更新日志</a>
+  <a href="CHANGELOG.zh-CN.md">更新日志</a>
 </p>
 
 <p><a href="https://ohmygame.ai/zh/"><img src="docs/assets/screenshot-zh.webp" alt="OhMyGame：左侧和 Agent 对话，右侧运行它做好的游戏" width="100%" /></a></p>

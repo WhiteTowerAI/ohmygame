@@ -14,7 +14,7 @@ import { readStored, refuseUnreadable, replaceWith, type Stored, writeStored } f
 import { unzip, unzipFile } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, type MarketSkill, withLinks } from "./market.ts";
-import { expandTilde, isInsidePath, isWithinPath, relativePath } from "../core/relative.ts";
+import { expandTilde, isInsidePath, isOsMetadata, isWithinPath, relativePath } from "../core/relative.ts";
 
 const MAX_FILES = 5_000;
 const SCRIPT_FILE = /\.(sh|py|js|mjs|cjs|ts|rb|ps1|bat)$/i;
@@ -45,12 +45,12 @@ export type Place = { scope: "global" } | { scope: "project"; root: string };
 
 export const placeFolder = (home: string, place: Place) => (place.scope === "global" ? globalSkills(home) : path.join(place.root, PROJECT_SKILLS));
 
-/** The Skill folders under `root`: each folder with a SKILL.md, not looked into further; hidden ones and node_modules skipped. */
+/** The Skill folders under `root`: each folder with a SKILL.md, not looked into further; hidden ones, OS clutter and node_modules skipped. */
 function findSkills(root: string, depth = 5): string[] {
   if (existsSync(path.join(root, "SKILL.md"))) return [root];
   if (depth === 0) return [];
   return readdirSync(root, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules" && !isOsMetadata(entry.name))
     .sort((a, b) => a.name.localeCompare(b.name))
     .flatMap((entry) => findSkills(path.join(root, entry.name), depth - 1));
 }
@@ -62,6 +62,7 @@ export function folderStats(folder: string): { files: number; size: number; scri
   let scripts = false;
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
+      if (isOsMetadata(entry)) continue;
       const full = path.join(dir, entry);
       const info = lstatSync(full);
       if (info.isSymbolicLink()) continue;
@@ -81,23 +82,26 @@ export function folderStats(folder: string): { files: number; size: number; scri
   return { files, size, scripts };
 }
 
-/** Content hash of a Skill folder (sorted relative paths + file contents), for detecting local edits before updates. */
+/** Content hash of a Skill folder (sorted POSIX relative paths + file contents), for detecting local edits before updates. */
 function hashSkillFolder(folder: string): string {
   const hash = createHash("sha256");
+  const files: { rel: string; full: string }[] = [];
   const walk = (dir: string) => {
-    for (const entry of readdirSync(dir).sort()) {
+    for (const entry of readdirSync(dir)) {
+      if (isOsMetadata(entry)) continue;
       const full = path.join(dir, entry);
       const info = lstatSync(full);
       if (info.isSymbolicLink()) continue;
       if (info.isDirectory()) walk(full);
-      else {
-        hash.update(`${relativePath(folder, full)}\0`);
-        hash.update(readFileSync(full));
-        hash.update("\0");
-      }
+      else if (info.isFile()) files.push({ rel: relativePath(folder, full), full });
     }
   };
   walk(folder);
+  for (const file of files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
+    hash.update(`${file.rel}\0`);
+    hash.update(readFileSync(file.full));
+    hash.update("\0");
+  }
   return hash.digest("hex");
 }
 
@@ -123,6 +127,7 @@ function checkFolder(folder: string, name: string, boundary?: string): boolean {
     throw new EngineError("invalid_input", `${name} escapes its source folder`);
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
+      if (isOsMetadata(entry)) continue;
       const full = path.join(dir, entry);
       const info = lstatSync(full);
       if (info.isSymbolicLink() || (!info.isFile() && !info.isDirectory()))
@@ -189,7 +194,7 @@ async function fromGitHub(owner: string, repo: string, ref: string | undefined, 
   mkdirSync(out);
   await extractTarGz(archive, out, { label: `${owner}/${repo}`, maxEntries: MAX_FILES * 2, maxBytes: MAX_SKILL_BYTES * 5 });
   const realOut = realpathSync(out);
-  const top = readdirSync(realOut, { withFileTypes: true });
+  const top = readdirSync(realOut, { withFileTypes: true }).filter((entry) => !isOsMetadata(entry.name));
   let root = top.length === 1 && top[0]!.isDirectory() ? path.join(realOut, top[0]!.name) : realOut;
   if (sub) {
     root = path.join(root, sub);
@@ -480,7 +485,7 @@ export async function install(home: string, place: Place, staged: Staged, skills
     // Copied beside it first, so a Skill is either the old one or the whole new one. Not with cpSync: on Windows it
     // writes a name outside the ANSI code page (a project under `中文`) mangled, beside the project.
     const temporary = path.join(folder, `.ohmygame-staging-${randomBytes(4).toString("hex")}`);
-    await cp(skill.folder, temporary, { recursive: true });
+    await cp(skill.folder, temporary, { recursive: true, filter: (from) => from === skill.folder || !isOsMetadata(path.basename(from)) });
     if (!skill.id && !readSkill(temporary)) ensureSkillName(path.join(temporary, "SKILL.md"), skill.name);
     const installedFolder = path.join(folder, skill.name);
     rmSync(installedFolder, { recursive: true, force: true });

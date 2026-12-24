@@ -8,10 +8,10 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
+import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
 import { EngineError, fileProblem } from "../core/errors.ts";
 import { normalizeProxyUrl, proxyInUse } from "../core/network.ts";
-import { inheritedPath, refreshUserPath } from "../core/process.ts";
+import { abortError, inheritedPath, refreshUserPath } from "../core/process.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { disabledProviderOwners, providerKeys } from "../providers/module.ts";
 import { KeepAwake } from "../core/keep-awake.ts";
@@ -21,6 +21,7 @@ import { chosenSkillSync, PROJECT_FILE, projectFileText } from "../project/paths
 import { activeProjectPlugins, builtinSkill, parseFrontMatter, PROJECT_SKILLS, readSkill, sessionSkills, studioSkillFolders } from "../skills/library.ts";
 import { stagingFolder } from "../skills/module.ts";
 import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashes, pruneUnreferencedObjects, saveCheckpoint, snapshot, type Snapshot, type SnapshotResult } from "./checkpoints.ts";
+import { invalidatePluginAgents } from "./agents.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
 import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChatSummaries, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
@@ -32,6 +33,8 @@ import { installedPlugins, MANIFEST, words, wordsIn } from "../plugins/manifest.
 
 /** Context notice delivered to the agent on the turn after an explicit user stop (never shown as visible user text). */
 export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped by the user before finishing.]";
+/** Coalescing interval for ephemeral `chat.helper` SSE progress updates per helper tool item. */
+const HELPER_PROGRESS_THROTTLE_MS = 250;
 
 export const SKILL_LAB_PANEL = "ohmygame/skill-lab";
 export const SKILL_LAB_BASELINE_PANEL = "ohmygame/skill-lab-baseline";
@@ -176,6 +179,14 @@ interface Turn {
   unsaved?: boolean;
   /** Active transient retry notice (held in memory & SSE only, never written to `.jsonl`). */
   retrying?: { id: string; key: string };
+  /** Ephemeral live progress for running helper tool items (held in memory & SSE only, never written to `.jsonl`). */
+  helperProgress: Map<string, ChatHelperProgress>;
+  /** Coalesced publish timers for `chat.helper` SSE events, keyed by tool item id. */
+  helperTimers: Map<string, NodeJS.Timeout>;
+  /** Last SSE publish timestamp (epoch ms) per helper tool item id. */
+  helperLastSent: Map<string, number>;
+  /** Latest queued `chat.helper` payload waiting for the throttle window, keyed by tool item id. */
+  helperPending: Map<string, ChatHelperProgress | null>;
   /** Number of transient retry events reported by the driver during this turn. */
   retries: number;
   progress(message: string): void;
@@ -268,7 +279,7 @@ export class Chats {
   readonly #stopForceMs: number;
   readonly #context: ChatContext;
   readonly #chats = new Map<string, Chat>();
-  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[] }>();
+  readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
   readonly #limits = new Map<string, AgentLimit[]>();
@@ -307,6 +318,8 @@ export class Chats {
         return;
       }
       if (event.type === "plugin.changed") {
+        invalidatePluginAgents(this.#context.home);
+        this.#evictPluginAgents();
         if ((event.data as { startup?: boolean }).startup) return;
         this.#lastPlugins = this.#pluginInstructions();
         this.#clearCommands();
@@ -351,11 +364,28 @@ export class Chats {
     }
   }
 
+  /** Drops cached discovery/auth/model/limit state for plugin-contributed agents after a plugin install, removal, or reload. */
+  #evictPluginAgents(): void {
+    const isPluginAgent = (agent: string) => !(agent in this.#builtIn);
+    for (const agent of this.#installed.keys()) if (isPluginAgent(agent)) this.#installed.delete(agent);
+    for (const agent of this.#auth.keys()) if (isPluginAgent(agent)) this.#auth.delete(agent);
+    for (const agent of this.#asking.keys()) if (isPluginAgent(agent)) this.#asking.delete(agent);
+    for (const [agent, entry] of this.#models.entries()) {
+      if (!isPluginAgent(agent)) continue;
+      entry.controller?.abort();
+      this.#models.delete(agent);
+    }
+    for (const agent of this.#limits.keys()) if (isPluginAgent(agent)) this.#limits.delete(agent);
+    for (const agent of this.#limitsAt.keys()) if (isPluginAgent(agent)) this.#limitsAt.delete(agent);
+    for (const agent of this.#limitsAsked.keys()) if (isPluginAgent(agent)) this.#limitsAsked.delete(agent);
+  }
+
   /** An agent's program changed: drop its cached auth, models, limits and commands, and restart its processes. */
   programChanged(agent: string): void {
     this.#installed.delete(agent);
     this.#auth.delete(agent);
     this.#asking.delete(agent);
+    this.#models.get(agent)?.controller?.abort();
     this.#models.delete(agent);
     this.#limits.delete(agent);
     this.#limitsAt.delete(agent);
@@ -404,7 +434,8 @@ export class Chats {
     const known = this.#installed.get(agent);
     const pathNow = inheritedPath();
     if (!again && known && known.path === pathNow && Date.now() - known.at < 2_000) return known.value;
-    const value = this.#drivers[agent]?.installed?.() ?? true;
+    const driver = this.#drivers[agent];
+    const value = driver ? (driver.installed?.() ?? true) : false;
     this.#installed.set(agent, { at: Date.now(), path: pathNow, value });
     return value;
   }
@@ -419,7 +450,10 @@ export class Chats {
    */
   async auth(agent: string): Promise<import("./driver.ts").AgentAuth | undefined> {
     const driver = this.#drivers[agent];
-    if (!driver?.auth) return undefined;
+    if (!driver?.auth) {
+      const recorded = this.#auth.get(agent)?.value;
+      return recorded?.signedIn === false ? recorded : undefined;
+    }
     if (!this.installed(agent)) {
       await refreshUserPath();
       if (!this.installed(agent, true)) return undefined;
@@ -487,7 +521,15 @@ export class Chats {
    * project and nothing kept: a plugin's `ai_answer`.
    */
   async answerOnce(prompt: string, options: { agent?: string; signal: AbortSignal }): Promise<{ agent: string; text: string }> {
-    const agent = options.agent ?? this.defaultAgent;
+    let agent = options.agent ?? this.defaultAgent;
+    if (!options.agent && (!agent || !this.#drivers[agent]?.answer)) {
+      const hidden = this.hidden;
+      const shown = this.agents.filter((each) => !hidden.has(each) && this.#drivers[each]?.answer);
+      const order = [...shown.filter((each) => each !== "pi"), ...shown.filter((each) => each === "pi")];
+      const pick = (list: string[]) => list.find((each) => this.installed(each) && !this.signedOut(each)) ?? list.find((each) => this.installed(each));
+      const fallback = pick(order) ?? pick(this.agents.filter((each) => hidden.has(each) && this.#drivers[each]?.answer));
+      if (fallback) agent = fallback;
+    }
     const driver = this.#driver(agent);
     if (!driver.answer) {
       const can = this.agents.filter((each) => this.#drivers[each]?.answer && this.installed(each)).map((each) => this.#drivers[each]!.title);
@@ -735,15 +777,24 @@ export class Chats {
   }
 
   /** The agent's models, asked once in a while: listing starts the agent's program. Hidden models and disabled providers are omitted unless `all` is true; `refresh` bypasses the cache. */
-  async models(agent: string, all = false, refresh = false): Promise<ChatModel[]> {
+  async models(agent: string, all = false, refresh = false, signal?: AbortSignal): Promise<ChatModel[]> {
+    if (signal?.aborted) throw abortError(signal);
     const driver = this.#driver(agent);
     const previous = this.#models.get(agent);
     let known = previous;
+    const dropFailed = (entry: NonNullable<typeof known>) => {
+      if (this.#models.get(agent) !== entry) return;
+      if (entry.resolved) this.#models.set(agent, { at: 0, models: Promise.resolve(entry.resolved), resolved: entry.resolved });
+      else this.#models.delete(agent);
+    };
     if (refresh || !known || Date.now() - known.at >= MODELS_TTL_MS) {
-      const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() } });
-      const entry: { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[] } = {
+      const controller = new AbortController();
+      const models = driver.models({ cwd: this.#context.home, env: { OMG_HOME: this.#context.home, ...agentPath() }, signal: controller.signal });
+      const entry: { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number } = {
         at: Date.now(),
         models,
+        controller,
+        waiters: 0,
         ...(previous?.resolved ? { resolved: previous.resolved } : {}),
       };
       known = entry;
@@ -752,16 +803,47 @@ export class Chats {
       models.then(
         (list) => {
           entry.resolved = list;
+          entry.controller = undefined;
+          // Listing succeeded: clear any stale runtime signed-out flag on drivers without a dedicated auth probe.
+          if (!driver.auth && this.#auth.get(agent)?.value?.signedIn === false) this.#auth.delete(agent);
         },
         () => {
-          if (this.#models.get(agent) === entry) {
-            if (previous?.resolved) this.#models.set(agent, { at: 0, models: Promise.resolve(previous.resolved), resolved: previous.resolved });
-            else this.#models.delete(agent);
-          }
+          entry.controller = undefined;
+          dropFailed(entry);
         },
       );
     }
-    return this.#visibleModels(driver, await known.models, all);
+    if (!known.controller) return this.#visibleModels(driver, await known.models, all);
+    known.waiters = (known.waiters ?? 0) + 1;
+    let decremented = false;
+    const release = () => {
+      if (decremented) return;
+      decremented = true;
+      known.waiters = Math.max(0, (known.waiters ?? 1) - 1);
+    };
+    let onAbort: (() => void) | undefined;
+    try {
+      const list = signal
+        ? await Promise.race([
+            known.models,
+            new Promise<never>((_resolve, reject) => {
+              onAbort = () => {
+                release();
+                if ((known.waiters ?? 0) === 0 && known.controller) {
+                  known.controller.abort();
+                  dropFailed(known);
+                }
+                reject(abortError(signal));
+              };
+              signal.addEventListener("abort", onAbort, { once: true });
+            }),
+          ])
+        : await known.models;
+      return this.#visibleModels(driver, list, all);
+    } finally {
+      if (onAbort && signal) signal.removeEventListener("abort", onAbort);
+      release();
+    }
   }
 
   /** Models last listed for `agent`, without spawning its program (stale entries still apply). */
@@ -954,10 +1036,15 @@ export class Chats {
         pendingFiles: [],
         fileHashes: new Map(),
         mediaItems: new Set(),
+        helperProgress: new Map(),
+        helperTimers: new Map(),
+        helperLastSent: new Map(),
+        helperPending: new Map(),
         retries: 0,
         progress,
         done: (error) => {
           clearTimeout(chat.turn?.stopTimer);
+          this.#clearAllHelperProgress(chat);
           chat.turn = undefined;
           resolve({ items: [...items.values()], ...(error ? { error } : {}) });
         },
@@ -1080,7 +1167,7 @@ export class Chats {
           if (go === true) resolve(undefined);
           // Wrapped: a promise resolved with a promise would wait for it.
           else if (go) resolve({ into: go });
-          else reject(new EngineError("failed", "Taken out of the queue before it was sent."));
+          else reject(new EngineError("failed", "Taken out of the queue before it was sent.", { reason: "unqueued" }));
         },
       };
       const cancel = () => {
@@ -2000,22 +2087,34 @@ export class Chats {
         chat.turn.retries++;
         this.#flush(chat);
         const id = ours(item);
-        const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: message, about: "retrying" };
+        const safe = redactDiagnosticText(message, 500, activeProxySecrets(activeProxyRaw())) ?? message;
+        const note: ChatItem = { id, at: chat.items.get(id)?.at ?? now(), kind: "note", text: safe, about: "retrying" };
         chat.turn.retrying = { id, key: item };
         // Transient notice: emitted on SSE and held in memory while retrying, never written to `.jsonl`.
         this.#publishItem(chat, this.#remember(chat, note));
-        chat.turn.progress(oneLine(message, 80));
+        chat.turn.progress(oneLine(safe, 80));
       },
       tool: (item, title, status, detail, step) => {
         if (!live()) return;
         const id = ours(item);
         const existing = chat.items.get(id);
-        // Once a non-generation tool has settled, a late or reordered `running` tick must never resurrect it or clear its detail.
-        if (existing?.kind === "tool" && !existing.generation && existing.status !== "running" && status === "running") return;
+        const upgradingLaunchHelper =
+          existing?.kind === "tool" &&
+          existing.step?.action === "helper" &&
+          (existing.step.helper?.mode === "launch" || existing.step.name === "start") &&
+          step?.action === "helper" &&
+          step.helper?.mode === "tracked";
+        // Once a non-generation tool has settled, a late or reordered `running` tick must never resurrect it or clear its detail,
+        // except when a launch-only background helper upgrades into a tracked lifecycle (`task_started`).
+        if (existing?.kind === "tool" && !existing.generation && existing.status !== "running" && status === "running" && !upgradingLaunchHelper) return;
+        // Never let a trailing `done` update downgrade an already-confirmed failure on a non-generation tool.
+        if (existing?.kind === "tool" && !existing.generation && existing.status === "failed" && status === "done") return;
         const late = Boolean(existing && (!chat.turn || !chat.turn.items.has(id)));
         if (!late && status === "running" && chat.turn && !chat.turn.toolStarted.has(id)) chat.turn.toolStarted.set(id, Date.now());
         const started = !late ? chat.turn?.toolStarted.get(id) : undefined;
         if (!late && status !== "running") chat.turn?.toolStarted.delete(id);
+        const liveHelper = !late ? chat.turn?.helperProgress.get(id) : undefined;
+        if (!late && status !== "running" && liveHelper) this.#publishHelperProgress(chat, id, null, true);
         const cleanDetail = detail ? stripEncodedMedia(detail) : undefined;
         const receipt = status !== "running" && cleanDetail && generationReceipt(step, cleanDetail);
         const job = receipt && this.#generationJob(chat, receipt);
@@ -2028,7 +2127,9 @@ export class Chats {
             : [];
         const viewed = !late && !job && status === "done" ? readImageFiles(chat.project, step) : [];
         const merged = uniqueLimited([...prevFiles, ...pending, ...produced, ...viewed], MAX_STEP_MEDIA);
-        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(cleanDetail ? { detail: shortened(cleanDetail) } : {}), ...(step ? { step } : {}), ...(merged.length ? { files: merged } : {}) };
+        const persistedDetail = cleanDetail ? shortened(cleanDetail) : existing?.kind === "tool" ? existing.detail : undefined;
+        const resolvedStep = this.#enrichHelperStep(step, existing?.kind === "tool" ? existing.step : undefined, status, liveHelper?.steps);
+        const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(persistedDetail ? { detail: persistedDetail } : {}), ...(resolvedStep ? { step: resolvedStep } : {}), ...(merged.length ? { files: merged } : {}) };
         const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
         const shouldReconcile = !late && (Boolean(tool.files?.length) || (status !== "running" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0));
         const changed = shouldReconcile ? (this.#reconcileTurnMedia(chat, tool) ?? tool) : tool;
@@ -2055,6 +2156,20 @@ export class Chats {
         this.#save(chat, changed);
         if (!late) chat.turn?.progress(title);
       },
+      helperProgress: (item, progress) => {
+        if (!live() || !chat.turn) return;
+        const id = ours(item);
+        const existing = chat.items.get(id);
+        if (progress === null) {
+          if (chat.turn.helperProgress.has(id) || chat.turn.helperPending.has(id)) {
+            this.#publishHelperProgress(chat, id, null, true);
+          }
+          return;
+        }
+        if (existing?.kind !== "tool" || existing.status !== "running") return;
+        this.#publishHelperProgress(chat, id, progress);
+        if (progress.activityTitle) chat.turn.progress(oneLine(`${existing.title} · ${progress.activityTitle}`, 100));
+      },
       confirm: (request) => (live() ? this.ask(chat, request) : Promise.resolve("no")),
       questions: (questions, options) => (live() ? this.askQuestions(chat, questions, options) : Promise.resolve(undefined)),
       ended: (outcome) => {
@@ -2062,7 +2177,7 @@ export class Chats {
         this.#clearRetrying(chat);
         this.#flush(chat);
         this.#closeQuestions(chat);
-        this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done");
+        this.#finishRunningTools(chat, outcome.stopped || outcome.error ? "failed" : "done", Boolean(outcome.stopped));
         this.#reconcileTurnMedia(chat);
         if (outcome.stopped && !chat.closing) {
           this.#add(chat, { kind: "note", text: "Stopped.", about: "stopped" });
@@ -2085,7 +2200,13 @@ export class Chats {
           });
         }
         // Known at once, not at the next minute's asking: the composer says how to sign in.
-        if (outcome.signedOut) this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
+        if (outcome.signedOut) {
+          this.#auth.set(chat.meta.agent, { at: Date.now(), value: { signedIn: false } });
+          chat.restart = true;
+        } else if (!outcome.error && !outcome.stopped && !this.#drivers[chat.meta.agent]?.auth && this.#auth.get(chat.meta.agent)?.value?.signedIn === false) {
+          this.#auth.delete(chat.meta.agent);
+        }
+        if (outcome.error && !chat.meta.session) chat.restart = true;
         if (outcome.usage) this.#add(chat, { kind: "usage", usage: outcome.usage, agent: chat.meta.agent, ...(chat.meta.model ? { model: chat.meta.model } : {}) });
         if (chat.turn?.user && chat.turn.mark && chat.meta.session) this.#point(chat, { item: chat.turn.user, session: chat.meta.session, mark: chat.turn.mark });
         if (pendingRestore && outcome.error && MISSING_SESSION.test(outcome.error)) {
@@ -2283,12 +2404,127 @@ export class Chats {
   }
 
   /** Agent tools end with the turn. A generation with a job id settles independently. */
-  #finishRunningTools(chat: Chat, status: "done" | "failed"): void {
+  #finishRunningTools(chat: Chat, status: "done" | "failed", stopped = false): void {
     const scope = chat.turn ? [...chat.turn.items.values()] : [...chat.items.values()];
     for (const item of scope) {
       if (item.kind === "tool" && item.status === "running" && !item.generation) {
+        const observedSteps = chat.turn?.helperProgress.get(item.id)?.steps;
+        if (chat.turn?.helperProgress.has(item.id) || chat.turn?.helperPending.has(item.id)) {
+          this.#publishHelperProgress(chat, item.id, null, true);
+        }
+        if (item.step?.action === "helper") {
+          const isLaunch = item.step.helper?.mode === "launch" || item.step.name === "start";
+          // A parent turn ending without a terminal signal from a tracked helper must not fabricate confirmed completion.
+          const outcome: ChatHelperMeta["outcome"] | undefined = stopped
+            ? "interrupted"
+            : status === "failed"
+              ? "failed"
+              : isLaunch
+                ? undefined
+                : "unknown";
+          const helper: ChatHelperMeta = {
+            ...(item.step.helper ?? { mode: isLaunch ? "launch" : "tracked" }),
+            mode: isLaunch ? "launch" : "tracked",
+            ...(outcome ? { outcome } : {}),
+            ...(observedSteps && !item.step.helper?.steps ? { steps: observedSteps } : {}),
+            finishedAt: item.step.helper?.finishedAt ?? now(),
+          };
+          this.#save(chat, { ...item, status, step: { ...item.step, helper } });
+          continue;
+        }
         this.#save(chat, { ...item, status });
       }
+    }
+  }
+
+  /** Preserves durable helper metadata (`role`, `mode`, `steps`, `finishedAt`) across tool updates without writing live ticks to `.jsonl`. */
+  #enrichHelperStep(
+    step: ChatStep | undefined,
+    existingStep: ChatStep | undefined,
+    status: "running" | "done" | "failed",
+    observedSteps?: number,
+  ): ChatStep | undefined {
+    const base = step ?? existingStep;
+    if (!base || base.action !== "helper") return base;
+    const prevMeta = existingStep?.action === "helper" ? existingStep.helper : undefined;
+    const nextMeta = step?.action === "helper" ? step.helper : undefined;
+    const mode: ChatHelperMeta["mode"] = nextMeta?.mode ?? prevMeta?.mode ?? (base.name === "start" ? "launch" : "tracked");
+    const role = nextMeta?.role ?? prevMeta?.role;
+    const steps = nextMeta?.steps ?? (observedSteps && observedSteps > 0 ? observedSteps : prevMeta?.steps);
+    const outcome =
+      nextMeta?.outcome ??
+      prevMeta?.outcome ??
+      (status === "failed" ? "failed" : status === "done" && mode === "tracked" ? "completed" : undefined);
+    const finishedAt =
+      status !== "running" && mode === "tracked"
+        ? (nextMeta?.finishedAt ?? prevMeta?.finishedAt ?? now())
+        : (nextMeta?.finishedAt ?? prevMeta?.finishedAt);
+    if (!nextMeta && !prevMeta && status === "running" && !observedSteps) return base;
+    return {
+      ...base,
+      helper: {
+        mode,
+        ...(role ? { role } : {}),
+        ...(outcome ? { outcome } : {}),
+        ...(steps ? { steps } : {}),
+        ...(finishedAt ? { finishedAt } : {}),
+      },
+    };
+  }
+
+  /** Publishes coalesced ephemeral `chat.helper` progress updates without writing to `.jsonl`. */
+  #publishHelperProgress(chat: Chat, id: string, progress: ChatHelperProgress | null, immediate = false): void {
+    const turn = chat.turn;
+    if (!turn) return;
+    if (progress === null) {
+      const timer = turn.helperTimers.get(id);
+      if (timer) clearTimeout(timer);
+      turn.helperTimers.delete(id);
+      turn.helperPending.delete(id);
+      turn.helperLastSent.delete(id);
+      turn.helperProgress.delete(id);
+      this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: null } satisfies ChatHelperEvent);
+      return;
+    }
+    turn.helperProgress.set(id, progress);
+    const ts = Date.now();
+    const last = turn.helperLastSent.get(id) ?? 0;
+    const remaining = HELPER_PROGRESS_THROTTLE_MS - (ts - last);
+    if (immediate || last === 0 || remaining <= 0) {
+      const timer = turn.helperTimers.get(id);
+      if (timer) clearTimeout(timer);
+      turn.helperTimers.delete(id);
+      turn.helperPending.delete(id);
+      turn.helperLastSent.set(id, ts);
+      this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress } satisfies ChatHelperEvent);
+      return;
+    }
+    turn.helperPending.set(id, progress);
+    if (!turn.helperTimers.has(id)) {
+      const timer = setTimeout(() => {
+        turn.helperTimers.delete(id);
+        const queued = turn.helperPending.get(id);
+        turn.helperPending.delete(id);
+        if (queued === undefined || chat.turn !== turn) return;
+        turn.helperLastSent.set(id, Date.now());
+        this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: queued } satisfies ChatHelperEvent);
+      }, remaining);
+      timer.unref();
+      turn.helperTimers.set(id, timer);
+    }
+  }
+
+  #clearAllHelperProgress(chat: Chat): void {
+    const turn = chat.turn;
+    if (!turn) return;
+    for (const timer of turn.helperTimers.values()) clearTimeout(timer);
+    turn.helperTimers.clear();
+    turn.helperPending.clear();
+    turn.helperLastSent.clear();
+    const ids = [...turn.helperProgress.keys()];
+    turn.helperProgress.clear();
+    for (const id of ids) {
+      this.#context.publish("chat.helper", { chat: chat.meta.id, project: chat.project, item: id, progress: null } satisfies ChatHelperEvent);
     }
   }
 
