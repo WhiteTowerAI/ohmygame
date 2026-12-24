@@ -17,9 +17,10 @@ const CLI_NAMES: [&str; 2] = ["omg", "ohmygame"];
 static RESTART: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 /// Relaunches the updated bundle at the exact path this process came from (including external APFS volumes).
-pub fn restart_on_exit(app: &AppHandle) {
+/// Returns `true` when a relaunch was scheduled (so callers skip exit-time engine stops).
+pub fn restart_on_exit(app: &AppHandle) -> bool {
     let Some(exe) = RESTART.lock().expect("restart lock").take() else {
-        return;
+        return false;
     };
     tauri_plugin_single_instance::destroy(app);
     // Relaunch the exact bundle that changed, in its own process group, with the current environment
@@ -35,6 +36,7 @@ pub fn restart_on_exit(app: &AppHandle) {
     {
         eprintln!("Could not reopen OhMyGame: {err}");
     }
+    true
 }
 
 /// Schedules a clean relaunch of the current bundle executable and exits this shell so `restart_on_exit` spawns it.
@@ -136,7 +138,7 @@ pub fn check_engine() -> Result<(), super::StartupError> {
         return Ok(());
     }
     if can_auto_stop_engine(&status, &node, bundled_version)
-        && (super::run_omg(&["stop", "--no-start"]).is_ok() || super::run_omg(&["status", "--no-start"]).is_err())
+        && (super::stop_engine_for_maintenance() || super::run_omg(&["status", "--no-start"]).is_err())
     {
         return Ok(());
     }

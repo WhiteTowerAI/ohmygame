@@ -1,4 +1,4 @@
-import type { UpdateActivityStatus, UpdateCheckStatus } from "@omg/protocol";
+import type { UpdateActivityStatus, UpdateCheckStatus, UpdateFailureStatus } from "@omg/protocol";
 import { useEffect, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
 import { inShell, macWindow, shellInvoke } from "./appearance.ts";
@@ -50,6 +50,7 @@ async function read(force = false): Promise<string | undefined> {
         updateDownloaded?: string;
         updateCheck?: UpdateCheckStatus;
         updateActivity?: UpdateActivityStatus;
+        updateFailure?: UpdateFailureStatus;
       }
     | undefined;
   if (!status?.engineVersion) return undefined;
@@ -59,8 +60,14 @@ async function read(force = false): Promise<string | undefined> {
     reloadUpdatedApp();
     return status.engineVersion;
   }
-  // A failure stays until tried again or re-checked from Settings › About.
-  if (running || (!force && update.state === "error")) {
+  if (running) {
+    // Adopt structured server phases (downloading %, verifying, waiting, installing) while keeping our optimistic placeholder until activity starts.
+    if (status.updateActivity) set(resolveUpdateState(status));
+    else notify();
+    return status.engineVersion;
+  }
+  // A user-triggered failure stays until tried again or re-checked from Settings › About.
+  if (!force && update.state === "error" && !update.background) {
     notify();
     return status.engineVersion;
   }
@@ -72,30 +79,11 @@ function watch(): void {
   if (watching || !isLocal()) return;
   watching = true;
   void read();
-  // An update run from here or from the command line: its download shows its share done, the rest what it does now.
+  // An update run from here, the command line, or background auto-update reports structured phases via `update.changed`.
   onEvents((event) => {
-    // The periodic check found one, or one was downloaded or put in place.
     if (event.type === "update.changed") return void read();
-    const data = event.data as { entry?: string; progress?: { message: string; fraction?: number } };
-    if (data.entry !== "update") return;
-    if (event.type === "job.progress" && data.progress) {
-      const msg = data.progress.message;
-      const version = "version" in update ? update.version : undefined;
-      if (data.progress.fraction !== undefined) {
-        set({ state: "downloading", percent: Math.round(data.progress.fraction * 100), ...(version ? { version } : {}) });
-      } else if (/^Downloading\b/i.test(msg)) {
-        set({ state: "downloading", ...(version ? { version } : {}) });
-      } else if (/^Verifying\b/i.test(msg)) {
-        set({ state: "verifying", ...(version ? { version } : {}) });
-      } else {
-        const waitingMatch = /^Waiting for (\d+)/i.exec(msg);
-        if (waitingMatch) {
-          set({ state: "waiting", count: Number(waitingMatch[1]) || 1, ...(version ? { version } : {}) });
-        } else {
-          set({ state: "installing", message: msg, ...(version ? { version } : {}) });
-        }
-      }
-    } else if (event.type === "job.finished" && !running) void read();
+    const data = event.data as { entry?: string };
+    if (data.entry === "update" && event.type === "job.finished" && !running) void read();
   });
   onResync(() => void read());
 }
@@ -110,8 +98,9 @@ async function run(download: boolean, targetVersion?: string): Promise<void> {
     running = "";
     set({ state: "error", message, download, ...(reason ? { reason } : {}), ...(pinned ? { version: pinned } : {}) });
   };
+  let result: { data?: unknown };
   try {
-    await engine.run("update", {
+    result = await engine.run("update", {
       ...(download ? { download: true } : {}),
       ...(pinned ? { expectedVersion: pinned } : {}),
     });
@@ -132,16 +121,29 @@ async function run(download: boolean, targetVersion?: string): Promise<void> {
     failed(localized ?? (cause instanceof Error ? cause.message : String(cause)), reason);
     return;
   }
-  if (download) {
+  const updated = (result.data as { updated?: boolean } | undefined)?.updated;
+  if (download || updated === false) {
     running = "";
     await read(true);
     return;
   }
   // The engine stops and starts again with the new omg; `read` loads the page again once it answers with it.
+  // If the new engine had to pick another port on desktop, ask the shell to reconnect once the swap window has passed.
+  let missing = 0;
+  let nudgedShell = false;
   for (let tries = 0; tries < 120; tries++) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     const current = await read();
     if (relaunching || (current && current !== known)) return;
+    if (!current) {
+      missing++;
+      if (!nudgedShell && missing >= 12 && inShell()) {
+        nudgedShell = true;
+        void shellInvoke("ensure_engine").catch(() => {});
+      }
+    } else {
+      missing = 0;
+    }
   }
   failed(t("update.noRestart"));
 }
@@ -179,10 +181,12 @@ export function useUpdateCheck(): UpdateCheckStatus | undefined {
   );
 }
 
-/** The sidebar's accent dot beside the account: it opens to its name on hover, and fills while it downloads. */
+/** The sidebar's accent dot beside the account: icon-only at rest, opening to its short label on hover. */
 export function UpdatePill() {
   const update = useUpdate();
   if (update.state === "none") return null;
+  // Keep silent background auto-downloads and background failures out of the sidebar; Settings › About shows details.
+  if ((update.state === "downloading" || update.state === "verifying" || update.state === "error") && update.background) return null;
   if (update.state === "downloading") {
     if (update.percent === undefined) {
       return (

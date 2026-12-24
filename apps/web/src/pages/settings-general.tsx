@@ -203,7 +203,7 @@ export function General() {
             </Row>
           ) : null}
           <Row title={t("settings.general.autoUpdate")} description={t("settings.general.autoUpdateHint")}>
-            <Switch checked={config.value("update.auto") === "on"} label={t("settings.general.autoUpdate")} onChange={(on) => void config.change("update.auto", on ? "on" : "")} />
+            <Switch checked={config.value("update.auto") !== "off"} label={t("settings.general.autoUpdate")} onChange={(on) => void config.change("update.auto", on ? "" : "off")} />
           </Row>
         </Group>
       ) : null}
@@ -795,7 +795,7 @@ export function About() {
           </div>
           {version ? (
             <Row title={t("settings.updates")} description={description}>
-              {update.state === "error" && update.reason !== "update_translocated" && update.reason !== "update_read_only" ? (
+              {update.state === "error" && (!update.reason || update.reason === "unavailable") ? (
                 <Button size="sm" variant="ghost" onClick={() => navigate("/settings/network")}>
                   {t("settings.about.networkSettings")}
                 </Button>

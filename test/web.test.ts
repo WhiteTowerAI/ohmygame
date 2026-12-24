@@ -3076,9 +3076,24 @@ test("resolveUpdateState never masks a newer available release with an older dow
   expect(resolveUpdateState({ updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0" } })).toEqual({ state: "downloading", version: "0.3.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42 } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42, background: true } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0", background: true });
   expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0" } })).toEqual({ state: "verifying", version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0", background: true } })).toEqual({ state: "verifying", version: "0.3.0", background: true });
   expect(resolveUpdateState({ updateActivity: { phase: "waiting", targetVersion: "0.3.0", waitingFor: 2 } })).toEqual({ state: "waiting", count: 2, version: "0.3.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "installing", targetVersion: "0.3.0" } })).toEqual({ state: "installing", version: "0.3.0" });
+  expect(
+    resolveUpdateState({
+      updateAvailable: "0.3.0",
+      updateFailure: { phase: "download", version: "0.3.0", reason: "disk_full", message: "Not enough disk space.", at: 1 },
+    }),
+  ).toEqual({ state: "error", message: "Not enough disk space.", download: true, reason: "disk_full", version: "0.3.0", background: true });
+  expect(
+    resolveUpdateState({
+      updateAvailable: "0.3.0",
+      updateDownloaded: "0.3.0",
+      updateFailure: { phase: "install", version: "0.3.0", reason: "install_incomplete", message: "Did not finish.", at: 1 },
+    }),
+  ).toEqual({ state: "error", message: "Did not finish.", download: false, reason: "install_incomplete", version: "0.3.0", background: true });
 });
 
 test("resolveWhatsNewPlan handles upgrades, multi-version jumps, mixed hotfixes, missing notes, downgrades, and beta.6 coexistence", () => {
@@ -3245,8 +3260,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       publisherHandle: (publisher: string) => string;
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
     }>("../apps/web/src/pages/skill-discover.tsx");
-    const { matchesPluginQuery } = await loadTsx<{
+    const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
+      withOfficialAlternatives: (installed: Record<string, unknown>[], market: Record<string, unknown>[]) => Record<string, unknown>[];
     }>("../apps/web/src/pages/plugins.tsx");
 
     // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
@@ -3335,6 +3351,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    const folder = { name: "pixel-forge", version: "0.1.0", source: "/local/pixel-forge" };
+    const official = { name: folder.name, id: "ohmygame/pixel-forge", version: "0.1.5" };
+    expect(withOfficialAlternatives([folder], [plugin, official])).toEqual([{ ...folder, officialAlternative: official }]);
+    expect(withOfficialAlternatives([folder], [plugin])).toEqual([folder]);
+    for (const other of [{ ...folder, dev: true }, { ...folder, builtIn: true }, { ...folder, source: folder.name }, { ...folder, source: plugin.source }, { ...folder, source: "alice/pixel-forge" }])
+      expect(withOfficialAlternatives([other], [official])).toEqual([other]);
 
     // Assets panel pure helpers: sort parsing & persisted choices, stable tie-breakers, source classification, and time-range filtering.
     type AssetLike = { path: string; size: number; modifiedAt: string; origin?: "generated" | "uploaded" | "source" };

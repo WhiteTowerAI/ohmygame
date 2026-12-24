@@ -713,6 +713,10 @@ describe("with the engine", () => {
     await writeZip(theirs, [{ path: "space/index.html", bytes: 20 }, { path: "space/node_modules/x/a.js", bytes: 1 }], path.join(home, "space.zip"));
     expect(omg("new", "space-copy", "--from", "space.zip")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made space-copy from space.zip: 1 file, and ohmygame.json.") });
     expect([existsSync(path.join(home, "space-copy/index.html")), existsSync(path.join(home, "space-copy/node_modules")), existsSync(path.join(home, "space-copy/ohmygame.json"))]).toEqual([true, false, true]);
+    // A single folder named workspace is the game root even without a legacy manifest.
+    await writeZip(theirs, [{ path: "workspace/index.html", source: path.join(theirs, "space/index.html"), bytes: 20 }], path.join(home, "workspace.zip"));
+    expect(omg("new", "workspace-copy", "--from", "workspace.zip").code).toBe(0);
+    expect(readFileSync(path.join(home, "workspace-copy/index.html"), "utf8")).toBe("<title>Space</title>");
     // Windows' own zips: Explorer writes names in the system's code page (GBK on Chinese Windows) without the UTF-8
     // flag, and PowerShell 5's Compress-Archive puts backslashes between folders.
     const windowsZip = async (name: string, written: Buffer, flags: number) => {
@@ -933,11 +937,17 @@ describe("with the engine", () => {
       const withAccount = await Promise.all(["https://me:secret@example.test/", "https://\\me:secret@example.test/", "https://\t/me:secret@example.test/", "https://x.test\n/me:secret@example.test/"].map((address) => runAsync({ home }, ["network", "check", address])));
       expect(withAccount.map((answer) => answer.code)).toEqual([2, 2, 2, 2]);
       expect(withAccount.map((answer) => answer.stderr + answer.stdout).join("") + (await runAsync({ home }, ["jobs", "--json"])).stdout).not.toContain("secret");
-      // network.bypass & update.auto round-trip through omg config.
+      // network.bypass & update.auto round-trip through omg config (update.auto defaults to on).
       expect(omg("config", "set", "network.bypass", "localhost, .local")).toMatchObject({ code: 0, stdout: "network.bypass = localhost, .local" });
+      expect(omg("config", "set", "update.auto", "off")).toMatchObject({ code: 0, stdout: "update.auto = off" });
       expect(omg("config", "set", "update.auto", "on")).toMatchObject({ code: 0, stdout: "update.auto = on" });
       expect(omg("config", "unset", "network.bypass").code).toBe(0);
       expect(omg("config", "unset", "update.auto").code).toBe(0);
+      // `omg stop --no-start --if-update-ready` returns immediately without stopping when no staged update is ready.
+      const keepAlive = omg("stop", "--no-start", "--if-update-ready", "--json");
+      expect(keepAlive.code).toBe(0);
+      expect(JSON.parse(keepAlive.stdout).result.data).toMatchObject({ stopped: false });
+      expect(omg("status", "--no-start").code).toBe(0);
     } finally {
       omg("config", "unset", "network.proxy");
       omg("config", "unset", "update.url");

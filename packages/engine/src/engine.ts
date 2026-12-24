@@ -68,13 +68,15 @@ export interface EngineOptions {
   verifyCodesign?: boolean;
 }
 
+export type ShutdownReason = "stop" | "idle" | "update" | "maintenance" | "crash" | "signal";
+
 export interface RunningEngine {
   url: string;
   token: string;
   catalog: EntryCatalog;
   /** Resolves once the engine has stopped. */
   closed: Promise<void>;
-  close(): Promise<void>;
+  close(reason?: ShutdownReason): Promise<void>;
   /** Set when the engine stopped for an update: the new package's `omg`, which `omg serve` runs to start it again. */
   readonly relaunch: string | undefined;
 }
@@ -105,7 +107,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let closing: Promise<void> | undefined;
   let resolveClosed!: () => void;
   const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
-  const close = () => (closing ??= shutdown());
+  const close = (reason: ShutdownReason = "stop") => (closing ??= shutdown(reason));
 
   const lifecycle = new AbortController();
   let idleTimer: NodeJS.Timeout | undefined;
@@ -159,7 +161,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       config,
       root,
       home,
-      stop: () => void close(),
+      stop: () => void close("update"),
       log,
       others: (self) => othersRunning(jobs, self),
       relaunch: (omg) => (relaunch = omg),
@@ -169,17 +171,33 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     });
     const activeProcesses = () => modules.reduce((sum, mod) => sum + (mod.activeProcesses?.() ?? 0), 0);
     const activeChats = () => modules.flatMap((mod) => mod.activeChats?.() ?? []);
+    const canAutoStopForUpdate = async (self: string | undefined): Promise<boolean> => {
+      if (!updates?.readyForAutoInstall()) return false;
+      // Allow a closing desktop window's SSE socket a short beat to tear down before checking open streams.
+      for (let wait = 0; wait < 8 && events.streamCount > 0; wait++) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (!updates.readyForAutoInstall()) return false;
+      if (othersRunning(jobs, self) > 0) return false;
+      if (activeProcesses() > 0) return false;
+      if (lan?.listening && lan.devices.list().length > 0) return false;
+      if (events.streamCount > 0) return false;
+      return true;
+    };
     catalog.register(
       ...coreEntries({
         version,
         startedAt,
         jobs,
         ...(desktopRuntime ? { desktopRuntime } : {}),
-        stop: () => void close(),
+        stop: (reason) => void close(reason ?? "stop"),
+        canAutoStopForUpdate,
         update: updates.available,
         downloaded: updates.downloaded,
+        updateAuto: updates.autoEnabled,
         updateCheck: updates.check,
         updateActivity: updates.activity,
+        updateFailure: updates.failure,
         activeProcesses,
         activeChats,
         telemetry: () => activeTelemetry.status(),
@@ -197,7 +215,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       idleTimer = setTimeout(() => {
         // A paired phone can't start the engine again, and a managed plugin process expects to stay up until stopped.
         if (jobs.running || activeProcesses() > 0 || (lan?.listening && lan.devices.list().length > 0)) touch();
-        else void close();
+        else void close("idle");
       }, options.idleTimeoutMs);
       idleTimer.unref();
     };
@@ -410,11 +428,11 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     if (localLan.devices.list().length) await localLan.start().catch((cause: unknown) => log(`local network: ${cause instanceof Error ? cause.message : String(cause)}`));
     touch();
   } catch (cause) {
-    await close().catch(() => {});
+    await close("crash").catch(() => {});
     throw cause;
   }
 
-  async function shutdown(): Promise<void> {
+  async function shutdown(reason: ShutdownReason): Promise<void> {
     clearTimeout(idleTimer);
     shutdownAbort.abort();
     jobs.refuse("OhMyGame is stopping.");
@@ -441,6 +459,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     updates?.stop();
     accountStateRef?.stopActivationPolling();
     relayCatalogRef?.dispose();
+    await updates?.waitCommit().catch(() => {});
     try {
       for (const module of modules) {
         try {
@@ -449,8 +468,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           log(`module closing failed: ${cause instanceof Error ? cause.message : String(cause)}`);
         }
       }
+      let cancelledJobs = 0;
       for (const job of jobs.list()) {
         if (job.status === "running") {
+          cancelledJobs++;
           try {
             jobs.cancel(job.id, "OhMyGame stopped before this finished. Run it again once OhMyGame is running.");
           } catch (cause) {
@@ -459,10 +480,12 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         }
       }
       let stopTimer: NodeJS.Timeout | undefined;
+      let moduleStopTimedOut = false;
       await Promise.race([
         Promise.allSettled(modules.map((module) => module.stop())),
         new Promise<void>((resolve) => {
           stopTimer = setTimeout(() => {
+            moduleStopTimedOut = true;
             log("shutdown timed out waiting for modules to stop");
             resolve();
           }, 15_000);
@@ -471,7 +494,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       ]);
       clearTimeout(stopTimer);
       await lan?.stop().catch((cause: unknown) => log(`stopping LAN listener failed: ${cause instanceof Error ? cause.message : String(cause)}`));
-      if (!relaunch) await updates?.installOnExit().catch((cause: unknown) => log(`install-on-exit failed: ${cause instanceof Error ? cause.message : String(cause)}`));
+      const cleanAutoExit = !relaunch && (reason === "idle" || reason === "stop" || reason === "signal") && !moduleStopTimedOut && cancelledJobs === 0;
+      if (cleanAutoExit) await updates?.installOnExit().catch((cause: unknown) => log(`install-on-exit failed: ${cause instanceof Error ? cause.message : String(cause)}`));
     } finally {
       await telemetry?.flush(1_500);
       stopUserPathProbes();
