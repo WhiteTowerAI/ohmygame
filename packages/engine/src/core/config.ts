@@ -96,8 +96,9 @@ export const CONFIG_KEYS = {
     localOnly: true,
   },
   "examples.url": {
-    description: "Where `omg new --example` downloads example games: a manifest per catalog commit and archives named by their SHA-256",
+    description: "Where `omg new --example` and `omg example play` get example games: a URL with a manifest per catalog commit and archives named by their SHA-256, or a local ohmygame-examples folder",
     env: "OMG_EXAMPLES_URL",
+    path: true,
     localOnly: true,
   },
   "update.url": {
@@ -360,8 +361,9 @@ export function configEntries(config: Config): Entry[] {
         const spec = CONFIG_KEYS[input.key] as KeySpec;
         if (spec.localOnly) requireLocal(context);
         // A folder typed with ~, as people do (the web page has no shell to expand it).
-        const typed = spec.path ? expandTilde(input.value) : input.value;
-        const resolved = spec.path ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
+        const isPath = spec.path && !/^https?:\/\//.test(input.value);
+        const typed = isPath ? expandTilde(input.value) : input.value;
+        const resolved = isPath ? path.resolve(context.cwd ?? process.cwd(), typed) : typed;
         const value = spec.normalize ? spec.normalize(resolved) : resolved;
         const problem = spec.check?.(value);
         if (problem) throw new EngineError("invalid_input", problem);

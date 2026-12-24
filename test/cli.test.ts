@@ -110,6 +110,22 @@ describe("before the engine runs", () => {
       expect(await runAsync({ home: other, env }, ["new", "farm", "--example", "cloud-step-farm"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Made farm from the example Cloud Step Farm: index.html, ohmygame.json.") });
       const played = JSON.parse((await runAsync({ home: other, cwd: path.join(other, "farm"), env }, ["play", "--json"])).stdout);
       expect(played.result.data).toMatchObject({ title: "Cloud Step Farm", state: { crops: 5 }, errors: [] });
+
+      // Pointing examples.url at a local ohmygame-examples folder lists and starts projects offline.
+      run({ home: other }, ["stop", "--no-start"]);
+      const localCheckout = path.join(other, "ohmygame-examples");
+      mkdirSync(path.join(localCheckout, "web-game/mini-chess"), { recursive: true });
+      writeFileSync(
+        path.join(localCheckout, "catalog.json"),
+        JSON.stringify({
+          version: 1,
+          examples: [{ id: "mini-chess", type: "web-game", name: "Mini Chess", description: "Crystal chess", path: "web-game/mini-chess" }],
+        }),
+      );
+      writeFileSync(path.join(localCheckout, "web-game/mini-chess/index.html"), "<title>Mini Chess</title>");
+      expect(run({ home: other }, ["config", "set", "examples.url", localCheckout])).toMatchObject({ code: 0 });
+      expect(run({ home: other }, ["examples"]).stdout).toContain("mini-chess  Mini Chess  Crystal chess");
+      expect(run({ home: other }, ["new", "my-chess", "--example", "mini-chess"])).toMatchObject({ code: 0, stdout: expect.stringContaining("Made my-chess from the example Mini Chess") });
     } finally {
       run({ home: other }, ["stop", "--no-start"]);
       await examples.close();
