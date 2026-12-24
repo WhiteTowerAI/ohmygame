@@ -43,6 +43,8 @@ interface PageFact {
 }
 
 interface Installed {
+  /** A separate market listing for a folder install. Switching sources requires removal first. */
+  officialAlternative?: Indexed;
   id?: string;
   name: string;
   displayName?: Words;
@@ -326,6 +328,14 @@ const isGitHubPluginSource = (plugin: Pick<Installed, "name" | "source" | "built
 const isLocalFolderPluginSource = (plugin: Pick<Installed, "name" | "source" | "builtIn" | "dev">) =>
   isCustomPluginSource(plugin) && !GITHUB_PLUGIN_SOURCE.test(plugin.source);
 
+export function withOfficialAlternatives(installed: Installed[], market: Indexed[]): Installed[] {
+  const byId = new Map(market.map((item) => [item.id.toLowerCase(), item]));
+  return installed.map((plugin) => {
+    const officialAlternative = isLocalFolderPluginSource(plugin) && byId.get(`ohmygame/${plugin.name}`);
+    return officialAlternative ? { ...plugin, officialAlternative } : plugin;
+  });
+}
+
 function PluginCardSkeleton({ meta = false }: { meta?: boolean }) {
   return (
     <div className="plugin-card plugin-card-skeleton">
@@ -399,7 +409,7 @@ export function Plugins({ selected }: { selected?: string }) {
           stars,
         }),
       );
-      setPlugins(keep("plugins", data.plugins));
+      setPlugins(keep("plugins", withOfficialAlternatives(data.plugins, marketPlugins)));
       setAvailable(keep("plugins:available", [...(data.available ?? []), ...indexed]));
       setFailed(undefined);
     } catch (cause) {
@@ -481,7 +491,7 @@ export function Plugins({ selected }: { selected?: string }) {
 
   // Discover state & visible card order (shared by the grid and the modal's prev/next buttons).
   const discoverView = (() => {
-    const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row));
+    const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row) || (row.installed?.officialAlternative && matches(row.installed.officialAlternative)));
     const featuredIds = new Set(market.featured.map((id) => id.toLowerCase()));
     const isFeatured = (plugin: Listed) => {
       if (!featuredIds.size) return false;
@@ -640,7 +650,11 @@ export function Plugins({ selected }: { selected?: string }) {
                                 ) : null}
                               </strong>
                               <small>{plugin.description}</small>
-                              {owner || typeof stars === "number" ? (
+                              {plugin.installed?.officialAlternative ? (
+                                <span className="plugin-card-meta">
+                                  {t("plugins.folderAndMarket", { local: plugin.installed.version, official: plugin.installed.officialAlternative.version })}
+                                </span>
+                              ) : owner || typeof stars === "number" ? (
                                 <span className="plugin-card-meta">
                                   {owner ? <span className="plugin-card-author">{owner}</span> : null}
                                   {typeof stars === "number" ? (
@@ -1628,6 +1642,11 @@ function PluginPage({ plugin, entries, projects, stars, local, inDiscover = fals
       {failed ? <Alert tone="danger" title={failed} /> : null}
       {notice ? <Alert tone="info" title={notice} /> : null}
       {plugin.disabled ? <Alert tone="info" title={t("plugins.disabledNotice")} /> : null}
+      {plugin.officialAlternative ? (
+        <Alert tone="info" title={t("plugins.folderAndMarket", { local: plugin.version, official: plugin.officialAlternative.version })}>
+          {t("plugins.switchFromFolder", { id: plugin.officialAlternative.id })}
+        </Alert>
+      ) : null}
       {plugin.problems.length ? (
         <Alert
           tone="danger"

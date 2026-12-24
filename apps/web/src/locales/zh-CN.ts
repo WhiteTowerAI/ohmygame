@@ -1386,6 +1386,8 @@ const zhCN: typeof en = {
     updateTo: "更新到 {{version}}",
     checkForUpdates: "检查更新",
     updateFromFolder: "从文件夹更新",
+    folderAndMarket: "本地版 {{local}} · 官方版 {{official}}",
+    switchFromFolder: "如需切换，请先备份数据，卸载本地版，再到「发现」安装 {{id}}。卸载默认会清除设置和数据。切换后需重新配置密钥。",
     upToDate: "已是最新版本（{{version}}）。",
     updateFromFolderTitle: "从原文件夹更新 {{name}}？",
     updateFromFolderVersion: "版本 {{from}} → {{to}}。",
