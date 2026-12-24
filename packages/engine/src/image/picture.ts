@@ -157,87 +157,8 @@ export function encodePng(picture: Picture): Buffer {
   return PNG.sync.write(png);
 }
 
-export function encodeJpeg(picture: Picture, quality = 82): Buffer {
-  const encoded = jpeg.encode({ width: picture.width, height: picture.height, data: Buffer.from(picture.data) }, quality);
-  return Buffer.from(encoded.data);
-}
-
 export async function writePicture(file: string, picture: Picture): Promise<void> {
   await writeFile(file, encodePng(picture));
-}
-
-/** Downscales `picture` so its width is at most `maxWidth` (preserving aspect ratio) via bilinear sampling. */
-export function resizePicture(picture: Picture, maxWidth: number): Picture {
-  const targetWidth = Math.max(1, Math.round(maxWidth));
-  if (picture.width <= targetWidth) return picture;
-  const scale = targetWidth / picture.width;
-  const targetHeight = Math.max(1, Math.round(picture.height * scale));
-  const out = new Uint8Array(targetWidth * targetHeight * 4);
-  const src = picture.data;
-  const sw = picture.width;
-  const sh = picture.height;
-  for (let y = 0; y < targetHeight; y++) {
-    const sy = ((y + 0.5) / scale) - 0.5;
-    const y0 = Math.max(0, Math.min(sh - 1, Math.floor(sy)));
-    const y1 = Math.min(sh - 1, y0 + 1);
-    const fy = Math.max(0, Math.min(1, sy - y0));
-    for (let x = 0; x < targetWidth; x++) {
-      const sx = ((x + 0.5) / scale) - 0.5;
-      const x0 = Math.max(0, Math.min(sw - 1, Math.floor(sx)));
-      const x1 = Math.min(sw - 1, x0 + 1);
-      const fx = Math.max(0, Math.min(1, sx - x0));
-      const i00 = (y0 * sw + x0) * 4;
-      const i10 = (y0 * sw + x1) * 4;
-      const i01 = (y1 * sw + x0) * 4;
-      const i11 = (y1 * sw + x1) * 4;
-      const o = (y * targetWidth + x) * 4;
-      const w00 = (1 - fx) * (1 - fy);
-      const w10 = fx * (1 - fy);
-      const w01 = (1 - fx) * fy;
-      const w11 = fx * fy;
-      out[o] = Math.round(src[i00]! * w00 + src[i10]! * w10 + src[i01]! * w01 + src[i11]! * w11);
-      out[o + 1] = Math.round(src[i00 + 1]! * w00 + src[i10 + 1]! * w10 + src[i01 + 1]! * w01 + src[i11 + 1]! * w11);
-      out[o + 2] = Math.round(src[i00 + 2]! * w00 + src[i10 + 2]! * w10 + src[i01 + 2]! * w01 + src[i11 + 2]! * w11);
-      out[o + 3] = Math.round(src[i00 + 3]! * w00 + src[i10 + 3]! * w10 + src[i01 + 3]! * w01 + src[i11 + 3]! * w11);
-    }
-  }
-  return { width: targetWidth, height: targetHeight, data: out };
-}
-
-/** Composes several pictures into a uniform grid contact sheet so a model can inspect multi-frame captures at once. */
-export function contactSheet(pictures: readonly Picture[], options: { columns?: number; tileWidth?: number; gap?: number } = {}): Picture {
-  if (!pictures.length) throw new EngineError("invalid_input", "Contact sheet needs at least one picture.");
-  const count = pictures.length;
-  const columns = Math.max(1, Math.min(count, options.columns ?? (count <= 2 ? count : count <= 4 ? 2 : count <= 9 ? 3 : 4)));
-  const rows = Math.ceil(count / columns);
-  const gap = options.gap ?? 8;
-  const tileWidth = Math.max(64, Math.round(options.tileWidth ?? Math.min(420, Math.floor(1280 / columns))));
-  const tiles = pictures.map((picture) => resizePicture(picture, tileWidth));
-  const cellW = Math.max(...tiles.map((tile) => tile.width));
-  const cellH = Math.max(...tiles.map((tile) => tile.height));
-  const width = columns * cellW + (columns + 1) * gap;
-  const height = rows * cellH + (rows + 1) * gap;
-  const data = new Uint8Array(width * height * 4);
-  // Dark neutral backdrop (#14161a) so bright and dark frames separate cleanly.
-  for (let i = 0; i < data.length; i += 4) {
-    data[i] = 20;
-    data[i + 1] = 22;
-    data[i + 2] = 26;
-    data[i + 3] = 255;
-  }
-  for (let idx = 0; idx < tiles.length; idx++) {
-    const tile = tiles[idx]!;
-    const col = idx % columns;
-    const row = Math.floor(idx / columns);
-    const ox = gap + col * (cellW + gap) + Math.floor((cellW - tile.width) / 2);
-    const oy = gap + row * (cellH + gap) + Math.floor((cellH - tile.height) / 2);
-    for (let y = 0; y < tile.height; y++) {
-      const dst = ((oy + y) * width + ox) * 4;
-      const srcStart = y * tile.width * 4;
-      data.set(tile.data.subarray(srcStart, srcStart + tile.width * 4), dst);
-    }
-  }
-  return { width, height, data };
 }
 
 /** The middle `width`×`height` of the picture. */

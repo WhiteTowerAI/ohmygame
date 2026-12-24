@@ -241,7 +241,7 @@ describe("pairing", () => {
     expect((await send(`${second.lan}/v1/catalog`, { headers: { cookie: second.cookie } })).status).toBe(200);
   });
 
-  test("revoking a paired device also drops open custom streaming routes (such as /v1/browser-frames)", async () => {
+  test("revoking a paired device also drops open custom streaming routes", async () => {
     let closedRoute!: () => void;
     const routeClosed = new Promise<void>((resolve) => (closedRoute = resolve));
     const routeEngine = await startEngine({
