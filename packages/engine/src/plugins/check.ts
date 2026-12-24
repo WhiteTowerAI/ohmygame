@@ -54,8 +54,13 @@ export async function folderProblems(root: string, manifest: Manifest): Promise<
         if (!item.isDirectory() || item.name.startsWith(".")) continue;
         if (field === "templates") templates++;
         else skills++;
-        if (missing(path.join(named, item.name, marker))) problems.push(`${named}/${item.name} has no ${marker}`);
-        else if (field === "templates" && !(await readTemplate(path.join(root, named, item.name), item.name)))
+        const file = path.posix.join(named, item.name, marker);
+        if (missing(file)) {
+          problems.push(`${named}/${item.name} has no ${marker}`);
+          continue;
+        }
+        if (!checkPublishedRef(field === "templates" ? "Template file" : "Skill file", file)) continue;
+        if (field === "templates" && !(await readTemplate(path.join(root, named, item.name), item.name)))
           problems.push(`${named}/${item.name}/template.json needs "title" (up to 60 characters) and may have "description" (up to 500), each text or language → text with "en"`);
         else if (field === "skills" && !readSkill(path.join(root, named, item.name)))
           problems.push(`${named}/${item.name}/SKILL.md needs YAML front matter (--- ... ---) with "name"`);
