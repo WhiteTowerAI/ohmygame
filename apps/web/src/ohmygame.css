@@ -1895,12 +1895,18 @@
   align-items: start;
   gap: var(--space-6);
 }
+.plugins-browse:has(.ui-empty.is-fill) {
+  flex: 1 0 auto;
+}
 .plugins-browse-main {
   display: flex;
   flex-direction: column;
   gap: var(--space-6);
   min-width: 0;
   container-type: inline-size;
+}
+.plugins-browse-main:has(.ui-empty.is-fill) {
+  align-self: stretch;
 }
 .plugins-browse-main .plugins-grid {
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
@@ -1988,6 +1994,9 @@
 @media (max-width: 1000px) {
   .plugins-browse {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .plugins-browse:has(.ui-empty.is-fill) {
+    grid-template-rows: auto minmax(0, 1fr);
   }
   .plugins-rail {
     position: static;
@@ -5253,9 +5262,9 @@ body {
   width: min(var(--page-width-wide), 100%);
 }
 /* A page whose content is an empty state centres it in the space below its header: each box down to
-   it grows (a split list keeps its own layout). */
+   it grows (split and grid browse layouts keep their own columns). */
 .sidebar-page-inner:has(.ui-empty.is-fill),
-.sidebar-page-inner :not(.is-split, .is-split *):has(.ui-empty.is-fill) {
+.sidebar-page-inner :not(.is-split, .is-split *, .plugins-browse):has(.ui-empty.is-fill) {
   display: flex;
   flex: 1 0 auto;
   flex-direction: column;
