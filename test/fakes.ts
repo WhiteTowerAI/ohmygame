@@ -139,7 +139,6 @@ export interface FakeGame {
   oldNames?: string[];
   /** Each uploaded zip, oldest first. */
   deployments: Buffer[];
-  deploymentStatus?: "ready" | "degraded" | "suspended";
   listed?: boolean;
   /** When its last version went up. */
   updatedAt?: string;
@@ -482,7 +481,6 @@ export async function fakeCloud(): Promise<FakeCloud> {
       playUrl: `${fake.url}/play/${game.id}/`,
       pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`,
       currentDeploymentId: game.deployments.length ? `deployment-${game.deployments.length}` : null,
-      ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}),
     });
     const [, , what, id, sub] = url.pathname.split("/");
     // The account's shared games: the ones with a version, as the community knows them.
@@ -492,14 +490,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
         totalLikes: 0,
         games: [...fake.games.values()]
           .filter((game) => game.deployments.length)
-          .map((game) => ({
-            ...shown(game),
-            deploymentId: `deployment-${game.deployments.length}`,
-            listingStatus: game.listed ? "listed" : "unlisted",
-            ...(game.deploymentStatus ? { artifactSha256: createHash("sha256").update(game.deployments.at(-1)!).digest("hex") } : {}),
-            publishedAt: game.updatedAt,
-            updatedAt: game.updatedAt,
-          })),
+          .map((game) => ({ ...shown(game), deploymentId: `deployment-${game.deployments.length}`, listingStatus: game.listed ? "listed" : "unlisted", publishedAt: game.updatedAt, updatedAt: game.updatedAt })),
       });
     // Page names, as the cloud's game-names contract has them: free, or this game's own (an old name of it too).
     const holder = (name: string) => [...fake.games.values()].find((game) => (game.name ?? game.id) === name || game.oldNames?.includes(name));
@@ -560,7 +551,6 @@ export async function fakeCloud(): Promise<FakeCloud> {
       if (artifact.type !== "application/zip" || createHash("sha256").update(zip).digest("hex") !== metadata.artifactSha256 || zip.length !== metadata.artifactBytes)
         return json(400, { error: { code: "validation_failed", message: "Artifact digest or byte length does not match metadata" } });
       game.deployments.push(zip);
-      if (game.deploymentStatus) game.deploymentStatus = "ready";
       game.updatedAt = new Date(Date.now() + game.deployments.length).toISOString();
       return json(201, { game: shown(game), deployment: { id: `deployment-${game.deployments.length}`, gameId: game.id, publishedAt: new Date().toISOString() } });
     }
