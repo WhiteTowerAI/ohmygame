@@ -19,12 +19,11 @@ import {
   freeDaily3DBucket,
   includedUsagePercent,
   money,
-  openExternal,
+  openStripe,
   openPlansDialog,
   paymentIssueStatusLabel,
   reconcileAccountBilling,
   refreshAccountBilling,
-  stripeOpened,
   useAccountBilling,
   useRelayStore,
   wholeMoney,
@@ -194,8 +193,7 @@ function SubscriptionSection({ userId }: { userId: string }) {
     setPortalLink(undefined);
     try {
       const data = (await engine.run("account_billing", { browser: isLocal() })).data as { url?: string; opened: boolean };
-      stripeOpened();
-      if (!openExternal(data.url, data.opened) && data.url) setPortalLink(data.url);
+      setPortalLink(openStripe(userId, data));
     } catch (cause) {
       setPortalError(classifyBillingError(cause).text);
     } finally {
@@ -218,7 +216,8 @@ function SubscriptionSection({ userId }: { userId: string }) {
 
   const current = billing?.current ?? null;
   const granted = current?.managed_by === "admin";
-  const activating = billing?.state === "activating";
+  const syncFailed = billing?.fulfillment?.state === "failed";
+  const activating = billing?.state === "activating" || syncFailed;
   const paymentIssue = billing?.payment_issue ?? null;
   const paused = billing?.paused ?? null;
   const pendingChange = current?.pending_change ?? null;
@@ -328,7 +327,10 @@ function SubscriptionSection({ userId }: { userId: string }) {
           )}
 
           {activating && !suspended ? (
-            <Row title={t("settings.account.activatingGeneric")} description={t("settings.account.activatingHint")}>
+            <Row
+              title={t(syncFailed ? "settings.account.syncFailed" : "settings.account.activatingGeneric")}
+              description={t(syncFailed ? "settings.account.syncFailedHint" : "settings.account.activatingHint")}
+            >
               {syncButton}
             </Row>
           ) : null}

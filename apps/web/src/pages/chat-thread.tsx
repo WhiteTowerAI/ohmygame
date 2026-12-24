@@ -2056,6 +2056,8 @@ function relayEnded(relay: ClassifiedRelayError, resets: string): [string, strin
     }
     case "route_unavailable":
       return [say("routeUnavailableTitle"), say("routeUnavailableHint")];
+    case "personal_exhausted":
+      return [say("dailyCreditsTitle"), say("dailyCreditsHint")];
     case "rate_limited":
       return [say("rateLimitedTitle"), relay.retryAfterSeconds ? say("rateLimitedWaitHint", { seconds: relay.retryAfterSeconds }) : say("rateLimitedHint")];
     case "account_suspended":

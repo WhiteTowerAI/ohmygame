@@ -6,7 +6,7 @@
 // - Free card with Hyper3D daily 3D credits + paid tier cards
 // - Expandable model & multiplier comparison matrix (merging identical tiers cleanly)
 // - Native Upgrade (immediate reset) & Downgrade (next cycle) confirmation preview flow
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AccountPlan, PlanChangePreview } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { engine, isLocal } from "../engine.ts";
@@ -22,12 +22,11 @@ import {
   formatBillingInterval,
   isQuoteMismatchError,
   loadPublicPlans,
-  openExternal,
+  openStripe,
   paymentIssueStatusLabel,
   previewPlanChange,
   reconcileAccountBilling,
   refreshAccountBilling,
-  stripeOpened,
   useRelayStore,
   wholeMoney,
 } from "../relay-store.ts";
@@ -106,7 +105,14 @@ function changeFacts(preview: PlanChangePreview, target: AccountPlan | undefined
 export function PlansDialogHost() {
   const store = useRelayStore();
   const user = useUser();
-  const { open, highlightModel } = store.plansDialog;
+  if (!store.plansDialog.open) return null;
+  return <PlansDialog key={user?.id} store={store} user={user} />;
+}
+
+function PlansDialog({ store, user }: { store: ReturnType<typeof useRelayStore>; user: ReturnType<typeof useUser> }) {
+  const { highlightModel } = store.plansDialog;
+  const previewRequest = useRef(0);
+  useLayoutEffect(() => () => { previewRequest.current++; }, []);
 
   const [checkingOut, setCheckingOut] = useState<string>();
   const [checkoutNotice, setCheckoutNotice] = useState<BillingNotice>();
@@ -124,29 +130,21 @@ export function PlansDialogHost() {
   const [cancelingChange, setCancelingChange] = useState(false);
 
   useEffect(() => {
-    if (!open) {
-      setCheckoutNotice(undefined);
-      setCheckoutLink(undefined);
-      setPortalError(undefined);
-      setPortalLink(undefined);
-      setPreview(undefined);
-      setPreviewingKey(undefined);
-      return;
-    }
     void loadPublicPlans(false);
     if (user?.id) {
       void refreshAccountBilling(user.id, { silent: Boolean(store.billing) });
     }
     if (highlightModel) setMatrixOpen(true);
-  }, [open, highlightModel, user?.id]);
+  }, [highlightModel, user?.id]);
 
-  const billing = user ? store.billing : undefined;
+  const billing = user && store.userId === user.id ? store.billing : undefined;
   const current = billing?.current ?? null;
   const granted = current?.managed_by === "admin";
   const paymentIssue = billing?.payment_issue ?? null;
   const paused = billing?.paused ?? null;
   const suspended = billing?.account_status === "suspended";
-  const activating = billing?.state === "activating";
+  const syncFailed = billing?.fulfillment?.state === "failed";
+  const activating = billing?.state === "activating" || syncFailed;
   const pendingChange = current?.pending_change ?? null;
 
   const tiers = useMemo(
@@ -176,13 +174,13 @@ export function PlansDialogHost() {
   };
 
   const handleOpenPortal = async () => {
+    if (!user) return;
     setPortalBusy(true);
     setPortalError(undefined);
     setPortalLink(undefined);
     try {
       const data = (await engine.run("account_billing", { browser: isLocal() })).data as { url?: string; opened: boolean };
-      stripeOpened();
-      if (!openExternal(data.url, data.opened) && data.url) setPortalLink(data.url);
+      setPortalLink(openStripe(user.id, data));
     } catch (cause) {
       setPortalError(classifyBillingError(cause).text);
     } finally {
@@ -196,14 +194,15 @@ export function PlansDialogHost() {
       openSignIn();
       return;
     }
+    const request = previewRequest.current;
     setCheckingOut(planKey);
     setCheckoutNotice(undefined);
     setCheckoutLink(undefined);
     try {
       const data = (await engine.run("account_checkout", { plan: planKey, browser: isLocal() })).data as { url?: string; opened: boolean };
-      stripeOpened();
-      if (!openExternal(data.url, data.opened) && data.url) setCheckoutLink(data.url);
+      setCheckoutLink(openStripe(user.id, data));
     } catch (cause) {
+      if (request !== previewRequest.current) return;
       const classified = classifyBillingError(cause);
       setCheckoutNotice(classified);
       if (classified.shouldRefresh && user.id) void refreshAccountBilling(user.id, { refresh: true });
@@ -212,37 +211,38 @@ export function PlansDialogHost() {
     }
   };
 
-  const handlePreviewChange = async (planKey: string) => {
+  const handlePreviewChange = async (planKey: string, requote = false) => {
+    const request = ++previewRequest.current;
     setPreviewingKey(planKey);
     setCheckoutNotice(undefined);
     try {
       const next = await previewPlanChange(planKey);
+      if (request !== previewRequest.current) return;
       setPreview(next);
+      if (requote) setCheckoutNotice({ tone: "info", text: t("settings.account.planQuoteRefreshed") });
     } catch (cause) {
-      setCheckoutNotice(classifyBillingError(cause));
+      if (request === previewRequest.current) setCheckoutNotice(classifyBillingError(cause));
     } finally {
-      setPreviewingKey(undefined);
+      if (request === previewRequest.current) setPreviewingKey(undefined);
     }
   };
 
   const handleConfirmChange = async () => {
-    if (!preview) return;
+    if (!preview || !user) return;
+    const request = previewRequest.current;
     setApplyingChange(true);
     setCheckoutNotice(undefined);
     try {
       await applyPlanChange(preview.target_plan_key, preview.quote_token);
       setPreview(undefined);
     } catch (cause) {
+      if (request !== previewRequest.current) return;
       if (isQuoteMismatchError(cause)) {
-        try {
-          const refreshed = await previewPlanChange(preview.target_plan_key);
-          setPreview(refreshed);
-          setCheckoutNotice({ tone: "info", text: t("settings.account.planQuoteRefreshed") });
-        } catch (refreshCause) {
-          setCheckoutNotice(classifyBillingError(refreshCause));
-        }
+        await handlePreviewChange(preview.target_plan_key, true);
       } else {
-        setCheckoutNotice(classifyBillingError(cause));
+        const notice = classifyBillingError(cause);
+        setCheckoutNotice(notice);
+        if (notice.shouldRefresh) void refreshAccountBilling(user.id, { refresh: true });
       }
     } finally {
       setApplyingChange(false);
@@ -261,11 +261,13 @@ export function PlansDialogHost() {
     }
   };
 
-  if (!open) return null;
+  const notice: BillingNotice | undefined = syncFailed
+    ? { tone: "danger", text: t("settings.account.syncFailed"), action: "sync" }
+    : checkoutNotice ?? (activating ? { tone: "info", text: t("settings.account.activatingGeneric"), action: "sync" } : undefined);
 
   return (
     <Dialog
-      open={open}
+      open
       onClose={closePlansDialog}
       title={preview ? t(preview.kind === "upgrade" ? "settings.account.planUpgradeTitle" : "settings.account.planDowngradeTitle", { plan: preview.target_plan_name }) : t("settings.account.plansTitle")}
       size={preview ? "sm" : "lg"}
@@ -285,9 +287,52 @@ export function PlansDialogHost() {
         </a>
       )}
     >
+      {notice ? (
+        <Alert
+          tone={notice.tone}
+          title={notice.text}
+          action={
+            notice.action === "sync" ? (
+              <Button size="sm" variant="secondary" disabled={syncing} onClick={() => void handleSyncPayment()}>
+                {syncing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
+              </Button>
+            ) : notice.action === "portal" ? (
+              <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void handleOpenPortal()}>
+                {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
+              </Button>
+            ) : undefined
+          }
+        >
+          {syncFailed ? t("settings.account.syncFailedHint") : activating && !checkoutNotice ? t("settings.account.activatingHint") : null}
+        </Alert>
+      ) : null}
+      {portalError ? <Alert tone="danger" title={portalError} /> : null}
+      {checkoutLink ? (
+        <Alert
+          tone="info"
+          title={t("settings.account.openManually")}
+          action={
+            <a className="ui-button ui-button-primary ui-button-sm" href={checkoutLink} target="_blank" rel="noreferrer">
+              {t("settings.account.openCheckout")}
+              <ExternalLink size="xs" />
+            </a>
+          }
+        />
+      ) : null}
+      {portalLink ? (
+        <Alert
+          tone="info"
+          title={t("settings.account.openManually")}
+          action={
+            <a className="ui-button ui-button-primary ui-button-sm" href={portalLink} target="_blank" rel="noreferrer">
+              {t("settings.account.openBilling")}
+              <ExternalLink size="xs" />
+            </a>
+          }
+        />
+      ) : null}
       {preview ? (
         <div className="settings-plan-change-confirm">
-          {checkoutNotice ? <Alert tone={checkoutNotice.tone} title={checkoutNotice.text} /> : null}
           <dl className="settings-plan-change-facts">
             {changeFacts(preview, tiers.find((plan) => plan.key === preview.target_plan_key)).map(([label, value]) => (
               <div key={label}>
@@ -341,19 +386,6 @@ export function PlansDialogHost() {
               {paymentIssue.status === "incomplete" ? t("settings.account.paymentIssueHintIncomplete") : t("settings.account.paymentIssueHint")}
             </Alert>
           ) : null}
-          {activating && !checkoutNotice ? (
-            <Alert
-              tone="info"
-              title={t("settings.account.activatingGeneric")}
-              action={
-                <Button size="sm" variant="secondary" disabled={syncing} onClick={() => void handleSyncPayment()}>
-                  {syncing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
-                </Button>
-              }
-            >
-              {t("settings.account.activatingHint")}
-            </Alert>
-          ) : null}
           {pendingChange ? (
             <Alert
               tone="info"
@@ -389,48 +421,6 @@ export function PlansDialogHost() {
             >
               {t("settings.account.pausedHint")}
             </Alert>
-          ) : null}
-          {checkoutNotice ? (
-            <Alert
-              tone={checkoutNotice.tone}
-              title={checkoutNotice.text}
-              action={
-                checkoutNotice.action === "sync" ? (
-                  <Button size="sm" variant="secondary" disabled={syncing} onClick={() => void handleSyncPayment()}>
-                    {syncing ? t("settings.account.syncingPayment") : t("settings.account.syncPayment")}
-                  </Button>
-                ) : checkoutNotice.action === "portal" ? (
-                  <Button size="sm" variant="secondary" disabled={portalBusy} onClick={() => void handleOpenPortal()}>
-                    {portalBusy ? t("settings.account.openingPortal") : t("settings.account.manageBilling")}
-                  </Button>
-                ) : undefined
-              }
-            />
-          ) : null}
-          {portalError ? <Alert tone="danger" title={portalError} /> : null}
-          {checkoutLink ? (
-            <Alert
-              tone="info"
-              title={t("settings.account.openManually")}
-              action={
-                <a className="ui-button ui-button-primary ui-button-sm" href={checkoutLink} target="_blank" rel="noreferrer">
-                  {t("settings.account.openCheckout")}
-                  <ExternalLink size="xs" />
-                </a>
-              }
-            />
-          ) : null}
-          {portalLink ? (
-            <Alert
-              tone="info"
-              title={t("settings.account.openManually")}
-              action={
-                <a className="ui-button ui-button-primary ui-button-sm" href={portalLink} target="_blank" rel="noreferrer">
-                  {t("settings.account.openBilling")}
-                  <ExternalLink size="xs" />
-                </a>
-              }
-            />
           ) : null}
           {!store.plans ? (
             store.plansError ? null : <Loading />
@@ -541,6 +531,8 @@ export function PlansDialogHost() {
                           >
                             {t("settings.account.planDowngrade", { plan: plan.name })}
                           </Button>
+                        ) : subscribed && !comparable ? (
+                          <p className="settings-plan-status">{t("settings.account.planUnavailable")}</p>
                         ) : subscribed ? (
                           <Button size="sm" variant="secondary" disabled>
                             {t(isLower ? "settings.account.planDowngrade" : "settings.account.planUpgrade", { plan: plan.name })}

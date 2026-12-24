@@ -76,6 +76,7 @@ let state: RelayStoreState = { ...INITIAL_STATE };
 let stripeOpenedAt = 0;
 let stripeAskedAt = 0;
 let billingSeq = 0;
+let planChangeSeq = 0;
 let gatewaySeq = 0;
 let plansSeq = 0;
 let billingInFlight: { userId: string; promise: Promise<void> } | undefined;
@@ -119,25 +120,27 @@ export function includedUsagePercent({ totalUsd, usedUsd, reservedUsd }: { total
   return totalUsd > 0 ? Math.max(0, Math.min(100, ((usedUsd + reservedUsd) / totalUsd) * 100)) : 0;
 }
 
-/** Call when a Stripe page (checkout, billing) was opened, so the plan is current when the person comes back. */
-export function stripeOpened(): void {
-  stripeOpenedAt = Date.now();
-  stripeAskedAt = stripeOpenedAt;
+function clearStripeReturn(): void {
+  stripeOpenedAt = 0;
+  stripeAskedAt = 0;
 }
 
 function onReturn(): void {
   const now = Date.now();
-  if (document.hidden || !state.userId || now - stripeOpenedAt > STRIPE_RETURN_MS || now - stripeAskedAt < STRIPE_RETURN_EVERY_MS) return;
+  if (!stripeOpenedAt || document.hidden || !state.userId || now - stripeOpenedAt > STRIPE_RETURN_MS || now - stripeAskedAt < STRIPE_RETURN_EVERY_MS) return;
   stripeAskedAt = now;
   void reconcileAccountBilling(state.userId, { silent: true });
 }
 
-/** Opens an external billing URL when the engine did not already open the host browser. */
-export function openExternal(url: string | undefined, openedByEngine: boolean): boolean {
-  if (openedByEngine) return true;
-  if (!url) return false;
-  const handle = window.open(url, "_blank", "noopener,noreferrer");
-  return inShell() || handle !== null;
+/** Only the account that requested the link can open it or start a return check. */
+export function openStripe(userId: string, { url, opened }: { url?: string; opened: boolean }): string | undefined {
+  if (state.userId !== userId || (!opened && !url)) return;
+  stripeOpenedAt = Date.now();
+  stripeAskedAt = stripeOpenedAt;
+  if (!opened && url) {
+    const handle = window.open(url, "_blank", "noopener,noreferrer");
+    if (!inShell() && handle === null) return url;
+  }
 }
 
 export function formatBillingInterval(interval?: string, count?: number): string {
@@ -221,6 +224,7 @@ export type ClassifiedRelayError =
   | { kind: "model_not_entitled"; model?: string }
   | { kind: "quota_exhausted"; totalUsd?: number; usedUsd?: number; resetsAt?: string }
   | { kind: "route_unavailable"; model?: string }
+  | { kind: "personal_exhausted" }
   | { kind: "rate_limited"; retryAfterSeconds?: number }
   | { kind: "account_suspended" }
   | { kind: "auth_required" }
@@ -252,6 +256,7 @@ export function classifyRelayError(
     };
   }
   if (code === "model_temporarily_unavailable" || code === "gateway_model_group_unavailable" || code === "overloaded_error" || status === 503 || status === 529) return { kind: "route_unavailable", model };
+  if (code === "personal_exhausted") return { kind: "personal_exhausted" };
   if (code === "rate_limited" || status === 429) return { kind: "rate_limited", retryAfterSeconds: meta?.retryAfterSeconds };
   if (code === "account_suspended") return { kind: "account_suspended" };
   if (code === "authentication_required" || code === "credential_expired") return { kind: "auth_required" };
@@ -273,10 +278,16 @@ export function closePlansDialog(): void {
   setState({ plansDialog: { open: false } });
 }
 
-function resetUserScoped(nextUserId?: string): void {
+function invalidateBillingReads(): void {
   billingSeq += 1;
-  gatewaySeq += 1;
   billingInFlight = undefined;
+}
+
+function resetUserScoped(nextUserId?: string): void {
+  clearStripeReturn();
+  invalidateBillingReads();
+  planChangeSeq += 1;
+  gatewaySeq += 1;
   gatewayInFlight = undefined;
   setState({
     userId: nextUserId,
@@ -290,6 +301,33 @@ function resetUserScoped(nextUserId?: string): void {
     gatewayFetchedAt: 0,
     gatewayLoading: false,
     gatewayError: undefined,
+  });
+}
+
+interface BillingResult {
+  billing?: AccountBilling;
+  quotas?: AccountQuotas;
+  dashboardUrl?: string;
+  plansUrl?: string;
+  billingUrl?: string;
+}
+
+function commitBilling(data: BillingResult): void {
+  const { billing } = data;
+  if ((billing?.state === "active" || billing?.state === "trialing") && billing.fulfillment?.state === "synced") {
+    clearStripeReturn();
+  }
+  const dashboardUrl = data.dashboardUrl ?? billing?.dashboard_url ?? state.dashboardUrl;
+  setState({
+    billing,
+    ...(data.quotas ? { quotas: data.quotas } : {}),
+    dashboardUrl,
+    plansUrl: data.plansUrl ?? `${dashboardUrl}/plans`,
+    billingUrl: data.billingUrl ?? `${dashboardUrl}/billing`,
+    billingFetchedAt: Date.now(),
+    billingLoading: false,
+    billingError: undefined,
+    billingUnsupported: false,
   });
 }
 
@@ -314,26 +352,7 @@ function runAccountBilling(
     .run(entry, input)
     .then((result) => {
       if (seq !== billingSeq || state.userId !== userId) return;
-      const data = result.data as {
-        billing?: AccountBilling;
-        quotas?: AccountQuotas;
-        dashboardUrl?: string;
-        plansUrl?: string;
-        billingUrl?: string;
-      };
-      const dashboardUrl = data.dashboardUrl ?? data.billing?.dashboard_url ?? state.dashboardUrl;
-      setState({
-        userId,
-        billing: data.billing,
-        ...(data.quotas ? { quotas: data.quotas } : {}),
-        dashboardUrl,
-        plansUrl: data.plansUrl ?? `${dashboardUrl}/plans`,
-        billingUrl: data.billingUrl ?? `${dashboardUrl}/billing`,
-        billingFetchedAt: Date.now(),
-        billingLoading: false,
-        billingError: undefined,
-        billingUnsupported: false,
-      });
+      commitBilling(result.data as BillingResult);
     })
     .catch((cause) => {
       if (seq !== billingSeq || state.userId !== userId) {
@@ -502,28 +521,25 @@ export async function previewPlanChange(planKey: string): Promise<PlanChangePrev
   return result.data as PlanChangePreview;
 }
 
-export async function applyPlanChange(planKey: string, quoteToken: string): Promise<AccountBilling> {
-  const result = await engine.run("account_plan_change", { plan: planKey, quoteToken });
-  const data = result.data as { billing: AccountBilling; quotas?: AccountQuotas; dashboardUrl?: string };
-  setState({
-    billing: data.billing,
-    ...(data.quotas ? { quotas: data.quotas } : {}),
-    ...(data.dashboardUrl ? { dashboardUrl: data.dashboardUrl } : {}),
-    billingFetchedAt: Date.now(),
-  });
-  void refreshGatewayStatus({ silent: true });
-  return data.billing;
+export async function applyPlanChange(planKey: string, quoteToken: string): Promise<void> {
+  return runPlanChange("account_plan_change", { plan: planKey, quoteToken });
 }
 
-export async function cancelPlanChange(): Promise<AccountBilling> {
-  const result = await engine.run("account_plan_change_cancel", {});
-  const data = result.data as { billing: AccountBilling; quotas?: AccountQuotas; dashboardUrl?: string };
-  setState({
-    billing: data.billing,
-    ...(data.quotas ? { quotas: data.quotas } : {}),
-    billingFetchedAt: Date.now(),
-  });
-  return data.billing;
+export async function cancelPlanChange(): Promise<void> {
+  return runPlanChange("account_plan_change_cancel", {});
+}
+
+async function runPlanChange(entry: "account_plan_change" | "account_plan_change_cancel", input: Record<string, string>): Promise<void> {
+  const { userId } = state;
+  const seq = ++planChangeSeq;
+  invalidateBillingReads();
+  if (state.billingLoading) setState({ billingLoading: false });
+  const result = await engine.run(entry, input);
+  if (state.userId !== userId || seq !== planChangeSeq) return;
+  // A read started while the mutation was pending can still carry the old plan.
+  invalidateBillingReads();
+  commitBilling(result.data as BillingResult);
+  if (entry === "account_plan_change") void refreshGatewayStatus({ silent: true });
 }
 
 function subscribe(listener: () => void): () => void {
@@ -550,17 +566,7 @@ function subscribe(listener: () => void): () => void {
       if (event.type === "account.billing.changed") {
         const data = event.data as { billing?: AccountBilling | null } | undefined;
         if (data && "billing" in data) {
-          const billing = data.billing ?? undefined;
-          const dashboardUrl = billing?.dashboard_url ?? state.dashboardUrl;
-          setState({
-            billing,
-            dashboardUrl,
-            plansUrl: `${dashboardUrl}/plans`,
-            billingUrl: `${dashboardUrl}/billing`,
-            billingFetchedAt: Date.now(),
-            billingLoading: false,
-            billingError: undefined,
-          });
+          commitBilling({ billing: data.billing ?? undefined });
         }
         return;
       }

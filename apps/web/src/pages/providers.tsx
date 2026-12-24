@@ -439,6 +439,8 @@ function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: stri
   const entitledCount = gateway ? gateway.models.filter((m) => m.entitled).length : own.models.length;
   const baseMeta = !own.signedIn
     ? t("settings.ownSignIn")
+    : billing?.fulfillment?.state === "failed"
+      ? t("settings.account.syncFailed")
     : billing?.current
       ? [
           billing.current.plan_name,
@@ -601,10 +603,13 @@ function OhMyGameProviderDetail() {
   const kinds: Kind[] = ["language", ...mediaKinds];
 
   const { remainingUsd: remaining } = usdQuotas(quotas);
+  const syncFailed = billing?.fulfillment?.state === "failed";
   const activating = billing?.state === "activating";
   const suspended = billing?.account_status === "suspended";
   const subTitle = suspended
     ? t("settings.account.suspended")
+    : syncFailed
+    ? t("settings.account.syncFailed")
     : billing?.current
     ? billing.current.plan_name
     : billing?.payment_issue
@@ -622,6 +627,8 @@ function OhMyGameProviderDetail() {
   const syncedAgo = gateway?.syncedAt ? t("settings.ownSyncedAgo", { time: ago(new Date(gateway.syncedAt).toISOString()).toLowerCase() }) : undefined;
   const subDescription = suspended
     ? t("settings.account.suspendedHint")
+    : syncFailed
+    ? t("settings.account.syncFailedHint")
     : billing?.current
     ? [
         remaining !== undefined ? t("settings.ownBalance", { amount: money(remaining) }) : undefined,

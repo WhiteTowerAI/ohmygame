@@ -36,6 +36,7 @@ import { matchField, mergeRanges, rankCommands, type SearchableCommand } from ".
 import { zipFiles } from "../apps/web/src/zip.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
+import { fakeCloud } from "./fakes.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
@@ -1556,6 +1557,132 @@ void initLanguage().then(() => {
       await page.getByRole("button", { name: "Try again" }).click();
       await page.waitForSelector('[data-testid="lazy-ok"]', { timeout: 10_000 });
       expect(await page.evaluate(() => Number(sessionStorage.getItem("test.loads")))).toBe(3);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("plans discard stale previews and billing responses, recover a decline and settle Stripe returns per user", async () => {
+    const web = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "plans.ts");
+    const cloud = await fakeCloud();
+    await cloud.close();
+    const pro = cloud.plans[1]!;
+    cloud.plans[0]!.price = 80; // Higher than Pro on the public list, but the subscriber pays $20.
+    cloud.plans.push(
+      { ...pro, key: "annual", name: "Annual", interval: "year" },
+      { ...pro, key: "quarter", name: "Quarter", interval_count: 3 },
+      { ...pro, key: "eur", name: "Euro", currency: "EUR" },
+    );
+    writeFileSync(entry, `
+import { createElement } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
+import { createRoot } from ${JSON.stringify(path.join(web, "node_modules/react-dom/client.js"))};
+import { PlansDialogHost } from ${JSON.stringify(path.join(web, "src/pages/plans-dialog.tsx"))};
+import { initLanguage } from ${JSON.stringify(path.join(web, "src/i18n.ts"))};
+import { engine } from ${JSON.stringify(path.join(web, "src/engine.ts"))};
+import * as store from ${JSON.stringify(path.join(web, "src/relay-store.ts"))};
+
+const billing = ${JSON.stringify(cloud.billing)};
+const plans = ${JSON.stringify(cloud.plans)};
+const calls = [];
+const held = new Map();
+function hold(entry) {
+  let resume;
+  const wait = new Promise(resolve => { resume = resolve; });
+  held.set(entry, wait);
+  return resume;
+}
+let now = Date.now();
+Date.now = () => now;
+window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
+Object.assign(window, { store, calls, hold, billing, userId: "A", decline: true });
+engine.run = async (entry, input) => {
+  calls.push([entry, input]);
+  if (held.has(entry)) {
+    const wait = held.get(entry);
+    held.delete(entry);
+    await wait;
+  }
+  if (entry === "account_whoami") return { data: { user: { id: window.userId } } };
+  if (entry === "account_plans") return { data: { plans } };
+  if (entry === "account_plan_change_preview") return { data: {
+    kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
+    immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
+  } };
+  if (entry === "account_plan_change" && window.decline) throw { body: { reason: "subscription_payment_issue" } };
+  if (entry === "account_billing") return { data: { opened: true } };
+  const change = entry.startsWith("account_plan_change");
+  return { data: { billing: { ...billing, catalog_revision: change ? entry : "read" }, dashboardUrl: "https://" + (change ? "new" : "old") + ".example" } };
+};
+function App() {
+  window.snapshot = store.useRelayStore();
+  return createElement(PlansDialogHost);
+}
+await initLanguage();
+createRoot(document.getElementById("root")).render(createElement(App));
+store.openPlansDialog();
+`);
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")], { cwd: web, stdio: "pipe" });
+    writeFileSync(path.join(home, "app", "index.html"),
+      `<!doctype html><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script><div id="root"></div><script type="module" src="/assets/plans.js"></script>`);
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ locale: "en-US" });
+      page.setDefaultTimeout(4_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.goto(engine.url);
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const upgrade = button("Upgrade to Pro");
+      const confirm = button("Pay $60 and upgrade");
+      await upgrade.waitFor();
+      expect(await page.locator(".settings-plan-card.is-current .settings-plan-amount").textContent()).toBe("$20");
+      expect(await page.getByRole("button", { name: /^(Upgrade|Downgrade) to /, disabled: false }).count()).toBe(1);
+      await page.evaluate('window.resume = hold("account_plan_change_preview"); void 0');
+      await upgrade.click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.evaluate("resume(); store.openPlansDialog()");
+      await upgrade.click();
+      await confirm.click();
+      await button("Manage billing").click();
+      expect(await page.evaluate('calls.some(([entry, input]) => entry === "account_subscription" && input.refresh)')).toBe(true);
+      await page.evaluate("returnFromStripe()");
+      await page.waitForFunction('calls.some(([entry]) => entry === "account_reconcile")');
+      await page.evaluate("returnFromStripe()");
+      expect(await page.evaluate('calls.filter(([entry]) => entry === "account_reconcile").length')).toBe(1);
+      await button("Back").click();
+
+      for (const [entryName, change] of [["account_plan_change", 'store.applyPlanChange("pro", "quote")'], ["account_plan_change_cancel", "store.cancelPlanChange()"]]) {
+        await page.evaluate(`(async () => {
+          window.decline = false;
+          const release = hold("account_subscription");
+          const old = store.refreshAccountBilling("A", { refresh: true });
+          await ${change};
+          release();
+          await old;
+        })()`);
+        await page.waitForFunction(`snapshot.billing.catalog_revision === "${entryName}"`);
+        expect(await page.evaluate("[snapshot.plansUrl, snapshot.billingUrl, snapshot.billingLoading]")).toEqual(["https://new.example/plans", "https://new.example/billing", false]);
+      }
+
+      await page.evaluate(`
+        store.openStripe("A", { opened: true });
+        window.releaseChange = hold("account_plan_change_cancel");
+        window.changing = store.cancelPlanChange();
+        window.resume = hold("account_plan_change_preview");
+        void 0;
+      `);
+      await upgrade.click();
+      await page.evaluate('window.userId = "B"; billing.state = "activating"; billing.fulfillment.state = "failed"; window.dispatchEvent(new Event("focus"))');
+      await page.getByText("Subscription sync failed", { exact: true }).waitFor();
+      await page.evaluate('resume(); releaseChange(); changing');
+      await page.evaluate("returnFromStripe()");
+      expect(await page.evaluate('[snapshot.userId, snapshot.billing.catalog_revision, calls.filter(([entry]) => entry === "account_reconcile").length]')).toEqual(["B", "read", 1]);
+      expect(await confirm.count()).toBe(0);
+      expect(await page.evaluate('store.classifyRelayError("personal_exhausted", 429, undefined, "ohmygame/cloud-voxa3d/mesh")')).toEqual({ kind: "personal_exhausted" });
+      expect(pageErrors).toEqual([]);
     } finally {
       await browser.close();
     }
