@@ -31,6 +31,7 @@ import { McpServers } from "../packages/engine/src/plugins/mcp.ts";
 import { PluginProcesses } from "../packages/engine/src/plugins/runner.ts";
 import { PROVIDERS, SEEDED_PROVIDER_PLUGINS } from "../packages/engine/src/providers/specs.ts";
 import { GitHubAccount } from "../packages/engine/src/github/account.ts";
+import { githubRateLimitError } from "../packages/engine/src/github/rate-limit.ts";
 import { defineEntry, ENGINE_VERSION, EngineError, EntryCatalog, type EngineModule, githubModule, pluginsModule, previewModule, projectModule, providersModule, skillsModule, startEngine, Type, type RunningEngine } from "../packages/engine/src/index.ts";
 
 let home: string;
@@ -524,6 +525,103 @@ describe("installing", () => {
     expect(await commands()).not.toContain("demo echo");
     expect(existsSync(path.join(home, "plugins", "demo"))).toBe(false);
     expect(existsSync(path.join(home, "plugin-keys.json"))).toBe(false);
+  });
+
+  test("githubRateLimitError classifies 403/429 limits, guards reset headers, and distinguishes auth/origin", async () => {
+    const now = Date.UTC(2026, 11, 24, 12, 0, 0);
+    const futureSec = String(Math.floor((now + 15 * 60_000) / 1_000));
+    const res = (status: number, headers: Record<string, string>, body = "") => new Response(body, { status, headers });
+
+    for (const r of [
+      res(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": futureSec }),
+      res(403, { "retry-after": "30" }),
+      res(403, {}, JSON.stringify({ message: "You have exceeded a secondary rate limit." })),
+      res(429, { "retry-after": "10" }),
+    ]) {
+      expect(await githubRateLimitError(r, { authenticated: false, target: "maker/demo", now })).toMatchObject({
+        code: "unavailable", reason: "github_rate_limit", next: "omg github login", retryable: true,
+        message: expect.stringMatching(/60 requests\/hour.*5,000 requests\/hour/),
+      });
+    }
+    expect(await githubRateLimitError(res(403, {}, JSON.stringify({ message: "Resource not accessible by integration" })), { authenticated: false, now })).toBeUndefined();
+    expect(await githubRateLimitError(res(401, { "x-ratelimit-remaining": "0" }), { authenticated: true, now })).toBeUndefined();
+
+    const authed = await githubRateLimitError(res(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": futureSec }), { authenticated: true, target: "maker/demo", now });
+    expect(authed).toMatchObject({ reason: "github_rate_limit", retryable: true, next: undefined });
+    expect(authed?.message).toContain("2026-12-24 12:15:00 UTC");
+    expect(authed?.message).not.toContain("omg github login");
+
+    // Malformed, huge, ms-scale, and past reset values never throw RangeError or print nonsense dates.
+    for (const bad of ["999999999999999", "1766600100000", "1", "abc"]) {
+      const err = await githubRateLimitError(res(403, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": bad }), { authenticated: true, now });
+      expect(err).toMatchObject({ reason: "github_rate_limit", retryable: true });
+      expect(err?.message).not.toContain("UTC");
+    }
+    // retry-after: 0 falls back to a valid future x-ratelimit-reset; HTTP-date retry-after formats UTC.
+    const fallback = await githubRateLimitError(res(429, { "retry-after": "0", "x-ratelimit-reset": futureSec }), { authenticated: true, now });
+    expect(fallback?.message).toContain("2026-12-24 12:15:00 UTC");
+    const httpDate = await githubRateLimitError(res(429, { "retry-after": new Date(now + 120_000).toUTCString() }), { authenticated: true, now });
+    expect(httpDate?.message).toContain("2026-12-24 12:02:00 UTC");
+    // Non-API origins cannot use GitHub API tokens and must not suggest `omg github login`.
+    const nonApi = await githubRateLimitError(res(429, { "retry-after": "45" }), { authenticated: false, canAuth: false, target: "maker/demo", now });
+    expect(nonApi).toMatchObject({ reason: "github_rate_limit", retryable: true, next: undefined });
+    expect(nonApi?.message).not.toContain("5,000");
+  });
+
+  test("plugin_add handles rate limits, 429 fail-fast, cross-origin redirects, and 401 token invalidation", async () => {
+    execFileSync(TAR, ["-czf", path.join(home, "demo.tar.gz"), "-C", home, "source"]);
+    const archive = readFileSync(path.join(home, "demo.tar.gz"));
+    let mode: "403" | "429" | "redirect-429" | "401-then-tarball-403" | "ok" = "403";
+    let apiHits = 0;
+    const assetAuths: (string | undefined)[] = [];
+    const assetServer = createServer((req, res) => { assetAuths.push(req.headers.authorization); res.writeHead(429, { "retry-after": "30" }).end("slow"); });
+    await new Promise<void>((r) => assetServer.listen(0, "127.0.0.1", r));
+    const assetOrigin = `http://127.0.0.1:${(assetServer.address() as AddressInfo).port}`;
+    const apiServer = createServer((req, res) => {
+      apiHits += 1;
+      const url = req.url ?? "";
+      if (mode === "403") return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}');
+      if (mode === "429") return void res.writeHead(429, { "retry-after": "10" }).end("too many");
+      if (mode === "redirect-429") return void res.writeHead(302, { location: `${assetOrigin}/demo.tar.gz` }).end();
+      if (mode === "401-then-tarball-403") {
+        if (url.endsWith("/releases/latest") && req.headers.authorization) return void res.writeHead(401).end('{"message":"Bad credentials"}');
+        if (url.endsWith("/releases/latest")) return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1", tarball_url: `${apiOrigin}/tarball` }));
+        return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}');
+      }
+      if (req.headers.authorization !== "Bearer gho_good") return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end();
+      if (url.endsWith("/releases/latest")) return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1", tarball_url: `${apiOrigin}/tarball` }));
+      res.writeHead(200).end(archive);
+    });
+    await new Promise<void>((r) => apiServer.listen(0, "127.0.0.1", r));
+    const apiOrigin = `http://127.0.0.1:${(apiServer.address() as AddressInfo).port}`;
+    process.env.OMG_GITHUB_API = apiOrigin;
+    try {
+      await start();
+      await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login", retryable: true } });
+      mode = "429"; apiHits = 0;
+      await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login" } });
+      expect(apiHits).toBe(1);
+      // Conditional invalidation keeps a newer token intact; cross-origin redirect strips Authorization and omits next.
+      writeFileSync(path.join(home, "github.json"), JSON.stringify({ token: "gho_fresh", login: "Octo" }));
+      const account = GitHubAccount.for(home);
+      expect(account.invalidateToken("gho_stale")).toBe(false);
+      expect(account.token()).toBe("gho_fresh");
+      mode = "redirect-429";
+      const redir = await client().run("plugin_add", { source: "maker/demo" }, { yes: true }).catch((e) => e);
+      expect(redir).toMatchObject({ body: { reason: "github_rate_limit", retryable: true } });
+      expect(redir.body.next).toBeUndefined();
+      expect(assetAuths).toEqual([undefined]);
+      // 401 in fetchReleaseMeta clears the revoked token so the chained download stays unauthenticated.
+      mode = "401-then-tarball-403";
+      await expect(client().run("plugin_add", { source: "maker/demo" }, { yes: true })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login" } });
+      expect(account.token()).toBeUndefined();
+      // With a valid saved token, plugin_add succeeds and never leaks the token in output.
+      writeFileSync(path.join(home, "github.json"), JSON.stringify({ token: "gho_good", login: "Octo" }));
+      mode = "ok";
+      const installed = await client().run("plugin_add", { source: "maker/demo" }, { yes: true });
+      expect(installed.text).toContain("Installed demo 0.1.0");
+      expect(installed.text).not.toContain("gho_good");
+    } finally { apiServer.close(); assetServer.close(); }
   });
 });
 

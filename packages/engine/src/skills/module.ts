@@ -556,7 +556,7 @@ export function skillsModule(): EngineModule {
         input: addInput,
         preview: async (input, context) => {
           const place = await placeOf(input.project, context.cwd);
-          const staged = await stageSource(home, input.source, context.cwd, market);
+          const staged = await stageSource(home, input.source, context.cwd, market, GitHubAccount.for(home).publicAuth());
           try {
             const { skills, replacing } = choose(staged, input.names, home, place);
             const lines = skills.map((skill) => `${skill.name}${replacing.includes(skill.name) ? " (replaces the one there)" : ""}${skill.scripts ? " (has scripts an agent may run)" : ""}${skill.description ? `\n  ${skill.description}` : ""}`);
@@ -570,7 +570,7 @@ export function skillsModule(): EngineModule {
         },
         run: async (input, context) => {
           const place = await placeOf(input.project, context.cwd);
-          const staged = await stageSource(home, input.source, context.cwd, market);
+          const staged = await stageSource(home, input.source, context.cwd, market, GitHubAccount.for(home).publicAuth());
           try {
             const { skills } = choose(staged, input.names, home, place);
             const folders = await install(home, place, staged, skills, input.replace ?? false);

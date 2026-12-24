@@ -366,6 +366,30 @@ describe("installing", () => {
     expect((await add({ source: "https://github.com/acme/skills/tree/main/skills/jump", project: true })).text).toBe("Installed jump in game");
   });
 
+  test("from GitHub surfaces rate limits and reuses the saved GitHubAccount token", async () => {
+    const repo = path.join(temp, "auth-repo/acme-skills-abc123");
+    skill(path.join(repo, "skills"), "dash", "name: dash\ndescription: Dashes");
+    execFileSync(TAR, ["-czf", path.join(temp, "auth-repo.tar.gz"), "-C", path.join(temp, "auth-repo"), "acme-skills-abc123"]);
+    const tarball = readFileSync(path.join(temp, "auth-repo.tar.gz"));
+    let origin = "";
+    server = createServer((req, res) => {
+      if (req.url === "/login/device/code") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ device_code: "dev", user_code: "SKIL-1", verification_uri: "https://github.com/login/device", expires_in: 60, interval: 0 }));
+      if (req.url === "/login/oauth/access_token") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ access_token: "gho_skill" }));
+      if (req.url === "/user") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ login: "Octo" }));
+      if (req.headers.authorization !== "Bearer gho_skill") return void res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}');
+      if (req.url === "/repos/acme/skills/releases/latest") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ tag_name: "v1", tarball_url: `${origin}/repos/acme/skills/tarball/v1` }));
+      res.writeHead(200).end(tarball);
+    });
+    await new Promise<void>((r) => server!.listen(0, "127.0.0.1", r));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    process.env.OMG_GITHUB_API = origin;
+    process.env.OMG_GITHUB_LOGIN = origin;
+    process.env.OMG_SKILLS_URL = "off";
+    await expect(add({ source: "acme/skills" })).rejects.toMatchObject({ body: { reason: "github_rate_limit", next: "omg github login", retryable: true } });
+    await client().run("github_login", {});
+    expect((await add({ source: "acme/skills" })).text).toBe("Installed dash for every project");
+  });
+
   test("skill_enable toggles shared Skills in ohmygame.json, and skill_show returns size, scripts, and inline image preview", async () => {
     const global = path.join(home, "skills");
     skill(global, "fx", "name: fx\ndescription: Particle effects");

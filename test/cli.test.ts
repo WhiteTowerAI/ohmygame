@@ -2606,6 +2606,25 @@ describe("with the engine", () => {
     expect(status.code).toBe(0);
     expect(JSON.parse(status.stdout).result.data.pid).not.toBe(before);
   });
+
+  test("plugin add and skill add pass through GitHub rate-limit errors with omg github login", async () => {
+    const gh = createServer((_req, res) => res.writeHead(403, { "x-ratelimit-remaining": "0" }).end('{"message":"API rate limit exceeded"}'));
+    await new Promise<void>((r) => gh.listen(0, "127.0.0.1", r));
+    const ghOrigin = `http://127.0.0.1:${(gh.address() as { port: number }).port}`;
+    const rlHome = path.join(home, "github-rate-limit-e2e");
+    mkdirSync(rlHome, { recursive: true });
+    const opts = { home: rlHome, env: { OMG_GITHUB_API: ghOrigin, OMG_SKILLS_URL: "off", OMG_PLUGINS_URL: "off" } };
+    try {
+      for (const cmd of [["plugin", "add", "maker/demo", "--json"], ["skill", "add", "acme/skills", "--json"]] as const) {
+        const res = await runAsync(opts, [...cmd]);
+        expect(res.code).not.toBe(0);
+        expect(JSON.parse(res.stdout)).toMatchObject({ ok: false, error: { code: "unavailable", reason: "github_rate_limit", next: "omg github login", retryable: true } });
+      }
+    } finally {
+      await runAsync(opts, ["stop", "--no-start"]);
+      gh.close();
+    }
+  }, 60_000);
 });
 
 describe("installed as `bun run package` lays it out", () => {

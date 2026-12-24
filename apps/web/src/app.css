@@ -1615,6 +1615,10 @@ input.canvas-node-rename.canvas-group-name {
   min-width: 0;
 }
 
+.github-rate-limit { display: flex; flex-direction: column; gap: var(--space-2); }
+.github-rate-limit .settings-github-code { border: 1px solid var(--color-hairline); border-radius: var(--radius-md); background: var(--color-stage); }
+.github-rate-limit-wait { display: inline-flex; flex-basis: 100%; align-items: center; gap: var(--space-2); font-size: var(--text-xs); }
+
 .plugin-logs-footer {
   display: flex;
   flex: 1;

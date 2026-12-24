@@ -7,7 +7,8 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
 import { isOsMetadata, relativePath } from "../core/relative.ts";
-import { fetchWithRetry, readResponseBytes, readResponseText, ResponseTooLargeError } from "../core/network.ts";
+import { readResponseBytes, readResponseText, ResponseTooLargeError } from "../core/network.ts";
+import { fetchGitHubPublic, type GitHubTokenRef } from "../github/rate-limit.ts";
 import { MANIFEST } from "./manifest.ts";
 
 const MAX_DOWNLOAD = 50 * 1024 * 1024;
@@ -73,28 +74,11 @@ export type ReleaseMeta =
 export async function fetchReleaseMeta(
   owner: string,
   repo: string,
-  options?: { tag?: string; etag?: string; token?: string },
+  options?: { tag?: string; etag?: string; auth?: GitHubTokenRef },
 ): Promise<ReleaseMeta> {
   const api = process.env.OMG_GITHUB_API || "https://api.github.com";
   const endpoint = `${api}/repos/${owner}/${repo}/releases/${options?.tag ? `tags/${encodeURIComponent(options.tag)}` : "latest"}`;
-  const request = (withToken: boolean) =>
-    fetchWithRetry(
-      endpoint,
-      {
-        headers: {
-          accept: "application/vnd.github+json",
-          ...(options?.etag ? { "if-none-match": options.etag } : {}),
-          ...(withToken && options?.token ? { authorization: `Bearer ${options.token}` } : {}),
-        },
-      },
-      { timeoutMs: 30_000 },
-    );
-  let release = await request(Boolean(options?.token));
-  // A revoked publish token must not block reading public releases.
-  if (release.status === 401 && options?.token) {
-    await release.body?.cancel().catch(() => {});
-    release = await request(false);
-  }
+  const release = await fetchGitHubPublic(endpoint, { apiBase: api, auth: options?.auth, headers: { accept: "application/vnd.github+json", ...(options?.etag ? { "if-none-match": options.etag } : {}) }, timeoutMs: 30_000, retries: 2, target: `${owner}/${repo}` });
   if (release.status === 304) {
     await release.body?.cancel().catch(() => {});
     return { status: 304 };
@@ -123,14 +107,15 @@ export async function fetchReleaseMeta(
 }
 
 /** Downloads a GitHub release: its first .tar.gz asset if it has one, else the source tarball. */
-export async function download(owner: string, repo: string, tag: string | undefined, dir: string, options?: { token?: string; url?: string }): Promise<string> {
+export async function download(owner: string, repo: string, tag: string | undefined, dir: string, options?: { auth?: GitHubTokenRef; url?: string }): Promise<string> {
+  const auth: GitHubTokenRef = options?.auth ?? {};
   let url = options?.url;
   if (!url) {
-    const meta = await fetchReleaseMeta(owner, repo, { ...(tag ? { tag } : {}), ...(options?.token ? { token: options.token } : {}) });
+    const meta = await fetchReleaseMeta(owner, repo, { ...(tag ? { tag } : {}), auth });
     if (meta.status === 200) url = meta.url;
   }
   if (!url) throw new EngineError("not_found", `${owner}/${repo}'s release has nothing to download`);
-  const response = await fetchWithRetry(url, undefined, { timeoutMs: 120_000 });
+  const response = await fetchGitHubPublic(url, { auth, timeoutMs: 120_000, retries: 2, target: `${owner}/${repo}` });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     throw new EngineError("unavailable", `Downloading ${url} failed: ${response.status}`, { retryable: response.status === 429 || response.status >= 500 });

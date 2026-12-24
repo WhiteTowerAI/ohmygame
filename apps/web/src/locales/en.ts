@@ -1301,6 +1301,12 @@ export default {
     published: "{{name}} {{version}} published",
     publishedHint: "Anyone can install it with omg plugin add {{id}}.",
   },
+  githubRateLimit: {
+    title: "GitHub API rate limit reached",
+    hint: "Unauthenticated GitHub requests are limited to 60/hour. Connect GitHub to raise the limit to 5,000 requests/hour.",
+    waiting: "Waiting for GitHub authorization… Will retry automatically once connected.",
+    authenticatedTitle: "GitHub API quota exhausted",
+  },
   skillAdd: {
     github: "GitHub address",
     path: "Folder or ZIP",

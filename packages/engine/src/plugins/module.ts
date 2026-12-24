@@ -620,9 +620,8 @@ export function pluginsModule(): EngineModule {
             root = await unpack(await downloadPlugin(listed, config.get("plugins.download").value), dir, listed.id);
             recorded = `market:${listed.id}`;
           } else {
-            const token = GitHubAccount.for(home).token();
             root = await download(ref.owner, ref.repo, ref.tag, dir, {
-              ...(token ? { token } : {}),
+              auth: GitHubAccount.for(home).publicAuth(),
               ...(downloadUrl ? { url: downloadUrl } : {}),
             });
             recorded = ref.tag ? `${ref.owner}/${ref.repo}@${ref.tag}` : `${ref.owner}/${ref.repo}`;
@@ -741,7 +740,7 @@ export function pluginsModule(): EngineModule {
         return;
       }
       const freshMs = refreshIntervalMs(config.get("plugins.refresh").value);
-      const token = GitHubAccount.for(home).token();
+      const auth = GitHubAccount.for(home).publicAuth();
       const next: Record<string, GitHubCachedRelease> = {};
       let dirty = Object.keys(prev).some((key) => !targets.has(key));
       await Promise.all(
@@ -752,7 +751,7 @@ export function pluginsModule(): EngineModule {
             return;
           }
           try {
-            const meta = await fetchReleaseMeta(owner, repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+            const meta = await fetchReleaseMeta(owner, repo, { ...(existing?.etag ? { etag: existing.etag } : {}), auth });
             dirty = true;
             if (meta.status === 304 && existing) {
               next[key] = { ...existing, at: Date.now() };
@@ -854,8 +853,7 @@ export function pluginsModule(): EngineModule {
             let preflightUrl: string | undefined;
             if (githubRepo) {
               const existing = githubCache[githubRepo.key];
-              const token = GitHubAccount.for(home).token();
-              const meta = await fetchReleaseMeta(githubRepo.owner, githubRepo.repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+              const meta = await fetchReleaseMeta(githubRepo.owner, githubRepo.repo, { ...(existing?.etag ? { etag: existing.etag } : {}), auth: GitHubAccount.for(home).publicAuth() });
               if (meta.status === 304 && existing) {
                 githubCache[githubRepo.key] = { ...existing, at: Date.now() };
                 githubCacheDirty = true;
