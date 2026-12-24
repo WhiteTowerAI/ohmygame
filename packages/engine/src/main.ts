@@ -69,7 +69,7 @@ async function main(): Promise<void> {
       process.exit(signal === "SIGINT" ? 130 : 143);
     }
     shuttingDown = true;
-    void running?.close();
+    void running?.close("signal");
   };
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => requestShutdown(signal));
   const onFatal = (kind: string, cause: unknown) => {
@@ -82,7 +82,7 @@ async function main(): Promise<void> {
       void telemetry.flush(1_500).finally(() => process.exit(1));
       return;
     }
-    void Promise.race([Promise.allSettled([running.close(), telemetry.flush(1_500)]), new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())]).finally(() => process.exit(1));
+    void Promise.race([Promise.allSettled([running.close("crash"), telemetry.flush(1_500)]), new Promise<void>((resolve) => setTimeout(resolve, 5_000).unref())]).finally(() => process.exit(1));
   };
   process.on("uncaughtException", (cause) => onFatal("uncaughtException", cause));
   process.on("unhandledRejection", (cause) => onFatal("unhandledRejection", cause));

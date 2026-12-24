@@ -1,24 +1,32 @@
-import type { ChatStatusEvent, TelemetryStatus, UpdateActivityStatus, UpdateCheckStatus } from "@omg/protocol";
+import type { ChatStatusEvent, TelemetryStatus, UpdateActivityStatus, UpdateCheckStatus, UpdateFailureStatus } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 import type { Jobs } from "./jobs.ts";
+
+export type StopReason = "stop" | "maintenance" | "idle";
 
 export interface CoreOptions {
   version: string;
   startedAt: number;
   jobs: Jobs;
   /** Stops the engine after the current response is sent. */
-  stop: () => void;
+  stop: (reason?: StopReason) => void;
+  /** True when a staged update is ready to auto-install and no work, processes, LAN devices, or event streams remain. */
+  canAutoStopForUpdate?: (self: string | undefined) => Promise<boolean>;
   /** Canonical Node path when running inside a self-contained macOS `.app` bundle. */
   desktopRuntime?: string;
   /** A newer version found for this installed package, if any. */
   update?: () => string | undefined;
   /** That version, when it is downloaded and waits to be put in place. */
   downloaded?: () => string | undefined;
+  /** Whether background auto-update is enabled. */
+  updateAuto?: () => boolean;
   /** Latest update check status. */
   updateCheck?: () => UpdateCheckStatus;
   /** Active update download/install phase, if any. */
   updateActivity?: () => UpdateActivityStatus | undefined;
+  /** Persisted failure from a background auto-download or exit/installer update attempt. */
+  updateFailure?: () => UpdateFailureStatus | undefined;
   /** Number of running engine-managed background processes (such as plugin `host.process` workers). */
   activeProcesses?: () => number;
   /** Current telemetry opt-in state and build-configured endpoints for frontends. */
@@ -55,14 +63,18 @@ export function coreEntries(options: CoreOptions): Entry[] {
         const activeChats = options.activeChats?.() ?? [];
         const update = options.update?.();
         const downloaded = options.downloaded?.();
+        const updateAuto = options.updateAuto?.();
         const updateCheck = options.updateCheck?.();
         const updateActivity = options.updateActivity?.();
+        const updateFailure = options.updateFailure?.();
         const data = {
           engineVersion: options.version,
           ...(update ? { updateAvailable: update } : {}),
           ...(downloaded ? { updateDownloaded: downloaded } : {}),
+          ...(updateAuto !== undefined ? { updateAuto } : {}),
           ...(updateCheck ? { updateCheck } : {}),
           ...(updateActivity ? { updateActivity } : {}),
+          ...(updateFailure ? { updateFailure } : {}),
           pid: process.pid,
           platform: process.platform,
           ...(options.desktopRuntime ? { desktopRuntime: options.desktopRuntime } : {}),
@@ -117,11 +129,21 @@ export function coreEntries(options: CoreOptions): Entry[] {
       description: "Stops the engine process. The next command that needs it starts it again.",
       risk: "write",
       scope: "global",
-      input: Type.Object({}),
-      async run(_input, context) {
+      input: Type.Object({
+        maintenance: Type.Boolean({ default: false, description: "Stop for external installer or uninstaller maintenance without running exit auto-update" }),
+        ifUpdateReady: Type.Boolean({ default: false, description: "Stop only when a staged auto-update is ready to install and the engine is completely idle" }),
+      }),
+      async run(input, context) {
+        if (input.ifUpdateReady) {
+          const ready = await options.canAutoStopForUpdate?.(context.jobId);
+          if (!ready) return { text: "Engine kept running.", data: { stopped: false, cancelled: 0 } };
+          setImmediate(() => options.stop("idle"));
+          return { text: "Stopping the engine to apply the ready update.", data: { stopped: true, cancelled: 0 } };
+        }
         const running = othersRunning(options.jobs, context.jobId);
-        setImmediate(options.stop);
-        return { text: running ? `Stopping the engine and cancelling ${running} running job${running === 1 ? "" : "s"}.` : "Stopping the engine.", data: { cancelled: running } };
+        const reason: StopReason = input.maintenance ? "maintenance" : "stop";
+        setImmediate(() => options.stop(reason));
+        return { text: running ? `Stopping the engine and cancelling ${running} running job${running === 1 ? "" : "s"}.` : "Stopping the engine.", data: { stopped: true, cancelled: running } };
       },
     }),
   ];

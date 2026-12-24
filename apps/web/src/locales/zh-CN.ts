@@ -344,7 +344,7 @@ const zhCN: typeof en = {
       keepAwake: "运行时保持唤醒",
       keepAwakeHint: "有 agent 在运行时不让电脑休眠。",
       autoUpdate: "自动安装更新",
-      autoUpdateHint: "后台下载新版本，在引擎停止时自动安装。",
+      autoUpdateHint: "后台下载新版本，并在退出 OhMyGame 时自动安装。",
       notifications: "通知",
       runNotifications: "运行完成时通知",
       runNotificationsHint: "不在这个项目时发通知。",

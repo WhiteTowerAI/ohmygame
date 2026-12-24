@@ -343,7 +343,7 @@ export default {
       keepAwake: "Keep the computer awake",
       keepAwakeHint: "While an agent is working, the computer does not go to sleep.",
       autoUpdate: "Install updates automatically",
-      autoUpdateHint: "Downloads new releases in the background and installs them when the engine stops.",
+      autoUpdateHint: "Downloads new releases in the background and installs them when OhMyGame closes.",
       notifications: "Notifications",
       runNotifications: "Notify when a run ends",
       runNotificationsHint: "Notifies you when you're not in that project.",
