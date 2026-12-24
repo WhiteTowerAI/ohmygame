@@ -22,7 +22,7 @@ import { useProjectAlerts } from "../run-alerts.ts";
 import { useUser } from "./account.tsx";
 import { HomeChristmasPup } from "./onboarding-pup.tsx";
 import { failure } from "./settings-shared.tsx";
-import { ShareHealthBanner, useAccountShares, useShareHealthBannerEnabled, useShareReconcileSettled } from "./share-health.tsx";
+import { ShareHealthBanner, useAccountShares, useShareReconcileSettled } from "./share-health.tsx";
 
 const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
 
@@ -39,21 +39,20 @@ function parseDismissedGameIds(raw: string | null): Set<string> {
 }
 
 function DegradedSharesHomeBanner() {
-  const bannerEnabled = useShareHealthBannerEnabled();
   const user = useUser();
-  const accountId = bannerEnabled && isLocal() && user?.id ? user.id : undefined;
+  const accountId = isLocal() && user?.id ? user.id : undefined;
   const settled = useShareReconcileSettled(accountId);
-  const shares = useAccountShares(bannerEnabled && settled ? accountId : undefined);
+  const shares = useAccountShares(settled ? accountId : undefined);
   const rawDismissed = useChoice(DEGRADED_BANNER_DISMISSED_KEY);
   const degraded = shares?.filter((share) => share.deploymentStatus === "degraded") ?? [];
 
   useEffect(() => {
-    if (bannerEnabled && settled && shares && degraded.length === 0 && rawDismissed) {
+    if (settled && shares && degraded.length === 0 && rawDismissed) {
       keepChoice(DEGRADED_BANNER_DISMISSED_KEY, null);
     }
-  }, [bannerEnabled, settled, shares, degraded.length, rawDismissed]);
+  }, [settled, shares, degraded.length, rawDismissed]);
 
-  if (!bannerEnabled || !accountId || !shares || !degraded.length) return null;
+  if (!accountId || !shares || !degraded.length) return null;
   const dismissedIds = parseDismissedGameIds(rawDismissed);
   if (degraded.every((share) => dismissedIds.has(share.id))) return null;
 

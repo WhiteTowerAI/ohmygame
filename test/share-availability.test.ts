@@ -10,7 +10,6 @@ import { EntryCatalog } from "../packages/engine/src/core/catalog.ts";
 import { builtInDefaults, Config } from "../packages/engine/src/core/config.ts";
 import type { CallContext } from "../packages/engine/src/core/entry.ts";
 import type { ModuleContext } from "../packages/engine/src/core/module.ts";
-import { shareHealthBannerEnabled } from "../packages/engine/src/core/status.ts";
 import { projectModule } from "../packages/engine/src/project/module.ts";
 import type { DeploymentStatus } from "../packages/engine/src/share/cloud.ts";
 import { COVER_PATH } from "../packages/engine/src/share/cover.ts";
@@ -20,7 +19,7 @@ import { gameContents, latestProjectMtimeMs, writeZip } from "../packages/engine
 import { PRODUCTION_CLOUD } from "../packages/engine/src/share/sdk.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
-import { filterCommunityGames, isShareHealthBannerEnabled, type SortableCommunityGame } from "../apps/web/src/pages/community-health.ts";
+import { filterCommunityGames, type SortableCommunityGame } from "../apps/web/src/pages/community-health.ts";
 
 const SCHEME = ["https", "://"].join("");
 const CLOUD_ORIGIN = `${SCHEME}${["cloud", "ohmygame", "local"].join(".")}`;
@@ -765,33 +764,5 @@ describe("deployment health sorting & graded safe share_reconcile", () => {
         return typeof value === "object" && value !== null ? leafKeys(value as Record<string, unknown>, full) : [full];
       });
     expect(leafKeys(zhCNLocale).sort()).toEqual(leafKeys(enLocale).sort());
-  });
-
-  test("OMG_SHARE_HEALTH_BANNER defaults to enabled and disables banners when set to 0/false/off/no", async () => {
-    expect(isShareHealthBannerEnabled()).toBe(true);
-    expect(isShareHealthBannerEnabled("")).toBe(true);
-    expect(isShareHealthBannerEnabled("1")).toBe(true);
-    expect(isShareHealthBannerEnabled("true")).toBe(true);
-    expect(isShareHealthBannerEnabled("on")).toBe(true);
-    expect(isShareHealthBannerEnabled(true)).toBe(true);
-    for (const off of ["0", "false", "FALSE", "off", "no", " 0 "]) {
-      expect(isShareHealthBannerEnabled(off)).toBe(false);
-      expect(shareHealthBannerEnabled({ OMG_SHARE_HEALTH_BANNER: off })).toBe(false);
-    }
-    expect(shareHealthBannerEnabled({})).toBe(true);
-
-    const prev = process.env.OMG_SHARE_HEALTH_BANNER;
-    try {
-      delete process.env.OMG_SHARE_HEALTH_BANNER;
-      const enabledShares = (await runEntry("shares", {})).data as { healthBanner?: boolean };
-      expect(enabledShares.healthBanner).toBeUndefined();
-
-      process.env.OMG_SHARE_HEALTH_BANNER = "false";
-      const disabledShares = (await runEntry("shares", {})).data as { healthBanner?: boolean };
-      expect(disabledShares.healthBanner).toBe(false);
-    } finally {
-      if (prev === undefined) delete process.env.OMG_SHARE_HEALTH_BANNER;
-      else process.env.OMG_SHARE_HEALTH_BANNER = prev;
-    }
   });
 });

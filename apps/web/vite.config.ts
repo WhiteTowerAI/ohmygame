@@ -40,13 +40,9 @@ function pluginUi(): Plugin {
   };
 }
 
-const rawShareHealthBanner = (process.env.OMG_SHARE_HEALTH_BANNER ?? process.env.VITE_SHARE_HEALTH_BANNER)?.trim().toLowerCase();
-const shareHealthBanner = !rawShareHealthBanner || !["0", "false", "off", "no"].includes(rawShareHealthBanner);
-
 export default defineConfig({
   define: {
     __OMG_APP_VERSION__: JSON.stringify(appVersion),
-    __OMG_SHARE_HEALTH_BANNER__: JSON.stringify(shareHealthBanner),
   },
   plugins: [
     react(),

@@ -7,4 +7,3 @@ declare module "virtual:plugin-ui" {
 }
 
 declare const __OMG_APP_VERSION__: string;
-declare const __OMG_SHARE_HEALTH_BANNER__: boolean | undefined;

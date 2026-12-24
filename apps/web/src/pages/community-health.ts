@@ -88,17 +88,3 @@ export function filterCommunityGames<T extends SortableCommunityGame>(
       return metric || listed(b).localeCompare(listed(a)) || b.id.localeCompare(a.id);
     });
 }
-
-const DISABLED_FLAG_VALUES = new Set(["0", "false", "off", "no"]);
-
-/**
- * Whether degraded-build recovery banners (`ShareHealthBanner` on Home and My games) are enabled.
- * Enabled by default; set `OMG_SHARE_HEALTH_BANNER=0` (or `false` / `off` / `no`) to hide them.
- */
-export function isShareHealthBannerEnabled(raw?: string | boolean | null): boolean {
-  if (typeof raw === "boolean") return raw;
-  if (raw === undefined || raw === null) return true;
-  const normalized = raw.trim().toLowerCase();
-  if (!normalized) return true;
-  return !DISABLED_FLAG_VALUES.has(normalized);
-}
