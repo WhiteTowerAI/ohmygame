@@ -1233,6 +1233,7 @@ export const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42m
 export async function fakeModel(): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
   let retried = 0;
+  let planAttempts = 0;
   const server = createServer(async (request, response) => {
     // As an OpenAI-compatible service: the models it lists, and an Images API that draws a pixel.
     if (request.method === "GET" && request.url?.endsWith("/models")) {
@@ -1284,6 +1285,18 @@ export async function fakeModel(): Promise<FakeModel> {
       delta({ role: "assistant", content: null, tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
       end("tool_calls");
     };
+    if (text.includes("retry a partial plan")) {
+      if (!afterTool) {
+        planAttempts = 0;
+        delta({ role: "assistant", content: "First step. " });
+        return call("read", { path: "ohmygame.json" });
+      }
+      if (planAttempts++ === 0) {
+        delta({ role: "assistant", content: "Discard this fragment." });
+        return response.end(); // EOF before finish_reason makes Pi retry this message.
+      }
+      return say("Last step.");
+    }
     if (text.includes("which model")) return say(`Model: ${sent.model}`);
     if (text.includes("make a dodge game")) return afterTool ? say("Made it: the arrow keys move the green square.") : call("write", { path: "index.html", content: DODGE });
     if (text.includes("look at these")) return say(`You said: ${text} (pictures: ${parts.filter((part) => part.type === "image_url").length})`);

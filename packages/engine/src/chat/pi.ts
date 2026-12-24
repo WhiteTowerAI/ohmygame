@@ -689,6 +689,7 @@ class PiSession {
   #permission: ChatPermissionMode;
   #planning = false;
   #planned = "";
+  #planMessageStart = 0;
   #compactionId = 0;
   refreshError: string | undefined;
   readonly #start: StartOptions;
@@ -745,6 +746,7 @@ class PiSession {
     this.#failedDiag = undefined;
     this.#planning = Boolean(message.plan);
     this.#planned = "";
+    this.#planMessageStart = 0;
     if (message.model) this.#want = message.model;
     if (message.permission) this.#permission = message.permission;
     void (async () => {
@@ -885,7 +887,10 @@ class PiSession {
         if (this.#busy && !this.#stopped) this.#streaming = true;
         return;
       case "message_start":
-        if (record.message?.role === "assistant") this.#message++;
+        if (record.message?.role === "assistant") {
+          this.#message++;
+          if (this.#planning) this.#planMessageStart = this.#planned.length;
+        }
         return;
       case "message_update": {
         const event: Message = record.assistantMessageEvent ?? {};
@@ -922,6 +927,8 @@ class PiSession {
         return;
       }
       case "auto_retry_start": {
+        // Pi replaces only the failed message. Keep completed steps from before tool calls.
+        if (this.#planning) this.#planned = this.#planned.slice(0, this.#planMessageStart);
         this.#retries++;
         const attempt = typeof record.attempt === "number" && typeof record.maxAttempts === "number" ? ` ${record.attempt}/${record.maxAttempts}` : "";
         const reason = typeof record.errorMessage === "string" && record.errorMessage ? `: ${record.errorMessage}` : "";
