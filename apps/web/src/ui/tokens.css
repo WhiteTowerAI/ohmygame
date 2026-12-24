@@ -23,7 +23,7 @@
   --gray-4: #2a2a2a;
   --gray-5: #303030;
   --gray-6: #3b3b3b;
-  --gray-8: #808080;
+  --gray-8: #888888;
   --gray-9: #aeaeae;
   --gray-12: #ececec;
 
@@ -114,13 +114,16 @@
 
   /* type */
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
-    "Segoe UI", "Microsoft YaHei", sans-serif;
+    "OMG PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text",
+    "PingFang SC", "Segoe UI", "Microsoft YaHei", "Noto Sans CJK SC",
+    system-ui, sans-serif;
   --font-serif:
-    "Iowan Old Style", "Songti SC", "Source Han Serif SC", Georgia, serif;
+    ui-serif, "Iowan Old Style", "Source Han Serif SC", "Noto Serif SC",
+    "Songti SC", Georgia, serif;
   --font-chat: var(--font-sans);
   --font-mono:
-    ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo,
+    Consolas, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
   --text-xs: 11px;
   --text-sm: 12px;
   --text-md: 13px;
@@ -285,7 +288,7 @@
   --gray-4: #32312d;
   --gray-5: #393834;
   --gray-6: #46443f;
-  --gray-8: #7d7a72;
+  --gray-8: #8d8980;
   --gray-9: #b0ada4;
   --gray-12: #f0eee8;
   --color-grid-dot: #34332f;
@@ -314,9 +317,10 @@
   --gray-4: #2a2a2a;
   --gray-5: #363636;
   --gray-6: #4a4a4a;
-  --gray-8: #8c8c8c;
+  --gray-8: #939393;
   --gray-9: #c2c2c2;
   --gray-12: #fafafa;
+  --color-hairline: rgb(255 255 255 / 12%);
 }
 
 [data-palette="contrast"][data-appearance="light"] {
@@ -348,15 +352,14 @@
 
 /* macOS WebKit maps `-apple-system` CJK to CoreText's compact system UI cascade instead of
    standard PingFang SC (shrinking 13px glyphs vertically and crowding strokes). Routing only
-   CJK and fullwidth ranges to local PingFang SC under `:lang(zh)` keeps SF Pro for Latin and
-   digits, matches Chromium's Chinese rendering, and is a no-op on Windows, Linux, and other
-   languages. */
+   CJK and fullwidth ranges to local PingFang SC keeps SF Pro for Latin and digits across every
+   UI language, matches Chromium's Chinese rendering, and is a no-op on Windows and Linux. */
 @font-face {
   font-family: "OMG PingFang SC";
   src: local("PingFangSC-Regular"), local("PingFang SC");
   font-weight: 100 400;
   font-style: normal;
-  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+  unicode-range: U+2E80-2EFF, U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-2A6DF;
 }
 
 @font-face {
@@ -364,7 +367,7 @@
   src: local("PingFangSC-Medium"), local("PingFang SC Medium");
   font-weight: 500;
   font-style: normal;
-  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
+  unicode-range: U+2E80-2EFF, U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-2A6DF;
 }
 
 @font-face {
@@ -372,14 +375,7 @@
   src: local("PingFangSC-Semibold"), local("PingFang SC Semibold");
   font-weight: 600 900;
   font-style: normal;
-  unicode-range: U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF;
-}
-
-:root:lang(zh),
-:root:lang(zh) [data-appearance] {
-  --font-sans:
-    "OMG PingFang SC", -apple-system, BlinkMacSystemFont, "SF Pro Text",
-    "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+  unicode-range: U+2E80-2EFF, U+3000-303F, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FF00-FFEF, U+20000-2A6DF;
 }
 
 /* Windows desktop shell: native Fluent/YaHei/Cascadia fonts and crisp 1px edges
@@ -392,7 +388,8 @@
   --font-serif:
     "Source Han Serif SC", "Noto Serif SC", Georgia, "STZhongsong", serif;
   --font-mono:
-    "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+    "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI",
+    "Microsoft YaHei", ui-monospace, monospace;
 }
 
 @media (max-resolution: 1.5dppx) {

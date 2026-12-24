@@ -599,8 +599,8 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
 
 .ui-command-match {
   background: transparent;
-  color: var(--color-accent);
-  font-weight: 600;
+  color: var(--color-link);
+  font-weight: var(--weight-semibold);
 }
 
 .ui-command-empty {

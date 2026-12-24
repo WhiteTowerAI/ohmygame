@@ -58,7 +58,7 @@
   transition: box-shadow var(--duration-fast);
 }
 
-.ui-input:hover:not(:has(input:disabled)) {
+:where(.ui-input:hover:not(:has(input:disabled))) {
   box-shadow: inset 0 0 0 1px var(--color-border-strong);
 }
 
@@ -156,7 +156,7 @@
   resize: vertical;
 }
 
-.ui-textarea:hover:not(:disabled) {
+:where(.ui-textarea:hover:not(:disabled)) {
   box-shadow: inset 0 0 0 1px var(--color-border-strong);
 }
 
@@ -397,7 +397,7 @@
   cursor: pointer;
 }
 
-.ui-select:hover:not(:disabled) {
+:where(.ui-select:hover:not(:disabled)) {
   box-shadow: inset 0 0 0 1px var(--color-border-strong);
 }
 
@@ -532,7 +532,7 @@
 }
 
 .ui-filter-count {
+  color: var(--color-text-tertiary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  opacity: 0.6;
 }

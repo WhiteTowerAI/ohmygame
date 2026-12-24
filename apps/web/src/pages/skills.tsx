@@ -1196,7 +1196,7 @@ function SkillPage({
           {!shown && !failed ? <Loading /> : null}
           {shown && tab === "about" ? (
             <div className="skill-markdown">
-              <Markdown text={body(shown.text)} />
+              <Markdown text={body(shown.text)} levels />
             </div>
           ) : null}
           {shown && tab === "files" ? <SkillFiles client={client} skill={skill} files={shown.files} /> : null}
@@ -1449,7 +1449,7 @@ function SkillFiles({ client, skill, files }: { client: typeof engine; skill: Sk
           <p className="skill-files-none">{t("skills.noPreview")}</p>
         ) : /\.(?:md|markdown)$/i.test(activeFile) ? (
           <div className="skill-markdown">
-            <Markdown text={activeFile === "SKILL.md" ? body(view.text) : view.text} />
+            <Markdown text={activeFile === "SKILL.md" ? body(view.text) : view.text} levels />
           </div>
         ) : (
           <pre className="skill-files-text">{view.text}</pre>
