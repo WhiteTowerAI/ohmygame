@@ -128,32 +128,21 @@ interface Example {
 const exampleCoverUrl = (id: string) => `/v1/example-cover?${new URLSearchParams({ id })}`;
 
 /**
- * 从模板开始, as OhMyGame's: two rows of the example games, each cover from the engine. Clicking a card plays the
+ * 从模板开始, as OhMyGame's: all of the example games, each cover from the engine. Clicking a card plays the
  * example in place (`omg example play`); Remix copies it into a new project beside the others and opens it.
  */
 function Examples({ projects }: { projects: Project[] | undefined }) {
   // The list read last shows at once; the first time, the cards' shapes do.
   const [examples, setExamples] = useState(() => kept<Example[]>("examples"));
-  const [columns, setColumns] = useState(4);
   const [playing, setPlaying] = useState<Example>();
   const playTrigger = useRef<HTMLButtonElement | null>(null);
   const [starting, setStarting] = useState<string>();
   const [failed, setFailed] = useState<{ id: string; message: string }>();
-  const grid = useRef<HTMLDivElement>(null);
   useEffect(() => {
     engine.run("project_examples", {}).then(
       (result) => setExamples(keep("examples", (result.data as { examples: Example[] }).examples)),
       () => setExamples((shown) => shown ?? []),
     );
-  }, []);
-  // As many as two of the shelf's rows hold: its columns are the container's (--project-shelf-columns).
-  useEffect(() => {
-    const element = grid.current;
-    if (!element) return;
-    const measure = () => setColumns(Number(getComputedStyle(element).getPropertyValue("--project-shelf-columns")) || 4);
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
   }, []);
   if (examples?.length === 0) return null;
   const remix = async (example: Example) => {
@@ -175,16 +164,16 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
         <h2 id="home-examples-heading">{t("home.startFromTemplate")}</h2>
       </header>
       {failed && failed.id !== playing?.id ? <Alert tone="danger" title={failed.message} /> : null}
-      <div className="home-continue-body" ref={grid} aria-busy={!examples || undefined} aria-label={examples ? undefined : t("common.loading")}>
+      <div className="home-continue-body" aria-busy={!examples || undefined} aria-label={examples ? undefined : t("common.loading")}>
         {!examples
-          ? Array.from({ length: columns * 2 }, (_, index) => (
+          ? Array.from({ length: 8 }, (_, index) => (
               <div key={index} className="project-card example-card example-card-skeleton">
                 <Skeleton height="auto" radius={12} />
                 <Skeleton width="55%" />
               </div>
             ))
           : null}
-        {(examples ?? []).slice(0, columns * 2).map((example) => (
+        {(examples ?? []).map((example) => (
           <article key={example.id} className="project-card example-card">
             <button
               type="button"

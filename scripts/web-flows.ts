@@ -2755,9 +2755,10 @@ try {
   await quick.locator(".sidebar-project-list").waitFor({ state: "detached" });
   await page.reload();
   await page.locator(".sidebar-recent.is-folded button.sidebar-label-fold[aria-expanded=false]").waitFor();
-  // Home's templates, read anew after the reload, fill their two rows once their shapes have shown.
-  await page.waitForFunction("document.querySelectorAll('.home-examples .example-card:not(.example-card-skeleton)').length === 8", undefined, { timeout: 5000 }).catch(async () => {
-    throw new Error(`Home shows ${await page.locator(".home-examples .example-card:not(.example-card-skeleton)").count()} templates after a reload`);
+  // Home's templates, read anew after the reload, show all of them once their shapes have shown.
+  const templateCount = (JSON.parse(omg(["examples", "--json"])).result.data.examples as unknown[]).length;
+  await page.waitForFunction(`document.querySelectorAll('.home-examples .example-card:not(.example-card-skeleton)').length === ${templateCount}`, undefined, { timeout: 5000 }).catch(async () => {
+    throw new Error(`Home shows ${await page.locator(".home-examples .example-card:not(.example-card-skeleton)").count()} templates after a reload, not ${templateCount}`);
   });
   await page.screenshot({ path: path.join(out, "quick-access-folded.png") });
   await page.click(".sidebar-recent button.sidebar-label-fold");
