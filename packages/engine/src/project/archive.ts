@@ -189,7 +189,7 @@ async function projectIn(unpacked: string, unwrap = true): Promise<string> {
   const entries = (await readdir(unpacked, { withFileTypes: true })).filter((entry) => !SKIP_ANYWHERE.has(entry.name) && !isOsMetadata(entry.name));
   if (!entries.length) throw new EngineError("invalid_input", "The ZIP is empty.");
   const [only] = entries;
-  if (unwrap && entries.length === 1 && only!.isDirectory() && !only!.name.startsWith(".") && only!.name !== OLD_WORKSPACE) return projectIn(path.join(unpacked, only!.name), false);
+  if (unwrap && entries.length === 1 && only!.isDirectory() && !only!.name.startsWith(".")) return projectIn(path.join(unpacked, only!.name), false);
   if (entries.some((entry) => entry.name === OLD_MANIFEST) && entries.some((entry) => entry.name === OLD_WORKSPACE && entry.isDirectory())) return path.join(unpacked, OLD_WORKSPACE);
   return unpacked;
 }

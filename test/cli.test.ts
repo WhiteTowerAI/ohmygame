@@ -671,6 +671,10 @@ describe("with the engine", () => {
     await writeZip(theirs, [{ path: "space/index.html", bytes: 20 }, { path: "space/node_modules/x/a.js", bytes: 1 }], path.join(home, "space.zip"));
     expect(omg("new", "space-copy", "--from", "space.zip")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made space-copy from space.zip: 1 file, and ohmygame.json.") });
     expect([existsSync(path.join(home, "space-copy/index.html")), existsSync(path.join(home, "space-copy/node_modules")), existsSync(path.join(home, "space-copy/ohmygame.json"))]).toEqual([true, false, true]);
+    // A single folder named workspace is the game root even without a legacy manifest.
+    await writeZip(theirs, [{ path: "workspace/index.html", source: path.join(theirs, "space/index.html"), bytes: 20 }], path.join(home, "workspace.zip"));
+    expect(omg("new", "workspace-copy", "--from", "workspace.zip").code).toBe(0);
+    expect(readFileSync(path.join(home, "workspace-copy/index.html"), "utf8")).toBe("<title>Space</title>");
     // Windows' own zips: Explorer writes names in the system's code page (GBK on Chinese Windows) without the UTF-8
     // flag, and PowerShell 5's Compress-Archive puts backslashes between folders.
     const windowsZip = async (name: string, written: Buffer, flags: number) => {
