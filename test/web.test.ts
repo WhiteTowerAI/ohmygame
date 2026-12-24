@@ -26,7 +26,7 @@ import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, 
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
-import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
@@ -939,7 +939,7 @@ describe("web UI", () => {
     const customGame = {
       ...defaultLayout("game"),
       center: { panels: ["files" as const, "game" as const], active: "files" as const, size: 0 },
-      right: { panels: ["browser" as const], active: "browser" as const, size: 320 },
+      right: { panels: ["design" as const], active: "design" as const, size: 320 },
     };
     expect(resolveLayout(customGame, customGame, defaultLayout("game"), true)).toEqual(defaultLayout("game"));
     expect(resolveLayout(undefined, customGame, defaultLayout("canvas"), true)).toEqual(defaultLayout("canvas"));
@@ -947,8 +947,36 @@ describe("web UI", () => {
     // An imported game project (`made = false`) inherits a compatible game layout, but ignores an assets layout missing `game`.
     const inherited = resolveLayout(undefined, customGame, defaultLayout("game"), false);
     expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
-    expect(inherited.right.panels).toEqual(["browser"]);
+    expect(inherited.right.panels).toEqual(["design"]);
     expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+
+    // Legacy saved layouts containing the removed "browser" panel drop it cleanly and repair `active`.
+    const legacySaved = JSON.stringify({
+      version: LAYOUT_VERSION,
+      layout: {
+        left: { panels: ["chat"], active: "chat", size: 380 },
+        center: { panels: ["game", "browser"], active: "browser", size: 0 },
+        right: { panels: ["browser"], active: "browser", size: 320 },
+        bottom: { panels: [], size: 240 },
+      },
+    });
+    const parsedLegacy = parseLayout(legacySaved);
+    expect(parsedLegacy?.center).toEqual({ panels: ["game"], active: "game", size: 0 });
+    expect(parsedLegacy?.right).toEqual({ panels: [], size: 320 });
+    expect(visiblePanels(parsedLegacy!)).toEqual(["chat", "game"]);
+    expect(
+      parseLayout(
+        JSON.stringify({
+          version: LAYOUT_VERSION,
+          layout: {
+            left: { panels: [], size: 380 },
+            center: { panels: ["browser"], active: "browser", size: 0 },
+            right: { panels: [], size: 280 },
+            bottom: { panels: [], size: 240 },
+          },
+        }),
+      ),
+    ).toBeUndefined();
 
     // Sidebar project navigation keeps stable spatial order (pinned, then addedAt descending + manual order),
     // never reshuffling when an older project's lastUsedAt moves ahead.
@@ -3712,6 +3740,17 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         step: { action: "mcp", server: "ohmygame", name: "canvas_gen" },
       }).label,
     ).toBe("Canvas generation failed");
+    // Historical browser CLI steps keep safe localized titles without leaking raw command arguments.
+    const legacyBrowserLabel = stepLine({
+      id: "t-legacy-browser-cli",
+      at: "2026-12-20T00:00:00Z",
+      kind: "tool",
+      title: "Ran command",
+      status: "done",
+      step: shellStep("omg browser act type e2 --text SECRET_VALUE"),
+    }).label;
+    expect(legacyBrowserLabel).not.toContain("SECRET_VALUE");
+    expect(legacyBrowserLabel).toBe("Interacted with the browser page");
 
     // Agent-switch items sit between turns as their own divider instead of merging into the previous turn's entries
     // (which would otherwise break splitTurn and collapse the previous turn's final reply into work-activity).

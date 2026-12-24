@@ -1,6 +1,5 @@
 // `omg serve` runs this: `node main.ts serve [--home dir] [--port n] [--idle-timeout minutes]`.
 import { mcpModule } from "./mcp/module.ts";
-import { browserModule } from "./browser/module.ts";
 import { searchModule } from "./search/module.ts";
 import { spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, renameSync, statSync } from "node:fs";
@@ -96,7 +95,7 @@ async function main(): Promise<void> {
       ...(path.resolve(home) === path.join(os.homedir(), ".ohmygame") ? { firstPort: DEFAULT_PORT } : {}),
       idleTimeoutMs: idleMinutes > 0 ? idleMinutes * 60_000 : undefined,
       testEntries,
-      modules: [projectModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), browserModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), pi: piDriver(), claude: claudeDriver(), codex: codexDriver() }, more: pluginAgents })],
+      modules: [projectModule(), previewModule(), imageModule(), shareModule(), canvasModule(), pluginsModule(), skillsModule(), githubModule(), providersModule(), mcpModule(), searchModule(), generateModule(), chatModule({ drivers: { ...(testEntries ? { fake: fakeDriver } : {}), pi: piDriver(), claude: claudeDriver(), codex: codexDriver() }, more: pluginAgents })],
     });
     running = engine;
     process.stdout.write(`omg engine listening on ${engine.url} (home ${home})\n`);

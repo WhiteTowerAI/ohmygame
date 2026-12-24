@@ -141,7 +141,6 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/project-export?root=<path>` | Stream a ZIP as `omg export` packs it. Repeat `root` for multiple known projects. |
 | `POST /v1/call/project_export` | To stage a batch export, send `{"roots":["/path/to/a","/path/to/b"],"ticket":true}`. When the job finishes, read `result.data.ticket`. |
 | `GET /v1/project-export?ticket=<id>` | Stream the staged ZIP using the one-time ticket. |
-| `GET /v1/browser-frames?project=` | The project's browser tab as JPEG frames, each after its length as a 4-byte big-endian number (`application/octet-stream`), which the Browser panel reads with `fetch` and stops by aborting; the tab streams only while one is open |
 | `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
 | `GET /v1/ui`, `PUT /v1/ui` | The pages' choices (language, appearance, sidebar, layouts), kept in `<home>/ui.json`; a PUT sets `{ values }` (null removes one) and sends `ui.changed`. Not on the network listener |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
@@ -260,27 +259,6 @@ puts what it makes on a board. `omg canvas board` gives a frontend one board
 whole (nodes, lines, the files they made, each node's latest run), and from
 then on `canvas.changed` says when the project's canvas files change, whoever
 changed them.
-
-## Browser
-
-The engine runs one headless Chrome (the one playtests find, with Chromium's
-sandbox enabled where the host supports it) with its sign-ins and cookies in
-`<home>/browser`, shared by every project, and one tab for each project.
-`omg browser open` opens a page (and can bring the Browser panel to the front
-with `--show`), `omg browser look` observes it (including bounded screenshots,
-crops, or multi-frame contact sheets), and `omg browser act` clicks, types,
-scrolls, and navigates by ref while refusing password fields. All three share
-`--snapshot full|compact|none`, `--screenshot`, `--save-as`, `--max-width`,
-`--clip video|x,y,w,h`, and `--ready auto|dom`; `omg mcp` returns verified
-screenshots inline as MCP image blocks alongside their file paths. Downloads go
-to the system's Downloads folder (`OMG_DOWNLOADS`) for human/CLI calls, and to
-`.ohmygame/browser/downloads/` inside an agent chat so sandboxed agents can
-read them (`.ohmygame/browser/` is excluded from project exports). The Browser
-panel shows an open tab through `/v1/browser-frames` (dropping immediately when
-a paired LAN device is revoked) and sends coalesced user input with
-`browser_input`; `browser.changed` reports tab state and `show` requests.
-`omg browser clear --yes` forgets every sign-in (previewing first without
-`--yes`). The browser closes after 10 idle minutes.
 
 ## Exit codes
 

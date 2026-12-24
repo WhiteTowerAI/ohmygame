@@ -19,8 +19,6 @@ export function pluginEvents(options: { catalog: EntryCatalog; publish: ModuleCo
     if (type === "job.finished") {
       const job = event.data as JobFinishedEvent;
       if (options.catalog.get(job.entry)?.descriptor.risk === "read") return;
-      // Never leak the user's shared browser URLs, screenshots, or inputs to plugin pages.
-      if (job.entry.startsWith("browser_")) return;
       folder = job.cwd;
       files = job.files ?? [];
       data = { entry: job.entry, status: job.status, ...(job.subject ? { subject: job.subject } : {}) };

@@ -250,7 +250,7 @@ export function createEngineServer(options: ServerOptions): Server {
       const handler = options.routes?.get(parts[1]!) ?? (options.lan ? undefined : options.localRoutes?.get(parts[1]!));
       if (handler) {
         if (!options.lan) return handler(url, response, request);
-        // Paired LAN devices can hold open streaming routes (such as /v1/browser-frames); drop them at once on revoke.
+        // Paired LAN devices can hold open streaming routes; drop them at once on revoke.
         const stopRevoke = options.lan.devices.onRevoke(() => {
           if (authorized(request)) return;
           stopRevoke();
