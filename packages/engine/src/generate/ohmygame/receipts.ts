@@ -12,6 +12,8 @@ interface GenerationReceipt {
   /** Missing until the submission was answered. */
   remoteJobId?: string;
   idempotencyKey?: string;
+  /** Local confirmation for a video POST that may have reached Relay. */
+  submissionId?: string;
   model: string;
   createdAt: number;
 }
@@ -33,7 +35,8 @@ function readReceipts(home: string): StoredReceipts {
         value.key !== key ||
         (value.remoteJobId !== undefined && (typeof value.remoteJobId !== "string" || !value.remoteJobId)) ||
         (value.idempotencyKey !== undefined && (typeof value.idempotencyKey !== "string" || !value.idempotencyKey)) ||
-        (!value.remoteJobId && (value.kind !== "3d" || !value.idempotencyKey)) ||
+        (value.submissionId !== undefined && (value.kind !== "video" || typeof value.submissionId !== "string" || !value.submissionId)) ||
+        (!value.remoteJobId && !(value.kind === "3d" ? value.idempotencyKey : value.submissionId)) ||
         typeof value.model !== "string" ||
         typeof value.createdAt !== "number" ||
         (value.kind !== "3d" && value.kind !== "video")
@@ -55,9 +58,10 @@ export function saveReceipt(home: string, receipt: GenerationReceipt): void {
   writeStored(path.join(home, RECEIPTS_FILE), state, 0o600);
 }
 
-export function deleteReceipt(home: string, key: string, remoteJobId: string): void {
+export function deleteReceipt(home: string, key: string, expectedId: string): void {
   const state = readReceipts(home);
-  if (state.receipts[key]?.remoteJobId !== remoteJobId) return;
+  const receipt = state.receipts[key];
+  if ((receipt?.remoteJobId ?? receipt?.submissionId) !== expectedId) return;
   delete state.receipts[key];
   writeStored(path.join(home, RECEIPTS_FILE), state, 0o600);
 }

@@ -176,6 +176,7 @@ export interface FakeCloud {
       | "rate_limited"
       | "account_suspended"
       | "credential_expired";
+    loseVideoAnswer?: boolean;
     models?: RelayModel[];
     catalogRevision: string;
     healthRevision: string;
@@ -427,6 +428,11 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
   if (request.method === "POST" && (rest === "/images/generations" || rest === "/images/edits")) return json(200, { created: 1, data: [{ b64_json: PIXEL }] });
   // Async videos (`/v1/videos`, `/v1/videos/:id`, `/v1/videos/:id/content`).
   if (request.method === "POST" && rest === "/videos") {
+    if (fake.relay.loseVideoAnswer) {
+      fake.relay.loseVideoAnswer = false;
+      response.destroy();
+      return;
+    }
     return json(200, { id: "vid_test_1", status: "queued", poll_after_ms: 50 });
   }
   const videoContent = /^\/videos\/([^/]+)\/content$/.exec(rest);

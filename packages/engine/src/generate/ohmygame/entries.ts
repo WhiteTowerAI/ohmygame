@@ -47,7 +47,7 @@ const CLOUD_3D_TIMEOUT_MS = 10 * 60_000;
 const MAX_MEDIA_BYTES = 256 * 1024 * 1024;
 
 export interface RelayInvoker {
-  relay(rest: string, init?: RequestInit, signal?: AbortSignal): Promise<Response>;
+  relay(rest: string, init?: RequestInit, signal?: AbortSignal, beforeSend?: () => void): Promise<Response>;
   accountUrl(): string;
 }
 
@@ -296,6 +296,17 @@ function imageEntry(
   });
 }
 
+// Catalog refreshes can replace an entry while its original POST is still running.
+const submittingVideos = new Set<string>();
+
+function unknownVideoSubmission(id: string) {
+  return new EngineError("unavailable", "Relay may already have accepted this video. Check your account usage and confirm the job was not accepted before submitting again.", {
+    reason: "submission_unknown",
+    retryable: false,
+    next: `Only after confirmation, repeat the same omg gen video request with --options '{"replaceSubmission":"${id}"}'`,
+  });
+}
+
 function videoEntry(
   home: string,
   accountState: AccountState | undefined,
@@ -327,6 +338,10 @@ function videoEntry(
       aspectRatio: Type.Optional(Type.Union(aspectRatios.map((ratio) => Type.Literal(ratio)))),
       resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)))),
       seconds: Type.Optional(Type.Union(durations.map((sec) => Type.Literal(sec)))),
+      replaceSubmission: Type.Optional(Type.String({
+        minLength: 1,
+        description: "Replace this unconfirmed submission only after verifying that Relay did not accept it. A new request may incur a charge.",
+      })),
       images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 4 })),
     }),
     async cost(input) {
@@ -386,13 +401,24 @@ function videoEntry(
         return { bytes: Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength), ext: ct.includes("webm") ? "webm" : "mp4" };
       };
 
-      let remoteJobId = findReceipt(home, receiptKey)?.remoteJobId;
+      const receipt = findReceipt(home, receiptKey);
+      const pending = receipt?.submissionId;
+      const key = path.join(home, receiptKey);
+      if (submittingVideos.has(key)) {
+        throw new EngineError("unavailable", "This video is already being submitted.", { reason: "submission_in_progress", retryable: false });
+      }
+      if (input.replaceSubmission !== undefined && input.replaceSubmission !== pending) {
+        throw new EngineError("invalid_input", "That unconfirmed submission does not match this video request.");
+      }
+      if (pending && !input.replaceSubmission) throw unknownVideoSubmission(pending);
+      let remoteJobId = receipt?.remoteJobId;
+      let submissionId: string | undefined;
       let directBytes: Buffer | undefined;
       let directExt = "mp4";
 
       if (!remoteJobId) {
         context.progress(`Submitting ${model} video job`);
-        let response: Response;
+        let request: RequestInit;
         if (given.length) {
           const form = new FormData();
           form.set("model", model);
@@ -407,48 +433,69 @@ function videoEntry(
               path.basename(picture.file),
             );
           }
-          response = await gateway.relay("/videos", { method: "POST", body: form }, signal);
+          request = { method: "POST", body: form };
         } else {
-          response = await gateway.relay(
-            "/videos",
-            {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                model,
-                prompt: input.prompt,
-                ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
-                ...(input.resolution ? { resolution: input.resolution } : {}),
-                ...(input.seconds !== undefined ? { seconds: input.seconds } : {}),
-              }),
-            },
-            signal,
-          );
+          request = {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              model,
+              prompt: input.prompt,
+              ...(input.aspectRatio ? { aspect_ratio: input.aspectRatio } : {}),
+              ...(input.resolution ? { resolution: input.resolution } : {}),
+              ...(input.seconds !== undefined ? { seconds: input.seconds } : {}),
+            }),
+          };
         }
-        const answer = (await response.json().catch(() => undefined)) as VideoResponseBody | undefined;
-        if (!response.ok) attachRelayFailure(home, accountState, model, response, answer, gateway.accountUrl());
-        const listData = Array.isArray(answer?.data) ? answer.data[0] : undefined;
-        const objData = answer?.data && !Array.isArray(answer.data) ? answer.data : undefined;
-        const b64 = listData?.b64_json;
-        const immediateUrl = listData?.url ?? objData?.url ?? answer?.video_url ?? answer?.url;
-        const status = (answer?.status ?? "").toLowerCase();
-        const taskId = answer?.id ?? answer?.task_id ?? objData?.task_id ?? listData?.task_id;
-        if (typeof taskId === "string" && taskId.trim()) {
-          remoteJobId = taskId.trim();
-          saveReceipt(home, { key: receiptKey, kind: "video", remoteJobId, model, createdAt: Date.now() });
-        }
-        if (typeof b64 === "string" && b64) {
-          directBytes = Buffer.from(b64, "base64");
-        } else if (
-          typeof immediateUrl === "string" &&
-          (immediateUrl.startsWith("https://") || immediateUrl.startsWith("http://127.0.0.1") || immediateUrl.startsWith("http://localhost")) &&
-          (!status || status === "completed" || status === "succeeded")
-        ) {
-          const downloaded = await downloadDirect(immediateUrl);
-          directBytes = downloaded.bytes;
-          directExt = downloaded.ext;
-        } else if (!remoteJobId) {
-          throw new EngineError("failed", "OhMyGame's relay answered without a video or task ID.");
+
+        submittingVideos.add(key);
+        try {
+          // Relay has no video idempotency contract. Record intent after the
+          // credential lookup and before the first byte can leave the engine.
+          const response = await gateway.relay("/videos", request, signal, () => {
+            const id = randomUUID();
+            saveReceipt(home, { key: receiptKey, kind: "video", submissionId: id, model, createdAt: Date.now() });
+            submissionId = id;
+          });
+          const answer = (await response.json().catch(() => undefined)) as VideoResponseBody | undefined;
+          if (!response.ok) {
+            if ([400, 401, 402, 403, 404, 413, 415, 422, 429].includes(response.status)) {
+              deleteReceipt(home, receiptKey, submissionId!);
+              submissionId = undefined;
+            }
+            attachRelayFailure(home, accountState, model, response, answer, gateway.accountUrl());
+          }
+          const listData = Array.isArray(answer?.data) ? answer.data[0] : undefined;
+          const objData = answer?.data && !Array.isArray(answer.data) ? answer.data : undefined;
+          const b64 = listData?.b64_json;
+          const immediateUrl = listData?.url ?? objData?.url ?? answer?.video_url ?? answer?.url;
+          const status = typeof answer?.status === "string" ? answer.status.toLowerCase() : "";
+          const taskId = answer?.id ?? answer?.task_id ?? objData?.task_id ?? listData?.task_id;
+          if (typeof taskId === "string" && taskId.trim()) {
+            remoteJobId = taskId.trim();
+            saveReceipt(home, { key: receiptKey, kind: "video", remoteJobId, model, createdAt: Date.now() });
+            submissionId = undefined;
+          }
+          if (typeof b64 === "string" && b64) {
+            directBytes = Buffer.from(b64, "base64");
+          } else if (
+            typeof immediateUrl === "string" &&
+            (immediateUrl.startsWith("https://") || immediateUrl.startsWith("http://127.0.0.1") || immediateUrl.startsWith("http://localhost")) &&
+            (!status || status === "completed" || status === "succeeded")
+          ) {
+            const downloaded = await downloadDirect(immediateUrl);
+            directBytes = downloaded.bytes;
+            directExt = downloaded.ext;
+          } else if (!remoteJobId) {
+            throw new EngineError("failed", "OhMyGame's relay answered without a video or task ID.");
+          }
+        } catch (cause) {
+          if (!submissionId) throw cause;
+          const error = unknownVideoSubmission(submissionId);
+          if (cause instanceof EngineError) error.provider = cause.provider;
+          throw error;
+        } finally {
+          submittingVideos.delete(key);
         }
       } else {
         context.progress(`Resuming ${model} video job ${remoteJobId}`);
@@ -507,7 +554,7 @@ function videoEntry(
       }
 
       const file = await saveGeneratedMediaFile(root, "video", directExt, directBytes!);
-      if (remoteJobId) deleteReceipt(home, receiptKey, remoteJobId);
+      deleteReceipt(home, receiptKey, (remoteJobId ?? submissionId)!);
       return {
         text: `Generated video with ${model}, on your OhMyGame subscription:`,
         data: { model, ...(remoteJobId ? { jobId: remoteJobId } : {}) },

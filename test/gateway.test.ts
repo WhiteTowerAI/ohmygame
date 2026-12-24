@@ -662,6 +662,71 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     expect(cloud.cloudJobs.created.map((job) => job.prompt)).toEqual(["fox", "owl"]);
   });
 
+  test("a missing video response survives a concurrent call, a restart and a retry through gen", async () => {
+    cloud.relay.models = [{ ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] }];
+    signIn();
+    const root = game();
+    const original = globalThis.fetch;
+    let accept!: () => void;
+    let drop!: () => void;
+    const accepted = new Promise<void>((resolve) => { accept = resolve; });
+    const response = new Promise<void>((resolve) => { drop = resolve; });
+    let posts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const result = await original(input, init);
+      if (String(input).endsWith("/videos") && init?.method === "POST" && ++posts === 1) {
+        await result.text();
+        accept();
+        await response;
+        throw new TypeError("lost response");
+      }
+      return result;
+    });
+    await start();
+    await settled("ohmygame_video", true);
+    const client = () => new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
+    const run = () => client().run("ohmygame_video", { model: "video", prompt: "waves" }, { yes: true });
+    const first = run();
+    await accepted;
+    try {
+      await expect(run()).rejects.toMatchObject({ body: { reason: "submission_in_progress", retryable: false } });
+    } finally {
+      drop();
+    }
+    const unknown = { body: { reason: "submission_unknown", retryable: false } };
+    await expect(first).rejects.toMatchObject(unknown);
+    await engine!.close();
+    await start();
+    await settled("ohmygame_video", true);
+    await expect(client().run("gen_video", { model: "ohmygame/video", prompt: "waves" }, { yes: true })).rejects.toMatchObject(unknown);
+    expect(posts).toBe(1);
+    await client().run("ohmygame_video", { model: "video", prompt: "waves", images: ["ship.png"] }, { yes: true });
+    expect(posts).toBe(2);
+  });
+
+  test("video retries definite rejections and keeps ambiguous replies without an ID", async () => {
+    cloud.relay.models = [{ ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] }];
+    signIn();
+    const original = globalThis.fetch;
+    const replies = [Response.json({}, { status: 429 }), new Response("truncated"), new Response("", { status: 502 })];
+    let posts = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/videos") && init?.method === "POST") return replies[posts++]!;
+      return original(input, init);
+    });
+    await start();
+    await settled("ohmygame_video", true);
+    const client = new EngineClient({ url: engine!.url, token: engine!.token, cwd: game() });
+    const run = (prompt: string) => client.run("ohmygame_video", { model: "video", prompt, images: ["ship.png"] }, { yes: true });
+    await expect(run("ocean")).rejects.toMatchObject({ body: { retryable: true } });
+    for (const prompt of ["ocean", "lake"]) {
+      for (let i = 0; i < 2; i++) {
+        await expect(run(prompt)).rejects.toMatchObject({ body: { reason: "submission_unknown", retryable: false } });
+      }
+    }
+    expect(posts).toBe(3);
+  });
+
   test("video resumes after a CDN outage, a poll refusal and a local save failure without another submission", async () => {
     cloud.relay.models = [{ ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] }];
     signIn();

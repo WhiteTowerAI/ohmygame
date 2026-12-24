@@ -207,7 +207,7 @@ export class Gateway {
   }
 
   /** Direct relay request helper (for engine-owned media entries like `ohmygame_image`, `ohmygame_video`, `ohmygame_audio`). */
-  async relay(rest: string, init: RequestInit = {}, signal?: AbortSignal): Promise<Response> {
+  async relay(rest: string, init: RequestInit = {}, signal?: AbortSignal, beforeSend?: () => void): Promise<Response> {
     const pinnedCloud = this.#cloud.cloudUrl();
     const pinnedUser = this.#cloud.userId();
     const pinnedGeneration = this.#credentials.generation();
@@ -220,6 +220,9 @@ export class Gateway {
         throw new EngineError("auth_required", "Your OhMyGame account session changed. Sign in again.", { next: "omg account login" });
       }
       const targetUrl = buildUpstreamUrl(cred.relayOrigin, { prefix: "/v1", rest }, "");
+      signal?.throwIfAborted();
+      beforeSend?.();
+      beforeSend = undefined;
       return this.#fetch(targetUrl, {
         ...init,
         redirect: "manual",

@@ -331,6 +331,13 @@ function effectiveModel(choice: Choice, call: Record<string, unknown>): string {
   return choice.model;
 }
 
+/** A one-use approval must never become a saved canvas parameter or change the output fingerprint. */
+function modelSettings(choice: Choice, values: Record<string, unknown> | undefined) {
+  if (choice.entry.descriptor.name !== "ohmygame_video" || !values || !("replaceSubmission" in values)) return values;
+  const { replaceSubmission: _approval, ...settings } = values;
+  return settings;
+}
+
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
 function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
   if (value.options && "model" in value.options && value.options.model !== undefined) {
@@ -394,7 +401,7 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
 async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
   const cwd = context.cwd ?? process.cwd();
   const root = await projectRoot(cwd);
-  const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
+  const params = { ...modelSettings(choice, value.options), ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
   const upstream =
     placing.upstream ??
@@ -563,7 +570,7 @@ async function computeNodeFingerprint(
     if (inside) upstream[`file:${relPath}`] = digest;
   }
   const fingerprint = createHash("sha256")
-    .update(canonicalJson({ media, model: billed, call, files: fileHashes }))
+    .update(canonicalJson({ media, model: billed, call: modelSettings(choice, call), files: fileHashes }))
     .digest("hex");
   upstream.fingerprint = fingerprint;
   return { fingerprint, upstream };

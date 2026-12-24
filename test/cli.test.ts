@@ -124,7 +124,7 @@ describe("before the engine runs", () => {
       const env = { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" };
       const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
       writeFileSync(path.join(other, "account.json"), JSON.stringify(account), { mode: 0o600 });
-      cloud.relay.models = [VOXA_MODEL];
+      cloud.relay.models = [VOXA_MODEL, { ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] }];
       cloud.games.set("game-7", { id: "game-7", title: "Moon Hop", deployments: [Buffer.from("x")], updatedAt: "2026-01-01T00:00:00.000Z" });
       expect(await runAsync({ home: other, env }, ["share", "list"])).toMatchObject({ code: 0, stdout: "game-7  Moon Hop  unlisted  https://ohmygame.example/g/game-7  (not from a project here)" });
       expect(await runAsync({ home: other, env }, ["share", "remove", "--game", "game-7"])).toMatchObject({ code: 7, stdout: expect.stringContaining('Deletes "Moon Hop" from OhMyGame') });
@@ -217,6 +217,22 @@ describe("before the engine runs", () => {
         code: 0, stdout: expect.stringContaining(".glb"),
       });
       expect(cloud.cloudJobs.created).toMatchObject([{ provider: "cloud-voxa3d", prompt: "a moon rover", images: [] }]);
+      cloud.relay.loseVideoAnswer = true;
+      const clip = (...args: string[]) => runAsync({ home: other, cwd: moon, env }, ["gen", "video", "waves", "--model", "ohmygame/video", "--yes", ...args]);
+      const lost = await clip();
+      expect(lost.code).not.toBe(0);
+      const submission = /--options '([^']+)'/.exec(lost.stderr)?.[1];
+      expect(submission, lost.stderr + lost.stdout).toBeTruthy();
+      expect((await clip()).stderr).toContain(submission);
+      const posts = () => cloud.relay.seen.filter((r) => r.path === "/videos" && r.method === "POST").length;
+      expect(posts()).toBe(1);
+      expect(await clip("--options", submission!)).toMatchObject({ code: 0, stdout: expect.stringContaining(".mp4") });
+      const board = await runAsync({ home: other, cwd: moon, env }, ["canvas", "read", "--json"]);
+      expect(board.code).toBe(0);
+      expect(board.stdout).toContain("waves");
+      expect(board.stdout).not.toContain("replaceSubmission");
+      expect((await clip("--options", submission!)).code).not.toBe(0);
+      expect(posts()).toBe(2);
       expect(await runAsync({ home: other, env }, ["account", "checkout", "plus", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://checkout.stripe.com/c/pay/cs_test_plus" });
       expect(await runAsync({ home: other, env }, ["account", "billing", "--no-browser"])).toMatchObject({ code: 0, stdout: "https://billing.stripe.com/p/session/bps_test_123" });
     } finally {
