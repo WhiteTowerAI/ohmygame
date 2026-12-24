@@ -3,7 +3,7 @@
 // Onboarding) can call `openPlansDialog({ highlightModel? })`.
 // Features:
 // - Works for signed-out and signed-in users
-// - Free card with Hyper3D daily 3D credits + paid tier cards
+// - Free and paid tier cards
 // - Expandable model & multiplier comparison matrix (merging identical tiers cleanly)
 // - Native Upgrade (immediate reset) & Downgrade (next cycle) confirmation preview flow
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -151,7 +151,6 @@ function PlansDialog({ store, user }: { store: ReturnType<typeof useRelayStore>;
     () => (store.plans?.plans ? [...store.plans.plans].sort((a, b) => a.sort_order - b.sort_order || a.price - b.price) : []),
     [store.plans?.plans],
   );
-  const freeTier = store.plans?.freeTier;
   const matrix = useMemo(() => buildComparisonMatrix(tiers), [tiers]);
 
   const blockingIssueKey = paymentIssue && paymentIssue.status !== "incomplete" ? paymentIssue.plan_key : undefined;
@@ -439,9 +438,6 @@ function PlansDialog({ store, user }: { store: ReturnType<typeof useRelayStore>;
                   <ul className="settings-plan-features">
                     <li>{t("settings.account.planFreeApp")}</li>
                     <li>{t("settings.account.planFreeByok")}</li>
-                    {freeTier?.cloud_3d_daily_credits ? (
-                      <li>{t("settings.account.planFree3DCredits", { credits: freeTier.cloud_3d_daily_credits })}</li>
-                    ) : null}
                   </ul>
                   <div className="settings-plan-action">
                     <Button
@@ -493,9 +489,6 @@ function PlansDialog({ store, user }: { store: ReturnType<typeof useRelayStore>;
                         {plan.quota_usd ? <li>{t("settings.account.planQuota", { amount: wholeMoney(plan.quota_usd) })}</li> : null}
                         {plan.models.length ? (
                           <li>{t(plan.models.length === 1 ? "settings.account.planModelsOne" : "settings.account.planModels", { count: plan.models.length })}</li>
-                        ) : null}
-                        {plan.cloud_3d_daily_credits ? (
-                          <li>{t("settings.account.planFree3DCredits", { credits: plan.cloud_3d_daily_credits })}</li>
                         ) : null}
                       </ul>
                       <div className="settings-plan-action">

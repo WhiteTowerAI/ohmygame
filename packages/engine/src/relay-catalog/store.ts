@@ -79,7 +79,8 @@ export function normalizeRelayModel(raw: unknown): RelayModel | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
   const record = raw as Record<string, unknown>;
   const id = typeof record.id === "string" ? record.id.trim() : "";
-  if (!id) return undefined;
+  // Older Cloud deployments and persisted catalogs can still list the retired shared provider.
+  if (!id || id.startsWith("cloud-hyper3d/")) return undefined;
   const rawModalities = record.modalities && typeof record.modalities === "object" && !Array.isArray(record.modalities)
     ? (record.modalities as Record<string, unknown>)
     : undefined;

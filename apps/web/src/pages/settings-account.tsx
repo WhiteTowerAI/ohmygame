@@ -1,5 +1,5 @@
 // Settings › Account: signed-in identity (avatar + inline display-name edit), sign-in methods link,
-// OhMyGame subscription & quotas (included USD + Hyper3D free daily 3D credits, upgrade/downgrade,
+// OhMyGame subscription & quotas (included USD, upgrade/downgrade,
 // pending plan change, unambiguous renewal/expiry/reset copy), direct link to OhMyGame provider models,
 // and GitHub publishing account status. Signed-out users can also open PlansDialog to view plans & prices.
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
@@ -16,7 +16,6 @@ import {
   formatBillingDate,
   formatBillingInterval,
   formatBillingReset,
-  freeDaily3DBucket,
   includedUsagePercent,
   money,
   openStripe,
@@ -133,7 +132,7 @@ function AccountName({ name }: { name: string }) {
   );
 }
 
-/** Subscription plan, included USD quota (with reserved), and free daily 3D credits. */
+/** Subscription plan, included USD quota (with reserved). */
 function SubscriptionSection({ userId }: { userId: string }) {
   const store = useAccountBilling(userId);
   const { billing, quotas, billingLoading, billingError, billingUnsupported, billingFetchedAt } = store;
@@ -253,14 +252,6 @@ function SubscriptionSection({ userId }: { userId: string }) {
   const usedPct = included ? includedUsagePercent(included) : 0;
   const usdExhausted = remainingUsd <= 0;
   const usdReset = formatBillingReset(included?.resetsAt);
-
-  const free3D = freeDaily3DBucket(quotas);
-  const per3DCredit = free3D?.units_per_credit || 1000;
-  const total3D = free3D ? (free3D.total_credits ?? free3D.total / per3DCredit) : 0;
-  const remaining3D = free3D ? (free3D.remaining_credits ?? Math.max(free3D.available / per3DCredit, 0)) : 0;
-  const used3D = free3D ? (free3D.used_credits ?? free3D.used / per3DCredit) : 0;
-  const used3DPct = free3D && total3D > 0 ? Math.max(0, Math.min(100, (used3D / total3D) * 100)) : 0;
-  const reset3D = formatBillingReset(free3D?.resets_at);
 
   const initialLoading = billingLoading && !billing && !billingError;
   const hasSubscription = Boolean(current || activating || paymentIssue || paused);
@@ -391,30 +382,6 @@ function SubscriptionSection({ userId }: { userId: string }) {
                 t(current && !suspended ? "settings.account.extraUsage" : "settings.account.extraRequiresPlan"),
               ].join(" · ")}
             />
-          ) : null}
-
-          {free3D ? (
-            <Row
-              title={t("settings.account.free3DQuota", { remaining: remaining3D.toFixed(remaining3D % 1 === 0 ? 0 : 1), total: total3D })}
-              description={[
-                t("settings.account.free3DQuotaHint"),
-                ...(reset3D ? [t("settings.account.quotaResets", { time: reset3D })] : []),
-              ].join(" · ")}
-            >
-              <div className="settings-quota-cell">
-                <span className="settings-credits-amount">{t("settings.account.percentUsed", { percent: Math.round(used3DPct) })}</span>
-                <span
-                  className={`cloud-quota-meter settings-quota-meter${used3DPct >= 95 ? " is-danger" : used3DPct >= 80 ? " is-warning" : ""}`}
-                  role="meter"
-                  aria-label={t("settings.account.free3DQuotaLabel")}
-                  aria-valuemin={0}
-                  aria-valuemax={total3D}
-                  aria-valuenow={used3D}
-                >
-                  <span style={{ width: `${used3DPct}%` }} />
-                </span>
-              </div>
-            </Row>
           ) : null}
 
           <Row

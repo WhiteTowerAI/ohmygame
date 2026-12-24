@@ -809,7 +809,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
         },
       });
     }
-    // Cloud Hyper3D Rodin free 3D jobs (`/api/v1/cloud/jobs`).
+    // Cloud Voxa3D jobs (`/api/v1/cloud/jobs`).
     if (request.method === "POST" && url.pathname === "/api/v1/cloud/jobs") {
       const idem = String(request.headers["idempotency-key"] ?? "");
       if (!/^[A-Za-z0-9_-]{16,100}$/.test(idem)) {
@@ -873,7 +873,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
       return json(200, {
         data: {
           id,
-          provider: created?.provider ?? "cloud-hyper3d",
+          provider: created?.provider ?? "cloud-voxa3d",
           modelId: created?.modelId ?? "Gen-2.5-Medium",
           status,
           pollAfterMs: 50,
@@ -1053,32 +1053,17 @@ export async function fakeCloud(): Promise<FakeCloud> {
           resets_at: "2027-01-05T00:00:00.000Z",
           expires_at: "2027-01-05T00:00:00.000Z",
         },
-        {
-          id: "hyper3d_daily",
-          kind: "free_daily",
-          unit: "hyper3d_milli_credit",
-          units_per_credit: 1000,
-          total: 20_000,
-          used: 2_000,
-          reserved: 0,
-          available: 18_000,
-          total_credits: 20,
-          used_credits: 2,
-          remaining_credits: 18,
-          resets_at: "2026-12-22T00:00:00.000Z",
-          expires_at: null,
-        },
       ],
     },
     freeTier: {
-      cloud_3d_daily_credits: 20,
+      cloud_3d_daily_credits: 0,
       models: [
         {
-          id: "cloud-hyper3d/Gen-2.5-Medium",
-          name: "Hyper3D Rodin Gen 2.5",
-          provider: "cloud-hyper3d",
+          id: "textured",
+          name: "Voxa3D Textured",
+          provider: "cloud-voxa3d",
           capability: "3d",
-          estimated_credits: 5,
+          estimated_credits: 35,
         },
       ],
     },
@@ -1094,7 +1079,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
         interval: "month",
         interval_count: 1,
         quota_usd: 30,
-        cloud_3d_daily_credits: 20,
+        cloud_3d_daily_credits: 0,
         available: true,
         models: RELAY_MODELS.map((m) => ({
           id: m.id,
@@ -1118,7 +1103,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
         interval: "month",
         interval_count: 1,
         quota_usd: 100,
-        cloud_3d_daily_credits: 40,
+        cloud_3d_daily_credits: 0,
         available: true,
         models: RELAY_MODELS.map((m) => ({
           id: m.id,

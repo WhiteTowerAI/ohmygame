@@ -607,32 +607,24 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     expect(engine!.catalog.get("ohmygame_image")).toBeUndefined();
   }, 30_000);
 
-  test("3D catalog validates each model's inputs and polygon limits before submitting", async () => {
-    const hyper = (tier: string): RelayModel => ({
-      ...VOXA_MODEL, id: `cloud-hyper3d/${tier}`, modalities: { input: ["image"], output: ["3d"] }, capabilities: { max_reference_images: 5 },
-    });
-    cloud.relay.models = [VOXA_MODEL, hyper("Sketch"), hyper("Gen-2.5-High"), hyper("Gen-2")];
+  test("3D catalog rejects the retired provider and validates Voxa3D input before submitting", async () => {
+    cloud.relay.models = [VOXA_MODEL, { ...VOXA_MODEL, id: "cloud-hyper3d/Sketch" }];
     signIn();
     await start();
     await settled("ohmygame_3d", true);
     const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: game() });
     const run = (model: string, input: object) => inGame.run("ohmygame_3d", { model, ...input }, { yes: true });
     const images = ["ship.png"];
-    const sketch = "cloud-hyper3d/Sketch";
-    const high = "cloud-hyper3d/Gen-2.5-High";
     for (const [model, input] of [
       [VOXA_MODEL.id, {}], [VOXA_MODEL.id, { prompt: "   " }], [VOXA_MODEL.id, { images: [...images, ...images] }],
       [VOXA_MODEL.id, { prompt: "cat", targetPolycount: 500 }],
-      [sketch, { prompt: "cube" }], [sketch, { images, targetPolycount: 499 }], [sketch, { images, targetPolycount: 200_001 }],
-      [high, { images, targetPolycount: 2_000_001 }], ["cloud-hyper3d/Gen-2", { images, targetPolycount: 1_000_001 }],
+      ["cloud-hyper3d/Sketch", { images }],
     ] as const) {
       await expect(run(model, input)).rejects.toMatchObject({ body: { code: "invalid_input" } });
     }
     expect(cloud.cloudJobs.created).toHaveLength(0);
     await run(VOXA_MODEL.id, { images });
-    await run(sketch, { images, targetPolycount: 500 });
-    await run(high, { images: Array(5).fill("ship.png"), targetPolycount: 2_000_000 });
-    expect(cloud.cloudJobs.created.map((job) => job.images.length)).toEqual([1, 1, 5]);
+    expect(cloud.cloudJobs.created.map((job) => job.images.length)).toEqual([1]);
   });
 
   test("Cloud 3D keeps the submission key through a conflict and the job ID through a not-ready result", async () => {
@@ -761,47 +753,28 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     expect(submissions()).toHaveLength(2);
   });
 
-  test("Cloud Hyper3D Rodin (`ohmygame_3d`) splits provider/modelId, sends Idempotency-Key + PNG/JPEG images, handles failed & submission_unknown", async () => {
-    cloud.relay.models = [
-      ...RELAY_MODELS,
-      {
-        id: "cloud-hyper3d/Gen-2.5-Medium",
-        name: "Hyper3D Rodin Gen 2.5",
-        vendor: "Hyper3D",
-        tags: ["free"],
-        modalities: { input: ["image"], output: ["3d"] },
-        endpoints: ["3d-generation"],
-        capabilities: {},
-        billing_type: "free_daily_credits",
-        routable: true,
-        health: "operational",
-        entitled: true,
-        active_multiplier: 0,
-        pricing: { credits_per_request: 5 },
-        upgrade_plans: [],
-      },
-    ];
+  test("Cloud Voxa3D (`ohmygame_3d`) splits provider/modelId, sends Idempotency-Key + PNG/JPEG images, handles failed & submission_unknown", async () => {
+    cloud.relay.models = [...RELAY_MODELS, VOXA_MODEL];
     const root = game();
     signIn();
     await start();
     await settled("ohmygame_3d", true);
 
     const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
-    expect((await inGame.run("models", { media: "3d" })).text).toContain("ohmygame/cloud-hyper3d/Gen-2.5-Medium");
+    expect((await inGame.run("models", { media: "3d" })).text).toContain("ohmygame/cloud-voxa3d/textured");
     const cost = await engine!.catalog.get("gen_3d")!.cost!({ images: ["ship.png"] }, { home, cwd: root, signal: new AbortController().signal, progress: () => {} });
-    expect(cost).toEqual({ model: "cloud-hyper3d/Gen-2.5-Medium", free: true });
+    expect(cost).toEqual({ model: "cloud-voxa3d/textured", free: true });
 
-    const generated = await inGame.run("gen_3d", { images: ["ship.png"], options: { targetPolycount: 15000, pbr: true } }, { yes: true });
-    expect(generated.text).toContain("cloud-hyper3d/Gen-2.5-Medium");
+    const generated = await inGame.run("gen_3d", { images: ["ship.png"], options: { pbr: true } }, { yes: true });
+    expect(generated.text).toContain("cloud-voxa3d/textured");
     const glbPath = (generated as { files?: string[] }).files?.[0] ?? "";
     expect(glbPath).toMatch(/\.glb$/);
     expect(readFileSync(glbPath)).toEqual(cloud.cloudJobs.glbBytes);
     expect(cloud.cloudJobs.created).toHaveLength(1);
     expect(cloud.cloudJobs.created[0]).toMatchObject({
-      provider: "cloud-hyper3d",
-      modelId: "Gen-2.5-Medium",
+      provider: "cloud-voxa3d",
+      modelId: "textured",
       images: [{ mediaType: "image/png" }],
-      targetPolycount: 15000,
       pbr: true,
     });
     expect(cloud.cloudJobs.created[0]!.idempotencyKey).toMatch(/^[A-Za-z0-9_-]{16,100}$/);
@@ -886,8 +859,8 @@ describe("account billing, plans, upgrades/downgrades, and provider toggling", (
     expect(plans.data).toMatchObject({
       plans: [{ key: "plus" }, { key: "pro" }],
       freeTier: {
-        cloud_3d_daily_credits: 20,
-        models: [{ id: "cloud-hyper3d/Gen-2.5-Medium", provider: "cloud-hyper3d", capability: "3d", estimated_credits: 5 }],
+        cloud_3d_daily_credits: 0,
+        models: [{ id: "textured", provider: "cloud-voxa3d", capability: "3d", estimated_credits: 35 }],
       },
     });
     await engine.close();

@@ -8,9 +8,7 @@ import type {
   AccountQuotas,
   CatalogWarning,
   ChatErrorDiagnostics,
-  FreeTierInfo,
   PlanChangePreview,
-  QuotaBucket,
   RelayModel,
   RelayStateSnapshot,
   RelaySyncResult,
@@ -26,7 +24,6 @@ const GATEWAY_STALE_MS = 60_000;
 
 interface PublicPlansSnapshot {
   plans: AccountPlan[];
-  freeTier?: FreeTierInfo;
   catalogRevision?: string;
   catalogWarnings?: CatalogWarning[];
   dashboardUrl: string;
@@ -171,11 +168,6 @@ export function formatBillingReset(resetsAt?: string | null): string | undefined
 
 export function isQuoteMismatchError(cause: unknown): boolean {
   return errorReason(cause) === "quote_mismatch";
-}
-
-/** Returns the free daily Hyper3D 3D credits bucket from `quotas`, if present. */
-export function freeDaily3DBucket(quotas: AccountQuotas | undefined): QuotaBucket | undefined {
-  return quotas?.buckets.find((bucket) => bucket.kind === "free_daily" && bucket.unit === "hyper3d_milli_credit");
 }
 
 /** Localized label for Stripe `payment_issue.status` values. */
@@ -473,7 +465,6 @@ export function loadPublicPlans(force = false): Promise<void> {
       if (seq !== plansSeq) return;
       const data = result.data as {
         plans: AccountPlan[];
-        freeTier?: FreeTierInfo;
         catalogRevision?: string;
         catalogWarnings?: CatalogWarning[];
         dashboardUrl?: string;
@@ -486,7 +477,6 @@ export function loadPublicPlans(force = false): Promise<void> {
         plansUrl,
         plans: {
           plans: data.plans ?? [],
-          freeTier: data.freeTier,
           catalogRevision: data.catalogRevision,
           catalogWarnings: data.catalogWarnings,
           dashboardUrl,

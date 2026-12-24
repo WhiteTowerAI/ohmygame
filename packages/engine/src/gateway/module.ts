@@ -148,7 +148,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
       agents: false,
       summary: "List available OhMyGame subscription plans and free tier",
       description:
-        "Shows OhMyGame's free tier (including daily 3D credits) and paid subscription plans, included usage quotas, and included models with multipliers. Works even when signed out.",
+        "Shows OhMyGame's free tier and paid subscription plans, included usage quotas, and included models with multipliers. Works even when signed out.",
       risk: "read",
       scope: "global",
       input: Type.Object({}),

@@ -140,7 +140,7 @@ describe("before the engine runs", () => {
       const env = { OMG_CLOUD_URL: cloud.url, OMG_AUTH_URL: "http://auth.invalid", OMG_AUTH_KEY: "key" };
       const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
       writeFileSync(path.join(other, "account.json"), JSON.stringify(account), { mode: 0o600 });
-      cloud.relay.models = [VOXA_MODEL, { ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] }];
+      cloud.relay.models = [VOXA_MODEL, { ...VOXA_MODEL, id: "cloud-hyper3d/Sketch" }, { ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] }];
       cloud.games.set("game-7", { id: "game-7", title: "Moon Hop", deployments: [Buffer.from("x")], updatedAt: "2026-01-01T00:00:00.000Z" });
       expect(await runAsync({ home: other, env }, ["share", "list"])).toMatchObject({ code: 0, stdout: "game-7  Moon Hop  unlisted  https://ohmygame.example/g/game-7  (not from a project here)" });
       expect(await runAsync({ home: other, env }, ["share", "remove", "--game", "game-7"])).toMatchObject({ code: 7, stdout: expect.stringContaining('Deletes "Moon Hop" from OhMyGame') });
@@ -229,6 +229,9 @@ describe("before the engine runs", () => {
       const plans = await runAsync({ home: other, env }, ["account", "plans"]);
       expect(plans).toMatchObject({ code: 0, stdout: expect.stringContaining("Plus") });
       expect(plans.stdout).toContain("https://account-staging.ohmygame.ai/plans");
+      const cloud3d = await runAsync({ home: other, cwd: moon, env }, ["models", "--media", "3d"]);
+      expect(cloud3d).toMatchObject({ code: 0, stdout: expect.stringContaining("ohmygame/cloud-voxa3d/textured") });
+      expect(cloud3d.stdout).not.toContain("cloud-hyper3d/");
       expect(await runAsync({ home: other, cwd: moon, env }, ["gen", "3d", "a moon rover", "--model", "ohmygame/cloud-voxa3d/textured", "--yes"])).toMatchObject({
         code: 0, stdout: expect.stringContaining(".glb"),
       });

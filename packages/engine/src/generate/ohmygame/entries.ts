@@ -624,29 +624,6 @@ function audioEntry(
   });
 }
 
-function splitCloud3DModelId(catalogModelId: string): { provider: string; modelId: string } {
-  const slash = catalogModelId.indexOf("/");
-  if (slash > 0 && slash < catalogModelId.length - 1) {
-    return {
-      provider: catalogModelId.slice(0, slash),
-      modelId: catalogModelId.slice(slash + 1),
-    };
-  }
-  return { provider: "cloud-hyper3d", modelId: catalogModelId };
-}
-
-// Cloud projects the image limit in /me/catalog, but Rodin's polygon range
-// is defined by the tier in Cloud's HYPER3D_MODELS contract.
-function cloud3DLimits(model: RelayModel) {
-  const { provider, modelId } = splitCloud3DModelId(model.id);
-  const hyper = provider === "cloud-hyper3d";
-  const maxImages = model.modalities.input.includes("image") ? (model.capabilities.max_reference_images ?? (hyper ? 5 : 1)) : 0;
-  const maxPolygons = !hyper ? 0
-    : modelId === "Gen-2.5-High" || modelId === "Gen-2.5-Extreme-High" ? 2_000_000
-    : modelId.startsWith("Gen-") || modelId === "rodin" ? 1_000_000 : 200_000;
-  return { id: model.id, text: model.modalities.input.includes("text"), maxImages, maxPolygons };
-}
-
 function cloud3DEntry(
   home: string,
   cloud: CloudClient,
@@ -655,9 +632,12 @@ function cloud3DEntry(
   findModel: (id: string) => RelayModel | undefined,
 ): Entry {
   const byId = new Map(models.map((model) => [model.id, model]));
-  const limits = models.map(cloud3DLimits);
+  const limits = models.map(({ id, modalities, capabilities }) => ({
+    id,
+    text: modalities.input.includes("text"),
+    maxImages: modalities.input.includes("image") ? (capabilities.max_reference_images ?? 1) : 0,
+  }));
   const maxImages = Math.max(...limits.map((limit) => limit.maxImages));
-  const maxPolygons = Math.max(...limits.map((limit) => limit.maxPolygons));
   const text = limits.some((limit) => limit.text);
   const input = Type.Object({
     model: Type.Union(
@@ -668,7 +648,6 @@ function cloud3DEntry(
     ...(maxImages ? {
       images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxImages, description: "PNG or JPEG reference pictures in the project" })),
     } : {}),
-    ...(maxPolygons ? { targetPolycount: Type.Optional(Type.Integer({ minimum: 500, maximum: maxPolygons, description: "Target polygon count" })) } : {}),
     texture: Type.Optional(Type.Boolean({ description: "Whether to generate textures" })),
     pbr: Type.Optional(Type.Boolean({ description: "Whether to generate PBR materials" })),
   }, {
@@ -680,11 +659,8 @@ function cloud3DEntry(
         ...(limit.text && limit.maxImages
           ? { anyOf: [{ required: ["prompt"] }, { required: ["images"] }] }
           : { required: [limit.text ? "prompt" : "images"] }),
-        properties: {
-          images: { maxItems: limit.maxImages },
-          ...(limit.maxPolygons ? { targetPolycount: { maximum: limit.maxPolygons } } : {}),
-        },
-        ...(!limit.text ? { not: { required: ["prompt"] } } : !limit.maxPolygons ? { not: { required: ["targetPolycount"] } } : {}),
+        properties: { images: { maxItems: limit.maxImages } },
+        ...(!limit.text ? { not: { required: ["prompt"] } } : {}),
       },
     })),
   });
@@ -706,11 +682,10 @@ function cloud3DEntry(
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
-      const model = input.model ?? models[0]!.id;
+      const model: string = input.model ?? models[0]!.id;
       assertLiveRoutable(model, findModel);
       const given = await readReferencePictures(input.images as string[] | undefined, cwd, root);
       const prompt = (input.prompt as string | undefined)?.trim();
-      const targetPolycount = input.targetPolycount as number | undefined;
       const images: { mediaType: "image/png" | "image/jpeg"; data: string }[] = [];
       for (const picture of given) {
         if (picture.type !== "png" && picture.type !== "jpg") {
@@ -724,7 +699,10 @@ function cloud3DEntry(
           data: picture.bytes.toString("base64"),
         });
       }
-      const { provider, modelId } = splitCloud3DModelId(model);
+      const slash = model.indexOf("/");
+      if (slash <= 0 || slash === model.length - 1) throw new EngineError("invalid_input", "Expected a provider-qualified Cloud 3D model.");
+      const provider = model.slice(0, slash);
+      const modelId = model.slice(slash + 1);
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(CLOUD_3D_TIMEOUT_MS)]);
       const receiptKey = createHash("sha256")
         .update(
@@ -735,7 +713,8 @@ function cloud3DEntry(
             provider,
             modelId,
             ...(prompt ? { prompt } : {}),
-            targetPolycount: targetPolycount ?? null,
+            // Keep Voxa3D receipt keys stable across the retirement of Rodin's polygon option.
+            targetPolycount: null,
             texture: input.texture ?? null,
             pbr: input.pbr ?? null,
             images: given.map((p) => createHash("sha256").update(p.bytes).digest("hex")),
@@ -757,7 +736,6 @@ function cloud3DEntry(
             modelId,
             ...(prompt ? { prompt } : {}),
             ...(images.length ? { images } : {}),
-            ...(targetPolycount !== undefined ? { targetPolycount } : {}),
             ...(input.texture !== undefined ? { texture: input.texture } : {}),
             ...(input.pbr !== undefined ? { pbr: input.pbr } : {}),
           },

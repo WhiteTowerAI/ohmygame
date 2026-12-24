@@ -1,4 +1,4 @@
-// Persisted receipt store for remote asynchronous OhMyGame generation jobs (e.g. Cloud Hyper3D Rodin 3D, video).
+// Persisted receipt store for remote asynchronous OhMyGame generation jobs (e.g. Cloud Voxa3D, video).
 // Stored in `<OMG_HOME>/ohmygame-receipts.json` via `core/stored.ts` so a retry or restart after submission
 // polls the existing remote job instead of re-submitting and double-charging credits.
 import path from "node:path";
