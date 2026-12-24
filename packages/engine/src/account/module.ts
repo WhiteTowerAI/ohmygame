@@ -7,7 +7,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import { Type } from "typebox";
-import type { Config } from "../core/config.ts";
+import { authKeyProblem, serviceUrlProblem, type Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { Secret } from "../core/secrets.ts";
@@ -223,6 +223,10 @@ export class Account implements AccountAccess {
         next: "omg config set auth.url <url>, then omg config set auth.key <key>",
         retryable: false,
       });
+    const urlProblem = serviceUrlProblem("auth.url", url);
+    if (urlProblem) throw new EngineError("invalid_input", `Invalid auth.url (${urlProblem}).`, { next: "omg config set auth.url <url>", retryable: false });
+    const keyProblem = authKeyProblem(key);
+    if (keyProblem) throw new EngineError("invalid_input", `Invalid auth.key (${keyProblem}).`, { next: "omg config set auth.key <key>", retryable: false });
     return { url, key };
   }
 
@@ -346,7 +350,7 @@ export class Account implements AccountAccess {
       return current.user;
     }
     const cloudUrl = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
-    if (!cloudUrl) return current.user;
+    if (!cloudUrl || serviceUrlProblem("cloud.url", cloudUrl)) return current.user;
     try {
       const timeout = AbortSignal.timeout(4000);
       const response = await fetchWithTokenRetry(
@@ -513,6 +517,8 @@ export class Account implements AccountAccess {
     if (problem === "reserved") throw new EngineError("invalid_input", "This display name is reserved.");
     const cloudUrl = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!cloudUrl) throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", { next: "omg config set cloud.url <url>", retryable: false });
+    const cloudProblem = serviceUrlProblem("cloud.url", cloudUrl);
+    if (cloudProblem) throw new EngineError("invalid_input", `Invalid cloud.url (${cloudProblem}).`, { next: "omg config set cloud.url <url>", retryable: false });
     const initiatingId = this.user()?.id;
     let usedToken: string | undefined;
     const send = (token: string) => {

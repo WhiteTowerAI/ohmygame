@@ -4,9 +4,9 @@
 import { randomUUID } from "node:crypto";
 import { openAsBlob } from "node:fs";
 import { fetchWithTokenRetry, withAbort, type AccountAccess } from "../account/module.ts";
-import type { Config } from "../core/config.ts";
+import { serviceUrlProblem, type Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchErrorReason, netFetch } from "../core/network.ts";
 
 export interface CloudGame {
   id: string;
@@ -93,10 +93,12 @@ export class Cloud {
     this.#communityCacheVersion += 1;
   }
 
-  /** The cloud's address; throws when there is none. */
+  /** The cloud's address; throws when there is none or when malformed. */
   url(): string {
     const url = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!url) throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", { next: "omg config set cloud.url <url>", retryable: false });
+    const problem = serviceUrlProblem("cloud.url", url);
+    if (problem) throw new EngineError("invalid_input", `Invalid cloud.url (${problem}).`, { next: "omg config set cloud.url <url>", retryable: false });
     return url;
   }
 
@@ -173,6 +175,8 @@ export class Cloud {
   ready(): { url: string; user: NonNullable<ReturnType<AccountAccess["user"]>> } {
     const url = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!url) throw new EngineError("unavailable", "Sharing isn't set up on this engine: it needs OhMyGame's cloud address.", { next: "omg config set cloud.url <url>", retryable: false });
+    const problem = serviceUrlProblem("cloud.url", url);
+    if (problem) throw new EngineError("invalid_input", `Invalid cloud.url (${problem}).`, { next: "omg config set cloud.url <url>", retryable: false });
     const user = this.#account.user();
     if (!user) throw new EngineError("auth_required", "Sharing needs you signed in to OhMyGame.", { next: "omg account login" });
     return { url, user };
@@ -286,7 +290,7 @@ export class Cloud {
     } catch (cause) {
       if (cause instanceof EngineError) throw cause;
       if (options.signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${fetchErrorReason(cause)}).`, { retryable: true });
     }
     if (response.ok && options.method && options.method !== "GET") this.clearCommunityCache();
     if (response.status === 204) return undefined as T;
