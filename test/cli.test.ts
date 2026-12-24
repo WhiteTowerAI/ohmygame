@@ -906,7 +906,7 @@ describe("with the engine", () => {
   test("plugins that come with OhMyGame: the agents and model services count as installed (omg plugin list --all), omg plugin add <name>; a plugin that makes media is a provider", () => {
     type Row = { name: string; builtIn?: true; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
     const listed = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[]; available: { name: string }[] } } }).result.data;
-    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine"]);
+    expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine", "voxa3d"]);
     expect(listed.plugins.every((plugin) => plugin.builtIn)).toBe(true);
     expect(listed.available).toEqual([]);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };

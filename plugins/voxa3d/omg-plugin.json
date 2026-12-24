@@ -1,0 +1,12 @@
+{
+  "name": "voxa3d",
+  "displayName": "Voxa3D",
+  "version": "0.1.0",
+  "description": {"en": "Voxa3D 3D models from a prompt or picture, on your Voxa3D account", "zh-CN": "Voxa3D 用文字或图片生成 3D 模型，使用你的 Voxa3D 账号"},
+  "try": [{"en": "Make a 3D model of an antique brass camping lantern.", "zh-CN": "做一个复古黄铜露营灯的 3D 模型。"}],
+  "icon": "assets/icon.svg",
+  "secrets": {
+    "apiKey": { "about": {"en": "Voxa3D API key, from voxa3d.ai", "zh-CN": "Voxa3D API 密钥，在 voxa3d.ai 获取"}, "hosts": ["voxa3d.ai"] }
+  },
+  "entries": "./entries.mjs"
+}

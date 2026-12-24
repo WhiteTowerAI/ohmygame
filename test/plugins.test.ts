@@ -1750,12 +1750,12 @@ describe("the plugin index", () => {
   });
 
   test("seeded provider plugins stay bundled, match provider host lists, install offline, update from signed market without downgrade, and bind shared keys strictly", async () => {
-    // 1. Repository invariants: all 11 seeded provider plugins are listed in plugins/market.json,
+    // 1. Repository invariants: all 12 seeded provider plugins are listed in plugins/market.json,
     // remain bundled (not excluded), and their manifests' primary key hosts match PROVIDERS.
     const repoPlugins = path.resolve(import.meta.dirname, "../plugins");
     const published = new Set(marketPlugins(repoPlugins));
     const excluded = excludedFromBundle(repoPlugins);
-    expect(SEEDED_PROVIDER_PLUGINS.size).toBe(11);
+    expect(SEEDED_PROVIDER_PLUGINS.size).toBe(12);
     for (const provider of PROVIDERS) {
       if (!provider.plugin) continue;
       expect(published.has(provider.plugin.name), `${provider.plugin.name} in market.json`).toBe(true);
@@ -3949,6 +3949,51 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(bal.requests[0]!.url).toBe("https://api.hyper3d.com/api/v2/check_balance");
     expect(bal.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
     expect(bal.result).toEqual({ text: "Hyper3D balance: 4.5 credits", data: { balance: 4.5 } });
+  });
+
+  test("Voxa3D submits with a stable Idempotency-Key, downloads GLB without the API key, enforces size/magic guards, and handles rigging", async () => {
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]);
+    const scheme = ["https", "://"].join("");
+    const voxaApi = `${scheme}${["voxa3d", "ai"].join(".")}/openapi/v1`;
+    const cdnGlb = `${scheme}${["files", "example", "com"].join(".")}/vx-1.glb`;
+    let downloadAuth: string | null = "unset";
+    let submitIdempotencyKey: string | null = null;
+    const made = await sent("voxa3d", "model", { prompt: "brass lantern", texture: false }, (url, init) => {
+      const headers = new Headers(init.headers);
+      if (url === `${voxaApi}/text-to-3d`) {
+        submitIdempotencyKey = headers.get("idempotency-key");
+        return json({ id: "vx-1" });
+      }
+      if (url === `${voxaApi}/tasks/vx-1?wait=20`) {
+        return json({ status: "SUCCEEDED", model_id: "mdl-1", model_urls: { glb: cdnGlb } });
+      }
+      downloadAuth = headers.get("authorization");
+      return new Response(glbBytes);
+    });
+    expect(made.failed).toBeUndefined();
+    expect(submitIdempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(downloadAuth).toBeNull();
+    expect(made.requests[0]).toEqual({ url: `${voxaApi}/text-to-3d`, method: "POST", body: { prompt: "brass lantern", mode: "mesh" } });
+    expect(made.saved[0]).toMatch(/^voxa3d-mesh-\d+\.glb$/);
+    expect(made.result).toEqual({ text: "Made it with Voxa3D (mesh):", data: { mode: "mesh", task: "vx-1", modelId: "mdl-1" } });
+
+    // Oversized GLB Content-Length is rejected before buffering, and rig without GLB requires model_id.
+    const huge = await sent("voxa3d", "remesh", { modelId: "mdl-1", targetFaces: 2000 }, (url) => {
+      if (url.endsWith("/remesh")) return json({ id: "vx-rm" });
+      if (url.includes("/tasks/vx-rm")) return json({ status: "SUCCEEDED", result: { model_id: "mdl-2", model_url: cdnGlb } });
+      return new Response(glbBytes, { headers: { "content-length": String(250 * 1024 * 1024) } });
+    });
+    expect(huge.failed).toContain("exceeds the 200 MB download limit");
+
+    const riggedIdOnly = await sent("voxa3d", "rig", { modelId: "mdl-1" }, (url) =>
+      url.endsWith("/rigging") ? json({ id: "vx-rig" }) : json({ status: "SUCCEEDED", result: { model_id: "mdl-rigged" } }),
+    );
+    expect(riggedIdOnly.failed).toBeUndefined();
+    expect(riggedIdOnly.result).toEqual({ text: "Rigged with Voxa3D (modelId: mdl-rigged)", data: { task: "vx-rig", modelId: "mdl-rigged" } });
+    const riggedEmpty = await sent("voxa3d", "rig", { modelId: "mdl-1" }, (url) =>
+      url.endsWith("/rigging") ? json({ id: "vx-rig2" }) : json({ status: "SUCCEEDED", result: {} }),
+    );
+    expect(riggedEmpty.failed).toContain("without a rigged model_id or GLB");
   });
 
   test("MiniMax sends the prompt and frames as content, follows the task and downloads the video", async () => {
