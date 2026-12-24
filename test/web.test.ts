@@ -1814,6 +1814,7 @@ void initLanguage().then(() => {
     );
 
     let creatorCalls = 0;
+    const unpublishedIds: string[] = [];
     const myGames = [
       {
         id: "game-broken",
@@ -1825,6 +1826,19 @@ void initLanguage().then(() => {
         views: 12,
         likes: 3,
         publishedAt: "2026-12-20T00:00:00.000Z",
+        deploymentStatus: "degraded",
+        listed: true,
+      },
+      {
+        id: "game-broken-2",
+        title: "Lost Nebula",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/lost-nebula",
+        playUrl: "https://play.ohmygame.ai/lost-nebula/",
+        views: 5,
+        likes: 1,
+        publishedAt: "2026-12-19T00:00:00.000Z",
         deploymentStatus: "degraded",
         listed: true,
       },
@@ -1879,6 +1893,11 @@ void initLanguage().then(() => {
           return ok({ author: { id: "user-1", name: "Alice" }, likes: 12, mine: true, games: myGames });
         }
         if (call === "community") return ok({ games: myGames });
+        if (call === "unshare") {
+          const payload = route.request().postDataJSON() as { game?: string } | undefined;
+          if (payload?.game) unpublishedIds.push(payload.game);
+          return ok({ gameId: payload?.game });
+        }
         if (call === "project_list") return ok({ projects: [] });
         if (call === "plugin_list") return ok({ plugins: [] });
         if (call === "config_get") return ok({});
@@ -1905,10 +1924,31 @@ void initLanguage().then(() => {
       expect(await page.locator(".community-fault-notice").count()).toBe(0);
       expect(creatorCalls).toBe(1);
 
-      // Only the degraded game gets faulty styling inside My games.
-      expect(await page.locator(".community-card.is-faulty").count()).toBe(1);
-      expect(await page.locator(".community-card-fault-pill").count()).toBe(1);
-      expect(await page.locator(".community-card.is-faulty").textContent()).toContain("Broken Orbit");
+      // Only the degraded games get faulty styling inside My games.
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(2);
+
+      // One-click unpublish opens a secondary confirmation dialog; Cancel leaves games untouched.
+      const unpublishAllBtn = page.locator(".community-fault-banner-action");
+      await unpublishAllBtn.click();
+      const dialog = page.getByRole("dialog");
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      expect(await dialog.textContent()).toContain("Broken Orbit");
+      expect(await dialog.textContent()).toContain("Lost Nebula");
+      await dialog.getByRole("button", { name: enLocale.common.cancel }).click();
+      expect(unpublishedIds).toEqual([]);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+
+      // Confirming unpublishes all faulty games, clears the banner and sidebar dot, and keeps healthy games.
+      await unpublishAllBtn.click();
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      await dialog.getByRole("button", { name: "Unpublish 2 games" }).click();
+      await expect.poll(() => unpublishedIds, { timeout: 10_000 }).toEqual(["game-broken", "game-broken-2"]);
+      await expect.poll(() => page.locator(".community-fault-banner").count(), { timeout: 10_000 }).toBe(0);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(0);
+      expect(await page.locator('[data-sidebar-entry="community"] .sidebar-item-dot').count()).toBe(0);
+      expect(await page.locator(".community-card").count()).toBe(1);
+      expect(await page.locator(".community-card").textContent()).toContain("Healthy Comet");
     } finally {
       await browser.close();
     }
