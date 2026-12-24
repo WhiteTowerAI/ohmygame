@@ -1025,7 +1025,7 @@ export default {
     promptAdded: "The prompt will be added to a new conversation.",
     pickProject: "Choose a project",
     search: "Search Skills",
-    searchInstalled: "Search installed Skills",
+    searchInstalled: "Search installed…",
     searchMine: "Search my Skills",
     open: "Open",
     moreGroup: "More",

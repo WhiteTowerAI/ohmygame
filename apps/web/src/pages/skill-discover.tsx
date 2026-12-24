@@ -152,7 +152,7 @@ const clientFor = (target: Target): EngineClient => (target.scope === "project" 
 const marketReadmeCache = new Map<string, string | null>();
 const MAX_MARKET_README_CHARS = 120_000;
 
-/** Lazily loads an optional same-origin market README URL, caching results in memory and falling back silently. */
+/** Lazily loads an optional same-origin market README URL, caching HTTP results in memory without poisoning transient network failures. */
 export function useMarketReadme(url: string | undefined): { text?: string; loading: boolean } {
   const cached = url ? marketReadmeCache.get(url) : undefined;
   const [loaded, setLoaded] = useState<{ url: string; text: string | null } | undefined>(() =>
@@ -166,17 +166,17 @@ export function useMarketReadme(url: string | undefined): { text?: string; loadi
     }
     const controller = new AbortController();
     fetch(url, { signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return null;
+      .then(async (response): Promise<{ cache: boolean; text: string | null }> => {
+        if (!response.ok) return { cache: response.status >= 400 && response.status < 500, text: null };
         const type = response.headers.get("content-type") ?? "";
-        if (type && !/(?:text|markdown|plain|charset)/i.test(type)) return null;
+        if (type && !/(?:text|markdown|plain|charset)/i.test(type)) return { cache: true, text: null };
         const raw = (await response.text()).slice(0, MAX_MARKET_README_CHARS).trim();
-        return raw || null;
+        return { cache: true, text: raw || null };
       })
-      .catch(() => null)
-      .then((text) => {
+      .catch(() => ({ cache: false, text: null }))
+      .then(({ cache, text }) => {
         if (controller.signal.aborted) return;
-        marketReadmeCache.set(url, text);
+        if (cache) marketReadmeCache.set(url, text);
         setLoaded({ url, text });
       });
     return () => controller.abort();
@@ -645,7 +645,7 @@ export function SkillDiscover({
   );
 }
 
-/** A peer-level Discover row (Collection or standalone Skill): 72×48 3:2 media/icon, copy, and monochrome action pill. */
+/** A peer-level Discover row (Collection or standalone Skill): 84×56 3:2 media/icon, copy, and monochrome action pill. */
 function MarketRow({
   title,
   description,
@@ -821,6 +821,13 @@ function CollectionView({
               <SkillRows skills={members} lead={lead?.id} installed={installed} onOpen={(id) => onOpenMember(id)} />
             )}
           </>
+        ) : readme.loading ? (
+          <div className="skills-m2-readme-skeleton" aria-hidden="true">
+            <Skeleton width="42%" height={18} />
+            <Skeleton width="100%" height={14} />
+            <Skeleton width="92%" height={14} />
+            <Skeleton width="76%" height={14} />
+          </div>
         ) : (
           <section className="skills-open-section" aria-label={t("skillDiscover.collectionSkills")}>
             <h2>{t("skillDiscover.collectionSkills")}</h2>
@@ -1113,7 +1120,7 @@ function InstallMenu({
   );
 }
 
-/** 72×48 3:2 thumbnail (Discover/Mine) or 48×48 square tile (modal fallback); renders cover/motion or semantic icon. */
+/** 84×56 3:2 thumbnail (Discover/Mine) or 48×48 square tile (modal fallback); renders cover/motion or semantic icon. */
 export function SkillThumb({
   cover,
   motion,
