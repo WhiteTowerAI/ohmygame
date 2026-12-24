@@ -13,7 +13,7 @@ import { isOsMetadata, isWithinPath, userHome } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
 import { crc32, createDeflateRaw } from "node:zlib";
 import { EngineError } from "../core/errors.ts";
-import { BUILD_FOLDER_SET, BUILD_FOLDERS } from "../project/contents.ts";
+import { BUILD_FOLDERS } from "../project/contents.ts";
 import { assertProjectOutput, chosenDesign, PROJECT_FILE } from "../project/paths.ts";
 import { stripImageMetadata } from "./media.ts";
 
@@ -386,42 +386,6 @@ export async function needsBuildInstall(root: string): Promise<boolean> {
   if (!json) return false;
   const resolved = await resolvePackageManager(root, json);
   return needsDependencyInstall(root, json, resolved);
-}
-
-/**
- * Latest modification timestamp (`mtimeMs`) across all shareable files in `contents` and, for built projects, the
- * project's source files outside build outputs, dotfiles, and `node_modules`. Used to verify that a local project has
- * no work-in-progress edits newer than its last `.ohmygame/share.json` `sharedAt` before silent build restoration.
- */
-export async function latestProjectMtimeMs(root: string, contents: GameContents): Promise<number> {
-  let latest = 0;
-  for (const file of contents.files) {
-    const target = file.source ?? path.join(contents.folder, ...file.path.split("/"));
-    const info = await lstat(target);
-    if (info.mtimeMs > latest) latest = info.mtimeMs;
-  }
-  if (contents.source === "build") {
-    const design = (await chosenDesign(root))?.toLowerCase();
-    const resolvedBuildFolder = path.resolve(contents.folder);
-    const walkSources = async (relative: string): Promise<void> => {
-      const currentDir = path.join(root, relative);
-      const names = await readdir(currentDir);
-      for (const name of names) {
-        const lower = name.toLowerCase();
-        if (name.startsWith(".") || lower === "node_modules" || isOsMetadata(name)) continue;
-        if (!relative && (BUILD_FOLDER_SET.has(lower) || lower === "docs" || lower === PROJECT_FILE || lower.endsWith(".md") || lower.endsWith(".markdown"))) continue;
-        const child = relative ? `${relative}/${name}` : name;
-        if (design && child.toLowerCase() === design) continue;
-        const full = path.join(root, child);
-        if (path.resolve(full) === resolvedBuildFolder) continue;
-        const info = await lstat(full);
-        if (info.isDirectory()) await walkSources(child);
-        else if (info.isFile() && info.mtimeMs > latest) latest = info.mtimeMs;
-      }
-    };
-    await walkSources("");
-  }
-  return latest;
 }
 
 /** Runs the game's build script; its last lines of errors when it fails. With `install`, installs its dependencies first when they aren't. */

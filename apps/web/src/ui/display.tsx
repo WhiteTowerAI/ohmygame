@@ -295,7 +295,7 @@ export function Alert({
   action,
   onDismiss,
 }: {
-  tone?: "info" | "success" | "warning" | "danger";
+  tone?: "info" | "success" | "danger";
   title: ReactNode;
   children?: ReactNode;
   action?: ReactNode;
@@ -304,7 +304,7 @@ export function Alert({
   const Icon =
     tone === "success"
       ? CircleCheck
-      : tone === "warning" || tone === "danger"
+      : tone === "danger"
         ? TriangleAlert
         : InfoCircle;
   return (

@@ -335,7 +335,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     if (request.method === "GET" && url.pathname === "/v1/community/games") {
       const mine = [...fake.games.values()]
         .filter((game) => game.listed && game.deployments.length)
-        .map((game) => ({ id: game.id, title: game.title, description: game.description ?? "", deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
+        .map((game) => ({ id: game.id, title: game.title, description: game.description ?? "", ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}), deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
       const others = fake.others.map((game, index) => other(game, index, url.searchParams.get("metrics") === "true", !!request.headers.authorization));
       // All of them unless a limit is asked for, as the cloud's.
       return json(200, [...mine, ...others].slice(0, Number(url.searchParams.get("limit")) || undefined));
@@ -492,14 +492,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
         totalLikes: 0,
         games: [...fake.games.values()]
           .filter((game) => game.deployments.length)
-          .map((game) => ({
-            ...shown(game),
-            deploymentId: `deployment-${game.deployments.length}`,
-            listingStatus: game.listed ? "listed" : "unlisted",
-            ...(game.deploymentStatus ? { artifactSha256: createHash("sha256").update(game.deployments.at(-1)!).digest("hex") } : {}),
-            publishedAt: game.updatedAt,
-            updatedAt: game.updatedAt,
-          })),
+          .map((game) => ({ ...shown(game), deploymentId: `deployment-${game.deployments.length}`, listingStatus: game.listed ? "listed" : "unlisted", publishedAt: game.updatedAt, updatedAt: game.updatedAt })),
       });
     // Page names, as the cloud's game-names contract has them: free, or this game's own (an old name of it too).
     const holder = (name: string) => [...fake.games.values()].find((game) => (game.name ?? game.id) === name || game.oldNames?.includes(name));

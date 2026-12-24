@@ -389,9 +389,6 @@
 .ui-alert-success .ui-alert-icon {
   color: var(--color-success);
 }
-.ui-alert-warning .ui-alert-icon {
-  color: var(--color-warning);
-}
 .ui-alert-danger .ui-alert-icon {
   color: var(--color-danger);
 }

@@ -1387,6 +1387,23 @@ writeFileSync("dist/index.html", "<title>Locked Build</title>");
     expect(cloud.seen.at(-1)).toEqual({ method: "GET", path: "/v1/community/games" });
   });
 
+  test("deploymentStatus propagates through community_creator, shares, and community, and clears on republish", async () => {
+    write("index.html", "<title>Orbit Dash</title>");
+    write("ohmygame.json", "{}");
+    await client().run("share", {}, { yes: true });
+    cloud.games.get("game-1")!.deploymentStatus = "degraded";
+    const creator = (await client().run("community_creator", {})).data as { games: { id: string; deploymentStatus?: string }[] };
+    expect(creator.games).toEqual([expect.objectContaining({ id: "game-1", deploymentStatus: "degraded" })]);
+    const shares = (await client().run("shares", {})).data as { shares: { id: string; deploymentStatus?: string }[] };
+    expect(shares.shares).toEqual([expect.objectContaining({ id: "game-1", deploymentStatus: "degraded" })]);
+    const listed = (await client().run("community", { refresh: true })).data as { games: { id: string; deploymentStatus?: string }[] };
+    expect(listed.games).toEqual([expect.objectContaining({ id: "game-1", deploymentStatus: "degraded" })]);
+
+    await client().run("share", {}, { yes: true });
+    const after = (await client().run("community_creator", {})).data as { games: { id: string; deploymentStatus?: string }[] };
+    expect(after.games).toEqual([expect.objectContaining({ id: "game-1", deploymentStatus: "ready" })]);
+  });
+
   test("signed out, a refused sign-in or no cloud set up each say what to do", async () => {
     write("index.html", "x");
     write("ohmygame.json", "{}");

@@ -22,24 +22,19 @@ export interface CloudGame {
   playUrl: string;
   /** The page to send people to; older clouds leave it out. */
   pageUrl?: string;
-  coverUrl?: string;
   currentDeploymentId: string | null;
   deploymentStatus?: DeploymentStatus;
-  currentArtifactSha256?: string;
 }
 
 export interface CloudDeployment {
   id: string;
   gameId: string;
-  artifactSha256?: string;
-  status?: DeploymentStatus;
   publishedAt: string;
 }
 
 /** One of the account's shared games, as `GET /v1/me/games` lists it (the cloud's ManagedCommunityGame). */
 export interface MyGame extends Omit<CommunityGame, "publishedAt" | "author"> {
   listingStatus: "listed" | "unlisted";
-  artifactSha256?: string;
   publishedAt?: string;
   updatedAt: string;
 }

@@ -1738,6 +1738,154 @@ void initLanguage().then(() => {
     }
   });
 
+  test("faulty published games read once, show sidebar/button yellow dots and bottom-right notice, and style faulty cards only in My games", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "faults-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const appPath = path.join(webRoot, "src/app.tsx");
+    const appCssPath = path.join(webRoot, "src/app.css");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { App } from ${JSON.stringify(appPath)};
+import ${JSON.stringify(appCssPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(ToastProvider, null, h(App)));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/faults-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/faults-entry.js"></script></body></html>`,
+    );
+
+    let creatorCalls = 0;
+    const myGames = [
+      {
+        id: "game-broken",
+        title: "Broken Orbit",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/broken-orbit",
+        playUrl: "https://play.ohmygame.ai/broken-orbit/",
+        views: 12,
+        likes: 3,
+        publishedAt: "2026-12-20T00:00:00.000Z",
+        deploymentStatus: "degraded",
+        listed: true,
+      },
+      {
+        id: "game-ok",
+        title: "Healthy Comet",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/healthy-comet",
+        playUrl: "https://play.ohmygame.ai/healthy-comet/",
+        views: 40,
+        likes: 9,
+        publishedAt: "2026-12-21T00:00:00.000Z",
+        deploymentStatus: "ready",
+        listed: true,
+      },
+    ];
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        localStorage.setItem("omg.onboarding", "done");
+        localStorage.setItem("omg.letterSeen", "beta6");
+        localStorage.setItem("omg.whatsNew.lastSeenVersion", "0.0.0-test");
+      });
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/ui*", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            choices: {
+              "omg.onboarding": "done",
+              "omg.letterSeen": "beta6",
+              "omg.whatsNew.lastSeenVersion": "0.0.0-test",
+            },
+          }),
+        }),
+      );
+      await page.route("**/v1/catalog*", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ entries: [] }) }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const call = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (call === "account_whoami") return ok({ user: { id: "user-1", name: "Alice" } });
+        if (call === "community_creator") {
+          creatorCalls += 1;
+          return ok({ author: { id: "user-1", name: "Alice" }, likes: 12, mine: true, games: myGames });
+        }
+        if (call === "community") return ok({ games: myGames });
+        if (call === "project_list") return ok({ projects: [] });
+        if (call === "plugin_list") return ok({ plugins: [] });
+        if (call === "config_get") return ok({});
+        if (call === "status") return ok({ engineVersion: "0.0.0-test" });
+        return ok({});
+      });
+
+      await page.goto(`${engine.url}/community`);
+      await expect.poll(() => creatorCalls, { timeout: 10_000 }).toBe(1);
+
+      // Sidebar "Community" and Community header "My games" show yellow dots; bottom-right notice renders.
+      await page.waitForSelector('[data-sidebar-entry="community"] .sidebar-item-dot', { timeout: 10_000 });
+      await page.waitForSelector(".community-filters-end .community-fault-dot", { timeout: 10_000 });
+      await page.waitForSelector(".community-fault-notice", { timeout: 10_000 });
+
+      // Public Community feed never renders faulty card styling or badges.
+      await page.waitForSelector(".community-card", { timeout: 10_000 });
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(0);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(0);
+
+      // Clicking "Go to My games" dismisses the popup and reuses the single initial read without refetching.
+      await page.getByRole("button", { name: enLocale.community.goToMyGames }).click();
+      await page.waitForSelector(".community-fault-banner", { timeout: 10_000 });
+      expect(await page.locator(".community-fault-notice").count()).toBe(0);
+      expect(creatorCalls).toBe(1);
+
+      // Only the degraded game gets faulty styling inside My games.
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(1);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(1);
+      expect(await page.locator(".community-card.is-faulty").textContent()).toContain("Broken Orbit");
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("StrictMode dev replay keeps workspace Code/Assets/Git loaders, studio reloads, PhonePreviewQrDialog, and useAgentModels working", async () => {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const entry = path.join(home, "strict-entry.ts");
