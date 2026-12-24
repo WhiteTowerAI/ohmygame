@@ -1210,8 +1210,9 @@ function SkillPage({
                 size="sm"
                 label={t("skills.activationMode")}
                 value={skill.mode ?? "always"}
+                disabled={modeBusy}
                 onChange={(next) => {
-                  if (!modeBusy && next !== (skill.mode ?? "always")) void changeGlobalMode(next);
+                  if (next !== (skill.mode ?? "always")) void changeGlobalMode(next);
                 }}
                 options={[
                   { value: "always", label: t("skills.modeAlways") },

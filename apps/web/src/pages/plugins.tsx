@@ -2246,6 +2246,7 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
                   label={t("plugins.installMode")}
                   value={mode}
                   onChange={setMode}
+                  disabled={busy !== undefined}
                   options={[
                     { value: "copy", label: t("plugins.installModeCopy") },
                     { value: "dev", label: t("plugins.installModeDev") },

@@ -3429,11 +3429,6 @@ a.project-row-open {
   font-weight: var(--weight-regular);
 }
 
-/* The publish dialog's text, at the dialog's size: OhMyGame's page sets it on the body. */
-.skill-publish {
-  font-size: var(--text-md);
-}
-
 .skill-publish .skills-chips {
   gap: 6px;
 }
@@ -3562,6 +3557,10 @@ a.project-row-open {
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+}
+
+.mcp-form > .ui-segmented {
+  align-self: flex-start;
 }
 
 /* A touch screen has no hover: keep chat actions and history controls visible without colliding with titles. */
