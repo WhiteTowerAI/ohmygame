@@ -4,6 +4,7 @@
 // single-column README-first reader pane with Activation tucked into the underline tabs bar and quiet footer metadata).
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ConfirmRequired } from "@omg/client";
+import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { navigate } from "../app.tsx";
 import { engine, isGameProject, isLocal, onNewEvents, type Project, projectClient, projectDisplayName, projectKind } from "../engine.ts";
@@ -133,16 +134,38 @@ const chosenSkillFromQuery = (): Chosen | undefined => {
 
 const DIR_WIDTH_DEFAULT = 336;
 const DIR_WIDTH_MIN = 240;
-const DIR_WIDTH_MAX = 520;
-const DIR_WIDTH_KEY = "omg.skillsDirWidth";
+const DIR_WIDTH_MAX = 460;
+const DIR_WIDTH_KEY = "ohmygame:skills-dir-width";
+const clampDirWidth = (next: number) => Math.round(Math.max(DIR_WIDTH_MIN, Math.min(DIR_WIDTH_MAX, next)));
 
-const readDirWidth = () => {
-  try {
-    const saved = Number(localStorage.getItem(DIR_WIDTH_KEY));
-    if (Number.isFinite(saved) && saved >= DIR_WIDTH_MIN && saved <= DIR_WIDTH_MAX) return Math.round(saved);
-  } catch {}
-  return DIR_WIDTH_DEFAULT;
-};
+/** Runs `skill_update` across one or more Skills, prompting once if any target has local edits. */
+async function runSkillUpdates(
+  targets: readonly { name: string; root?: string; project?: boolean }[],
+  prompt: { title: string; confirmLabel: string },
+  confirm: ReturnType<typeof useConfirm>[0],
+): Promise<boolean> {
+  let modified = false;
+  const pending: { name: string; root?: string; project?: boolean }[] = [];
+  for (const item of targets) {
+    const client = item.root ? projectClient(item.root) : engine;
+    try {
+      await client.run("skill_update", { name: item.name, ...(item.project ? { project: true } : {}) });
+    } catch (cause) {
+      if (!(cause instanceof ConfirmRequired)) throw cause;
+      pending.push(item);
+      const updates = (cause.confirm.data as { updates?: { modified?: boolean }[] }).updates ?? [];
+      if (updates.some((each) => each.modified)) modified = true;
+    }
+  }
+  if (modified && !(await confirm({ title: prompt.title, description: t("skills.updateChanged"), confirmLabel: prompt.confirmLabel }))) {
+    return false;
+  }
+  for (const item of pending) {
+    const client = item.root ? projectClient(item.root) : engine;
+    await client.run("skill_update", { name: item.name, ...(item.project ? { project: true } : {}) }, { yes: true });
+  }
+  return true;
+}
 
 export function Skills() {
   // What was read last shows at once (kept.ts) while it is read again.
@@ -163,7 +186,8 @@ export function Skills() {
   const [updatingAll, setUpdatingAll] = useState(false);
   const [toggling, setToggling] = useState<string>();
   const [creating, setCreating] = useState(false);
-  const [dirWidth, setDirWidth] = useState(readDirWidth);
+  const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
+  const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [resizingDir, setResizingDir] = useState(false);
   const dragStart = useRef<{ x: number; width: number } | null>(null);
   const [confirm, confirmDialog] = useConfirm();
@@ -284,35 +308,12 @@ export function Skills() {
     setUpdatingAll(true);
     setFailed(undefined);
     try {
-      let modified = false;
-      const pending: { skill: Skill; root?: string }[] = [];
-      for (const item of outdatedAll) {
-        const client = item.root ? projectClient(item.root) : engine;
-        try {
-          await client.run("skill_update", { name: item.skill.name, ...(item.root ? { project: true } : {}) });
-        } catch (cause) {
-          if (!(cause instanceof ConfirmRequired)) throw cause;
-          pending.push(item);
-          const updates = (cause.confirm.data as { updates?: { modified?: boolean }[] }).updates ?? [];
-          if (updates.some((each) => each.modified)) modified = true;
-        }
-      }
-      if (modified) {
-        if (
-          !(await confirm({
-            title: t("skills.updateAllTitle", { count: outdatedAll.length }),
-            description: t("skills.updateChanged"),
-            confirmLabel: t("skills.updateAll"),
-          }))
-        ) {
-          return;
-        }
-      }
-      for (const item of pending) {
-        const client = item.root ? projectClient(item.root) : engine;
-        await client.run("skill_update", { name: item.skill.name, ...(item.root ? { project: true } : {}) }, { yes: true });
-      }
-      await Promise.all([load(), loadMarket()]);
+      const updated = await runSkillUpdates(
+        outdatedAll.map((item) => ({ name: item.skill.name, root: item.root, project: Boolean(item.root) })),
+        { title: t("skills.updateAllTitle", { count: outdatedAll.length }), confirmLabel: t("skills.updateAll") },
+        confirm,
+      );
+      if (updated) await Promise.all([load(), loadMarket()]);
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -594,13 +595,10 @@ export function Skills() {
     </section>
   );
 
-  const clampDirWidth = (next: number) => Math.round(Math.max(DIR_WIDTH_MIN, Math.min(DIR_WIDTH_MAX, next)));
   const saveDirWidth = (next: number) => {
     const clamped = clampDirWidth(next);
     setDirWidth(clamped);
-    try {
-      localStorage.setItem(DIR_WIDTH_KEY, String(clamped));
-    } catch {}
+    keepChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
   };
   const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
@@ -766,6 +764,7 @@ export function Skills() {
                 displaySummary={summaryOf(open.skill)}
                 cover={coverOf(open.skill)}
                 motion={motionOf(open.skill)}
+                marketReadmeUrl={marketEntryOf(open.skill)?.readme}
                 categories={categoriesOf(open.skill)}
                 pluginTile={pluginTileOf(open.skill)}
                 marketCategories={market?.categories}
@@ -897,7 +896,7 @@ export function Skills() {
   const split = tab === "installed" && !!listed && (globalEntries.length > 0 || projects.length > 0 || bundled.length > 0);
   return (
     <>
-      <section className={`skills-page plugins-page page-wide${split ? " is-split" : ""}`}>
+      <section className={`skills-page plugins-page${split ? " page-wide is-split" : ""}`}>
         <PageHeader
           title={t("skills.title")}
           lead={
@@ -961,10 +960,10 @@ export function Skills() {
         ) : (
           <div className="skills-panel plugins-panel" role="tabpanel" aria-label={t("skills.installedTab")}>
             {listed ? (
-              <div className="installed-plugin-workspace">
+              <>
                 {failed ? <Alert tone="danger" title={failed} /> : null}
                 {installed()}
-              </div>
+              </>
             ) : failed ? (
               <Empty fill tone="error" title={t("skills.loadFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} />
             ) : (
@@ -1038,25 +1037,12 @@ function InstalledCollectionPage({
     setUpdating(true);
     setFailed(undefined);
     try {
-      let modified = false;
-      const pending: Skill[] = [];
-      for (const skill of outdated) {
-        try {
-          await client.run("skill_update", { name: skill.name, ...(pack.scope === "project" ? { project: true } : {}) });
-        } catch (cause) {
-          if (!(cause instanceof ConfirmRequired)) throw cause;
-          pending.push(skill);
-          const updates = (cause.confirm.data as { updates?: { modified?: boolean }[] }).updates ?? [];
-          if (updates.some((each) => each.modified)) modified = true;
-        }
-      }
-      if (modified) {
-        if (!(await confirm({ title: t("skills.updateTitle", { name: packTitle }), description: t("skills.updateChanged"), confirmLabel: t("skills.update") }))) return;
-      }
-      for (const skill of pending) {
-        await client.run("skill_update", { name: skill.name, ...(pack.scope === "project" ? { project: true } : {}) }, { yes: true });
-      }
-      await onChanged();
+      const updated = await runSkillUpdates(
+        outdated.map((skill) => ({ name: skill.name, root: pack.root, project: pack.scope === "project" })),
+        { title: t("skills.updateTitle", { name: packTitle }), confirmLabel: t("skills.update") },
+        confirm,
+      );
+      if (updated) await onChanged();
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -1251,6 +1237,7 @@ function SkillPage({
   displaySummary,
   cover,
   motion,
+  marketReadmeUrl,
   categories,
   pluginTile,
   marketCategories,
@@ -1274,6 +1261,7 @@ function SkillPage({
   displaySummary: string;
   cover?: string;
   motion?: string;
+  marketReadmeUrl?: string;
   categories?: readonly string[];
   pluginTile?: { slug: string; name: string; icon?: string };
   marketCategories?: { id: string; name: Record<string, string> }[];
@@ -1408,21 +1396,13 @@ function SkillPage({
   const update = async () => {
     setUpdating(true);
     setFailed(undefined);
-    const input = { name: skill.name, ...(skill.scope === "project" ? { project: true } : {}) };
     try {
-      let modified = false;
-      try {
-        await client.run("skill_update", input);
-      } catch (cause) {
-        if (!(cause instanceof ConfirmRequired)) throw cause;
-        const updates = (cause.confirm.data as { updates?: { modified?: boolean }[] }).updates ?? [];
-        modified = updates.some((each) => each.modified);
-      }
-      if (modified) {
-        if (!(await confirm({ title: t("skills.updateTitle", { name: skill.name }), description: t("skills.updateChanged"), confirmLabel: t("skills.update") }))) return;
-      }
-      await client.run("skill_update", input, { yes: true });
-      await onUpdated();
+      const updated = await runSkillUpdates(
+        [{ name: skill.name, root, project: skill.scope === "project" }],
+        { title: t("skills.updateTitle", { name: skill.name }), confirmLabel: t("skills.update") },
+        confirm,
+      );
+      if (updated) await onUpdated();
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -1436,7 +1416,8 @@ function SkillPage({
   const source = detailed.id ? `${t("skills.sourceMarket")} · ${detailed.id}` : detailed.source;
   const sourceHref = githubRepoUrl(detailed.source);
   const globallyDisabled = isGlobalDisabled(skill);
-  const aboutMarkdown = shown ? (shown.readme?.trim() ? shown.readme : body(shown.text)) : "";
+  const marketReadme = useMarketReadme(shown && !shown.readme?.trim() ? marketReadmeUrl : undefined);
+  const aboutMarkdown = shown ? (shown.readme?.trim() || marketReadme.text || body(shown.text)) : "";
   const activeMode = skill.mode ?? "always";
 
   const summaryText = displaySummary || t("skills.noDescription");
