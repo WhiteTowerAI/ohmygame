@@ -8,7 +8,7 @@ import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
 import { gameLink, useGameWindow } from "../native-game.tsx";
-import { ago, engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
+import { ago, engine, fileUrl, fileVersion, isGameProject, isLocal, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
 import { formatDuration } from "../format.ts";
 import { pathName, pathParent, previewErrorFile } from "../paths.ts";
 import { t, wordsIn } from "../i18n.ts";
@@ -75,9 +75,7 @@ import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAs
 import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
-import { BrowserPanel } from "./browser-panel.tsx";
-import { Browse } from "../markdown.tsx";
-import type { BrowserChangedEvent, ProjectChangedEvent } from "@omg/protocol";
+import type { ProjectChangedEvent } from "@omg/protocol";
 import { keepChoice, useChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
@@ -266,7 +264,18 @@ function Workspace({
   const [playError, setPlayError] = useState<string>();
   const [assets, setAssets] = useState<Asset[]>();
   const [files, setFiles] = useState<ProjectFile[]>();
-  const knownFiles = useMemo(() => (files ? new Set(files.map((file) => file.path)) : undefined), [files]);
+  const prevKnownFiles = useRef<Set<string> | undefined>(undefined);
+  const knownFiles = useMemo(() => {
+    if (!files) {
+      prevKnownFiles.current = undefined;
+      return undefined;
+    }
+    const prev = prevKnownFiles.current;
+    if (prev && prev.size === files.length && files.every((file) => prev.has(file.path))) return prev;
+    const next = new Set(files.map((file) => file.path));
+    prevKnownFiles.current = next;
+    return next;
+  }, [files]);
   const [folders, setFolders] = useState<string[]>([]);
   const [hiddenFiles, setHiddenFiles] = useState<HiddenEntry[]>([]);
   const [ignoredFiles, setIgnoredFiles] = useState<string[]>([]);
@@ -503,17 +512,22 @@ function Workspace({
   const [maximized, setMaximized] = useState<AreaId>();
   // Where panels open when they aren't in the layout, as the registry has it (plugin pages say so themselves).
   const homes = useRef(new Map<PanelId, AreaId>());
-  const show = (id: PanelId) => {
-    arranged.current = true;
-    setLayout((current) => {
-      const next = showPanel(current, id, homes.current.get(id));
-      saveLayout(project.root, next);
-      return next;
-    });
-    // The area it is in may be hidden behind a maximized one.
-    setMaximized(undefined);
-    if (narrow) setPhoneActive(id);
-  };
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  const show = useCallback(
+    (id: PanelId) => {
+      arranged.current = true;
+      setLayout((current) => {
+        const next = showPanel(current, id, homes.current.get(id));
+        saveLayout(project.root, next);
+        return next;
+      });
+      // The area it is in may be hidden behind a maximized one.
+      setMaximized(undefined);
+      if (narrowRef.current) setPhoneActive(id);
+    },
+    [project.root],
+  );
   const chatNavRef = useRef({ open: chat.open, startNew: chat.startNew, show });
   chatNavRef.current = { open: chat.open, startNew: chat.startNew, show };
   // Respond to same-project `?chat=` / `?new=1` navigation and browser Back/Forward.
@@ -537,27 +551,6 @@ function Workspace({
     addEventListener("popstate", onPopState);
     return () => removeEventListener("popstate", onPopState);
   }, []);
-  // The project's browser tab opening, whoever opened it: the Browser panel comes in beside the game, so the person
-  // sees it. Only then, so a panel the person closed stays closed while the tab browses on; `show: true` brings it to
-  // the front explicitly (e.g. showing a page or asking the person to sign in).
-  useEffect(() => {
-    let open = false;
-    let live = false;
-    const stop = onEvents((event) => {
-      const data = event.data as BrowserChangedEvent;
-      if (event.type !== "browser.changed" || data.project !== project.root) return;
-      const opened = data.open && !open;
-      open = data.open;
-      if (live && !isHistoricalEvent(event) && (opened || data.show))
-        setLayout((current) => {
-          const next = data.show ? showPanel(current, "browser") : addPanel(current, "browser");
-          if (next !== current) saveLayout(project.root, next);
-          return next;
-        });
-    });
-    live = true;
-    return stop;
-  }, [project.root]);
   // Something generating lands in Assets: open it, without taking the place of what is shown.
   useEffect(() => {
     if (jobs.length)
@@ -747,8 +740,6 @@ function Workspace({
   useEffect(() => {
     if (playWindowOpen && picking) setPicking(false);
   }, [playWindowOpen, picking]);
-  const narrowRef = useRef(narrow);
-  narrowRef.current = narrow;
   const showRef = useRef(show);
   showRef.current = show;
   useEffect(
@@ -982,7 +973,6 @@ function Workspace({
         importer={assetImport}
       />
     ),
-    browser: () => <BrowserPanel root={project.root} client={client} />,
     files: () => (
       <CodePanel
         root={project.root}
@@ -1074,10 +1064,10 @@ function Workspace({
       </div>
     ),
   };
-  // Plugin projects omit Game and Playtest while keeping Design, Canvas, Assets, Code, Browser, and companion plugins available in `+`.
-  // Skill Studio projects show Skill + Sandbox Lab by default and keep Game/Playtest (backed by sandbox/), Canvas, Assets, Design, Code, and Browser available in `+`.
-  const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files", "browser"]);
-  const SKILL_PANELS = new Set<PanelId>(["chat", "skill", "lab", "game", "playtest", "design", "canvas", "assets", "files", "browser"]);
+  // Plugin projects omit Game and Playtest while keeping Design, Canvas, Assets, Code, and companion plugins available in `+`.
+  // Skill Studio projects show Skill + Sandbox Lab by default and keep Game/Playtest (backed by sandbox/), Canvas, Assets, Design, and Code available in `+`.
+  const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files"]);
+  const SKILL_PANELS = new Set<PanelId>(["chat", "skill", "lab", "game", "playtest", "design", "canvas", "assets", "files"]);
   const ownPluginTitle = validOwnPlugin ? pluginTitle(validOwnPlugin) : projectDisplayName(project);
   const ownSkillTitle = ownSkillState.studio?.skills[0]?.name ?? projectDisplayName(project);
   const headerTitle = pluginProject ? ownPluginTitle : skillProject ? ownSkillTitle : projectDisplayName(project);
@@ -1195,13 +1185,6 @@ function Workspace({
     ),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
-  // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
-  const browse = useRef((_url: string) => {});
-  browse.current = (url) => {
-    show("browser");
-    client.run("browser_open", { url, snapshot: "none", ready: "dom", show: true }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
-  };
-  const openInBrowser = useCallback((url: string) => browse.current(url), []);
   const onSelectRailChat = useCallback((id: string) => {
     chatNavRef.current.open(id);
     chatNavRef.current.show("chat");
@@ -1346,7 +1329,7 @@ function Workspace({
     });
   }, [onChatContext, project.root, chat.chats, chat.current, onSelectRailChat, onNewRailChat]);
   return (
-    <Browse.Provider value={openInBrowser}>
+    <>
       {/* In the desktop shell the title bar: it drags the window, except where it can be pressed. */}
       <header className="project-top" {...(framelessWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
         <div className="project-top-start">
@@ -1491,7 +1474,7 @@ function Workspace({
           />
         ) : null}
       </div>
-    </Browse.Provider>
+    </>
   );
 }
 

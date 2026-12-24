@@ -283,11 +283,15 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         client.set_endpoint(engine::reconnect(home, !globals.no_start)?);
         reply = client.call(&entry.name, &input, globals.yes, globals.wait);
     }
+    let stopped_engine = match &reply {
+        Reply::Answer(_, body) => body["result"]["data"]["stopped"].as_bool().unwrap_or(true),
+        _ => false,
+    };
     // `--wait 0` asks to start the work and go on: a job still running is what was asked for.
     let exit = answer(out, reply, &entry.risk)?;
     // `omg stop` returns once the engine is gone, so what comes next (deleting its home, replacing the install) finds
-    // nothing of it still open.
-    if entry.name == "engine_stop" && exit == Exit::Ok {
+    // nothing of it still open. `--if-update-ready` leaves the engine running (`stopped: false`) when not eligible.
+    if entry.name == "engine_stop" && exit == Exit::Ok && stopped_engine {
         engine::wait_stopped(home);
     }
     Ok(if exit == Exit::Running && globals.wait.is_zero() { Exit::Ok } else { exit })

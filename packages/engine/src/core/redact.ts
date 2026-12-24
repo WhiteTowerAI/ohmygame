@@ -24,7 +24,7 @@ export function redactSecrets(text: string, options: RedactOptions = {}): string
     .replace(/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/g, replacement)
     .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{6,}/gi, `$1 ${replacement}`)
     .replace(
-      /\b(?:sk-(?:proj-|ant-|live-|test-)?[\w-]{8,}|(?:pk|rk|key|fal|xi|gsk|r8|xai|msy|tsk)[-_][\w-]{16,}|AIza[\w-]{20,}|gh[pousr]_[\w]{20,}|github_pat_[\w]{20,}|xox[baprs]-[\w-]{8,}|AKIA[\w-]{8,}|omg_[\w-]{8,})/g,
+      /\b(?:sk-(?:proj-|ant-|live-|test-)?[\w-]{8,}|sb_secret_[\w-]{16,}|(?:pk|rk|key|fal|xi|gsk|r8|xai|msy|tsk)[-_][\w-]{16,}|AIza[\w-]{20,}|gh[pousr]_[\w]{20,}|github_pat_[\w]{20,}|xox[baprs]-[\w-]{8,}|AKIA[\w-]{8,}|omg_[\w-]{8,})/g,
       replacement,
     )
     .replace(/([a-z][a-z0-9+.-]*:\/\/[^/\s?#@:]*:)[^/\s?#@]+@/gi, `$1${replacement}@`)

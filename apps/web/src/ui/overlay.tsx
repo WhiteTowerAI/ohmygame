@@ -33,7 +33,16 @@ type Placement =
   | "right"
   | "right-start";
 
-/** Fixed-position coordinates for a floating element next to an anchor, flipped when it would leave the window. */
+/** Selector matching open non-modal floating overlays (Popovers, DropdownMenus, Selects, and ModelPicker). */
+export const FLOATING_OVERLAY_SELECTOR = ".ui-popover, .model-picker";
+
+/** True when a capture-phase scroll event on `target` can move `element`'s viewport coordinates. */
+export function scrollAffects(target: EventTarget | null, element: Element | null): boolean {
+  if (!element || !target) return false;
+  if ((typeof window !== "undefined" && target === window) || (typeof document !== "undefined" && target === document)) return true;
+  return target !== element && typeof (target as Node).contains === "function" && (target as Node).contains(element);
+}
+
 /** Fixed-position coordinates that keep `floating` beside `anchor` inside the window. */
 export function useAnchoredPosition(
   open: boolean,
@@ -77,25 +86,36 @@ export function useAnchoredPosition(
     // It grows out of its trigger: from the trigger's middle, as near as the panel reaches.
     const originX = Math.min(Math.max(0, a.left + a.width / 2 - left), width);
     const originY = Math.min(Math.max(0, a.top + a.height / 2 - top), height);
-    setStyle({ top, left, transformOrigin: `${Math.round(originX)}px ${Math.round(originY)}px` });
+    const transformOrigin = `${Math.round(originX)}px ${Math.round(originY)}px`;
+    setStyle((prev) =>
+      prev.opacity === undefined &&
+      prev.top === top &&
+      prev.left === left &&
+      prev.transformOrigin === transformOrigin
+        ? prev
+        : { top, left, transformOrigin },
+    );
   }, [anchor, floating, placement, offset]);
   useLayoutEffect(() => {
     if (!open) {
       setStyle({ opacity: 0 });
       return;
     }
+    const onScroll = (event: Event) => {
+      if (scrollAffects(event.target, anchor.current)) update();
+    };
     update();
     addEventListener("resize", update);
-    addEventListener("scroll", update, true);
+    addEventListener("scroll", onScroll, true);
     // A panel whose content changes size, as a list switching views, is placed again.
     const resized = new ResizeObserver(update);
     if (floating.current) resized.observe(floating.current);
     return () => {
       removeEventListener("resize", update);
-      removeEventListener("scroll", update, true);
+      removeEventListener("scroll", onScroll, true);
       resized.disconnect();
     };
-  }, [open, update]);
+  }, [open, anchor, floating, update]);
   return style;
 }
 
@@ -109,31 +129,37 @@ function useDismiss(
   refs: RefObject<HTMLElement | null>[],
   descendants?: RefObject<Set<HTMLElement>>,
 ) {
+  // Keep the latest onClose in a ref so parent re-renders with inline handlers never churn document listeners.
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: PointerEvent) => {
-      const target = event.target as Node;
-      if (refs.some((ref) => ref.current?.contains(target))) return;
-      if (descendants && [...descendants.current].some((node) => node.contains(target))) return;
-      onClose();
+      const target = event.target as Node | null;
+      if (target && refs.some((ref) => ref.current?.contains(target))) return;
+      if (target && descendants && [...descendants.current].some((node) => node.contains(target))) return;
+      // Clicking a modal backdrop dismisses only this floating layer instead of closing the enclosing dialog too.
+      if (target instanceof Element && target.classList.contains("ui-backdrop")) event.stopPropagation();
+      closeRef.current();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented && !isComposing(event)) {
         // Let the innermost open nested popover handle Escape first.
         if (descendants && descendants.current.size > 0) return;
+        event.preventDefault();
         event.stopPropagation();
         const focused = refs.some((ref) => ref.current?.contains(document.activeElement));
-        onClose();
+        closeRef.current();
         if (focused) refs[0]?.current?.focus();
       }
     };
     document.addEventListener("pointerdown", onPointer, true);
-    document.addEventListener("keydown", onKey, true);
+    document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("pointerdown", onPointer, true);
-      document.removeEventListener("keydown", onKey, true);
+      document.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose, refs, descendants]);
+  }, [open, refs, descendants]);
 }
 
 // ---------- Popover ----------
@@ -222,7 +248,7 @@ export function Tooltip({
   const hide = () => setOpen(false);
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape" && !isComposing(event)) setOpen(false); };
     const onPointerDown = (event: PointerEvent) => {
       if (!anchor.current?.contains(event.target as Node)) setOpen(false);
     };
@@ -584,9 +610,9 @@ export function useModal(open: boolean, onClose: () => void) {
         first?.focus();
       }
     };
-    document.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey);
       const index = openModals.indexOf(panel);
       if (index >= 0) openModals.splice(index, 1);
       const top = openModals.at(-1)?.current;

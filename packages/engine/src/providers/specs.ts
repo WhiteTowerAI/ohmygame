@@ -51,6 +51,7 @@ export const PROVIDERS: ProviderSpec[] = [
   { id: "meshy", title: "Meshy", kinds: ["3d"], keyUrl: "https://www.meshy.ai/settings/api", plugin: { name: "meshy", secret: "apiKey", kinds: ["3d"], hosts: ["api.meshy.ai"] } },
   { id: "tripo", title: "Tripo", kinds: ["3d"], keyUrl: "https://platform.tripo3d.ai/api-keys", plugin: { name: "tripo", secret: "apiKey", kinds: ["3d"], hosts: ["openapi.tripo3d.ai"] } },
   { id: "hyper3d", title: "Hyper3D Rodin", kinds: ["3d"], keyUrl: "https://hyper3d.ai/api-dashboard", plugin: { name: "hyper3d", secret: "apiKey", kinds: ["3d"], hosts: ["api.hyper3d.com"] } },
+  { id: "voxa3d", title: "Voxa3D", kinds: ["3d"], keyUrl: "https://voxa3d.ai", plugin: { name: "voxa3d", secret: "apiKey", kinds: ["3d"], hosts: ["voxa3d.ai"] } },
   { id: "xai", title: "xAI", kinds: ["language"], keyUrl: "https://console.x.ai", pi: { provider: "xai", env: "XAI_API_KEY", api: "openai-responses", defaultUrl: "https://api.x.ai/v1" } },
   { id: "mistral", title: "Mistral", kinds: ["language"], keyUrl: "https://console.mistral.ai/api-keys", pi: { provider: "mistral", env: "MISTRAL_API_KEY", api: "openai-completions", defaultUrl: "https://api.mistral.ai" } },
   { id: "groq", title: "Groq", kinds: ["language"], keyUrl: "https://console.groq.com/keys", pi: { provider: "groq", env: "GROQ_API_KEY", api: "openai-completions", defaultUrl: "https://api.groq.com/openai/v1" } },

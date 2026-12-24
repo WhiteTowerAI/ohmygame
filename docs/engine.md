@@ -79,14 +79,17 @@ optional desktop shortcut), registers in Settings > Apps with a standard
 `OMG_START_MENU` and `OMG_KEEP_PATH=1` to keep it apart from your own install.
 
 `omg update`, the sidebar update pill, **Settings › About**, **Settings ›
-General › Auto-update**, and **OhMyGame → Check for Updates…** on macOS all use
-the same engine `update` command (reading the `update.url` setting, or the
-mirror first and GitHub Releases as a fallback). It checks every two hours
-while running (and on startup after a 30-minute cooldown), exposes check and
-progress phases through `omg status`, pins target versions with
-`--expected-version`, swaps in the new package once no chat or generation is
-running, and starts the engine again (`--download` only fetches it). Packaged
-builds also bundle `release-notes.json` (built from `CHANGELOG.md` and
+General › Auto-update** (`update.auto`, on by default), and **OhMyGame → Check
+for Updates…** on macOS all use the same engine `update` command (reading the
+`update.url` setting, or the mirror first and GitHub Releases as a fallback).
+It checks every two hours while running (and asynchronously on startup after a
+30-minute cooldown), downloads new releases silently in the background when
+`update.auto` is on, installs them on clean engine exit (including when the
+desktop shell closes while the engine is idle, via `omg stop --no-start
+--if-update-ready`), exposes check, activity, and failure states through `omg
+status`, pins target versions with `--expected-version`, swaps in the new
+package once no chat or generation is running, and starts the engine again
+(`--download` only fetches it). Packaged builds also bundle `release-notes.json` (built from `CHANGELOG.md` and
 `CHANGELOG.zh-CN.md`), served offline to every frontend
 via `omg release notes` (`--since`, `--limit`, `--details`) and surfaced once
 per upgrade in the local web UI's What's New dialog. On macOS, updates stage and swap
@@ -135,8 +138,9 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
 | `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
-| `GET /v1/project-export?root=&...` / `POST /v1/project-export` | One or more known projects as `omg export` packs them (streaming directly on `GET`, or returning a one-time `?ticket=` download link on `POST` for batch export without renderer buffering) |
-| `GET /v1/browser-frames?project=` | The project's browser tab as JPEG frames, each after its length as a 4-byte big-endian number (`application/octet-stream`), which the Browser panel reads with `fetch` and stops by aborting; the tab streams only while one is open |
+| `GET /v1/project-export?root=<path>` | Stream a ZIP as `omg export` packs it. Repeat `root` for multiple known projects. |
+| `POST /v1/call/project_export` | To stage a batch export, send `{"roots":["/path/to/a","/path/to/b"],"ticket":true}`. When the job finishes, read `result.data.ticket`. |
+| `GET /v1/project-export?ticket=<id>` | Stream the staged ZIP using the one-time ticket. |
 | `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
 | `GET /v1/ui`, `PUT /v1/ui` | The pages' choices (language, appearance, sidebar, layouts), kept in `<home>/ui.json`; a PUT sets `{ values }` (null removes one) and sends `ui.changed`. Not on the network listener |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
@@ -243,6 +247,22 @@ Pi's models, taking the models it lists when none are named; an image one
 (`openai-images`) becomes `omg <id> image` and a model `omg gen image` can use.
 `omg provider remove <id>` takes it out again.
 
+## Web search
+
+`omg search "<query>"` queries a web search service and returns third-party
+page excerpts as data (`search.enabled off` disables it). By default
+(`search.provider auto`), each chat is pinned to Exa or Parallel and falls back
+to the other on retryable errors (`search.fallback off` disables fallback);
+optional keys (`omg search-key <service> <key>`, or `omg search-key --input -` /
+Settings → Web search to avoid shell arguments) raise rate limits. Setting
+`search.provider custom` queries a Streamable HTTP MCP server at
+`search.customUrl` using `search.customTool` (`web_search` by default; the
+tool's schema must accept a string `query` and have no other required
+parameters) with optional display name `search.customName` and bearer token
+(`omg search-key custom`). Custom mode does not fall back to Exa or Parallel on
+failure, and changing `search.customUrl` to a different origin or unsetting it
+automatically clears the stored custom key.
+
 ## Canvas
 
 The canvas keeps the old app's files in `.ohmygame/canvas/`, apart from the
@@ -255,27 +275,6 @@ puts what it makes on a board. `omg canvas board` gives a frontend one board
 whole (nodes, lines, the files they made, each node's latest run), and from
 then on `canvas.changed` says when the project's canvas files change, whoever
 changed them.
-
-## Browser
-
-The engine runs one headless Chrome (the one playtests find, with Chromium's
-sandbox enabled where the host supports it) with its sign-ins and cookies in
-`<home>/browser`, shared by every project, and one tab for each project.
-`omg browser open` opens a page (and can bring the Browser panel to the front
-with `--show`), `omg browser look` observes it (including bounded screenshots,
-crops, or multi-frame contact sheets), and `omg browser act` clicks, types,
-scrolls, and navigates by ref while refusing password fields. All three share
-`--snapshot full|compact|none`, `--screenshot`, `--save-as`, `--max-width`,
-`--clip video|x,y,w,h`, and `--ready auto|dom`; `omg mcp` returns verified
-screenshots inline as MCP image blocks alongside their file paths. Downloads go
-to the system's Downloads folder (`OMG_DOWNLOADS`) for human/CLI calls, and to
-`.ohmygame/browser/downloads/` inside an agent chat so sandboxed agents can
-read them (`.ohmygame/browser/` is excluded from project exports). The Browser
-panel shows an open tab through `/v1/browser-frames` (dropping immediately when
-a paired LAN device is revoked) and sends coalesced user input with
-`browser_input`; `browser.changed` reports tab state and `show` requests.
-`omg browser clear --yes` forgets every sign-in (previewing first without
-`--yes`). The browser closes after 10 idle minutes.
 
 ## Exit codes
 

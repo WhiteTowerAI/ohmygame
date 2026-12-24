@@ -1,9 +1,10 @@
 // Plugins (/plugins, /plugins/<name>): unified Plugins workspace over `omg plugin list --all`, `add`, `update`,
-// `remove`, `enable`, and `config`. Discover presents a minimal 2-column store list with horizontal category pills,
-// clickable section headings, and inline quick actions; Installed surfaces a health summary strip, user-added plugins
-// first, and a collapsible section for built-in AI models and agents; Mine lists Plugin Studio projects and dev-linked
-// plugins. Clicking any plugin (or navigating to `/plugins/<name>`) opens the two-column borderless-rail detail modal.
-import { type FormEvent, Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+// `remove`, `enable`, and `config`. Discover and Mine use a minimal 2-column borderless store list (Discover with
+// horizontal category pills, clickable section headings, inline quick actions, and a 2-column hairline-rail detail
+// modal); Installed uses a resizable 2-pane split (directory rail with compact health/update strip, user-added
+// plugins, and a collapsible Built-in models & agents section beside the shared About/Settings detail workspace).
+import { type CSSProperties, type FormEvent, Fragment, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
 import { navigate } from "../app.tsx";
@@ -67,6 +68,8 @@ interface PageFact {
 }
 
 interface Installed {
+  /** A separate market listing for a folder install. Switching sources requires removal first. */
+  officialAlternative?: Indexed;
   id?: string;
   name: string;
   displayName?: Words;
@@ -343,9 +346,21 @@ type Viewing = {
   kind: "available" | "installed";
   name: string;
   plugin?: Available;
-  origin: "discover" | "installed";
   initialTab?: "about" | "settings";
 };
+
+const DIR_WIDTH_KEY = "ohmygame:plugins-dir-width";
+const DIR_WIDTH_DEFAULT = 336;
+const DIR_WIDTH_MIN = 240;
+const DIR_WIDTH_MAX = 460;
+const clampDirWidth = (width: number) => Math.min(DIR_WIDTH_MAX, Math.max(DIR_WIDTH_MIN, Math.round(width)));
+const SPLIT_NARROW = "(max-width: 900px)";
+function subscribeSplitNarrow(changed: () => void): () => void {
+  if (typeof matchMedia !== "function") return () => {};
+  const query = matchMedia(SPLIT_NARROW);
+  query.addEventListener("change", changed);
+  return () => query.removeEventListener("change", changed);
+}
 
 const tabFromQuery = (): Tab | undefined => {
   const value = new URLSearchParams(location.search).get("tab");
@@ -359,6 +374,14 @@ const isGitHubPluginSource = (plugin: Pick<Installed, "name" | "source" | "built
   isCustomPluginSource(plugin) && GITHUB_PLUGIN_SOURCE.test(plugin.source);
 const isLocalFolderPluginSource = (plugin: Pick<Installed, "name" | "source" | "builtIn" | "dev">) =>
   isCustomPluginSource(plugin) && !GITHUB_PLUGIN_SOURCE.test(plugin.source);
+
+export function withOfficialAlternatives(installed: Installed[], market: Indexed[]): Installed[] {
+  const byId = new Map(market.map((item) => [item.id.toLowerCase(), item]));
+  return installed.map((plugin) => {
+    const officialAlternative = isLocalFolderPluginSource(plugin) && byId.get(`ohmygame/${plugin.name}`);
+    return officialAlternative ? { ...plugin, officialAlternative } : plugin;
+  });
+}
 
 function PluginRowSkeleton() {
   return (
@@ -389,14 +412,52 @@ export function Plugins({ selected }: { selected?: string }) {
   const [query, setQuery] = useState("");
   const [viewing, setViewing] = useState<Viewing>();
   const [historyStack, setHistoryStack] = useState<Viewing[]>([]);
+  const [installedFocus, setInstalledFocus] = useState<{ tab: "about" | "settings"; seq: number }>({ tab: "about", seq: 0 });
   const [builtInExpanded, setBuiltInExpanded] = useState(false);
   const [togglingPlugin, setTogglingPlugin] = useState<string>();
   const [installingPlugin, setInstallingPlugin] = useState<string>();
   const [installReview, setInstallReview] = useState<{ plugin: Available; preview?: Preview; source: string }>();
   const [updatingPlugin, setUpdatingPlugin] = useState<string>();
   const [updatingAll, setUpdatingAll] = useState(false);
+  const [resizingDir, setResizingDir] = useState(false);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const narrow = useSyncExternalStore(subscribeSplitNarrow, () => typeof matchMedia === "function" && matchMedia(SPLIT_NARROW).matches);
+  const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
+  const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
   const [confirm, confirmDialog] = useConfirm();
   const local = isLocal();
+
+  const saveDirWidth = useCallback((width: number) => {
+    const clamped = clampDirWidth(width);
+    setDirWidth(clamped);
+    keepChoice(DIR_WIDTH_KEY, clamped === DIR_WIDTH_DEFAULT ? null : String(clamped));
+  }, []);
+
+  const startDirResize = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || narrow) return;
+    event.preventDefault();
+    const handle = event.currentTarget;
+    handle.setPointerCapture(event.pointerId);
+    const startX = event.clientX;
+    const startWidth = dirWidth;
+    let latest = startWidth;
+    setResizingDir(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      latest = clampDirWidth(startWidth + (moveEvent.clientX - startX));
+      setDirWidth(latest);
+      if (splitRef.current) splitRef.current.style.setProperty("--plugins-dir-width", `${latest}px`);
+    };
+    const onEnd = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onEnd);
+      handle.removeEventListener("pointercancel", onEnd);
+      setResizingDir(false);
+      saveDirWidth(latest);
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onEnd);
+    handle.addEventListener("pointercancel", onEnd);
+  };
 
   const load = useCallback(async (refreshMarket = false) => {
     try {
@@ -432,7 +493,7 @@ export function Plugins({ selected }: { selected?: string }) {
           stars,
         }),
       );
-      setPlugins(keep("plugins", data.plugins));
+      setPlugins(keep("plugins", withOfficialAlternatives(data.plugins, marketPlugins)));
       setAvailable(keep("plugins:available", [...(data.available ?? []), ...indexed]));
       setFailed(undefined);
     } catch (cause) {
@@ -459,12 +520,12 @@ export function Plugins({ selected }: { selected?: string }) {
     [load],
   );
 
-  // Deep link `/plugins/<name>` opens the plugin directly in the detail modal over Installed.
+  // Deep link `/plugins/<name>` selects the plugin directly inside Installed's 2-pane split.
   useEffect(() => {
     if (selected) {
       setTab("installed");
+      setViewing(undefined);
       setHistoryStack([]);
-      setViewing((current) => (current?.kind === "installed" && current.name === selected ? current : { kind: "installed", name: selected, origin: "installed" }));
       return;
     }
     const requested = tabFromQuery();
@@ -477,8 +538,7 @@ export function Plugins({ selected }: { selected?: string }) {
   const closeModal = useCallback(() => {
     setViewing(undefined);
     setHistoryStack([]);
-    if (selected) navigate("/plugins");
-  }, [selected]);
+  }, []);
 
   const words = query.trim().toLowerCase();
   const matches = (plugin: PluginSearchable) => matchesPluginQuery(plugin, query);
@@ -573,21 +633,24 @@ export function Plugins({ selected }: { selected?: string }) {
 
   const openDiscoverPlugin = (plugin: Listed, initialTab?: "about" | "settings", pushHistory = false) => {
     const next: Viewing = plugin.installed
-      ? { kind: "installed", name: plugin.name, origin: "discover", initialTab }
-      : { kind: "available", name: plugin.name, plugin: plugin.available!, origin: "discover" };
+      ? { kind: "installed", name: plugin.name, initialTab }
+      : { kind: "available", name: plugin.name, plugin: plugin.available! };
     if (pushHistory && viewing && viewing.name !== next.name) setHistoryStack((prev) => [...prev, viewing]);
     else if (!pushHistory) setHistoryStack([]);
     setViewing(next);
   };
 
-  const openInstalledPlugin = (plugin: Installed, initialTab?: "about" | "settings") => {
-    setHistoryStack([]);
-    setViewing({ kind: "installed", name: plugin.name, origin: "installed", initialTab });
+  const selectInstalledPlugin = (plugin: Installed, detailTab: "about" | "settings" = "about") => {
+    setInstalledFocus((current) => ({
+      tab: detailTab,
+      seq: detailTab === "settings" || current.tab !== detailTab ? current.seq + 1 : current.seq,
+    }));
+    if (selected !== plugin.name) navigate(`/plugins/${encodeURIComponent(plugin.name)}`);
   };
 
   // Discover state & visible row order (shared by the list and the modal's prev/next buttons).
   const discoverView = (() => {
-    const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row));
+    const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row) || (row.installed?.officialAlternative && matches(row.installed.officialAlternative)));
     const featuredIds = new Set(market.featured.map((id) => id.toLowerCase()));
     const isFeatured = (plugin: Listed) => {
       if (!featuredIds.size) return false;
@@ -649,9 +712,11 @@ export function Plugins({ selected }: { selected?: string }) {
     return { hasFeatured, present, sectionsHere, count, activeShelf, picked, pickedSection, sections, order };
   })();
 
-  // Installed ordered list (shared by the grouped list and modal prev/next stepping when viewing from Installed).
+  // Installed grouped directory & health summary.
   const installedView = (() => {
-    const shown = (plugins ?? []).filter(matches).sort((left, right) => titleOf(left).localeCompare(titleOf(right)));
+    const shown = (plugins ?? [])
+      .filter((plugin) => matches(plugin) || Boolean(plugin.officialAlternative && matches(plugin.officialAlternative)))
+      .sort((left, right) => titleOf(left).localeCompare(titleOf(right)));
     const updateList = shown.filter((plugin) => plugin.update);
     const addedList = shown.filter((plugin) => !plugin.update && !plugin.builtIn);
     const builtInList = shown.filter((plugin) => !plugin.update && plugin.builtIn);
@@ -707,6 +772,9 @@ export function Plugins({ selected }: { selected?: string }) {
       if (inst && needsSetup(inst)) return <span className="plugins-row-meta is-warning">{t("plugins.needsKey")}</span>;
       if (inst?.runningProcesses) return <span className="plugins-row-meta is-success">{t("plugins.processRunningCount", { count: inst.runningProcesses })}</span>;
       if (inst?.disabled) return <span className="plugins-row-meta">{t("plugins.disabled")}</span>;
+      if (inst?.officialAlternative) {
+        return <span className="plugins-row-meta">{t("plugins.folderAndMarket", { local: inst.version, official: inst.officialAlternative.version })}</span>;
+      }
       const source = plugin.available?.source ?? inst?.source ?? plugin.name;
       const external = !isOfficial(source, plugin.name, inst?.builtIn);
       if (!external) return null;
@@ -851,26 +919,33 @@ export function Plugins({ selected }: { selected?: string }) {
     );
   };
 
-  // Installed: health summary strip + updates + user-added plugins + collapsible built-in models & agents.
+  // Installed: modern 2-pane split (resizable directory rail with health strip, Updates, Added, and collapsible Built-ins + shared detail/settings pane).
   const installed = () => {
-    const { shown, updateList, addedList, builtInList, problemList, setupList, runningList } = installedView;
+    const { shown, updateList, addedList, builtInList, problemList, setupList, runningList, order } = installedView;
     if (!plugins?.length) {
       return <Empty fill art={<GameIcon name="puzzle-01" tone="neutral" size={40} />} title={t("plugins.noneInstalled")} action={<Button onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button>} />;
     }
     if (!shown.length) return <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />;
 
-    const showBuiltIns = builtInExpanded || Boolean(words) || (addedList.length === 0 && updateList.length === 0);
+    const open = (selected ? plugins.find((plugin) => plugin.name === selected) : undefined) ?? (narrow ? undefined : order[0]);
+    const showBuiltIns = builtInExpanded || Boolean(words) || (addedList.length === 0 && updateList.length === 0) || Boolean(open?.builtIn);
     const hasHealth = updateList.length > 0 || problemList.length > 0 || setupList.length > 0 || runningList.length > 0;
 
     const renderInstalledRow = (plugin: Installed) => {
       const busy = updatingPlugin === plugin.name || (updatingAll && Boolean(plugin.update));
+      const active = open?.name === plugin.name;
       return (
-        <li key={plugin.name} className={`plugins-managed-row${plugin.disabled ? " is-disabled" : ""}`}>
-          <button type="button" className="plugins-managed-main" onClick={() => openInstalledPlugin(plugin)}>
+        <li key={plugin.name} className={`plugins-dir-row${plugin.disabled ? " is-disabled" : ""}`}>
+          <button
+            type="button"
+            className="plugins-dir-open"
+            aria-current={active ? "true" : undefined}
+            onClick={() => selectInstalledPlugin(plugin, "about")}
+          >
             <PluginTile slug={plugin.name} name={titleOf(plugin)} icon={plugin.icon} />
-            <span className="plugins-managed-body">
-              <span className="plugins-managed-title">
-                <span className="plugins-managed-name">{titleOf(plugin)}</span>
+            <span className="plugins-dir-body">
+              <span className="plugins-dir-title">
+                <span className="plugins-dir-name">{titleOf(plugin)}</span>
                 {plugin.problems.length ? (
                   <span className="plugins-status-pill is-danger">{t("plugins.problem")}</span>
                 ) : (
@@ -886,21 +961,23 @@ export function Plugins({ selected }: { selected?: string }) {
                   </>
                 )}
               </span>
-              {plugin.description ? <span className="plugins-managed-desc">{wordsIn(plugin.description)}</span> : null}
+              {plugin.officialAlternative ? (
+                <span className="plugins-dir-desc">{t("plugins.folderAndMarket", { local: plugin.version, official: plugin.officialAlternative.version })}</span>
+              ) : plugin.description ? (
+                <span className="plugins-dir-desc">{wordsIn(plugin.description)}</span>
+              ) : null}
             </span>
           </button>
-          <div className="plugins-managed-controls">
+          <div className="plugins-dir-controls">
             {local && plugin.update ? (
               <button type="button" className="plugins-action-pill is-update" disabled={busy || updatingAll} onClick={() => void updatePlugin(plugin)}>
                 {busy ? <Spinner size="sm" /> : t("plugins.update")}
               </button>
-            ) : null}
-            {local && !plugin.update && needsSetup(plugin) ? (
-              <button type="button" className="plugins-action-pill is-warn" onClick={() => openInstalledPlugin(plugin, "settings")}>
+            ) : local && needsSetup(plugin) ? (
+              <button type="button" className="plugins-action-pill is-warn" onClick={() => selectInstalledPlugin(plugin, "settings")}>
                 {t("plugins.configure")}
               </button>
-            ) : null}
-            {local && !plugin.builtIn ? (
+            ) : local && !plugin.builtIn ? (
               <Switch
                 size="sm"
                 checked={!plugin.disabled}
@@ -915,76 +992,136 @@ export function Plugins({ selected }: { selected?: string }) {
     };
 
     return (
-      <div className="plugins-installed">
-        {hasHealth ? (
-          <div className="plugins-health">
-            <div className="plugins-health-items">
-              {updateList.length > 0 ? (
-                <span className="plugins-health-item is-accent">
-                  <span className="plugins-health-dot" aria-hidden="true" />
-                  <strong>{updateList.length === 1 ? t("plugins.healthUpdateOne") : t("plugins.healthUpdates", { count: updateList.length })}</strong>
-                </span>
-              ) : null}
-              {problemList.length > 0 ? (
-                <span className="plugins-health-item is-danger">
-                  <span className="plugins-health-dot" aria-hidden="true" />
-                  <span>{t("plugins.problems")}: {problemList.length}</span>
-                </span>
-              ) : null}
-              {setupList.length > 0 ? (
-                <span className="plugins-health-item is-warning">
-                  <span className="plugins-health-dot" aria-hidden="true" />
-                  <span>{setupList.length === 1 ? t("plugins.healthNeedsKeyOne") : t("plugins.healthNeedsKey", { count: setupList.length })}</span>
-                </span>
-              ) : null}
-              {runningList.length > 0 ? (
-                <span className="plugins-health-item is-success">
-                  <span className="plugins-health-dot" aria-hidden="true" />
-                  <span>{t("plugins.healthRunning", { count: runningList.length })}</span>
-                </span>
+      <div
+        ref={splitRef}
+        className={`plugins-installed-split${resizingDir ? " is-resizing" : ""}`}
+        data-compact={narrow || undefined}
+        style={{ "--plugins-dir-width": `${dirWidth}px` } as CSSProperties}
+      >
+        <aside className="plugins-dir scroll-on-hover" aria-label={t("plugins.installedTab")} hidden={narrow && !!open}>
+          {hasHealth ? (
+            <div className="plugins-dir-health">
+              <div className="plugins-health-items">
+                {updateList.length > 0 ? (
+                  <span className="plugins-health-item is-accent">
+                    <span className="plugins-health-dot" aria-hidden="true" />
+                    <strong>{updateList.length === 1 ? t("plugins.healthUpdateOne") : t("plugins.healthUpdates", { count: updateList.length })}</strong>
+                  </span>
+                ) : null}
+                {problemList.length > 0 ? (
+                  <span className="plugins-health-item is-danger">
+                    <span className="plugins-health-dot" aria-hidden="true" />
+                    <span>{t("plugins.problems")}: {problemList.length}</span>
+                  </span>
+                ) : null}
+                {setupList.length > 0 ? (
+                  <span className="plugins-health-item is-warning">
+                    <span className="plugins-health-dot" aria-hidden="true" />
+                    <span>{setupList.length === 1 ? t("plugins.healthNeedsKeyOne") : t("plugins.healthNeedsKey", { count: setupList.length })}</span>
+                  </span>
+                ) : null}
+                {runningList.length > 0 ? (
+                  <span className="plugins-health-item is-success">
+                    <span className="plugins-health-dot" aria-hidden="true" />
+                    <span>{t("plugins.healthRunning", { count: runningList.length })}</span>
+                  </span>
+                ) : null}
+              </div>
+              {local && updateList.length > 0 ? (
+                <Button size="sm" variant="primary" disabled={updatingAll} icon={updatingAll ? <Spinner size="sm" /> : <RefreshCw size="sm" />} onClick={() => void updateAll()}>
+                  {t("plugins.updateAll")}
+                </Button>
               ) : null}
             </div>
-            {local && updateList.length > 0 ? (
-              <Button size="sm" variant="primary" disabled={updatingAll} icon={updatingAll ? <Spinner size="sm" /> : <RefreshCw size="sm" />} onClick={() => void updateAll()}>
-                {t("plugins.updateAll")}
-              </Button>
-            ) : null}
-          </div>
-        ) : null}
+          ) : null}
 
-        {updateList.length > 0 ? (
-          <section className="plugins-managed-group" aria-label={t("plugins.groupUpdates")}>
-            <div className="plugins-managed-group-head">
-              <h2>{t("plugins.groupUpdates")}</h2>
-            </div>
-            <ul className="plugins-managed-card">{updateList.map(renderInstalledRow)}</ul>
-          </section>
-        ) : null}
+          {updateList.length > 0 ? (
+            <section className="plugins-dir-group" aria-label={t("plugins.groupUpdates")}>
+              <div className="plugins-dir-group-head">
+                <h2>{t("plugins.groupUpdates")}</h2>
+              </div>
+              <ul className="plugins-dir-list">{updateList.map(renderInstalledRow)}</ul>
+            </section>
+          ) : null}
 
-        {addedList.length > 0 ? (
-          <section className="plugins-managed-group" aria-label={t("plugins.installedAdded")}>
-            <div className="plugins-managed-group-head">
-              <h2>{t("plugins.installedAdded")}</h2>
-            </div>
-            <ul className="plugins-managed-card">{addedList.map(renderInstalledRow)}</ul>
-          </section>
-        ) : null}
+          {addedList.length > 0 ? (
+            <section className="plugins-dir-group" aria-label={t("plugins.installedAdded")}>
+              <div className="plugins-dir-group-head">
+                <h2>{t("plugins.installedAdded")}</h2>
+              </div>
+              <ul className="plugins-dir-list">{addedList.map(renderInstalledRow)}</ul>
+            </section>
+          ) : null}
 
-        {builtInList.length > 0 ? (
-          <section className="plugins-managed-group" aria-label={t("plugins.installedBuiltIn")}>
-            <div className="plugins-managed-group-head">
-              <button type="button" className="plugins-collapse-toggle" aria-expanded={showBuiltIns} onClick={() => setBuiltInExpanded((open) => !open)}>
-                {showBuiltIns ? <ChevronDown size="sm" aria-hidden="true" /> : <ChevronRight size="sm" aria-hidden="true" />}
-                <span>{t("plugins.installedBuiltIn")}</span>
-              </button>
-              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/providers")}>
-                {t("plugins.installedSettingsLink")}
-                <ChevronRight size="xs" aria-hidden="true" />
-              </Button>
-            </div>
-            {showBuiltIns ? <ul className="plugins-managed-card">{builtInList.map(renderInstalledRow)}</ul> : null}
-          </section>
+          {builtInList.length > 0 ? (
+            <section className="plugins-dir-group" aria-label={t("plugins.installedBuiltIn")}>
+              <div className="plugins-dir-group-head">
+                <button type="button" className="plugins-collapse-toggle" aria-expanded={showBuiltIns} onClick={() => setBuiltInExpanded((expanded) => !expanded)}>
+                  {showBuiltIns ? <ChevronDown size="sm" aria-hidden="true" /> : <ChevronRight size="sm" aria-hidden="true" />}
+                  <span>{t("plugins.installedBuiltIn")}</span>
+                </button>
+                <Button size="sm" variant="ghost" onClick={() => navigate("/settings/providers")}>
+                  {t("plugins.installedSettingsLink")}
+                  <ChevronRight size="xs" aria-hidden="true" />
+                </Button>
+              </div>
+              {showBuiltIns ? <ul className="plugins-dir-list">{builtInList.map(renderInstalledRow)}</ul> : null}
+            </section>
+          ) : null}
+        </aside>
+        {!narrow ? (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("plugins.installedTab")}
+            aria-valuemin={DIR_WIDTH_MIN}
+            aria-valuemax={DIR_WIDTH_MAX}
+            aria-valuenow={dirWidth}
+            tabIndex={0}
+            className="plugins-split-resizer"
+            onPointerDown={startDirResize}
+            onDoubleClick={() => saveDirWidth(DIR_WIDTH_DEFAULT)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowLeft") {
+                event.preventDefault();
+                saveDirWidth(dirWidth - 16);
+              } else if (event.key === "ArrowRight") {
+                event.preventDefault();
+                saveDirWidth(dirWidth + 16);
+              } else if (event.key === "Home") {
+                event.preventDefault();
+                saveDirWidth(DIR_WIDTH_DEFAULT);
+              }
+            }}
+          />
         ) : null}
+        <section className="plugins-reader" aria-label={t("plugins.detail")} hidden={!open}>
+          {narrow && open ? (
+            <div className="plugins-reader-narrow-back">
+              <IconButton size="sm" label={t("plugins.installedTab")} onClick={() => navigate("/plugins")}>
+                <ChevronLeft size="md" />
+              </IconButton>
+            </div>
+          ) : null}
+          {open ? (
+            <div className="plugins-reader-scroll scroll-on-hover">
+              <PluginPage
+                key={`${open.name}:${installedFocus.seq}`}
+                plugin={open}
+                entries={open.entries.flatMap((name) => entries.get(name) ?? [])}
+                projects={projects ?? []}
+                stars={market.stars[open.source.replace(/^market:/, "")] ?? market.stars[open.name]}
+                local={local}
+                initialTab={installedFocus.tab}
+                onChanged={() => load()}
+                onRemoved={() => {
+                  setInstalledFocus((current) => ({ tab: "about", seq: current.seq + 1 }));
+                  if (selected) navigate("/plugins");
+                }}
+              />
+            </div>
+          ) : null}
+        </section>
       </div>
     );
   };
@@ -1136,27 +1273,19 @@ export function Plugins({ selected }: { selected?: string }) {
       </div>
     );
 
-    const stepOrder = viewing.origin === "discover" ? discoverView.order : installedView.order;
+    const stepOrder = discoverView.order;
     const idx = stepOrder.findIndex((each) => each.name === viewing.name);
     const hasNav = stepOrder.length > 1 && idx >= 0;
     const stepTo = (targetIndex: number) => {
       const target = stepOrder[targetIndex];
       if (!target) return;
       setHistoryStack([]);
-      if (viewing.origin === "discover") {
-        const listedItem = target as Listed;
-        setViewing(listedItem.installed ? { kind: "installed", name: listedItem.name, origin: "discover" } : { kind: "available", name: listedItem.name, plugin: listedItem.available!, origin: "discover" });
-      } else {
-        const instItem = target as Installed;
-        setViewing({ kind: "installed", name: instItem.name, origin: "installed" });
-      }
+      setViewing(target.installed ? { kind: "installed", name: target.name } : { kind: "available", name: target.name, plugin: target.available! });
     };
     const onPrev = idx > 0 ? () => stepTo(idx - 1) : undefined;
     const onNext = idx >= 0 && idx < stepOrder.length - 1 ? () => stepTo(idx + 1) : undefined;
 
-    const related = viewing.origin === "discover"
-      ? listed.filter((item) => item.name !== viewing.name && groupOf(item) === currentGroup).slice(0, 3)
-      : [];
+    const related = listed.filter((item) => item.name !== viewing.name && groupOf(item) === currentGroup).slice(0, 3);
 
     if (currentAvailable) {
       return (
@@ -1172,7 +1301,7 @@ export function Plugins({ selected }: { selected?: string }) {
           onClose={closeModal}
           onAdded={async (name) => {
             await load();
-            setViewing({ kind: "installed", name, origin: viewing.origin });
+            setViewing({ kind: "installed", name });
           }}
         />
       );
@@ -1197,9 +1326,11 @@ export function Plugins({ selected }: { selected?: string }) {
     );
   })();
 
+  const split = tab === "installed" && Boolean(plugins?.length && installedView.shown.length);
+
   return (
     <>
-      <section className="plugins-page">
+      <section className={`plugins-page${split ? " page-wide is-split" : ""}`}>
         <PageHeader
           title={t("plugins.title")}
           lead={
@@ -1210,6 +1341,7 @@ export function Plugins({ selected }: { selected?: string }) {
               onChange={(next) => {
                 setTab(next);
                 setQuery("");
+                if (next !== "installed") setInstalledFocus((current) => ({ tab: "about", seq: current.seq + 1 }));
                 if (selected) navigate("/plugins");
               }}
               tabs={[
@@ -1970,6 +2102,11 @@ function PluginPage({
       {failed ? <Alert tone="danger" title={failed} /> : null}
       {notice ? <Alert tone="info" title={notice} /> : null}
       {plugin.disabled ? <Alert tone="info" title={t("plugins.disabledNotice")} /> : null}
+      {plugin.officialAlternative ? (
+        <Alert tone="info" title={t("plugins.folderAndMarket", { local: plugin.version, official: plugin.officialAlternative.version })}>
+          {t("plugins.switchFromFolder", { id: plugin.officialAlternative.id })}
+        </Alert>
+      ) : null}
       {plugin.problems.length ? (
         <Alert
           tone="danger"
@@ -2742,6 +2879,7 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
                   label={t("plugins.installMode")}
                   value={mode}
                   onChange={setMode}
+                  disabled={busy !== undefined}
                   options={[
                     { value: "copy", label: t("plugins.installModeCopy") },
                     { value: "dev", label: t("plugins.installModeDev") },

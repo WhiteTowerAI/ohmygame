@@ -195,8 +195,18 @@ export interface Program {
   find: string[];
 }
 
+export interface WebMatch {
+  /** Project-relative file to inspect (defaults to `when`). */
+  file?: string;
+  /** Dot-separated JSON key path (such as `"creator.version"`); when omitted, checks trimmed lines of the file. */
+  json?: string;
+  /** Required prefix (or allowed prefixes) on the string value, or on a trimmed line when `json` is omitted. */
+  prefix: string | string[];
+}
+
 export interface WebSpec {
   when: string;
+  match?: WebMatch;
   build: string;
   folder: string;
 }
@@ -304,7 +314,29 @@ export async function readManifest(folder: string): Promise<Manifest> {
     const inside = (value: unknown) => typeof value === "string" && !!value.trim() && !path.isAbsolute(value) && !value.split(/[\\/]/).includes("..");
     if (!spec || !inside(spec.when) || typeof spec.build !== "string" || !ENTRY_NAME.test(spec.build) || !inside(spec.folder))
       throw bad(`${MANIFEST} "web" needs "when" (a file in the project, such as project.godot), "build" (one of its entries) and "folder" (where the build goes, inside the project)`);
-    web = { when: spec.when!, build: spec.build, folder: spec.folder! };
+    let match: WebMatch | undefined;
+    if (spec.match !== undefined) {
+      const rawMatch = spec.match as Partial<WebMatch> | null;
+      const validPrefix = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 100 && value.trim().length > 0;
+      const prefixesOk =
+        rawMatch &&
+        typeof rawMatch === "object" &&
+        !Array.isArray(rawMatch) &&
+        (validPrefix(rawMatch.prefix) || (Array.isArray(rawMatch.prefix) && rawMatch.prefix.length > 0 && rawMatch.prefix.length <= 10 && rawMatch.prefix.every(validPrefix)));
+      const fileOk = rawMatch?.file === undefined || inside(rawMatch.file);
+      const jsonOk =
+        rawMatch?.json === undefined ||
+        (typeof rawMatch.json === "string" && !!rawMatch.json.trim() && rawMatch.json.length <= 200 && rawMatch.json.trim().split(".").every((part) => part.length > 0));
+      if (!prefixesOk || !fileOk || !jsonOk)
+        throw bad(`${MANIFEST} "web.match" needs "prefix" (a non-empty string or up to 10 strings) and optional project-relative "file" and dot-separated "json" path`);
+      const prefix = Array.isArray(rawMatch.prefix) ? [...rawMatch.prefix] : rawMatch.prefix!;
+      match = {
+        ...(rawMatch.file !== undefined ? { file: rawMatch.file.trim() } : {}),
+        ...(rawMatch.json !== undefined ? { json: rawMatch.json.trim() } : {}),
+        prefix,
+      };
+    }
+    web = { when: spec.when!, ...(match ? { match } : {}), build: spec.build, folder: spec.folder! };
   }
   const categories = raw.categories ?? [];
   if (!Array.isArray(categories) || !categories.every((category) => typeof category === "string")) throw bad(`${MANIFEST} "categories" must list words, such as "engine" or "art"`);

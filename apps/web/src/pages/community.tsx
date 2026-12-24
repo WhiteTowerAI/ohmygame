@@ -9,11 +9,12 @@ import { type FormEvent, lazy, type ReactNode, Suspense, useCallback, useEffect,
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { copyText } from "../clipboard.ts";
+import { communityInFlight, communityKeptAt, creatorCacheKey, type DeploymentStatus, isFaultyGame, syncMyGamesFaults, useFaultyGamesCount } from "../community-faults.tsx";
 import { isComposing } from "../keys.ts";
 import { engine, projectClient, projectDisplayName } from "../engine.ts";
 import { GameIcon } from "../game-icon.tsx";
 import { language, t } from "../i18n.ts";
-import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, Upload } from "../icons.ts";
+import { ArrowLeft, Check, CircleStop, Copy, ExternalLink, Eye, FolderOpen, Gamepad2, Heart, Maximize, MessageCircle, MoreHorizontal, Pencil, Play, RefreshCw, Search, Share2, Spinner, Trash2, TriangleAlert, Upload } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { useListPage } from "../list-window.tsx";
 import { GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } from "../game-frame.ts";
@@ -43,6 +44,7 @@ interface Game {
   publishedAt: string;
   firstListedAt?: string;
   description?: string;
+  deploymentStatus?: DeploymentStatus;
   /** On one's own page: whether the community lists it. */
   listed?: boolean;
   /** On one's own page: the local project folder it was shared from, if on this computer. */
@@ -82,8 +84,8 @@ const REFRESH_AFTER_MS = 5 * 60_000;
 /** Minimum interval between silent refreshes when returning to the window via focus or visibility. */
 const FOCUS_REFRESH_MS = 30_000;
 /** When each kept community key was last fetched, and any in-flight request for it, so remounts and concurrent callers reuse it. */
-const keptAt = new Map<string, number>();
-const inFlight = new Map<string, Promise<unknown>>();
+const keptAt = communityKeptAt;
+const inFlight = communityInFlight;
 /** Community keys whose full list has already been loaded (either all games fit under the initial limit, or expanded on demand). */
 const fullCommunityKeys = new Set<string>();
 
@@ -209,8 +211,12 @@ function changedEverywhere(account: string, game: Game) {
   };
   const list = kept<Game[]>(`community:${account}`);
   if (list) keep(`community:${account}`, list.map(merged));
-  const creator = kept<Creator>(`creator:${account}:${game.authorId}`);
-  if (creator) keep(`creator:${account}:${game.authorId}`, { ...creator, games: creator.games.map(merged) });
+  const creator = kept<Creator>(creatorCacheKey(account, game.authorId));
+  if (creator) {
+    const nextGames = creator.games.map(merged);
+    keep(creatorCacheKey(account, game.authorId), { ...creator, games: nextGames });
+    if (creator.mine) syncMyGamesFaults(account, nextGames);
+  }
   if (kept(`community-game:${account}:${game.id}`)) keep(`community-game:${account}:${game.id}`, game);
 }
 
@@ -218,8 +224,12 @@ function changedEverywhere(account: string, game: Game) {
 function goneEverywhere(account: string, game: Game) {
   const list = kept<Game[]>(`community:${account}`);
   if (list) keep(`community:${account}`, list.filter((each) => each.id !== game.id));
-  const creator = kept<Creator>(`creator:${account}:${game.authorId}`);
-  if (creator) keep(`creator:${account}:${game.authorId}`, { ...creator, likes: creator.likes - (game.likes ?? 0), games: creator.games.filter((each) => each.id !== game.id) });
+  const creator = kept<Creator>(creatorCacheKey(account, game.authorId));
+  if (creator) {
+    const nextGames = creator.games.filter((each) => each.id !== game.id);
+    keep(creatorCacheKey(account, game.authorId), { ...creator, likes: creator.likes - (game.likes ?? 0), games: nextGames });
+    if (creator.mine) syncMyGamesFaults(account, nextGames);
+  }
   keep(`community-game:${account}:${game.id}`, undefined);
   keptAt.delete(`community-game:${account}:${game.id}`);
 }
@@ -231,6 +241,7 @@ let lastScroll = 0;
 export function Community() {
   const account = useAccount();
   const user = useUser();
+  const faultyGamesCount = useFaultyGamesCount();
   const [attempt, setAttempt] = useState(0);
   const key = account === undefined ? undefined : `community:${account}`;
   const [filters, setFilters] = useState(lastFilters);
@@ -332,6 +343,8 @@ export function Community() {
                   <SearchInput value={filters.search} onChange={(search) => setFilters({ ...filters, search })} label={t("community.search")} placeholder={t("community.searchPlaceholder")} />
                   <Button icon={<Gamepad2 size="sm" />} disabled={user === undefined} onClick={() => (user ? navigate(creatorPath(user.id)) : openSignIn())}>
                     {t("community.myGames")}
+                    {faultyGamesCount > 0 ? <span className="community-fault-dot" aria-hidden="true" /> : null}
+                    {faultyGamesCount > 0 ? <span className="visually-hidden"> ({t("community.faultDotLabel")})</span> : null}
                   </Button>
                 </div>
               </div>
@@ -431,28 +444,32 @@ function GameCard({
   onChange,
   maker = true,
   emphasis,
+  faulty = false,
   menu,
 }: {
   game: Game;
   onChange: (game: Game) => void;
   maker?: boolean;
   emphasis?: "views" | "likes";
+  /** Only set on the signed-in creator's own My Games page for games with a deployment fault. */
+  faulty?: boolean;
   menu?: ReactNode;
 }) {
   const [broken, setBroken] = useState(false);
   const href = `/community/${encodeURIComponent(game.id)}`;
   const showViews = game.listed !== false && game.views !== undefined && (game.views > 0 || emphasis === "views");
+  const hasCover = Boolean(game.coverUrl && !broken);
   return (
-    <article className="community-card">
-      {game.coverUrl && !broken ? (
-        <span className="community-card-cover" aria-hidden="true">
-          <img src={game.coverUrl} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} />
-        </span>
-      ) : (
-        <span className="community-card-cover is-empty" aria-hidden="true">
-          <Gamepad2 size={28} />
-        </span>
-      )}
+    <article className={`community-card${faulty ? " is-faulty" : ""}`}>
+      <span className={`community-card-cover${hasCover ? "" : " is-empty"}`} aria-hidden="true">
+        {hasCover ? <img src={game.coverUrl} alt="" loading="lazy" decoding="async" onError={() => setBroken(true)} /> : <Gamepad2 size={28} />}
+        {faulty ? (
+          <span className="community-card-fault-pill">
+            <TriangleAlert size="xs" />
+            {t("community.faulty")}
+          </span>
+        ) : null}
+      </span>
       <h2 className="community-card-title">
         <a className="community-card-open" href={href} onClick={(event) => follow(event, href)}>
           {game.title}
@@ -461,6 +478,11 @@ function GameCard({
       <div className="community-card-meta">
         {maker ? (
           <CreatorLink game={game} />
+        ) : faulty ? (
+          <span className="community-card-badges">
+            <Badge tone="warning">{t("community.faultyBadge")}</Badge>
+            {game.listed === false ? <Badge tone="outline">{t("community.unlisted")}</Badge> : null}
+          </span>
         ) : game.listed === false ? (
           <Badge tone="outline">{t("community.unlisted")}</Badge>
         ) : (
@@ -569,7 +591,7 @@ export function CommunityCreator({ id }: { id: string }) {
   const account = useAccount();
   const [attempt, setAttempt] = useState(0);
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
-  const key = account === undefined ? undefined : `creator:${account}:${id}`;
+  const key = account === undefined ? undefined : creatorCacheKey(account, id);
   const { value: creator, loading, failed, update } = useKeptRead<Creator>(
     key,
     async () => {
@@ -578,6 +600,7 @@ export function CommunityCreator({ id }: { id: string }) {
         const projectsKey = `shared-projects:${account}`;
         keep(projectsKey, new Map(data.games.flatMap((each) => (each.project ? [[each.id, each.project] as const] : []))));
         keptAt.set(projectsKey, Date.now());
+        syncMyGamesFaults(account, data.games);
       }
       return data;
     },
@@ -602,6 +625,7 @@ export function CommunityCreator({ id }: { id: string }) {
     setFilters(DEFAULT_FILTERS);
   };
   const views = creator?.games.every((game) => game.views !== undefined) ? creator.games.reduce((sum, game) => sum + game.views!, 0) : undefined;
+  const faultyCount = creator?.mine ? creator.games.filter(isFaultyGame).length : 0;
   const shown = creator ? filtered(creator.games, filters) : [];
   const page = useListPage(shown.length);
   return (
@@ -640,6 +664,17 @@ export function CommunityCreator({ id }: { id: string }) {
               </header>
             )}
             <section className="community-section" aria-label={t("community.games")}>
+              {creator?.mine && faultyCount > 0 ? (
+                <div className="community-fault-banner" role="status">
+                  <span className="community-fault-banner-icon" aria-hidden="true">
+                    <TriangleAlert size="md" />
+                  </span>
+                  <div className="community-fault-banner-copy">
+                    <strong>{faultyCount === 1 ? t("community.faultBannerOne") : t("community.faultBannerMany", { count: faultyCount })}</strong>
+                    <span>{t("community.faultBannerHint")}</span>
+                  </div>
+                </div>
+              ) : null}
               {creator && creator.games.length > 1 ? (
                 <div className="community-filters">
                   <SortChips filters={filters} onChange={setFilters} />
@@ -666,6 +701,7 @@ export function CommunityCreator({ id }: { id: string }) {
                         onChange={changed}
                         maker={false}
                         emphasis={filters.sort === "latest" ? undefined : filters.sort}
+                        faulty={creator.mine && isFaultyGame(game)}
                         menu={creator.mine ? <OwnerMenu game={game} project={game.project} onChange={changed} onGone={() => gone(game)} /> : undefined}
                       />
                     ))}
@@ -716,7 +752,20 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
       toast({ title: t("community.unpublishFailed"), description: (cause as Error).message, tone: "danger" });
     }
   };
+  const faulty = isFaultyGame(game);
   const items: MenuEntry[] = [
+    ...(faulty
+      ? [
+          {
+            label: t("community.republishToFix"),
+            icon: <Upload size="sm" />,
+            onSelect: () => {
+              if (project) setPublishing({ root: project, title: game.title, description: game.description ?? "" });
+              else setEditing(true);
+            },
+          } satisfies MenuEntry,
+        ]
+      : []),
     { label: t("community.editGame"), icon: <Pencil size="sm" />, onSelect: () => setEditing(true) },
     ...(project ? [{ label: t("community.openProject"), icon: <FolderOpen size="sm" />, onSelect: () => navigate(projectPath({ name: pathName(project) })) }] : []),
     "separator",
@@ -767,7 +816,16 @@ function OwnerMenu({ game, project, onChange, onGone }: { game: Game; project?: 
                 keep(projectsKey, next);
                 keptAt.set(projectsKey, Date.now());
               }
-              onChange({ ...game, title: updated.title, description: updated.description, url: updated.url, ...(updated.playUrl ? { playUrl: updated.playUrl } : {}), listed: true, project: publishing.root });
+              onChange({
+                ...game,
+                title: updated.title,
+                description: updated.description,
+                url: updated.url,
+                ...(updated.playUrl ? { playUrl: updated.playUrl } : {}),
+                deploymentStatus: "ready",
+                listed: true,
+                project: publishing.root,
+              });
             }}
             onRenamed={(renamed) => onChange({ ...game, url: renamed.url })}
           />

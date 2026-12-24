@@ -271,6 +271,7 @@ describe("applying an update", () => {
       const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       const config = new Config(retryHome);
       config.set("update.url", url);
+      config.set("update.auto", "off");
       const events: unknown[] = [];
       const updater = updateEntries({
         config,
@@ -443,6 +444,10 @@ describe("omg update", () => {
     publish("0.1.0");
     let engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
     let client = new EngineClient({ url: engine.url, token: engine.token });
+    // Explicitly test manual download/restart flow first with update.auto turned off.
+    expect((await client.run("status", {})).data).toMatchObject({ updateAuto: true });
+    await client.run("config_set", { key: "update.auto", value: "off" }, { yes: true });
+    expect((await client.run("status", {})).data).toMatchObject({ updateAuto: false });
     expect((await client.run("update", { check: true })).text).toBe("omg 0.1.0 is the newest version.");
     publish("0.2.0");
     expect((await client.run("update", { check: true })).text).toBe("omg 0.2.0 is available (this is 0.1.0). `omg update` installs it.");
@@ -452,7 +457,7 @@ describe("omg update", () => {
     expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0", updateDownloaded: "0.2.0" });
     expect(readFileSync(path.join(root, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
     expect(readdirSync(path.dirname(root)).filter((entry) => entry !== "omg")).toHaveLength(1);
-    // An engine that starts again (it stopped when idle) still has it.
+    // An engine that starts again (with update.auto off) still has it.
     await engine.close();
     engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
     client = new EngineClient({ url: engine.url, token: engine.token });
@@ -461,9 +466,9 @@ describe("omg update", () => {
     void (async () => {
       for await (const event of client.events()) if (event.type === "update.changed") seen.push(event.data);
     })().catch(() => {});
-    // Put in place once the running generation has finished, from the download even with its source gone; one at a
+    // Put in place once the running generation has finished, from the download even when the source is offline; one at a
     // time; and the engine stops to start again from the new package, taking no new work meanwhile.
-    process.env.OMG_DOWNLOAD_URL = path.join(temp, "gone");
+    rmSync(release, { recursive: true, force: true, maxRetries: 20 });
     const slow = await client.call("test_slow", { ms: 1500 }, { wait: 0, yes: true });
     const started = Date.now();
     const updating = client.run("update", {});
@@ -479,12 +484,14 @@ describe("omg update", () => {
     await engine.closed;
     expect(engine.relaunch).toBe(path.join(root, "bin", omg));
 
-    // update.auto = on stages a new release in the background and installs it on clean exit.
+    // update.auto is on by default (unset): stages a new release in the background and installs it on clean exit.
+    mkdirSync(release, { recursive: true });
     process.env.OMG_DOWNLOAD_URL = release;
     publish("0.3.0");
     engine = await startEngine({ home: path.join(temp, "home"), installRoot: root, testEntries: true });
     client = new EngineClient({ url: engine.url, token: engine.token });
-    await client.run("config_set", { key: "update.auto", value: "on" }, { yes: true });
+    await client.run("config_unset", { key: "update.auto" }, { yes: true });
+    expect((await client.run("status", {})).data).toMatchObject({ updateAuto: true });
     await client.run("update", { check: true });
     for (let tries = 0; tries < 60; tries++) {
       const status = (await client.run("status", {})).data as { updateDownloaded?: string };
@@ -504,9 +511,9 @@ describe("omg update", () => {
 
   test("persists update-check timestamp: skips within 30m startup cooldown and re-queries once elapsed", async () => {
     publish("0.2.0");
-    let hits = 0;
+    let versionHits = 0;
     const server: Server = createServer((request, response) => {
-      hits++;
+      if ((request.url ?? "").endsWith(".version")) versionHits++;
       const file = path.join(release, path.basename(request.url ?? ""));
       if (!existsSync(file)) return void response.writeHead(404).end();
       const bytes = readFileSync(file);
@@ -514,11 +521,14 @@ describe("omg update", () => {
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const checkHome = path.join(temp, "daily-home");
+    // Turn off auto-update here so closing the first engine doesn't swap 0.2.0 in place before the second start.
+    const checkConfig = new Config(checkHome);
+    checkConfig.set("update.auto", "off");
     try {
       process.env.OMG_DOWNLOAD_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
       const first = await startEngine({ home: checkHome, installRoot: root });
-      for (let i = 0; i < 40 && hits === 0; i++) await new Promise((resolve) => setTimeout(resolve, 25));
-      expect(hits).toBe(1);
+      for (let i = 0; i < 40 && versionHits === 0; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(versionHits).toBe(1);
       // Wait for update-check.json to be written.
       for (let i = 0; i < 40 && !existsSync(path.join(checkHome, "update-check.json")); i++) await new Promise((resolve) => setTimeout(resolve, 25));
       expect(existsSync(path.join(checkHome, "update-check.json"))).toBe(true);
@@ -527,7 +537,7 @@ describe("omg update", () => {
       // Second start within 30 minutes restores cached availability without hitting the network.
       const second = await startEngine({ home: checkHome, installRoot: root });
       await new Promise((resolve) => setTimeout(resolve, 150));
-      expect(hits).toBe(1);
+      expect(versionHits).toBe(1);
       const client = new EngineClient({ url: second.url, token: second.token });
       expect((await client.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0" });
       await second.close();
@@ -539,8 +549,8 @@ describe("omg update", () => {
       writeFileSync(statePath, `${JSON.stringify(saved, null, 2)}\n`);
       publish("0.3.0");
       const third = await startEngine({ home: checkHome, installRoot: root });
-      for (let i = 0; i < 40 && hits < 2; i++) await new Promise((resolve) => setTimeout(resolve, 25));
-      expect(hits).toBe(2);
+      for (let i = 0; i < 40 && versionHits < 2; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(versionHits).toBe(2);
       const thirdClient = new EngineClient({ url: third.url, token: third.token });
       for (let i = 0; i < 40 && ((await thirdClient.run("status", {})).data as { updateAvailable?: string }).updateAvailable !== "0.3.0"; i++) {
         await new Promise((resolve) => setTimeout(resolve, 25));
@@ -1038,5 +1048,223 @@ describe("self-contained macOS .app bundle updates", () => {
         },
       }),
     ).toMatchObject({ reason: "update_read_only" });
+
+    // Non-admin macOS users inside /Applications should be guided to ~/Applications rather than told to move into /Applications.
+    const appsProblem = macAppUpdateProblem("/Applications/OhMyGame.app", {
+      checkWritable: () => {
+        const err = new Error("permission denied") as NodeJS.ErrnoException;
+        err.code = "EACCES";
+        throw err;
+      },
+    });
+    expect(appsProblem?.reason).toBe("update_read_only");
+    expect(appsProblem?.message).toContain("~/Applications");
+  });
+
+  test("hardens exit auto-update against downgrades, cancellation, non-clean shutdowns, sibling staging, payload mismatch, and reconciles failures", async () => {
+    // 1. Live disk version check prevents an older engine from downgrading a newer manual install on exit.
+    const downgradeDir = path.join(temp, "downgrade-install", "omg");
+    const downgradeHome = path.join(temp, "downgrade-home");
+    layout(downgradeDir, "0.1.0");
+    publish("0.2.0");
+    process.env.OMG_DOWNLOAD_URL = release;
+    const downgradeEngine = await startEngine({ home: downgradeHome, installRoot: downgradeDir });
+    const downgradeClient = new EngineClient({ url: downgradeEngine.url, token: downgradeEngine.token });
+    await downgradeClient.run("update", { download: true });
+    // Simulate a manual upgrade to 0.3.0 while the 0.1.0 engine is still alive.
+    layout(downgradeDir, "0.3.0");
+    await downgradeEngine.close("stop");
+    expect(readFileSync(path.join(downgradeDir, "lib", "omg", "VERSION"), "utf8")).toBe("0.3.0\n");
+    expect(findStaged(downgradeDir)).toBeUndefined();
+
+    // 2. Maintenance and crash shutdown reasons skip installOnExit; --if-update-ready stops only when idle with no open SSE streams.
+    const exitDir = path.join(temp, "exit-install", "omg");
+    const exitHome = path.join(temp, "exit-home");
+    layout(exitDir, "0.1.0");
+    publish("0.2.0");
+    let exitEngine = await startEngine({ home: exitHome, installRoot: exitDir });
+    let exitClient = new EngineClient({ url: exitEngine.url, token: exitEngine.token });
+    await exitClient.run("update", { download: true });
+    await exitEngine.close("maintenance");
+    expect(readFileSync(path.join(exitDir, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+
+    exitEngine = await startEngine({ home: exitHome, installRoot: exitDir });
+    exitClient = new EngineClient({ url: exitEngine.url, token: exitEngine.token });
+    // Keep an SSE stream open: --if-update-ready must keep the engine running.
+    const sseAbort = new AbortController();
+    let sseOpened!: () => void;
+    const opened = new Promise<void>((resolve) => (sseOpened = resolve));
+    const sseLoop = (async () => {
+      for await (const _event of exitClient.events({ signal: sseAbort.signal, onOpen: sseOpened })) {
+        // hold stream open
+      }
+    })().catch(() => {});
+    await opened;
+    const kept = await exitClient.run("engine_stop", { ifUpdateReady: true });
+    expect(kept.data).toMatchObject({ stopped: false });
+    expect(readFileSync(path.join(exitDir, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+
+    // Once the SSE stream closes, --if-update-ready stops cleanly and installs the staged update.
+    sseAbort.abort();
+    await sseLoop;
+    const stopped = await exitClient.run("engine_stop", { ifUpdateReady: true });
+    expect(stopped.data).toMatchObject({ stopped: true });
+    await exitEngine.closed;
+    expect(readFileSync(path.join(exitDir, "lib", "omg", "VERSION"), "utf8")).toBe("0.2.0\n");
+
+    // 3. Cancelling an update during a pending metadata fetch never falls through to offline staged installation.
+    const cancelDir = path.join(temp, "cancel-install", "omg");
+    const cancelHome = path.join(temp, "cancel-home");
+    layout(cancelDir, "0.1.0");
+    publish("0.2.0");
+    let hangNextVersion = false;
+    let hungStarted = false;
+    let releaseHung!: () => void;
+    const hungServer: Server = createServer((req, res) => {
+      if (hangNextVersion && (req.url ?? "").endsWith(".version")) {
+        hungStarted = true;
+        releaseHung = () => res.destroy();
+        return;
+      }
+      const file = path.join(release, path.basename(req.url ?? ""));
+      if (!existsSync(file)) return void res.writeHead(404).end();
+      const bytes = readFileSync(file);
+      res.writeHead(200, { "content-length": bytes.length }).end(bytes);
+    });
+    await new Promise<void>((resolve) => hungServer.listen(0, "127.0.0.1", resolve));
+    try {
+      process.env.OMG_DOWNLOAD_URL = `http://127.0.0.1:${(hungServer.address() as AddressInfo).port}`;
+      const cancelEngine = await startEngine({ home: cancelHome, installRoot: cancelDir });
+      const cancelClient = new EngineClient({ url: cancelEngine.url, token: cancelEngine.token });
+      await cancelClient.run("config_set", { key: "update.auto", value: "off" }, { yes: true });
+      await cancelClient.run("update", { download: true });
+      hangNextVersion = true;
+      const startedJob = (await cancelClient.call("update", {}, { wait: 0 })) as { job: { id: string } };
+      for (let i = 0; i < 40 && !hungStarted; i++) await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(hungStarted).toBe(true);
+      await cancelClient.cancel(startedJob.job.id);
+      releaseHung?.();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(readFileSync(path.join(cancelDir, "lib", "omg", "VERSION"), "utf8")).toBe("0.1.0\n");
+      await cancelEngine.close("maintenance");
+    } finally {
+      hungServer.closeAllConnections();
+      hungServer.close();
+    }
+
+    // 4. Two sibling installations in the same parent directory never clobber each other's staged updates.
+    const sharedParent = path.join(temp, "shared-parent");
+    const installA = path.join(sharedParent, "omg-a");
+    const installB = path.join(sharedParent, "omg-b");
+    layout(installA, "0.1.0");
+    layout(installB, "0.1.0");
+    publish("0.2.0");
+    const stagedA = await stageUpdate(installA, release);
+    const stagedB = await stageUpdate(installB, release);
+    expect(stagedA.folder).not.toBe(stagedB.folder);
+    expect(existsSync(stagedA.folder)).toBe(true);
+    expect(existsSync(stagedB.folder)).toBe(true);
+    expect(findStaged(installA)?.folder).toBe(stagedA.folder);
+    expect(findStaged(installB)?.folder).toBe(stagedB.folder);
+
+    // 5. Payload VERSION mismatch (e.g. R2 promotion window) is rejected without touching the install.
+    const badRelease = path.join(temp, "bad-release");
+    mkdirSync(badRelease, { recursive: true });
+    const badStaging = path.join(temp, "bad-staging");
+    layout(path.join(badStaging, packageName()), "0.3.0");
+    const badArchive = path.join(badRelease, `${packageName()}.tar.gz`);
+    execFileSync(TAR, ["-czf", badArchive, "-C", badStaging, packageName()], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+    const badSha = createHash("sha256").update(readFileSync(badArchive)).digest("hex");
+    writeFileSync(`${badArchive}.sha256`, `${badSha}  ${packageName()}.tar.gz\n`);
+    writeFileSync(path.join(badRelease, `${packageName()}.version`), "0.2.0\n");
+    await expect(stageUpdate(installA, badRelease)).rejects.toThrow("contains version 0.3.0, not 0.2.0");
+    // Prior valid staged update for installA must remain intact after a rejected stage attempt.
+    expect(findStaged(installA)?.folder).toBe(stagedA.folder);
+
+    // 6. Changing update.url clears stale available state even without a staged download.
+    const urlSwitchDir = path.join(temp, "url-switch", "omg");
+    const urlSwitchHome = path.join(temp, "url-switch-home");
+    layout(urlSwitchDir, "0.1.0");
+    publish("0.2.0");
+    delete process.env.OMG_DOWNLOAD_URL;
+    const urlEngine = await startEngine({ home: urlSwitchHome, installRoot: urlSwitchDir });
+    const urlClient = new EngineClient({ url: urlEngine.url, token: urlEngine.token });
+    await urlClient.run("config_set", { key: "update.auto", value: "off" }, { yes: true });
+    await urlClient.run("config_set", { key: "update.url", value: release }, { yes: true });
+    await urlClient.run("update", { check: true });
+    expect((await urlClient.run("status", {})).data).toMatchObject({ updateAvailable: "0.2.0" });
+    await urlClient.run("config_set", { key: "update.url", value: path.join(temp, "other-source") }, { yes: true });
+    expect(((await urlClient.run("status", {})).data as { updateAvailable?: string }).updateAvailable).toBeUndefined();
+    await urlEngine.close("maintenance");
+
+    // 7. Pending installer handoff reconciles into updateFailure on next startup if version did not advance, and clears once upgraded.
+    const reconcileDir = path.join(temp, "reconcile-install", "omg");
+    const reconcileHome = path.join(temp, "reconcile-home");
+    layout(reconcileDir, "0.1.0");
+    mkdirSync(reconcileHome, { recursive: true });
+    writeFileSync(
+      path.join(reconcileHome, "update-check.json"),
+      JSON.stringify({
+        version: 1,
+        checkedAt: Date.now(),
+        pendingInstall: { version: "0.2.0", fromVersion: "0.1.0", startedAt: Date.now() - 60_000 },
+      }),
+    );
+    const failedReconcile = await startEngine({ home: reconcileHome, installRoot: reconcileDir });
+    const failedStatus = (await new EngineClient({ url: failedReconcile.url, token: failedReconcile.token }).run("status", {})).data as {
+      updateFailure?: { phase: string; version?: string; reason: string };
+    };
+    expect(failedStatus.updateFailure).toMatchObject({ phase: "install", version: "0.2.0", reason: "install_incomplete" });
+    await failedReconcile.close("maintenance");
+
+    layout(reconcileDir, "0.2.0");
+    const okReconcile = await startEngine({ home: reconcileHome, installRoot: reconcileDir });
+    const okStatus = (await new EngineClient({ url: okReconcile.url, token: okReconcile.token }).run("status", {})).data as {
+      updateFailure?: unknown;
+    };
+    expect(okStatus.updateFailure).toBeUndefined();
+    await okReconcile.close("maintenance");
+
+    // 8. A failed background auto-download records updateFailure and backs off instead of retrying in a tight loop.
+    const failDir = path.join(temp, "bg-fail-install", "omg");
+    const failHome = path.join(temp, "bg-fail-home");
+    layout(failDir, "0.1.0");
+    let archiveHits = 0;
+    const failServer: Server = createServer((req, res) => {
+      if ((req.url ?? "").endsWith(".version")) return void res.writeHead(200).end("0.2.0\n");
+      archiveHits++;
+      res.writeHead(500).end("boom");
+    });
+    await new Promise<void>((resolve) => failServer.listen(0, "127.0.0.1", resolve));
+    try {
+      const failConfig = new Config(failHome);
+      failConfig.set("update.url", `http://127.0.0.1:${(failServer.address() as AddressInfo).port}`);
+      const prevNoCheck = process.env.OMG_NO_UPDATE_CHECK;
+      delete process.env.OMG_NO_UPDATE_CHECK;
+      const bgFail = updateEntries({
+        config: failConfig,
+        root: failDir,
+        home: failHome,
+        stop: () => {},
+        log: () => {},
+        others: () => 0,
+        relaunch: () => {},
+        hold: () => {},
+        changed: () => {},
+        startupRetryDelaysMs: [60_000],
+      });
+      try {
+        for (let i = 0; i < 40 && !bgFail.failure(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        expect(bgFail.failure()).toMatchObject({ phase: "download", version: "0.2.0" });
+        expect(archiveHits).toBe(1);
+      } finally {
+        bgFail.stop();
+        if (prevNoCheck !== undefined) process.env.OMG_NO_UPDATE_CHECK = prevNoCheck;
+      }
+    } finally {
+      failServer.closeAllConnections();
+      failServer.close();
+    }
   });
 });

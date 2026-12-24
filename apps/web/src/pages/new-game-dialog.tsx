@@ -516,7 +516,7 @@ function NewGameDialog({
         }}
         onDrop={onDrop}
       >
-        {mentionOpen ? <ComposerMenu rows={mentionRows} loading={mentions === "loading"} selected={mentionIndex} onHover={setMentionSelected} anchor={formRef} placement="bottom" /> : null}
+        {mentionOpen ? <ComposerMenu rows={mentionRows} loading={mentions === "loading"} selected={mentionIndex} onHover={setMentionSelected} anchor={formRef} placement="bottom" onDismiss={() => setMentionClosedFor(text)} /> : null}
         {model.none ? (
           <div className="creator-connect-model" role="status">
             <span>{t("newGame.connectModel")}</span>

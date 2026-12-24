@@ -22,6 +22,7 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
   const [refresh, setRefresh] = useState("5");
   const [customRefresh, setCustomRefresh] = useState<string>();
   const [url, setUrl] = useState("");
+  const [initial, setInitial] = useState<{ download: DownloadSource; refresh: string; url: string }>();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState<string>();
@@ -36,12 +37,16 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
       ([dl, ref, idx]) => {
         if (!active) return;
         const dlValue = (dl.data as { value?: string }).value;
-        setDownload(dlValue === "mirror" || dlValue === "github" ? dlValue : "auto");
+        const nextDownload: DownloadSource = dlValue === "mirror" || dlValue === "github" ? dlValue : "auto";
         const refValue = (ref.data as { value?: string }).value;
-        const normalized = refValue !== undefined && /^\d+$/.test(refValue) ? refValue : "5";
-        setRefresh(normalized);
-        if (!STANDARD_REFRESH.has(normalized)) setCustomRefresh(normalized);
-        setUrl((idx.data as { value?: string }).value ?? "");
+        const parsedRefresh = refValue !== undefined && /^\d+$/.test(refValue) ? Number(refValue) : Number.NaN;
+        const nextRefresh = Number.isInteger(parsedRefresh) && parsedRefresh <= 1440 ? String(parsedRefresh) : "5";
+        const nextUrl = (idx.data as { value?: string }).value ?? "";
+        setDownload(nextDownload);
+        setRefresh(nextRefresh);
+        if (!STANDARD_REFRESH.has(nextRefresh)) setCustomRefresh(nextRefresh);
+        setUrl(nextUrl);
+        setInitial({ download: nextDownload, refresh: nextRefresh, url: nextUrl });
         setLoading(false);
       },
       (cause: unknown) => {
@@ -57,17 +62,28 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    if (!initial) return;
     setSaving(true);
     setFailed(undefined);
     try {
-      if (download === "auto") await engine.run("config_unset", { key: "plugins.download" }, { yes: true });
-      else await engine.run("config_set", { key: "plugins.download", value: download }, { yes: true });
-      if (refresh === "5") await engine.run("config_unset", { key: "plugins.refresh" }, { yes: true });
-      else await engine.run("config_set", { key: "plugins.refresh", value: refresh }, { yes: true });
+      let changed = false;
+      if (download !== initial.download) {
+        if (download === "auto") await engine.run("config_unset", { key: "plugins.download" }, { yes: true });
+        else await engine.run("config_set", { key: "plugins.download", value: download }, { yes: true });
+        changed = true;
+      }
+      if (refresh !== initial.refresh) {
+        if (refresh === "5") await engine.run("config_unset", { key: "plugins.refresh" }, { yes: true });
+        else await engine.run("config_set", { key: "plugins.refresh", value: refresh }, { yes: true });
+        changed = true;
+      }
       const trimmed = url.trim();
-      if (!trimmed) await engine.run("config_unset", { key: "plugins.url" }, { yes: true });
-      else await engine.run("config_set", { key: "plugins.url", value: trimmed }, { yes: true });
-      await onSaved();
+      if (trimmed !== initial.url.trim()) {
+        if (!trimmed) await engine.run("config_unset", { key: "plugins.url" }, { yes: true });
+        else await engine.run("config_set", { key: "plugins.url", value: trimmed }, { yes: true });
+        changed = true;
+      }
+      if (changed) await onSaved();
       onClose();
     } catch (cause) {
       setFailed(failure(cause));
@@ -94,7 +110,7 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
           <Button variant="ghost" disabled={saving} onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button type="submit" form="plugin-sources-form" variant="primary" disabled={loading || saving} icon={saving ? <Spinner size="sm" /> : undefined}>
+          <Button type="submit" form="plugin-sources-form" variant="primary" disabled={loading || !initial || saving} icon={saving ? <Spinner size="sm" /> : undefined}>
             {t("plugins.save")}
           </Button>
         </>
@@ -102,6 +118,8 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
     >
       {loading ? (
         <Loading />
+      ) : !initial ? (
+        <Alert tone="danger" title={failed ?? ""} />
       ) : (
         <form id="plugin-sources-form" className="plugin-sources-form" onSubmit={(event) => void save(event)}>
           <Field label={t("plugins.downloadSource")} hint={t("plugins.downloadSourceHint")}>
@@ -110,6 +128,7 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
                 label={t("plugins.downloadSource")}
                 value={download}
                 onChange={setDownload}
+                disabled={saving}
                 options={[
                   { value: "auto", label: t("plugins.downloadAuto") },
                   { value: "mirror", label: t("plugins.downloadMirror") },
@@ -119,7 +138,7 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
             )}
           </Field>
           <Field label={t("plugins.refreshInterval")} hint={t("plugins.refreshIntervalHint")}>
-            {() => <SegmentedControl<string> label={t("plugins.refreshInterval")} value={refresh} onChange={setRefresh} options={refreshOptions} />}
+            {() => <SegmentedControl<string> label={t("plugins.refreshInterval")} value={refresh} onChange={setRefresh} disabled={saving} options={refreshOptions} />}
           </Field>
           <Field label={t("plugins.indexUrl")} hint={t("plugins.indexUrlHint")}>
             {(field) => (
@@ -348,7 +367,7 @@ export function UninstallPluginDialog({
       }
     >
       <div className="plugin-uninstall-body">
-        <Checkbox checked={keepData} label={t("plugins.keepData")} description={t("plugins.keepDataHint")} onChange={setKeepData} />
+        <Checkbox checked={keepData} disabled={busy} label={t("plugins.keepData")} description={t("plugins.keepDataHint")} onChange={setKeepData} />
         {failed ? <Alert tone="danger" title={failed} /> : null}
       </div>
     </Dialog>

@@ -54,7 +54,9 @@ export function ChatHistory({ state }: { state: ChatState }) {
     if (open) requestAnimationFrame(() => (searchInput.current ?? document.querySelector<HTMLElement>("#chat-history-popover .conversation-option"))?.focus());
   }, [open]);
   useEffect(() => {
-    if (editing) editInput.current?.select();
+    if (!editing) return;
+    editInput.current?.focus();
+    editInput.current?.select();
   }, [editing]);
 
   const close = () => {

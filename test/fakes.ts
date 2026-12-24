@@ -139,6 +139,7 @@ export interface FakeGame {
   oldNames?: string[];
   /** Each uploaded zip, oldest first. */
   deployments: Buffer[];
+  deploymentStatus?: "ready" | "degraded" | "suspended";
   listed?: boolean;
   /** When its last version went up. */
   updatedAt?: string;
@@ -334,7 +335,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
     if (request.method === "GET" && url.pathname === "/v1/community/games") {
       const mine = [...fake.games.values()]
         .filter((game) => game.listed && game.deployments.length)
-        .map((game) => ({ id: game.id, title: game.title, description: game.description ?? "", deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
+        .map((game) => ({ id: game.id, title: game.title, description: game.description ?? "", ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}), deploymentId: `deployment-${game.deployments.length}`, playUrl: `${fake.url}/play/${game.id}/`, pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`, publishedAt: game.updatedAt, author: { id: FAKE_USER.id, displayName: FAKE_USER.name }, stats: { viewCount: 0, likeCount: 0 } }));
       const others = fake.others.map((game, index) => other(game, index, url.searchParams.get("metrics") === "true", !!request.headers.authorization));
       // All of them unless a limit is asked for, as the cloud's.
       return json(200, [...mine, ...others].slice(0, Number(url.searchParams.get("limit")) || undefined));
@@ -481,6 +482,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
       playUrl: `${fake.url}/play/${game.id}/`,
       pageUrl: `https://ohmygame.example/g/${game.name ?? game.id}`,
       currentDeploymentId: game.deployments.length ? `deployment-${game.deployments.length}` : null,
+      ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}),
     });
     const [, , what, id, sub] = url.pathname.split("/");
     // The account's shared games: the ones with a version, as the community knows them.
@@ -551,6 +553,7 @@ export async function fakeCloud(): Promise<FakeCloud> {
       if (artifact.type !== "application/zip" || createHash("sha256").update(zip).digest("hex") !== metadata.artifactSha256 || zip.length !== metadata.artifactBytes)
         return json(400, { error: { code: "validation_failed", message: "Artifact digest or byte length does not match metadata" } });
       game.deployments.push(zip);
+      if (game.deploymentStatus) game.deploymentStatus = "ready";
       game.updatedAt = new Date(Date.now() + game.deployments.length).toISOString();
       return json(201, { game: shown(game), deployment: { id: `deployment-${game.deployments.length}`, gameId: game.id, publishedAt: new Date().toISOString() } });
     }

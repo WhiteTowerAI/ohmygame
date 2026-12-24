@@ -101,7 +101,7 @@ impl Entry {
 pub fn risk_note(risk: &str) -> &'static str {
     match risk {
         "read" => "read: only looks",
-        "write" => "write: changes files, settings, or browser state",
+        "write" => "write: changes files or settings",
         "paid" => "paid: spends provider or account credits",
         "public" => "public: visible to other people; previews unless --yes",
         "secret" => "secret: handles credentials; never echoed",

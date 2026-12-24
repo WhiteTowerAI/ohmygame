@@ -16,7 +16,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { EngineError } from "../core/errors.ts";
 import { isClientDisconnect, markSourceStreamError, responseGone } from "../core/files.ts";
-import { BUILD_FOLDERS, editorCaches } from "./contents.ts";
+import { BUILD_FOLDER_SET, editorCaches } from "./contents.ts";
 import { PROJECT_FILE } from "./paths.ts";
 import { type PackFile, PENDING_INSTALL_MARKER, writeZip } from "../share/pack.ts";
 import { unzipFile } from "../core/zip.ts";
@@ -25,9 +25,8 @@ import { unzipFile } from "../core/zip.ts";
 export const MAX_ARCHIVE_BYTES = 2 * 1024 * 1024 * 1024;
 const MAX_FILES = 0xfffe;
 const SKIP_ANYWHERE = new Set(["node_modules", ".git"]);
-const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/browser", ".ohmygame/checkpoints", ".ohmygame/trash", ".ohmygame/share.json", ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", `.ohmygame/${PENDING_INSTALL_MARKER}`, PENDING_INSTALL_MARKER, ".vite", ".godot", ".tmp"]);
-/** Made again by the game's build script. */
-const BUILD_FOLDER_SET = new Set<string>(BUILD_FOLDERS);
+export const SHARE_STATE_FILE = ".ohmygame/share.json";
+const SKIP_AT_ROOT = new Set([".ohmygame/jobs", ".ohmygame/playtest", ".ohmygame/browser", ".ohmygame/checkpoints", ".ohmygame/trash", SHARE_STATE_FILE, ".ohmygame/unnamed", ".ohmygame/local", ".ohmygame/build", `.ohmygame/${PENDING_INSTALL_MARKER}`, PENDING_INSTALL_MARKER, ".vite", ".godot", ".tmp"]);
 const isEnvFile = (name: string) => name === ".env" || (name.startsWith(".env.") && !/\.(example|sample|template)$/.test(name));
 // The old app's first archive format.
 const OLD_MANIFEST = "ohmygame-project.json";
@@ -111,14 +110,18 @@ export function sanitizeExportName(raw: string): string {
 }
 
 /** The files of `folder` that move with the project, with forward slashes, sorted. */
-export async function projectArchiveFiles(folder: string): Promise<{ files: PackFile[]; bytes: number }> {
+export async function projectArchiveFiles(
+  folder: string,
+  options: { includeShare?: boolean } = {},
+): Promise<{ files: PackFile[]; bytes: number }> {
   const built = existsSync(path.join(folder, "package.json"));
   const caches = await editorCaches(folder);
   const files: PackFile[] = [];
   const walk = async (relative: string) => {
     for (const name of (await readdir(path.join(folder, relative))).sort()) {
       const child = relative ? `${relative}/${name}` : name;
-      if (SKIP_ANYWHERE.has(name) || isOsMetadata(name) || isEnvFile(name) || SKIP_AT_ROOT.has(child) || (!relative && (caches.has(name) || (built && BUILD_FOLDER_SET.has(name))))) continue;
+      const skipAtRoot = SKIP_AT_ROOT.has(child) && !(options.includeShare && child === SHARE_STATE_FILE);
+      if (SKIP_ANYWHERE.has(name) || isOsMetadata(name) || isEnvFile(name) || skipAtRoot || (!relative && (caches.has(name) || (built && BUILD_FOLDER_SET.has(name))))) continue;
       const info = await lstat(path.join(folder, child));
       // Links could point anywhere on this computer; they're left out.
       if (info.isDirectory()) await walk(child);
@@ -191,7 +194,7 @@ async function projectIn(unpacked: string, unwrap = true): Promise<string> {
   const entries = (await readdir(unpacked, { withFileTypes: true })).filter((entry) => !SKIP_ANYWHERE.has(entry.name) && !isOsMetadata(entry.name));
   if (!entries.length) throw new EngineError("invalid_input", "The ZIP is empty.");
   const [only] = entries;
-  if (unwrap && entries.length === 1 && only!.isDirectory() && !only!.name.startsWith(".") && only!.name !== OLD_WORKSPACE) return projectIn(path.join(unpacked, only!.name), false);
+  if (unwrap && entries.length === 1 && only!.isDirectory() && !only!.name.startsWith(".")) return projectIn(path.join(unpacked, only!.name), false);
   if (entries.some((entry) => entry.name === OLD_MANIFEST) && entries.some((entry) => entry.name === OLD_WORKSPACE && entry.isDirectory())) return path.join(unpacked, OLD_WORKSPACE);
   return unpacked;
 }
@@ -200,7 +203,14 @@ async function projectIn(unpacked: string, unwrap = true): Promise<string> {
  * Copies a project from `source`, a .zip or a folder, into the empty folder `root`, leaving out what only the computer
  * it came from needs. Returns the files copied; the caller adds ohmygame.json when it has none.
  */
-export async function startFrom(source: string, root: string, progress: (message: string) => void, home?: string, signal?: AbortSignal): Promise<string[]> {
+export async function startFrom(
+  source: string,
+  root: string,
+  progress: (message: string) => void,
+  home?: string,
+  signal?: AbortSignal,
+  options: { includeShare?: boolean } = {},
+): Promise<string[]> {
   if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
   const info = await stat(source).catch(() => {
     throw new EngineError("invalid_input", `There is no ${source}.`);
@@ -222,7 +232,7 @@ export async function startFrom(source: string, root: string, progress: (message
       const target = path.resolve(root);
       if (isWithinPath(real, target)) throw new EngineError("invalid_input", "The new project can't be inside the folder it starts from.");
     } else throw new EngineError("invalid_input", `${source} is neither a .zip nor a folder.`);
-    const { files } = await projectArchiveFiles(from);
+    const { files } = await projectArchiveFiles(from, { includeShare: options.includeShare });
     if (!files.length) throw new EngineError("invalid_input", `${path.basename(source)} has no files to start from.`);
     progress(`Copying ${files.length} file${files.length === 1 ? "" : "s"}`);
     for (const file of files) {
