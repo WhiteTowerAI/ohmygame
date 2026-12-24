@@ -9,6 +9,7 @@ import { imageMime } from "../image/picture.ts";
 import { chosenCover } from "../project/paths.ts";
 import { latestShot } from "../project/registry.ts";
 import { closeBrowser, findBrowser, launchBrowser } from "../preview/browser.ts";
+import { legacyShareCover } from "./legacy.ts";
 import { stripImageMetadata } from "./media.ts";
 
 /** Where the cloud reads a shared game's cover (its PUBLISH_GAME_COVER_PATH). */
@@ -31,9 +32,9 @@ export interface CoverConversion {
   warning?: string;
 }
 
-/** The picture a share of `root` would use, if it has one. */
+/** The picture a share of `root` would use, if it has one (falling back to beta.5 `.ohmygame/` WebP covers). */
 export async function shareCover(root: string): Promise<string | undefined> {
-  return (await chosenCover(root)) ?? (await latestShot(root));
+  return (await chosenCover(root)) ?? (await latestShot(root)) ?? (await legacyShareCover(root));
 }
 
 /** Whether a file starts as WebP does. */
@@ -67,8 +68,39 @@ export async function previewCoverWarning(file: string, label = path.basename(fi
   return undefined;
 }
 
+/**
+ * Downloads an existing public cover WebP (such as `game.coverUrl` in the assets bucket) so background build
+ * reconciliation can preserve the live cover without launching headless Chrome.
+ */
+export async function fetchExistingCoverWebp(
+  url: string | undefined,
+  fetcher: typeof fetch,
+  signal?: AbortSignal,
+): Promise<Buffer | undefined> {
+  if (!url || signal?.aborted) return undefined;
+  try {
+    const timeout = AbortSignal.timeout(15_000);
+    const response = await fetcher(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+    if (!response.ok) return undefined;
+    const length = Number(response.headers.get("content-length") ?? 0);
+    if (length > MAX_BYTES) return undefined;
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!isWebp(bytes)) return undefined;
+    const stripped = stripImageMetadata(bytes, ".webp");
+    const clean = stripped === bytes ? bytes : Buffer.from(stripped.buffer, stripped.byteOffset, stripped.byteLength);
+    return clean.length <= MAX_BYTES ? clean : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** `file` as WebP for the upload (with metadata stripped); returns a warning when it can't be read or drawn (sharing goes on without it). */
-export async function coverWebp(file: string, signal?: AbortSignal, label = path.basename(file)): Promise<CoverConversion> {
+export async function coverWebp(
+  file: string,
+  signal?: AbortSignal,
+  label = path.basename(file),
+  options: { allowBrowser?: boolean } = {},
+): Promise<CoverConversion> {
   if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
   const bytes = await readFile(file).catch(() => undefined);
   if (!bytes) return { warning: `Cover ${label} could not be read; shared without a cover.` };
@@ -79,7 +111,7 @@ export async function coverWebp(file: string, signal?: AbortSignal, label = path
   }
   const type = imageMime(bytes) ?? MIME_TYPES[path.extname(file).toLowerCase()];
   if (!type) return { warning: `Cover ${label} is not a supported image format; save it as .webp, .png, or .jpg.` };
-  if (!hasChromium()) return { warning: browserRequiredWarning(label, false) };
+  if (options.allowBrowser === false || !hasChromium()) return { warning: browserRequiredWarning(label, false) };
   const browser = await launchBrowser().catch(() => undefined);
   if (signal?.aborted) {
     if (browser) await closeBrowser(browser);

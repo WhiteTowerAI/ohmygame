@@ -8852,3 +8852,103 @@ textarea.skill-builder-textarea {
 .settings-changelog-highlights {
   margin-bottom: var(--space-3);
 }
+
+/* Deployment health status badges, creator sync alert, and titlebar Publish attention dot. */
+.community-card-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.share-health-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.share-health-banner-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  color: var(--color-warning);
+}
+
+.share-health-banner-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.share-health-banner-copy > strong {
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.share-health-banner-copy > span {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.share-health-banner-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.share-health-banner-actions .ui-button-sm {
+  height: 28px;
+  padding-inline: var(--space-3);
+}
+
+.community-health-alert {
+  margin-bottom: var(--space-4);
+}
+
+@media (max-width: 640px) {
+  .share-health-banner {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .share-health-banner-actions {
+    margin-inline-start: calc(32px + var(--space-3));
+  }
+}
+
+.share-health-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-inline-start: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--color-on-ink, #fff) 36%, transparent);
+}
+
+.share-health-dot.is-danger {
+  background: var(--color-danger);
+}
+
+.community-player-status {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  background: var(--color-stage);
+}
