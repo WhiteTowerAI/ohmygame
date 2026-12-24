@@ -23,7 +23,7 @@ import { Markdown } from "../markdown.tsx";
 import { stripChatDirectives } from "../markdown-blocks.ts";
 import { useForegroundVideo, useMediaThumbnail, useVideoLifecycle } from "../media-thumbnails.ts";
 import { ModelStill, viewable } from "./model-view.tsx";
-import { Button, CategoryMark, Disclosure, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
+import { Button, CategoryMark, Disclosure, FLOATING_OVERLAY_SELECTOR, IconButton, Input, Kbd, type MenuEntry, PIXEL_ART, useContextMenu, useToast } from "../ui/index.ts";
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
 import { type OpenFile } from "./project.tsx";
@@ -391,6 +391,60 @@ interface TurnProps {
   actions: TurnActions;
 }
 
+export function sameTurnFileVersions(
+  turn: ChatTurn,
+  prev: ReadonlyMap<string, string> | undefined,
+  next: ReadonlyMap<string, string> | undefined,
+): boolean {
+  if (prev === next) return true;
+  if (turn.user?.images) {
+    for (const file of turn.user.images) if (prev?.get(file) !== next?.get(file)) return false;
+  }
+  for (const entry of turn.entries) {
+    if (Array.isArray(entry)) {
+      for (const step of entry) {
+        if (step.files) {
+          for (const file of step.files) if (prev?.get(file) !== next?.get(file)) return false;
+        }
+        if (step.step?.action === "read") {
+          const file = stepProjectFile(step.step);
+          if (file && prev?.get(file) !== next?.get(file)) return false;
+        }
+      }
+    } else if (entry.kind === "user" && entry.images) {
+      for (const file of entry.images) if (prev?.get(file) !== next?.get(file)) return false;
+    }
+  }
+  return true;
+}
+
+function areTurnPropsEqual(prev: TurnProps, next: TurnProps): boolean {
+  return (
+    prev.turn === next.turn &&
+    prev.root === next.root &&
+    prev.active === next.active &&
+    prev.busy === next.busy &&
+    prev.waiting === next.waiting &&
+    prev.quiet === next.quiet &&
+    prev.isLatestAnswered === next.isLatestAnswered &&
+    prev.isLatestUserTurn === next.isLatestUserTurn &&
+    prev.latestChangesId === next.latestChangesId &&
+    prev.activePlanId === next.activePlanId &&
+    prev.afterLimitScheduled === next.afterLimitScheduled &&
+    prev.canCompact === next.canCompact &&
+    prev.agent === next.agent &&
+    prev.mentions === next.mentions &&
+    prev.editing === next.editing &&
+    prev.retryingId === next.retryingId &&
+    prev.conflict === next.conflict &&
+    prev.copiedId === next.copiedId &&
+    prev.onOpenFile === next.onOpenFile &&
+    prev.onOpenMedia === next.onOpenMedia &&
+    prev.actions === next.actions &&
+    sameTurnFileVersions(next.turn, prev.fileVersions, next.fileVersions)
+  );
+}
+
 /** One conversation turn; memoized with stable props/callbacks so streaming tokens only re-render the active turn. */
 const Turn = memo(function Turn({
   turn,
@@ -416,6 +470,7 @@ const Turn = memo(function Turn({
   onOpenMedia,
   actions,
 }: TurnProps) {
+  const editFieldRef = useRef<HTMLTextAreaElement | null>(null);
   const userMessage = (item: ChatItem & { kind: "user" }) => {
     const itemEditingDraft = editing?.id === item.id ? editing.draft : undefined;
     const itemConflict = conflict?.id === item.id ? conflict : undefined;
@@ -450,11 +505,18 @@ const Turn = memo(function Turn({
         {itemEditingDraft !== undefined ? (
           <div className="user-message-editor">
             <textarea
+              ref={(el) => {
+                if (el && el !== editFieldRef.current) {
+                  editFieldRef.current = el;
+                  el.setSelectionRange(el.value.length, el.value.length);
+                } else if (!el) {
+                  editFieldRef.current = null;
+                }
+              }}
               autoFocus
               value={itemEditingDraft}
               aria-label={t("chat.editMessage")}
               onChange={(event) => actions.changeEdit(item.id, event.target.value)}
-              onFocus={(event) => event.currentTarget.setSelectionRange(event.currentTarget.value.length, event.currentTarget.value.length)}
               onKeyDown={(event) => {
                 if (isComposing(event)) return;
                 if (event.key === "Escape") {
@@ -746,7 +808,7 @@ const Turn = memo(function Turn({
       )}
     </article>
   );
-});
+}, areTurnPropsEqual);
 
 /** Between-turn divider marking where the chat switched to another agent CLI. */
 const SwitchedDivider = memo(function SwitchedDivider({ item, agents }: { item: ChatItem & { kind: "switched" }; agents: ChatState["agents"] }) {
@@ -2278,6 +2340,7 @@ export function shouldHandleCardShortcut(event: KeyboardEvent, card: HTMLElement
   if (!isCardVisible(card)) return false;
   const doc = card.ownerDocument ?? (typeof document !== "undefined" ? document : undefined);
   if (doc?.querySelector('[aria-modal="true"]')) return false;
+  if (doc?.querySelector(FLOATING_OVERLAY_SELECTOR)) return false;
   if (event.key === "Enter" && isInteractiveActivationTarget(event.target)) return false;
   const ownPane = card.closest(".agent-pane");
   const targetPane = event.target && typeof (event.target as Element).closest === "function" ? (event.target as Element).closest(".agent-pane") : null;

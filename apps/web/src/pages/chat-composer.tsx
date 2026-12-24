@@ -15,7 +15,7 @@ import { zipFiles } from "../zip.ts";
 import { language, t } from "../i18n.ts";
 import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Folder, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
 import { PluginTile } from "../plugin-tile.tsx";
-import { DropdownMenu, Kbd } from "../ui/index.ts";
+import { DropdownMenu, FLOATING_OVERLAY_SELECTOR, Kbd, scrollAffects } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
 import { formatBytes } from "../format.ts";
@@ -321,9 +321,11 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill && savingSkill !== "make" ? SAVE_SKILL_TEXT : "");
     // While the agent works the message waits in the chat's queue, above the box (or goes now with ⌥/Alt+Enter).
     if (!message || sending || blocked) return;
-    const hadFocus = Boolean(formRef.current?.contains(document.activeElement) || document.activeElement === document.body);
+    const isComposerFocus = (el: Element | null) =>
+      el === field.current || el === document.body || (el instanceof HTMLElement && el.classList.contains("send-button"));
+    const hadFocus = isComposerFocus(document.activeElement);
     const refocusIfKept = () => {
-      if (hadFocus && (formRef.current?.contains(document.activeElement) || document.activeElement === document.body)) focusField();
+      if (hadFocus && !document.querySelector(FLOATING_OVERLAY_SELECTOR) && isComposerFocus(document.activeElement)) focusField();
     };
     const submittedKey = draftKey;
     const submittedText = text;
@@ -1119,8 +1121,7 @@ export function ComposerMenu({
   useLayoutEffect(() => {
     const target = anchor.current;
     if (!target) return;
-    const place = (event?: Event) => {
-      if (event?.target instanceof Node && root.current?.contains(event.target)) return;
+    const place = () => {
       const rect = target.getBoundingClientRect();
       const gap = 6;
       const margin = 8;
@@ -1133,15 +1134,17 @@ export function ComposerMenu({
       const next: CSSProperties = openBelow ? { top: rect.bottom + gap, left, width, maxHeight } : { bottom: innerHeight - rect.top + gap, left, width, maxHeight };
       setStyle((prev) => (prev.top === next.top && prev.bottom === next.bottom && prev.left === next.left && prev.width === next.width && prev.maxHeight === next.maxHeight ? prev : next));
     };
-    const onResize = () => place();
+    const onScroll = (event: Event) => {
+      if (scrollAffects(event.target, target)) place();
+    };
     place();
-    addEventListener("resize", onResize);
-    addEventListener("scroll", place, true);
-    const observer = new ResizeObserver(onResize);
+    addEventListener("resize", place);
+    addEventListener("scroll", onScroll, true);
+    const observer = new ResizeObserver(place);
     observer.observe(target);
     return () => {
-      removeEventListener("resize", onResize);
-      removeEventListener("scroll", place, true);
+      removeEventListener("resize", place);
+      removeEventListener("scroll", onScroll, true);
       observer.disconnect();
     };
   }, [anchor, placement]);

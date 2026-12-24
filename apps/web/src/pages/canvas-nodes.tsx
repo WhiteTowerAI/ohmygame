@@ -232,25 +232,14 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
             ) : shape === "switch" ? (
               <Switch size="sm" label={name} checked={value === true} onChange={(checked) => set(key, checked)} />
             ) : (
-              <Input
-                key={String(value)}
-                size="sm"
-                type="number"
-                aria-label={name}
-                min={setting.minimum}
-                max={setting.maximum}
-                step={setting.type === "integer" ? 1 : "any"}
-                defaultValue={typeof value === "number" ? value : ""}
-                onKeyDown={(event) => event.key === "Enter" && !isComposing(event) && event.currentTarget.blur()}
-                onBlur={(event) => {
-                  const typed = event.currentTarget.value.trim();
-                  // Kept within what the model takes, which a model with other limits reads anew.
-                  const number = typed === "" ? null : Math.min(setting.maximum ?? Infinity, Math.max(setting.minimum ?? -Infinity, setting.type === "integer" ? Math.round(Number(typed)) : Number(typed)));
-                  if (number === null || Number.isFinite(number)) {
-                    if (number !== (params[paramOf(key)] ?? null)) set(key, number);
-                    else event.currentTarget.value = number === null ? "" : String(number);
-                  }
-                }}
+              <NumericSettingInput
+                name={name}
+                value={value}
+                currentParam={params[paramOf(key)]}
+                minimum={setting.minimum}
+                maximum={setting.maximum}
+                integer={setting.type === "integer"}
+                onCommit={(number) => set(key, number)}
               />
             )}
           </div>
@@ -260,6 +249,57 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
   );
 }
 
+
+function NumericSettingInput({
+  name,
+  value,
+  currentParam,
+  minimum,
+  maximum,
+  integer,
+  onCommit,
+}: {
+  name: string;
+  value: unknown;
+  currentParam: unknown;
+  minimum?: number;
+  maximum?: number;
+  integer: boolean;
+  onCommit: (next: number | null) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const formatted = typeof value === "number" ? String(value) : "";
+  // Sync external SSE param updates without remounting the input while the person is typing.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (el && window.document.activeElement !== el) el.value = formatted;
+  }, [formatted]);
+  return (
+    <Input
+      ref={inputRef}
+      size="sm"
+      type="number"
+      aria-label={name}
+      min={minimum}
+      max={maximum}
+      step={integer ? 1 : "any"}
+      defaultValue={formatted}
+      onKeyDown={(event) => event.key === "Enter" && !isComposing(event) && event.currentTarget.blur()}
+      onBlur={(event) => {
+        const typed = event.currentTarget.value.trim();
+        // Kept within what the model takes, which a model with other limits reads anew.
+        const number =
+          typed === ""
+            ? null
+            : Math.min(maximum ?? Infinity, Math.max(minimum ?? -Infinity, integer ? Math.round(Number(typed)) : Number(typed)));
+        if (number === null || Number.isFinite(number)) {
+          if (number !== (currentParam ?? null)) onCommit(number);
+          else event.currentTarget.value = number === null ? "" : String(number);
+        }
+      }}
+    />
+  );
+}
 
 /** Node types by the kind `models` and `gen` know them as. */
 export const GEN_MEDIA: Record<string, GenerationMediaKind> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };

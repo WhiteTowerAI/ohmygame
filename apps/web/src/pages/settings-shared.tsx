@@ -4,6 +4,7 @@ import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { engine, onNewEvents } from "../engine.ts";
 import { t } from "../i18n.ts";
+import { isComposing } from "../keys.ts";
 import { Chart, Cpu, InfoCircle, Key, Palette as PaletteIcon, Pencil, Plug, Routing, Search, Server, SettingsMinimal, Trash2, User, type IconComponent } from "../icons.ts";
 import { keep, kept } from "../kept.ts";
 import { PluginTile } from "../plugin-tile.tsx";
@@ -267,7 +268,7 @@ export function EditableRow({
                 if (failed) setFailed(undefined);
               }}
               onKeyDown={(event) => {
-                if (event.key === "Escape" && canCancel) {
+                if (event.key === "Escape" && canCancel && !isComposing(event)) {
                   event.preventDefault();
                   cancel();
                 }
