@@ -4,7 +4,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -2480,6 +2480,13 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       }
       throw new Error("Timed out waiting for fileChooser");
     };
+    // An upload returns before the page has read its files, so look until it shows them.
+    const lookFor = (shown: string) =>
+      vi.waitFor(async () => {
+        const look = await browserClient.run("browser_look", {});
+        expect(look.text).toContain(shown);
+        return look;
+      }, 5_000);
     try {
       const opened = await browserClient.run("browser_open", { url: siteUrl, screenshot: true });
       const openData = opened.data as { pageId: string; capture?: { format: string; previewFile: string } };
@@ -2542,8 +2549,7 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
           uploads: [{ path: stagedB, name: "extra.txt" }],
         }),
       ).rejects.toThrow(/no longer active/i);
-      const afterSingle = await browserClient.run("browser_look", {});
-      expect(afterSingle.text).toContain("build.txt:hello-single");
+      const afterSingle = await lookFor("build.txt:hello-single");
       // Delayed read still sees the selected file even though stagedA was unlinked.
       const readBtn = /button "Read Selected" \[ref=(e\d+)\]/.exec(afterSingle.text)![1]!;
       const readLater = await browserClient.run("browser_act", { action: "click", ref: readBtn });
@@ -2574,8 +2580,7 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
           { path: m2, name: "icon.png", mimeType: "image/png" },
         ],
       });
-      const afterMulti = await browserClient.run("browser_look", {});
-      expect(afterMulti.text).toContain("cover.jpg:jpg-bytes|icon.png:png-bytes");
+      const afterMulti = await lookFor("cover.jpg:jpg-bytes|icon.png:png-bytes");
 
       // 4. Directory upload (webkitdirectory) preserves nested relative paths and cleans up on navigation.
       const dirBtn = /button "Pick Folder" \[ref=(e\d+)\]/.exec(afterMulti.text)![1]!;
@@ -2593,8 +2598,7 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
           { path: d2, name: "game.js", relativePath: "dist/src/game.js" },
         ],
       });
-      const afterDir = await browserClient.run("browser_look", {});
-      expect(afterDir.text).toContain("dist/index.html:<h1>hi</h1>|dist/src/game.js:console.log(1)");
+      await lookFor("dist/index.html:<h1>hi</h1>|dist/src/game.js:console.log(1)");
       const stagedDirsBeforeNav = readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"));
       expect(stagedDirsBeforeNav.length).toBe(1);
 
