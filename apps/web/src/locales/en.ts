@@ -1385,6 +1385,8 @@ export default {
     updateTo: "Update to {{version}}",
     checkForUpdates: "Check for updates",
     updateFromFolder: "Update from folder",
+    folderAndMarket: "Local {{local}} · Official {{official}}",
+    switchFromFolder: "To switch, back up your data, remove the local copy, then install {{id}} from Discover. Removal clears settings and data by default. You’ll need to set up keys again.",
     upToDate: "Already on the latest version ({{version}}).",
     updateFromFolderTitle: "Update {{name}} from its folder?",
     updateFromFolderVersion: "Version {{from}} → {{to}}.",

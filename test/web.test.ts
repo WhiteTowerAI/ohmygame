@@ -3133,8 +3133,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       publisherHandle: (publisher: string) => string;
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
     }>("../apps/web/src/pages/skill-discover.tsx");
-    const { matchesPluginQuery } = await loadTsx<{
+    const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
+      withOfficialAlternatives: (installed: Record<string, unknown>[], market: Record<string, unknown>[]) => Record<string, unknown>[];
     }>("../apps/web/src/pages/plugins.tsx");
 
     // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
@@ -3223,6 +3224,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    const folder = { name: "pixel-forge", version: "0.1.0", source: "/local/pixel-forge" };
+    const official = { name: folder.name, id: "ohmygame/pixel-forge", version: "0.1.5" };
+    expect(withOfficialAlternatives([folder], [plugin, official])).toEqual([{ ...folder, officialAlternative: official }]);
+    expect(withOfficialAlternatives([folder], [plugin])).toEqual([folder]);
+    for (const other of [{ ...folder, dev: true }, { ...folder, builtIn: true }, { ...folder, source: folder.name }, { ...folder, source: plugin.source }, { ...folder, source: "alice/pixel-forge" }])
+      expect(withOfficialAlternatives([other], [official])).toEqual([other]);
 
     // Assets panel pure helpers: sort parsing & persisted choices, stable tie-breakers, source classification, and time-range filtering.
     type AssetLike = { path: string; size: number; modifiedAt: string; origin?: "generated" | "uploaded" | "source" };
