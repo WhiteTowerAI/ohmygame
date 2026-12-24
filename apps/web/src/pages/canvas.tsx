@@ -21,7 +21,7 @@ import { BoardMenu, boardName } from "./canvas-boards.tsx";
 import { Actions, DocumentNode, FileNode, GEN_MEDIA, GroupNode, mediaKind, mediaKindOfPath, type MediaModel, type MediaModelList, MediaNode, type NodeInputs, type NodeMediaInput, OtherNode, type PortMenu, type SaveDocumentResult, type Shown, TextNode } from "./canvas-nodes.tsx";
 import { type AlignmentGuide, ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, type DragNode, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment } from "./canvas-drag.ts";
 import { applyOptimisticEdits, orderParentsFirst, readField } from "./canvas-optimistic.ts";
-import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
+import { canvasDownloadName, type DropSizeEntry, GenerationMemory, type GenerationMediaKind, MAX_ZOOM, MIN_ZOOM, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, type RememberedGenerationSettings, shouldConfirmFolderDrop, summarizeFolderDrop, WIDTH } from "./canvas-view.ts";
 import { TableNode } from "./canvas-table.tsx";
 import { filesInEntry } from "../pick.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
@@ -995,10 +995,9 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     const added = await change(edits);
     if (added?.length) setNodes((list) => list.map((node) => ({ ...node, selected: node.id === id })));
   };
-  const createAndPlaceDocument = async (at?: { x: number; y: number }, from?: PortMenu) => {
+  const createAndPlaceDocument = async (name: string, at?: { x: number; y: number }, from?: PortMenu) => {
     try {
-      const target = markdownPaths.length ? "docs/untitled.md" : "docs/design.md";
-      const made = (await client.run("file_new", { path: target, free: true })).data as { path: string };
+      const made = (await client.run("file_new", { path: newDocumentPath(name, !markdownPaths.length), free: true })).data as { path: string };
       if (!markdownPaths.length && !data?.mainDocument) await client.run("project_design", { path: made.path });
       onChanged?.();
       await placeNode("document", { path: made.path }, at, from);
@@ -1009,7 +1008,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   const add = async (type: AddType, at?: { x: number; y: number }, from?: PortMenu) => {
     if (type === "document") {
       if (markdownPaths.length) setPickingDoc({ at, from });
-      else await createAndPlaceDocument(at, from);
+      else await createAndPlaceDocument("", at, from);
       return;
     }
     const title = type === "image" ? t("canvas.newImage") : type === "group" ? t("canvas.group") : type === "table" ? t(`canvas.kind.${type}`) : undefined;
@@ -2198,10 +2197,10 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
               setPickingDoc(undefined);
               void placeNode("document", { path: docPath }, target.at, target.from);
             }}
-            onCreate={() => {
+            onCreate={(name) => {
               const target = pickingDoc;
               setPickingDoc(undefined);
-              void createAndPlaceDocument(target.at, target.from);
+              void createAndPlaceDocument(name, target.at, target.from);
             }}
           />
         )}
@@ -2509,7 +2508,7 @@ function ZoomMenu() {
   );
 }
 
-function CanvasDocumentPicker({ paths, main, onClose, onPick, onCreate }: { paths: string[]; main?: string; onClose: () => void; onPick: (path: string) => void; onCreate: () => void }) {
+function CanvasDocumentPicker({ paths, main, onClose, onPick, onCreate }: { paths: string[]; main?: string; onClose: () => void; onPick: (path: string) => void; onCreate: (name: string) => void }) {
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase();
   const shown = term ? paths.filter((item) => item.toLocaleLowerCase().includes(term)) : paths;
@@ -2522,7 +2521,7 @@ function CanvasDocumentPicker({ paths, main, onClose, onPick, onCreate }: { path
       footer={
         <>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" icon={<Plus size="sm" />} onClick={onCreate}>
+          <Button variant="primary" icon={<Plus size="sm" />} onClick={() => onCreate(query)}>
             {t("designDoc.newDocument")}
           </Button>
         </>
