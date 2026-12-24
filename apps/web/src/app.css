@@ -9002,7 +9002,143 @@ textarea.skill-builder-textarea {
   gap: var(--space-2);
 }
 
-/* Deployment health status badges, creator sync alert, and titlebar Publish attention dot. */
+/* Faulty published games: sidebar & My Games dots, bottom-right notice card, and My Games-only card styling. */
+.sidebar-item-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sidebar-item-label-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-item-dot,
+.community-fault-dot {
+  display: inline-block;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning);
+}
+
+.sidebar-item-dot.is-collapsed {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+}
+
+.community-fault-notice {
+  position: fixed;
+  z-index: calc(var(--z-dialog) - 1);
+  right: var(--space-4);
+  bottom: var(--space-4);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  width: min(360px, calc(100vw - var(--space-4) * 2));
+  padding: 14px 14px 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-float);
+  color: var(--color-text);
+  animation: ui-toast-in 260ms var(--ease-spring);
+}
+
+[data-appearance="light"] .community-fault-notice {
+  background: var(--color-surface);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .community-fault-notice {
+    animation-duration: 1ms;
+  }
+}
+
+.community-fault-notice-icon,
+.community-fault-banner-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  color: var(--color-warning);
+}
+
+.community-fault-notice-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.community-fault-notice-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.community-fault-notice-desc {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.community-fault-notice-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.community-fault-notice-close {
+  flex: none;
+  margin: -4px -4px 0 0;
+}
+
+.community-fault-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.community-fault-banner-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.community-fault-banner-copy > strong {
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+}
+
+.community-fault-banner-copy > span {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
 .community-card-badges {
   display: inline-flex;
   flex-wrap: wrap;
@@ -9011,93 +9147,31 @@ textarea.skill-builder-textarea {
   min-width: 0;
 }
 
-.share-health-banner {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  color: var(--color-text);
+.community-card.is-faulty .community-card-cover {
+  border: 1.5px solid color-mix(in srgb, var(--color-warning) 72%, transparent);
 }
 
-.share-health-banner-mark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--color-warning) 14%, transparent);
-  color: var(--color-warning);
+.community-card.is-faulty .community-card-cover > img {
+  opacity: 0.82;
 }
 
-.share-health-banner-copy {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.share-health-banner-copy > strong {
-  font-size: var(--text-md);
-  font-weight: var(--weight-medium);
-  line-height: 1.4;
-}
-
-.share-health-banner-copy > span {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-  line-height: 1.45;
-}
-
-.share-health-banner-actions {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.share-health-banner-actions .ui-button-sm {
-  height: 28px;
-  padding-inline: var(--space-3);
-}
-
-.community-health-alert {
-  margin-bottom: var(--space-4);
-}
-
-@media (max-width: 640px) {
-  .share-health-banner {
-    flex-wrap: wrap;
-    align-items: flex-start;
-  }
-
-  .share-health-banner-actions {
-    margin-inline-start: calc(32px + var(--space-3));
-  }
-}
-
-.share-health-dot {
-  display: inline-block;
-  flex: none;
-  width: 6px;
-  height: 6px;
-  margin-inline-start: 2px;
-  border-radius: var(--radius-pill);
-  background: var(--color-warning);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--color-on-ink, #fff) 36%, transparent);
-}
-
-.share-health-dot.is-danger {
-  background: var(--color-danger);
-}
-
-.community-player-status {
+.community-card-fault-pill {
   position: absolute;
-  inset: 0;
-  display: flex;
-  background: var(--color-stage);
+  top: 8px;
+  left: 8px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--color-warning) 48%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-surface) 88%, transparent);
+  color: var(--color-warning);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
 }
