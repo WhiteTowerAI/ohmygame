@@ -5,7 +5,7 @@ import { navigate } from "../app.tsx";
 import { keepChoice } from "../choices.ts";
 import { engine, onNewEvents, type Project } from "../engine.ts";
 import { t, type Words } from "../i18n.ts";
-import { GalleryWide, Gamepad2, Globe2 } from "../icons.ts";
+import { GalleryWide, Globe2, Plus } from "../icons.ts";
 import { keepLocal, keptLocal } from "../kept.ts";
 import { pathName } from "../paths.ts";
 import assetCanvas from "../project-types/asset-canvas.webp";
@@ -33,10 +33,10 @@ export type StartChoice = { kind: Kind } | { template: string };
 
 /** OhMyGame's names for them, which their words are kept under. */
 const WORDS: Record<Kind, string> = { web: "web-game", general: "general", assets: "asset-canvas", plugin: "plugin", skill: "skill" };
-/** The kinds a game starts as; plugins are made from Plugins › Mine. */
+/** The kinds a project starts as; blank comes first, followed by Web Game and Asset Canvas. */
 export const KINDS: { kind: Kind; picture: string; icon: typeof Globe2 }[] = [
+  { kind: "general", picture: general, icon: Plus },
   { kind: "web", picture: webGame, icon: Globe2 },
-  { kind: "general", picture: general, icon: Gamepad2 },
   { kind: "assets", picture: assetCanvas, icon: GalleryWide },
 ];
 export const templateArt = (plugin: string) => (plugin === "godot" ? godotArt : pluginArt);

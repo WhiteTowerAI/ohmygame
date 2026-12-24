@@ -27,21 +27,16 @@ const omg = (args: string[], cwd = work) => execFileSync(path.join(root, "crates
 type Page = Awaited<ReturnType<Awaited<ReturnType<typeof launchBrowser>>["newPage"]>>;
 
 /** Runs in the page: notes when it is usable, checking every frame. A string: this checkout's TypeScript has no DOM types. */
-const watch = (projects: number) => `
+const watch = () => `
   window.__marks = {};
   document.addEventListener("load", (event) => event.target instanceof HTMLIFrameElement && (window.__marks.frame ??= performance.now()), true);
   const loaded = (selector) => {
     const images = [...document.querySelectorAll(selector)];
     return images.length > 0 && images.every((image) => image.complete && image.naturalWidth > 0);
   };
-  const expectedContinue = () => {
-    const grid = document.querySelector(".home-continue-body");
-    const columns = grid ? Number(getComputedStyle(grid).getPropertyValue("--project-shelf-columns")) || 4 : 4;
-    return Math.min(columns, ${projects});
-  };
   const usable = () =>
     location.pathname === "/"
-      ? document.querySelectorAll(".home-continue .project-card").length === expectedContinue() && loaded(".home-continue .project-card img")
+      ? document.querySelector(".home-dock-strip") !== null && loaded(".home-examples .example-card img")
       : location.pathname.startsWith("/p/") && window.__marks.frame !== undefined && document.querySelector(".dock-panel") !== null;
   const tick = () => {
     if (window.__marks.header === undefined && document.querySelector("header")) window.__marks.header = performance.now();
@@ -82,7 +77,7 @@ try {
   {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
-    await page.addInitScript(watch(PROJECTS));
+    await page.addInitScript(watch());
     await timed(page, () => page.goto(signInUrl()));
     await timed(page, () => page.goto(new URL("/p/game-01", page.url()).href));
     await context.close();
@@ -91,7 +86,7 @@ try {
     // A browser that never saw the UI: empty cache, signing in from `omg open`.
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
-    await page.addInitScript(watch(PROJECTS));
+    await page.addInitScript(watch());
     add("omg open, first visit (empty cache, sign-in)", await timed(page, () => page.goto(signInUrl())));
     add("projects, again (cached)", await timed(page, () => page.reload()));
     add("project page (cached app)", await timed(page, () => page.goto(new URL("/p/game-01", page.url()).href)));
@@ -99,7 +94,7 @@ try {
     // The same first visit over Wi-Fi-like conditions, as a phone would (H4): 40 ms a request, 30 Mbit/s down.
     const phone = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     const phonePage = await phone.newPage();
-    await phonePage.addInitScript(watch(PROJECTS));
+    await phonePage.addInitScript(watch());
     const cdp = await phone.newCDPSession(phonePage);
     await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 40, downloadThroughput: 30e6 / 8, uploadThroughput: 10e6 / 8 });
     add("first visit over Wi-Fi-like network, phone size", await timed(phonePage, () => phonePage.goto(signInUrl())));
