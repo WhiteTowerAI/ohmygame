@@ -2582,6 +2582,144 @@ describe("the Cocos Creator plugin", () => {
     await client(project).run("preview", {});
     expect(builds()).toBe(2);
   });
+
+  test("routes web builds across co-installed Cocos 3.x and 4.x plugins, respects stars and disabled plugins, and reports unmatched versions", async () => {
+    await install();
+
+    // Direct cocos-creator commands refuse 4.x projects without misleading Dashboard instructions.
+    const v4 = path.join(home, "Flappy4");
+    for (const folder of ["assets/scripts", "settings/v2/packages"]) mkdirSync(path.join(v4, folder), { recursive: true });
+    writeFileSync(path.join(v4, "package.json"), JSON.stringify({ name: "flappy4", creator: { version: "4.0.0" } }));
+    writeFileSync(path.join(v4, "settings/v2/packages/project.json"), "{}");
+    writeFileSync(path.join(v4, "ohmygame.json"), "{}");
+    const st4 = await client(v4).run("cocos_creator_status", {});
+    expect(st4.text).toContain("This project uses Cocos 4.0.0 (package.json creator.version); cocos-creator is for Cocos Creator 3.x projects.");
+    expect(st4.data).toMatchObject({ needs: "4.0.0", unsupported: true });
+    await expect(client(v4).run("cocos_creator_build", {})).rejects.toMatchObject({
+      body: { message: "This project uses Cocos 4.0.0 (package.json creator.version), while the cocos-creator plugin is for Cocos Creator 3.x projects." },
+    });
+    // With only cocos-creator installed, previewing a 4.0.0 project explains the version mismatch.
+    await expect(client(v4).run("preview", {})).rejects.toMatchObject({
+      body: { code: "invalid_input", message: 'package.json\'s creator.version is "4.0.0", which doesn\'t match any installed plugin (cocos-creator expects 3.*).' },
+    });
+
+    // Install a sibling `cocos` (4.x CLI) plugin that sorts alphabetically BEFORE `cocos-creator`.
+    const cliPlugin = path.join(home, "cocos-cli-plugin");
+    writePlugin(
+      cliPlugin,
+      {
+        name: "cocos",
+        displayName: "Cocos CLI",
+        version: "0.1.0",
+        description: "Cocos 4.x CLI",
+        categories: ["engine"],
+        web: {
+          when: "settings/v2/packages/project.json",
+          match: { file: "package.json", json: "creator.version", prefix: ["4."] },
+          build: "export",
+          folder: ".ohmygame/build/web",
+        },
+        entries: "./entries.mjs",
+      },
+      `export default [{
+        name: "export",
+        summary: "Export 4.x web build",
+        risk: "write",
+        scope: "project",
+        async run(_input, host) {
+          await host.write(".ohmygame/build/web/index.html", "<!doctype html><title>Cocos 4 CLI game</title>");
+          return "Built 4.x web";
+        }
+      }];`,
+    );
+    await client().run("plugin_add", { source: cliPlugin }, { yes: true });
+
+    // Both plugins installed: 3.8.6 still previews with `cocos-creator`, while 4.0.0 previews with `cocos`.
+    const served3 = (await client(project).run("preview", {})).data as { url: string };
+    expect(await (await fetch(served3.url)).text()).toContain("<title>Cocos game</title>");
+    const served4 = (await client(v4).run("preview", {})).data as { url: string };
+    expect(await (await fetch(served4.url)).text()).toContain("<title>Cocos 4 CLI game</title>");
+
+    // Even against an older coarse `cocos-creator` manifest (without `web.match`), specific `web.match` wins on 4.x while 3.x falls back to `cocos-creator`.
+    const installedCreatorManifestPath = path.join(home, "plugins", "cocos-creator", "omg-plugin.json");
+    const savedCreatorManifest = readFileSync(installedCreatorManifestPath, "utf8");
+    const coarseCreatorManifest = JSON.parse(savedCreatorManifest);
+    delete coarseCreatorManifest.web.match;
+    writeFileSync(installedCreatorManifestPath, JSON.stringify(coarseCreatorManifest));
+    rmSync(path.join(v4, ".ohmygame/build/web"), { recursive: true, force: true });
+    rmSync(path.join(project, ".ohmygame/build/web"), { recursive: true, force: true });
+    expect(await (await fetch(((await client(v4).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Cocos 4 CLI game</title>");
+    expect(await (await fetch(((await client(project).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Cocos game</title>");
+    writeFileSync(installedCreatorManifestPath, savedCreatorManifest);
+
+    // Unmatched or missing `creator.version` fails with a message naming both plugins and expected prefixes.
+    const unmatched = path.join(home, "FlappyLegacy");
+    mkdirSync(path.join(unmatched, "settings/v2/packages"), { recursive: true });
+    writeFileSync(path.join(unmatched, "settings/v2/packages/project.json"), "{}");
+    writeFileSync(path.join(unmatched, "package.json"), JSON.stringify({ name: "legacy", creator: { version: "2.4.13" } }));
+    writeFileSync(path.join(unmatched, "ohmygame.json"), "{}");
+    await expect(client(unmatched).run("preview", {})).rejects.toMatchObject({
+      body: {
+        code: "invalid_input",
+        message: 'package.json\'s creator.version is "2.4.13", which doesn\'t match any installed plugin (cocos expects 4.*; cocos-creator expects 3.*).',
+      },
+    });
+    writeFileSync(path.join(unmatched, "package.json"), JSON.stringify({ name: "legacy" }));
+    await expect(client(unmatched).run("preview", {})).rejects.toMatchObject({
+      body: {
+        code: "invalid_input",
+        message: "package.json's creator.version is missing (cocos expects 4.*; cocos-creator expects 3.*).",
+      },
+    });
+
+    // When two plugins match at the same specificity (including plain text line-prefix `web.match`), starring in ohmygame.json wins and disabling skips.
+    for (const [slug, title] of [["alpha-eng", "Alpha Engine"], ["zeta-eng", "Zeta Engine"]] as const) {
+      const dir = path.join(home, slug);
+      writePlugin(
+        dir,
+        {
+          name: slug,
+          version: "0.1.0",
+          description: title,
+          categories: ["engine"],
+          web: { when: "engine.cfg", match: { prefix: "format=2" }, build: "export", folder: ".ohmygame/build/web" },
+          entries: "./entries.mjs",
+        },
+        `export default [{ name: "export", summary: "Export", risk: "write", scope: "project", async run(_i, host) { await host.write(".ohmygame/build/web/index.html", "<!doctype html><title>${title}</title>"); return "ok"; } }];`,
+      );
+      await client().run("plugin_add", { source: dir }, { yes: true });
+    }
+    const customProj = path.join(home, "CustomGame");
+    mkdirSync(customProj, { recursive: true });
+    writeFileSync(path.join(customProj, "ohmygame.json"), "{}");
+    writeFileSync(path.join(customProj, "engine.cfg"), "# header\nformat=2\n");
+    // Unstarred: alphabetical `alpha-eng` wins; starring `zeta-eng` switches to `zeta-eng`; disabling `zeta-eng` falls back to `alpha-eng`.
+    expect(await (await fetch(((await client(customProj).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Alpha Engine</title>");
+    await client(customProj).run("plugin_star", { name: "zeta-eng" });
+    rmSync(path.join(customProj, ".ohmygame/build/web"), { recursive: true, force: true });
+    expect(await (await fetch(((await client(customProj).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Zeta Engine</title>");
+    await client().run("plugin_enable", { name: "zeta-eng", enabled: false });
+    rmSync(path.join(customProj, ".ohmygame/build/web"), { recursive: true, force: true });
+    expect(await (await fetch(((await client(customProj).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Alpha Engine</title>");
+
+    // Invalid `web.match` declarations are rejected at manifest load time.
+    for (const badMatch of [
+      { prefix: "" },
+      { prefix: [] },
+      { file: "../outside.json", prefix: "3." },
+      { file: "package.json", json: "creator..version", prefix: "3." },
+    ]) {
+      const badDir = path.join(home, "bad-web-match");
+      writePlugin(badDir, {
+        name: "bad-web",
+        version: "0.1.0",
+        description: "Bad web match",
+        web: { when: "project.godot", match: badMatch, build: "export", folder: ".ohmygame/build/web" },
+        entries: "./entries.mjs",
+      });
+      await expect(readManifest(badDir)).rejects.toThrow('"web.match"');
+    }
+  });
 });
 
 describe("the Unreal plugin", () => {
