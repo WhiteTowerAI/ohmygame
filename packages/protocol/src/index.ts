@@ -353,12 +353,13 @@ export function billingMoney(amount: number, currency = "USD"): string {
 }
 
 /** Cloud returns one current plan bucket and one bucket per additional grant.
- * Available amounts already exclude reservations. Only the plan bucket resets. */
+ * Available amounts already exclude reservations. Only the plan bucket resets.
+ * A stale projection is useful for diagnostics but cannot establish spendable funds. */
 export function usdQuotas(quotas?: AccountQuotas) {
   let included: { totalUsd: number; usedUsd: number; reservedUsd: number; remainingUsd: number; resetsAt: string | null } | undefined;
   let creditUsd = 0;
   let promotionalUsd = 0;
-  for (const bucket of quotas?.buckets ?? []) {
+  for (const bucket of quotas?.stale ? [] : quotas?.buckets ?? []) {
     if (bucket.unit !== "usd_quota") continue;
     const perUsd = bucket.units_per_usd || 500_000;
     const remainingUsd = Math.max(0, bucket.remaining_usd ?? bucket.available / perUsd);

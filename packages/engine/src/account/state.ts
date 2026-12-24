@@ -59,7 +59,7 @@ export class AccountState {
 
   cachedQuotas(): AccountQuotas | undefined {
     const key = this.#scopeKey();
-    return key && this.#quotas?.key === key ? this.#quotas.data : undefined;
+    return key && this.#quotas?.key === key && Date.now() - this.#quotas.at < QUOTAS_FRESH_MS ? this.#quotas.data : undefined;
   }
 
   /** Returns the active USD included quota bucket from the cached snapshot, if any. */
@@ -157,14 +157,24 @@ export class AccountState {
         next: "omg account login",
       });
     }
-    if (!options.fresh && this.#quotas?.key === key && Date.now() - this.#quotas.at < QUOTAS_FRESH_MS) {
-      return this.#quotas.data;
-    }
+    const cached = !options.fresh && this.cachedQuotas();
+    if (cached) return cached;
     const generation = this.#generation;
     if (options.fresh || this.#readingQuotas?.key !== key || this.#readingQuotas.generation !== generation) {
       const seq = ++this.#quotasReqSeq;
       const promise = this.#cloud
         .quotas({ refresh: Boolean(options.fresh) })
+        .catch((error: unknown) => {
+          // Only a failed shared read invalidates the snapshot. A cancelled waiter or a late failure cannot clear a newer read.
+          if (this.#readingQuotas?.promise === promise && this.#scopeKey() === key) {
+            this.#quotasCommitSeq = seq;
+            if (this.#quotas?.key === key) {
+              this.#quotas = undefined;
+              this.#publish?.("account.quotas.changed", { quotas: null });
+            }
+          }
+          throw error;
+        })
         .then((data) => this.#commitQuotas(key, generation, seq, data))
         .finally(() => {
           if (this.#readingQuotas?.promise === promise) this.#readingQuotas = undefined;

@@ -24,16 +24,21 @@ function formatIsoDate(iso: string | null | undefined): string | undefined {
 
 function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefined, dashboardUrl: string): string {
   const { current, payment_issue: paymentIssue, paused, state } = billing;
+  if (billing.account_status === "suspended") return `Account suspended. Manage at ${dashboardUrl}/billing.`;
+  if (billing.fulfillment?.state === "failed") {
+    return "Subscription sync failed. Check payment with `omg account reconcile` before trying another checkout.";
+  }
+  if (state === "activating") {
+    return "Activating your subscription. Refresh in a moment.";
+  }
   const { included, creditUsd, promotionalUsd } = usdQuotas(quotas);
   const extras = [
     ...(promotionalUsd > 0 ? [`${money(promotionalUsd)} promotional credit`] : []),
     ...(creditUsd > 0 ? [`${money(creditUsd)} credit`] : []),
   ];
-  if (billing.fulfillment?.state === "failed") {
-    return "Subscription sync failed. Check payment with `omg account reconcile` before trying another checkout.";
-  }
   if (current) {
     const parts = [current.plan_name];
+    if (!quotas || quotas.stale) parts.push("Balance unavailable");
     if (included) parts.push(`${money(included.remainingUsd)} of ${money(included.totalUsd)} left`);
     parts.push(...extras);
     const renewDate = formatIsoDate(current.period.renews_at);
@@ -51,12 +56,8 @@ function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefi
     if (current.managed_by === "admin") return `${parts.join(" · ")}.`;
     return `${parts.join(" · ")}. Manage at ${dashboardUrl}/billing.`;
   }
-  if (state === "activating") {
-    return "Activating your subscription. Refresh in a moment.";
-  }
   if (paymentIssue) return `${paymentIssue.plan_name} needs payment (${paymentIssue.status}). Manage at ${dashboardUrl}/billing.`;
   if (paused) return `${paused.plan_name} is paused. Manage at ${dashboardUrl}/billing.`;
-  if (billing.account_status === "suspended") return `Account suspended. Manage at ${dashboardUrl}/billing.`;
   const balance = extras.length ? ` Activate a plan to use your ${extras.join(" and ")}.` : "";
   return `Not subscribed.${balance} View plans at ${dashboardUrl}/plans.`;
 }
@@ -70,6 +71,9 @@ interface GatewayEntriesOptions {
 
 export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
   const { cloud, accountState, relayCatalog, openBrowser } = options;
+
+  // Quota outages must not obscure a successful billing operation or reuse a previous plan's balance.
+  const readQuotas = (signal: AbortSignal, fresh: boolean) => accountState.getQuotas({ fresh, signal }).catch(() => undefined);
 
   const subscriptionPayload = (billing: AccountBilling, quotas: AccountQuotas | undefined) => {
     const dashboardUrl = cloud.accountUrl();
@@ -100,7 +104,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
       async run(input, context) {
         const fresh = Boolean(input.refresh);
         const billing = await accountState.getBilling({ fresh, signal: context.signal, notifyCatalogStale: !fresh });
-        const quotas = await accountState.getQuotas({ fresh, signal: context.signal }).catch(() => accountState.cachedQuotas());
+        const quotas = await readQuotas(context.signal, fresh);
         if (fresh) {
           await relayCatalog.refresh({ force: true, signal: context.signal }).catch(() => {});
         } else {
@@ -129,7 +133,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
       }),
       async run(input, context) {
         const billing = await accountState.reconcile(input.sessionId, { signal: context.signal, notifyCatalogStale: false });
-        const quotas = await accountState.getQuotas({ fresh: true, signal: context.signal }).catch(() => accountState.cachedQuotas());
+        const quotas = await readQuotas(context.signal, true);
         const snap = relayCatalog.snapshot();
         const catalogRevisionChanged = Boolean(billing.catalog_revision && billing.catalog_revision !== snap.revision);
         const planChanged = (billing.current?.plan_key ?? null) !== (snap.currentPlanKey ?? null);
@@ -270,7 +274,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
           notifyCatalogStale: false,
         });
         await relayCatalog.refresh({ force: true, signal: context.signal }).catch(() => {});
-        const quotas = await accountState.getQuotas({ fresh: true, signal: context.signal }).catch(() => accountState.cachedQuotas());
+        const quotas = await readQuotas(context.signal, true);
         return subscriptionPayload(billing, quotas);
       },
     }),
@@ -309,7 +313,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
         const [usage, billing, quotas] = await Promise.all([
           cloud.usage({ page, days: input.days, source: input.source, signal: context.signal }),
           page === 1 ? accountState.getBilling({ fresh, signal: context.signal, notifyCatalogStale: !fresh }).catch(() => undefined) : Promise.resolve(undefined),
-          page === 1 ? accountState.getQuotas({ fresh, signal: context.signal }).catch(() => undefined) : Promise.resolve(undefined),
+          page === 1 ? readQuotas(context.signal, fresh) : Promise.resolve(undefined),
         ]);
         if (fresh) await relayCatalog.refresh({ force: true, signal: context.signal }).catch(() => {});
         const dashboardUrl = cloud.accountUrl();
