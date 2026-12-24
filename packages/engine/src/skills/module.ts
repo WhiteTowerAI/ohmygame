@@ -478,9 +478,9 @@ export function skillsModule(): EngineModule {
           const url = marketUrl(config.get("skills.url").value);
           if (!url) return { text: "The Skills market is turned off (skills.url is off).", data: { off: true } };
           const read = await readMarket(home, url, input.refresh ?? false);
-          // Pictures only from the market's own host, as its archives.
+          // Pictures and optional README docs only from the market's own host, as its archives.
           const origin = new URL(url).origin;
-          const picture = (file: string | undefined) => {
+          const sameOrigin = (file: string | undefined) => {
             if (!file) return undefined;
             try {
               const address = new URL(file, read.from);
@@ -489,13 +489,14 @@ export function skillsModule(): EngineModule {
               return undefined;
             }
           };
-          const pictures = <T extends { cover?: string; motion?: string }>(item: T): T => {
-            const { cover, motion, ...rest } = item;
-            const still = picture(cover);
-            const moving = picture(motion);
-            return { ...rest, ...(still ? { cover: still } : {}), ...(moving ? { motion: moving } : {}) } as T;
+          const resolveAssets = <T extends { cover?: string; motion?: string; readme?: string }>(item: T): T => {
+            const { cover, motion, readme, ...rest } = item;
+            const still = sameOrigin(cover);
+            const moving = sameOrigin(motion);
+            const doc = sameOrigin(readme);
+            return { ...rest, ...(still ? { cover: still } : {}), ...(moving ? { motion: moving } : {}), ...(doc ? { readme: doc } : {}) } as T;
           };
-          const index: MarketIndex = { ...read.index, collections: read.index.collections.map(pictures), skills: read.index.skills.map(pictures) };
+          const index: MarketIndex = { ...read.index, collections: read.index.collections.map(resolveAssets), skills: read.index.skills.map(resolveAssets) };
           const installed = installedIds(home);
           const lines = index.skills.map((skill) => `${skill.id}${installed.has(skill.id) ? " (installed)" : ""}  ${skill.description}`);
           const note = read.saved ? [`The market can't be reached (${read.problem}); this is the one read last.`] : [];
@@ -537,11 +538,38 @@ export function skillsModule(): EngineModule {
           const text = bytes.length <= MAX_SHOWN && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
           const mime = text === undefined && bytes.length <= MAX_IMAGE_SHOWN ? imageMime(bytes) : undefined;
           const image = mime ? `data:${mime};base64,${bytes.toString("base64")}` : undefined;
+          let readme: string | undefined;
+          let readmeFile: string | undefined;
+          if (!input.file) {
+            const candidate = files.find((each) => !each.includes("/") && each.toLowerCase() === "readme.md");
+            if (candidate) {
+              try {
+                const candidateReal = realpathSync(path.join(skill.folder, candidate));
+                if (isWithinPath(folderReal, candidateReal)) {
+                  const readmeBytes = readFileSync(candidateReal);
+                  if (readmeBytes.length <= MAX_SHOWN && !readmeBytes.includes(0)) {
+                    readme = readmeBytes.toString("utf8");
+                    readmeFile = candidate;
+                  }
+                }
+              } catch {
+                // Ignore unreadable README.
+              }
+            }
+          }
           const stats = folderStats(skill.folder);
           const detailed = { ...withRecords(project, cachedVersions())(skill), size: stats.size, scripts: stats.scripts };
           return {
             text: text ?? `${file}: ${bytes.length} bytes, not text`,
-            data: { skill: detailed, file, size: bytes.length, ...(text !== undefined ? { text } : {}), ...(image ? { image } : {}), files },
+            data: {
+              skill: detailed,
+              file,
+              size: bytes.length,
+              ...(text !== undefined ? { text } : {}),
+              ...(image ? { image } : {}),
+              ...(readme !== undefined && readmeFile ? { readme, readmeFile } : {}),
+              files,
+            },
           };
         },
       }),
