@@ -237,6 +237,7 @@ export function Switch({
   label,
   disabled,
   size = "md",
+  "aria-describedby": describedBy,
 }: {
   ref?: Ref<HTMLButtonElement>;
   checked: boolean;
@@ -244,6 +245,7 @@ export function Switch({
   label: string;
   disabled?: boolean;
   size?: "sm" | "md";
+  "aria-describedby"?: string;
 }) {
   return (
     <button
@@ -252,6 +254,7 @@ export function Switch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      aria-describedby={describedBy}
       disabled={disabled}
       className={`ui-switch ui-switch-${size}${checked ? " is-on" : ""}`}
       onClick={() => onChange(!checked)}
@@ -299,6 +302,8 @@ export function Slider({
 export interface SelectOption<T extends string> {
   value: T;
   label: ReactNode;
+  /** Optional shorter label shown on the closed trigger button while the dropdown keeps `label`. */
+  display?: ReactNode;
   description?: ReactNode;
   icon?: ReactNode;
   disabled?: boolean;
@@ -413,6 +418,7 @@ export function Select<T extends string>({
   size = "md",
   id,
   disabled = false,
+  "aria-describedby": describedBy,
 }: {
   value?: T;
   options: readonly SelectOption<T>[];
@@ -422,6 +428,7 @@ export function Select<T extends string>({
   size?: "sm" | "md";
   id?: string;
   disabled?: boolean;
+  "aria-describedby"?: string;
 }) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -448,7 +455,7 @@ export function Select<T extends string>({
         role="combobox"
         className={`ui-select ui-select-${size}`}
         aria-label={label}
-        aria-describedby={`${listId}-value`}
+        aria-describedby={describedBy ? `${listId}-value ${describedBy}` : `${listId}-value`}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-controls={open && options.length ? listId : undefined}
@@ -471,7 +478,7 @@ export function Select<T extends string>({
           id={`${listId}-value`}
           className={current ? "ui-select-value" : "ui-select-placeholder"}
         >
-          {current?.label ?? placeholder}
+          {current ? (current.display ?? current.label) : placeholder}
         </span>
         <ChevronDown size="sm" className="ui-select-caret" />
       </button>

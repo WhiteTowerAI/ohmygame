@@ -2,10 +2,12 @@
 // (`omg mcp-server auth` / `auth-complete`). Both reuse the engine's proxy (`netFetch`) and process helper.
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
+import { withAbort } from "../account/module.ts";
 import { EngineError } from "../core/errors.ts";
 import { listenHttp } from "../core/listen.ts";
 import { netFetch } from "../core/network.ts";
-import { killProgram, spawnProgram } from "../core/process.ts";
+import { killProcessTree, spawnProgram } from "../core/process.ts";
+import { redactSecrets as redactCoreSecrets } from "../core/redact.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
 import type { McpForAgent } from "./module.ts";
 
@@ -24,13 +26,9 @@ export interface McpProbeResult {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-/** Removes any configured secret values (and trims length) before returning diagnostic text. */
+/** Removes any configured secret values and credential patterns before returning diagnostic text. */
 function redactSecrets(text: string, secrets: readonly string[]): string {
-  let clean = text.replace(/\r?\n+/g, " ").trim();
-  for (const secret of secrets) {
-    if (secret && secret.length >= 4) clean = clean.split(secret).join("***");
-  }
-  return clean.slice(0, 240);
+  return redactCoreSecrets(text.replace(/\r?\n+/g, " ").trim(), { known: secrets, replacement: "***", minKnownLength: 4 }).slice(0, 240);
 }
 
 /** Parses one JSON-RPC message (object) and returns result/error if it matches `id`. */
@@ -195,11 +193,14 @@ async function probeHttp(url: string, headers: Record<string, string>, signal: A
 
 async function probeStdio(command: string, args: string[], env: Record<string, string>, signal: AbortSignal): Promise<McpProbeResult> {
   const secrets = Object.values(env).filter(Boolean);
-  const child = spawnProgram(command, args, { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+  const detached = process.platform !== "win32";
+  const child = spawnProgram(command, args, { env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"], detached });
   let buffer = "";
+  let ended: Error | undefined;
   const waiters = new Map<number, { resolve: (value: { result?: Record<string, unknown>; error?: string }) => void; reject: (cause: Error) => void }>();
   const failAll = (cause: Error) => {
-    for (const waiter of waiters.values()) waiter.reject(cause);
+    if (!ended) ended = cause;
+    for (const waiter of waiters.values()) waiter.reject(ended);
     waiters.clear();
   };
   child.stdin?.on("error", () => {
@@ -226,15 +227,28 @@ async function probeStdio(command: string, args: string[], env: Record<string, s
       }
     }
   });
-  child.on("error", (cause) => failAll(cause));
-  child.on("exit", (code) => failAll(new Error(`Process exited with code ${code ?? 1}.`)));
+  const onExit = (code: number | null, sig: NodeJS.Signals | null) =>
+    failAll(new Error(sig ? `Process exited with signal ${sig}.` : `Process exited with code ${code ?? 1}.`));
+  child.once("error", (cause) => failAll(cause));
+  child.once("exit", onExit);
+  child.once("close", onExit);
 
   const ask = (id: number, method: string, params: Record<string, unknown>): Promise<{ result?: Record<string, unknown>; error?: string }> =>
     new Promise((resolve, reject) => {
+      if (signal.aborted) return reject(new Error("Aborted."));
+      if (ended) return reject(ended);
+      if (child.exitCode !== null || child.signalCode !== null) {
+        return reject(new Error(child.signalCode ? `Process exited with signal ${child.signalCode}.` : `Process exited with code ${child.exitCode ?? 1}.`));
+      }
+      if (!child.stdin || child.stdin.destroyed || !child.stdin.writable) {
+        return reject(new Error("Process stdin is closed."));
+      }
       const timer = setTimeout(() => {
         waiters.delete(id);
+        signal.removeEventListener("abort", onAbort);
         reject(new Error("Timed out after 15 s."));
       }, TIMEOUT_MS);
+      timer.unref();
       const onAbort = () => {
         clearTimeout(timer);
         waiters.delete(id);
@@ -253,20 +267,13 @@ async function probeStdio(command: string, args: string[], env: Record<string, s
           reject(cause);
         },
       });
-      if (!child.stdin || child.stdin.destroyed) {
-        waiters.delete(id);
-        clearTimeout(timer);
-        signal.removeEventListener("abort", onAbort);
-        reject(new Error("Process stdin is closed."));
-        return;
-      }
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     });
 
   try {
     const init = await ask(1, "initialize", INIT_PARAMS);
     if (init.error) return { status: "failed", toolCount: 0, error: redactSecrets(init.error, secrets) };
-    if (child.stdin && !child.stdin.destroyed) child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
+    if (child.stdin && !child.stdin.destroyed && child.stdin.writable) child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized", params: {} })}\n`);
     const listed = await ask(2, "tools/list", {});
     if (listed.error) return { status: "failed", toolCount: 0, error: redactSecrets(listed.error, secrets) };
     if (!Array.isArray(listed.result?.tools)) return { status: "failed", toolCount: 0, error: "tools/list did not return a valid MCP tool list." };
@@ -275,7 +282,10 @@ async function probeStdio(command: string, args: string[], env: Record<string, s
   } catch (cause) {
     return { status: "failed", toolCount: 0, error: redactSecrets(cause instanceof Error ? cause.message : String(cause), secrets) };
   } finally {
-    await killProgram(child).catch(() => {});
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    await killProcessTree(child, { detached, graceMs: 1_500 }).catch(() => {});
   }
 }
 
@@ -293,6 +303,7 @@ interface PendingAuth {
   timer: NodeJS.Timeout;
   abort: AbortController;
   completed?: boolean;
+  exchangePromise?: Promise<void>;
   error?: string;
   onAuthorized: (accessToken: string) => void;
 }
@@ -371,7 +382,8 @@ async function discoverOAuth(
     const meta = await fetchJson(candidate, signal);
     if (!meta) continue;
     if (isSafeOAuthUrl(meta.resource)) resource = meta.resource;
-    if (Array.isArray(meta.authorization_servers) && isSafeOAuthUrl(meta.authorization_servers[0])) authServerOrigin = meta.authorization_servers[0].replace(/\/+$/, "");
+    const authServer = Array.isArray(meta.authorization_servers) ? meta.authorization_servers.find(isSafeOAuthUrl) : undefined;
+    if (authServer) authServerOrigin = authServer.replace(/\/+$/, "");
     if (!scope && Array.isArray(meta.scopes_supported)) {
       const scopes = meta.scopes_supported.filter((each): each is string => typeof each === "string" && each.length > 0);
       if (scopes.length) scope = scopes.join(" ");
@@ -429,6 +441,14 @@ async function exchangeCode(pending: PendingAuth, code: string, signal: AbortSig
 /** Manages in-flight OAuth 2.1 PKCE authorizations for HTTP MCP connections. */
 export class McpOAuth {
   readonly #pending = new Map<string, PendingAuth>();
+  readonly #gen = new Map<string, number>();
+  #stopped = false;
+
+  #bump(name: string): number {
+    const next = (this.#gen.get(name) ?? 0) + 1;
+    this.#gen.set(name, next);
+    return next;
+  }
 
   #drop(name: string, expectedId?: string): void {
     const old = this.#pending.get(name);
@@ -441,12 +461,18 @@ export class McpOAuth {
   }
 
   cancel(name: string): void {
+    this.#bump(name);
     this.#drop(name);
   }
 
   async start(name: string, url: string, onAuthorized: (accessToken: string) => void, signal: AbortSignal): Promise<{ authorizationUrl: string; redirectUri: string }> {
+    if (this.#stopped) throw new EngineError("cancelled", "Authorization was cancelled.");
+    const gen = this.#bump(name);
     this.#drop(name);
     const meta = await discoverOAuth(url, signal);
+    if (this.#stopped || this.#gen.get(name) !== gen || signal.aborted) {
+      throw new EngineError("cancelled", "Authorization was superseded or cancelled.");
+    }
     const attemptId = randomBytes(12).toString("hex");
     const state = randomBytes(16).toString("hex");
     const verifier = b64url(randomBytes(32));
@@ -454,7 +480,14 @@ export class McpOAuth {
     const abort = new AbortController();
 
     const server = createServer((req, res) => {
-      const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      let reqUrl: URL;
+      try {
+        reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
+      } catch {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
       if (reqUrl.pathname !== "/callback") {
         res.writeHead(404);
         res.end();
@@ -466,16 +499,31 @@ export class McpOAuth {
         res.end("<!doctype html><title>OhMyGame</title><p>Authorization is no longer active. Return to OhMyGame and try again.</p>");
         return;
       }
+      if (active.completed) {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><title>OhMyGame</title><p>Authorization complete. You can close this tab and return to OhMyGame.</p>");
+        return;
+      }
+      if (active.exchangePromise) {
+        res.writeHead(409, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><title>OhMyGame</title><p>Authorization is already being completed. Return to OhMyGame.</p>");
+        return;
+      }
       const returnedState = reqUrl.searchParams.get("state");
       const code = reqUrl.searchParams.get("code");
       const error = reqUrl.searchParams.get("error_description") ?? reqUrl.searchParams.get("error");
-      if (error || !code || returnedState !== active.state) {
+      if (returnedState !== active.state) {
+        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><title>OhMyGame</title><p>Invalid authorization state. Return to OhMyGame and try again.</p>");
+        return;
+      }
+      if (error || !code) {
         active.error = error ?? "Invalid OAuth callback.";
         res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
         res.end("<!doctype html><title>OhMyGame</title><p>Authorization failed. You can close this tab and try again in OhMyGame.</p>");
         return;
       }
-      void exchangeCode(active, code, active.abort.signal)
+      active.exchangePromise = exchangeCode(active, code, active.abort.signal)
         .then((token) => {
           if (this.#pending.get(name) !== active || active.abort.signal.aborted) {
             res.writeHead(409, { "Content-Type": "text/html; charset=utf-8" });
@@ -490,9 +538,12 @@ export class McpOAuth {
           server.close();
         })
         .catch((cause) => {
-          if (this.#pending.get(name) === active) active.error = cause instanceof Error ? cause.message : String(cause);
+          if (this.#pending.get(name) === active && !active.abort.signal.aborted) active.error = cause instanceof Error ? cause.message : String(cause);
           res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
           res.end("<!doctype html><title>OhMyGame</title><p>Could not complete authorization. Return to OhMyGame for details.</p>");
+        })
+        .finally(() => {
+          active.exchangePromise = undefined;
         });
     });
 
@@ -500,6 +551,9 @@ export class McpOAuth {
     const redirectUri = `http://127.0.0.1:${port}/callback`;
     let clientId = "ohmygame";
     try {
+      if (this.#stopped || this.#gen.get(name) !== gen || signal.aborted) {
+        throw new EngineError("cancelled", "Authorization was superseded or cancelled.");
+      }
       if (meta.registrationEndpoint) {
         const reg = await netFetch(meta.registrationEndpoint, {
           method: "POST",
@@ -519,14 +573,14 @@ export class McpOAuth {
           if (typeof body.client_id === "string" && body.client_id) clientId = body.client_id;
         }
       }
-      signal.throwIfAborted();
+      if (this.#stopped || this.#gen.get(name) !== gen || signal.aborted) {
+        throw new EngineError("cancelled", "Authorization was superseded or cancelled.");
+      }
     } catch (cause) {
       server.close();
       throw cause;
     }
 
-    // Replace any overlapping attempt that registered while we awaited discovery/registration.
-    this.#drop(name);
     const timer = setTimeout(() => this.#drop(name, attemptId), AUTH_TTL_MS);
     timer.unref();
     const pending: PendingAuth = {
@@ -561,9 +615,15 @@ export class McpOAuth {
   async complete(name: string, callback: string | undefined, signal: AbortSignal): Promise<void> {
     const pending = this.#pending.get(name);
     if (!pending) throw new EngineError("invalid_input", "No pending authorization for this connection. Start authorization again.");
+    if (pending.exchangePromise) {
+      await withAbort(pending.exchangePromise, signal);
+    }
     if (pending.completed) {
       this.#drop(name, pending.id);
       return;
+    }
+    if (this.#pending.get(name) !== pending || pending.abort.signal.aborted) {
+      throw new EngineError("conflict", "Authorization was superseded or cancelled.");
     }
     if (!callback?.trim()) {
       if (pending.error) throw new EngineError("failed", pending.error);
@@ -581,15 +641,36 @@ export class McpOAuth {
     const state = parsed.searchParams.get("state");
     if (!code) throw new EngineError("invalid_input", "The callback URL has no authorization code.");
     if (state !== pending.state) throw new EngineError("invalid_input", "The callback state does not match. Start authorization again.");
-    const token = await exchangeCode(pending, code, signal);
-    if (this.#pending.get(name) !== pending || pending.abort.signal.aborted) {
-      throw new EngineError("conflict", "Authorization was superseded or cancelled.");
-    }
-    pending.onAuthorized(token);
-    this.#drop(name, pending.id);
+    let exchangeError: unknown;
+    const work = (async () => {
+      try {
+        const token = await exchangeCode(pending, code, signal);
+        if (this.#pending.get(name) !== pending || pending.abort.signal.aborted) {
+          throw new EngineError("conflict", "Authorization was superseded or cancelled.");
+        }
+        pending.onAuthorized(token);
+        pending.completed = true;
+        pending.error = undefined;
+        this.#drop(name, pending.id);
+      } catch (cause) {
+        exchangeError = cause;
+        if (this.#pending.get(name) === pending && !(signal.aborted && !pending.abort.signal.aborted)) {
+          pending.error = cause instanceof Error ? cause.message : String(cause);
+        }
+      }
+    })().finally(() => {
+      pending.exchangePromise = undefined;
+    });
+    pending.exchangePromise = work;
+    await work;
+    if (exchangeError) throw exchangeError;
   }
 
   stop(): void {
-    for (const name of this.#pending.keys()) this.#drop(name);
+    this.#stopped = true;
+    for (const name of this.#pending.keys()) {
+      this.#bump(name);
+      this.#drop(name);
+    }
   }
 }

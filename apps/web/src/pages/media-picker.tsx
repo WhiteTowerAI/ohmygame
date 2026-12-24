@@ -3,12 +3,14 @@
 // for a file from this computer. The publish cover, the project icon, the canvas's "From assets" and the chat's
 // pictures all pick through it.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fileUrl, projectClient, upload } from "../engine.ts";
+import { fileUrl, fileVersion, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Check, Search, Upload } from "../icons.ts";
 import { GameIcon } from "../game-icon.tsx";
+import { useMediaThumbnail } from "../media-thumbnails.ts";
 import { useProjects } from "../shell.tsx";
 import { Button, CategoryMark, Dialog, Empty, Loading, MediaTile, SearchInput, Select, Tabs } from "../ui/index.ts";
+import { LARGE_MODEL_BYTES, ModelStill, viewable } from "./model-view.tsx";
 
 type Kind = "image" | "audio" | "video" | "model";
 const KINDS: readonly Kind[] = ["image", "audio", "video", "model"];
@@ -31,12 +33,53 @@ interface Asset {
 const IMPORTED = ".ohmygame/media/imported";
 
 /** The path in `root` of what was picked: as it is when it is there, else a copy brought in. */
-export async function intoProject(root: string, item: Picked | File): Promise<string> {
-  if (!(item instanceof File) && item.root === root) return item.path;
-  const name = item instanceof File ? item.name : item.path.slice(item.path.lastIndexOf("/") + 1);
-  const from = item instanceof File ? await upload(item, item.name) : `${item.root}/${item.path}`;
+export async function intoProject(root: string, item: Picked | File | { path: string; name: string }): Promise<string> {
+  if (!(item instanceof File) && "root" in item && item.root === root) return item.path;
+  const name = item instanceof File ? item.name : "name" in item ? item.name : item.path.slice(item.path.lastIndexOf("/") + 1);
+  const from = item instanceof File ? await upload(item, item.name) : "root" in item ? `${item.root}/${item.path}` : item.path;
   const result = await projectClient(root).run("file_new", { path: `${IMPORTED}/${name}`, from, free: true });
   return (result.data as { path: string }).path;
+}
+
+/** One picker tile with bounded image/video WebP thumbnails and cached 3D stills. */
+function PickerTile({
+  root,
+  asset,
+  selected,
+  multiple,
+  onClick,
+}: {
+  root: string;
+  asset: Asset;
+  selected: boolean;
+  multiple: boolean;
+  onClick: () => void;
+}) {
+  const tileRef = useRef<HTMLButtonElement>(null);
+  const version = fileVersion(asset);
+  const url = fileUrl(root, asset.path, version);
+  const thumbKind = asset.kind === "video" ? "video" : "image";
+  const wantsThumb = asset.kind === "image" || asset.kind === "video";
+  const thumb = useMediaThumbnail(tileRef, wantsThumb ? url : undefined, thumbKind, {
+    bytes: asset.kind === "image" ? asset.size : undefined,
+    rootMargin: "160px",
+    trackExit: true,
+  });
+  return (
+    <MediaTile
+      ref={tileRef}
+      src={wantsThumb ? thumb.src : undefined}
+      preview={asset.kind === "model" && viewable(asset.path) && asset.size <= LARGE_MODEL_BYTES ? <ModelStill url={url} version={version ?? asset.modifiedAt} /> : undefined}
+      category={asset.kind}
+      name={asset.path.slice(asset.path.lastIndexOf("/") + 1)}
+      title={asset.path}
+      meta={asset.path.includes("/") ? asset.path.slice(0, asset.path.lastIndexOf("/")) : undefined}
+      ratio="1 / 1"
+      selected={selected}
+      badge={multiple && selected ? <Check size="xs" /> : undefined}
+      onClick={onClick}
+    />
+  );
 }
 
 export function MediaPicker({
@@ -137,9 +180,9 @@ export function MediaPicker({
               tabs={[{ value: "all" as const, label: t("assets.kind.all") }, ...present.map((each) => ({ value: each, label: t(`assets.kind.${each}`), icon: <CategoryMark category={each} /> }))]}
             />
           ) : null}
-          <span className="library-filter-spacer" />
+          {present.length > 1 ? <span className="library-filter-spacer" /> : null}
           {others.length > 1 ? (
-            <Select size="sm" label={t("mediaPicker.project")} value={shown} onChange={setShown} options={others.map((project) => ({ value: project.root, label: project.root === root ? t("mediaPicker.thisProject", { name: project.name }) : project.name }))} />
+            <Select size="sm" label={t("mediaPicker.project")} value={shown} onChange={setShown} options={others.map((project) => ({ value: project.root, label: project.root === root ? t("mediaPicker.thisProject", { name: projectDisplayName(project) }) : projectDisplayName(project) }))} />
           ) : null}
           <div className="assets-search">
             <SearchInput value={query} onChange={setQuery} label={t("assets.search")} placeholder={t("assets.search")} />
@@ -154,17 +197,7 @@ export function MediaPicker({
         ) : (
           <div className="media-picker-grid">
             {visible.map((asset) => (
-              <MediaTile
-                key={asset.path}
-                src={asset.kind === "image" ? fileUrl(shown, asset.path) : undefined}
-                category={asset.kind}
-                name={asset.path.slice(asset.path.lastIndexOf("/") + 1)}
-                meta={asset.path.includes("/") ? asset.path.slice(0, asset.path.lastIndexOf("/")) : undefined}
-                ratio="1 / 1"
-                selected={picked.some(same(asset))}
-                badge={multiple && picked.some(same(asset)) ? <Check size="xs" /> : undefined}
-                onClick={() => choose(asset)}
-              />
+              <PickerTile key={asset.path} root={shown} asset={asset} selected={picked.some(same(asset))} multiple={Boolean(multiple)} onClick={() => choose(asset)} />
             ))}
           </div>
         )}

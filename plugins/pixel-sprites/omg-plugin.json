@@ -1,8 +1,12 @@
 {
   "name": "pixel-sprites",
   "displayName": {"en": "Pixel Sprites", "zh-CN": "像素精灵"},
-  "version": "0.1.2",
+  "version": "0.1.5",
   "description": {"en": "Search 1.4 million AI-generated 16×16 pixel sprites (CC0) and add them to the project", "zh-CN": "搜索 140 万个 AI 生成的 16×16 像素精灵（CC0），加入项目"},
+  "about": {
+    "en": "Opens a right-side Pixel Sprites panel to browse and search 1.4 million public-domain (CC0) 16×16 pixel sprites by keyword or color. Selected sprites are saved directly into your project as transparent PNGs with optional upscaling, and coding agents can search and add matching sprites via CLI commands.",
+    "zh-CN": "在项目右侧提供「像素精灵」面板，可按关键词快速检索 140 万个 CC0 公有领域 16×16 像素精灵。选中的素材会直接保存为透明背景 PNG 加入当前项目，编程智能体也可以通过命令按需搜索并导入素材。"
+  },
   "try": [{"en": "Find pixel sprites for a sword, a shield and a potion and add them to the project.", "zh-CN": "找剑、盾和药水的像素精灵，加到项目里。"}],
   "icon": "assets/icon.svg",
   "categories": ["art"],

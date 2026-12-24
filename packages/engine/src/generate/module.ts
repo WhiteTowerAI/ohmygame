@@ -1,7 +1,8 @@
 // `omg gen <media>` and `omg models`: one way to generate, whoever does it. A model is an entry that `provides` the
 // media (a plugin's, or the engine's own), named `<plugin>/<model>`. `gen` picks the entry and does --save-as
-// itself, so providers only make the file. See docs/plugins.zh-CN.md, 生成.
-import { copyFile, mkdir, readFile } from "node:fs/promises";
+// itself, so providers only make the file. See docs/plugins.md, Generation.
+import { createHash } from "node:crypto";
+import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { CallResult, EntryDescriptor } from "@omg/protocol";
 import { Type, type Static } from "typebox";
@@ -10,19 +11,28 @@ import type { EntryCatalog } from "../core/catalog.ts";
 import type { Config, ConfigKey } from "../core/config.ts";
 import { defineEntry, type CallContext, type Cost, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { readPicture } from "../image/cutout.ts";
+import { hashFile, mapConcurrent } from "../core/files.ts";
+import { readPicture } from "../image/picture.ts";
 import type { EngineModule } from "../core/module.ts";
+import { antigravityFound, antigravityImageEntry, type AntigravityImageOptions } from "./antigravity-image.ts";
 import { codexFound, codexImageEntry, type CodexImageOptions } from "./codex-image.ts";
 import { CODEX_INSTALL } from "../chat/codex.ts";
 import { changeSettings, findProject, PROJECT_FILE, projectRoot, projectSetting } from "../project/module.ts";
-import { CANVAS_FOLDER, chooseBoard, finishRun, NODE_TYPE, readAssets, readBoard, readIndex, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
-import type { Board, Json } from "../canvas/edit.ts";
+import { assetKind } from "../project/contents.ts";
+import { assertProjectOutput, canonicalCwd } from "../project/paths.ts";
+import { chooseBoard, finishRun, IO_CONCURRENCY, NODE_TYPE, readAssets, readBoard, readIndex, readJobs, recordNodeFailure, startRun, type Asset, type NodeRun } from "../canvas/store.ts";
+import { insideProjectFile } from "../project/edit.ts";
+import { sourceIds, type Board, type Json } from "../canvas/edit.ts";
 import { relativePath } from "../core/relative.ts";
 import { disabledProviderOwners } from "../providers/module.ts";
 import { readHiddenModels } from "../providers/custom.ts";
+import { GEN_MEDIA, type GenMedia, recordMediaUsage } from "./usage.ts";
 
-export const GEN_MEDIA = ["image", "video", "3d", "audio"] as const;
-export type GenMedia = (typeof GEN_MEDIA)[number];
+export { GEN_MEDIA, type GenMedia };
+/** Reserved value for `gen.<media>` (and project `gen.<media>`) that turns off default generation. */
+export const MEDIA_OFF = "off";
+const isMediaOff = (value: string | undefined) => value?.trim().toLowerCase() === MEDIA_OFF;
+const MEDIA_TITLE: Record<GenMedia, string> = { image: "Image", video: "Video", "3d": "3D", audio: "Audio" };
 
 export interface Model {
   /** What --model takes. */
@@ -31,33 +41,55 @@ export interface Model {
   description?: string;
   /** The entry that runs it. */
   entry: string;
-  /** What can be set for it beyond the prompt and pictures (aspectRatio, seconds, its own inputs), as JSON Schema. */
+  /** What can be set for it beyond the prompt and reference media (aspectRatio, seconds, its own inputs), as JSON Schema. */
   settings: Properties;
+  /** Maximum reference images the model accepts (0 when it takes none; undefined when unbounded). */
+  maxImages?: number;
+  /** Maximum reference videos the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
+  maxVideos?: number;
+  /** Maximum reference audio clips the model accepts (video models only; 0 when unsupported, undefined when unbounded). */
+  maxAudios?: number;
   default?: boolean;
 }
 
 type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
-type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: { properties?: Properties } }[] };
+type SchemaBranch = { properties?: Properties; not?: { required?: string[] } };
+type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
 /**
  * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
- * adds (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } } }`).
+ * adds or forbids (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } }, else: { not: { required: ["background"] } } }`).
  */
 function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
   const input = descriptor.input as Input;
   const properties = { ...input.properties };
+  const apply = (branch: SchemaBranch | undefined) => {
+    if (!branch) return;
+    for (const key of branch.not?.required ?? []) delete properties[key];
+    for (const [key, value] of Object.entries(branch.properties ?? {})) properties[key] = { ...properties[key], ...value };
+  };
   for (const part of input.allOf ?? []) {
     const when = part.if?.properties;
-    if (!when || Object.keys(when).join() !== "model" || !part.then?.properties || id === undefined) continue;
-    if (when.model!.const === undefined ? !when.model!.enum?.includes(id) : when.model!.const !== id) continue;
-    for (const [key, value] of Object.entries(part.then.properties)) properties[key] = { ...properties[key], ...value };
+    if (!when || Object.keys(when).join() !== "model" || id === undefined) continue;
+    const matches = when.model!.const === undefined ? Boolean(when.model!.enum?.includes(id)) : when.model!.const === id;
+    apply(matches ? part.then : part.else);
   }
   return properties;
 }
 /** What a model has set by `gen` itself, not shown as its settings. */
-const GIVEN = new Set(["prompt", "model", "images"]);
+const GIVEN = new Set(["prompt", "model", "images", "videos", "audios"]);
+const maxOf = (property: Properties[string] | undefined): number | undefined => {
+  const limit = property as { maxItems?: number } | undefined;
+  return limit ? (typeof limit.maxItems === "number" ? limit.maxItems : undefined) : 0;
+};
+const literalValues = (property: Properties[string] | undefined): unknown[] | undefined =>
+  property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
 const choices = (property: Properties[string] | undefined): string[] | undefined => {
-  const values = property?.enum ?? property?.anyOf?.map((option) => option.const) ?? (property?.const === undefined ? undefined : [property.const]);
-  return values?.every((value) => typeof value === "string") ? (values as string[]) : undefined;
+  const values = literalValues(property);
+  return values?.length && values.every((value) => typeof value === "string") ? (values as string[]) : undefined;
+};
+const numericChoices = (property: Properties[string] | undefined): number[] | undefined => {
+  const values = literalValues(property);
+  return values?.length && values.every((value) => typeof value === "number") ? (values as number[]) : undefined;
 };
 
 /**
@@ -74,9 +106,25 @@ export function entryModels(catalog: EntryCatalog, media: GenMedia): Model[] {
       const named = choices(properties.model);
       const ids = named ?? [entry.command.slice(1).join("-")];
       const titles = new Map(properties.model?.anyOf?.map((option) => [option.const, option.title]));
+      if (properties.model?.const !== undefined && typeof (properties.model as { title?: unknown }).title === "string") {
+        titles.set(properties.model.const, (properties.model as { title: string }).title);
+      }
       return ids.map((id) => {
-        const settings = Object.fromEntries(Object.entries(inputsOf(entry, named ? id : undefined)).filter(([key]) => !GIVEN.has(key)));
-        return { name: `${owner}/${id}`, ...(titles.get(id) ? { label: titles.get(id) } : {}), entry: entry.name, ...(entry.summary ? { description: entry.summary } : {}), settings };
+        const allInputs = inputsOf(entry, named ? id : undefined);
+        const maxImages = maxOf(allInputs.images);
+        const maxVideos = media === "video" ? maxOf(allInputs.videos) : undefined;
+        const maxAudios = media === "video" ? maxOf(allInputs.audios) : undefined;
+        const settings = Object.fromEntries(Object.entries(allInputs).filter(([key]) => !GIVEN.has(key)));
+        return {
+          name: `${owner}/${id}`,
+          ...(titles.get(id) ? { label: titles.get(id) } : {}),
+          entry: entry.name,
+          ...(entry.summary ? { description: entry.summary } : {}),
+          settings,
+          ...(maxImages !== undefined ? { maxImages } : {}),
+          ...(maxVideos !== undefined ? { maxVideos } : {}),
+          ...(maxAudios !== undefined ? { maxAudios } : {}),
+        };
       });
     });
 }
@@ -91,11 +139,12 @@ export function nodeModel(name: string): { provider: string; id: string } {
 }
 
 const CODEX_IMAGE = "codex/codex-image";
+const ANTIGRAVITY_IMAGE = "antigravity/antigravity-image";
 /**
  * The order models are listed in, whose first is the default when none is set: what costs nothing extra (Codex
- * Image), then OhMyGame's account, then the person's own keys in the order their plugins came.
+ * Image, then Antigravity Image), then OhMyGame's account, then the person's own keys in the order their plugins came.
  */
-const rank = (model: Model) => (model.name === CODEX_IMAGE ? 0 : model.name.startsWith("ohmygame/") ? 1 : 2);
+const rank = (model: Model) => (model.name === CODEX_IMAGE ? 0 : model.name === ANTIGRAVITY_IMAGE ? 1 : model.name.startsWith("ohmygame/") ? 2 : 3);
 
 /** A default set for `media`: the project's (`"gen"` in ohmygame.json) over this computer's (gen.<media>). */
 interface Chosen {
@@ -129,6 +178,11 @@ interface Choice {
 
 /** Which entry runs `model` (or the default set) for `media`, from `ours`, the models there are. */
 function choose(catalog: EntryCatalog, ours: Model[], media: GenMedia, model: string | undefined, set: Chosen | undefined): Choice {
+  if (!model && isMediaOff(set?.name)) {
+    const where = set!.project ? "Project Settings → Models" : "Settings → Providers";
+    const next = set!.project ? `omg project models ${media} --clear` : `omg config unset gen.${media}`;
+    throw new EngineError("unavailable", `${MEDIA_TITLE[media]} generation is turned off (${set!.from} is off). Choose a model in ${where} or pass --model.`, { next });
+  }
   const named = model ?? set?.name;
   const asked = named && own(named);
   const pick = (found: Model): Choice => {
@@ -163,48 +217,72 @@ const input = (media: GenMedia) =>
     ...(media !== "audio" ? { resolution: Type.Optional(Type.String({ minLength: 1, description: "e.g. 1K or 720p, if the model takes one" })) } : {}),
     ...(media === "video" || media === "audio" ? { seconds: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: "How long, if the model takes it" })) } : {}),
     images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference pictures in the project" })),
+    ...(media === "video"
+      ? {
+          videos: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference videos in the project" })),
+          audios: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, description: "Reference audio clips in the project" })),
+        }
+      : {}),
     options: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "The model's own inputs, beyond these, as `omg models` and the model's command list them" })),
     saveAs: Type.Optional(Type.String({ minLength: 1, description: "Also copy the result to this path in the project, e.g. assets/player.png" })),
     board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "The canvas board it goes on; the first when left out" })),
     node: Type.Optional(Type.String({ minLength: 1, maxLength: 120, description: "Make a new version of this canvas node instead of adding a node" })),
     title: Type.Optional(Type.String({ maxLength: 200, description: "The canvas node's title" })),
   });
-type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number };
+type GenInput = Static<ReturnType<typeof input>> & { aspectRatio?: string; resolution?: string; seconds?: number; videos?: string[]; audios?: string[] };
 
 /** The node a run puts its file on, and what the canvas shows meanwhile. */
 interface Placing {
   /** The node's own settings stay as they are (`canvas gen` runs what is on the node). */
   keep?: boolean;
+  /** Deterministic input fingerprint recorded on `JobRecord.upstream` for deduplicating retries. */
+  upstream?: Record<string, string>;
+  /** Fail the run if the output cannot be persisted onto its canvas node (used by `canvas_gen` so downstream nodes never read stale files). */
+  strictCanvas?: boolean;
+}
+
+/** The effective `<owner>/<model>` identity that will actually be billed and run. */
+function effectiveModel(choice: Choice, call: Record<string, unknown>): string {
+  const properties = inputsOf(choice.entry.descriptor, choice.id);
+  if ("other" in properties && typeof call.other === "string" && call.other.trim()) {
+    return `${choice.entry.descriptor.command[0]!}/${call.other.trim()}`;
+  }
+  return choice.model;
 }
 
 /** What the entry takes, from `gen`'s input; says which asked-for setting the model has no place for. */
 function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
+  if (value.options && "model" in value.options && value.options.model !== undefined) {
+    throw new EngineError("invalid_input", "Pass --model instead of options.model.");
+  }
   const properties = inputsOf(choice.entry.descriptor, choice.id);
-  const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images };
+  const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images, videos: value.videos, audios: value.audios };
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
   for (const [key, item] of Object.entries(asked)) {
     if (item === undefined) continue;
     const what = key === "aspectRatio" ? "aspect ratio" : key;
     const next = { next: `omg ${choice.entry.descriptor.command.join(" ")} --help` };
-    if (!(key in properties)) throw new EngineError("invalid_input", `${choice.model} takes no ${what}.`, next);
+    if (!(key in properties) || ((key === "images" || key === "videos" || key === "audios") && maxOf(properties[key]) === 0))
+      throw new EngineError("invalid_input", `${choice.model} takes no ${what}.`, next);
     // Said here, with what it does take, so a second try can get it right.
     const allowed = choices(properties[key]);
     if (allowed && typeof item === "string" && !allowed.includes(item)) throw new EngineError("invalid_input", `${choice.model} takes ${what} ${allowed.join(", ")}, not ${item}.`, next);
     result[key] = item;
   }
-  return { ...result, ...value.options };
+  return { ...value.options, ...result };
 }
 
 /** Copies `source` to `saveAs` in the project, keeping its real extension. */
-async function copyInto(source: string, saveAs: string, cwd: string, root: string): Promise<string> {
-  let target = path.resolve(cwd, saveAs);
-  if (!target.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `--save-as must be inside the project (${root}); the result is at ${relativePath(cwd, source)}.`);
+async function copyInto(source: string, saveAs: string, cwd: string, root: string): Promise<{ file: string; base: string }> {
+  const base = await canonicalCwd(cwd);
+  let target = path.resolve(base, saveAs);
   const extension = path.extname(source);
   const named = path.extname(target);
   if (named.toLowerCase() !== extension.toLowerCase()) target = `${target.slice(0, target.length - named.length)}${extension}`;
+  await assertProjectOutput(root, target, "--save-as");
   await mkdir(path.dirname(target), { recursive: true });
   await copyFile(source, target);
-  return target;
+  return { file: target, base };
 }
 
 /**
@@ -216,9 +294,13 @@ async function finish(result: CallResult, value: GenInput, context: CallContext)
   if (!value.saveAs) return { ...result, ...(made ? { file: made } : {}) };
   const cwd = context.cwd ?? process.cwd();
   if (!made) return { ...result, text: `${result.text}\nThe model named no file, so nothing was copied to ${value.saveAs}.` };
-  const copy = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
-  const note = path.extname(copy) !== path.extname(path.resolve(cwd, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
-  return { ...result, text: `${result.text}\nCopied to ${relativePath(cwd, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
+  try {
+    const { file: copy, base } = await copyInto(made, value.saveAs, cwd, await projectRoot(cwd));
+    const note = path.extname(copy) !== path.extname(path.resolve(base, value.saveAs)) ? ` (the file is ${path.extname(made)})` : "";
+    return { ...result, text: `${result.text}\nCopied to ${relativePath(base, copy)}${note}.`, files: [...(result.files ?? []), copy], file: made };
+  } catch (cause) {
+    return { ...result, text: `${result.text}\nCould not copy to ${value.saveAs}: ${message(cause)}`, file: made };
+  }
 }
 
 const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
@@ -229,32 +311,71 @@ const message = (cause: unknown) => (cause instanceof Error ? cause.message : St
  * the generation; the result says so.
  */
 async function runOnCanvas(media: GenMedia, choice: Choice, call: Record<string, unknown>, value: GenInput, context: CallContext, placing: Placing = {}): Promise<CallResult> {
-  const root = await projectRoot(context.cwd ?? process.cwd());
+  const cwd = context.cwd ?? process.cwd();
+  const root = await projectRoot(cwd);
   const params = { ...value.options, ...(value.aspectRatio ? { aspectRatio: value.aspectRatio } : {}), ...(value.resolution ? { resolution: value.resolution } : {}), ...(value.seconds ? { duration: value.seconds } : {}) };
   const settings = placing.keep ? {} : { ...(value.prompt ? { prompt: value.prompt } : {}), model: nodeModel(choice.model), ...(Object.keys(params).length ? { params } : {}) };
+  const upstream =
+    placing.upstream ??
+    (await computeNodeFingerprint(root, media, choice, call, value).then(
+      (computed) => computed.upstream,
+      () => undefined,
+    ));
   let run: NodeRun | undefined;
   let note = "";
   try {
-    run = await startRun(root, { ...(value.board ? { board: value.board } : {}), ...(value.node ? { node: value.node } : {}), ...(value.title ? { title: value.title } : {}) }, NODE_TYPE[media], settings, value.prompt ?? "");
+    run = await startRun(
+      root,
+      {
+        ...(value.board ? { board: value.board } : {}),
+        ...(value.node ? { node: value.node } : {}),
+        ...(value.title ? { title: value.title } : {}),
+        ...(context.jobId ? { jobId: context.jobId } : {}),
+        ...(upstream ? { upstream } : {}),
+        ...(!placing.keep && value.images?.length ? { images: value.images, cwd } : {}),
+        ...(!placing.keep && value.videos?.length ? { videos: value.videos, cwd } : {}),
+        ...(!placing.keep && value.audios?.length ? { audios: value.audios, cwd } : {}),
+      },
+      NODE_TYPE[media],
+      settings,
+      value.prompt ?? "",
+      context.chat ? "agent" : undefined,
+    );
   } catch (cause) {
     // Asked for a node that isn't there, or is busy: nothing is spent.
     if (value.node || value.board) throw cause;
     note = `\nNot put on the canvas: ${message(cause)}`;
   }
   let result: CallResult & { file?: string };
+  const startedAt = Date.now();
   try {
     result = await finish(await choice.entry.run(call, context), value, context);
   } catch (cause) {
     if (run) await finishRun(run, { error: message(cause), cancelled: context.signal.aborted }).catch(() => {});
     throw cause;
   }
+  const billed = effectiveModel(choice, call);
+  recordMediaUsage(context.home, { project: root, media, model: billed, durationMs: Date.now() - startedAt });
   if (run) {
-    await finishRun(run, result.file ? { file: result.file, prompt: value.prompt ?? "" } : { error: "The model named no file" }).catch((cause: unknown) => (note = `\nNot put on the canvas: ${message(cause)}`));
+    if (!result.file) {
+      await finishRun(run, { error: "The model named no file" }).catch(() => {});
+      if (placing.strictCanvas) throw new EngineError("failed", "The model named no file");
+    } else {
+      try {
+        await finishRun(run, { file: result.file, prompt: value.prompt ?? "" });
+      } catch (cause) {
+        await finishRun(run, { error: `Generated ${relativePath(root, result.file)}, but could not attach it to canvas: ${message(cause)}` }).catch(() => {});
+        if (placing.strictCanvas) {
+          throw new EngineError("failed", `Generated ${relativePath(root, result.file)}, but could not attach it to canvas node ${run.nodeId}: ${message(cause)}`);
+        }
+        note = `\nNot put on the canvas: ${message(cause)}`;
+      }
+    }
   }
   const { file: _file, ...rest } = result;
   // What the picture is, so the agent needn't open it to check its size or background: each check is another request.
   if (media === "image") note = (await describePicture(rest.files?.at(-1), context.cwd ?? process.cwd())) + note;
-  return { ...rest, text: rest.text + note, data: { ...(rest.data as object | undefined), model: choice.model, ...(run ? { board: run.boardId, node: run.nodeId } : {}) } };
+  return { ...rest, text: rest.text + note, data: { ...(rest.data as object | undefined), model: billed, ...(run ? { board: run.boardId, node: run.nodeId } : {}) } };
 }
 
 /** "\nassets/ship.png: 1254 × 1254 PNG, transparent background", or nothing for a picture this can't read. */
@@ -279,12 +400,10 @@ async function describePicture(file: string | undefined, cwd: string): Promise<s
 /** The kind of media each node type makes. */
 const NODE_MEDIA: Record<string, GenMedia> = { image: "image", video: "video", audio: "audio", "model-3d": "3d" };
 
-/** The nodes a node reads (its text, its pictures) and the ones drawn into it with a line, each once. */
+/** The nodes a node reads (its text, its pictures, its source model) and the ones drawn into it with a line, each once. */
 function upstream(board: Board, id: string): string[] {
   const node = board.nodes.find((candidate) => candidate.id === id);
-  const data = (node?.data ?? {}) as Json;
-  const references = [data.promptSource, ...[data.images, data.references].flatMap((list) => (Array.isArray(list) ? list : []))] as (Json | undefined)[];
-  const read = references.flatMap((reference) => (reference?.type === "node" && typeof reference.nodeId === "string" ? [reference.nodeId as string] : []));
+  const read = node ? sourceIds(node) : [];
   const drawn = (board.edges as Json[]).flatMap((edge) => (edge.target === id && typeof edge.source === "string" ? [edge.source as string] : []));
   return [...new Set([...read, ...drawn])].filter((source) => source !== id);
 }
@@ -309,7 +428,132 @@ function runOrder(board: Board, ids: string[]): Map<string, string[]> {
 const AT_ONCE = 3;
 
 /** A node not run because one it reads failed. */
-class Skipped extends Error {}
+class Skipped extends Error {
+  readonly dependencies?: string[];
+  constructor(message: string, dependencies?: string[]) {
+    super(message);
+    this.dependencies = dependencies;
+  }
+}
+
+/** Stable JSON serialization with sorted object keys for deterministic input fingerprinting. */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([one], [other]) => one.localeCompare(other));
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
+}
+
+/**
+ * Computes a deterministic `JobRecord.upstream` fingerprint covering model, prompt, params, and SHA-256 digests of
+ * all resolved upstream input files on disk.
+ */
+async function computeNodeFingerprint(
+  root: string,
+  media: GenMedia,
+  choice: Choice,
+  call: Record<string, unknown>,
+  asked: GenInput,
+): Promise<{ fingerprint: string; upstream: Record<string, string> }> {
+  const sourceFile = typeof asked.options?.source === "string" ? asked.options.source : undefined;
+  const maskFile = typeof asked.options?.mask === "string" ? asked.options.mask : undefined;
+  const rawPaths = [
+    ...(asked.images ?? []),
+    ...(asked.videos ?? []),
+    ...(asked.audios ?? []),
+    ...(sourceFile ? [sourceFile] : []),
+    ...(maskFile ? [maskFile] : []),
+  ];
+  const uniquePaths = [...new Set(rawPaths.map((item) => item.replace(/\\/g, "/")))].sort();
+  const fileHashes: Record<string, string> = {};
+  const billed = effectiveModel(choice, call);
+  const upstream: Record<string, string> = { model: billed };
+  const digests = await mapConcurrent(uniquePaths, IO_CONCURRENCY, async (relPath) => {
+    const full = path.resolve(root, relPath);
+    const inside = path.relative(root, full);
+    if (!inside || inside.startsWith("..") || path.isAbsolute(inside)) return { relPath, digest: "outside", inside: false };
+    const digest = await hashFile(full).catch(() => "missing");
+    return { relPath, digest, inside: true };
+  });
+  for (const { relPath, digest, inside } of digests) {
+    fileHashes[relPath] = digest;
+    if (inside) upstream[`file:${relPath}`] = digest;
+  }
+  const fingerprint = createHash("sha256")
+    .update(canonicalJson({ media, model: billed, call, files: fileHashes }))
+    .digest("hex");
+  upstream.fingerprint = fingerprint;
+  return { fingerprint, upstream };
+}
+
+interface ActiveNodeRun {
+  fingerprint: string;
+  promise: Promise<CallResult>;
+  controller: AbortController;
+  waiters: number;
+}
+
+/** Attaches a caller's `signal` to a shared in-flight node run; aborts the underlying run only when every waiter aborts. */
+function attachNodeRun(entry: ActiveNodeRun, signal: AbortSignal): Promise<CallResult> {
+  if (signal.aborted) return Promise.reject(new EngineError("cancelled", "Cancelled"));
+  entry.waiters++;
+  return new Promise<CallResult>((resolve, reject) => {
+    let settled = false;
+    const detach = () => {
+      if (settled) return false;
+      settled = true;
+      signal.removeEventListener("abort", onAbort);
+      entry.waiters--;
+      return true;
+    };
+    const onAbort = () => {
+      if (!detach()) return;
+      if (entry.waiters === 0 && !entry.controller.signal.aborted) entry.controller.abort();
+      reject(new EngineError("cancelled", "Cancelled"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    entry.promise.then(
+      (value) => {
+        if (detach()) resolve(value);
+      },
+      (cause) => {
+        if (detach()) reject(cause);
+      },
+    );
+  });
+}
+
+/**
+ * Returns the project-relative path of the node's latest succeeded output if its recorded `upstream.fingerprint`
+ * matches `fingerprint`, it is still the node's active asset, and the file still exists on disk.
+ */
+async function findReusableNodeRun(
+  root: string,
+  boardId: string,
+  nodeId: string,
+  node: Json,
+  assets: Record<string, Asset>,
+  fingerprint: string,
+): Promise<string | undefined> {
+  const jobs = await readJobs(root);
+  const succeeded = jobs.filter((job) => job.status === "succeeded" && job.context?.boardId === boardId && job.context?.nodeId === nodeId);
+  if (!succeeded.length) return undefined;
+  const latestAt = succeeded[0]!.createdAt;
+  const latest = succeeded.find((job) => job.createdAt === latestAt && job.run?.files?.[0]?.assetId === node.data?.assetId) ?? succeeded[0]!;
+  if (latest.upstream?.fingerprint !== fingerprint) return undefined;
+  const out = latest.run?.files?.[0];
+  if (!out || typeof out.assetId !== "string" || typeof out.path !== "string") return undefined;
+  if (node.data?.assetId !== out.assetId) return undefined;
+  const filePath = assets[out.assetId]?.path ?? out.path;
+  const full = path.resolve(root, filePath);
+  const rel = path.relative(root, full);
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) return undefined;
+  const info = await stat(full).catch(() => undefined);
+  if (!info?.isFile()) return undefined;
+  return rel.split(path.sep).join("/");
+}
 
 /**
  * A canvas node's run, as `gen` takes it: its prompt with the text it reads, its pictures, model and settings.
@@ -323,25 +567,62 @@ async function nodeRequest(root: string, board: Board, node: Json, assets: Recor
   if (source?.type === "node") {
     const from = byId.get(source.nodeId);
     if (from?.type === "text") linked = String(from.data?.text ?? "");
-    else if (from?.type === "document") linked = await readFile(path.join(root, CANVAS_FOLDER, "documents", `${String(from.data?.documentId)}.md`), "utf8").catch(() => undefined);
+    else if (from?.type === "document" && typeof from.data?.path === "string") {
+      const checked = await insideProjectFile(root, from.data.path, false).catch(() => undefined);
+      linked = checked ? await readFile(checked.full, "utf8").catch(() => undefined) : undefined;
+    }
   }
   const prompt = [linked, typeof data.prompt === "string" ? data.prompt : ""].map((part) => part?.trim()).filter(Boolean).join("\n\n");
   const references = (node.type === "video" ? data.references : data.images) as Json[] | undefined;
-  const images = (references ?? []).flatMap((reference) => {
+  const images: string[] = [];
+  const videos: string[] = [];
+  const audios: string[] = [];
+  const refKind = (reference: Json, asset: Asset): "image" | "video" | "audio" => {
+    if (reference.type === "node") {
+      const from = byId.get(reference.nodeId);
+      const media = from?.type === "asset" ? from.data?.mediaType : from?.type;
+      if (media === "video" || media === "audio" || media === "image") return media;
+    }
+    const detected = assetKind(asset.path);
+    return detected === "video" || detected === "audio" ? detected : "image";
+  };
+  for (const reference of references ?? []) {
     const assetId = reference.type === "library" ? reference.assetId : byId.get(reference.nodeId)?.data?.assetId;
     const asset = typeof assetId === "string" ? assets[assetId] : undefined;
-    if (asset) return [asset.path];
-    if (lenient) return [];
-    throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
-  });
+    if (!asset) {
+      if (lenient) continue;
+      if (reference.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that reference.`);
+      throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
+    }
+    const kind = node.type === "video" ? refKind(reference, asset) : "image";
+    if (kind === "video") videos.push(asset.path);
+    else if (kind === "audio") audios.push(asset.path);
+    else images.push(asset.path);
+  }
+  const modelSource = data.source as Json | undefined;
+  let sourceFile: string | undefined;
+  if (modelSource && (modelSource.type === "node" || modelSource.type === "library")) {
+    const assetId = modelSource.type === "library" ? modelSource.assetId : byId.get(modelSource.nodeId)?.data?.assetId;
+    const asset = typeof assetId === "string" ? assets[assetId] : undefined;
+    if (asset) sourceFile = asset.path;
+    else if (!lenient) {
+      if (modelSource.type === "library") throw new EngineError("not_found", `Node ${String(node.id)} references a missing file. Remove or replace that source model.`);
+      throw new EngineError("conflict", `Node ${String(node.id)} reads a node with nothing made yet. Generate that one first.`);
+    }
+  }
   const params = (data.params ?? {}) as Json;
   // The model's own inputs are kept beside the ones every model may have, by their names.
-  const options = Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key)));
+  const options = {
+    ...Object.fromEntries(Object.entries(params).filter(([key]) => !["aspectRatio", "resolution", "duration"].includes(key))),
+    ...(sourceFile ? { source: sourceFile } : {}),
+  };
   const model = data.model as { provider?: string; id?: string } | undefined;
   return {
     ...(prompt ? { prompt } : {}),
     ...(model?.provider && model.id ? { model: `${model.provider}/${model.id}` } : {}),
     ...(images.length ? { images } : {}),
+    ...(videos.length ? { videos } : {}),
+    ...(audios.length ? { audios } : {}),
     ...(typeof params.aspectRatio === "string" && params.aspectRatio !== "adaptive" ? { aspectRatio: params.aspectRatio } : {}),
     ...(typeof params.resolution === "string" ? { resolution: params.resolution } : {}),
     ...(typeof params.duration === "number" ? { seconds: params.duration } : {}),
@@ -354,8 +635,10 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   const properties = inputsOf(choice.entry.descriptor, choice.id);
   const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
+  if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
+  // Intentionally keep `videos` and `audios` so `entryInput` rejects unsupported video/audio references explicitly instead of dropping them silently.
   for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
-  if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => fits(key, item)));
+  if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => key !== "model" && fits(key, item)));
   return kept as GenInput;
 }
 
@@ -369,14 +652,18 @@ const MEDIA_WORD: Record<GenMedia, string> = { image: "an image", video: "a vide
 export interface GenerateOptions {
   /** How Codex Image runs Codex (tests use a fake one). */
   codex?: CodexImageOptions;
+  /** How Antigravity Image runs Antigravity CLI (tests use a fake one). */
+  antigravity?: AntigravityImageOptions;
 }
 
 export function generateModule(options: GenerateOptions = {}): EngineModule {
   return ({ home, catalog, config, publish }) => {
-    // Looked for each time: Codex installed while the engine runs counts at once.
+    // Looked for each time: CLIs installed while the engine runs count at once.
     const codex = () => codexFound(options.codex ?? {});
     const codexOn = () => codex() && config.get("gen.codex-image").value !== "off";
-    // A default or the Codex Image switch changed on this computer: pages listing models mark them anew.
+    const antigravity = () => antigravityFound(options.antigravity ?? {});
+    const antigravityOn = () => antigravity() && config.get("gen.antigravity-image").value !== "off";
+    // A default or a CLI image switch changed on this computer: pages listing models mark them anew.
     config.onChange((key) => key.startsWith("gen.") && publish("providers.changed", { setting: key }));
     /** The models there are for `media`, in the order the default is taken from. */
     const listed = (media: GenMedia, includeHidden = false) => {
@@ -385,6 +672,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       return entryModels(catalog, media)
         .filter((model) => {
           if (model.name === CODEX_IMAGE && !codexOn()) return false;
+          if (model.name === ANTIGRAVITY_IMAGE && !antigravityOn()) return false;
           const owner = model.name.slice(0, model.name.indexOf("/"));
           if (owner && disabledOwners.has(owner)) return false;
           if (hidden?.has(model.name)) return false;
@@ -400,6 +688,11 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
     };
     // Runs on the canvas still writing their records; stopping waits for them, so a cancelled run says so on disk.
     const running = new Set<Promise<unknown>>();
+    // Active per-node runs keyed by `<root>\0<boardId>\0<nodeId>` so duplicate identical `canvas_gen` calls attach instead of double-billing.
+    const activeNodeRuns = new Map<string, ActiveNodeRun>();
+    // Snapshot of the board and per-node resolved model/billing eligibility approved during `canvas_gen.cost`, keyed by the returned `Cost` object (GC-safe).
+    const approvedBatches = new WeakMap<Cost, { boardId: string; nodes: Map<string, { model: string; free: boolean }>; free: boolean }>();
+    const nodeRunKey = (root: string, boardId: string, nodeId: string) => `${root}\0${boardId}\0${nodeId}`;
     const onCanvas: typeof runOnCanvas = (...args) => {
       const work = runOnCanvas(...args);
       const settled = work.catch(() => {}).finally(() => running.delete(settled));
@@ -410,10 +703,17 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
       const choice = await chooseFor(media, value.model, cwd);
       const call = entryInput(choice, value);
       catalog.validate(choice.entry, call);
+      if (value.saveAs) {
+        const here = cwd ?? process.cwd();
+        const root = await projectRoot(here);
+        const base = await canonicalCwd(here);
+        await assertProjectOutput(root, path.resolve(base, value.saveAs), "--save-as");
+      }
       return { choice, call };
     };
     catalog.register(
       codexImageEntry(options.codex),
+      antigravityImageEntry(options.antigravity),
       ...GEN_MEDIA.map((media) =>
         defineEntry({
           name: `gen_${media}`,
@@ -428,11 +728,22 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
             await inProject(context.cwd);
             const { choice, call } = await prepare(media, value as GenInput, context.cwd);
             if (choice.entry.cost) return choice.entry.cost(call, context);
-            return { model: choice.model, free: false } satisfies Cost;
+            return { model: effectiveModel(choice, call), free: false } satisfies Cost;
           },
           async run(value, context) {
             await inProject(context.cwd);
             const { choice, call } = await prepare(media, value as GenInput, context.cwd);
+            if (context.approved) {
+              const actual = choice.entry.cost
+                ? await choice.entry.cost(call, context)
+                : ({ model: effectiveModel(choice, call), free: false } satisfies Cost);
+              if (!actual || actual.model !== context.approved.model || (context.approved.free && !actual.free)) {
+                throw new EngineError(
+                  "conflict",
+                  `The ${media} model changed from ${context.approved.model}${context.approved.free ? " (free)" : ""} to ${actual?.model ?? effectiveModel(choice, call)} after approval; run it again.`,
+                );
+              }
+            }
             return onCanvas(media, choice, call, value as GenInput, context);
           },
         }),
@@ -442,21 +753,58 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["canvas", "gen"],
         summary: "Run canvas nodes: each makes a new version of its file with its prompt, model and inputs",
         description:
-          "Runs image, video, audio and 3D nodes as they are on the board; each node's file becomes its new version and the canvas shows them generating. A node that reads another of them (its text, its pictures, a line into it) runs once that one has made its file; the rest run together, a few at a time. Change a node's prompt or model with `omg canvas edit` first.",
+          "Runs image, video, audio and 3D nodes as they are on the board; each node's file becomes its new version and the canvas shows them generating. A node that reads another of them (its text, its pictures, a line into it) runs once that one has made its file; the rest run together, a few at a time. Change a node's prompt or model with `omg canvas edit` first. Without --force, a node that is already running or already succeeded with the exact same inputs attaches to or reuses that result instead of running again.",
         risk: "paid",
         scope: "project",
         positional: ["nodes"],
         input: Type.Object({
           nodes: Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { minItems: 1, maxItems: 24, uniqueItems: true, description: "The nodes to run" }),
           board: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Their board; the first when left out" })),
+          force: Type.Optional(Type.Boolean({ description: "Run again even when a node already succeeded with the same inputs" })),
         }),
         // Asked once for the whole batch: how many runs, on which models.
         async cost(value, context) {
           const root = await projectRoot(context.cwd ?? process.cwd());
           const index = await readIndex(root);
           if (!index) return undefined;
-          const board = await readBoard(root, chooseBoard(index, value.board));
+          const boardId = chooseBoard(index, value.board);
+          const board = await readBoard(root, boardId);
           const assets = await readAssets(root);
+          const force = Boolean(value.force);
+          let waits: Map<string, string[]> | undefined;
+          try {
+            waits = runOrder(board, value.nodes);
+          } catch {
+            waits = undefined;
+          }
+          const reusable = new Map<string, Promise<boolean>>();
+          const checkReusable = (id: string): Promise<boolean> => {
+            if (force) return Promise.resolve(false);
+            const known = reusable.get(id);
+            if (known) return known;
+            const work = (async () => {
+              const before = waits?.get(id) ?? [];
+              if (before.length && !(await Promise.all(before.map(checkReusable))).every(Boolean)) return false;
+              const node = board.nodes.find((candidate) => candidate.id === id);
+              const media = node && NODE_MEDIA[node.type];
+              if (!media) return false;
+              try {
+                const request = await nodeRequest(root, board, node, assets, false);
+                const choice = await chooseFor(media, request.model, context.cwd);
+                const asked = { ...fitted(choice, request), board: boardId, node: id };
+                const call = entryInput(choice, asked);
+                catalog.validate(choice.entry, call);
+                const { fingerprint } = await computeNodeFingerprint(root, media, choice, call, asked);
+                if (activeNodeRuns.get(nodeRunKey(root, boardId, id))?.fingerprint === fingerprint) return true;
+                return Boolean(await findReusableNodeRun(root, boardId, id, node, assets, fingerprint));
+              } catch {
+                return false;
+              }
+            })();
+            reusable.set(id, work);
+            return work;
+          };
+          const approvedNodes = new Map<string, { model: string; free: boolean }>();
           const costs = await Promise.all(
             value.nodes.map(async (id) => {
               const node = board.nodes.find((candidate) => candidate.id === id);
@@ -464,8 +812,17 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               if (!media) return undefined;
               try {
                 const request = await nodeRequest(root, board, node, assets, true);
+                const choice = await chooseFor(media, request.model, context.cwd);
+                const fit = fitted(choice, request);
+                const billed = effectiveModel(choice, entryInput(choice, fit));
+                if (await checkReusable(id)) {
+                  approvedNodes.set(id, { model: billed, free: true });
+                  return { model: billed, free: true } satisfies Cost;
+                }
                 // As the run sends it: without the settings its model has no place for.
-                return await catalog.get(`gen_${media}`)?.cost?.(fitted(await chooseFor(media, request.model, context.cwd), request), context);
+                const nodeCost = await catalog.get(`gen_${media}`)?.cost?.(fit, context);
+                if (nodeCost) approvedNodes.set(id, { model: billed, free: Boolean(nodeCost.free) });
+                return nodeCost;
               } catch {
                 return undefined;
               }
@@ -473,21 +830,25 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           );
           const known = costs.filter((cost): cost is Cost => !!cost);
           if (!known.length) return undefined;
-          if (value.nodes.length === 1) return known[0];
+          const allFree = known.length === value.nodes.length && known.every((cost) => cost.free);
           const models = [...new Set(known.map((cost) => cost.model))];
-          return { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: known.length === value.nodes.length && known.every((cost) => cost.free) } satisfies Cost;
+          const cost: Cost = value.nodes.length === 1 ? { ...known[0]! } : { model: `${value.nodes.length} runs on ${models.join(", ")}`, free: allFree };
+          approvedBatches.set(cost, { boardId, nodes: approvedNodes, free: allFree });
+          return cost;
         },
         async run(value, context) {
+          const approved = context.approved ? approvedBatches.get(context.approved) : undefined;
           const root = await projectRoot(context.cwd ?? process.cwd());
           const index = await readIndex(root);
           if (!index) throw new EngineError("not_found", "This project has no canvas yet.", { next: "omg canvas edit" });
-          const boardId = chooseBoard(index, value.board);
+          const boardId = approved ? chooseBoard(index, approved.boardId) : chooseBoard(index, value.board);
           const board = await readBoard(root, boardId);
           for (const id of value.nodes) {
             const node = board.nodes.find((candidate) => candidate.id === id);
             if (!node) throw new EngineError("not_found", `Board ${boardId} has no node ${id}.`);
             if (!NODE_MEDIA[node.type]) throw new EngineError("invalid_input", `Node ${id} is a ${node.type} node, which makes nothing to run.`);
           }
+          const force = Boolean(value.force);
           const waits = runOrder(board, value.nodes);
           let free = AT_ONCE;
           const queue: (() => void)[] = [];
@@ -502,6 +863,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               else free++;
             }
           };
+          const formatDone = (done: CallResult) => (done.files ?? []).map((file) => relativePath(root, file)).join(", ") || done.text;
           const runs = new Map<string, Promise<string>>();
           const runNode = (id: string): Promise<string> => {
             const started = runs.get(id);
@@ -510,31 +872,111 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               const before = waits.get(id)!;
               const settled = await Promise.allSettled(before.map(runNode));
               const failed = before.filter((_, at) => settled[at]!.status === "rejected");
-              if (failed.length) throw new Skipped(`skipped: ${failed.join(", ")} failed`);
-              return slot(async () => {
-                // What ran first changed the board and the files it reads.
-                const now = before.length ? await readBoard(root, boardId) : board;
-                const node = now.nodes.find((candidate) => candidate.id === id)!;
-                // The person said yes (or wasn't asked, it being free) to the models the nodes had when the batch began.
+              if (failed.length) throw new Skipped(`skipped: ${failed.join(", ")} failed`, failed);
+              const outcome = await slot(async (): Promise<{ output: string } | { attach: Promise<CallResult> }> => {
+                if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
+                // Re-read the board inside the slot: earlier nodes or edits while queued may have changed or removed this node.
+                const now = await readBoard(root, boardId);
+                const node = now.nodes.find((candidate) => candidate.id === id);
+                if (!node) throw new Skipped("skipped: node was removed while the batch ran");
+                // The person said yes (or wasn't asked, it being free) to the models the nodes had when approved/started.
                 const was = board.nodes.find((candidate) => candidate.id === id)!;
                 if (JSON.stringify(node.data?.model) !== JSON.stringify(was.data?.model)) throw new Skipped("skipped: its model changed while the batch ran; run it again");
                 const media = NODE_MEDIA[node.type]!;
-                const request = await nodeRequest(root, now, node, await readAssets(root));
-                const choice = await chooseFor(media, request.model, context.cwd);
-                const asked = { ...fitted(choice, request), board: boardId, node: id };
-                const call = entryInput(choice, asked);
-                catalog.validate(choice.entry, call);
-                const done = await onCanvas(media, choice, call, asked, { ...context, cwd: root }, { keep: true });
-                return (done.files ?? []).map((file) => relativePath(root, file)).join(", ") || done.text;
+                const assets = await readAssets(root);
+                let choice: Choice;
+                let asked: GenInput;
+                let call: Record<string, unknown>;
+                try {
+                  const request = await nodeRequest(root, now, node, assets);
+                  choice = await chooseFor(media, request.model, context.cwd);
+                  asked = { ...fitted(choice, request), board: boardId, node: id };
+                  call = entryInput(choice, asked);
+                  const approvedNode = approved?.nodes.get(id);
+                  if (approved && approvedNode && effectiveModel(choice, call) !== approvedNode.model) {
+                    throw new Skipped("skipped: its model changed while the batch ran; run it again");
+                  }
+                  catalog.validate(choice.entry, call);
+                } catch (cause) {
+                  if (cause instanceof Skipped) throw cause;
+                  if (!context.signal.aborted) {
+                    await recordNodeFailure(root, boardId, node, message(cause), context.jobId, context.chat ? "agent" : undefined).catch(() => {});
+                    publish("canvas.changed", { project: root, board: boardId });
+                  }
+                  throw cause;
+                }
+                const { fingerprint, upstream } = await computeNodeFingerprint(root, media, choice, call, asked);
+                const runKey = nodeRunKey(root, boardId, id);
+                if (!force) {
+                  const active = activeNodeRuns.get(runKey);
+                  if (active && active.fingerprint === fingerprint) {
+                    const attached = attachNodeRun(active, context.signal);
+                    attached.catch(() => {});
+                    return { attach: attached };
+                  }
+                  const reused = await findReusableNodeRun(root, boardId, id, node, assets, fingerprint);
+                  if (reused) return { output: reused };
+                  const raced = activeNodeRuns.get(runKey);
+                  if (raced && raced.fingerprint === fingerprint) {
+                    const attached = attachNodeRun(raced, context.signal);
+                    attached.catch(() => {});
+                    return { attach: attached };
+                  }
+                }
+                // Never run a paid node that wasn't resolved at approval time, or whose per-node/batch approval expected a free/reusable run.
+                if (approved) {
+                  const approvedNode = approved.nodes.get(id);
+                  if (!approvedNode || approvedNode.free || approved.free) {
+                    const actualCost = await catalog.get(`gen_${media}`)?.cost?.(asked, context).catch(() => undefined);
+                    if (!actualCost?.free) {
+                      throw new Skipped(
+                        approvedNode
+                          ? "skipped: node changed after approval and now requires paid confirmation; run it again"
+                          : "skipped: node was not approved for paid generation; run it again",
+                      );
+                    }
+                  }
+                }
+                if (activeNodeRuns.has(runKey)) throw new EngineError("conflict", `Node ${id} is already generating.`);
+                if (context.signal.aborted) throw new EngineError("cancelled", "Cancelled");
+                const controller = new AbortController();
+                const activeWork = onCanvas(media, choice, call, asked, { ...context, cwd: root, signal: controller.signal }, { keep: true, upstream, strictCanvas: true });
+                const entry: ActiveNodeRun = { fingerprint, promise: activeWork, controller, waiters: 0 };
+                activeNodeRuns.set(runKey, entry);
+                void activeWork.catch(() => {}).finally(() => {
+                  if (activeNodeRuns.get(runKey) === entry) activeNodeRuns.delete(runKey);
+                });
+                return { output: formatDone(await attachNodeRun(entry, context.signal)) };
               });
+              if ("attach" in outcome) return formatDone(await outcome.attach);
+              return outcome.output;
             })();
             runs.set(id, work);
             return work;
           };
           const settled = await Promise.allSettled(value.nodes.map(runNode));
-          const lines = settled.map((outcome, at) => `${value.nodes[at]}: ${outcome.status === "fulfilled" ? outcome.value : outcome.reason instanceof Skipped ? outcome.reason.message : `failed: ${message(outcome.reason)}`}`);
+          const results = settled.map((outcome, at) => {
+            const node = value.nodes[at]!;
+            if (outcome.status === "fulfilled") return { node, status: "succeeded" as const, file: outcome.value };
+            if (outcome.reason instanceof Skipped) {
+              return {
+                node,
+                status: "skipped" as const,
+                reason: outcome.reason.message,
+                ...(outcome.reason.dependencies?.length ? { dependencies: outcome.reason.dependencies } : {}),
+              };
+            }
+            return { node, status: "failed" as const, error: message(outcome.reason) };
+          });
+          const lines = results.map((entry) =>
+            entry.status === "succeeded"
+              ? `${entry.node}: ${entry.file}`
+              : entry.status === "skipped"
+                ? `${entry.node}: ${entry.reason}`
+                : `${entry.node}: failed: ${entry.error}`,
+          );
           if (settled.every((outcome) => outcome.status === "rejected")) throw new EngineError("failed", lines.join("\n"));
-          return { text: lines.join("\n"), data: { board: boardId } };
+          return { text: lines.join("\n"), data: { board: boardId, results } };
         },
       }),
       defineEntry({
@@ -542,7 +984,7 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["models"],
         summary: "List the models `omg gen` can use, and which one it uses by default",
         description:
-          "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures on its credits, 3D on its free daily quota) and Codex Image while Codex is installed (gen.codex-image off hides it). Use a name with `omg gen <media> --model <name>`, or make it the default: `omg project models <media> <name>` for this project, `omg config set gen.<media> <name>` for this computer. With neither, the first listed is the default.",
+          "Models come from plugins that provide them, your OhMyGame account when you are signed in (pictures included in your subscription), Codex Image while Codex is installed (gen.codex-image off hides it), and Antigravity Image while Antigravity CLI is installed (gen.antigravity-image off hides it). Use a name with `omg gen <media> --model <name>`, or make it the default: `omg project models <media> <name>` for this project, `omg config set gen.<media> <name>` for this computer. With neither, the first listed is the default.",
         risk: "read",
         scope: "global",
         positional: ["media"],
@@ -555,18 +997,48 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           const hidden = value.all ? readHiddenModels(home) : undefined;
           for (const media of value.media ? [value.media] : GEN_MEDIA) {
             const set = await chosenDefault(config, media, context.cwd);
-            const models = listed(media, Boolean(value.all)).map((model) => ({ ...model, node: nodeModel(model.name), default: !!set && model.name === own(set.name), ...(hidden?.has(model.name) ? { hidden: true } : {}) }));
+            const off = isMediaOff(set?.name);
+            const models = listed(media, Boolean(value.all)).map((model) => ({ ...model, node: nodeModel(model.name), default: !off && !!set && model.name === own(set.name), ...(hidden?.has(model.name) ? { hidden: true } : {}) }));
             if (!set && models.find((model) => !("hidden" in model))) models.find((model) => !("hidden" in model))!.default = true;
             // What it would be without the project's: for "this computer's" in a project's settings.
-            const computer = set?.project ? (config.get(`gen.${media}` as ConfigKey).value ?? models[0]?.name) : models.find((model) => model.default)?.name;
-            lists.push({ media, models, ...(set?.project ? { project: set.name } : {}), ...(computer ? { computer: own(computer) } : {}) });
+            const computerValue = config.get(`gen.${media}` as ConfigKey).value;
+            const computer = isMediaOff(computerValue) ? MEDIA_OFF : set?.project ? (computerValue ?? models.find((model) => !("hidden" in model))?.name) : off ? MEDIA_OFF : models.find((model) => model.default)?.name;
+            lists.push({
+              media,
+              models,
+              ...(off ? { off: true } : {}),
+              ...(set?.project ? { project: isMediaOff(set.name) ? MEDIA_OFF : set.name } : {}),
+              ...(computer ? { computer: computer === MEDIA_OFF ? MEDIA_OFF : own(computer) } : {}),
+            });
           }
+          const describeModel = (model: Model & { default?: boolean }, project?: string) => {
+            const parts: string[] = [];
+            const ratios = choices(model.settings.aspectRatio);
+            if (ratios?.length) parts.push(`ratios: ${ratios.join(", ")}`);
+            const res = choices(model.settings.resolution);
+            if (res?.length) parts.push(`res: ${res.join(", ")}`);
+            const secs = numericChoices(model.settings.seconds) ?? choices(model.settings.seconds);
+            if (secs?.length) {
+              parts.push(`seconds: ${secs.join(", ")}`);
+            } else {
+              const secSchema = model.settings.seconds as { minimum?: number; maximum?: number } | undefined;
+              if (secSchema && (secSchema.minimum !== undefined || secSchema.maximum !== undefined)) {
+                parts.push(`seconds: ${secSchema.minimum ?? 1}-${secSchema.maximum ?? "?"}`);
+              }
+            }
+            if (model.maxImages === 0) parts.push("images: none");
+            else if (typeof model.maxImages === "number") parts.push(`images: <=${model.maxImages}`);
+            if (typeof model.maxVideos === "number" && model.maxVideos > 0) parts.push(`videos: <=${model.maxVideos}`);
+            if (typeof model.maxAudios === "number" && model.maxAudios > 0) parts.push(`audios: <=${model.maxAudios}`);
+            const caps = parts.length ? `  [${parts.join("; ")}]` : "";
+            return `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}${caps}`;
+          };
           const text = lists
-            .map(({ media, models, project }) =>
-              [`${media}:`, ...(models.length ? models.map((model) => `  ${model.name}${model.label ? `  ${model.label}` : ""}${model.default ? (project ? "  (this project's default)" : "  (default)") : ""}`) : ["  none"])].join("\n"),
+            .map(({ media, models, project, off }) =>
+              [`${media}:${off ? ` (${project ? "off for this project" : "off"})` : ""}`, ...(models.length ? models.map((model) => describeModel(model, project)) : ["  none"])].join("\n"),
             )
             .join("\n");
-          return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}) } };
+          return { text, data: { media: lists, ...(codex() ? { codexImage: codexOn() } : {}), ...(antigravity() ? { antigravityImage: antigravityOn() } : {}) } };
         },
       }),
       defineEntry({
@@ -574,13 +1046,13 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
         command: ["project", "models"],
         agents: false,
         summary: "Choose the models `omg gen` uses in this project",
-        description: `A project's own default for a kind of media, over this computer's (gen.<media>), kept in ${PROJECT_FILE} so it goes with the project. \`omg project models image openai/gpt-image-2\` sets one, \`--clear\` goes back to this computer's (all kinds when no media is named), and with nothing given it lists them. --model on \`omg gen\` still wins.`,
+        description: `A project's own default for a kind of media, over this computer's (gen.<media>), kept in ${PROJECT_FILE} so it goes with the project. \`omg project models image openai/gpt-image-2\` sets one, \`omg project models image off\` turns default generation off for this project, \`--clear\` goes back to this computer's (all kinds when no media is named), and with nothing given it lists them. --model on \`omg gen\` still wins.`,
         risk: "write",
         scope: "project",
         positional: ["media", "model"],
         input: Type.Object({
           media: Type.Optional(Type.Union(GEN_MEDIA.map((media) => Type.Literal(media)), { description: "The kind of media" })),
-          model: Type.Optional(Type.String({ minLength: 1, description: "The model, as `omg models <media>` names it" })),
+          model: Type.Optional(Type.String({ minLength: 1, description: "The model, as `omg models <media>` names it, or `off` to turn default generation off" })),
           clear: Type.Optional(Type.Boolean({ description: "Go back to this computer's default" })),
         }),
         async run(input, context) {
@@ -589,8 +1061,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           if (input.model && !input.media) throw new EngineError("invalid_input", "Name the kind of media before the model: `omg project models image <model>`.");
           if (input.model && input.clear) throw new EngineError("invalid_input", "Give a model or --clear, not both.");
           if (input.model || input.clear) {
-            // Checked before it's kept: a default that isn't a model fails every generation later.
-            const name = input.model ? choose(catalog, listed(input.media!), input.media!, input.model, undefined).model : undefined;
+            // Checked before it's kept: a default that isn't a model (or `off`) fails every generation later.
+            const name = input.model ? (isMediaOff(input.model) ? MEDIA_OFF : choose(catalog, listed(input.media!), input.media!, input.model, undefined).model) : undefined;
             await changeSettings(root, (settings) => {
               const gen = settings.gen && typeof settings.gen === "object" && !Array.isArray(settings.gen) ? { ...(settings.gen as Record<string, unknown>) } : {};
               for (const media of input.media ? [input.media] : GEN_MEDIA) delete gen[media];
@@ -603,7 +1075,8 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
           }
           const chosen = await projectDefaults(root);
           const lines = GEN_MEDIA.map((media) => {
-            const computer = config.get(`gen.${media}` as ConfigKey).value ?? listed(media)[0]?.name;
+            const computerValue = config.get(`gen.${media}` as ConfigKey).value;
+            const computer = isMediaOff(computerValue) ? MEDIA_OFF : (computerValue ?? listed(media)[0]?.name);
             return `${media}: ${chosen[media] ?? `this computer's${computer ? ` (${computer})` : ""}`}`;
           });
           return { text: lines.join("\n"), data: { root, models: chosen } };

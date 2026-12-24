@@ -1,10 +1,10 @@
-// The installed plugins' pages and where each goes (`pages` in a manifest, docs/plugins.zh-CN.md): a whole page from
+// The installed plugins' pages and where each goes (`pages` in a manifest, docs/plugins.md): a whole page from
 // the sidebar, a section of Settings, a panel of the project page, a card on Home. Listed once for every page that
 // shows them, and again when the catalog changes (a plugin added or removed) or the plugins page asks.
 import { useEffect, useState } from "react";
-import { engine, onEvents } from "./engine.ts";
-import { Plug } from "./icons.ts";
+import { engine, onNewEvents, onResync } from "./engine.ts";
 import { onLanguage, type Words, wordsIn } from "./i18n.ts";
+import { PluginTile } from "./plugin-tile.tsx";
 
 export type PagePlace = "sidebar" | "settings" | "project" | "home";
 
@@ -30,6 +30,9 @@ interface Listed {
 
 let listed: Listed[] | undefined;
 let pages: PluginPageInfo[] | undefined;
+let refreshSeq = 0;
+let appliedSeq = 0;
+let initialRefresh: Promise<void> | undefined;
 const listeners = new Set<(pages: PluginPageInfo[]) => void>();
 let watching = false;
 
@@ -52,10 +55,15 @@ function show(): void {
 
 /** Lists the pages again, for every page that shows them. */
 export async function refreshPluginPages(): Promise<void> {
+  const seq = ++refreshSeq;
   try {
-    listed = ((await engine.run("plugin_list", {})).data as { plugins: Listed[] }).plugins;
+    const next = ((await engine.run("plugin_list", {})).data as { plugins: Listed[] }).plugins;
+    if (seq < appliedSeq) return;
+    appliedSeq = seq;
+    listed = next;
   } catch {
-    listed ??= [];
+    if (listed !== undefined) return;
+    listed = [];
   }
   show();
 }
@@ -65,12 +73,17 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
   const [all, setAll] = useState(pages);
   useEffect(() => {
     listeners.add(setAll);
-    if (!pages) void refreshPluginPages();
+    if (!pages) {
+      initialRefresh ??= refreshPluginPages().finally(() => {
+        initialRefresh = undefined;
+      });
+    } else setAll(pages);
     if (!watching) {
       watching = true;
-      onEvents((event) => {
+      onNewEvents((event) => {
         if (event.type === "catalog.changed" || event.type === "plugin.changed") void refreshPluginPages();
       });
+      onResync(() => void refreshPluginPages());
       onLanguage(show);
     }
     return () => void listeners.delete(setAll);
@@ -82,7 +95,7 @@ export const pluginPagePath = (page: Pick<PluginPageInfo, "plugin" | "id">) => `
 /** A Settings section's id for a plugin's settings page. */
 export const pluginSection = (page: Pick<PluginPageInfo, "plugin" | "id">) => `plugin:${page.plugin}:${page.id}`;
 
-/** The plugin's icon at an icon's size, or a plug. */
-export function PluginPageIcon({ page, size = 16 }: { page: Pick<PluginPageInfo, "icon">; size?: number }) {
-  return page.icon ? <img className="plugin-icon-image" src={page.icon} width={size} height={size} alt="" aria-hidden="true" /> : <Plug size={size} />;
+/** The plugin's icon at an icon's size, or its colored monogram tile. */
+export function PluginPageIcon({ page }: { page: Pick<PluginPageInfo, "plugin" | "title" | "icon"> }) {
+  return <PluginTile size="xs" slug={page.plugin} name={page.title || page.plugin} icon={page.icon} />;
 }

@@ -5,19 +5,26 @@
 // `secret-tool`), `file` for the file only, `secret-tool` for Secret Service anywhere, or the path of a macOS
 // keychain file. Tests and experiments use `file` or a keychain they made; never the person's login keychain.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
+import { EngineError } from "./errors.ts";
+import { writeAtomicSync } from "./stored.ts";
 
 const SERVICE = "OhMyGame";
 const TIMEOUT_MS = 15_000;
+/** `secret-tool` stderr when there is no D-Bus session bus or Secret Service daemon (fall back to the private file). */
+const NO_SECRET_SERVICE = /\bd-?bus\b|(?:session|message) bus|autolaunch|not provided by any \.service files|org\.freedesktop\.DBus\.Error\.(?:ServiceUnknown|NoServer|Spawn)/i;
 
-/** The store can't be used here (no keychain, locked, no session bus): use the next one. */
+/** The store isn't available here (no keychain, no `secret-tool`, no session bus): use the next one. */
 class Unusable extends Error {}
+
+/** An existing store couldn't be read right now (locked keychain, unreadable file): never treat as empty on write. */
+class Locked extends Error {}
 
 interface Store {
   /** Where it is kept, for people. */
   readonly label: string;
-  /** undefined when there is nothing; throws Unusable when the store can't be read. */
+  /** undefined when there is nothing; throws Unusable when absent here or Locked when temporarily unreadable. */
   read(): string | undefined;
   /** Throws Unusable when the value didn't stick. */
   write(value: string): void;
@@ -35,15 +42,14 @@ class FileStore implements Store {
   read() {
     try {
       return readFileSync(this.file, "utf8");
-    } catch {
-      return undefined;
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+      throw new Locked(cause instanceof Error ? cause.message : String(cause));
     }
   }
 
   write(value: string) {
-    const temporary = `${this.file}.${process.pid}.tmp`;
-    writeFileSync(temporary, value, { mode: 0o600 });
-    renameSync(temporary, this.file);
+    writeAtomicSync(this.file, value, 0o600);
   }
 
   delete() {
@@ -56,7 +62,10 @@ const itemLabel = (account: string) => `${SERVICE} ${account.includes("#") ? acc
 
 const run = (command: string, args: string[], input?: string) => {
   const result = spawnSync(command, args, { input, encoding: "utf8", timeout: TIMEOUT_MS, windowsHide: true });
-  if (result.error) throw new Unusable(`${command}: ${result.error.message}`);
+  if (result.error) {
+    if ((result.error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw new Locked(`${command}: ${result.error.message}`);
+    throw new Unusable(`${command}: ${result.error.message}`);
+  }
   return result;
 };
 
@@ -79,9 +88,10 @@ class KeychainStore implements Store {
   read() {
     this.#check();
     const result = run("security", ["find-generic-password", "-s", SERVICE, "-a", this.#account, "-w", ...this.#keychain]);
-    // 44: no such item (or no such keychain).
+    // 44: no such item; 50: no such keychain (e.g. headless session without a login keychain).
     if (result.status === 44) return undefined;
-    if (result.status !== 0) throw new Unusable(result.stderr.trim());
+    if (result.status === 50) throw new Unusable(result.stderr.trim() || "No keychain available.");
+    if (result.status !== 0) throw new Locked(result.stderr.trim() || `security exited ${result.status ?? result.signal}`);
     return Buffer.from(result.stdout.trim(), "base64").toString("utf8");
   }
 
@@ -113,9 +123,14 @@ class SecretToolStore implements Store {
   read() {
     const result = run("secret-tool", ["lookup", ...this.#attributes]);
     if (result.status === 0) return result.stdout;
-    // Nothing found exits 1 quietly; no session bus or a locked keyring says why.
-    if (result.stderr.trim()) throw new Unusable(result.stderr.trim());
-    return undefined;
+    const message = result.stderr.trim();
+    if (message) {
+      if (NO_SECRET_SERVICE.test(message)) throw new Unusable(message);
+      throw new Locked(message);
+    }
+    // Nothing found exits 1 quietly; any other non-zero exit or signal means the lookup didn't complete.
+    if (result.status === 1) return undefined;
+    throw new Locked(`secret-tool exited ${result.status ?? result.signal}`);
   }
 
   write(value: string) {
@@ -146,6 +161,8 @@ export class Secret {
   readonly #system: Store | undefined;
   readonly #file: FileStore;
   #where: string;
+  /** Cached result of system keychain reads so hot paths don't spawn `security` / `secret-tool` on every call. */
+  #cached: { value: string | undefined } | undefined;
 
   /** `item` names a second secret of the same home (the plugins' keys), kept apart from the sign-in. */
   constructor(home: string, file: string, item?: string) {
@@ -159,32 +176,60 @@ export class Secret {
     return this.#where;
   }
 
-  read(): string | undefined {
+  read(options: { strict?: boolean } = {}): string | undefined {
+    // A fallback file exists only when a keychain write couldn't complete (e.g., locked keychain) or before keychain
+    // storage: reading it first prevents an older stale keychain entry from overwriting a newer rotated token.
+    try {
+      const fromFile = this.#file.read();
+      if (fromFile !== undefined) {
+        this.#where = this.#file.label;
+        return fromFile;
+      }
+    } catch (cause) {
+      if (options.strict && cause instanceof Locked) {
+        throw new EngineError("unavailable", `Couldn't read existing secrets from ${this.#file.label}, so nothing was overwritten (${cause.message}).`);
+      }
+      return undefined;
+    }
     if (this.#system) {
+      if (!options.strict && this.#cached !== undefined) return this.#cached.value;
       try {
         const value = this.#system.read();
         if (value !== undefined) {
           this.#where = this.#system.label;
+          this.#cached = { value };
           return value;
         }
-      } catch {
-        // Fall back to the file.
+        this.#cached = { value: undefined };
+        return undefined;
+      } catch (cause) {
+        // Keychain may be locked or unavailable: don't cache a transient failure.
+        this.#cached = undefined;
+        if (options.strict && cause instanceof Locked) {
+          throw new EngineError("unavailable", `Couldn't read existing secrets from ${this.#system.label}, so nothing was overwritten (${cause.message}).`);
+        }
+        return undefined;
       }
     }
-    const value = this.#file.read();
-    if (value !== undefined) this.#where = this.#file.label;
-    return value;
+    return undefined;
   }
 
   write(value: string): void {
+    this.#cached = undefined;
     if (this.#system) {
       try {
         this.#system.write(value);
         this.#file.delete();
         this.#where = this.#system.label;
+        this.#cached = { value };
         return;
       } catch {
-        // Fall back to the file.
+        // Fall back to the file; best-effort remove any stale system entry.
+        try {
+          this.#system.delete();
+        } catch {
+          // Keychain is unavailable.
+        }
       }
     }
     this.#file.write(value);
@@ -192,11 +237,13 @@ export class Secret {
   }
 
   delete(): void {
+    this.#cached = undefined;
     try {
       this.#system?.delete();
     } catch {
       // Nothing there to remove.
     }
     this.#file.delete();
+    if (this.#system) this.#cached = { value: undefined };
   }
 }

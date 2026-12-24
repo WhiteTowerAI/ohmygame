@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The engine's page drags the window by its top row (data-tauri-drag-region), works the window's controls it draws on Windows (minimize, maximize, close), places the game's own view over its game panel and fills the window with it in full screen (src/game_view.rs, which checks which view asks; the game's view itself has capabilities/game.json) and opens a community game in a window of its own (community_window, only for the community's game host) and opens a terminal running one plain command, such as an agent's sign-in (open_terminal); nothing else.",
+  "description": "The engine's page drags the window by its top row (data-tauri-drag-region), works the window's controls it draws on Windows (minimize, maximize, close), places the game's own view over its game panel and fills the window with it in full screen (src/game_view.rs, which checks which view asks; the game's view itself has capabilities/game.json), opens a community game or local project preview in a window of its own (game_window), and opens a terminal in a project folder or running one plain command, such as an agent's sign-in (open_terminal), and reads files copied in Finder or File Explorer (src/clipboard.rs); nothing else.",
   "webviews": ["main", "page-*"],
   "remote": { "urls": ["http://127.0.0.1:*"] },
   "permissions": [
@@ -16,13 +16,23 @@
     "allow-game-post",
     "allow-game-capture",
     "allow-game-fullscreen",
-    "allow-community-window",
+    "allow-game-window",
     "allow-open-terminal",
     "allow-pick-folder",
+    "allow-pick-folders",
+    "allow-set-appearance",
+    "allow-set-app-icon",
     "allow-set-zoom",
     "allow-focus-window",
+    "allow-notify-run",
+    "allow-notification-permission",
+    "allow-open-notification-settings",
     "allow-set-badge",
     "allow-request-attention",
-    "allow-read-clipboard-files"
+    "allow-read-clipboard-files",
+    "allow-relaunch-desktop",
+    "allow-install-cli",
+    "allow-ensure-engine",
+    "allow-set-menu-language"
   ]
 }

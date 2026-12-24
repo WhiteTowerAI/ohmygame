@@ -86,9 +86,17 @@ export default [
     scope: "project",
     async run(_input, host) {
       const project = await uproject(host);
-      const editor = await forProject(host, "commandlet", project);
+      let program = "commandlet";
+      let editor;
+      try {
+        editor = await forProject(host, "commandlet", project);
+      } catch (cause) {
+        if (process.platform === "win32") throw cause;
+        program = "editor";
+        editor = await forProject(host, "editor", project);
+      }
       host.progress(`Compiling Blueprints with Unreal Engine ${project.version}`);
-      const { exitCode, output } = await host.run("commandlet", [project.path, "-run=CompileAllBlueprints", "-unattended", "-nullrhi", "-nosplash", "-nopause", "-stdout", "-FullStdOutLogOutput"], { at: editor.at, timeoutMs: 1_800_000 });
+      const { exitCode, output } = await host.run(program, [project.path, "-run=CompileAllBlueprints", "-unattended", "-nullrhi", "-nosplash", "-nopause", "-stdout", "-FullStdOutLogOutput"], { at: editor.at, timeoutMs: 1_800_000 });
       if (/modules are missing or built with a different engine version|could not be compiled\. Try rebuilding from source manually/i.test(output))
         throw new Error(`The project's C++ isn't built for Unreal Engine ${project.version}. Run omg unreal build first.`);
       const errors = once([...output.matchAll(/^.*LogBlueprint: Error: (.+)$/gm)].map((match) => match[1].trim()));

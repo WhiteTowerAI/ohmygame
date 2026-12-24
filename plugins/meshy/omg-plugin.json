@@ -1,8 +1,8 @@
 {
   "name": "meshy",
   "displayName": "Meshy",
-  "version": "0.1.1",
-  "description": {"en": "Meshy 3D models from a prompt or pictures, on your Meshy account", "zh-CN": "Meshy 用文字或图片生成 3D 模型，使用你的 Meshy 账号"},
+  "version": "0.2.0",
+  "description": {"en": "Meshy 3D models, retexturing, remeshing, rigging and animation on your Meshy account", "zh-CN": "Meshy 用文字或图片生成 3D 模型，并支持重绘贴图、重构网格、绑定与动画，使用你的 Meshy 账号"},
   "try": [{"en": "Make a 3D model of a wooden barrel for the level.", "zh-CN": "给关卡做一个木桶的 3D 模型。"}],
   "icon": "assets/icon.svg",
   "secrets": {

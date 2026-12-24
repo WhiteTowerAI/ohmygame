@@ -7,6 +7,12 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, re
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { openProjectPlugins } from "../plugins/pages.ts";
+import { chosenSkillSync, projectPlugins, readProjectSettingsSync } from "../project/paths.ts";
+import { installedPlugins, MANIFEST } from "../plugins/manifest.ts";
+import { parseJson } from "../core/stored.ts";
+import { isInsidePath, isWithinPath } from "../core/relative.ts";
+
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
 export const PROJECT_SKILLS = path.join(".agents", "skills");
@@ -17,6 +23,12 @@ export type SkillScope = "builtin" | "plugin" | "global" | "project";
 export interface Skill {
   name: string;
   description: string;
+  /** Localized display title for UI (from SKILL.md `metadata.ohmygame-title*`); `name` stays the slug for agents. */
+  displayName?: Record<string, string>;
+  /** Localized short summary for UI (from SKILL.md `metadata.ohmygame-description*`); `description` stays for agents. */
+  summary?: Record<string, string>;
+  /** Category ids declared in SKILL.md `metadata.ohmygame-categories`. */
+  categories?: string[];
   scope: SkillScope;
   /** The plugin it comes with, for a plugin's. */
   plugin?: string;
@@ -25,7 +37,11 @@ export interface Skill {
   /** Loaded in this project: not turned off there, and not hidden by another of that name. */
   on: boolean;
   /** Why it isn't, when it isn't. */
-  off?: "turned-off" | "shadowed";
+  off?: "disabled" | "turned-off" | "shadowed" | "unstarred" | "on-demand";
+  /** For global Skills: "always" (active in every project unless turned off) or "on-demand" (active when enabled in ohmygame.json or @-mentioned). */
+  mode?: "always" | "on-demand";
+  /** Linked live from a local folder (`omg skill dev`) rather than copied into `<home>/skills`. */
+  dev?: true;
   /** The agents that get it: every one for those OhMyGame hands over, only Claude Code for a project's `.claude/skills`. */
   agents: AgentName[];
 }
@@ -33,48 +49,216 @@ export interface Skill {
 export type AgentName = "claude" | "codex" | "pi";
 const EVERY_AGENT: AgentName[] = ["claude", "codex", "pi"];
 
-/** The `name` and `description` of a SKILL.md's front matter; undefined when it has none or no name. */
-export function readSkill(folder: string): { name: string; description: string } | undefined {
+export interface SkillMeta {
+  name: string;
+  description: string;
+  displayName?: Record<string, string>;
+  summary?: Record<string, string>;
+  categories?: string[];
+}
+
+export const LOCALE_TAG = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+export const MAX_DISPLAY_NAME = 120;
+export const MAX_SUMMARY = 500;
+
+/** The `name`, `description`, and optional UI metadata of a SKILL.md's front matter; undefined when it has none, no name, or SKILL.md is an unsupported interior symlink. */
+export function readSkill(folder: string): SkillMeta | undefined {
   let text: string;
   try {
-    text = readFileSync(path.join(folder, "SKILL.md"), "utf8");
+    const root = realpathSync(folder);
+    const skillPath = path.join(root, "SKILL.md");
+    const info = lstatSync(skillPath);
+    if (info.isSymbolicLink() || !info.isFile()) return undefined;
+    text = readFileSync(skillPath, "utf8");
   } catch {
     return undefined;
   }
   return readSkillText(text);
 }
 
+/** Recursively collects regular non-symlink files inside `root`, returning undefined if any interior symlink or unreadable entry is encountered. */
+function collectSkillFiles(root: string): { rel: string; size: number; full: string }[] | undefined {
+  const files: { rel: string; size: number; full: string }[] = [];
+  const walk = (dir: string, prefix: string): boolean => {
+    let entries: string[];
+    try {
+      entries = readdirSync(dir).sort();
+    } catch {
+      return false;
+    }
+    for (const name of entries) {
+      if (name === ".DS_Store") continue;
+      const full = path.join(dir, name);
+      const rel = prefix ? `${prefix}/${name}` : name;
+      let info;
+      try {
+        info = lstatSync(full);
+      } catch {
+        return false;
+      }
+      if (info.isSymbolicLink()) return false;
+      if (info.isDirectory()) {
+        if (!walk(full, rel)) return false;
+      } else if (info.isFile()) {
+        files.push({ rel, size: info.size, full });
+      }
+    }
+    return true;
+  };
+  return walk(root, "") ? files : undefined;
+}
+
+/** True when both Skill folders have identical non-symlink regular file trees and byte-identical contents (including scripts and references). */
+export function sameSkillFolder(folderA: string, folderB: string): boolean {
+  try {
+    const rootA = realpathSync(folderA);
+    const rootB = realpathSync(folderB);
+    const skillA = path.join(rootA, "SKILL.md");
+    const skillB = path.join(rootB, "SKILL.md");
+    const aInfo = lstatSync(skillA);
+    const bInfo = lstatSync(skillB);
+    if (aInfo.isSymbolicLink() || !aInfo.isFile() || bInfo.isSymbolicLink() || !bInfo.isFile()) return false;
+    if (aInfo.size !== bInfo.size || !readFileSync(skillA).equals(readFileSync(skillB))) return false;
+    const filesA = collectSkillFiles(rootA);
+    const filesB = collectSkillFiles(rootB);
+    if (!filesA || !filesB || filesA.length !== filesB.length) return false;
+    for (let i = 0; i < filesA.length; i++) {
+      const a = filesA[i]!;
+      const b = filesB[i]!;
+      if (a.rel !== b.rel || a.size !== b.size) return false;
+      if (a.rel === "SKILL.md") continue;
+      if (!readFileSync(a.full).equals(readFileSync(b.full))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Parses leading YAML front matter (`--- ... ---`) into top-level fields, `metadata`, and the remaining Markdown body. */
+export function parseFrontMatter(text: string): { fields: Record<string, string>; metadata: Record<string, string>; body: string; hasFrontMatter: boolean } {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (!match) return { fields: {}, metadata: {}, body: text, hasFrontMatter: false };
+  const { fields, metadata } = frontMatter(match[1]!);
+  return { fields, metadata, body: text.slice(match[0].length), hasFrontMatter: true };
+}
+
 /** `readSkill` of a SKILL.md's text. */
-export function readSkillText(text: string): { name: string; description: string } | undefined {
-  const front = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1];
-  if (front === undefined) return undefined;
-  const fields = frontMatter(front);
+export function readSkillText(text: string): SkillMeta | undefined {
+  const { fields, metadata, hasFrontMatter } = parseFrontMatter(text);
+  if (!hasFrontMatter) return undefined;
   const name = fields.name?.trim();
   if (!name) return undefined;
-  return { name, description: (fields.description ?? "").trim() };
+  const displayName = localizedMetadata(metadata, "ohmygame-title", MAX_DISPLAY_NAME);
+  const summary = localizedMetadata(metadata, "ohmygame-description", MAX_SUMMARY);
+  const categories = parseCategoryList(metadata["ohmygame-categories"]);
+  return {
+    name,
+    description: (fields.description ?? "").trim(),
+    ...(displayName ? { displayName } : {}),
+    ...(summary ? { summary } : {}),
+    ...(categories?.length ? { categories } : {}),
+  };
+}
+
+function localizedMetadata(metadata: Record<string, string>, prefix: string, maxLength: number): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  const plain = metadata[prefix]?.trim();
+  if (plain) out.en = plain.slice(0, maxLength);
+  for (const [key, raw] of Object.entries(metadata)) {
+    if (!key.startsWith(`${prefix}-`)) continue;
+    const locale = key.slice(prefix.length + 1);
+    const value = raw.trim();
+    if (!value || !LOCALE_TAG.test(locale)) continue;
+    out[locale] = value.slice(0, maxLength);
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function parseCategoryList(raw: string | undefined): string[] | undefined {
+  if (!raw) return undefined;
+  const seen = new Set<string>();
+  for (const token of raw.split(/\s+/)) {
+    if (SKILL_NAME.test(token) && token.length <= SKILL_NAME_MAX) seen.add(token);
+    if (seen.size >= 5) break;
+  }
+  return seen.size ? [...seen] : undefined;
+}
+
+function unquoteScalar(raw: string): string {
+  const value = raw.trim();
+  if (/^"(.*)"$/.test(value)) {
+    try {
+      return JSON.parse(value) as string;
+    } catch {
+      return value.slice(1, -1);
+    }
+  }
+  if (/^'(.*)'$/.test(value)) return value.slice(1, -1).replaceAll("''", "'");
+  return value;
+}
+
+function readYamlValue(lines: readonly string[], startAt: number, raw: string, minIndent: number): { value: string; endAt: number } {
+  const value = raw.trim();
+  if (!/^[>|][+-]?$/.test(value)) return { value: unquoteScalar(value), endAt: startAt };
+  const block: string[] = [];
+  let at = startAt;
+  while (at + 1 < lines.length) {
+    const sub = lines[at + 1]!;
+    if (sub.trim() === "") {
+      block.push("");
+      at++;
+      continue;
+    }
+    const leading = /^([ \t]+)/.exec(sub)?.[1]?.length ?? 0;
+    if (leading <= minIndent) break;
+    block.push(sub.trim());
+    at++;
+  }
+  return { value: (value.startsWith(">") ? block.join(" ").replace(/\s+/g, " ") : block.join("\n")).trim(), endAt: at };
 }
 
 /**
- * The top-level text fields of YAML front matter: `key: value`, quoted or not, and `>` or `|` blocks. Enough for a
- * Skill's name and description; nested maps (`metadata`) are skipped.
+ * The top-level text fields and flat `metadata` map of YAML front matter: `key: value`, quoted or not, and `>` or `|`
+ * blocks. Enough for a Skill's name, description, and Agent Skills `metadata` string entries.
  */
-function frontMatter(yaml: string): Record<string, string> {
+function frontMatter(yaml: string): { fields: Record<string, string>; metadata: Record<string, string> } {
   const fields: Record<string, string> = {};
+  const metadata: Record<string, string> = {};
   const lines = yaml.split(/\r?\n/);
   for (let at = 0; at < lines.length; at++) {
     const match = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(lines[at]!);
     if (!match) continue;
     const [, key, raw] = match as unknown as [string, string, string];
-    let value = raw.trim();
-    if (/^[>|][+-]?$/.test(value)) {
-      const block: string[] = [];
-      while (at + 1 < lines.length && (/^\s+\S/.test(lines[at + 1]!) || lines[at + 1] === "")) block.push(lines[++at]!.trim());
-      value = value.startsWith(">") ? block.join(" ").replace(/\s+/g, " ") : block.join("\n");
-    } else if (/^"(.*)"$/.test(value)) value = JSON.parse(value) as string;
-    else if (/^'(.*)'$/.test(value)) value = value.slice(1, -1).replaceAll("''", "'");
-    fields[key] = value;
+    if (key === "metadata" && /^\s*(?:#.*)?$/.test(raw)) {
+      let entryIndent: number | undefined;
+      while (at + 1 < lines.length) {
+        const next = lines[at + 1]!;
+        const trimmed = next.trim();
+        if (trimmed === "" || trimmed.startsWith("#")) {
+          at++;
+          continue;
+        }
+        const leading = /^([ \t]+)/.exec(next)?.[1]?.length ?? 0;
+        if (leading === 0) break;
+        if (entryIndent !== undefined && leading > entryIndent) {
+          at++;
+          continue;
+        }
+        const entry = /^([ \t]+)([A-Za-z0-9_.-]+):\s*(.*)$/.exec(next);
+        if (!entry) break;
+        entryIndent ??= entry[1]!.length;
+        const parsed = readYamlValue(lines, at + 1, entry[3]!, entry[1]!.length);
+        metadata[entry[2]!] = parsed.value;
+        at = parsed.endAt;
+      }
+      continue;
+    }
+    const parsed = readYamlValue(lines, at, raw, 0);
+    fields[key] = parsed.value;
+    at = parsed.endAt;
   }
-  return fields;
+  return { fields, metadata };
 }
 
 /** OhMyGame's own Skill (how to use `omg`): in a source checkout the repository's, in the package a copy beside the bundle. */
@@ -104,15 +288,27 @@ function skillsIn(root: string): Found[] {
   });
 }
 
+/** Explicit per-Skill overrides from a project's ohmygame.json `skills` (`false` turns off; `true` turns an unstarred plugin's Skill on). */
+function skillOverrides(project: string): { on: Set<string>; off: Set<string> } {
+  const on = new Set<string>();
+  const off = new Set<string>();
+  const { skills } = readProjectSettingsSync(project);
+  if (!skills || typeof skills !== "object") return { on, off };
+  for (const [name, value] of Object.entries(skills)) {
+    if (value === false) off.add(name);
+    else if (value === true) on.add(name);
+  }
+  return { on, off };
+}
+
 /** The Skills a project turns off, from its ohmygame.json's `skills`. */
 export function turnedOff(project: string): Set<string> {
-  try {
-    const skills = (JSON.parse(readFileSync(path.join(project, "ohmygame.json"), "utf8")) as { skills?: unknown }).skills;
-    if (!skills || typeof skills !== "object") return new Set();
-    return new Set(Object.entries(skills).flatMap(([name, on]) => (on === false ? [name] : [])));
-  } catch {
-    return new Set();
-  }
+  return skillOverrides(project).off;
+}
+
+/** Plugins active on `project`'s workbench: starred in ohmygame.json or currently open as a project panel. */
+export function activeProjectPlugins(home: string, project: string): Set<string> {
+  return new Set([...projectPlugins(project), ...openProjectPlugins(home, project)]);
 }
 
 /** The names of the Skills the plugin in `root` brings, from the folder its manifest's `skills` names. */
@@ -122,24 +318,54 @@ export function skillsOf(root: string, folder: unknown): string[] {
 
 /** The Skills in a plugin's `skills` folder, which must be inside the plugin. */
 function pluginFolder(root: string, folder: unknown): Found[] {
-  if (typeof folder !== "string" || !path.resolve(root, folder).startsWith(path.resolve(root) + path.sep)) return [];
+  if (typeof folder !== "string" || !isInsidePath(root, path.resolve(root, folder))) return [];
   return skillsIn(path.resolve(root, folder));
+}
+
+/** Global Skill names turned off across all projects in `<home>/skills.json`. */
+export function disabledGlobalSkills(home: string): Set<string> {
+  try {
+    const disabled = (JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")) as { disabled?: unknown }).disabled;
+    if (!Array.isArray(disabled)) return new Set();
+    return new Set(disabled.filter((name): name is string => typeof name === "string"));
+  } catch {
+    return new Set();
+  }
+}
+
+/** Global Skill metadata from `<home>/skills.json` (`mode: "on-demand"` and `dev: true`). */
+function globalSkillMeta(home: string): { onDemand: Set<string>; dev: Set<string> } {
+  const onDemand = new Set<string>();
+  const dev = new Set<string>();
+  try {
+    const places = (JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")) as { places?: Record<string, Record<string, { mode?: unknown; dev?: unknown }>> }).places;
+    const global = places?.global;
+    if (!global || typeof global !== "object") return { onDemand, dev };
+    for (const [name, rec] of Object.entries(global)) {
+      if (rec?.mode === "on-demand") onDemand.add(name);
+      if (rec?.dev === true) dev.add(name);
+    }
+  } catch {
+    // Missing or unreadable skills.json defaults to always-on, non-dev.
+  }
+  return { onDemand, dev };
+}
+
+/** Skill folders inside a Skill Studio project's `"skill"` directory (e.g. `skills/<name>/`). */
+export function studioSkillFolders(project: string): string[] {
+  const root = chosenSkillSync(project);
+  if (!root) return [];
+  if (existsSync(path.join(root, "SKILL.md"))) return readSkill(root) ? [root] : [];
+  return skillsIn(root).map((each) => each.folder);
 }
 
 /** The Skills of the installed plugins (plugins.json), each plugin's from the folder its manifest's `skills` names. */
 function pluginSkills(home: string): (Found & { plugin: string })[] {
-  let installed: string[];
-  try {
-    const map = (JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
-    installed = Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name).sort();
-  } catch {
-    return [];
-  }
-  return installed.flatMap((plugin) => {
+  return installedPlugins(home).flatMap((plugin) => {
     const root = path.join(home, "plugins", plugin);
     let folder: unknown;
     try {
-      folder = (JSON.parse(readFileSync(path.join(root, "omg-plugin.json"), "utf8")) as { skills?: unknown }).skills;
+      folder = (parseJson(readFileSync(path.join(root, MANIFEST), "utf8")) as { skills?: unknown }).skills;
     } catch {
       return [];
     }
@@ -147,22 +373,56 @@ function pluginSkills(home: string): (Found & { plugin: string })[] {
   });
 }
 
-type Found = { name: string; description: string; folder: string };
+type Found = SkillMeta & { folder: string };
 
 /** Every Skill there is for `project` (or outside one), the ones that don't apply included. */
 export function listSkills(home: string, project?: string): Skill[] {
-  const off = project ? turnedOff(project) : new Set<string>();
+  const overrides = project ? skillOverrides(project) : { on: new Set<string>(), off: new Set<string>() };
+  const activePlugins = project ? activeProjectPlugins(home, project) : undefined;
+  const disabledGlobals = disabledGlobalSkills(home);
+  const { onDemand: onDemandGlobals, dev: devGlobals } = globalSkillMeta(home);
   const builtin = builtinSkill();
   const builtins: Found[] = builtin ? [{ ...(readSkill(builtin) ?? { name: "ohmygame", description: "" }), name: "ohmygame", folder: builtin }] : [];
   const plugins = pluginSkills(home).filter((skill) => skill.name !== "ohmygame");
   const globals = skillsIn(globalSkills(home)).filter((skill) => skill.name !== "ohmygame");
   const own = project ? skillsIn(path.join(project, PROJECT_SKILLS)) : [];
-  // Of the same name the first here wins: the project's, then the one for every project, then a plugin's (by name).
+  const globalActive = (skill: Found) => !disabledGlobals.has(skill.name) && (!project || !onDemandGlobals.has(skill.name) || overrides.on.has(skill.name));
+  const pluginActive = (skill: Found & { plugin: string }) => !activePlugins || activePlugins.has(skill.plugin) || overrides.on.has(skill.name);
+  // Of the same name the first here wins: the project's, then active global, then active plugins', then built-in, then inactive global and unstarred plugins'.
   const winners = new Map<string, Found>();
-  for (const skill of [...own, ...globals, ...plugins, ...builtins]) if (!winners.has(skill.name)) winners.set(skill.name, skill);
+  for (const skill of [
+    ...own,
+    ...globals.filter(globalActive),
+    ...plugins.filter(pluginActive),
+    ...builtins,
+    ...globals.filter((each) => !globalActive(each)),
+    ...plugins.filter((each) => !pluginActive(each)),
+  ]) {
+    if (!winners.has(skill.name)) winners.set(skill.name, skill);
+  }
   const shared = (scope: "builtin" | "plugin" | "global") => (skill: Found & { plugin?: string }): Skill => {
-    const why = winners.get(skill.name) !== skill ? ("shadowed" as const) : off.has(skill.name) ? ("turned-off" as const) : undefined;
-    return { ...skill, scope, on: !why, ...(why ? { off: why } : {}), agents: EVERY_AGENT };
+    const isOnDemand = scope === "global" && onDemandGlobals.has(skill.name);
+    const why =
+      scope === "global" && disabledGlobals.has(skill.name)
+        ? ("disabled" as const)
+        : winners.get(skill.name) !== skill
+          ? ("shadowed" as const)
+          : overrides.off.has(skill.name)
+            ? ("turned-off" as const)
+            : isOnDemand && project && !overrides.on.has(skill.name)
+              ? ("on-demand" as const)
+              : scope === "plugin" && activePlugins && !activePlugins.has(skill.plugin!) && !overrides.on.has(skill.name)
+                ? ("unstarred" as const)
+                : undefined;
+    return {
+      ...skill,
+      scope,
+      on: !why,
+      ...(why ? { off: why } : {}),
+      ...(scope === "global" ? { mode: isOnDemand ? ("on-demand" as const) : ("always" as const) } : {}),
+      ...(scope === "global" && devGlobals.has(skill.name) ? { dev: true as const } : {}),
+      agents: EVERY_AGENT,
+    };
   };
   // Claude Code reads a project's .claude/skills itself (`omg setup claude` puts OhMyGame's there): listed, not handed over.
   const claudes = project ? skillsIn(path.join(project, ".claude", "skills")).filter((skill) => !winners.has(skill.name)) : [];
@@ -177,14 +437,47 @@ export function listSkills(home: string, project?: string): Skill[] {
 
 /** The folders of the Skills a chat in `project` hands to its agent. */
 export function sessionSkills(home: string, project: string): string[] {
+  // In a Skill Studio's authoring chat, exclude the studio's own dev-linked Skills so the authoring agent edits them
+  // rather than trying to execute them; Sandbox Lab chats explicitly stage `studioSkillFolders(project)` instead.
+  const studioRoot = chosenSkillSync(project);
+  let studioReal: string | undefined;
+  if (studioRoot) {
+    try {
+      studioReal = realpathSync(studioRoot);
+    } catch {
+      studioReal = path.resolve(studioRoot);
+    }
+  }
   return listSkills(home, project)
-    .filter((skill) => skill.on && skill.agents.length === EVERY_AGENT.length)
+    .filter((skill) => {
+      if (!skill.on || skill.agents.length !== EVERY_AGENT.length) return false;
+      if (studioReal && skill.scope === "global") {
+        try {
+          if (isWithinPath(studioReal, realpathSync(skill.folder))) return false;
+        } catch {
+          // Ignore broken links.
+        }
+      }
+      return true;
+    })
     .map((skill) => skill.folder);
+}
+
+/** True for top-level showcase media (`cover.*` files and `preview/` directory) that agents don't need copied into every session. */
+function isShowcaseMedia(root: string, source: string, info: NonNullable<ReturnType<typeof lstatSync>>): boolean {
+  const rel = path.relative(root, source);
+  if (!rel) return false;
+  const parts = rel.split(path.sep);
+  const top = parts[0]!.toLowerCase();
+  if (top === "preview" && (parts.length > 1 || info.isDirectory())) return true;
+  if (parts.length === 1 && info.isFile() && top.startsWith("cover.")) return true;
+  return false;
 }
 
 /**
  * Copies Skill folders into `target`, one per name (the first wins), for an agent told to look there: without
- * symbolic links, so staging can't copy files from outside a Skill. Returns the names staged.
+ * symbolic links (so staging can't copy files from outside a Skill) and without top-level showcase media (`cover.*`
+ * files and `preview/` directory). Returns the names staged.
  */
 export function stageSkills(folders: readonly string[], target: string): string[] {
   rmSync(target, { recursive: true, force: true });
@@ -192,9 +485,24 @@ export function stageSkills(folders: readonly string[], target: string): string[
   const staged: string[] = [];
   for (const folder of folders) {
     const name = path.basename(folder);
-    if (staged.includes(name) || !existsSync(path.join(folder, "SKILL.md"))) continue;
+    if (staged.includes(name)) continue;
     // The folder itself may be a link (a Skill linked in by hand); what's inside may not.
-    cpSync(realpathSync(folder), path.join(target, name), { recursive: true, filter: (source) => lstatSync(source, { throwIfNoEntry: false })?.isSymbolicLink() === false });
+    let root: string;
+    try {
+      root = realpathSync(folder);
+      const skillInfo = lstatSync(path.join(root, "SKILL.md"));
+      if (skillInfo.isSymbolicLink() || !skillInfo.isFile()) continue;
+    } catch {
+      continue;
+    }
+    cpSync(root, path.join(target, name), {
+      recursive: true,
+      filter: (source) => {
+        const info = lstatSync(source, { throwIfNoEntry: false });
+        if (!info || info.isSymbolicLink()) return false;
+        return !isShowcaseMedia(root, source, info);
+      },
+    });
     staged.push(name);
   }
   return staged;

@@ -38,11 +38,15 @@ record who is working on a task to avoid duplication.
 
 ## Review and merge
 
-Check that ordinary PRs target `dev`, have a focused scope and a Conventional
-Commit title, and say what changed, why, and how they were checked. Review
+Start with whether the problem is real and worth the complexity, and whether
+the change fixes the root cause across sibling paths directly rather than
+patching a symptom or adding detours and redundant code ([AGENTS.md](../AGENTS.md)).
+Check that ordinary PRs target `dev`, have a focused scope (no unrelated files
+in the diff) and a Conventional Commit title, and say what changed, why, and
+how they were checked. Review
 behavior, tests, public contracts, and documentation together, and the
 screenshots for UI changes. A change to stored data or a public contract
-follows [compatibility](compatibility.zh-CN.md). Confirm CI passed for the
+follows [compatibility](compatibility.md). Confirm CI passed for the
 latest revision and resolve substantive review comments before merging.
 
 The checks use a fake cloud (`test/fakes.ts`). For changes to sign-in,
@@ -69,10 +73,24 @@ the package by hand.
 1. In a `chore/<short-name>` PR into `dev`, set the version in
    `packages/engine/src/core/version.ts`, `crates/omg/Cargo.toml`, and the desktop
    shell's `apps/desktop/Cargo.toml` and `tauri.conf.json` (`scripts/release.ts`
-   checks only the first two against the tag), and add the
-   release's section to [CHANGELOG.md](../CHANGELOG.md):
-   `## [0.0.0-beta.6] - YYYY-MM-DD` with Added, Changed, and Fixed, each item
-   linking its PRs. Ordinary PRs do not update the changelog. List compat code
+   checks all four against the tag), and add the release's section to both
+   [CHANGELOG.md](../CHANGELOG.md) and [CHANGELOG.zh-CN.md](../CHANGELOG.zh-CN.md)
+   (`## [0.0.0-beta.6] - YYYY-MM-DD`):
+   - Start feature releases with `### Highlights` (`### 重点更新` in
+     `CHANGELOG.zh-CN.md`), containing up to 5 bullets (typically 2–5) in
+     `- **Title**: Body` (`- **标题**：正文`) form, with no PR links. Each bullet
+     covers one concrete user-facing change and names the exact UI path,
+     shortcut, or command when helpful (avoid bundling unrelated changes into
+     one sentence). Omit the highlights heading in both files for silent
+     micro-hotfixes (which surface a toast instead of a modal).
+   - Follow with `### Added`, `### Changed`, and `### Fixed` (`### 新增`,
+     `### 变更`, `### 修复`) using concise single-topic bullets. Credit every
+     contributor and fold consecutive PRs by the same author, e.g.
+     `([#1964](...) by @ShiYioo, [#1962](...), [#1932](...) by @dogxii)`.
+   `scripts/release.ts` validates both changelogs strictly (date, highlight
+   count, and PR/author parity), bundles `release-notes.json` into packaged
+   engines, and renders the GitHub Release body via `--notes-file`. Ordinary
+   PRs do not update the changelog. List compat code
    that is due with `git grep -n "compat:"` and remove it first; `bun run lint`
    fails once a marker's version is out.
 2. Check the candidate: `bun run check`, `bun run bench`, and the parts that
@@ -84,26 +102,38 @@ the package by hand.
    `chore(release): prepare v0.0.0-beta.6`. Merge it with a merge commit.
 4. Tag the merged `main` commit `v<version>` and push the tag. The
    [release workflow](../.github/workflows/release.yml) checks that the tag
-   names the engine's and the CLI's version, packages macOS (arm64 and x64,
-   with the app), Linux (arm64 and x64), and Windows (x64), and puts them,
-   `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft release, and copies
-   them to the mirror's `desktop/omg/v<version>/` on R2. Publish the release
-   (not as a pre-release, and as the latest): the workflow then copies that
-   version to the mirror's `latest/`. `install.sh`, `install.ps1`, and
+   matches all four version files, packages macOS DMGs and update archives
+   (arm64 and x64), Linux (arm64 and x64), and Windows (x64, plus the NSIS
+   installer `OhMyGame-<version>-win-x64-setup.exe`), and puts them,
+   `macos-update.json`, `install.sh`, `install.ps1`, and `SHA256SUMS` on a draft
+   release, and copies them to the mirror's `desktop/omg/v<version>/` on R2
+   (the DMGs and the Windows installer also to the CNB mirror for mainland
+   China, in a job of its own: if it fails, re-run it, or run the Release
+   workflow by hand with the tag). Install the draft's packages on macOS and Windows before going on.
+   Publish the release (not as a pre-release, and as the latest): the workflow
+   then copies that version to the mirror's `latest/` (archives first, then
+   `*.version` and `macos-update.json`). `install.sh`, `install.ps1`, and
    `omg update` read the mirror first and GitHub's latest release after it;
    `https://updates.ohmygame.ai/desktop/omg/latest/install.sh` installs from
-   the mirror alone.
+   the mirror alone, and the website's download links read `latest/` too.
+   The legacy app's final release, `0.0.0-beta.5.15`, also installs from
+   `latest/`, so check its move-over against the release ([compatibility](compatibility.md)).
 5. Synchronize `main` into `dev`: push a temporary branch at `main`'s commit,
    such as `chore/sync-main-v0.0.0-beta.6`, open a PR from it into `dev`, and
    merge it with a merge commit.
 
-The macOS packages are signed with the team's Developer ID and notarized when
-the repository has the secrets listed at the top of the release workflow
-(`scripts/sign.ts` does it, from `OMG_CODESIGN_IDENTITY` and a notarytool
-profile named by `OMG_NOTARY_PROFILE`);
-without them they are signed ad hoc, which `install.sh` accepts but a browser
-download of the app does not. `scripts/release.ts` is what the workflow runs.
-To try it locally:
+The macOS `.app` and `.dmg` artifacts are signed with the team's Developer ID
+and notarized when the repository has the secrets listed at the top of the
+release workflow (`scripts/sign.ts` signs nested `.node`/`.dylib`/`.so` modules,
+`omg`, `node` if unsigned, `OhMyGame.app`, and the `.dmg` from
+`OMG_CODESIGN_IDENTITY` and `OMG_NOTARY_PROFILE`); without them the app is
+signed ad hoc, which runs locally and after `install.sh` but a browser download
+of the DMG does not. When `OMG_MAC_UPDATE_PUBKEY` and
+`TAURI_SIGNING_PRIVATE_KEY` (with optional `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`)
+are configured, the build also embeds the minisign public key into the app and
+signs each `.app.tar.gz` with `--app-version`, enforcing cryptographic signature
+and version verification during updates. `scripts/release.ts` is what the
+workflow runs. To try it locally:
 
 ```sh
 bun run release package --tag v<version> --out <folder>

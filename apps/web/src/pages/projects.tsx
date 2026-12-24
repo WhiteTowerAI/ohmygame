@@ -4,22 +4,26 @@
 import { type DragEvent, type FormEvent, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { inShell, shellInvoke } from "../appearance.ts";
-import { ago, engine, isProjectWorking, listProjects, onNewEvents, type Project, projectClient, upload, useWorkingProjects } from "../engine.ts";
+import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
+import { ago, engine, isGameProject, onNewEvents, prepareProjectExport, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { language, t } from "../i18n.ts";
 import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
-import { follow, PageFrame, PageHeader, ProjectCover, projectPath, publishProjects, useProjects } from "../shell.tsx";
-import { openSignIn } from "./account.tsx";
+import { cachedProjectCount, follow, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
-import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Tooltip, useToast } from "../ui/index.ts";
+import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Skeleton, Tooltip, useToast } from "../ui/index.ts";
 import { openNewGame } from "./new-game.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
-import { pathName, pathParent, within } from "../paths.ts";
+import { joinPath, pathName, pathParent, samePath, slugOf, windowsPath, within } from "../paths.ts";
+import { forgetProject } from "../preferences.ts";
 import { type PickedFile, zipFiles } from "../zip.ts";
 import { Generating } from "./parts.tsx";
 
 import type { Check as DoctorCheck } from "./settings-agents.tsx";
 import { GameIcon } from "../game-icon.tsx";
-import { keepChoice } from "../choices.ts";
+import { keepChoice, useChoice } from "../choices.ts";
+import { useListPage } from "../list-window.tsx";
+import { useProjectAlerts } from "../run-alerts.ts";
 
 export interface ProjectSelection {
   selecting: boolean;
@@ -27,29 +31,72 @@ export interface ProjectSelection {
   onToggle: (range: boolean) => void;
 }
 
+/** Minimum interval between silent project-list refreshes on window focus or visibility return. */
+const FOCUS_REFRESH_MS = 20_000;
+
 export function Projects({ paid }: { paid: Set<string> }) {
-  const projects = useProjects();
+  const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const lastRefresh = useRef(0);
+  const refreshing = useRef(false);
+  useEffect(() => {
+    if (projects !== undefined) lastRefresh.current = Date.now();
+  }, [projects]);
+  // Silently refresh when the window regains focus or returns to the foreground (e.g. after CLI or Finder changes).
+  useEffect(() => {
+    const refreshOnReturn = () => {
+      if (document.hidden || !projectsRef.current || refreshing.current) return;
+      if (Date.now() - lastRefresh.current < FOCUS_REFRESH_MS) return;
+      refreshing.current = true;
+      lastRefresh.current = Date.now();
+      void refreshProjects().finally(() => {
+        refreshing.current = false;
+      });
+    };
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, []);
   const projectsFolder = useProjectsFolder();
-  const working = useWorkingProjects();
+  const alerts = useProjectAlerts();
   const [query, setQuery] = useState("");
   // The from-file dialog, open with what was dropped on the page when that is how it opened.
-  const [importing, setImporting] = useState<{ source?: Source } | false>(false);
+  const [importing, setImporting] = useState<{ sources?: Source[] } | false>(false);
   const [dropping, setDropping] = useState(false);
   const dragDepth = useRef(0);
+  const regionRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string>();
-  const checks = useChecks();
+  useFileDrop(regionRef, {
+    disabled: Boolean(importing),
+    onHover: setDropping,
+    onDrop: (entries) => {
+      const dropped = droppedNativeSources(entries);
+      if (typeof dropped === "string") setError(dropped);
+      else {
+        setError(undefined);
+        setImporting({ sources: dropped });
+      }
+    },
+  });
 
-  const [sort, chooseSort] = useState<Sort>(() => (localStorage.getItem(SORT_KEY) === "name" ? "name" : "updated"));
-  const [layout, chooseLayout] = useState<Layout>(() => (localStorage.getItem(LAYOUT_KEY) === "list" ? "list" : "grid"));
-  // Plugin projects are listed in Plugins › Mine.
+  const sort: Sort = useChoice(SORT_KEY) === "name" ? "name" : "updated";
+  const layout: Layout = useChoice(LAYOUT_KEY) === "list" ? "list" : "grid";
+  // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
+  const needle = query.trim().toLowerCase();
   const shown = projects
-    ?.filter((project) => !project.plugin && project.name.toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((left, right) => (sort === "name" ? left.name.localeCompare(right.name, language()) : right.lastUsedAt.localeCompare(left.lastUsedAt)));
+    ?.filter((project) => isGameProject(project) && (!needle || projectDisplayName(project).toLowerCase().includes(needle) || project.name.toLowerCase().includes(needle)))
+    .sort((left, right) => (sort === "name" ? projectDisplayName(left).localeCompare(projectDisplayName(right), language()) : right.lastUsedAt.localeCompare(left.lastUsedAt)));
+  const page = useListPage(shown?.length ?? 0, { keepAs: "projects-list" });
   const selection = useProjectsSelection(shown ?? []);
   return (
-    <PageFrame active="projects">
+    <>
       {/* As OhMyGame's: a folder or ZIP dropped anywhere on the page opens the from-file dialog with it. */}
       <div
+        ref={regionRef}
         className="projects-import-region page-wide"
         onDragEnter={(event) => {
           if (importing || !hasFiles(event.dataTransfer)) return;
@@ -71,7 +118,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
           event.preventDefault();
           dragDepth.current = 0;
           setDropping(false);
-          void droppedSource(event.dataTransfer).then((dropped) => (typeof dropped === "string" ? setError(dropped) : (setError(undefined), setImporting({ source: dropped }))));
+          void droppedSources(event.dataTransfer).then((dropped) => (typeof dropped === "string" ? setError(dropped) : (setError(undefined), setImporting({ sources: dropped }))));
         }}
       >
         <PageHeader
@@ -87,10 +134,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
               <Select<Sort>
                 label={t("projects.sort")}
                 value={sort}
-                onChange={(next) => {
-                  chooseSort(next);
-                  keepChoice(SORT_KEY, next);
-                }}
+                onChange={(next) => keepChoice(SORT_KEY, next)}
                 options={[
                   { value: "updated", label: t("projects.recentlyUpdated") },
                   { value: "name", label: t("projects.byName") },
@@ -99,10 +143,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
               <SegmentedControl<Layout>
                 label={t("projects.layout")}
                 value={layout}
-                onChange={(next) => {
-                  chooseLayout(next);
-                  keepChoice(LAYOUT_KEY, next);
-                }}
+                onChange={(next) => keepChoice(LAYOUT_KEY, next)}
                 options={[
                   { value: "grid", label: <LayoutIcon label={t("projects.grid")}><LayoutGrid size="sm" /></LayoutIcon> },
                   { value: "list", label: <LayoutIcon label={t("projects.list")}><List size="sm" /></LayoutIcon> },
@@ -123,37 +164,64 @@ export function Projects({ paid }: { paid: Set<string> }) {
             </div>
           }
         />
-        <Missing checks={checks} />
+        <Missing />
         {error ? (
           <div className="projects-missing">
             <Alert tone="danger" title={error} />
           </div>
         ) : null}
         {!projects ? (
-          <Loading />
-        ) : projects.filter((project) => !project.plugin).length === 0 ? (
+          projectsError ? (
+            <Empty
+              fill
+              tone="error"
+              title={projectsError}
+              action={
+                <Button variant="primary" onClick={retryProjects}>
+                  {t("common.retry")}
+                </Button>
+              }
+            />
+          ) : cachedProjectCount() === 0 ? (
+            <Loading />
+          ) : layout === "grid" ? (
+            <div className="projects-grid" aria-busy="true" aria-label={t("common.loading")}>
+              {Array.from({ length: Math.min(cachedProjectCount() ?? 4, 8) }, (_, index) => (
+                <ProjectCardSkeleton key={index} />
+              ))}
+            </div>
+          ) : (
+            <Loading />
+          )
+        ) : projects.filter((project) => isGameProject(project)).length === 0 ? (
           <Empty fill art={<GameIcon name="controller" tone="neutral" size={40} />} title={t("projects.empty")} />
         ) : shown!.length === 0 ? (
           <Empty fill icon={<Search size="md" />} title={t("projects.noMatch", { query: query.trim() })} />
         ) : layout === "grid" ? (
-          <div className={`projects-grid${selection.selecting ? " is-selecting" : ""}`}>
-            {shown!.map((project) => (
-              <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} selection={selection.selectionFor(project)} />
-            ))}
-          </div>
-        ) : (
-          <div className={`projects-list${selection.selecting ? " is-selecting" : ""}`} role="list" aria-label={t("sidebar.projects")}>
-            <div className="projects-list-head" aria-hidden="true">
-              <span />
-              <span>{t("projects.name")}</span>
-              <span>{t("projects.updated")}</span>
+          <>
+            <div className={`projects-grid${selection.selecting ? " is-selecting" : ""}`}>
+              {shown!.slice(0, page.limit).map((project, index) => (
+                <ProjectCard key={project.root} project={project} working={alerts.working.has(project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} lazy={index >= 8} />
+              ))}
             </div>
-            {shown!.map((project) => (
-              <div key={project.root} role="listitem">
-                <ProjectRow project={project} working={isProjectWorking(working, project.root)} selection={selection.selectionFor(project)} />
+            {page.more}
+          </>
+        ) : (
+          <>
+            <div className={`projects-list${selection.selecting ? " is-selecting" : ""}`} role="list" aria-label={t("sidebar.projects")}>
+              <div className="projects-list-head" aria-hidden="true">
+                <span />
+                <span>{t("projects.name")}</span>
+                <span>{t("projects.updated")}</span>
               </div>
-            ))}
-          </div>
+              {shown!.slice(0, page.limit).map((project, index) => (
+                <div key={project.root} role="listitem">
+                  <ProjectRow project={project} working={alerts.working.has(project.root)} waiting={alerts.waiting.has(project.root)} selection={selection.selectionFor(project)} lazy={index >= 8} />
+                </div>
+              ))}
+            </div>
+            {page.more}
+          </>
         )}
         {dropping ? (
           <div className="projects-drop-overlay" role="status">
@@ -166,8 +234,8 @@ export function Projects({ paid }: { paid: Set<string> }) {
       </div>
       {selection.bar}
       {selection.dialogs}
-      {importing && projects && <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} dropped={importing.source} onClose={() => setImporting(false)} />}
-    </PageFrame>
+      {importing && projects && projectsFolder && <NewProject projects={projects} suggested={suggestFolder(projects, projectsFolder)} dropped={importing.sources} onClose={() => setImporting(false)} />}
+    </>
   );
 }
 
@@ -175,6 +243,7 @@ export function Projects({ paid }: { paid: Set<string> }) {
 function useProjectsSelection(visible: Project[]) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [trashChosen, setTrashChosen] = useState(false);
   const [work, setWork] = useState<{ kind: "export" | "remove"; done: number; total: number }>();
   const lastToggled = useRef<string | undefined>(undefined);
   const toast = useToast();
@@ -238,52 +307,57 @@ function useProjectsSelection(visible: Project[]) {
   const exportChosen = async () => {
     const targets = chosen.filter((project) => !project.missing);
     if (!targets.length) return;
-    let exported = 0;
-    const failed: string[] = [];
+    const byRoot = new Map(targets.map((project) => [project.root, project]));
     setWork({ kind: "export", done: 0, total: targets.length });
-    for (const [index, project] of targets.entries()) {
-      try {
-        const response = await fetch(`/v1/project-export?${new URLSearchParams({ root: project.root })}`);
-        if (!response.ok) throw new Error(`${response.status}`);
-        const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = `${project.name}.zip`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 10_000);
-        exported += 1;
-        if (index + 1 < targets.length) await new Promise((resolve) => setTimeout(resolve, 150));
-      } catch {
-        failed.push(project.name);
+    try {
+      const prepared = await prepareProjectExport(targets.map((project) => project.root));
+      setWork({ kind: "export", done: targets.length, total: targets.length });
+      const link = document.createElement("a");
+      link.href = `/v1/project-export?${new URLSearchParams({ ticket: prepared.ticket })}`;
+      link.click();
+      if (prepared.exported.length) toast({ title: t("projects.exportedMany", { count: prepared.exported.length }) });
+      if (prepared.failed.length) {
+        const names = prepared.failed.map((root) => {
+          const project = byRoot.get(root);
+          return project ? projectDisplayName(project) : pathName(root);
+        });
+        toast({ title: t("projects.exportFailed", { names: names.join(", ") }), tone: "danger" });
       }
-      setWork({ kind: "export", done: index + 1, total: targets.length });
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : undefined;
+      toast({
+        title: t("projects.exportFailed", { names: targets.map(projectDisplayName).join(", ") }),
+        ...(reason ? { description: reason } : {}),
+        tone: "danger",
+      });
+    } finally {
+      setWork(undefined);
     }
-    setWork(undefined);
-    if (exported) toast({ title: t("projects.exportedMany", { count: exported }) });
-    if (failed.length) toast({ title: t("projects.exportFailed", { names: failed.join(", ") }), tone: "danger" });
   };
 
   const removeChosen = async () => {
     const targets = chosen;
+    const withTrash = trashChosen;
     const failed: Project[] = [];
     setConfirmRemove(false);
+    setTrashChosen(false);
     setWork({ kind: "remove", done: 0, total: targets.length });
     for (const [index, project] of targets.entries()) {
       try {
-        await engine.run("project_forget", { folder: project.root }, { yes: true });
+        await engine.run("project_forget", { folder: project.root, ...(withTrash && !project.missing ? { trash: true } : {}) }, { yes: true });
+        forgetProject(project.name);
       } catch {
         failed.push(project);
       }
       setWork({ kind: "remove", done: index + 1, total: targets.length });
     }
-    await listProjects().then(publishProjects, () => {});
+    await refreshProjects();
     setWork(undefined);
     const removed = targets.length - failed.length;
     if (removed) toast({ title: t("projects.removedMany", { count: removed }) });
     if (failed.length) {
       setSelected(new Set(failed.map((project) => project.root)));
-      toast({ title: t("projects.removeFailed", { names: failed.map((project) => project.name).join(", ") }), tone: "danger" });
+      toast({ title: t("projects.removeFailed", { names: failed.map((project) => projectDisplayName(project)).join(", ") }), tone: "danger" });
     } else exit();
   };
 
@@ -296,7 +370,7 @@ function useProjectsSelection(visible: Project[]) {
   });
 
   const allShown = chosen.length === visible.length && visible.length > 0;
-  const exportableCount = chosen.filter((project) => !project.missing).length;
+  const presentChosen = chosen.filter((project) => !project.missing);
   const bar = selecting ? (
     <div className="projects-selection-bar" role="toolbar" aria-label={t("projects.selectionActions")}>
       <span className="projects-selection-count" aria-live="polite">
@@ -310,10 +384,19 @@ function useProjectsSelection(visible: Project[]) {
         </Button>
       )}
       <span className="projects-selection-divider" aria-hidden="true" />
-      <Button size="sm" icon={work?.kind === "export" ? <Spinner size="sm" /> : <Download size="sm" />} disabled={!!work || !exportableCount} onClick={() => void exportChosen()}>
+      <Button size="sm" icon={work?.kind === "export" ? <Spinner size="sm" /> : <Download size="sm" />} disabled={!!work || !presentChosen.length} onClick={() => void exportChosen()}>
         {t("projects.exportSelected")}
       </Button>
-      <Button size="sm" className="projects-selection-remove" icon={work?.kind === "remove" ? <Spinner size="sm" /> : <Trash2 size="sm" />} disabled={!!work} onClick={() => setConfirmRemove(true)}>
+      <Button
+        size="sm"
+        className="projects-selection-remove"
+        icon={work?.kind === "remove" ? <Spinner size="sm" /> : <Trash2 size="sm" />}
+        disabled={!!work}
+        onClick={() => {
+          setTrashChosen(false);
+          setConfirmRemove(true);
+        }}
+      >
         {t("projects.removeSelected")}
       </Button>
       <IconButton size="sm" label={t("projects.clearSelection")} disabled={!!work} onClick={exit}>
@@ -322,22 +405,40 @@ function useProjectsSelection(visible: Project[]) {
     </div>
   ) : null;
 
+  const recycleBin = presentChosen.some((project) => windowsPath(project.root));
+  const closeConfirmRemove = () => {
+    setConfirmRemove(false);
+    setTrashChosen(false);
+  };
   const dialogs = confirmRemove ? (
     <Dialog
       open
-      onClose={() => setConfirmRemove(false)}
+      onClose={closeConfirmRemove}
       size="sm"
       title={t("projects.removeManyTitle", { count: chosen.length })}
       footer={
         <>
-          <Button onClick={() => setConfirmRemove(false)}>{t("common.cancel")}</Button>
-          <Button variant="primary" onClick={() => void removeChosen()}>
-            {t("projectMenu.forgetConfirm")}
+          <Button onClick={closeConfirmRemove}>{t("common.cancel")}</Button>
+          <Button variant={trashChosen && presentChosen.length ? "danger" : "primary"} onClick={() => void removeChosen()}>
+            {trashChosen && presentChosen.length ? t(recycleBin ? "projectMenu.moveToRecycleBin" : "projectMenu.moveToTrash") : t("projectMenu.forgetConfirm")}
           </Button>
         </>
       }
     >
-      <p className="projects-remove-note">{t("projects.removeManyKeepsFolders", { count: chosen.length })}</p>
+      <p className="projects-remove-note">
+        {trashChosen && presentChosen.length
+          ? t(recycleBin ? "projects.removeManyRecycleBin" : "projects.removeManyTrash", { count: presentChosen.length })
+          : t("projects.removeManyKeepsFolders", { count: chosen.length })}
+      </p>
+      {presentChosen.length ? (
+        <div className="project-forget-option">
+          <Checkbox
+            checked={trashChosen}
+            onChange={setTrashChosen}
+            label={t(recycleBin ? "projects.alsoRecycleBin" : "projects.alsoTrash", { count: presentChosen.length })}
+          />
+        </div>
+      ) : null}
     </Dialog>
   ) : null;
 
@@ -362,21 +463,39 @@ function SelectMark({ name, selection }: { name: string; selection: ProjectSelec
   );
 }
 
-export function ProjectCard({ project, working = false, selection }: { project: Project; working?: boolean; selection?: ProjectSelection }) {
+export function ProjectCardSkeleton() {
+  return (
+    <div className="project-card project-card-skeleton">
+      <Skeleton height="auto" radius={12} />
+      <span className="project-card-skeleton-copy">
+        <Skeleton width="60%" height={17} />
+        <Skeleton width="38%" height={14} />
+      </span>
+    </div>
+  );
+}
+
+export function ProjectCard({ project, working = false, waiting = false, selection, lazy = false, priority = false }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection; lazy?: boolean; priority?: boolean }) {
+  const display = projectDisplayName(project);
   const body = (
     <>
       <span className="project-card-preview" aria-hidden="true">
-        <ProjectCover project={project} className="project-card-cover" iconSize={38} />
+        <ProjectCover project={project} className="project-card-cover" iconSize={38} lazy={lazy} priority={priority} />
       </span>
       <span className="project-card-meta">
         <span className="project-card-copy">
           <span className="project-card-title">
-            <span className="project-card-name" title={project.name}>
-              {project.name}
+            <span className="project-card-name" title={display}>
+              {display}
             </span>
           </span>
           <span className="project-card-details">
-            {working ? (
+            {waiting ? (
+              <span className="project-card-activity is-waiting">
+                <span className="project-status-dot is-waiting" aria-hidden="true" />
+                {t("projectCard.waiting")}
+              </span>
+            ) : working ? (
               <span className="project-card-activity">
                 <Spinner size="xs" />
                 {t("projectCard.working")}
@@ -409,18 +528,18 @@ export function ProjectCard({ project, working = false, selection }: { project: 
                 {body}
               </div>
             ) : (
-              <a className="project-card-open" href={projectPath(project)} aria-label={t("projects.open", { name: project.name })} onClick={onOpenClick}>
+              <a className="project-card-open" href={projectPath(project)} aria-label={t("projects.open", { name: display })} onClick={onOpenClick}>
                 {body}
               </a>
             )}
-            {selection ? <SelectMark name={project.name} selection={selection} /> : null}
+            {selection ? <SelectMark name={display} selection={selection} /> : null}
             {selection?.selecting ? null : (
               <span className="project-card-actions">
                 <DropdownMenu
                   placement="bottom-end"
                   items={menu}
                   trigger={(props) => (
-                    <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: project.name })}>
+                    <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: display })}>
                       <MoreHorizontal size="md" />
                     </IconButton>
                   )}
@@ -452,20 +571,26 @@ function LayoutIcon({ label, children }: { label: string; children: ReactNode })
 }
 
 /** A project as a row of the list layout (OhMyGame's ProjectRow), without the type column. */
-function ProjectRow({ project, working = false, selection }: { project: Project; working?: boolean; selection?: ProjectSelection }) {
+function ProjectRow({ project, working = false, waiting = false, selection, lazy = false }: { project: Project; working?: boolean; waiting?: boolean; selection?: ProjectSelection; lazy?: boolean }) {
+  const display = projectDisplayName(project);
   const { menu, dialogs } = useProjectMenu(project, () => navigate(projectPath(project)));
   const inside = (
     <>
       <span className="project-card-preview" aria-hidden="true">
-        <ProjectCover project={project} className="project-card-cover" iconSize={18} />
+        <ProjectCover project={project} className="project-card-cover" iconSize={18} lazy={lazy} />
       </span>
       <span className="project-card-title">
-        <span className="project-card-name" title={project.name}>
-          {project.name}
+        <span className="project-card-name" title={display}>
+          {display}
         </span>
       </span>
       <span className="project-row-time">
-        {working ? (
+        {waiting ? (
+          <span className="project-card-activity is-waiting">
+            <span className="project-status-dot is-waiting" aria-hidden="true" />
+            {t("projectCard.waiting")}
+          </span>
+        ) : working ? (
           <span className="project-card-activity">
             <Spinner size="xs" />
             {t("projectCard.working")}
@@ -495,18 +620,18 @@ function ProjectRow({ project, working = false, selection }: { project: Project;
               {inside}
             </div>
           ) : (
-            <a className="project-row-open" href={projectPath(project)} aria-label={t("projects.open", { name: project.name })} onClick={onOpenClick}>
+            <a className="project-row-open" href={projectPath(project)} aria-label={t("projects.open", { name: display })} onClick={onOpenClick}>
               {inside}
             </a>
           )}
-          {selection ? <SelectMark name={project.name} selection={selection} /> : null}
+          {selection ? <SelectMark name={display} selection={selection} /> : null}
           {selection?.selecting ? null : (
             <span className="project-row-actions">
               <DropdownMenu
                 placement="bottom-end"
                 items={menu}
                 trigger={(props) => (
-                  <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: project.name })}>
+                  <IconButton {...props} size="sm" label={t("projectMenu.actions", { name: display })}>
                     <MoreHorizontal size="md" />
                   </IconButton>
                 )}
@@ -520,18 +645,17 @@ function ProjectRow({ project, working = false, selection }: { project: Project;
   );
 }
 
-/** Settings › General's folder for new projects (`projects.folder`), when set. */
-export const readProjectsFolder = () =>
-  engine.run("config_get", { key: "projects.folder" }).then(
-    (result) => (result.data as { value?: string }).value,
-    () => undefined,
-  );
+/** Where new projects go (`projects.folder`): Settings › General's folder, else the engine's default, Games in the home folder. */
+export const readProjectsFolder = async () => {
+  const { value, fallback } = (await engine.run("config_get", { key: "projects.folder" })).data as { value?: string; fallback: string };
+  return value ?? fallback;
+};
 
 export function useProjectsFolder(): string | undefined {
   const [folder, setFolder] = useState<string>();
   useEffect(() => {
     let live = true;
-    void readProjectsFolder().then((value) => live && setFolder(value));
+    void readProjectsFolder().then((found) => live && setFolder(found), () => {});
     return () => {
       live = false;
     };
@@ -539,179 +663,389 @@ export function useProjectsFolder(): string | undefined {
   return folder;
 }
 
-/** In the folder Settings names, else beside the newest game project, else ~/Games; named `base`, numbered while taken. */
-export function suggestFolder(projects: Project[], folder?: string, base = "my-game"): string {
-  const latest = projects.find((project) => !project.missing && !project.plugin);
-  const parent = folder ?? (latest ? pathParent(latest.root) : "~/Games");
+/** In `folder` (where new projects go), named `base`, numbered while taken. */
+export function suggestFolder(projects: Project[], folder: string, base = "my-game"): string {
   const taken = new Set(projects.map((project) => project.name));
   let name = base;
   for (let number = 2; taken.has(name); number++) name = `${base}-${number}`;
-  return `${parent}/${name}`;
+  return joinPath(folder, name);
 }
 
-/** A game to start from, dropped or picked: a ZIP, a browser-picked folder's files, or a desktop local folder path. */
-type Source = { name: string; zip: File } | { name: string; files: PickedFile[] } | { name: string; path: string };
+/** A game to start from, dropped or picked: a ZIP, a browser-picked folder's files, or a desktop local folder/ZIP path. */
+type Source = { name: string; zip: File } | { name: string; zipPath: string; size: number } | { name: string; files: PickedFile[] } | { name: string; path: string };
 
 const hasFiles = (transfer: DataTransfer) => [...transfer.types].includes("Files");
 
-/** The folder or ZIP in a drop, or the message saying why it isn't one. */
-async function droppedSource(transfer: DataTransfer): Promise<Source | string> {
-  const items = [...transfer.items].filter((each) => each.kind === "file");
-  if (items.length !== 1) return t("projects.importDropOne");
-  const entry = items[0]!.webkitGetAsEntry();
-  const file = items[0]!.getAsFile();
+function droppedNativeSources(entries: DroppedEntry[]): Source[] | string {
+  if (!entries.length) return t("newProject.dropWhat");
+  const found: Source[] = [];
+  for (const entry of entries) {
+    if (entry.dir) found.push({ name: entry.name, path: entry.path });
+    else if (/\.zip$/i.test(entry.name)) found.push({ name: entry.name, zipPath: entry.path, size: entry.size });
+    else return t("newProject.dropWhat");
+  }
+  return found;
+}
+
+/** The folders or ZIPs in a drop, or the message saying why they aren't valid. */
+async function droppedSources(transfer: DataTransfer): Promise<Source[] | string> {
+  // Read all entries synchronously before awaiting: browsers clear DataTransferItemList after the event turn.
+  const raw = [...transfer.items]
+    .filter((each) => each.kind === "file")
+    .map((each) => ({ entry: each.webkitGetAsEntry(), file: each.getAsFile() }));
+  if (!raw.length) return t("newProject.dropWhat");
+  const found: Source[] = [];
   try {
-    if (entry?.isDirectory) return { name: entry.name, files: await filesInEntry(entry as FileSystemDirectoryEntry) };
-    if (file && /\.zip$/i.test(file.name)) return { name: file.name, zip: file };
-    return t("newProject.dropWhat");
+    for (const { entry, file } of raw) {
+      if (entry?.isDirectory) found.push({ name: entry.name, files: await filesInEntry(entry as FileSystemDirectoryEntry) });
+      else if (file && /\.zip$/i.test(file.name)) found.push({ name: file.name, zip: file });
+      else return t("newProject.dropWhat");
+    }
   } catch (cause) {
     return cause instanceof Error && cause.message === "tooMany" ? t("newProject.tooMany") : String(cause);
   }
+  return found;
 }
 
-const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+function uniqueSlug(name: string, taken: Set<string>): string {
+  const base = slugOf(name);
+  let candidate = base;
+  for (let number = 2; taken.has(candidate); number++) candidate = `${base}-${number}`;
+  taken.add(candidate);
+  return candidate;
+}
+
+function sourceKey(item: Source): string {
+  if ("path" in item) return `path:${item.path}`;
+  if ("zipPath" in item) return `zipPath:${item.zipPath}`;
+  if ("zip" in item) return `zip:${item.zip.name}:${item.zip.size}:${item.zip.lastModified}`;
+  return `dir:${item.name}:${item.files.length}`;
+}
+
+function mergeSources(current: Source[], incoming: Source[]): Source[] {
+  const seen = new Set(current.map(sourceKey));
+  const next = [...current];
+  for (const item of incoming) {
+    const key = sourceKey(item);
+    if ("files" in item || !seen.has(key)) {
+      seen.add(key);
+      next.push(item);
+    }
+  }
+  return next;
+}
+
+function sourceDetail(item: Source): string {
+  if ("zip" in item) return formatBytes(item.zip.size);
+  if ("zipPath" in item) return formatBytes(item.size);
+  if ("path" in item) return item.path;
+  return item.files.length === 1 ? t("newProject.oneFile") : t("newProject.files", { count: item.files.length });
+}
 
 /**
- * A project from a game's ZIP or folder (`omg new --from`, or `omg init` in place for a desktop-picked local folder),
+ * One or more projects from game ZIPs or folders (`omg new --from`, or `omg init` in place for desktop-picked local folders),
  * as OhMyGame's 选择项目; new games start from Home's kinds.
  */
-export function NewProject({ projects, suggested, dropped, onClose }: { projects: Project[]; suggested: string; dropped?: Source; onClose: () => void }) {
-  const named = (chosen: Source) => `${pathParent(suggested)}/${chosen.name.replace(/\.zip$/i, "").replace(/[^\w.-]+/g, "-") || "my-game"}`;
-  const [folder, setFolder] = useState(dropped ? named(dropped) : suggested);
-  const [source, setSource] = useState<Source | undefined>(dropped);
+export function NewProject({ projects, suggested, dropped, onClose }: { projects: Project[]; suggested: string; dropped?: Source[]; onClose: () => void }) {
+  const parentDefault = pathParent(suggested);
+  const named = (chosen: Source) => joinPath(parentDefault, slugOf(chosen.name));
+  const initial = dropped ? mergeSources([], dropped) : [];
+  const [sources, setSources] = useState<Source[]>(initial);
+  const [folder, setFolder] = useState(initial.length === 1 ? named(initial[0]!) : suggested);
+  const [parentFolder, setParentFolder] = useState(parentDefault);
   // Desktop-picked local folders open in place by default (`project_init`); toggling copies them into a new folder instead.
   const [copyLocal, setCopyLocal] = useState(false);
   const [over, setOver] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   // The folder is named after the game, until the person names it.
   const [renamed, setRenamed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<{ done: number; total: number }>();
   const [error, setError] = useState<string>();
+  const [itemErrors, setItemErrors] = useState<Map<Source, string>>(() => new Map());
+  const toast = useToast();
 
-  const existing = source && "path" in source
-    ? projects.find((project) => !project.missing && (project.root === source.path || within(project.root, source.path) !== undefined))
-    : undefined;
-  const openExisting = Boolean(existing && !copyLocal);
-  const openInPlace = Boolean(source && "path" in source && !copyLocal && !existing);
+  const existingFor = (item: Source) =>
+    "path" in item
+      ? projects.find((project) => !project.missing && (samePath(project.root, item.path) || within(project.root, item.path) !== undefined))
+      : undefined;
 
-  const choose = (chosen: Source) => {
-    setSource(chosen);
-    setCopyLocal(false);
+  const batch = sources.length > 1;
+  const single = sources.length === 1 ? sources[0] : undefined;
+  const existing = single ? existingFor(single) : undefined;
+  const openExisting = Boolean(single && existing && !copyLocal);
+  const openInPlace = Boolean(single && "path" in single && !copyLocal && !existing);
+  const hasLocal = sources.some((item) => "path" in item);
+  const hasCopy = sources.some((item) => !("path" in item) || copyLocal);
+  const batchPending = batch ? sources.filter((item) => !("path" in item && !copyLocal && existingFor(item))) : [];
+  const allExisting = batch && !copyLocal && batchPending.length === 0;
+  const needsDestination = single ? !("path" in single) || copyLocal : batch ? hasCopy : true;
+
+  const addSources = (incoming: Source[]) => {
+    if (!incoming.length) return;
+    const next = mergeSources(sources, incoming);
+    setSources(next);
+    if (next.length === 1 && !renamed) setFolder(named(next[0]!));
+    if (!sources.length) setCopyLocal(false);
     setError(undefined);
-    if (!renamed) setFolder(named(chosen));
+    setItemErrors(new Map());
   };
 
-  const pickLocalFolder = async () => {
+  const clearSources = () => {
+    setSources([]);
+    setRenamed(false);
+    setFolder(suggested);
+    setCopyLocal(false);
+    setError(undefined);
+    setItemErrors(new Map());
+  };
+
+  const removeSource = (target: Source) => {
+    const next = sources.filter((item) => item !== target);
+    setSources(next);
+    if (next.length === 1 && !renamed) setFolder(named(next[0]!));
+    if (!next.length) {
+      setRenamed(false);
+      setFolder(suggested);
+      setCopyLocal(false);
+    }
+    setError(undefined);
+    setItemErrors((current) => {
+      if (!current.has(target)) return current;
+      const trimmed = new Map(current);
+      trimmed.delete(target);
+      return trimmed;
+    });
+  };
+
+  const pickLocalFolders = async () => {
     if (!inShell()) {
       folderInput.current?.click();
       return;
     }
     try {
-      const picked = (await shellInvoke("pick_folder", { initial: null })) as string | null;
-      if (picked) choose({ name: pathName(picked) || "game", path: picked });
+      const picked = (await shellInvoke("pick_folders", { initial: parentFolder.trim() || null })) as string[];
+      if (picked.length) addSources(picked.map((dir) => ({ name: pathName(dir) || "game", path: dir })));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
   };
 
-  // A ZIP or a folder dropped anywhere on the dialog.
+  const desktop = inShell();
+  const pickDestinationFolder = async () => {
+    try {
+      const initial = batch ? parentFolder.trim() : pathParent(folder.trim()) || parentFolder.trim();
+      const picked = (await shellInvoke("pick_folder", { initial: initial || null })) as string | null;
+      if (!picked) return;
+      if (batch) {
+        setParentFolder(picked);
+      } else {
+        const leaf = pathName(folder.trim()) || (single ? slugOf(single.name) : "my-game");
+        setRenamed(true);
+        setFolder(joinPath(picked, leaf));
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  // ZIPs or folders dropped anywhere on the dialog.
+  useFileDrop(formRef, {
+    disabled: busy,
+    onHover: setOver,
+    onDrop: (entries) => {
+      const next = droppedNativeSources(entries);
+      if (typeof next === "string") setError(next);
+      else addSources(next);
+    },
+  });
   const drop = async (event: DragEvent) => {
     event.preventDefault();
     setOver(false);
-    const dropped = await droppedSource(event.dataTransfer);
-    if (typeof dropped === "string") setError(dropped);
-    else choose(dropped);
+    const next = await droppedSources(event.dataTransfer);
+    if (typeof next === "string") setError(next);
+    else addSources(next);
+  };
+
+  const importOne = async (item: Source, targetFolder: string): Promise<string> => {
+    if ("path" in item && !copyLocal) {
+      return ((await projectClient(item.path).run("project_init", {})).data as { root: string }).root;
+    }
+    const from = "path" in item ? item.path : "zipPath" in item ? item.zipPath : await upload("zip" in item ? item.zip : await zipFiles(item.files));
+    return ((await engine.run("project_new", { folder: targetFolder, from })).data as { root: string }).root;
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!source) return;
-    if (openExisting && existing) {
-      onClose();
-      navigate(projectPath(existing));
-      return;
-    }
-    setBusy(true);
-    setError(undefined);
-    try {
-      if ("path" in source && !copyLocal) {
-        const opened = (await projectClient(source.path).run("project_init", {})).data as { root: string };
-        await listProjects().then(publishProjects, () => {});
+    if (!sources.length || allExisting) return;
+    if (single) {
+      if (openExisting && existing) {
         onClose();
-        navigate(projectPath({ name: pathName(opened.root) }));
+        navigate(projectPath(existing));
         return;
       }
-      const from = "path" in source ? source.path : await upload("zip" in source ? source.zip : await zipFiles(source.files));
-      const made = (await engine.run("project_new", { folder: folder.trim(), from })).data as { root: string };
-      await listProjects().then(publishProjects, () => {});
-      onClose();
-      navigate(projectPath({ name: pathName(made.root) }));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-      setBusy(false);
+      setBusy(true);
+      setError(undefined);
+      try {
+        const root = await importOne(single, folder.trim());
+        await refreshProjects();
+        onClose();
+        navigate(projectPath({ name: pathName(root) }));
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+        setBusy(false);
+      }
+      return;
     }
+
+    setBusy(true);
+    setError(undefined);
+    setItemErrors(new Map());
+    const taken = new Set(projects.map((project) => project.name));
+    const total = batchPending.length;
+    let done = 0;
+    let imported = 0;
+    let skipped = 0;
+    const failed: { item: Source; message: string }[] = [];
+    setProgress({ done: 0, total });
+    for (const item of sources) {
+      if ("path" in item && !copyLocal && existingFor(item)) {
+        skipped++;
+        continue;
+      }
+      try {
+        await importOne(item, joinPath(parentFolder, uniqueSlug(item.name, taken)));
+        imported++;
+      } catch (cause) {
+        failed.push({ item, message: cause instanceof Error ? cause.message : String(cause) });
+      }
+      done++;
+      setProgress({ done, total });
+    }
+    await refreshProjects();
+    setProgress(undefined);
+    if (!failed.length) {
+      onClose();
+      toast({
+        title: skipped ? t("newProject.importedManySkipped", { count: imported, skipped }) : t("newProject.importedMany", { count: imported }),
+      });
+      if (location.pathname !== "/projects") navigate("/projects");
+      return;
+    }
+    setSources(failed.map((entry) => entry.item));
+    if (failed.length === 1) setFolder(joinPath(parentFolder, slugOf(failed[0]!.item.name)));
+    setItemErrors(new Map(failed.map((entry) => [entry.item, entry.message])));
+    setBusy(false);
+    if (imported > 0) toast({ title: t("newProject.importedSome", { count: imported, failed: failed.length }) });
+    setError(failed.length === 1 ? failed[0]!.message : t("newProject.importSomeFailed", { count: failed.length }));
   };
 
-  const needsDestination = !source || !("path" in source) || copyLocal;
+  const destinationValue = batch ? parentFolder : folder;
+  const submitLabel =
+    busy && progress
+      ? t("newProject.importingProgress", progress)
+      : batch
+        ? !hasCopy
+          ? t("newProject.openFolders", { count: batchPending.length })
+          : t("newProject.importCount", { count: batchPending.length })
+        : openExisting
+          ? t("newProject.openExisting")
+          : openInPlace
+            ? t("newProject.openFolder")
+            : t("newProject.create");
 
   return (
     <Dialog
       open
-      onClose={onClose}
-      size="sm"
+      onClose={busy ? () => {} : onClose}
+      size={batch ? "md" : "sm"}
       title={t("newProject.fromFileTitle")}
       description={t("newProject.fromFileDescription")}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={busy} onClick={onClose}>
             {t("common.cancel")}
           </Button>
           <Button
             variant="primary"
             type="submit"
             form="new-project"
-            disabled={busy || !source || (needsDestination && !folder.trim())}
+            disabled={busy || !sources.length || allExisting || (needsDestination && !destinationValue.trim())}
             icon={busy ? <Spinner size="md" aria-hidden="true" /> : undefined}
           >
-            {openExisting ? t("newProject.openExisting") : openInPlace ? t("newProject.openFolder") : t("newProject.create")}
+            {submitLabel}
           </Button>
         </>
       }
     >
       <form
+        ref={formRef}
         id="new-project"
         className="new-project-form"
         onSubmit={submit}
         onDragOver={(event) => {
-          if (![...event.dataTransfer.types].includes("Files")) return;
+          if (busy || ![...event.dataTransfer.types].includes("Files")) return;
           event.preventDefault();
           setOver(true);
         }}
         onDragLeave={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
         }}
-        onDrop={(event) => void drop(event)}
+        onDrop={(event) => {
+          if (busy) return;
+          void drop(event);
+        }}
       >
-        <div className={`new-project-drop${over ? " is-over" : ""}`}>
-          {source ? (
+        <div className={`new-project-drop${batch ? " is-batch" : ""}${over ? " is-over" : ""}`}>
+          {single ? (
             <>
-              {"zip" in source ? <Archive size="lg" aria-hidden="true" /> : <FolderOpen size="lg" aria-hidden="true" />}
+              {"zip" in single || "zipPath" in single ? <Archive size="lg" aria-hidden="true" /> : <FolderOpen size="lg" aria-hidden="true" />}
               <div className="new-project-drop-text">
-                <strong>{source.name}</strong>
-                <span>
-                  {"zip" in source
-                    ? fileSize(source.zip.size)
-                    : "path" in source
-                      ? source.path
-                      : source.files.length === 1
-                        ? t("newProject.oneFile")
-                        : t("newProject.files", { count: source.files.length })}
-                </span>
+                <strong>{single.name}</strong>
+                <span>{sourceDetail(single)}</span>
               </div>
-              <Button size="sm" variant="ghost" onClick={() => setSource(undefined)}>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={clearSources}>
                 {t("newProject.change")}
               </Button>
+            </>
+          ) : batch ? (
+            <>
+              <div className="new-project-batch-head">
+                <strong>{t("newProject.selectedCount", { count: sources.length })}</strong>
+                <div className="new-project-drop-actions">
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => zipInput.current?.click()}>
+                    {t("newProject.chooseZip")}
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => void pickLocalFolders()}>
+                    {t("newProject.chooseFolder")}
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={busy} onClick={clearSources}>
+                    {t("newProject.clear")}
+                  </Button>
+                </div>
+              </div>
+              <div className="new-project-batch-list" role="list">
+                {sources.map((item, index) => {
+                  const already = !copyLocal ? existingFor(item) : undefined;
+                  const itemError = itemErrors.get(item);
+                  return (
+                    <div key={`${sourceKey(item)}:${index}`} className="new-project-batch-item" role="listitem">
+                      {"zip" in item || "zipPath" in item ? <Archive size="md" aria-hidden="true" /> : <FolderOpen size="md" aria-hidden="true" />}
+                      <div className="new-project-drop-text">
+                        <strong>{item.name}</strong>
+                        <span className={itemError ? "new-project-batch-error" : undefined}>
+                          {itemError ?? (already ? `${t("newProject.alreadyOpen")} · ${sourceDetail(item)}` : sourceDetail(item))}
+                        </span>
+                      </div>
+                      <IconButton size="sm" disabled={busy} label={t("newProject.removeItem", { name: item.name })} onClick={() => removeSource(item)}>
+                        <X size="sm" />
+                      </IconButton>
+                    </div>
+                  );
+                })}
+              </div>
             </>
           ) : (
             <>
@@ -720,7 +1054,7 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
                 <Button size="sm" onClick={() => zipInput.current?.click()}>
                   {t("newProject.chooseZip")}
                 </Button>
-                <Button size="sm" onClick={() => void pickLocalFolder()}>
+                <Button size="sm" onClick={() => void pickLocalFolders()}>
                   {t("newProject.chooseFolder")}
                 </Button>
               </div>
@@ -730,10 +1064,11 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
             ref={zipInput}
             type="file"
             accept=".zip,application/zip"
+            multiple
             hidden
             onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) choose({ name: file.name, zip: file });
+              const files = [...(event.target.files ?? [])].filter((file) => /\.zip$/i.test(file.name));
+              if (files.length) addSources(files.map((zip) => ({ name: zip.name, zip })));
               event.target.value = "";
             }}
           />
@@ -744,27 +1079,46 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
             {...{ webkitdirectory: "" }}
             onChange={(event) => {
               const files = event.target.files;
-              if (files?.length) choose({ name: files[0]!.webkitRelativePath.split("/")[0] ?? "game", files: filesInPicked(files) });
+              if (files?.length) addSources([{ name: files[0]!.webkitRelativePath.split("/")[0] ?? "game", files: filesInPicked(files) }]);
               event.target.value = "";
             }}
           />
         </div>
-        {existing && !copyLocal ? <Alert tone="info" title={t("newProject.folderInUse", { name: existing.name })} /> : null}
-        {source && "path" in source ? (
-          <Checkbox checked={copyLocal} onChange={setCopyLocal} label={t("newProject.copyInstead")} description={t("newProject.copyInsteadHint")} />
+        {single && existing && !copyLocal ? <Alert tone="info" title={t("newProject.folderInUse", { name: existing.name })} /> : null}
+        {allExisting ? <Alert tone="info" title={t("newProject.allFoldersInUse")} /> : null}
+        {hasLocal ? (
+          <Checkbox
+            checked={copyLocal}
+            disabled={busy}
+            onChange={setCopyLocal}
+            label={batch ? t("newProject.copyInsteadMany") : t("newProject.copyInstead")}
+            description={batch ? t("newProject.copyInsteadManyHint") : t("newProject.copyInsteadHint")}
+          />
         ) : null}
         {needsDestination ? (
-          <Field label={t("newProject.folder")} error={error}>
+          <Field label={batch ? t("newProject.destinationFolder") : t("newProject.folder")} error={error}>
             {(field) => (
-              <Input
-                {...field}
-                value={folder}
-                onChange={(event) => {
-                  setRenamed(true);
-                  setFolder(event.target.value);
-                }}
-                spellCheck={false}
-              />
+              <div className="plugin-add-source-row">
+                <Input
+                  {...field}
+                  disabled={busy}
+                  value={destinationValue}
+                  onChange={(event) => {
+                    if (batch) {
+                      setParentFolder(event.target.value);
+                    } else {
+                      setRenamed(true);
+                      setFolder(event.target.value);
+                    }
+                  }}
+                  spellCheck={false}
+                />
+                {desktop ? (
+                  <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy} onClick={() => void pickDestinationFolder()}>
+                    {t("newProject.chooseFolder")}
+                  </Button>
+                ) : null}
+              </div>
             )}
           </Field>
         ) : error ? (
@@ -775,10 +1129,14 @@ export function NewProject({ projects, suggested, dropped, onClose }: { projects
   );
 }
 
-/** `omg doctor`'s checks, asked again when the person comes back to the page (from installing an agent, say). */
-export function useChecks(): DoctorCheck[] | undefined {
+const SETUP_BANNER_DISMISSED_KEY = "omg.setupBannerDismissed";
+
+/** A dismissible notice when no agent is ready to chat (`omg doctor`'s Agents ✗); broken plugins belong on Plugins, not Home. */
+export function Missing() {
+  const dismissed = useChoice(SETUP_BANNER_DISMISSED_KEY) === "1";
   const [checks, setChecks] = useState<DoctorCheck[]>();
   useEffect(() => {
+    if (dismissed) return;
     const check = () =>
       void engine
         .run("doctor", {})
@@ -786,20 +1144,15 @@ export function useChecks(): DoctorCheck[] | undefined {
         .catch(() => {});
     check();
     addEventListener("focus", check);
-    // Signed in, OhMyGame's models arrive a moment later.
-    const stop = onNewEvents((event) => event.type === "providers.changed" && check());
+    // Providers, plugins (ACP agents), or account subscriptions may make an agent ready.
+    const stop = onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed" || event.type === "account.changed") && check());
     return () => {
       removeEventListener("focus", check);
       stop();
     };
-  }, []);
-  return checks;
-}
-
-/** A notice when no agent is ready to chat (`omg doctor`'s Agents ✗); broken plugins belong on Plugins, not Home. */
-export function Missing({ checks }: { checks: DoctorCheck[] | undefined }) {
+  }, [dismissed]);
   const agent = checks?.find((check) => check.name === "Agents" && check.status === "fail");
-  if (!agent) return null;
+  if (!agent || dismissed) return null;
   const none = agent.code === "agents.none";
   const signedOut = agent.code === "agents.signedOut" ? agent : undefined;
   return (
@@ -807,20 +1160,27 @@ export function Missing({ checks }: { checks: DoctorCheck[] | undefined }) {
       <Alert
         tone="info"
         title={none ? t("projects.agentMissing") : t("projects.keyMissing")}
+        onDismiss={() => keepChoice(SETUP_BANNER_DISMISSED_KEY, "1")}
         action={
           none ? (
             <Button size="sm" onClick={() => navigate("/settings/about")}>
               {t("projects.agentMissingAction")}
             </Button>
-          ) : (
+          ) : signedOut ? (
             <>
-              <Button size="sm" variant="primary" onClick={openSignIn}>
-                {t("sidebar.signIn")}
+              <Button size="sm" variant="primary" onClick={() => navigate("/settings/agents")}>
+                {t("projects.keyMissingAgents")}
               </Button>
               <Button size="sm" onClick={() => navigate("/settings/providers")}>
                 {t("projects.keyMissingAdd")}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => navigate("/settings/agents")}>
+            </>
+          ) : (
+            <>
+              <Button size="sm" variant="primary" onClick={() => navigate("/settings/providers")}>
+                {t("projects.keyMissingAdd")}
+              </Button>
+              <Button size="sm" onClick={() => navigate("/settings/agents")}>
                 {t("projects.keyMissingAgents")}
               </Button>
             </>

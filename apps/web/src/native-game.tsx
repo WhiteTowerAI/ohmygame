@@ -3,11 +3,61 @@
 // from another port to 30 frames a second until it is clicked and runs it on this page's thread. A native view sits
 // above the page, so it is clipped to what scrolls the panel and hidden under menus and dialogs, with a still of the
 // game standing in. In a browser the panel keeps its frame; the bridge's messages go either way (`gameLink`).
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { inShell, macWindow, shellInvoke as invoke } from "./appearance.ts";
 
 /** In the desktop shell on macOS the game is a view of its own. */
 export const nativeGame = (): boolean => inShell() && macWindow();
+
+// Standalone game windows (community games and local project previews) currently popped out in the desktop shell.
+const poppedOut = new Set<string>();
+addEventListener("omg-game-window", (event) => {
+  const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
+  if (!detail.open) poppedOut.delete(detail.url);
+});
+
+/** Tracks whether `url` is playing in a standalone desktop window, and opens, focuses, reloads, or closes it. */
+export function useGameWindow(url: string | undefined) {
+  const [open, setOpen] = useState(() => !!url && poppedOut.has(url));
+  useEffect(() => {
+    setOpen(!!url && poppedOut.has(url));
+    if (!url) return;
+    const heard = (event: Event) => {
+      const detail = (event as CustomEvent<{ url: string; open: boolean }>).detail;
+      if (detail.url === url && !detail.open) setOpen(false);
+    };
+    addEventListener("omg-game-window", heard);
+    return () => removeEventListener("omg-game-window", heard);
+  }, [url]);
+
+  const control = useCallback(
+    async (options: { title: string; close?: boolean; reload?: boolean; size?: readonly [number, number] }) => {
+      if (!url) return;
+      const set = (yes: boolean) => {
+        if (yes) poppedOut.add(url);
+        else poppedOut.delete(url);
+        setOpen(yes);
+      };
+      if (!inShell()) {
+        if (!options.close && !options.reload) window.open(url, "_blank", "noopener,noreferrer");
+        if (!options.reload) set(!options.close);
+        return;
+      }
+      if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+      await invoke("game_window", {
+        url,
+        title: options.title,
+        close: Boolean(options.close),
+        ...(options.reload ? { reload: true } : {}),
+        ...(options.size ? { width: options.size[0], height: options.size[1] } : {}),
+      });
+      if (!options.reload) set(!options.close);
+    },
+    [url],
+  );
+
+  return { open, control };
+}
 
 /** How long a still taken as a menu was pressed can stand in for the game. */
 const STILL_REUSE_MS = 1500;
@@ -71,14 +121,28 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
   };
   const reloadNow = useRef(reload);
   reloadNow.current = reload;
+  const lastReload = useRef(reload);
   const replace = useRef<() => void>(() => {});
 
   useLayoutEffect(() => {
     if (!url) return;
+    lastReload.current = reloadNow.current;
     let animation = 0;
+    let hideTimer: ReturnType<typeof setTimeout> | undefined;
+    let hideFrame1 = 0;
+    let hideFrame2 = 0;
     let last = "";
     let shown = false;
+    let paused = false;
     let disposed = false;
+    const cancelHide = () => {
+      clearTimeout(hideTimer);
+      hideTimer = undefined;
+      cancelAnimationFrame(hideFrame1);
+      hideFrame1 = 0;
+      cancelAnimationFrame(hideFrame2);
+      hideFrame2 = 0;
+    };
     // The view can only hide whole, so a still of the game stands in while a menu covers it. It is taken as the
     // person presses whatever opens the menu, so it is ready when the menu appears; the view hides once it painted.
     let early: { at: number; still: Promise<string | undefined> } | undefined;
@@ -94,7 +158,7 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     };
     const prepare = (event: Event) => {
       // Only a control opens a menu or dialog; typing never needs a still.
-      if (!shown || !(event.target instanceof Element) || element.current?.contains(event.target)) return;
+      if (paused || !shown || !(event.target instanceof Element) || element.current?.contains(event.target)) return;
       if (event instanceof KeyboardEvent && event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return;
       const control = event.target.closest('button, [role="button"], [role="menuitem"], [role="combobox"]');
       if (!control) return;
@@ -104,13 +168,14 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       early = { at: performance.now(), still: takeStill() };
     };
     const update = () => {
-      if (!element.current) return;
+      if (disposed || paused || !element.current) return;
       const place = placement(element.current, true);
       const serialized = JSON.stringify([place, reloadNow.current]);
       if (serialized === last) return;
+      cancelHide();
       last = serialized;
       const send = () => {
-        if (last === serialized) void invoke("game_place", { url, reload: reloadNow.current, ...place }).catch(() => {});
+        if (!disposed && !paused && last === serialized) void invoke("game_place", { url, reload: reloadNow.current, ...place }).catch(() => {});
       };
       const covered = shown && !place.visible;
       shown = place.visible;
@@ -121,9 +186,20 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       const pending = fresh && early ? early.still : takeStill();
       early = undefined;
       // Hide the view once the still is on screen, a frame after it renders.
-      const hide = () => requestAnimationFrame(() => requestAnimationFrame(send));
+      const hide = () => {
+        if (disposed || last !== serialized) return;
+        hideFrame1 = requestAnimationFrame(() => {
+          hideFrame1 = 0;
+          if (disposed || last !== serialized) return;
+          hideFrame2 = requestAnimationFrame(() => {
+            hideFrame2 = 0;
+            send();
+          });
+        });
+      };
       let late = false;
-      const timer = setTimeout(() => {
+      hideTimer = setTimeout(() => {
+        hideTimer = undefined;
         late = true;
         hide();
       }, STILL_WAIT_MS);
@@ -132,13 +208,14 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
           if (each) URL.revokeObjectURL(each);
           return;
         }
-        clearTimeout(timer);
+        clearTimeout(hideTimer);
+        hideTimer = undefined;
         if (each) showStill(each);
         hide();
       });
     };
     const schedule = () => {
-      if (animation) return;
+      if (animation || paused) return;
       animation = requestAnimationFrame(() => {
         animation = 0;
         update();
@@ -146,22 +223,78 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
     };
     // The zoom changed (the View menu): the same CSS pixels are other points, so place it again.
     const rezoom = () => {
+      if (paused) return;
       last = "";
       schedule();
     };
-    replace.current = rezoom;
+    const onCrashed = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: string | null; reloading?: boolean; reason?: string }>).detail;
+      if (detail?.url && detail.url !== url) return;
+      cancelHide();
+      if (early) {
+        discard(early.still);
+        early = undefined;
+      }
+      showStill(undefined);
+      if (detail?.reloading) {
+        // Desktop hid the native view while reloading; reset `loaded` listeners so the loading state shows.
+        window.dispatchEvent(new CustomEvent("omg-game-loaded", { detail: { url: undefined } }));
+        return;
+      }
+      // Crash-loop guard tripped and desktop removed the overlay; pause placement until `url` or `reload` changes.
+      paused = true;
+      cancelAnimationFrame(animation);
+      animation = 0;
+      shown = false;
+      last = "";
+    };
+    replace.current = () => {
+      paused = false;
+      last = "";
+      schedule();
+    };
     const resize = new ResizeObserver(schedule);
     for (let parent: Element | null = element.current; parent; parent = parent.parentElement) resize.observe(parent);
-    const mutations = new MutationObserver(schedule);
+    const hasOverlay = (nodes: NodeList): boolean => {
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!(node instanceof Element)) continue;
+        if (node.matches(OVERLAYS) || node.querySelector(OVERLAYS) !== null) return true;
+      }
+      return false;
+    };
+    // Filter mutations before scheduling rAF layout reads so streaming chat tokens, shimmer animations, and canvas
+    // updates do not trigger forced synchronous layouts while still catching every overlay or ancestor toggle.
+    const mutations = new MutationObserver((records) => {
+      const box = element.current;
+      if (disposed || paused || !box) return;
+      if (!shown && box.offsetParent === null) return;
+      for (let i = 0; i < records.length; i++) {
+        const record = records[i]!;
+        if (record.type === "attributes") {
+          const target = record.target;
+          if (!(target instanceof Element)) continue;
+          if (target === box || target.contains(box) || target.matches(OVERLAYS) || target.closest(OVERLAYS) !== null) {
+            schedule();
+            return;
+          }
+        } else if (hasOverlay(record.addedNodes) || hasOverlay(record.removedNodes)) {
+          schedule();
+          return;
+        }
+      }
+    });
     mutations.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class", "hidden", "aria-hidden", "aria-modal"] });
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
     window.addEventListener("omg-zoom", rezoom);
+    window.addEventListener("omg-game-crashed", onCrashed);
     document.addEventListener("pointerdown", prepare, true);
     document.addEventListener("keydown", prepare, true);
     update();
     return () => {
       disposed = true;
+      cancelHide();
       if (early) discard(early.still);
       cancelAnimationFrame(animation);
       resize.disconnect();
@@ -169,6 +302,7 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
       window.removeEventListener("omg-zoom", rezoom);
+      window.removeEventListener("omg-game-crashed", onCrashed);
       document.removeEventListener("pointerdown", prepare, true);
       document.removeEventListener("keydown", prepare, true);
       replace.current = () => {};
@@ -177,7 +311,11 @@ export function useNativeGame(element: RefObject<HTMLElement | null>, url: strin
   }, [url]);
 
   // A reload is a new placement: the view reloads, and the still (if any) goes.
-  useEffect(() => replace.current(), [reload]);
+  useEffect(() => {
+    if (lastReload.current === reload) return;
+    lastReload.current = reload;
+    replace.current();
+  }, [reload]);
   useEffect(
     () => () => {
       if (shownStill.current) URL.revokeObjectURL(shownStill.current);
@@ -205,15 +343,31 @@ function fromShell(data: unknown): unknown {
   return { ...data, data: new Blob([bytes], typeof type === "string" ? { type } : {}) };
 }
 
+function frameOrigin(frame: HTMLIFrameElement | null): string | undefined {
+  if (!frame) return undefined;
+  const raw = frame.getAttribute("src") ?? frame.src;
+  if (!raw) return undefined;
+  try {
+    const origin = new URL(raw, location.href).origin;
+    return origin === "null" ? undefined : origin;
+  } catch {
+    return undefined;
+  }
+}
+
 export function gameLink(frame: RefObject<HTMLIFrameElement | null>): GameLink {
   return {
     post: (message) => {
       if (nativeGame()) void invoke("game_post", { message }).catch(() => {});
-      else frame.current?.contentWindow?.postMessage(message, "*");
+      else {
+        const target = frameOrigin(frame.current);
+        if (target) frame.current?.contentWindow?.postMessage(message, target);
+      }
     },
     listen: (heard) => {
       const fromFrame = (event: MessageEvent) => {
-        if (frame.current?.contentWindow && event.source === frame.current.contentWindow) heard(event.data);
+        const expected = frameOrigin(frame.current);
+        if (frame.current?.contentWindow && event.source === frame.current.contentWindow && (!expected || event.origin === expected)) heard(event.data);
       };
       const fromView = (event: Event) => heard(fromShell((event as CustomEvent).detail));
       window.addEventListener("message", fromFrame);

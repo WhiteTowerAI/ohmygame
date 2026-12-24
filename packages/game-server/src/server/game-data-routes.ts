@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/server/src/game-data-routes.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/game-data-routes.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { timingSafeEqual } from "node:crypto";
 import express, { type Application, type Request, type Response } from "express";
 import {
@@ -50,26 +50,45 @@ export function publishedGameCheck(cloudApiUrl: string, options: { cacheMs?: num
   const cacheMs = options.cacheMs ?? 5 * 60 * 1000;
   const request = options.fetch ?? fetch;
   const known = new Map<string, { allowed: boolean; until: number }>();
+  const pending = new Map<string, Promise<boolean>>();
   return async (gameId: string): Promise<boolean> => {
     const now = Date.now();
     const cached = known.get(gameId);
-    if (cached && cached.until > now) return cached.allowed;
-    let allowed: boolean;
-    try {
-      const response = await request(new URL(`/v1/published-games/${encodeURIComponent(gameId)}`, cloudApiUrl), {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (response.status !== 200 && response.status !== 404) throw new Error(`HTTP ${response.status}`);
-      allowed = response.status === 200;
-    } catch {
-      // An unreachable registry keeps the last answer rather than locking players out.
-      if (cached) return cached.allowed;
-      throw new Error("The game registry could not be reached.");
+    if (cached && cached.until > now) {
+      known.delete(gameId);
+      known.set(gameId, cached);
+      return cached.allowed;
     }
-    if (known.size >= 10_000) known.clear();
-    // An unknown game is asked again sooner, so a game published a moment ago works soon.
-    known.set(gameId, { allowed, until: now + (allowed ? cacheMs : Math.min(cacheMs, 30_000)) });
-    return allowed;
+    const inFlight = pending.get(gameId);
+    if (inFlight) return inFlight;
+    const check = (async () => {
+      let allowed: boolean;
+      try {
+        const response = await request(new URL(`/v1/published-games/${encodeURIComponent(gameId)}`, cloudApiUrl), {
+          signal: AbortSignal.timeout(5000),
+        });
+        if (response.status !== 200 && response.status !== 404) throw new Error(`HTTP ${response.status}`);
+        allowed = response.status === 200;
+      } catch {
+        // An unreachable registry keeps the last answer rather than locking players out.
+        if (cached) return cached.allowed;
+        throw new Error("The game registry could not be reached.");
+      }
+      const at = Date.now();
+      known.delete(gameId);
+      while (known.size >= 10_000) {
+        const oldest = known.keys().next().value;
+        if (oldest === undefined) break;
+        known.delete(oldest);
+      }
+      // An unknown game is asked again sooner, so a game published a moment ago works soon.
+      known.set(gameId, { allowed, until: at + (allowed ? cacheMs : Math.min(cacheMs, 30_000)) });
+      return allowed;
+    })().finally(() => {
+      pending.delete(gameId);
+    });
+    pending.set(gameId, check);
+    return check;
   };
 }
 
@@ -92,9 +111,31 @@ export function mountGameData(app: Application, options: GameDataOptions, auth: 
   const guestRetention = (options.guestRetentionDays ?? 30) * DAY_MS;
   const accountRetention = (options.accountRetentionDays ?? 365) * DAY_MS;
   const json = express.json({ limit: SAVE_MAX_BYTES + 1024 });
+  const TOUCH_INTERVAL_MS = 60 * 60 * 1000;
+  const touched = new Map<string, number>();
+
+  /** Records player activity on writes only, throttled per (game, player) so retention tracking doesn't amplify DB writes. */
+  async function touchPlayer(gameId: string, playerId: string): Promise<void> {
+    const now = Date.now();
+    const key = `${gameId}\u0000${playerId}`;
+    const last = touched.get(key);
+    if (last !== undefined && now - last < TOUCH_INTERVAL_MS) {
+      touched.delete(key);
+      touched.set(key, last);
+      return;
+    }
+    await store.touch(gameId, playerId, now);
+    touched.delete(key);
+    while (touched.size >= 10_000) {
+      const oldest = touched.keys().next().value;
+      if (oldest === undefined) break;
+      touched.delete(oldest);
+    }
+    touched.set(key, now);
+  }
 
   /** The calling player and the game, checked; every data route starts here. */
-  async function player(request: Request): Promise<{ gameId: string; identity: MultiplayerIdentity }> {
+  async function player(request: Request, write = false): Promise<{ gameId: string; identity: MultiplayerIdentity }> {
     const gameId = String(request.params.gameId);
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(gameId)) throw new RouteError(404, "not_found", "Game not found.");
     let identity: MultiplayerIdentity;
@@ -106,7 +147,7 @@ export function mountGameData(app: Application, options: GameDataOptions, auth: 
     }
     if (!rate.take(`data:${identity.userId}`, 120)) throw new RouteError(429, "rate_limited", "Too many requests. Try again in a minute.");
     if (!(await allowed(gameId))) throw new RouteError(404, "not_found", "This game does not keep cloud data on this service.");
-    await store.touch(gameId, identity.userId, Date.now());
+    if (write) await touchPlayer(gameId, identity.userId);
     return { gameId, identity };
   }
   async function allowed(gameId: string): Promise<boolean> {
@@ -145,7 +186,7 @@ export function mountGameData(app: Application, options: GameDataOptions, auth: 
     response.json(save);
   }));
   app.put("/v1/games/:gameId/saves/:key", json, route(async (request, response) => {
-    const { gameId, identity } = await player(request);
+    const { gameId, identity } = await player(request, true);
     const key = name(request.params.key, "save key");
     const body = request.body as unknown;
     if (!isRecord(body) || !("value" in body) || Object.keys(body).some((field) => field !== "value" && field !== "ifVersion"))
@@ -170,7 +211,7 @@ export function mountGameData(app: Application, options: GameDataOptions, auth: 
   }));
 
   app.post("/v1/games/:gameId/leaderboards/:board/scores", json, route(async (request, response) => {
-    const { gameId, identity } = await player(request);
+    const { gameId, identity } = await player(request, true);
     const board = name(request.params.board, "leaderboard name");
     if (board.startsWith(MATCH_BOARD_PREFIX))
       throw new RouteError(403, "not_authorized", "The service records match results on this leaderboard; players cannot submit to it.");
@@ -213,7 +254,7 @@ export function mountGameData(app: Application, options: GameDataOptions, auth: 
 
   // A guest who signs in brings what they kept in this game as a guest; the guest token proves it was theirs.
   app.post("/v1/games/:gameId/merge-guest", json, route(async (request, response) => {
-    const { gameId, identity } = await player(request);
+    const { gameId, identity } = await player(request, true);
     if (identity.kind !== "account") throw new RouteError(403, "not_authorized", "Sign in to bring a guest's saves and scores to an account.");
     const body = request.body as unknown;
     if (!isRecord(body) || typeof body.guestToken !== "string" || Object.keys(body).length !== 1)
@@ -233,6 +274,9 @@ export function mountGameData(app: Application, options: GameDataOptions, auth: 
       const accountId = String(request.params.accountId);
       if (!/^[A-Za-z0-9_-]{1,100}$/.test(accountId)) throw new RouteError(400, "invalid_request", "Invalid account ID.");
       await store.deletePlayer(`account:${accountId}`);
+      for (const key of touched.keys()) {
+        if (key.endsWith(`\u0000account:${accountId}`)) touched.delete(key);
+      }
       response.status(204).end();
     }));
   }

@@ -126,7 +126,7 @@ impl Output {
         }
         let issues = error["issues"].as_array().cloned().unwrap_or_default();
         if issues.is_empty() {
-            self.note(&format!("{} {}", self.paint("1;31", "error:"), error["message"].as_str().unwrap_or("Failed")));
+            self.note(&format!("{} {}", self.paint("1;31", "error:"), error_message(error)));
         } else {
             self.note(&format!("{} invalid input", self.paint("1;31", "error:")));
             for issue in issues {
@@ -166,7 +166,12 @@ impl Output {
             self.json_line(envelope);
         } else {
             self.data(envelope["confirm"]["text"].as_str().unwrap_or("This needs confirmation."));
-            self.note(&format!("{} run the same command with --yes to do it", self.paint("2", "next:")));
+            let hint = if crate::client::chat_id().is_some() {
+                "run the same command with --yes when ready (this chat's approval rules still apply)"
+            } else {
+                "run the same command with --yes to do it"
+            };
+            self.note(&format!("{} {hint}", self.paint("2", "next:")));
         }
         Exit::ConfirmRequired
     }
@@ -184,6 +189,15 @@ impl Output {
             self.note(&format!("{} omg job wait {id}", self.paint("2", "next:")));
         }
         Exit::Running
+    }
+}
+
+/// Shell and MCP agents can return only text. Keep the job reference separate in JSON.
+pub fn error_message(error: &Value) -> String {
+    let message = error["message"].as_str().unwrap_or("Failed");
+    match error["jobId"].as_str() {
+        Some(id) => format!("{message} [job {id}]"),
+        None => message.to_owned(),
     }
 }
 

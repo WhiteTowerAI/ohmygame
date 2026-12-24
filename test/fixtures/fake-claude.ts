@@ -33,14 +33,14 @@ if (args.includes("--version")) {
 const signedOut = Boolean(process.env.FAKE_CLAUDE_SIGNED_OUT);
 if (args[0] === "auth" && args[1] === "status") {
   if (process.env.FAKE_CLAUDE_SIGNED_OUT === "slow") await new Promise((resolve) => setTimeout(resolve, 500));
-  console.log(JSON.stringify({ loggedIn: !signedOut, authMethod: signedOut ? "none" : "claude.ai", apiProvider: "firstParty" }, null, 2));
+  console.log(JSON.stringify({ loggedIn: !signedOut, ...(signedOut ? {} : { email: "pat@example.com", subscriptionType: "max" }), authMethod: signedOut ? "none" : "claude.ai", apiProvider: "firstParty" }, null, 2));
   process.exit(signedOut ? 1 : 0);
 }
 // With how long the `omg` it runs waits, which the chat sets: the last argument, after the real ones.
 if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(process.env.FAKE_CLAUDE_ARGS, JSON.stringify([...args, `OMG_WAIT=${process.env.OMG_WAIT}`]));
 // And next to them, where its Anthropic API is and how it signs in there.
 const API_ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_SMALL_FAST_MODEL"];
-const CLIENT_ENV = ["CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_DISABLE_ARTIFACT"];
+const CLIENT_ENV = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_DISABLE_ARTIFACT"];
 // And the variables carrying the person's MCP servers' values.
 const MCP_ENV = Object.keys(process.env).filter((name) => /^(OMG_MCP_|MCPTEST_)/.test(name));
 if (process.env.FAKE_CLAUDE_ARGS) writeFileSync(`${process.env.FAKE_CLAUDE_ARGS}.env`, JSON.stringify(Object.fromEntries([...API_ENV, ...CLIENT_ENV, ...MCP_ENV].flatMap((name) => (process.env[name] ? [[name, process.env[name]]] : [])))));
@@ -70,6 +70,7 @@ const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 /** `--effort`, which a flag setting overlays; null in a flag setting goes back to it. */
 const flagEffort = args.includes("--effort") ? args[args.indexOf("--effort") + 1]! : undefined;
 let effort: string | undefined;
+let fastMode: boolean | undefined;
 const COMMANDS = [
   { name: "wave", description: "Waves back. Use when the person waves.", argumentHint: "" },
   { name: "compact", description: "Free up context by summarizing the conversation so far", argumentHint: "<optional custom summarization instructions>", builtin: true, hostLineRunsOwn: true },
@@ -87,8 +88,8 @@ if (pluginDir) {
     COMMANDS.push({ name: `${plugin}:${name}`, description: /description: (.*)/.exec(readFileSync(path.join(pluginDir, "skills", name, "SKILL.md"), "utf8"))?.[1] ?? "", argumentHint: "" });
 }
 const MODELS = [
-  { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
-  { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"] },
+  { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: true },
+  { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: false },
 ];
 // `get_usage` on a subscription, as Claude Code 2.1.337 describes it: each window's percentage and ISO reset.
 const hence = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString();
@@ -151,9 +152,18 @@ async function turn(text: string, pictures: string[]): Promise<void> {
     say(`Effort: ${effort ?? flagEffort ?? "its own"}`);
     return done();
   }
+  if (text.includes("what speed")) {
+    say(`Speed: ${fastMode === true ? "fast" : fastMode === false ? "standard" : "its own"}`);
+    return done();
+  }
   if (text.includes("what mode")) {
     say(`Mode: ${mode}`);
     return done();
+  }
+  if (text.includes("busy")) {
+    for (const attempt of [1, 2]) {
+      out({ type: "system", subtype: "api_retry", attempt, max_retries: 10, retry_delay_ms: 33051, error_status: 429, error: "rate_limit" });
+    }
   }
   if (text.includes("die")) {
     process.stderr.write("boom: the fake ran out of luck\n");
@@ -237,12 +247,35 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     if (message.request.subtype === "interrupt") interrupted = true;
     if (message.request.subtype === "set_model") model = message.request.model;
     if (message.request.subtype === "set_permission_mode") mode = message.request.mode;
-    if (message.request.subtype === "apply_flag_settings" && "effortLevel" in (message.request.settings ?? {})) {
-      const level = message.request.settings.effortLevel;
-      if (level !== null && !EFFORTS.includes(level)) return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `invalid_effort_level: ${level}` } });
-      effort = level ?? undefined;
+    if (message.request.subtype === "apply_flag_settings") {
+      const settings = message.request.settings ?? {};
+      if ("effortLevel" in settings) {
+        const level = settings.effortLevel;
+        if (level !== null && !EFFORTS.includes(level)) return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: `invalid_effort_level: ${level}` } });
+        effort = level ?? undefined;
+      }
+      if ("fastMode" in settings) {
+        fastMode = settings.fastMode === null ? undefined : Boolean(settings.fastMode);
+      }
     }
-    const response = message.request.subtype === "initialize" ? { models: MODELS, commands: COMMANDS } : message.request.subtype === "set_model" ? { model } : message.request.subtype === "get_usage" ? USAGE : {};
+    const fastState = process.env.FAKE_CLAUDE_FAST_MODE_STATE ?? "off";
+    const fastDisabled = process.env.FAKE_CLAUDE_FAST_MODE_DISABLED_REASON;
+    const initResponse = {
+      models: process.env.FAKE_CLAUDE_LIST_MODELS ? [] : MODELS,
+      commands: COMMANDS,
+      fast_mode_state: fastState,
+      ...(fastDisabled !== "none" ? { fast_mode_disabled_reason: fastDisabled ?? "sdk_opt_in_required" } : {}),
+    };
+    const response =
+      message.request.subtype === "initialize"
+        ? initResponse
+        : message.request.subtype === "list_models"
+          ? { models: MODELS }
+          : message.request.subtype === "set_model"
+            ? { model }
+            : message.request.subtype === "get_usage"
+              ? USAGE
+              : {};
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id, response } });
     // An interrupt also answers a question still open, as Claude Code cancels it.
     if (interrupted)

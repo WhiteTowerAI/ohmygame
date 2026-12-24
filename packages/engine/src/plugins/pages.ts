@@ -1,4 +1,4 @@
-// What plugin pages get besides calling entries (docs/plugins.zh-CN.md, 页面):
+// What plugin pages get besides calling entries (docs/plugins.md, Pages):
 // - their own files: GET /plugin-files/<secret>/<plugin>/<path> serves the plugin's folder, so a page's scripts,
 //   styles, pictures and wasm load by relative address. Its frame is sandboxed with no origin, so it can't send the
 //   session's cookie: the secret, new each time the engine starts, is what only OhMyGame's pages are told. Files whose
@@ -16,7 +16,7 @@ import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import type { ModuleContext } from "../core/module.ts";
 import { keyedLock, readStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
-import { findProject } from "../project/paths.ts";
+import { findProject, projectPlugins } from "../project/paths.ts";
 import { type Manifest, wordsIn } from "./manifest.ts";
 
 const FILES_ROUTE = "plugin-files";
@@ -26,6 +26,8 @@ const STATE_BYTES = 64 * 1024;
 const SUMMARY_LENGTH = 500;
 /** What `panels` shows of each state; the data has all of it. */
 const STATE_SHOWN = 2000;
+/** Cap on tracked panel states so crashed/unclosed tabs can't grow memory forever. */
+const MAX_PANEL_STATES = 200;
 
 interface PanelState {
   plugin: string;
@@ -39,16 +41,38 @@ interface PanelState {
 
 const byteLength = (value: unknown) => Buffer.byteLength(JSON.stringify(value ?? null));
 
+/** Live panel states per engine home, so parallel test engines stay isolated while Skills and chats can inspect open project panels. */
+const statesByHome = new Map<string, Map<string, PanelState>>();
+
+/** Unique plugin names that currently have at least one open panel in `project` under `home`. */
+export function openProjectPlugins(home: string, project: string): string[] {
+  const states = statesByHome.get(path.resolve(home));
+  if (!states) return [];
+  const names = new Set<string>();
+  for (const state of states.values()) if (state.project === project) names.add(state.plugin);
+  return [...names].sort();
+}
+
 export function pluginPages(options: {
+  home: string;
   /** The loaded plugin's manifest and folder, or undefined. */
   plugin(name: string): { manifest: Manifest; folder: string } | undefined;
   dataOf(name: string): string;
   files: ModuleContext["files"];
-}): { base(plugin: string, file: string): string; entries: Entry[] } {
+  publish: ModuleContext["publish"];
+}): { base(plugin: string, file: string): string; clearPlugin(plugin: string): void; clearProject(project: string): void; stop(): void; entries: Entry[] } {
   const secret = randomBytes(16).toString("hex");
-  options.files(FILES_ROUTE, async (url, response) => {
+  options.files(FILES_ROUTE, async (url, response, request) => {
     const [, , given, plugin, ...rest] = url.pathname.split("/");
-    const found = given === secret && plugin ? options.plugin(decodeURIComponent(plugin)) : undefined;
+    let pluginName: string | undefined;
+    if (given === secret && plugin) {
+      try {
+        pluginName = decodeURIComponent(plugin);
+      } catch {
+        pluginName = undefined;
+      }
+    }
+    const found = pluginName ? options.plugin(pluginName) : undefined;
     // Each name in the path, an encoded slash or backslash taken as one too.
     const parts = rest.flatMap((part) => {
       try {
@@ -64,7 +88,16 @@ export function pluginPages(options: {
     }
     const root = await realpath(found.folder).catch(() => found.folder);
     // Any page may load them (its frame has no origin): module scripts and fetch need it said.
-    await serveFile(root, `/${rest.join("/")}`, response, { headers: { "access-control-allow-origin": "*", "cross-origin-resource-policy": "cross-origin" } });
+    // Sandboxed CSP prevents direct navigation to a plugin HTML/SVG from running script on the engine's origin.
+    await serveFile(root, `/${rest.join("/")}`, response, {
+      headers: {
+        "access-control-allow-origin": "*",
+        "cross-origin-resource-policy": "cross-origin",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "x-content-type-options": "nosniff",
+      },
+      request,
+    });
   });
 
   const installed = (name: string) => {
@@ -78,16 +111,44 @@ export function pluginPages(options: {
   // One write at a time for each plugin, so two pages saving at once both land.
   const inTurn = keyedLock();
 
+  const homeKey = path.resolve(options.home);
   const states = new Map<string, PanelState>();
+  statesByHome.set(homeKey, states);
   // The last thing each page said: one still finding its project when the page closes doesn't bring it back.
   const said = new Map<string, number>();
   let saying = 0;
   const keyOf = (state: Pick<PanelState, "plugin" | "page" | "instance">) => `${state.plugin}\0${state.page}\0${state.instance}`;
 
+  const notifyIfChanged = (project: string | undefined, before: string[]) => {
+    if (!project) return;
+    const after = openProjectPlugins(options.home, project);
+    if (before.length !== after.length || before.some((name, index) => name !== after[index])) {
+      options.publish("project.plugins", { project, plugins: projectPlugins(project) });
+    }
+  };
+
+  const clearWhere = (match: (state: PanelState) => boolean) => {
+    const touched = new Map<string, string[]>();
+    for (const [key, state] of states) {
+      if (!match(state)) continue;
+      if (state.project && !touched.has(state.project)) touched.set(state.project, openProjectPlugins(options.home, state.project));
+      states.delete(key);
+      said.delete(key);
+    }
+    for (const [project, before] of touched) notifyIfChanged(project, before);
+  };
+
   return {
     base: (plugin, file) => {
       const folder = path.posix.dirname(path.posix.normalize(file.split(path.sep).join("/")));
       return `/${FILES_ROUTE}/${secret}/${encodeURIComponent(plugin)}/${folder === "." ? "" : `${folder.split("/").map(encodeURIComponent).join("/")}/`}`;
+    },
+    clearPlugin: (plugin) => clearWhere((state) => state.plugin === plugin),
+    clearProject: (project) => clearWhere((state) => state.project === project),
+    stop: () => {
+      if (statesByHome.get(homeKey) === states) statesByHome.delete(homeKey);
+      states.clear();
+      said.clear();
     },
     entries: [
       defineEntry({
@@ -142,23 +203,48 @@ export function pluginPages(options: {
           instance: Type.String({ minLength: 1, maxLength: 100 }),
           summary: Type.Optional(Type.String({ maxLength: SUMMARY_LENGTH })),
           state: Type.Optional(Type.Unknown()),
+          opened: Type.Optional(Type.Boolean()),
           closed: Type.Optional(Type.Boolean()),
         }),
         run: async (input, context) => {
           const found = installed(input.plugin);
           if (!found.manifest.pages?.some((page) => page.id === input.page)) throw new EngineError("not_found", `${input.plugin} has no page ${input.page}`);
           const key = keyOf(input);
-          const turn = ++saying;
-          said.set(key, turn);
           if (input.closed) {
+            const turn = ++saying;
+            said.set(key, turn);
+            const previous = states.get(key)?.project;
+            const before = previous ? openProjectPlugins(options.home, previous) : [];
             states.delete(key);
             said.delete(key);
+            notifyIfChanged(previous, before);
             return { text: `${input.plugin}'s ${input.page} page is closed.` };
           }
+          if (input.opened && states.has(key)) return { text: `${input.plugin}'s ${input.page} page is already open.` };
+          const turn = ++saying;
+          said.set(key, turn);
           if (byteLength(input.state) > STATE_BYTES) throw new EngineError("invalid_input", `The state is larger than ${STATE_BYTES / 1024} KB of JSON: say less, or say where it is (a file in the project).`);
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           if (said.get(key) !== turn) return { text: `${input.plugin}'s ${input.page} page said something newer.` };
+          if (input.opened && states.has(key)) return { text: `${input.plugin}'s ${input.page} page is already open.` };
+          const previousProject = states.get(key)?.project;
+          const beforePrev = previousProject && previousProject !== project ? openProjectPlugins(options.home, previousProject) : undefined;
+          const before = project ? openProjectPlugins(options.home, project) : [];
+          // Refresh insertion order so LRU eviction drops the stalest abandoned tab first.
+          states.delete(key);
           states.set(key, { plugin: input.plugin, page: input.page, instance: input.instance, ...(project ? { project } : {}), ...(input.summary ? { summary: input.summary } : {}), ...(input.state === undefined ? {} : { state: input.state }) });
+          const evictedProjects = new Map<string, string[]>();
+          while (states.size > MAX_PANEL_STATES) {
+            const oldest = states.keys().next().value;
+            if (!oldest) break;
+            const evicted = states.get(oldest);
+            if (evicted?.project && !evictedProjects.has(evicted.project)) evictedProjects.set(evicted.project, openProjectPlugins(options.home, evicted.project));
+            states.delete(oldest);
+            said.delete(oldest);
+          }
+          if (beforePrev) notifyIfChanged(previousProject, beforePrev);
+          notifyIfChanged(project, before);
+          for (const [evictedProject, prevOpen] of evictedProjects) notifyIfChanged(evictedProject, prevOpen);
           return { text: `Noted what ${input.plugin}'s ${input.page} page shows.` };
         },
       }),

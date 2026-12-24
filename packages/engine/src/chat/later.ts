@@ -128,7 +128,16 @@ export class Later {
 
   /** Takes out every message set for a chat that is gone. */
   drop(project: string, chat: string): void {
-    const kept = this.#items.filter((item) => item.project !== project || item.chat !== chat);
+    this.#drop(project, chat, () => false);
+  }
+
+  /** Cancels pending after-limit continuation messages for `chat` once the person sends a message or switches model/agent. */
+  dropAfterLimit(project: string, chat: string): void {
+    this.#drop(project, chat, (item) => !item.afterLimit);
+  }
+
+  #drop(project: string, chat: string, keep: (item: Stored) => boolean): void {
+    const kept = this.#items.filter((item) => item.project !== project || item.chat !== chat || keep(item));
     if (kept.length === this.#items.length) return;
     this.#items = kept;
     this.#save();

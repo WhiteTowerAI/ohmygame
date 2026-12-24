@@ -5,6 +5,7 @@ import "./base.css";
 
 export { Button, IconButton } from "./button.js";
 export type { ButtonProps, IconButtonProps } from "./button.js";
+export { isKeyboardFocusModality, watchFocusModality } from "./focus-modality.js";
 export { scrollMotion } from "./motion.js";
 export { TooltipLayer } from "./tooltip-layer.js";
 export { CategoryMark, Chip } from "./chip.js";
@@ -22,7 +23,7 @@ export {
   Textarea,
 } from "./form.js";
 export type { InputProps, SelectOption } from "./form.js";
-export { MediaTile } from "./media.js";
+export { MediaTile, PIXEL_ART } from "./media.js";
 export {
   CommandMenu,
   ContextMenu,
@@ -39,7 +40,7 @@ export {
   useToast,
   useModal,
 } from "./overlay.js";
-export type { Command, MenuEntry, MenuItem } from "./overlay.js";
+export type { Command, DialogNav, MenuEntry, MenuItem } from "./overlay.js";
 export {
   Alert,
   Avatar,

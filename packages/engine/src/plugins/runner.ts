@@ -10,6 +10,7 @@ import type { CallResult } from "@omg/protocol";
 import { EngineError } from "../core/errors.ts";
 import type { EntrySpec } from "./manifest.ts";
 import { McpServers, type McpRequest } from "./mcp.ts";
+import type { ManagedProcessInfo, ProcessStartRequest } from "./processes.ts";
 
 const IDLE_MS = 60_000;
 const START_MS = 15_000;
@@ -43,6 +44,18 @@ const encode = async (init) => {
   headers["content-type"] = request.headers.get("content-type");
   return { headers, body: new Uint8Array(await request.arrayBuffer()) };
 };
+const describeError = (cause, phase) => {
+  const base = cause instanceof Error ? cause.message : String(cause);
+  if (cause && typeof cause === "object" && cause.code === "ERR_ACCESS_DENIED") {
+    const target = typeof cause.resource === "string" && cause.resource ? " (" + cause.resource + ")" : "";
+    const perm = typeof cause.permission === "string" && cause.permission ? cause.permission : "fs";
+    const detail = phase === "load"
+      ? "only files inside the plugin folder are readable; runtime imports must not rely on unbundled node_modules"
+      : perm + " is limited to the plugin folder, host.data, and host.project; use host.read/host.list for project files and bundle runtime dependencies";
+    return base + target + " [plugin sandbox " + phase + ": " + detail + "]";
+  }
+  return base;
+};
 let byName = new Map();
 process.on("message", async (message) => {
   if (message.type === "answer") {
@@ -64,7 +77,19 @@ process.on("message", async (message) => {
     data: process.argv[2],
     progress: (text, fraction) => process.send({ type: "progress", run, message: String(text), ...(typeof fraction === "number" ? { fraction } : {}) }),
     fetch: async (url, init = {}) => {
-      const answer = await ask({ type: "fetch", run, url: String(url), method: init.method ?? "GET", ...(await encode(init)) });
+      const timeoutMs = typeof init.timeoutMs === "number" && Number.isFinite(init.timeoutMs) ? init.timeoutMs : undefined;
+      const retries = typeof init.retries === "number" && Number.isFinite(init.retries) ? init.retries : undefined;
+      const detachSignal = init.signal === null;
+      const answer = await ask({
+        type: "fetch",
+        run,
+        url: String(url),
+        method: init.method ?? "GET",
+        ...(await encode(init)),
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        ...(retries !== undefined ? { retries } : {}),
+        ...(detachSignal ? { detachSignal: true } : {}),
+      });
       const empty = [101, 204, 205, 304].includes(answer.status);
       const response = new Response(empty ? null : answer.body, { status: answer.status, headers: answer.headers });
       Object.defineProperty(response, "url", { value: answer.url });
@@ -77,6 +102,12 @@ process.on("message", async (message) => {
     run: (program, args = [], options = {}) => ask({ type: "exec", run, program: String(program), args: args.map(String), options }),
     which: (program, options = {}) => ask({ type: "which", run, program: String(program), all: options.all === true }),
     mcp: (server, method, params = {}) => ask({ type: "mcp", run, program: String(server?.program), args: (server?.args ?? []).map(String), ...(server?.env ? { env: server.env } : {}), ...(server?.timeoutMs ? { timeoutMs: Number(server.timeoutMs) } : {}), method: String(method), params }),
+    process: {
+      start: (processId, program, args = [], options = {}) => ask({ type: "process_start", run, processId: String(processId), program: String(program), args: args.map(String), options }),
+      stop: (processId) => ask({ type: "process_stop", run, processId: String(processId) }),
+      get: (processId) => ask({ type: "process_get", run, processId: String(processId) }),
+      list: () => ask({ type: "process_list", run }),
+    },
     call: (entry, input = {}) => ask({ type: "call", run, entry: String(entry), input }),
   };
   try {
@@ -85,7 +116,7 @@ process.on("message", async (message) => {
     const value = await entry.run(message.input, host);
     process.send({ type: "result", run, result: typeof value === "string" ? { text: value } : value });
   } catch (cause) {
-    process.send({ type: "failed", run, message: cause instanceof Error ? cause.message : String(cause) });
+    process.send({ type: "failed", run, message: describeError(cause, "run") });
   } finally {
     runs.delete(run);
   }
@@ -99,7 +130,7 @@ try {
     return typeof run === "function" ? rest : { ...rest, run: "missing" };
   }) });
 } catch (cause) {
-  process.send({ type: "broken", message: cause instanceof Error ? cause.message : String(cause) }, () => process.exit(1));
+  process.send({ type: "broken", message: describeError(cause, "load") }, () => process.exit(1));
 }
 `;
 
@@ -108,6 +139,12 @@ export interface FetchRequest {
   method: string;
   headers: Record<string, string>;
   body?: Uint8Array;
+  /** Per-attempt timeout in ms (clamped to 1_000..600_000). */
+  timeoutMs?: number;
+  /** Opt-in retry count for transient failures on idempotent requests (default 0, capped at 5). */
+  retries?: number;
+  /** Set when the plugin passes `signal: null` for post-abort cleanup requests (bounded timeout, no retries). */
+  detachSignal?: boolean;
 }
 
 export interface FetchAnswer {
@@ -156,6 +193,11 @@ export interface RunHooks {
   which(program: string, all: boolean): Promise<string | string[] | null>;
   /** Asks one of its programs that is an MCP server (plugins/mcp.ts). */
   mcp(request: McpRequest, signal: AbortSignal): Promise<unknown>;
+  /** Manages engine-owned background processes declared in `programs` (plugins/processes.ts). */
+  processStart(request: ProcessStartRequest, signal: AbortSignal): Promise<Omit<ManagedProcessInfo, "plugin">>;
+  processStop(id: string): Promise<{ id: string; stopped: boolean }>;
+  processGet(id: string): Promise<Omit<ManagedProcessInfo, "plugin"> | null>;
+  processList(): Promise<Omit<ManagedProcessInfo, "plugin">[]>;
   /** Runs another entry (one the manifest's "uses" lists, or the plugin's own) and answers its result. */
   call(entry: string, input: unknown): Promise<CallResult>;
 }
@@ -174,6 +216,10 @@ type Message =
   | ({ type: "exec"; run: number; id: number } & ExecRequest)
   | { type: "which"; run: number; id: number; program: string; all?: boolean }
   | ({ type: "mcp"; run: number; id: number } & McpRequest)
+  | { type: "process_start"; run: number; id: number; processId: string; program: string; args: string[]; options?: Omit<ProcessStartRequest, "id" | "program" | "args"> }
+  | { type: "process_stop"; run: number; id: number; processId: string }
+  | { type: "process_get"; run: number; id: number; processId: string }
+  | { type: "process_list"; run: number; id: number }
   | { type: "call"; run: number; id: number; entry: string; input?: unknown };
 
 interface Running {
@@ -195,7 +241,6 @@ export class PluginProcess {
   #nextRun = 0;
   #idle: NodeJS.Timeout | undefined;
   #stderr = "";
-  #stderrLine = "";
 
   readonly #data: string;
   readonly #project: string | undefined;
@@ -211,44 +256,62 @@ export class PluginProcess {
     this.#onLog = onLog;
   }
 
+  /** Number of currently executing entry calls in this process. */
+  activeRuns(): number {
+    return this.#runs.size;
+  }
+
   /** What the module exports, unchecked. Starts the process if it isn't running. */
   entries(): Promise<unknown[]> {
     if (this.#ready) return this.#ready;
     this.#stderr = "";
-    this.#stderrLine = "";
     const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
     const child = spawn(process.execPath, ["--permission", `--allow-fs-read=${this.#folder}`, `--allow-fs-read=${this.#data}`, `--allow-fs-write=${this.#data}`, ...project, "--input-type=module", "-e", CHILD, this.#entriesFile, this.#data], {
       // Not its own folder or its data: Windows won't replace or remove a folder a running program works in.
       cwd: os.tmpdir(),
       // Nothing of the engine's environment: no tokens, no keys. Windows' own folder, which Node needs there.
       env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
-      stdio: ["ignore", "ignore", "pipe", "ipc"],
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
       serialization: "advanced",
       windowsHide: true,
     });
     this.#child = child;
-    const flushStderr = () => {
-      const line = this.#stderrLine.trim();
-      this.#stderrLine = "";
-      if (line) this.#onLog?.("error", line);
+    const capture = (stream: NodeJS.ReadableStream, level: "info" | "error", onChunk?: (chunk: string) => void) => {
+      let pending = "";
+      const flush = () => {
+        const line = pending.trim();
+        pending = "";
+        if (line) this.#onLog?.(level, line);
+      };
+      stream.setEncoding("utf8").on("data", (chunk: string) => {
+        onChunk?.(chunk);
+        pending += chunk;
+        const lines = pending.split(/\r?\n/);
+        pending = lines.pop() ?? "";
+        for (const line of lines) if (line.trim()) this.#onLog?.(level, line.trim());
+        if (pending.length > 8192) flush();
+      });
+      stream.on("end", flush);
     };
-    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => {
+    capture(child.stdout!, "info");
+    capture(child.stderr!, "error", (chunk) => {
       this.#stderr = (this.#stderr + chunk).slice(-2000);
-      this.#stderrLine += chunk;
-      const lines = this.#stderrLine.split(/\r?\n/);
-      this.#stderrLine = lines.pop() ?? "";
-      for (const line of lines) if (line.trim()) this.#onLog?.("error", line.trim());
-      if (this.#stderrLine.length > 8192) flushStderr();
     });
-    child.stderr!.on("end", flushStderr);
     const ready = new Promise<unknown[]>((resolve, reject) => {
-      const timer = setTimeout(() => reject(this.#failure("didn't load within 15 s")), START_MS);
+      const failStartup = (message: string) => {
+        clearTimeout(timer);
+        const error = this.#failure(message);
+        if (this.#child === child) this.stop();
+        reject(error);
+      };
+      const timer = setTimeout(() => failStartup("didn't load within 15 s"), START_MS);
       child.on("message", (message: Message) => {
         if (message.type === "entries") {
           clearTimeout(timer);
           resolve(message.entries);
         } else if (message.type === "broken") {
           clearTimeout(timer);
+          if (this.#child === child) this.stop();
           reject(this.#failure(`couldn't load: ${message.message}`));
         } else this.#handle(child, message);
       });
@@ -259,11 +322,11 @@ export class PluginProcess {
         if (this.#child === child) {
           this.#child = undefined;
           this.#ready = undefined;
+          for (const running of this.#runs.values()) running.reject(error);
+          this.#runs.clear();
         }
-        for (const running of this.#runs.values()) running.reject(error);
-        this.#runs.clear();
       });
-      child.on("error", (cause) => reject(this.#failure(cause.message)));
+      child.on("error", (cause) => failStartup(cause.message));
     });
     this.#ready = ready;
     ready.catch(() => {});
@@ -272,8 +335,24 @@ export class PluginProcess {
   }
 
   async run(entry: string, input: unknown, hooks: RunHooks): Promise<unknown> {
-    await this.entries();
-    const child = this.#child!;
+    if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => reject(new EngineError("cancelled", "Cancelled"));
+      hooks.signal.addEventListener("abort", onAbort, { once: true });
+      this.entries().then(
+        () => {
+          hooks.signal.removeEventListener("abort", onAbort);
+          resolve();
+        },
+        (cause) => {
+          hooks.signal.removeEventListener("abort", onAbort);
+          reject(cause);
+        },
+      );
+    });
+    if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
+    const child = this.#child;
+    if (!child || !child.connected) throw this.#failure("stopped");
     const run = ++this.#nextRun;
     clearTimeout(this.#idle);
     const result = new Promise<unknown>((resolve, reject) => this.#runs.set(run, { hooks, resolve, reject }));
@@ -291,9 +370,30 @@ export class PluginProcess {
 
   stop(): void {
     clearTimeout(this.#idle);
-    this.#child?.kill();
+    const child = this.#child;
     this.#child = undefined;
     this.#ready = undefined;
+    if (this.#runs.size) {
+      const error = this.#failure("stopped");
+      for (const running of this.#runs.values()) running.reject(error);
+      this.#runs.clear();
+    }
+    if (child && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      if (process.platform !== "win32") {
+        const force = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Already exited.
+            }
+          }
+        }, 1_000);
+        force.unref();
+        child.once("exit", () => clearTimeout(force));
+      }
+    }
   }
 
   #touch(): void {
@@ -319,16 +419,39 @@ export class PluginProcess {
       return running.reject(running.cause ?? new EngineError("failed", message.message));
     }
     if (message.type === "progress") return running.hooks.progress(String(message.message).slice(0, 300), message.fraction);
-    const answer = (work: Promise<unknown>) =>
+    const answer = (work: Promise<unknown>, keepCause = true) =>
       work.then(
         (value) => child.connected && child.send({ type: "answer", id: message.id, value }),
         (cause: unknown) => {
-          if (cause instanceof EngineError) running.cause = cause;
+          if (keepCause && cause instanceof EngineError) running.cause = cause;
           return child.connected && child.send({ type: "answer", id: message.id, error: cause instanceof Error ? cause.message : String(cause) });
         },
       );
-    if (message.type === "fetch")
-      void answer(running.hooks.fetch({ url: message.url, method: message.method, headers: message.headers ?? {}, ...(message.body ? { body: message.body } : {}) }, running.hooks.signal));
+    if (message.type === "fetch") {
+      const detached = message.detachSignal === true && running.hooks.signal.aborted;
+      const detachedTimeoutMs =
+        typeof message.timeoutMs === "number" && Number.isFinite(message.timeoutMs) && message.timeoutMs > 0
+          ? Math.min(message.timeoutMs, 10_000)
+          : 10_000;
+      void answer(
+        running.hooks.fetch(
+          {
+            url: message.url,
+            method: message.method,
+            headers: message.headers ?? {},
+            ...(message.body ? { body: message.body } : {}),
+            ...(detached
+              ? { timeoutMs: detachedTimeoutMs, retries: 0 }
+              : {
+                  ...(typeof message.timeoutMs === "number" ? { timeoutMs: message.timeoutMs } : {}),
+                  ...(typeof message.retries === "number" ? { retries: message.retries } : {}),
+                }),
+          },
+          detached ? AbortSignal.timeout(detachedTimeoutMs) : running.hooks.signal,
+        ),
+        !detached,
+      );
+    }
     else if (message.type === "save") void answer(running.hooks.save(message.file, message.body ?? new Uint8Array(), message.credit));
     else if (message.type === "read") void answer(running.hooks.read(message.file));
     else if (message.type === "list") void answer(running.hooks.list(message.folder));
@@ -339,6 +462,13 @@ export class PluginProcess {
       const { program, args, env, timeoutMs, method, params } = message;
       void answer(running.hooks.mcp({ program, args: Array.isArray(args) ? args.map(String) : [], ...(env ? { env } : {}), ...(timeoutMs ? { timeoutMs } : {}), method, ...(params ? { params } : {}) }, running.hooks.signal));
     }
+    else if (message.type === "process_start") {
+      const options = message.options ?? {};
+      void answer(running.hooks.processStart({ id: String(message.processId), program: String(message.program), args: Array.isArray(message.args) ? message.args.map(String) : [], ...(options.env ? { env: options.env } : {}), ...(options.cwd !== undefined ? { cwd: String(options.cwd) } : {}), ...(options.at !== undefined ? { at: String(options.at) } : {}), ...(options.replace ? { replace: true } : {}), ...(options.ready ? { ready: options.ready } : {}) }, running.hooks.signal));
+    }
+    else if (message.type === "process_stop") void answer(running.hooks.processStop(String(message.processId)));
+    else if (message.type === "process_get") void answer(running.hooks.processGet(String(message.processId)));
+    else if (message.type === "process_list") void answer(running.hooks.processList());
     else if (message.type === "call") void answer(running.hooks.call(String(message.entry), message.input ?? {}));
   }
 }
@@ -362,9 +492,26 @@ export class PluginProcesses {
     return found;
   }
 
+  /** Total in-flight entry calls across all processes of this plugin. */
+  activeRuns(): number {
+    let total = 0;
+    for (const proc of this.#all.values()) total += proc.activeRuns();
+    return total;
+  }
+
   /** What the module exports, from the process outside projects. */
   entries(): Promise<unknown[]> {
     return this.for().entries();
+  }
+
+  /** Stops and forgets any plugin process and MCP server bound to `project`. */
+  release(project: string): void {
+    const held = this.#all.get(project);
+    if (held) {
+      held.stop();
+      this.#all.delete(project);
+    }
+    this.servers.stopFor(project);
   }
 
   stop(): void {

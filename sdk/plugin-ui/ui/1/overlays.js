@@ -6,6 +6,7 @@ import {
   activeElement,
   containsFocus,
   filled,
+  uiText,
 } from "./base.js";
 import { Floating, FLOATING } from "./floating.js";
 
@@ -351,7 +352,7 @@ define("omg-tooltip", OmgTooltip);
 /**
  * `<omg-dialog heading open>`: custom modal content inside the plugin iframe.
  * Native dialog owns focus trapping and Escape; content remains mounted.
- * Programmatic open changes are silent. Simple host confirmations still use ui.confirm.
+ * Programmatic open changes are silent.
  *
  * @attr {string} heading - Dialog title and accessible name.
  * @attr {string} description - Optional description below the title.
@@ -445,7 +446,7 @@ class OmgDialog extends OmgElement {
     else panel.removeAttribute("aria-describedby");
     this.part("close").setAttribute(
       "aria-label",
-      this.getAttribute("close-label") || "Close",
+      this.getAttribute("close-label") || uiText(this.ownerDocument, "close"),
     );
     this.part("footer").hidden = !filled(
       this.shadowRoot.querySelector('slot[name="footer"]'),

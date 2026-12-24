@@ -1,6 +1,6 @@
 // Forms: what a person fills in. Each control is a native one in the app's
 // look, and carries its own label, hint and error.
-import { OmgElement, css, define, text } from "./base.js";
+import { OmgElement, css, define, text, uiText } from "./base.js";
 import { Floating, FLOATING } from "./floating.js";
 
 const FIELD = css(`
@@ -10,10 +10,6 @@ const FIELD = css(`
   .hint, .error { margin: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
   .hint { color: var(--color-text-secondary); }
   .error { color: var(--color-danger); }
-  /* Editable inputs may match :focus-visible even after a pointer click.
-     Suppress only pointer focus, including a segmented control's label ring. */
-  .field.pointer-focus :focus-visible,
-  .field.pointer-focus label.choice:has(:focus-visible) { outline: none; }
 `);
 
 /** The surface a person types or chooses on. */
@@ -31,6 +27,7 @@ const BOX = css(`
   .box::-webkit-inner-spin-button,
   .box::-webkit-outer-spin-button { margin: 0; appearance: none; }
   .box:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
+  .box:not(:disabled):focus { box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
   .box[aria-invalid="true"], .box[aria-invalid="true"]:not(:disabled):hover { box-shadow: inset 0 0 0 1px var(--color-danger); }
   .box:disabled { opacity: 0.4; cursor: default; }
   .box::placeholder { color: var(--color-text-tertiary); }
@@ -66,14 +63,6 @@ class OmgField extends OmgElement {
 
   constructor() {
     super();
-    const field = this.part("field");
-    this.shadowRoot.addEventListener("pointerdown", () => field.classList.add("pointer-focus"), true);
-    this.shadowRoot.addEventListener("keydown", (event) => {
-      if (["Tab", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) field.classList.remove("pointer-focus");
-    }, true);
-    this.shadowRoot.addEventListener("focusout", () => queueMicrotask(() => {
-      if (!this.shadowRoot.activeElement) field.classList.remove("pointer-focus");
-    }));
     // `input` crosses the shadow boundary by itself; `change` doesn't. A box, a
     // radio or an option is chosen by the time `input` fires, so the choice is
     // recorded then: a page that changes the hint as it hears `input` mustn't
@@ -122,12 +111,7 @@ class OmgField extends OmgElement {
  */
 class OmgTextField extends OmgField {
   static observedAttributes = [...OmgField.observedAttributes, "value", "placeholder", "readonly"];
-  static styles = [
-    FIELD,
-    BOX,
-    // The caret says where typing goes, however the field got focus.
-    css(`.box:focus-visible { outline: none; }`),
-  ];
+  static styles = [FIELD, BOX];
 
   get value() {
     return this.control.value;
@@ -152,9 +136,10 @@ class OmgTextField extends OmgField {
 }
 
 /**
- * `<omg-input label value type placeholder hint error>`: one line of text.
+ * `<omg-input label value type size placeholder hint error>`: one line of text.
  *
  * @attr {"text" | "search" | "password" | "number" | "email" | "url"} type - What it holds; text by default.
+ * @attr {"md" | "sm"} size - Medium (32px) by default; `sm` is 26px.
  * @attr {number} min - Minimum for type=number; native validation does not clamp typed text.
  * @attr {number} max - Maximum for type=number.
  * @attr {number | "any"} step - Numeric increment; native default is 1.
@@ -164,7 +149,7 @@ class OmgTextField extends OmgField {
 class OmgInput extends OmgTextField {
   static observedAttributes = [...OmgTextField.observedAttributes, "type", "min", "max", "step"];
   static control = "input";
-  static styles = [...OmgTextField.styles, css(`input { height: 32px; }`)];
+  static styles = [...OmgTextField.styles, css(`input { height: 32px; } :host([size="sm"]) input { height: 26px; font-size: var(--text-sm); border-radius: var(--radius-sm); }`)];
   static template = field(`<input class="box" part="input" />`);
 
   update() {
@@ -332,84 +317,225 @@ class OmgChoice extends OmgField {
 }
 
 /**
- * `<omg-select label value hint error disabled>` with `<option>` children: the
- * app's dropdown. Its list stays inside the panel and scrolls.
+ * `<omg-select label value size hint error disabled>` with `<option>` children: the
+ * app's dropdown. Uses a custom popover listbox so WebKit and Chromium render
+ * the same panel-styled menu instead of falling back to OS-native popups.
  *
- * @part select - The native select.
+ * @attr {"md" | "sm"} size - Medium (32px) by default; `sm` is 26px.
+ * @part select - The trigger button.
+ * @part value - The chosen option's label.
+ * @part panel - Floating list surface.
+ * @part options - Listbox.
  */
 class OmgSelect extends OmgChoice {
+  static nativeValueEvents = false;
   static control = "select";
   static styles = [
     FIELD,
     BOX,
+    FLOATING,
     css(`
-      :host { display: inline-flex; min-width: 0; }
-      /* Still a native select, so the browser keeps its keyboard, its form and its
-         screen reader behaviour. WebKit and Firefox without base-select use our flat
-         field styling with a chevron instead of falling back to OS-native chrome. */
-      select {
-        height: 32px; padding-right: 28px; cursor: pointer;
-        -webkit-appearance: none; appearance: none;
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23808080' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
-        background-repeat: no-repeat;
-        background-position: right 8px center;
+      .trigger {
+        height: 32px; display: inline-flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+        cursor: pointer; text-align: left; white-space: nowrap; user-select: none; -webkit-user-select: none;
       }
-      @supports (appearance: base-select) {
-        select, ::picker(select) { appearance: base-select; }
-        select { display: flex; align-items: center; gap: var(--space-2); padding-right: var(--space-2); background-image: none; }
+      .trigger[aria-expanded="true"] { outline: none; box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
+      :host([size="sm"]) .trigger { height: 26px; font-size: var(--text-sm); border-radius: var(--radius-sm); }
+      .value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+      .caret {
+        flex: none; width: 6px; height: 6px; margin: -2px 2px 0 0; rotate: 45deg;
+        border: solid var(--color-text-tertiary); border-width: 0 1.5px 1.5px 0; pointer-events: none;
       }
-      select::picker-icon {
-        content: ""; width: 6px; height: 6px; margin: -3px 2px 0 auto; rotate: 45deg;
-        border: solid var(--color-text-tertiary); border-width: 0 1.5px 1.5px 0; transition: none;
-      }
-      ::picker(select) {
-        margin-block: var(--space-1); padding: var(--space-1); border: 0; border-radius: var(--radius-lg);
-        /* The browser opens it on the side with more room and limits it to that room. */
-        overflow: auto;
-        background: var(--color-surface-raised); color: var(--color-text); box-shadow: var(--shadow-float);
-      }
-      option {
+      .option {
         display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
-        min-height: 28px; padding: var(--space-1) var(--space-2); border-radius: var(--radius-md); cursor: pointer;
+        min-height: 28px; padding: 4px var(--space-2); border-radius: var(--radius-sm);
+        cursor: pointer; white-space: nowrap; user-select: none; -webkit-user-select: none;
       }
-      option:not(:disabled):hover, option:focus-visible { outline: none; background: var(--color-hover); }
-      option:disabled { color: var(--color-text-tertiary); cursor: default; }
-      option::checkmark { order: 1; color: var(--color-text-secondary); }
+      .option.active { background: var(--color-hover); }
+      .option[aria-disabled="true"] { color: var(--color-text-tertiary); cursor: default; }
+      .check { color: var(--color-text-secondary); font-size: var(--text-sm); }
     `),
   ];
-  static template = field(`<select class="box" part="select"></select>`);
+  static template =
+    field(`<button type="button" class="box trigger" part="select" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="options"><span class="value" part="value"></span><span class="caret" aria-hidden="true"></span></button>`) +
+    `<div class="floating" part="panel" popover="manual" hidden><div id="options" part="options" role="listbox"></div></div>`;
+  #sources = [];
+  #open = false;
+  #active = -1;
+
+  constructor() {
+    super();
+    this.floating = new Floating(this, this.control, this.part("panel"), (returnFocus) => this.#close(returnFocus));
+    this.floating.minMatchWidth = true;
+    this.control.addEventListener("click", () => {
+      if (this.#open) this.#close(false);
+      else this.#show();
+    });
+    this.control.addEventListener("keydown", (event) => {
+      if (this.hasAttribute("disabled")) return;
+      if (event.key === "Tab") {
+        this.#close(false);
+        return;
+      }
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        if (this.#open) this.#pick(this.#active);
+        else this.#show();
+        return;
+      }
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+        event.preventDefault();
+        const wasOpen = this.#open;
+        if (!wasOpen) this.#show();
+        const enabled = this.#sources.map((item, index) => (item.disabled ? -1 : index)).filter((index) => index !== -1);
+        if (!enabled.length) return;
+        const current = enabled.indexOf(this.#active);
+        if (!wasOpen && current !== -1) {
+          this.#mark();
+          this.part("options").children[this.#active]?.scrollIntoView({ block: "nearest" });
+          return;
+        }
+        this.#active =
+          event.key === "Home"
+            ? enabled[0]
+            : event.key === "End"
+              ? enabled.at(-1)
+              : (enabled[(current + (event.key === "ArrowDown" ? 1 : -1) + enabled.length) % enabled.length] ?? -1);
+        this.#mark();
+        this.part("options").children[this.#active]?.scrollIntoView({ block: "nearest" });
+        return;
+      }
+      if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const needle = event.key.toLowerCase();
+        const start = Math.max(0, this.#active + 1);
+        const ordered = [...this.#sources.slice(start).map((item, offset) => [start + offset, item]), ...this.#sources.slice(0, start).map((item, offset) => [offset, item])];
+        const hit = ordered.find(([, item]) => !item.disabled && item.textContent.trim().toLowerCase().startsWith(needle));
+        if (hit) {
+          this.#active = hit[0];
+          if (this.#open) {
+            this.#mark();
+            this.part("options").children[this.#active]?.scrollIntoView({ block: "nearest" });
+          } else {
+            this.#pick(this.#active);
+          }
+        }
+      }
+    });
+    // Keep trigger focus while picking with the mouse so focusout doesn't dismiss before click.
+    this.part("panel").addEventListener("mousedown", (event) => event.preventDefault());
+  }
 
   get value() {
-    return this.control.value;
+    const attr = this.getAttribute("value");
+    if (attr !== null) return this.#sources.some((item) => item.value === attr) ? attr : "";
+    return (this.#sources.find((item) => item.hasAttribute("selected")) ?? this.#sources[0])?.value ?? "";
   }
 
   set value(value) {
     this.setAttribute("value", String(value ?? ""));
   }
 
-  commit() {
-    this.setAttribute("value", this.control.value);
+  drawOptions(sources, chosen) {
+    this.#sources = sources;
+    if (chosen !== undefined && !this.hasAttribute("value")) {
+      const match = sources.find((item) => item.value === chosen);
+      if (match) this.setAttribute("value", match.value);
+    }
+    this.#display();
+    if (this.#open) this.#drawList();
   }
 
-  drawOptions(sources, chosen) {
-    const select = this.control;
-    select.replaceChildren(
-      ...sources.map((source) => {
-        const option = document.createElement("option");
-        option.value = source.value;
-        option.textContent = source.textContent;
-        option.disabled = source.disabled;
+  #display() {
+    const current = this.value;
+    const chosen = this.#sources.find((item) => item.value === current);
+    this.part("value").textContent = chosen ? chosen.textContent : "";
+  }
+
+  #show() {
+    if (this.hasAttribute("disabled")) return;
+    this.#open = true;
+    const current = this.value;
+    this.#active = this.#sources.findIndex((item) => item.value === current && !item.disabled);
+    if (this.#active === -1) this.#active = this.#sources.findIndex((item) => !item.disabled);
+    this.control.setAttribute("aria-expanded", "true");
+    this.#drawList();
+    this.floating.show();
+    this.part("options").children[this.#active]?.scrollIntoView({ block: "nearest" });
+  }
+
+  #close(returnFocus = false) {
+    if (!this.#open) return;
+    this.#open = false;
+    this.#active = -1;
+    this.control.setAttribute("aria-expanded", "false");
+    this.control.removeAttribute("aria-activedescendant");
+    this.floating.hide();
+    if (returnFocus) this.control.focus();
+  }
+
+  #pick(index) {
+    const option = this.#sources[index];
+    if (!option || option.disabled || this.hasAttribute("disabled")) return;
+    const changed = this.value !== option.value;
+    this.value = option.value;
+    this.#close(false);
+    if (changed) {
+      this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+      this.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    }
+  }
+
+  #drawList() {
+    const current = this.value;
+    const list = this.part("options");
+    list.setAttribute("aria-label", this.getAttribute("label") || this.getAttribute("aria-label") || "");
+    list.replaceChildren(
+      ...this.#sources.map((item, index) => {
+        const option = document.createElement("div");
+        option.id = `select-option-${index}`;
+        option.className = "option";
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", String(item.value === current));
+        option.setAttribute("aria-disabled", String(item.disabled));
+        const label = document.createElement("span");
+        label.textContent = item.textContent;
+        option.append(label);
+        if (item.value === current) {
+          const check = document.createElement("span");
+          check.className = "check";
+          check.textContent = "✓";
+          check.setAttribute("aria-hidden", "true");
+          option.append(check);
+        }
+        option.addEventListener("click", () => this.#pick(index));
+        option.addEventListener("pointermove", () => {
+          if (!item.disabled) {
+            this.#active = index;
+            this.#mark();
+          }
+        });
         return option;
       }),
     );
-    if (chosen !== undefined) select.value = chosen;
+    this.#mark();
+    if (this.#open) this.floating.position();
+  }
+
+  #mark() {
+    [...this.part("options").children].forEach((option, index) => option.classList.toggle("active", index === this.#active));
+    if (this.#open && this.#active >= 0) this.control.setAttribute("aria-activedescendant", `select-option-${this.#active}`);
+    else this.control.removeAttribute("aria-activedescendant");
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    this.#close(false);
   }
 
   update() {
     super.update();
-    // As a native select: a value no option has leaves nothing chosen.
-    const value = this.getAttribute("value");
-    if (value !== null && this.control.value !== value) this.control.value = value;
+    this.#display();
+    if (this.#open) this.#drawList();
   }
 }
 
@@ -494,14 +620,15 @@ class OmgSegmented extends OmgRadioChoice {
     FIELD,
     css(`
       :host { align-items: flex-start; }
-      .segments { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--color-hover); }
+      .segments { display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; gap: 2px; padding: 3px; border-radius: var(--radius-md); background: var(--color-fill, var(--color-hover)); }
+      .segments::-webkit-scrollbar { display: none; }
       label.choice {
         position: relative; display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: var(--radius-sm);
-        color: var(--color-text-secondary); white-space: nowrap; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast);
+        color: var(--color-text-secondary); font-weight: var(--weight-medium); white-space: nowrap; cursor: pointer; transition: background var(--duration-fast), color var(--duration-fast);
       }
       label.choice:hover { color: var(--color-text); }
-      label.choice:has(:checked) { background: var(--color-surface-raised); box-shadow: var(--shadow-hairline); color: var(--color-text); font-weight: var(--weight-medium); }
-      label.choice:has(:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: -2px; }
+      label.choice:has(:checked) { background: var(--color-segment, var(--color-surface)); box-shadow: var(--shadow-segment, var(--shadow-hairline)); color: var(--color-text); }
+      label.choice:has(:focus-visible) { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: -2px; }
       label.choice:has(:disabled) { opacity: 0.4; cursor: default; }
       input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: inherit; }
     `),
@@ -721,7 +848,7 @@ class OmgCombobox extends OmgChoice {
     }));
     this.part("options").setAttribute("aria-label", this.getAttribute("label") || this.getAttribute("aria-label") || "");
     this.part("options").setAttribute("aria-busy", String(this.hasAttribute("loading")));
-    text(this.part("status"), this.hasAttribute("loading") ? this.getAttribute("loading-label") || "Loading…" : !this.#filtered.length ? this.getAttribute("empty-label") || "No results" : "");
+    text(this.part("status"), this.hasAttribute("loading") ? this.getAttribute("loading-label") || uiText(this.ownerDocument, "loading") : !this.#filtered.length ? this.getAttribute("empty-label") || uiText(this.ownerDocument, "noResults") : "");
     this.#mark();
     if (this.#open) this.floating.position();
   }
@@ -767,8 +894,7 @@ class OmgFilePicker extends OmgField {
   static styles = [FIELD, css(`
     .dropzone { position: relative; display: flex; flex-direction: column; align-items: center; gap: var(--space-1); padding: var(--space-4); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); cursor: pointer; text-align: center; }
     .dropzone:hover, .dropzone.dragging { background: var(--color-hover); }
-    .dropzone:has(:focus-visible) { outline: 2px solid var(--color-focus); outline-offset: 2px; }
-    .field.pointer-focus .dropzone:has(:focus-visible) { outline: none; }
+    .dropzone:has(:focus-visible) { outline: var(--_omg-focus-ring, 2px solid var(--color-focus)); outline-offset: 2px; }
     input { position: absolute; width: 1px; height: 1px; opacity: 0; }
     .choose { font-weight: var(--weight-medium); }
     .drop { color: var(--color-text-tertiary); font-size: var(--text-sm); }
@@ -850,9 +976,9 @@ class OmgFilePicker extends OmgField {
     this.control.multiple = this.hasAttribute("multiple");
     if (this.getAttribute("label")) this.control.setAttribute("aria-labelledby", "label");
     else this.control.removeAttribute("aria-labelledby");
-    text(this.shadowRoot.querySelector(".choose"), this.getAttribute("choose-label") || "Choose files");
-    text(this.shadowRoot.querySelector(".drop"), this.getAttribute("drop-label") || "or drop files here");
-    text(this.part("clear"), this.getAttribute("clear-label") || "Clear");
+    text(this.shadowRoot.querySelector(".choose"), this.getAttribute("choose-label") || uiText(this.ownerDocument, "chooseFiles"));
+    text(this.shadowRoot.querySelector(".drop"), this.getAttribute("drop-label") || uiText(this.ownerDocument, "dropFiles"));
+    text(this.part("clear"), this.getAttribute("clear-label") || uiText(this.ownerDocument, "clear"));
     this.part("clear").disabled = this.hasAttribute("disabled");
     this.shadowRoot.querySelector(".selection").hidden = !this.#files.length;
     this.part("files").replaceChildren(...this.#files.map((file) => {
@@ -862,7 +988,7 @@ class OmgFilePicker extends OmgField {
     }));
     if (this.#rejected && !this.getAttribute("error")) {
       text(this.part("hint"), "");
-      text(this.part("error"), this.getAttribute("rejected-label") || "Check the file type and number of files.");
+      text(this.part("error"), this.getAttribute("rejected-label") || uiText(this.ownerDocument, "rejectedFiles"));
       this.control.setAttribute("aria-invalid", "true");
       this.control.setAttribute("aria-describedby", "error");
     }

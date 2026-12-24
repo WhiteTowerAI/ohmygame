@@ -3,14 +3,18 @@ import { OmgElement, css, define, text } from "./base.js";
 import { host } from "./bridge.js";
 
 const BUTTON = css(`
-  :host { display: inline-flex; vertical-align: middle; max-width: 100%; }
+  :host { display: inline-flex; vertical-align: middle; width: fit-content; max-width: 100%; }
+  :host([full]) { display: flex; width: 100%; }
   button {
     display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); width: 100%;
-    height: 30px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md);
+    height: 32px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-md);
     background: var(--_button-background, var(--color-hover)); color: var(--color-text);
     font: inherit; font-weight: var(--weight-medium); white-space: nowrap; cursor: pointer;
     transition: background var(--duration-fast), opacity var(--duration-fast);
   }
+  :host([size="sm"]) button { height: 26px; padding: 0 var(--space-2); border-radius: var(--radius-sm); font-size: var(--text-sm); gap: var(--space-1); }
+  :host([icon]) button { width: 32px; padding: 0; }
+  :host([size="sm"][icon]) button { width: 26px; padding: 0; }
   button:not(:disabled):hover { background: var(--color-selected); }
   :host([variant="primary"]) button { background: var(--color-ink); color: var(--color-on-ink); }
   :host([variant="primary"]) button:not(:disabled):hover { background: var(--color-ink); opacity: 0.88; }
@@ -22,11 +26,14 @@ const BUTTON = css(`
 `);
 
 /**
- * `<omg-button variant="secondary|primary|ghost|danger" disabled busy>`: the
- * app's button. Primary is ink; there is one per view. A busy button shows a
+ * `<omg-button variant="secondary|primary|ghost|danger" size="md|sm" icon full disabled busy>`:
+ * the app's button. Primary is ink; there is one per view. A busy button shows a
  * spinner and takes no clicks.
  *
  * @attr {"secondary" | "primary" | "ghost" | "danger"} variant - Secondary by default.
+ * @attr {"md" | "sm"} size - Medium (32px) by default; `sm` is 26px for compact toolbars and rows.
+ * @attr {boolean} icon - Square icon button (32×32, or 26×26 when `size="sm"`).
+ * @attr {boolean} full - Stretches to 100% width of its container.
  * @attr {boolean} disabled - Takes no clicks.
  * @attr {boolean} busy - Shows a spinner and takes no clicks.
  * @prop {boolean} disabled - The `disabled` attribute.
@@ -180,8 +187,8 @@ const changes = new EventTarget();
 const changed = () => changes.dispatchEvent(new Event("change"));
 
 /**
- * `<omg-command-button command input variant concurrent quiet>`: runs one of
- * the plugin's commands, by its manifest id, when clicked. `input` is JSON,
+ * `<omg-command-button command input variant concurrent quiet>`: runs an entry
+ * by its full name (`<plugin>_<entry>`, `-` as `_`) when clicked. `input` is JSON,
  * or set the `input` property. While it runs, the button is busy and shows
  * the command's progress beside it, and other command buttons wait unless
  * they are `concurrent`. A failure shows beside it unless it is `quiet`,
@@ -192,7 +199,7 @@ const changed = () => changes.dispatchEvent(new Event("change"));
  * `omg-command-result` with `detail.result`, and `omg-command-error` with
  * `detail.error`, cancelable to show the failure yourself.
  *
- * @attr {string} command - The command's id in the manifest.
+ * @attr {string} command - The entry's full name (`<plugin>_<entry>`, or an entry in `uses`).
  * @attr {string} input - The command's input, as JSON.
  * @attr {boolean} concurrent - Runs while other command buttons run, and doesn't make them wait.
  * @attr {boolean} quiet - Doesn't show a failure beside it.

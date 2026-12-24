@@ -3,6 +3,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use tauri::window::Color;
 use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Theme, WebviewWindow};
@@ -11,6 +13,92 @@ const DEFAULT_WIDTH_LOGICAL: f64 = 1280.0;
 const DEFAULT_HEIGHT_LOGICAL: f64 = 820.0;
 const MIN_WIDTH_LOGICAL: f64 = 720.0;
 const MIN_HEIGHT_LOGICAL: f64 = 480.0;
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
+
+struct PendingSave {
+    bounds: Option<WindowBounds>,
+    deadline: Option<Instant>,
+    worker_started: bool,
+}
+
+/// Serializes all bounds file writes across `save_worker`, `flush_pending_bounds`, and immediate saves.
+/// Never acquired by `schedule_save` on the UI thread.
+static SAVE_IO: Mutex<()> = Mutex::new(());
+
+fn pending_save() -> &'static (Mutex<PendingSave>, Condvar) {
+    static STATE: OnceLock<(Mutex<PendingSave>, Condvar)> = OnceLock::new();
+    STATE.get_or_init(|| {
+        (
+            Mutex::new(PendingSave {
+                bounds: None,
+                deadline: None,
+                worker_started: false,
+            }),
+            Condvar::new(),
+        )
+    })
+}
+
+fn schedule_save(bounds: WindowBounds) {
+    let (lock, notify) = pending_save();
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.bounds = Some(bounds);
+    state.deadline = Some(Instant::now() + SAVE_DEBOUNCE);
+    if !state.worker_started {
+        state.worker_started = true;
+        std::thread::spawn(save_worker);
+    }
+    notify.notify_one();
+}
+
+fn save_worker() {
+    let (lock, notify) = pending_save();
+    let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    loop {
+        let Some(deadline) = state.deadline else {
+            state = notify.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            continue;
+        };
+        let now = Instant::now();
+        if now < deadline {
+            let (next, _) = notify
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+            continue;
+        }
+        drop(state);
+        let _io = SAVE_IO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let bounds = {
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                state.deadline = None;
+                state.bounds.take()
+            } else {
+                None
+            }
+        };
+        if let (Some(bounds), Some(path)) = (bounds, bounds_path()) {
+            save_bounds_to(&path, &bounds);
+        }
+        drop(_io);
+        state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+}
+
+/// Flushes any pending debounced bounds write to disk synchronously.
+pub fn flush_pending_bounds() {
+    let _io = SAVE_IO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (lock, _) = pending_save();
+    let pending = {
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.deadline = None;
+        state.bounds.take()
+    };
+    if let (Some(bounds), Some(path)) = (pending, bounds_path()) {
+        save_bounds_to(&path, &bounds);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorkArea {
@@ -32,13 +120,22 @@ pub struct WindowBounds {
     pub maximized: bool,
 }
 
+/// The person's own folder: `HOME`, or `USERPROFILE` on Windows.
+pub fn user_home() -> Option<PathBuf> {
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
+/// Default engine data directory (`~/.ohmygame`).
+pub fn default_home() -> Option<PathBuf> {
+    Some(user_home()?.join(".ohmygame"))
+}
+
 /// Engine data directory (`OMG_HOME` or `~/.ohmygame`), where lightweight desktop window state lives alongside `ui.json`.
 pub fn omg_home() -> Option<PathBuf> {
     if let Some(custom) = std::env::var_os("OMG_HOME").filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(custom));
     }
-    let home = if cfg!(windows) { std::env::var_os("USERPROFILE") } else { std::env::var_os("HOME") }?;
-    Some(PathBuf::from(home).join(".ohmygame"))
+    default_home()
 }
 
 fn bounds_path() -> Option<PathBuf> {
@@ -115,6 +212,7 @@ pub fn load_bounds_from(path: &Path) -> Option<WindowBounds> {
     })
 }
 
+/// Atomically writes `bounds` to `path`. Callers writing the shared desktop-window file must hold `SAVE_IO`.
 pub fn save_bounds_to(path: &Path, bounds: &WindowBounds) {
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -161,44 +259,60 @@ pub fn apply_bounds(window: &WebviewWindow, bounds: &WindowBounds) {
     }
 }
 
-/// Records the main window's current physical normal bounds and maximized state (skipped in fullscreen/minimized/smoke runs).
-pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBounds>, smoke: bool) {
-    if smoke || window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
-        return;
+fn next_window_bounds(window: &WebviewWindow, last: Option<WindowBounds>) -> Option<WindowBounds> {
+    if window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return None;
     }
-    let maximized = window.is_maximized().unwrap_or(false);
-    let next = if maximized {
+    if window.is_maximized().unwrap_or(false) {
         // Keep the last normal size/position so unmaximizing after restart restores cleanly.
-        let mut kept = match *last {
-            Some(existing) => existing,
-            None => return,
-        };
+        let mut kept = last?;
         kept.maximized = true;
-        kept
-    } else {
-        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
-        let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
-            return;
-        };
-        let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
-        let min_h = (MIN_HEIGHT_LOGICAL * scale).round() as u32;
-        if size.width < min_w || size.height < min_h {
-            return;
-        }
-        WindowBounds {
-            x: pos.x,
-            y: pos.y,
-            width: size.width,
-            height: size.height,
-            maximized: false,
-        }
+        return Some(kept);
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) else {
+        return None;
     };
-    if *last == Some(next) {
+    let min_w = (MIN_WIDTH_LOGICAL * scale).round() as u32;
+    let min_h = (MIN_HEIGHT_LOGICAL * scale).round() as u32;
+    if size.width < min_w || size.height < min_h {
+        return None;
+    }
+    Some(WindowBounds {
+        x: pos.x,
+        y: pos.y,
+        width: size.width,
+        height: size.height,
+        maximized: false,
+    })
+}
+
+/// Records the main window's current physical normal bounds and maximized state (skipped in fullscreen/minimized/smoke runs).
+/// Pass `immediate = false` on high-frequency `Moved`/`Resized` events to debounce disk writes, and `immediate = true` on close.
+pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBounds>, smoke: bool, immediate: bool) {
+    if smoke {
         return;
     }
+    let Some(next) = next_window_bounds(window, *last).filter(|next| *last != Some(*next)) else {
+        if immediate {
+            flush_pending_bounds();
+        }
+        return;
+    };
     *last = Some(next);
-    if let Some(path) = bounds_path() {
-        save_bounds_to(&path, &next);
+    if immediate {
+        let _io = SAVE_IO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        {
+            let (lock, _) = pending_save();
+            let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.deadline = None;
+            state.bounds = None;
+        }
+        if let Some(path) = bounds_path() {
+            save_bounds_to(&path, &next);
+        }
+    } else {
+        schedule_save(next);
     }
 }
 
@@ -210,6 +324,38 @@ pub fn parse_saved_appearance(raw: &str) -> Option<Theme> {
         Some("dark") => Some(Theme::Dark),
         _ => None,
     }
+}
+
+/// Reads the saved `omg.appIcon` choice from `<home>/ui.json` (`1` for `"blue"`, `0` for classic `"black"`).
+pub fn parse_saved_app_icon(raw: &str) -> u8 {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return 0;
+    };
+    if value["values"]["omg.appIcon"].as_str() == Some("blue") { 1 } else { 0 }
+}
+
+/// Reads the saved `omg.language` choice from `<home>/ui.json` (`Some(true)` for Chinese, `Some(false)` for English, `None` for system).
+pub fn parse_saved_chinese(raw: &str) -> Option<bool> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
+    match value["values"]["omg.language"].as_str() {
+        Some("zh-CN") => Some(true),
+        Some("en") => Some(false),
+        _ => None,
+    }
+}
+
+/// Saved UI language override from `<home>/ui.json`, if the user chose one instead of following the system.
+pub fn saved_chinese() -> Option<bool> {
+    omg_home()
+        .and_then(|home| fs::read_to_string(home.join("ui.json")).ok())
+        .and_then(|raw| parse_saved_chinese(&raw))
+}
+
+/// Startup app icon kind (`0` = black, `1` = blue) from `<home>/ui.json`.
+pub fn initial_app_icon() -> u8 {
+    omg_home()
+        .and_then(|home| fs::read_to_string(home.join("ui.json")).ok())
+        .map_or(0, |raw| parse_saved_app_icon(&raw))
 }
 
 fn system_prefers_dark() -> bool {
@@ -298,5 +444,16 @@ mod tests {
         assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{"omg.appearance":"light"}}"#), Some(Theme::Light));
         assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{"omg.appearance":"dark"}}"#), Some(Theme::Dark));
         assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{}}"#), None);
+
+        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{"omg.appIcon":"blue"}}"#), 1);
+        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{"omg.appIcon":"black"}}"#), 0);
+        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{}}"#), 0);
+        assert_eq!(parse_saved_app_icon("not json"), 0);
+
+        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"zh-CN"}}"#), Some(true));
+        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"en"}}"#), Some(false));
+        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"system"}}"#), None);
+        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{}}"#), None);
+        assert_eq!(parse_saved_chinese("not json"), None);
     }
 }

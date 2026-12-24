@@ -1,48 +1,84 @@
 // Home, as OhMyGame's (home.tsx): where games start and continue. A kind or plugin template card opens the new
 // project dialog on it (new-game.tsx); then the latest projects, without plugin projects (Plugins › Mine lists those);
 // then the example games (`omg examples`), each playable in place (`omg example play`) or remixed into a new project.
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
-import { engine, isLocal, isProjectWorking, type Project, useWorkingProjects } from "../engine.ts";
+import { engine, isGameProject, isLocal, type Project } from "../engine.ts";
+import { EXAMPLE_IFRAME_ALLOW, EXAMPLE_IFRAME_SANDBOX } from "../game-frame.ts";
 import { t, wordsIn } from "../i18n.ts";
-import { CircleHelp, Maximize, Pencil, Play, Plug, Plus, Spinner, X } from "../icons.ts";
+import { CircleHelp, Maximize, Pencil, Play, Plus, Spinner, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
-import { PageFrame, projectPath, useProjects } from "../shell.tsx";
-import { Alert, Button, IconButton, Skeleton, Tooltip } from "../ui/index.ts";
+import { PluginTile } from "../plugin-tile.tsx";
+import { cachedProjectCount, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
+import { Alert, Button, IconButton, Loading, Skeleton, Tooltip, useModal } from "../ui/index.ts";
 import { keep, kept } from "../kept.ts";
 import { shortcut } from "../command-menu.tsx";
-import { Missing, ProjectCard, readProjectsFolder, suggestFolder, useChecks } from "./projects.tsx";
+import { Missing, ProjectCard, ProjectCardSkeleton, readProjectsFolder, suggestFolder } from "./projects.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
-import { PluginPanel } from "./plugin-panel.tsx";
-import { KINDS, kindHint, kindName, openNewGame, PLUGIN_ART, usePluginTemplates } from "./new-game.tsx";
-import { failure } from "./settings.tsx";
+import { KINDS, kindHint, kindName, openNewGame, templateArt, usePluginTemplates } from "./new-game.tsx";
+import { useProjectAlerts } from "../run-alerts.ts";
+import { HomeChristmasPup } from "./onboarding-pup.tsx";
+import { failure } from "./settings-shared.tsx";
+
+const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
+
+/** Reads `--project-shelf-columns` on mount and resize via a callback ref so shelves observe even after conditional mount. */
+function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
+  const [columns, setColumns] = useState(4);
+  const [element, setElement] = useState<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    if (!element) return;
+    const measure = () => setColumns(Number(getComputedStyle(element).getPropertyValue("--project-shelf-columns")) || 4);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [element]);
+  return [columns, setElement];
+}
 
 export function Home() {
-  const projects = useProjects();
-  const checks = useChecks();
-  const working = useWorkingProjects();
+  const { projects, error: projectsError, retry: retryProjects } = useProjectsState();
+  const alerts = useProjectAlerts();
   const pluginTemplates = usePluginTemplates();
-  // Plugin projects are listed in Plugins › Mine.
-  const live = projects?.filter((project) => !project.missing && !project.plugin) ?? [];
+  const [continueColumns, continueGrid] = useShelfColumns();
+  // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
+  const live = projects?.filter((project) => !project.missing && isGameProject(project)) ?? [];
+  const loadingProjects = projects === undefined && !projectsError;
+  const expectedProjects = cachedProjectCount();
+  const showContinueSkeleton = loadingProjects && expectedProjects !== 0;
+  const continueSkeletonCount = expectedProjects ? Math.min(expectedProjects, continueColumns) : continueColumns;
   const homePages = usePluginPages("home") ?? [];
 
   return (
-    <PageFrame active="home" bare>
-      <main className="home-page scroll-on-hover">
+    <main className="home-page scroll-on-hover">
         <div className="home-body">
-          <Missing checks={checks} />
+          <Missing />
+          {!projects && projectsError ? (
+            <Alert
+              tone="danger"
+              title={projectsError}
+              action={
+                <Button size="sm" onClick={retryProjects}>
+                  {t("common.retry")}
+                </Button>
+              }
+            />
+          ) : null}
           <section className="home-section home-new" aria-labelledby="home-new-heading">
             <header className="home-section-head">
               <h2 id="home-new-heading">{t("home.newGame")}</h2>
+              <HomeChristmasPup />
               {/* + opens the dialog on a general game (also ⌘N); plugins can add kinds, which the mark only says. */}
               <span className="home-section-actions">
                 <Tooltip content={t("projectTypeChoice.pluginsAddTypes")}>
-                  <IconButton size="sm" label={t("projectTypeChoice.more")} title="">
+                  <IconButton size="sm" tooltip={false} label={t("projectTypeChoice.more")}>
                     <CircleHelp size="sm" />
                   </IconButton>
                 </Tooltip>
                 <Tooltip content={`${t("home.newGame")} ${shortcut("N")}`}>
-                  <IconButton size="sm" label={t("home.newGame")} title="" onClick={() => openNewGame({ kind: "general" })}>
+                  <IconButton size="sm" tooltip={false} label={t("home.newGame")} onClick={() => openNewGame({ kind: "general" })}>
                     <Plus size="sm" />
                   </IconButton>
                 </Tooltip>
@@ -66,11 +102,11 @@ export function Home() {
               {pluginTemplates.map((each) => (
                 <button key={each.name} type="button" className="new-game-card" onClick={(event) => openNewGame({ template: each.name, from: event.currentTarget })}>
                   <span className="new-game-art" aria-hidden="true">
-                    <img src={PLUGIN_ART} alt="" draggable={false} />
+                    <img src={templateArt(each.plugin)} alt="" draggable={false} />
                   </span>
                   <span className="new-game-card-copy">
                     <span className="new-game-glyph">
-                      {each.icon ? <img src={each.icon} alt="" className="new-game-plugin-icon" /> : <Plug size="md" />}
+                      <PluginTile size="xs" slug={each.plugin} name={wordsIn(each.title)} icon={each.icon} />
                     </span>
                     <span className="new-game-card-name">{wordsIn(each.title)}</span>
                     <span className="new-game-card-hint">{wordsIn(each.description)}</span>
@@ -80,11 +116,11 @@ export function Home() {
             </div>
           </section>
 
-          {live.length ? (
+          {showContinueSkeleton || live.length ? (
             <section className="home-section home-continue" aria-labelledby="home-continue-heading">
               <header className="home-section-head">
                 <h2 id="home-continue-heading">{t("home.continue")}</h2>
-                {live.length > 4 ? (
+                {live.length > continueColumns ? (
                   <span className="home-section-actions">
                     <Button size="sm" variant="ghost" onClick={() => navigate("/projects")}>
                       {t("home.allProjects")}
@@ -92,10 +128,12 @@ export function Home() {
                   </span>
                 ) : null}
               </header>
-              <div className="home-continue-body">
-                {live.slice(0, 4).map((project) => (
-                  <ProjectCard key={project.root} project={project} working={isProjectWorking(working, project.root)} />
-                ))}
+              <div className="home-continue-body" ref={continueGrid} aria-busy={showContinueSkeleton || undefined} aria-label={showContinueSkeleton ? t("common.loading") : undefined}>
+                {showContinueSkeleton
+                  ? Array.from({ length: continueSkeletonCount }, (_, index) => <ProjectCardSkeleton key={index} />)
+                  : live.slice(0, continueColumns).map((project) => (
+                      <ProjectCard key={project.root} project={project} working={alerts.working.has(project.root)} waiting={alerts.waiting.has(project.root)} priority />
+                    ))}
               </div>
             </section>
           ) : null}
@@ -109,13 +147,14 @@ export function Home() {
                 <h2>{page.title}</h2>
               </header>
               <div className="home-plugin-card">
-                <PluginPanel client={engine} plugin={page.plugin} page={page.id} />
+                <Suspense fallback={<Loading />}>
+                  <LazyPluginPanel client={engine} plugin={page.plugin} page={page.id} />
+                </Suspense>
               </div>
             </section>
           ))}
         </div>
       </main>
-    </PageFrame>
   );
 }
 
@@ -128,7 +167,7 @@ interface Example {
 const exampleCoverUrl = (id: string) => `/v1/example-cover?${new URLSearchParams({ id })}`;
 
 /**
- * 从模板开始, as OhMyGame's: all of the example games, each cover from the engine. Clicking a card plays the
+ * Start from a template, as OhMyGame's: all of the example games, each cover from the engine. Clicking a card plays the
  * example in place (`omg example play`); Remix copies it into a new project beside the others and opens it.
  */
 function Examples({ projects }: { projects: Project[] | undefined }) {
@@ -151,6 +190,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
     setFailed(undefined);
     try {
       const made = (await engine.run("project_new", { folder: suggestFolder(projects, await readProjectsFolder(), example.id), example: example.id, autoName: true })).data as { root: string };
+      await refreshProjects();
       setPlaying(undefined);
       navigate(projectPath({ name: pathName(made.root) }));
     } catch (cause) {
@@ -169,7 +209,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
           ? Array.from({ length: 8 }, (_, index) => (
               <div key={index} className="project-card example-card example-card-skeleton">
                 <Skeleton height="auto" radius={12} />
-                <Skeleton width="55%" />
+                <Skeleton width="55%" height={19} />
               </div>
             ))
           : null}
@@ -200,7 +240,6 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
               className="example-card-remix"
               disabled={!!starting || !projects}
               aria-busy={starting === example.id || undefined}
-              title={t("examples.remixTitle")}
               onClick={() => void remix(example)}
             >
               {starting === example.id ? <Spinner size="sm" /> : <Pencil size="sm" />}
@@ -242,16 +281,14 @@ function ExamplePlayer({
   onRemix: () => void;
   onClose: () => void;
 }) {
-  const playerRef = useRef<HTMLDivElement>(null);
+  const playerRef = useModal(true, () => {
+    if (!document.fullscreenElement) onClose();
+  });
   const closeButton = useRef<HTMLButtonElement>(null);
   const [url, setUrl] = useState<string>();
   const [progress, setProgress] = useState<string>();
   const [loadError, setLoadError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    closeButton.current?.focus();
-  }, []);
 
   useEffect(() => {
     let live = true;
@@ -273,29 +310,22 @@ function ExamplePlayer({
     };
   }, [attempt, example.id]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.fullscreenElement) onClose();
-    };
-    addEventListener("keydown", onKey);
-    return () => removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const toggleFullscreen = async () => {
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
     else await playerRef.current?.requestFullscreen().catch(() => {});
   };
 
-  return (
+  return createPortal(
     <div className="example-player-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className="example-player" ref={playerRef} role="dialog" aria-modal="true" aria-label={t("examples.playName", { name: example.name })}>
+      <div className="example-player" ref={playerRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("examples.playName", { name: example.name })}>
         <div className="example-player-stage">
           {url ? (
             <iframe
               src={url}
               title={example.name}
-              sandbox="allow-forms allow-modals allow-pointer-lock allow-same-origin allow-scripts"
-              allow="autoplay; fullscreen; gamepad"
+              sandbox={EXAMPLE_IFRAME_SANDBOX}
+              allow={EXAMPLE_IFRAME_ALLOW}
+              referrerPolicy="no-referrer"
             />
           ) : loadError ? (
             <div className="example-player-status">
@@ -326,7 +356,7 @@ function ExamplePlayer({
             </div>
           </div>
           <div className="example-player-actions">
-            <button type="button" className="example-player-remix" disabled={disabled} aria-busy={remixing || undefined} title={t("examples.remixTitle")} onClick={onRemix}>
+            <button type="button" className="example-player-remix" disabled={disabled} aria-busy={remixing || undefined} onClick={onRemix}>
               {remixing ? <Spinner size="sm" /> : <Pencil size="sm" />}
               {t(remixing ? "home.remixing" : "home.remix")}
             </button>
@@ -338,7 +368,8 @@ function ExamplePlayer({
             </button>
           </div>
         </div>
-      </section>
-    </div>
+      </div>
+    </div>,
+    document.body,
   );
 }

@@ -2,17 +2,126 @@
 // something while they aren't in that project (another project, another tab, the window in the back), a notification
 // that opens the project, and a short sound when Settings › General asks for one. Several tabs of the page hear the
 // same event; the first one to claim it alerts.
-import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
+import type { ChatItemEvent, ChatStatusEvent, ProjectRenamedEvent } from "@omg/protocol";
+import { useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
-import { inShell, shellInvoke } from "./appearance.ts";
-import { onNewEvents } from "./engine.ts";
+import { inShell, macWindow, shellInvoke } from "./appearance.ts";
+import { engine, isHistoricalEvent, onEvents, onResync, pageSettled } from "./engine.ts";
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
-import { runNotifications, runSound } from "./preferences.ts";
-import { projectPath } from "./shell.tsx";
+import { IS_MAC, runNotifications, runSound } from "./preferences.ts";
+import { createRunAlertTracker, type ReadBroadcast, sameAlertPath } from "./run-alert-state.ts";
+import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
+
+export interface ProjectAlerts {
+  /** Project roots with a chat turn currently working. */
+  working: ReadonlySet<string>;
+  /** Project roots with a chat waiting for the user's answer or approval. */
+  waiting: ReadonlySet<string>;
+  /** Project roots whose chat finished while the user was looking elsewhere. */
+  unread: ReadonlySet<string>;
+  /** True once the initial or post-resync `status.activeChats` snapshot has settled. */
+  ready: boolean;
+}
+
+let alertsSnapshot: ProjectAlerts = { working: new Set(), waiting: new Set(), unread: new Set(), ready: false };
+const alertListeners = new Set<() => void>();
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const item of a) if (!b.has(item)) return false;
+  return true;
+}
+
+function publishAlerts(working: Map<string, string>, waiting: Map<string, string>, unread: Map<string, { where: string; project: string }>, ready: boolean): void {
+  const nextWorking = new Set(working.values());
+  const nextWaiting = new Set(waiting.values());
+  const nextUnread = new Set<string>();
+  for (const entry of unread.values()) nextUnread.add(entry.project);
+  if (alertsSnapshot.ready === ready && sameSet(alertsSnapshot.working, nextWorking) && sameSet(alertsSnapshot.waiting, nextWaiting) && sameSet(alertsSnapshot.unread, nextUnread)) return;
+  alertsSnapshot = { working: nextWorking, waiting: nextWaiting, unread: nextUnread, ready };
+  for (const listener of alertListeners) listener();
+}
+
+/** Current snapshot of project-level active chat states without subscribing a React component. */
+export function projectAlerts(): ProjectAlerts {
+  return alertsSnapshot;
+}
+
+/** Subscribes to project-level active chat changes from `watchRuns`. */
+export function subscribeProjectAlerts(listener: () => void): () => void {
+  alertListeners.add(listener);
+  return () => {
+    alertListeners.delete(listener);
+  };
+}
+
+/** True while `root` has an active/waiting chat or before the active-chat snapshot has hydrated. */
+export function isProjectBusy(alerts: ProjectAlerts, root: string): boolean {
+  return !alerts.ready || alerts.working.has(root) || alerts.waiting.has(root);
+}
+
+/** Reactive per-project working, waiting, and unread states fed by the single `watchRuns` event subscription. */
+export function useProjectAlerts(): ProjectAlerts {
+  return useSyncExternalStore(subscribeProjectAlerts, projectAlerts);
+}
+
+export type NativeNotificationPermission = NotificationPermission | "unsupported";
+
+/** True in the macOS desktop shell, where WKWebView cannot authorize Web Notifications and the shell bridges UNUserNotificationCenter. */
+export const usesNativeNotifications = (): boolean => inShell() && (macWindow() || IS_MAC);
 
 /** Whether this browser/WebView can show Web Notifications (not plain HTTP on LAN, and not macOS WKWebView). */
-export const notificationsAvailable = () => "Notification" in window && isSecureContext;
+export const notificationsAvailable = (): boolean => !usesNativeNotifications() && "Notification" in window && isSecureContext;
+
+function parseNativePermission(value: unknown): NativeNotificationPermission {
+  return value === "granted" || value === "denied" || value === "default" ? value : "unsupported";
+}
+
+let nativePermissionRequest: Promise<NativeNotificationPermission> | undefined;
+
+/** Queries the macOS desktop shell's native notification permission without prompting. */
+export async function queryNativeNotificationPermission(): Promise<NativeNotificationPermission> {
+  if (!usesNativeNotifications()) return "unsupported";
+  try {
+    return parseNativePermission(await shellInvoke("notification_permission"));
+  } catch {
+    return "unsupported";
+  }
+}
+
+/** Prompts macOS for native notification permission when not yet decided (deduplicated across concurrent callers). */
+export async function requestNativeNotificationPermission(): Promise<NativeNotificationPermission> {
+  if (!usesNativeNotifications()) return "unsupported";
+  nativePermissionRequest ??= shellInvoke("notification_permission", { prompt: true })
+    .then(parseNativePermission)
+    .catch(() => "unsupported" as const)
+    .finally(() => {
+      nativePermissionRequest = undefined;
+    });
+  return nativePermissionRequest;
+}
+
+/** Opens macOS System Settings › Notifications so the user can re-enable blocked app notifications. */
+export function openNativeNotificationSettings(): Promise<unknown> {
+  return shellInvoke("open_notification_settings").catch(() => {});
+}
+
+let permissionRequest: Promise<NotificationPermission> | undefined;
+
+/** In the Windows desktop shell, silently obtains Web Notification permission for this loopback port when notifications are enabled. */
+export async function ensureShellNotifications(): Promise<NotificationPermission> {
+  if (!notificationsAvailable()) return "denied";
+  if (inShell() && runNotifications() && Notification.permission === "default") {
+    permissionRequest ??= Notification.requestPermission()
+      .catch(() => Notification.permission)
+      .finally(() => {
+        permissionRequest = undefined;
+      });
+    return permissionRequest;
+  }
+  return Notification.permission;
+}
 
 let audio: AudioContext | undefined;
 
@@ -52,96 +161,225 @@ function claim(id: number): boolean {
   return true;
 }
 
+const READ_KEY = "omg.runAlertRead";
+const READ_BROADCAST_MAX_AGE_MS = 5_000;
+
+function isProjectRoute(route: string): boolean {
+  return route.startsWith("/p/") && route.length > 3;
+}
+
+function broadcastRead(read: ReadBroadcast): void {
+  try {
+    localStorage.setItem(READ_KEY, JSON.stringify({ ...read, at: Date.now() }));
+  } catch {
+    // Storage refused: this window still clears its own badge.
+  }
+}
+
+function readLatestBroadcast(): (ReadBroadcast & { at: number }) | undefined {
+  try {
+    const raw = localStorage.getItem(READ_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { where?: unknown; id?: unknown; at?: unknown };
+    if (typeof parsed.where !== "string" || typeof parsed.at !== "number") return undefined;
+    if (Date.now() - parsed.at > READ_BROADCAST_MAX_AGE_MS) return undefined;
+    return {
+      where: parsed.where,
+      at: parsed.at,
+      ...(typeof parsed.id === "number" ? { id: parsed.id } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** Listens for the page's whole life. */
 export function watchRuns(): () => void {
-  const last = new Map<string, string>();
-  const planned = new Set<string>();
-  const failed = new Set<string>();
-  const waiting = new Set<string>();
-  const unread = new Map<string, string>();
+  const tracker = createRunAlertTracker((project) => projectPath({ name: pathName(project) }));
   let lastBadge = -1;
+  let stopped = false;
+  let ready = false;
+  let readSeq = 0;
+  let statusBuffer: ChatStatusEvent[] | undefined;
 
-  const syncBadge = () => {
+  const sync = () => {
+    publishAlerts(tracker.working, tracker.waiting, tracker.unread, ready);
     if (!inShell()) return;
-    const count = waiting.size + unread.size;
+    const count = tracker.badgeCount();
     if (count === lastBadge) return;
     lastBadge = count;
     void shellInvoke("set_badge", { count }).catch(() => {});
   };
 
-  const clearHere = () => {
-    if (document.visibilityState !== "visible" || !document.hasFocus()) return;
-    let changed = false;
-    for (const [chat, where] of unread) {
-      if (location.pathname === where) {
-        unread.delete(chat);
-        changed = true;
-      }
-    }
-    if (changed) syncBadge();
+  const lookingAt = (assumeFocused = false): string | undefined => {
+    if (document.visibilityState !== "visible") return undefined;
+    if (!assumeFocused && !document.hasFocus()) return undefined;
+    return location.pathname;
   };
 
-  addEventListener("focus", clearHere);
-  addEventListener("popstate", clearHere);
-  document.addEventListener("visibilitychange", clearHere);
+  const clearPath = (target: string, notifyOthers: boolean, alwaysBroadcast = false, eventId?: number) => {
+    const changed = tracker.clearPath(target, eventId);
+    if (changed) sync();
+    if (notifyOthers && (changed || (alwaysBroadcast && isProjectRoute(target)))) {
+      const watermark = tracker.lastEventId();
+      broadcastRead({ where: target, ...(watermark !== undefined ? { id: watermark } : {}) });
+    }
+  };
 
-  const stop = onNewEvents((event) => {
+  const clearHere = (assumeFocused = false, alwaysBroadcast = false) => {
+    const here = lookingAt(assumeFocused);
+    if (here !== undefined) clearPath(here, true, alwaysBroadcast);
+  };
+
+  // Seeds working/waiting chats from the engine on cold load and SSE resync in case earlier `chat.status` events left the ring buffer.
+  const hydrateActiveChats = async (waitForSettle: boolean) => {
+    const seq = ++readSeq;
+    if (waitForSettle) {
+      await pageSettled;
+      if (stopped || seq !== readSeq) return;
+    }
+    const buffer: ChatStatusEvent[] = [];
+    statusBuffer = buffer;
+    const data = (await engine.run("status", {}).catch(() => undefined))?.data as { activeChats?: ChatStatusEvent[] } | undefined;
+    if (statusBuffer === buffer) statusBuffer = undefined;
+    if (stopped || seq !== readSeq) return;
+    const here = lookingAt(false);
+    if (data) tracker.hydrate(data.activeChats ?? [], buffer, here);
+    ready = true;
+    sync();
+    if (data && here && isProjectRoute(here)) {
+      const watermark = tracker.lastEventId();
+      broadcastRead({ where: here, ...(watermark !== undefined ? { id: watermark } : {}) });
+    }
+  };
+
+  const onWindowFocus = () => clearHere(true, true);
+  const onInteraction = () => clearHere(true, false);
+  const onPassiveCheck = () => clearHere(false, true);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== READ_KEY || !event.newValue) return;
+    try {
+      const parsed = JSON.parse(event.newValue) as { where?: unknown; id?: unknown };
+      if (typeof parsed.where === "string") clearPath(parsed.where, false, false, typeof parsed.id === "number" ? parsed.id : undefined);
+    } catch {
+      // Ignore malformed payloads.
+    }
+  };
+
+  addEventListener("focus", onWindowFocus);
+  addEventListener("omg-window-focus", onWindowFocus);
+  addEventListener("pointerdown", onInteraction, true);
+  addEventListener("keydown", onInteraction, true);
+  addEventListener("popstate", onPassiveCheck);
+  addEventListener("storage", onStorage);
+  document.addEventListener("visibilitychange", onPassiveCheck);
+  void ensureShellNotifications();
+  void ensureProjects().catch(() => {});
+  void hydrateActiveChats(true);
+
+  const stopResync = onResync(() => {
+    tracker.onResync();
+    ready = false;
+    statusBuffer = undefined;
+    sync();
+    void hydrateActiveChats(false);
+  });
+
+  const stop = onEvents((event) => {
+    const historical = isHistoricalEvent(event);
+    if (event.type === "project.renamed") {
+      if (historical) return;
+      const { from, to } = event.data as ProjectRenamedEvent;
+      if (tracker.onProjectRenamed(from, to, lookingAt(false))) sync();
+      return;
+    }
     if (event.type === "chat.item") {
-      const { chat, item } = event.data as ChatItemEvent;
-      // A turn that proposed a plan ends with "a plan is ready" rather than "finished".
-      if (item.kind === "plan") planned.add(chat);
-      if (item.kind === "note" && (item.about === "error" || item.about === "limit" || item.about === "signedOut")) failed.add(chat);
+      if (historical) return;
+      tracker.onItem(event.data as ChatItemEvent);
       return;
     }
     if (event.type !== "chat.status") return;
-    const { chat, project, status } = event.data as ChatStatusEvent;
-    const before = last.get(chat);
-    last.set(chat, status);
-    if (status === "waiting") waiting.add(chat);
-    else waiting.delete(chat);
-    const finished = status === "idle" && before === "working";
-    const crashed = status === "off" && before === "working" && failed.has(chat);
-    const kind = status === "waiting" ? "question" : (finished && failed.has(chat)) || crashed ? "failed" : finished && planned.has(chat) ? "plan" : finished ? "finished" : undefined;
-    if (status === "idle" || status === "off") {
-      planned.delete(chat);
-      failed.delete(chat);
+    const statusEvent = event.data as ChatStatusEvent;
+    const { chat, project } = statusEvent;
+    if (!historical) {
+      statusBuffer?.push(statusEvent);
+      // Catch recent same-project reads broadcast by a focused window before our `storage` listener fired.
+      const latestRead = readLatestBroadcast();
+      if (latestRead?.id !== undefined && latestRead.id >= event.id && sameAlertPath(latestRead.where, projectPath({ name: pathName(project) }))) {
+        tracker.clearPath(latestRead.where, latestRead.id);
+      }
     }
-    if (!kind) {
-      syncBadge();
+    const outcome = tracker.onStatus(statusEvent, { historical, eventId: event.id, lookingAt: lookingAt(false) });
+    if (outcome.readBroadcast) broadcastRead(outcome.readBroadcast);
+    sync();
+    const { kind, where } = outcome;
+    if (!kind || !where) return;
+    if (usesNativeNotifications()) {
+      const wantNotify = runNotifications();
+      if ((!wantNotify && !runSound()) || !claim(event.id)) return;
+      if (runSound()) chime();
+      if (!wantNotify) return;
+      void (async () => {
+        let perm = await queryNativeNotificationPermission();
+        if (perm === "default") perm = await requestNativeNotificationPermission();
+        if (perm === "denied") return;
+        void shellInvoke("request_attention").catch(() => {});
+        if (perm !== "granted") return;
+        await ensureProjects().catch(() => {});
+        const title = projectLabelForRoot(project);
+        const body = t(`runAlerts.${kind}`);
+        await shellInvoke("notify_run", { title, body, route: where, tag: chat }).catch(() => {});
+      })();
       return;
     }
-    const name = pathName(project);
-    const where = projectPath({ name });
-    const lookingHere = document.visibilityState === "visible" && document.hasFocus() && location.pathname === where;
-    if (lookingHere) {
-      unread.delete(chat);
-      syncBadge();
-      return;
-    }
-    if (kind !== "question") unread.set(chat, where);
-    syncBadge();
-    const canWebNotify = notificationsAvailable() && Notification.permission === "granted";
-    const notify = runNotifications() && canWebNotify;
+    const canWebNotify = notificationsAvailable() && (Notification.permission === "granted" || (inShell() && Notification.permission === "default"));
+    const notify = runNotifications() && (inShell() || canWebNotify);
     const attention = inShell() && runNotifications();
     if ((!notify && !attention && !runSound()) || !claim(event.id)) return;
     if (runSound()) chime();
     if (attention) void shellInvoke("request_attention").catch(() => {});
     if (!notify) return;
-    const body = t(`runAlerts.${kind}`);
-    const note = new Notification(name, { body, tag: chat });
-    note.onclick = () => {
-      if (inShell()) void shellInvoke("focus_window").catch(() => {});
-      window.focus();
-      if (location.pathname !== where) navigate(where);
-      note.close();
-    };
+    void ensureProjects()
+      .catch(() => {})
+      .then(async () => {
+        const title = projectLabelForRoot(project);
+        const body = t(`runAlerts.${kind}`);
+        if (inShell()) {
+          // On desktop shells, send a native OS notification attributed to OhMyGame instead of localhost:<port>.
+          const handled = (await shellInvoke("notify_run", { title, body, route: where, tag: chat }).catch(() => false)) === true;
+          if (handled) return;
+        }
+        if (!canWebNotify) return;
+        const showWeb = () => {
+          const note = new Notification(title, { body, tag: chat });
+          note.onclick = () => {
+            if (inShell()) void shellInvoke("focus_window").catch(() => {});
+            window.focus();
+            if (!sameAlertPath(location.pathname, where)) navigate(where);
+            note.close();
+          };
+        };
+        if (Notification.permission === "granted") showWeb();
+        else void ensureShellNotifications().then((perm) => perm === "granted" && showWeb());
+      })
+      .catch(() => {});
   });
 
   return () => {
+    stopped = true;
     stop();
-    removeEventListener("focus", clearHere);
-    removeEventListener("popstate", clearHere);
-    document.removeEventListener("visibilitychange", clearHere);
+    stopResync();
+    removeEventListener("focus", onWindowFocus);
+    removeEventListener("omg-window-focus", onWindowFocus);
+    removeEventListener("pointerdown", onInteraction, true);
+    removeEventListener("keydown", onInteraction, true);
+    removeEventListener("popstate", onPassiveCheck);
+    removeEventListener("storage", onStorage);
+    document.removeEventListener("visibilitychange", onPassiveCheck);
+    tracker.clearAll();
+    ready = false;
+    statusBuffer = undefined;
+    publishAlerts(tracker.working, tracker.waiting, tracker.unread, ready);
     if (inShell() && lastBadge > 0) void shellInvoke("set_badge", { count: 0 }).catch(() => {});
   };
 }

@@ -22,6 +22,10 @@ async function generate(host, path, body, name) {
 
 const text = (description, maxLength) => ({ type: "string", minLength: 1, maxLength, description });
 const object = (properties, required) => ({ type: "object", properties, required });
+const SPEAK_MODELS = {
+  eleven_flash_v2_5: { maxText: 40_000 },
+  eleven_v4: { maxText: 10_000 },
+};
 
 export default [
   {
@@ -30,18 +34,26 @@ export default [
     risk: "paid",
     scope: "project",
     positional: ["text"],
-    input: object(
-      {
-        text: text("What to say", 40000),
-        voice: { type: "string", minLength: 1, description: "A voice id from omg elevenlabs voices" },
-        model: { enum: ["eleven_flash_v2_5", "eleven_v4"], default: "eleven_flash_v2_5", description: "v4 reads up to 10,000 characters, Flash 40,000" },
-        language: { type: "string", pattern: "^[a-z]{2,3}$", description: "ISO 639 code, e.g. en" },
-        speed: { type: "number", minimum: 0.7, maximum: 1.2, description: "Flash only" },
-      },
-      ["text", "voice"],
-    ),
+    input: {
+      ...object(
+        {
+          text: text("What to say", SPEAK_MODELS.eleven_flash_v2_5.maxText),
+          voice: { type: "string", minLength: 1, description: "A voice id from omg elevenlabs voices" },
+          model: { enum: Object.keys(SPEAK_MODELS), default: "eleven_flash_v2_5", description: "v4 reads up to 10,000 characters, Flash 40,000" },
+          language: { type: "string", pattern: "^[a-z]{2,3}$", description: "ISO 639 code, e.g. en" },
+          speed: { type: "number", minimum: 0.7, maximum: 1.2, description: "Flash only" },
+        },
+        ["text", "voice"],
+      ),
+      allOf: Object.entries(SPEAK_MODELS).map(([id, spec]) => ({
+        if: { properties: { model: { const: id } }, required: ["model"] },
+        // oxlint-disable-next-line unicorn/no-thenable
+        then: { properties: { text: { maxLength: spec.maxText } } },
+      })),
+    },
     run: (input, host) => {
-      if (input.model === "eleven_v4" && input.text.length > 10000) throw new Error("Eleven v4 reads at most 10,000 characters; use eleven_flash_v2_5");
+      const maxText = SPEAK_MODELS[input.model]?.maxText ?? SPEAK_MODELS.eleven_flash_v2_5.maxText;
+      if (input.text.length > maxText) throw new Error("Eleven v4 reads at most 10,000 characters; use eleven_flash_v2_5");
       return generate(host, `/v1/text-to-speech/${encodeURIComponent(input.voice)}`, {
         text: input.text,
         model_id: input.model,

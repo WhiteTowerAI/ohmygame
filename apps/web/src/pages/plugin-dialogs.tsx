@@ -2,21 +2,25 @@
 // (redacted by the engine, with Copy / Clear / Fix with AI), Skill preview (`skill_show`), and uninstall with an
 // optional keep-data toggle.
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { ConfirmRequired } from "@omg/client";
 import { copyText } from "../clipboard.ts";
-import { engine } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { engine, pluginTitle } from "../engine.ts";
+import { t, type Words } from "../i18n.ts";
 import { Check, Copy, RefreshCw, Sparkles, Spinner, Trash2 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
-import { Alert, Button, Checkbox, Dialog, Empty, Field, Input, Loading, SegmentedControl } from "../ui/index.ts";
+import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SegmentedControl, type useConfirm } from "../ui/index.ts";
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const stripFrontmatter = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
 
 type DownloadSource = "auto" | "mirror" | "github";
+const STANDARD_REFRESH = new Set(["5", "30", "0"]);
 
-/** Plugin index address (`plugins.url`) and preferred download mirror (`plugins.download`). */
+/** Plugin index address (`plugins.url`), refresh frequency (`plugins.refresh`), and preferred download mirror (`plugins.download`). */
 export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void; onSaved: () => Promise<void> }) {
   const [download, setDownload] = useState<DownloadSource>("auto");
+  const [refresh, setRefresh] = useState("5");
+  const [customRefresh, setCustomRefresh] = useState<string>();
   const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -24,11 +28,19 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
 
   useEffect(() => {
     let active = true;
-    Promise.all([engine.run("config_get", { key: "plugins.download" }), engine.run("config_get", { key: "plugins.url" })]).then(
-      ([dl, idx]) => {
+    Promise.all([
+      engine.run("config_get", { key: "plugins.download" }),
+      engine.run("config_get", { key: "plugins.refresh" }),
+      engine.run("config_get", { key: "plugins.url" }),
+    ]).then(
+      ([dl, ref, idx]) => {
         if (!active) return;
         const dlValue = (dl.data as { value?: string }).value;
         setDownload(dlValue === "mirror" || dlValue === "github" ? dlValue : "auto");
+        const refValue = (ref.data as { value?: string }).value;
+        const normalized = refValue !== undefined && /^\d+$/.test(refValue) ? refValue : "5";
+        setRefresh(normalized);
+        if (!STANDARD_REFRESH.has(normalized)) setCustomRefresh(normalized);
         setUrl((idx.data as { value?: string }).value ?? "");
         setLoading(false);
       },
@@ -50,6 +62,8 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
     try {
       if (download === "auto") await engine.run("config_unset", { key: "plugins.download" }, { yes: true });
       else await engine.run("config_set", { key: "plugins.download", value: download }, { yes: true });
+      if (refresh === "5") await engine.run("config_unset", { key: "plugins.refresh" }, { yes: true });
+      else await engine.run("config_set", { key: "plugins.refresh", value: refresh }, { yes: true });
       const trimmed = url.trim();
       if (!trimmed) await engine.run("config_unset", { key: "plugins.url" }, { yes: true });
       else await engine.run("config_set", { key: "plugins.url", value: trimmed }, { yes: true });
@@ -60,6 +74,13 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
       setSaving(false);
     }
   };
+
+  const refreshOptions = [
+    { value: "5", label: t("plugins.refreshMinutes", { minutes: 5 }) },
+    { value: "30", label: t("plugins.refreshMinutes", { minutes: 30 }) },
+    { value: "0", label: t("plugins.refreshManual") },
+    ...(customRefresh ? [{ value: customRefresh, label: t("plugins.refreshMinutes", { minutes: customRefresh }) }] : []),
+  ];
 
   return (
     <Dialog
@@ -96,6 +117,9 @@ export function PluginSourcesDialog({ onClose, onSaved }: { onClose: () => void;
                 ]}
               />
             )}
+          </Field>
+          <Field label={t("plugins.refreshInterval")} hint={t("plugins.refreshIntervalHint")}>
+            {() => <SegmentedControl<string> label={t("plugins.refreshInterval")} value={refresh} onChange={setRefresh} options={refreshOptions} />}
           </Field>
           <Field label={t("plugins.indexUrl")} hint={t("plugins.indexUrlHint")}>
             {(field) => (
@@ -196,15 +220,15 @@ export function PluginLogsDialog({
       footer={
         <div className="plugin-logs-footer">
           <div className="plugin-logs-actions">
-            <Button size="sm" variant="ghost" icon={busy === "refresh" ? <Spinner size="sm" /> : <RefreshCw size="sm" />} disabled={!!busy} onClick={() => void load()}>
-              {t("plugins.refresh")}
-            </Button>
-            <Button size="sm" variant="ghost" icon={copied ? <Check size="sm" /> : <Copy size="sm" />} disabled={!logs?.length} onClick={() => void copy()}>
-              {copied ? t("common.copied") : t("common.copy")}
-            </Button>
-            <Button size="sm" variant="ghost" icon={busy === "clear" ? <Spinner size="sm" /> : <Trash2 size="sm" />} disabled={!!busy || !logs?.length} onClick={() => void clear()}>
-              {t("plugins.logsClear")}
-            </Button>
+            <IconButton size="sm" label={t("plugins.refresh")} disabled={!!busy} onClick={() => void load()}>
+              {busy === "refresh" ? <Spinner size="sm" /> : <RefreshCw size="sm" />}
+            </IconButton>
+            <IconButton size="sm" label={copied ? t("common.copied") : t("common.copy")} disabled={!logs?.length} onClick={() => void copy()}>
+              {copied ? <Check size="sm" /> : <Copy size="sm" />}
+            </IconButton>
+            <IconButton size="sm" label={t("plugins.logsClear")} disabled={!!busy || !logs?.length} onClick={() => void clear()}>
+              {busy === "clear" ? <Spinner size="sm" /> : <Trash2 size="sm" />}
+            </IconButton>
           </div>
           <div className="plugin-logs-actions">
             {onFixWithAi && logs?.length ? (
@@ -223,7 +247,7 @@ export function PluginLogsDialog({
       {logs === undefined ? (
         <Loading />
       ) : logs.length ? (
-        <div className="plugin-logs-list scroll-on-hover" role="log" aria-live="polite">
+        <div className="plugin-logs-list" role="log" aria-live="polite">
           {logs.map((entry, index) => (
             <div key={`${entry.at}-${index}`} className={`plugin-log-entry${entry.level === "error" ? " is-error" : ""}`}>
               <span className="plugin-log-time">{new Date(entry.at).toLocaleTimeString()}</span>
@@ -271,7 +295,7 @@ export function PluginSkillDialog({ plugin, skill, onClose }: { plugin: string; 
       {text === undefined && !failed ? (
         <Loading />
       ) : text !== undefined ? (
-        <div className="plugin-skill-preview scroll-on-hover">
+        <div className="plugin-skill-preview">
           <Markdown text={stripFrontmatter(text)} levels />
         </div>
       ) : null}
@@ -329,4 +353,67 @@ export function UninstallPluginDialog({
       </div>
     </Dialog>
   );
+}
+
+/** What `omg plugin update` would change, from its preview. */
+export interface PluginUpdatePreview {
+  name: string;
+  from: string;
+  to: string;
+  secrets: string[];
+  /** Keys it had, sent to more hosts: key → the new ones. */
+  keyHosts: Record<string, string[]>;
+  programs: string[];
+  uses: string[];
+}
+
+type UpdateTarget = { name: string; displayName?: Words };
+export type UpdateOutcome = "updated" | "up-to-date" | "cancelled";
+
+function updatePermissionLines(changes: PluginUpdatePreview): string[] {
+  return [
+    ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
+    ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
+    ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
+    ...(changes.uses.length ? [t("plugins.updateUses", { entries: changes.uses.join(", ") })] : []),
+  ];
+}
+
+/** Runs `plugin_update` for one plugin or all updatable plugins, previewing version and permission diffs before confirming. */
+export async function runPluginUpdate(target: UpdateTarget | UpdateTarget[], confirm: ReturnType<typeof useConfirm>[0]): Promise<UpdateOutcome> {
+  const all = Array.isArray(target);
+  const input = all ? {} : { name: target.name };
+  let pending: PluginUpdatePreview[] | undefined;
+  try {
+    await engine.run("plugin_update", input);
+  } catch (cause) {
+    if (!(cause instanceof ConfirmRequired)) throw cause;
+    pending = (cause.confirm.data as { updates?: PluginUpdatePreview[] }).updates;
+  }
+  if (!pending?.length) return "up-to-date";
+  const labelOf = (name: string) => {
+    const found = all ? target.find((each) => each.name === name) : target;
+    return found ? pluginTitle(found) : name;
+  };
+  const single = pending.length === 1 ? pending[0]! : undefined;
+  const lines = single
+    ? [...updatePermissionLines(single), t("plugins.updateKeeps")]
+    : [
+        ...pending.flatMap((changes) => [
+          `${labelOf(changes.name)} ${changes.from} → ${changes.to}`,
+          ...updatePermissionLines(changes),
+        ]),
+        t("plugins.updateAllKeeps"),
+      ];
+  const title = single
+    ? t("plugins.updateTitle", { name: labelOf(single.name), from: single.from, to: single.to })
+    : t("plugins.updateAllTitle", { count: pending.length });
+  const description = lines.map((line, index) => (
+    <span key={`${index}:${line}`} className="plugin-update-line">
+      {line}
+    </span>
+  ));
+  if (!(await confirm({ title, description, confirmLabel: single ? t("plugins.update") : t("plugins.updateAll") }))) return "cancelled";
+  await engine.run("plugin_update", input, { yes: true });
+  return "updated";
 }

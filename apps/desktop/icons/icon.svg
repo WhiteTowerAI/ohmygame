@@ -1,12 +1,12 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
-  <!-- icon.png is this at 1024px. OhMyGame's macOS icon (build/icon-macos.svg) on the web UI's accent blue, so the two apps tell apart side by side. -->
+  <!-- icon.png is this at 1024px. OhMyGame's classic black icon. -->
   <defs>
     <filter id="a-tile-shadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
       <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity="0.3"/>
     </filter>
     <clipPath id="a-tile"><rect x="100" y="100" width="824" height="824" rx="185.4"/></clipPath>
   </defs>
-  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="#2563EB" filter="url(#a-tile-shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185.4" fill="#11151D" filter="url(#a-tile-shadow)"/>
   <g clip-path="url(#a-tile)">
     <g transform="translate(100 100) scale(2.942857)">
   <g filter="url(#a-logo-shadow)">

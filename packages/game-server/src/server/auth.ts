@@ -1,4 +1,4 @@
-// Copied from OhMyGame packages/server/src/auth.ts at 375a53f61 by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/auth.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { normalizeDisplayName } from "@ohmygame/game-sdk/protocol";
 import type { KeyObject } from "node:crypto";

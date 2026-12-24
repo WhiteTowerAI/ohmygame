@@ -11,7 +11,7 @@
 // One round is one action in every chat, so turns ≈ rounds × projects × 2 (plus queued and edited ones).
 // --keep leaves the temp folder for a look. Nothing outside it is touched.
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { assertWebBuilt } from "./web-built.ts";
@@ -52,6 +52,8 @@ const env: Record<string, string | undefined> = {
   OMG_PLUGINS_URL: "http://plugins.invalid",
   OMG_SKILLS_URL: "http://skills.invalid",
 };
+mkdirSync(env.OMG_HOME!, { recursive: true });
+writeFileSync(path.join(env.OMG_HOME!, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
 
 const omg = (cwd: string, ...command: string[]) => execFileSync(omgBinary, command, { cwd, env, encoding: "utf8" }).trim();
 const json = (cwd: string, ...command: string[]) => JSON.parse(omg(cwd, ...command, "--json")).result;

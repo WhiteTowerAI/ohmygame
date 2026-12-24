@@ -71,8 +71,8 @@ export class McpServers {
     return { servers: value, ...(unreadable ? { unreadable } : {}) };
   }
 
-  #loadValues(): Stored<Values> {
-    return parseStored(this.#secret.read(), {}, (value) => (Object.values(value).every((each) => each && typeof each === "object") ? (value as Values) : undefined));
+  #loadValues(strict = false): Stored<Values> {
+    return parseStored(this.#secret.read({ strict }), {}, (value) => (Object.values(value).every((each) => each && typeof each === "object") ? (value as Values) : undefined));
   }
 
   #values(): Values {
@@ -82,7 +82,7 @@ export class McpServers {
   /** Writes the connections and their values; refuses over a file it can't read. */
   save(servers: McpServer[], values: Values): void {
     if (this.#read().unreadable) throw unreadableError(this.#file);
-    refuseUnreadable(this.#loadValues(), `The MCP servers' values (in ${this.#secret.keptIn})`);
+    refuseUnreadable(this.#loadValues(true), `The MCP servers' values (in ${this.#secret.keptIn})`);
     writeStored(this.#file, { version: VERSION, servers });
     const kept = Object.fromEntries(Object.entries(values).filter(([name]) => servers.some((server) => server.name === name)));
     if (Object.keys(kept).length) this.#secret.write(JSON.stringify(kept));
@@ -227,6 +227,7 @@ export function mcpModule(): EngineModule {
         name: "mcp_add",
         command: ["mcp-server", "add"],
         agents: false,
+        localOnly: true,
         summary: "Add an MCP server for your agents",
         description:
           "Adds an MCP connection every chat's agent gets from its next start: a command (`omg mcp-server add files -- npx -y @modelcontextprotocol/server-filesystem .`, with --env KEY=value) or an address (--url, with --header \"Name: value\"). Values of variables and headers are kept as secrets. Names are letters, digits, - and _; not ohmygame.",
@@ -253,6 +254,7 @@ export function mcpModule(): EngineModule {
         name: "mcp_update",
         command: ["mcp-server", "update"],
         agents: false,
+        localOnly: true,
         summary: "Change an MCP server your agents get, or turn it on or off",
         description: "Changes what is given and keeps the rest: a new command (after --) or --url, --env and --header (KEY alone keeps its value; giving any replaces the list), --enabled or --no-enabled. Agents working now keep the old one until their turn ends.",
         risk: "write",
@@ -275,6 +277,7 @@ export function mcpModule(): EngineModule {
         name: "mcp_remove",
         command: ["mcp-server", "remove"],
         agents: false,
+        localOnly: true,
         summary: "Remove an MCP server your agents get",
         description: "Takes the connection and its kept values away; agents no longer get it from their next start.",
         risk: "write",

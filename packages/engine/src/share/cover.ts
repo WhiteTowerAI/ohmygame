@@ -1,11 +1,15 @@
 // A shared game's picture in the community and in link previews: the project's cover (`ohmygame.json`'s `cover`,
 // else the latest playtest's last screenshot), put where the cloud looks for it in the upload. The cloud serves it as
 // WebP, so other formats are drawn again as WebP in the headless browser playtests use; no image library is needed.
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { EngineError } from "../core/errors.ts";
+import { imageMime } from "../image/picture.ts";
 import { chosenCover } from "../project/paths.ts";
 import { latestShot } from "../project/registry.ts";
-import { launchBrowser } from "../preview/browser.ts";
+import { closeBrowser, findBrowser, launchBrowser } from "../preview/browser.ts";
+import { stripImageMetadata } from "./media.ts";
 
 /** Where the cloud reads a shared game's cover (its PUBLISH_GAME_COVER_PATH). */
 export const COVER_PATH = "__ohmygame/cover.webp";
@@ -13,6 +17,19 @@ export const COVER_PATH = "__ohmygame/cover.webp";
 const MAX_WIDTH = 1280;
 /** The largest cover sent, as the old app's covers. */
 const MAX_BYTES = 5 * 1024 * 1024;
+const MIME_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
+export interface CoverConversion {
+  webp?: Buffer;
+  /** Present when the cover could not be converted to WebP and sharing proceeds without it. */
+  warning?: string;
+}
 
 /** The picture a share of `root` would use, if it has one. */
 export async function shareCover(root: string): Promise<string | undefined> {
@@ -22,17 +39,57 @@ export async function shareCover(root: string): Promise<string | undefined> {
 /** Whether a file starts as WebP does. */
 const isWebp = (bytes: Buffer) => bytes.length > 12 && bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP";
 
-/** `file` as WebP for the upload; undefined when it can't be read or drawn (sharing goes on without it). */
-export async function coverWebp(file: string, signal?: AbortSignal): Promise<Buffer | undefined> {
+function hasChromium(): boolean {
+  const found = findBrowser();
+  return Boolean(found && existsSync(found.path));
+}
+
+function browserRequiredWarning(name: string, preview: boolean): string {
+  return preview
+    ? `Cover ${name} needs Google Chrome or Microsoft Edge to convert to WebP (or save the cover as .webp); without one, the game will be shared without a cover.`
+    : `Cover ${name} was skipped: converting it to WebP requires Google Chrome or Microsoft Edge (or save the cover as .webp).`;
+}
+
+/**
+ * Checks whether `file` can be packaged as WebP without launching a browser; returns a warning when conversion needs
+ * Chrome/Edge that isn't available or the cover can't be read/used.
+ */
+export async function previewCoverWarning(file: string, label = path.basename(file)): Promise<string | undefined> {
   const bytes = await readFile(file).catch(() => undefined);
-  if (!bytes) return undefined;
-  if (isWebp(bytes) && bytes.length <= MAX_BYTES) return bytes;
-  const type = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" }[path.extname(file).toLowerCase()];
-  if (!type) return undefined;
+  if (!bytes) return `Cover ${label} could not be read; the game will be shared without a cover.`;
+  if (isWebp(bytes)) {
+    const stripped = stripImageMetadata(bytes, ".webp");
+    if (stripped.byteLength <= MAX_BYTES) return undefined;
+  }
+  const type = imageMime(bytes) ?? MIME_TYPES[path.extname(file).toLowerCase()];
+  if (!type) return `Cover ${label} is not a supported image format; save it as .webp, .png, or .jpg.`;
+  if (!hasChromium()) return browserRequiredWarning(label, true);
+  return undefined;
+}
+
+/** `file` as WebP for the upload (with metadata stripped); returns a warning when it can't be read or drawn (sharing goes on without it). */
+export async function coverWebp(file: string, signal?: AbortSignal, label = path.basename(file)): Promise<CoverConversion> {
+  if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+  const bytes = await readFile(file).catch(() => undefined);
+  if (!bytes) return { warning: `Cover ${label} could not be read; shared without a cover.` };
+  if (isWebp(bytes)) {
+    const stripped = stripImageMetadata(bytes, ".webp");
+    const clean = stripped === bytes ? bytes : Buffer.from(stripped.buffer, stripped.byteOffset, stripped.byteLength);
+    if (clean.length <= MAX_BYTES) return { webp: clean };
+  }
+  const type = imageMime(bytes) ?? MIME_TYPES[path.extname(file).toLowerCase()];
+  if (!type) return { warning: `Cover ${label} is not a supported image format; save it as .webp, .png, or .jpg.` };
+  if (!hasChromium()) return { warning: browserRequiredWarning(label, false) };
   const browser = await launchBrowser().catch(() => undefined);
-  if (!browser) return undefined;
-  const close = () => void browser.close().catch(() => {});
-  signal?.addEventListener("abort", close, { once: true });
+  if (signal?.aborted) {
+    if (browser) await closeBrowser(browser);
+    throw new EngineError("cancelled", "Cancelled.");
+  }
+  if (!browser) return { warning: browserRequiredWarning(label, false) };
+  let closing: Promise<void> | undefined;
+  const stop = () => (closing ??= closeBrowser(browser));
+  const onAbort = () => void stop();
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const page = await browser.newPage();
     // Runs in the page (the engine has no DOM types), so it's given as text.
@@ -53,11 +110,16 @@ export async function coverWebp(file: string, signal?: AbortSignal): Promise<Buf
       return undefined;
     })(${args})`)) as string | undefined;
     const webp = encoded ? Buffer.from(encoded, "base64") : undefined;
-    return webp && isWebp(webp) ? webp : undefined;
+    if (webp && isWebp(webp)) {
+      const stripped = stripImageMetadata(webp, ".webp");
+      return { webp: stripped === webp ? webp : Buffer.from(stripped.buffer, stripped.byteOffset, stripped.byteLength) };
+    }
+    return { warning: `Cover ${label} could not be converted to WebP; shared without a cover.` };
   } catch {
-    return undefined;
+    if (signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
+    return { warning: `Cover ${label} could not be converted to WebP; shared without a cover.` };
   } finally {
-    signal?.removeEventListener("abort", close);
-    close();
+    signal?.removeEventListener("abort", onAbort);
+    await stop();
   }
 }

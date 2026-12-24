@@ -1,15 +1,28 @@
 {
   "name": "unity",
   "displayName": "Unity",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": {"en": "Work on Unity projects: the Editor version a project needs, compile checks and tests without a window, the Editor, and the WebGL build the preview plays", "zh-CN": "开发 Unity 项目：找到项目需要的 Editor 版本，无窗口编译检查和测试，打开 Editor，预览播放 WebGL 构建"},
+  "about": {
+    "en": "Detects the exact Unity Editor version a project pins in ProjectVersion.txt, runs headless compilation checks and EditMode/PlayMode tests so agents can verify C# changes, opens the Unity Editor on demand, and builds WebGL exports that play inside OhMyGame's preview.",
+    "zh-CN": "自动识别项目在 ProjectVersion.txt 中指定的 Unity Editor 版本，支持无窗口编译检查与测试以让智能体直接验证 C# 改动、按需打开 Unity Editor，并导出可在 OhMyGame 内置预览播放的 WebGL 构建。"
+  },
+  "homepage": "https://unity.com",
   "try": [{"en": "Check that this Unity project compiles and its tests pass.", "zh-CN": "检查这个 Unity 项目能不能编译、测试过不过。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine"],
   "programs": {
     "unity": {
       "about": {"en": "the Unity Editor of the project's version, installed with Unity Hub (unity.com/download)", "zh-CN": "项目对应版本的 Unity Editor，用 Unity Hub 安装（unity.com/download）"},
-      "find": ["/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity", "~/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity", "~/Unity/Hub/Editor/*/Editor/Unity", "/opt/unity/Hub/Editor/*/Editor/Unity", "C:/Program Files/Unity/Hub/Editor/*/Editor/Unity.exe"]
+      "find": [
+        "/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity",
+        "~/Applications/Unity/Hub/Editor/*/Unity.app/Contents/MacOS/Unity",
+        "~/Unity/Hub/Editor/*/Editor/Unity",
+        "/opt/unity/Hub/Editor/*/Editor/Unity",
+        "C:/Program Files/Unity/Hub/Editor/*/Editor/Unity.exe",
+        "C:/Program Files/Unity */Editor/Unity.exe",
+        "C:/Unity/Hub/Editor/*/Editor/Unity.exe"
+      ]
     }
   },
   "web": { "when": "ProjectSettings/ProjectVersion.txt", "build": "export", "folder": ".ohmygame/build/web" },

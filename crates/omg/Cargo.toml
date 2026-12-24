@@ -1,6 +1,6 @@
 [package]
 name = "omg"
-version = "0.0.0-beta.6"
+version = "0.0.0-beta.6.3"
 edition = "2021"
 description = "The OhMyGame command line: a thin client of the engine's catalog"
 publish = false
@@ -8,6 +8,10 @@ publish = false
 [[bin]]
 name = "omg"
 path = "src/main.rs"
+
+# Links the Visual C++ runtime in, as the desktop app's (Tauri's) does: a fresh Windows has no vcruntime140.dll.
+[build-dependencies]
+static_vcruntime = "3"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

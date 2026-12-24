@@ -3,16 +3,35 @@
 // agent is told (conversation-instructions-dialog.tsx).
 import type { ChatSummary } from "@omg/protocol";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { useCopied } from "../clipboard.ts";
+import { download } from "../download.ts";
 import { ago } from "../engine.ts";
 import { t } from "../i18n.ts";
-import { Archive, Check, ChevronLeft, FileText, History, Pencil, RotateCcw, Search, Spinner, Trash2, X } from "../icons.ts";
-import { Button, CodeBlock, Collapsible, Dialog, Empty, IconButton, Loading, Popover } from "../ui/index.ts";
-import type { ChatInstructions, ChatState } from "./chat.tsx";
+import { isComposing } from "../keys.ts";
+import { Archive, Check, ChevronLeft, Copy, Download, FileText, History, Pencil, RotateCcw, Search, Spinner, Trash2, X } from "../icons.ts";
+import { Alert, Button, Checkbox, CodeBlock, Collapsible, Dialog, Empty, Field, IconButton, Loading, Popover, RadioGroup, Select, useToast } from "../ui/index.ts";
+import type { ChatExportData, ChatExportScope, ChatInstructions, ChatState } from "./chat.tsx";
 
 /** Below this many chats the list fits at a glance and needs no search. */
 const SEARCH_FROM = 8;
 
 const titleOf = (chat: ChatSummary) => chat.title || t("chat.newConversation");
+
+export interface ChatExportTarget {
+  id: string;
+  title: string;
+  /** True when rewound/folded turns are known to exist, false when known absent, undefined for unloaded chats. */
+  hasFolded?: boolean;
+}
+
+/** Builds an export target for the currently open chat, including whether it has folded/rewound turns. */
+export function currentExportTarget(state: ChatState): ChatExportTarget | undefined {
+  const id = state.current;
+  if (!id) return undefined;
+  const currentChat = state.chats?.find((chat) => chat.id === id);
+  const hasFolded = state.itemsStore.getStructureSnapshot().some((item) => item.kind === "rewound");
+  return { id, title: currentChat ? titleOf(currentChat) : t("chat.newConversation"), hasFolded };
+}
 
 export function ChatHistory({ state }: { state: ChatState }) {
   const chats = state.chats ?? [];
@@ -26,6 +45,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
   const [confirming, setConfirming] = useState<string>();
   const [error, setError] = useState<string>();
   const [showing, setShowing] = useState<string>();
+  const [exporting, setExporting] = useState<ChatExportTarget>();
   const trigger = useRef<HTMLButtonElement>(null);
   const editInput = useRef<HTMLInputElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -82,8 +102,8 @@ export function ChatHistory({ state }: { state: ChatState }) {
 
   return (
     <>
-      <IconButton ref={trigger} size="sm" label={t("chat.history")} className={open ? "is-active" : undefined} aria-expanded={open} aria-haspopup="dialog" onClick={() => (open ? close() : setOpen(true))}>
-        <History size="md" />
+      <IconButton ref={trigger} size="sm" label={t("chat.history")} disabled={!state.chats} className={open ? "is-active" : undefined} aria-expanded={open} aria-haspopup="dialog" onClick={() => (open ? close() : setOpen(true))}>
+        <History size="sm" />
       </IconButton>
       <Popover open={open} onClose={close} anchor={trigger} placement="bottom-end" className="conversation-popover" label={t("chat.history")}>
         <div id="chat-history-popover">
@@ -95,7 +115,17 @@ export function ChatHistory({ state }: { state: ChatState }) {
                 </button>
                 <span>{t("chat.archived")}</span>
               </div>
-              <div className="conversation-list">
+              <div
+                className="conversation-list"
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button.conversation-option")];
+                  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  if (at < 0) return;
+                  event.preventDefault();
+                  buttons[(at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+                }}
+              >
                 {archived.map((chat) => (
                   <div className="conversation-row is-archived" key={chat.id}>
                     <span className="conversation-option">
@@ -103,6 +133,16 @@ export function ChatHistory({ state }: { state: ChatState }) {
                       <span className="conversation-option-meta">{ago(chat.updatedAt)}</span>
                     </span>
                     <span className="conversation-row-actions is-visible">
+                      <button
+                        type="button"
+                        className="conversation-rename-button"
+                        disabled={!!busy}
+                        onClick={() => (close(), setExporting({ id: chat.id, title: titleOf(chat) }))}
+                        title={t("chat.exportName", { title: titleOf(chat) })}
+                        aria-label={t("chat.exportName", { title: titleOf(chat) })}
+                      >
+                        <Download size="sm" />
+                      </button>
                       <button
                         type="button"
                         className="conversation-rename-button"
@@ -141,11 +181,37 @@ export function ChatHistory({ state }: { state: ChatState }) {
               ) : (
                 <div className="conversation-menu-label">{t("chat.history")}</div>
               )}
-              <div className="conversation-list">
+              <div
+                className="conversation-list"
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+                  const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button.conversation-option")];
+                  const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+                  if (at < 0) return;
+                  event.preventDefault();
+                  buttons[(at + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+                }}
+              >
                 {shown.map((chat) =>
                   editing === chat.id ? (
                     <form className="conversation-rename" key={chat.id} onSubmit={submitRename}>
-                      <input ref={editInput} aria-label={t("chat.renameLabel")} disabled={!!busy} maxLength={60} value={title} onChange={(event) => setTitle(event.target.value)} />
+                      <input
+                        ref={editInput}
+                        aria-label={t("chat.renameLabel")}
+                        disabled={!!busy}
+                        maxLength={60}
+                        value={title}
+                        onChange={(event) => setTitle(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && isComposing(event)) {
+                            event.preventDefault();
+                          } else if (event.key === "Escape" && !isComposing(event)) {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setEditing(undefined);
+                          }
+                        }}
+                      />
                       <button type="submit" disabled={!title.trim() || !!busy} title={t("common.save")} aria-label={t("common.save")}>
                         {busy ? <Spinner size="sm" /> : <Check size="sm" />}
                       </button>
@@ -161,11 +227,20 @@ export function ChatHistory({ state }: { state: ChatState }) {
                         aria-current={chat.id === state.current ? "true" : undefined}
                         onClick={() => {
                           close();
-                          if (chat.id !== state.current) state.open(chat.id);
+                          state.open(chat.id);
                         }}
                       >
                         <span className="conversation-option-title">{titleOf(chat)}</span>
-                        <span className="conversation-option-meta">{chat.status === "working" ? t("chat.historyRunning") : ago(chat.updatedAt)}</span>
+                        <span className="conversation-option-meta">
+                          {chat.status === "working" || chat.status === "waiting" ? (
+                            <span className={`conversation-option-live${chat.status === "waiting" ? " is-waiting" : ""}`}>
+                              <span className={`conversation-status-dot${chat.status === "waiting" ? " is-waiting" : ""}`} aria-hidden="true" />
+                              {t(chat.status === "waiting" ? "chat.waitingOnYou" : "chat.historyRunning")}
+                            </span>
+                          ) : (
+                            ago(chat.updatedAt)
+                          )}
+                        </span>
                         <span className="conversation-option-mark" aria-hidden="true">
                           {chat.id === state.current ? <Check size="sm" /> : null}
                         </span>
@@ -195,6 +270,20 @@ export function ChatHistory({ state }: { state: ChatState }) {
                 <span>{t("chat.archived")}</span>
               </button>
               {state.current ? (
+                <button
+                  type="button"
+                  className="conversation-archive-link"
+                  onClick={() => {
+                    const target = currentExportTarget(state);
+                    close();
+                    if (target) setExporting(target);
+                  }}
+                >
+                  <Download size="sm" />
+                  <span>{t("chat.export")}</span>
+                </button>
+              ) : null}
+              {state.current ? (
                 <button type="button" className="conversation-archive-link" onClick={() => (close(), setShowing(state.current))}>
                   <FileText size="sm" />
                   <span>{t("chat.instructions")}</span>
@@ -210,7 +299,143 @@ export function ChatHistory({ state }: { state: ChatState }) {
         </div>
       </Popover>
       {showing ? <InstructionsDialog load={() => state.instructions(showing)} onClose={() => setShowing(undefined)} /> : null}
+      {exporting ? (
+        <ChatExportDialog
+          target={exporting}
+          exportChat={(format, scope, includeFolded) => state.exportChat(exporting.id, format, scope, includeFolded)}
+          onClose={() => setExporting(undefined)}
+        />
+      ) : null}
     </>
+  );
+}
+
+/** Exports one conversation as redacted Markdown (for reading/sharing) or structured JSON (for post-mortem analysis). */
+export function ChatExportDialog({
+  target,
+  exportChat,
+  onClose,
+}: {
+  target: ChatExportTarget;
+  exportChat: (format: "markdown" | "json", scope: ChatExportScope, includeFolded: boolean) => Promise<ChatExportData>;
+  onClose: () => void;
+}) {
+  const [format, setFormat] = useState<"markdown" | "json">("markdown");
+  const [scope, setScope] = useState<ChatExportScope>("all");
+  const [includeFolded, setIncludeFolded] = useState(false);
+  const [busy, setBusy] = useState<"copy" | "download">();
+  const [error, setError] = useState<string>();
+  const { copied, copy } = useCopied();
+  const toast = useToast();
+
+  const run = async (mode: "copy" | "download") => {
+    if (busy) return;
+    setBusy(mode);
+    setError(undefined);
+    try {
+      const data = await exportChat(format, scope, format === "markdown" && includeFolded);
+      if (mode === "copy") {
+        const ok = await copy(data.content);
+        if (!ok) {
+          setError(t("common.copyFailed"));
+        } else {
+          toast({ title: t("chat.exportCopied"), tone: "success" });
+        }
+      } else {
+        download(new Blob([data.content], { type: data.mimeType }), data.filename);
+        toast({ title: t("chat.exported", { name: data.filename }), tone: "success" });
+        onClose();
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(undefined);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      size="sm"
+      onClose={onClose}
+      title={t("chat.exportTitle")}
+      description={target.title}
+      footer={
+        <>
+          <Button
+            variant="secondary"
+            disabled={!!busy}
+            className={copied ? "is-copied" : undefined}
+            icon={busy === "copy" ? <Spinner size="sm" /> : copied ? <Check size="sm" /> : <Copy size="sm" />}
+            onClick={() => void run("copy")}
+          >
+            {copied ? t("common.copied") : t("common.copy")}
+          </Button>
+          <Button
+            variant="primary"
+            disabled={!!busy}
+            icon={busy === "download" ? <Spinner size="sm" /> : <Download size="sm" />}
+            onClick={() => void run("download")}
+          >
+            {t("chat.exportDownload")}
+          </Button>
+        </>
+      }
+    >
+      <div className="conversation-export">
+        <Field label={t("chat.exportScope")}>
+          {(props) => (
+            <Select
+              {...props}
+              label={t("chat.exportScope")}
+              value={scope}
+              onChange={(next) => {
+                setScope(next);
+                setError(undefined);
+              }}
+              options={[
+                { value: "all", label: t("chat.exportScopeAll"), description: t("chat.exportScopeAllHint") },
+                { value: "messages", label: t("chat.exportScopeMessages"), description: t("chat.exportScopeMessagesHint") },
+                { value: "user", label: t("chat.exportScopeUser"), description: t("chat.exportScopeUserHint") },
+                { value: "agent", label: t("chat.exportScopeAgent"), description: t("chat.exportScopeAgentHint") },
+              ]}
+            />
+          )}
+        </Field>
+        <Field label={t("chat.exportFormat")}>
+          {() => (
+            <RadioGroup
+              label={t("chat.exportFormat")}
+              value={format}
+              onChange={(next) => {
+                setFormat(next);
+                setError(undefined);
+              }}
+              options={[
+                {
+                  value: "markdown",
+                  label: t("chat.exportMarkdown"),
+                  description: t("chat.exportMarkdownHint"),
+                },
+                {
+                  value: "json",
+                  label: t("chat.exportJson"),
+                  description: t("chat.exportJsonHint"),
+                },
+              ]}
+            />
+          )}
+        </Field>
+        {format === "markdown" && target.hasFolded !== false ? (
+          <Checkbox
+            checked={includeFolded}
+            onChange={setIncludeFolded}
+            label={t("chat.exportIncludeFolded")}
+          />
+        ) : null}
+        {error ? <Alert tone="danger" title={error} /> : null}
+      </div>
+    </Dialog>
   );
 }
 
@@ -218,7 +443,7 @@ export function ChatHistory({ state }: { state: ChatState }) {
 function InstructionsDialog({ load, onClose }: { load: () => Promise<ChatInstructions>; onClose: () => void }) {
   const [shown, setShown] = useState<ChatInstructions>();
   const [error, setError] = useState<string>();
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopied();
   useEffect(() => {
     let active = true;
     load().then(
@@ -241,7 +466,7 @@ function InstructionsDialog({ load, onClose }: { load: () => Promise<ChatInstruc
       footer={
         <>
           {all ? (
-            <Button variant="secondary" onClick={() => void navigator.clipboard?.writeText(all).then(() => setCopied(true), () => undefined)}>
+            <Button variant="secondary" className={copied ? "is-copied" : undefined} onClick={() => void copy(all)}>
               {copied ? t("common.copied") : t("chat.instructionsCopy")}
             </Button>
           ) : null}

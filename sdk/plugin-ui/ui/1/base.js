@@ -22,7 +22,20 @@ const BASE = css(`
   [hidden] { display: none !important; }
   /* A paragraph placed in a component is spaced by the component, not by its margins. */
   ::slotted(p) { margin: 0; }
-  :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+  :where(button, a[href], summary, select, input, textarea, dialog, [tabindex]) { outline: 0; }
+  :where(button, a[href], summary, select, input:is([type="checkbox"], [type="radio"], [type="range"], [type="file"]), [role="button"], [role="tab"]):focus-visible {
+    outline: var(--_omg-focus-ring, 2px solid var(--color-focus));
+    outline-offset: 2px;
+  }
+  @media (hover: hover) {
+    *::-webkit-scrollbar { width: 8px; height: 8px; }
+    *::-webkit-scrollbar-track { background: transparent; }
+    *::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: var(--radius-pill, 999px); background-color: var(--scrollbar-thumb, rgb(128 128 128 / 25%)); background-clip: padding-box; }
+    *::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover, rgb(128 128 128 / 40%)); }
+  }
+  @supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb, rgb(128 128 128 / 25%)) transparent; }
+  }
   @keyframes omg-spin { to { transform: rotate(360deg); } }
   .spinner {
     width: 12px; height: 12px; flex: none; border-radius: var(--radius-pill);
@@ -42,6 +55,43 @@ function warnOnce(message) {
   warned.add(message);
   console.warn(`[OhMyGame] ${message}`);
 }
+
+const ARROW_NAV_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
+const NON_TEXT_INPUTS = new Set(["checkbox", "radio", "range", "button", "submit", "reset", "file", "color", "image"]);
+const watchedDocs = new WeakSet();
+
+function isEditableTarget(target) {
+  if (!target || typeof target !== "object") return false;
+  const tag = /** @type {Element} */ (target).localName;
+  if (tag === "textarea") return true;
+  if (tag === "input") return !NON_TEXT_INPUTS.has((/** @type {HTMLInputElement} */ (target).type || "text").toLowerCase());
+  return Boolean(/** @type {HTMLElement} */ (target).isContentEditable);
+}
+
+/** Suppresses WebKit/Chromium pointer-click and initial-load `:focus-visible` rings globally while preserving keyboard navigation rings. */
+function watchModality(doc) {
+  if (!doc?.documentElement || watchedDocs.has(doc)) return;
+  watchedDocs.add(doc);
+  const root = doc.documentElement;
+  root.style.setProperty("--_omg-focus-ring", "none");
+  const onTab = (event) => {
+    if (event.key === "Tab" && !event.metaKey && !event.ctrlKey && !event.isComposing) root.style.removeProperty("--_omg-focus-ring");
+  };
+  doc.addEventListener("pointerdown", () => root.style.setProperty("--_omg-focus-ring", "none"), true);
+  doc.addEventListener("keyup", onTab, true);
+  doc.addEventListener(
+    "keydown",
+    (event) => {
+      onTab(event);
+      if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing || !ARROW_NAV_KEYS.has(event.key)) return;
+      const target = /** @type {Element | undefined} */ (event.composedPath?.()[0] ?? event.target);
+      if (!isEditableTarget(target) && target?.getAttribute?.("role") !== "combobox") root.style.removeProperty("--_omg-focus-ring");
+    },
+    true,
+  );
+}
+
+if (typeof document !== "undefined") watchModality(document);
 
 /** A component: its template is static HTML, and attributes fill it as text. */
 export class OmgElement extends HTMLElement {
@@ -68,6 +118,7 @@ export class OmgElement extends HTMLElement {
   }
 
   connectedCallback() {
+    watchModality(this.ownerDocument);
     const type = /** @type {typeof OmgElement} */ (this.constructor);
     if (type.deprecated) warnOnce(`<${this.localName}> is deprecated: ${type.deprecated}`);
     for (const name of Object.keys(type.deprecatedAttributes)) if (this.hasAttribute(name)) this.#warnAttribute(name);
@@ -121,4 +172,42 @@ export function containsFocus(host) {
     node = node.parentNode || node.host;
   }
   return false;
+}
+
+const UI_WORDS = {
+  en: {
+    close: "Close",
+    loading: "Loading…",
+    noResults: "No results",
+    noData: "No data",
+    pagination: "Pagination",
+    previous: "Previous",
+    next: "Next",
+    chooseFiles: "Choose files",
+    dropFiles: "or drop files here",
+    clear: "Clear",
+    rejectedFiles: "Check the file type and number of files.",
+    previewImage: "Preview image",
+  },
+  "zh-CN": {
+    close: "关闭",
+    loading: "加载中…",
+    noResults: "无匹配结果",
+    noData: "暂无数据",
+    pagination: "分页",
+    previous: "上一页",
+    next: "下一页",
+    chooseFiles: "选择文件",
+    dropFiles: "或将文件拖放到此处",
+    clear: "清除",
+    rejectedFiles: "请检查文件类型与数量。",
+    previewImage: "预览图片",
+  },
+};
+
+/** Built-in fallback label for `doc`'s `<html lang>` (`en` or `zh-CN`). */
+export function uiText(doc, key) {
+  const lang = doc?.documentElement?.lang ?? "";
+  const table = lang.startsWith("zh") ? UI_WORDS["zh-CN"] : UI_WORDS.en;
+  return table[key] ?? UI_WORDS.en[key] ?? key;
 }

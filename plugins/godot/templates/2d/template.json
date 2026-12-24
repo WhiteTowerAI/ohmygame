@@ -1,1 +1,4 @@
-{ "title": "Godot 2D", "description": {"en": "A Godot 4 project: a player you move with the arrow keys", "zh-CN": "一个 Godot 4 项目：用方向键移动玩家"} }
+{
+  "title": {"en": "Godot Game", "zh-CN": "Godot 游戏"},
+  "description": {"en": "2D with Godot 4.3+", "zh-CN": "2D 模板，需 Godot 4.3+"}
+}

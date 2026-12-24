@@ -4,8 +4,9 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
+import { accountEntries, fetchWithTokenRetry, type Account } from "../packages/engine/src/account/module.ts";
 import { startEngine, type AccountAccess, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud, type FakeAuth } from "./fakes.ts";
 
@@ -16,11 +17,12 @@ let home: string;
 let engine: RunningEngine;
 let account: AccountAccess;
 let auth: FakeAuth;
-const previous = { url: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY, browser: process.env.OMG_NO_BROWSER, keychain: process.env.OMG_KEYCHAIN, path: process.env.PATH };
+const previous = { url: process.env.OMG_AUTH_URL, key: process.env.OMG_AUTH_KEY, keychain: process.env.OMG_KEYCHAIN, path: process.env.PATH };
 
-const start = () =>
+const start = (fetcher?: typeof fetch) =>
   startEngine({
     home,
+    ...(fetcher ? { fetch: fetcher } : {}),
     modules: [
       (context) => {
         account = context.account;
@@ -34,15 +36,15 @@ beforeEach(async () => {
   auth = await fakeAuth();
   process.env.OMG_AUTH_URL = auth.url;
   process.env.OMG_AUTH_KEY = KEY;
-  process.env.OMG_NO_BROWSER = "1";
   engine = await start();
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await engine.close();
   await auth.close();
   rmSync(home, { recursive: true, force: true, maxRetries: 20 });
-  for (const [name, value] of [["OMG_AUTH_URL", previous.url], ["OMG_AUTH_KEY", previous.key], ["OMG_NO_BROWSER", previous.browser], ["OMG_KEYCHAIN", previous.keychain], ["PATH", previous.path]] as const)
+  for (const [name, value] of [["OMG_AUTH_URL", previous.url], ["OMG_AUTH_KEY", previous.key], ["OMG_KEYCHAIN", previous.keychain], ["PATH", previous.path]] as const)
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
 });
@@ -134,6 +136,33 @@ describe("account", () => {
     await client().cancel(waiting.job.id);
     expect(await client().job(waiting.job.id, 5000)).toMatchObject({ ok: false, error: { code: "cancelled" } });
     expect((await client().run("account_whoami", {})).data).toEqual({ signedIn: false });
+
+    // Sibling parity: account_login honors --no-browser, lan: true, and caller noBrowser: true.
+    const previousNoBrowser = process.env.OMG_NO_BROWSER;
+    delete process.env.OMG_NO_BROWSER;
+    try {
+      const opened: string[] = [];
+      const login = accountEntries(account as unknown as Account, () => engine.url, (target) => (opened.push(target), true)).find((entry) => entry.descriptor.name === "account_login")!;
+      for (const [input, ctx] of [
+        [{ with: "github", browser: false }, {}],
+        [{ with: "github", browser: true }, { lan: true }],
+        [{ with: "github", browser: true }, { noBrowser: true }],
+      ] as const) {
+        const abort = new AbortController();
+        const run = login.run(input, { home, signal: abort.signal, progress: () => {}, ...ctx });
+        abort.abort();
+        await expect(run).rejects.toMatchObject({ code: "cancelled" });
+      }
+      expect(opened).toEqual([]);
+      const allowedAbort = new AbortController();
+      const allowedRun = login.run({ with: "github", browser: true }, { home, signal: allowedAbort.signal, progress: () => {} });
+      allowedAbort.abort();
+      await expect(allowedRun).rejects.toMatchObject({ code: "cancelled" });
+      expect(opened).toHaveLength(1);
+    } finally {
+      if (previousNoBrowser === undefined) delete process.env.OMG_NO_BROWSER;
+      else process.env.OMG_NO_BROWSER = previousNoBrowser;
+    }
   });
 
   test("tokens refresh before they lapse, once for many callers; a refused refresh signs out", async () => {
@@ -149,6 +178,50 @@ describe("account", () => {
     expect((await client().run("account_whoami", {})).data).toEqual({ signedIn: false });
   });
 
+  test("cancelling one caller does not abort a shared token refresh, and account.changed events stream on login, rename, and logout", async () => {
+    const cloud = await fakeCloud();
+    const prevCloud = process.env.OMG_CLOUD_URL;
+    process.env.OMG_CLOUD_URL = cloud.url;
+    try {
+      auth.expiresIn = 60;
+      const seen: { type: string; data: unknown }[] = [];
+      const streamAbort = new AbortController();
+      const reading = (async () => {
+        try {
+          for await (const event of client().events({ signal: streamAbort.signal })) {
+            if (event.type === "account.changed") seen.push({ type: event.type, data: event.data });
+          }
+        } catch {}
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+
+      await client().run("account_login", { with: "pat@example.com", code: "123456" });
+      const callerA = new AbortController();
+      const first = account.accessToken(callerA.signal);
+      const second = account.accessToken();
+      callerA.abort();
+      await expect(first).rejects.toMatchObject({ code: "cancelled" });
+      expect(await second).toMatch(/^access-\d+$/);
+
+      await client().run("account_rename", { name: "Captain Pat" });
+      await client().run("account_logout", {});
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      streamAbort.abort();
+      await reading;
+      expect(seen.map((event) => event.data)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ signedIn: true, user: expect.objectContaining({ id: "user-1" }) }),
+          expect.objectContaining({ signedIn: true, user: expect.objectContaining({ name: "Captain Pat" }) }),
+          { signedIn: false },
+        ]),
+      );
+    } finally {
+      if (prevCloud === undefined) delete process.env.OMG_CLOUD_URL;
+      else process.env.OMG_CLOUD_URL = prevCloud;
+      await cloud.close();
+    }
+  });
+
   test("signing out ends only this engine's session there and forgets it here", async () => {
     await client().run("account_login", { with: "pat@example.com", code: "123456" });
     expect((await client().run("account_logout", {})).text).toBe("Signed out.");
@@ -160,7 +233,7 @@ describe("account", () => {
 
   test("without a sign-in service set up, login says what's missing", async () => {
     delete process.env.OMG_AUTH_URL;
-    await expect(client().run("account_login", { with: "github" })).rejects.toMatchObject({ body: { code: "unavailable", next: "omg config set auth.url <url> && omg config set auth.key <key>" } });
+    await expect(client().run("account_login", { with: "github" })).rejects.toMatchObject({ body: { code: "unavailable", next: "omg config set auth.url <url>, then omg config set auth.key <key>" } });
     await expect(client().run("account_login", { with: "someone" })).rejects.toMatchObject({ body: { code: "invalid_input" } });
     expect((await client().run("account_login", {})).text).toContain("omg account login you@example.com");
   });
@@ -256,6 +329,354 @@ describe("account", () => {
       if (prevCloud === undefined) delete process.env.OMG_CLOUD_URL;
       else process.env.OMG_CLOUD_URL = prevCloud;
       await cloud.close();
+    }
+  });
+
+  test("staggered 401 retries reuse the freshly rotated token instead of rotating twice", async () => {
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    let releaseSecond!: () => void;
+    const secondReady = new Promise<void>((resolve) => (releaseSecond = resolve));
+    let secondStarted!: () => void;
+    const waitSecondStarted = new Promise<void>((resolve) => (secondStarted = resolve));
+
+    const first = fetchWithTokenRetry(account, async (token) => {
+      if (token === "access-1") {
+        await waitSecondStarted;
+        return new Response("expired", { status: 401 });
+      }
+      return new Response(token, { status: 200 });
+    });
+    const second = fetchWithTokenRetry(account, async (token) => {
+      if (token === "access-1") {
+        secondStarted();
+        await secondReady;
+        return new Response("expired", { status: 401 });
+      }
+      return new Response(token, { status: 200 });
+    });
+
+    expect(await (await first).text()).toBe("access-2");
+    // Now release the second staggered 401 after access-2 is already stored.
+    releaseSecond();
+    expect(await (await second).text()).toBe("access-2");
+    expect(auth.seen.filter((request) => request.path === "/auth/v1/token?grant_type=refresh_token")).toHaveLength(1);
+  });
+
+  test("refresh enforces Retry-After and exponential cooldown on 429/5xx before retrying", async () => {
+    let mode: "429" | "503" | "ok" = "429";
+    let refreshHits = 0;
+    await engine.close();
+    engine = await start(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/token?grant_type=refresh_token")) {
+        refreshHits++;
+        if (mode === "429") return new Response(JSON.stringify({ msg: "rate limit" }), { status: 429, headers: { "content-type": "application/json", "retry-after": "3" } });
+        if (mode === "503") return new Response(JSON.stringify({ msg: "overloaded" }), { status: 503, headers: { "content-type": "application/json" } });
+      }
+      return fetch(input, init);
+    });
+
+    auth.expiresIn = 60;
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+
+    // 429 with Retry-After: 3 sets a 3s cooldown.
+    await expect(account.accessToken()).rejects.toMatchObject({ code: "unavailable", retryable: true, message: expect.stringContaining("3s") });
+    expect(refreshHits).toBe(1);
+    // Calling again during cooldown fails fast without touching auth.
+    await expect(account.accessToken()).rejects.toMatchObject({ code: "unavailable", retryable: true });
+    expect(refreshHits).toBe(1);
+
+    // Advance past 3s -> hits auth again; 503 without Retry-After uses exponential backoff (2nd failure = 4s).
+    now += 3_100;
+    mode = "503";
+    await expect(account.accessToken()).rejects.toMatchObject({ code: "unavailable", retryable: true });
+    expect(refreshHits).toBe(2);
+    now += 2_500;
+    await expect(account.accessToken()).rejects.toMatchObject({ code: "unavailable", retryable: true });
+    expect(refreshHits).toBe(2);
+
+    // Advance past 4s backoff -> succeeds and clears cooldown.
+    now += 2_000;
+    mode = "ok";
+    expect(await account.accessToken()).toBe("access-2");
+    expect(refreshHits).toBe(3);
+  });
+
+  test("in-flight refresh 4xx or stale success never clobbers a newer login", async () => {
+    let releaseRefresh!: (response: Response) => void;
+    let interceptRefresh = false;
+    let refreshArrived!: () => void;
+    let waitRefreshArrived = new Promise<void>((resolve) => (refreshArrived = resolve));
+
+    await engine.close();
+    engine = await start(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (interceptRefresh && url.includes("/auth/v1/token?grant_type=refresh_token")) {
+        interceptRefresh = false;
+        refreshArrived();
+        return new Promise<Response>((resolve) => (releaseRefresh = resolve));
+      }
+      return fetch(input, init);
+    });
+
+    // 1) 4xx race: refresh-1 fails with 400 after a fresh login wrote refresh-2.
+    auth.expiresIn = 60;
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    interceptRefresh = true;
+    const staleRefresh = account.accessToken();
+    await waitRefreshArrived;
+
+    auth.expiresIn = 3600;
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    releaseRefresh(new Response(JSON.stringify({ msg: "Invalid Refresh Token" }), { status: 400, headers: { "content-type": "application/json" } }));
+    await expect(staleRefresh).rejects.toMatchObject({ code: "auth_required" });
+    expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, user: { id: "user-1" } });
+    expect(await account.accessToken()).toBe("access-2");
+
+    // 2) Success race: stale refresh returns an older session after a fresh login wrote refresh-3.
+    waitRefreshArrived = new Promise<void>((resolve) => (refreshArrived = resolve));
+    interceptRefresh = true;
+    const slowSuccess = account.accessToken(undefined, { refresh: true });
+    await waitRefreshArrived;
+
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    releaseRefresh(
+      new Response(JSON.stringify({ access_token: "stale-access", refresh_token: "stale-refresh", expires_in: 3600, user: { id: "user-1", email: "pat@example.com" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    expect(await slowSuccess).toBe("access-3");
+    expect(JSON.parse(readFileSync(path.join(home, "account.json"), "utf8"))).toMatchObject({ accessToken: "access-3", refreshToken: "refresh-3" });
+  });
+
+  test("signOut clears the local session before awaiting slow remote logout so a concurrent re-login survives", async () => {
+    let releaseLogout!: () => void;
+    let logoutStarted!: () => void;
+    const waitLogoutStarted = new Promise<void>((resolve) => (logoutStarted = resolve));
+
+    await engine.close();
+    engine = await start(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/logout")) {
+        logoutStarted();
+        await new Promise<void>((resolve) => (releaseLogout = resolve));
+      }
+      return fetch(input, init);
+    });
+
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    const signingOut = client().run("account_logout", {});
+    await waitLogoutStarted;
+
+    // Local session is already cleared while remote logout is still in flight.
+    expect(existsSync(path.join(home, "account.json"))).toBe(false);
+    expect(account.user()).toBeUndefined();
+
+    // Re-signing in while remote logout is still pending must not be clobbered when logout finishes.
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    releaseLogout();
+    await signingOut;
+    expect(await account.accessToken()).toBe("access-2");
+    expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, user: { id: "user-1" } });
+  });
+
+  test("syncProfile respects persisted TTL across restarts and returns signed-out after a 4xx refresh revocation", async () => {
+    const cloud = await fakeCloud();
+    const prevCloud = process.env.OMG_CLOUD_URL;
+    process.env.OMG_CLOUD_URL = cloud.url;
+    let rejectProfileWith401 = false;
+    let profileHits = 0;
+    const startWithCloud = () =>
+      start(async (input, init) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/api/profile")) {
+          profileHits++;
+          if (rejectProfileWith401) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+        }
+        return fetch(input, init);
+      });
+    try {
+      await engine.close();
+      engine = await startWithCloud();
+      await client().run("account_login", { with: "pat@example.com", code: "123456" });
+      expect(profileHits).toBe(1);
+      expect(typeof JSON.parse(readFileSync(path.join(home, "account.json"), "utf8")).profileSyncedAt).toBe("number");
+
+      // Restarting within TTL skips the background startup /api/profile call.
+      await engine.close();
+      engine = await startWithCloud();
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(profileHits).toBe(1);
+
+      // Explicit `account_whoami --refresh` forces a profile sync.
+      expect((await client().run("account_whoami", { refresh: true })).data).toMatchObject({ signedIn: true, user: { id: "user-1" } });
+      expect(profileHits).toBe(2);
+
+      // When /api/profile gets 401 and refresh is refused with 4xx, syncProfile returns undefined instead of stale user.
+      rejectProfileWith401 = true;
+      auth.refuseRefresh = true;
+      expect((await client().run("account_whoami", { refresh: true })).data).toEqual({ signedIn: false });
+      expect(account.user()).toBeUndefined();
+    } finally {
+      if (prevCloud === undefined) delete process.env.OMG_CLOUD_URL;
+      else process.env.OMG_CLOUD_URL = prevCloud;
+      await cloud.close();
+    }
+  });
+
+  test("browser callback maps 429 and 5xx token exchange errors to unavailable (HTTP 503) instead of unauthorized", async () => {
+    let pkceStatus = 429;
+    await engine.close();
+    engine = await start(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/auth/v1/token?grant_type=pkce")) {
+        return new Response(JSON.stringify({ msg: "try later" }), {
+          status: pkceStatus,
+          headers: { "content-type": "application/json", ...(pkceStatus === 429 ? { "retry-after": "15" } : {}) },
+        });
+      }
+      return fetch(input, init);
+    });
+
+    for (const status of [429, 503]) {
+      pkceStatus = status;
+      const response = await client().call("account_login", { with: "github" }, { wait: 0 });
+      if (!("job" in response)) throw new Error("expected a running job");
+      let job = response.job;
+      for (let tries = 0; !job.progress?.message && tries < 50; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        job = ((await client().job(job.id)) as { job: typeof job }).job;
+      }
+      const authorize = new URL(/https?:\/\/\S+/.exec(job.progress!.message!)![0]);
+      const page = await fetch(authorize);
+      expect(page.status).toBe(503);
+      expect(await client().job(job.id, 5000)).toMatchObject({ ok: false, error: { code: "unavailable", retryable: true } });
+    }
+  });
+
+  test("an initially unavailable session store recovers after cooldown, while explicit sign-out stays latched", async () => {
+    process.env.OMG_KEYCHAIN = "file";
+    await engine.close();
+    engine = await start();
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+
+    // Cold start sees no session (simulating a locked keychain).
+    expect((await client().run("account_whoami", {})).data).toEqual({ signedIn: false });
+
+    // Session becomes readable (keychain unlocked): still cooled down within 2s, recovers after 2s.
+    const stored = {
+      version: 1,
+      service: auth.url,
+      accessToken: "access-recovered",
+      refreshToken: "refresh-recovered",
+      expiresAt: Math.floor(now / 1000) + 3600,
+      user: { id: "user-1", email: "pat@example.com", name: "Pat Example" },
+    };
+    writeFileSync(path.join(home, "account.json"), JSON.stringify(stored), { mode: 0o600 });
+    expect((await client().run("account_whoami", {})).data).toEqual({ signedIn: false });
+
+    now += 2_500;
+    expect((await client().run("account_whoami", {})).data).toMatchObject({ signedIn: true, user: { id: "user-1", name: "Pat Example" } });
+    expect(await account.accessToken()).toBe("access-recovered");
+
+    // Explicit sign-out latches signed-out immediately and does not re-read after cooldown.
+    await client().run("account_logout", {});
+    writeFileSync(path.join(home, "account.json"), JSON.stringify(stored), { mode: 0o600 });
+    now += 5_000;
+    expect((await client().run("account_whoami", {})).data).toEqual({ signedIn: false });
+  });
+
+  test("Account.close aborts a stalled refresh within its budget and rejects further refreshes", async () => {
+    await engine.close();
+    let refreshAborted = false;
+    engine = await start(async (input, init) => {
+      const address = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (address.includes("grant_type=refresh_token")) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            refreshAborted = true;
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+          });
+        });
+      }
+      return fetch(input, init);
+    });
+    auth.expiresIn = 60;
+    await client().run("account_login", { with: "pat@example.com", code: "123456" });
+    const pending = account.accessToken();
+    const started = Date.now();
+    await (account as Account).close(80);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(refreshAborted).toBe(true);
+    await expect(pending).rejects.toMatchObject({ code: "cancelled" });
+    await expect(account.accessToken()).rejects.toMatchObject({ code: "cancelled" });
+  });
+
+  test("aborting a browser sign-in caller after the session is kept still finishes profile sync", async () => {
+    const prevCloud = process.env.OMG_CLOUD_URL;
+    process.env.OMG_CLOUD_URL = "https://cloud.example.test";
+    let profileAborted = false;
+    try {
+      await engine.close();
+      engine = await start(async (input, init) => {
+        const address = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (address.endsWith("/api/profile")) {
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, 60);
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                profileAborted = true;
+                reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+              },
+              { once: true },
+            );
+          });
+          return new Response(JSON.stringify({ data: { displayName: "Cloud Pat", avatarUrl: "https://example.com/pat.png" } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return fetch(input, init);
+      });
+
+      const login = accountEntries(account as unknown as Account, () => engine.url, () => false).find((entry) => entry.descriptor.name === "account_login")!;
+      const caller = new AbortController();
+      let authorizeUrl: string | undefined;
+      // Mirror a sign-in dialog unmounting and aborting its caller as soon as account.changed fires from #keep().
+      (account as unknown as Account).onChange.push(() => caller.abort());
+      const run = login.run(
+        { with: "github", browser: false },
+        {
+          home,
+          signal: caller.signal,
+          progress: (message) => {
+            const match = /https?:\/\/\S+/.exec(message);
+            if (match) authorizeUrl = match[0];
+          },
+        },
+      );
+      expect(authorizeUrl).toBeDefined();
+      const page = await fetch(authorizeUrl!);
+      expect(page.status).toBe(200);
+      const result = await run;
+      expect(profileAborted).toBe(false);
+      expect(result.data).toEqual({
+        signedIn: true,
+        user: { id: "user-1", email: "pat@example.com", name: "Cloud Pat", avatarUrl: "https://example.com/pat.png" },
+      });
+      expect((await client().run("account_whoami", {})).data).toMatchObject({
+        signedIn: true,
+        user: { id: "user-1", name: "Cloud Pat", avatarUrl: "https://example.com/pat.png" },
+      });
+    } finally {
+      if (prevCloud === undefined) delete process.env.OMG_CLOUD_URL;
+      else process.env.OMG_CLOUD_URL = prevCloud;
     }
   });
 });

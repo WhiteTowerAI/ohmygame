@@ -1,7 +1,7 @@
 {
   "name": "gemini",
   "displayName": "Gemini",
-  "version": "0.1.1",
+  "version": "0.1.3",
   "description": {"en": "Gemini image generation (Nano Banana), on your Google AI Studio account", "zh-CN": "Gemini 生图（Nano Banana），使用你的 Google AI Studio 账号"},
   "try": [{"en": "Draw a cozy forest background for the first level, in the game's style.", "zh-CN": "照游戏的画风画一张第一关的温馨森林背景。"}],
   "icon": "assets/icon.svg",

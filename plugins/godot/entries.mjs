@@ -46,14 +46,21 @@ async function godot(host) {
   return { executable, build };
 }
 
-/** Where Godot looks for its data when the export runs from the plugin's folder: HOME and XDG folders there. */
+/** Where Godot looks for its data when the export runs from the plugin's folder: HOME, XDG and Windows' AppData there. */
 const godotHome = (host) => path.join(host.data, "godot-home");
-const templatesFolder = (host, build) =>
-  path.join(godotHome(host), ...(process.platform === "darwin" ? ["Library", "Application Support", "Godot"] : [".local", "share", "godot"]), "export_templates", build.version);
+const DATA_FOLDER = { darwin: ["Library", "Application Support", "Godot"], win32: ["AppData", "Roaming", "Godot"] }[process.platform] ?? [".local", "share", "godot"];
+const templatesFolder = (host, build) => path.join(godotHome(host), ...DATA_FOLDER, "export_templates", build.version);
 const ownTemplates = (host, build) => existsSync(path.join(templatesFolder(host, build), TEMPLATE_FILES[0]));
 const homeEnvironment = (host) => {
   const home = godotHome(host);
-  return { HOME: home, XDG_DATA_HOME: path.join(home, ".local", "share"), XDG_CONFIG_HOME: path.join(home, ".config"), XDG_CACHE_HOME: path.join(home, ".cache") };
+  return {
+    HOME: home,
+    XDG_DATA_HOME: path.join(home, ".local", "share"),
+    XDG_CONFIG_HOME: path.join(home, ".config"),
+    XDG_CACHE_HOME: path.join(home, ".cache"),
+    APPDATA: path.join(home, "AppData", "Roaming"),
+    LOCALAPPDATA: path.join(home, "AppData", "Local"),
+  };
 };
 
 function templatesProblem(build) {
@@ -66,8 +73,16 @@ function templatesProblem(build) {
 /** Adds the Web preset the build needs when the project has none; other presets stay. */
 async function ensurePreset(host) {
   const text = await host.read("export_presets.cfg").then((bytes) => new TextDecoder().decode(bytes), () => "");
-  if (/^name="Web"$/m.test(text)) return;
-  const next = Math.max(-1, ...[...text.matchAll(/^\[preset\.(\d+)\]$/gm)].map((match) => Number(match[1]))) + 1;
+  let next = 0;
+  let inPreset = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("[")) {
+      const section = /^\[preset\.(\d+)\]\s*(?:;.*)?$/.exec(line);
+      inPreset = section !== null;
+      if (section) next = Math.max(next, Number(section[1]) + 1);
+    } else if (inPreset && /^name\s*=\s*"Web"\s*(?:;.*)?$/.test(line)) return;
+  }
   const preset = [`[preset.${next}]`, "", `name="${PRESET}"`, 'platform="Web"', "runnable=true", 'export_filter="all_resources"', 'exclude_filter=".ohmygame/*"', `export_path="${WEB_FOLDER}/index.html"`, "", `[preset.${next}.options]`, "", "variant/thread_support=false", ""].join("\n");
   await host.write("export_presets.cfg", `${text.trimEnd()}${text ? "\n\n" : ""}${preset}`);
 }
@@ -145,32 +160,43 @@ async function zipEntry(reader, file) {
   return bytes;
 }
 
+const downloading = new Map();
+
 /** Reads the two files the web build uses out of the official release into this plugin's folder. */
 async function downloadTemplates(host, build) {
   const problem = templatesProblem(build);
   if (problem) throw new Error(problem);
   const folder = templatesFolder(host, build);
-  const tag = `${build.number}-${build.status}`;
-  const repository = build.status === "stable" ? "godot" : "godot-builds";
-  const reader = ranges(host, `https://github.com/godotengine/${repository}/releases/download/${tag}/Godot_v${tag}_export_templates.tpz`);
-  host.progress("Reading the templates archive");
-  const files = await zipDirectory(reader);
-  const staging = `${folder}.partial`;
-  await rm(staging, { recursive: true, force: true });
-  await mkdir(staging, { recursive: true });
-  try {
-    for (const [index, name] of TEMPLATE_FILES.entries()) {
-      const file = files.get(`templates/${name}`);
-      if (!file) throw new Error(`The templates archive has no ${name}`);
-      host.progress(`Downloading ${name}`, index / TEMPLATE_FILES.length);
-      await writeFile(path.join(staging, name), await zipEntry(reader, file));
+  const pending = downloading.get(folder);
+  if (pending) return pending;
+  const run = (async () => {
+    const tag = `${build.number}-${build.status}`;
+    const repository = build.status === "stable" ? "godot" : "godot-builds";
+    const reader = ranges(host, `https://github.com/godotengine/${repository}/releases/download/${tag}/Godot_v${tag}_export_templates.tpz`);
+    host.progress("Reading the templates archive");
+    const files = await zipDirectory(reader);
+    const staging = `${folder}.partial-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    await mkdir(staging, { recursive: true });
+    try {
+      for (const [index, name] of TEMPLATE_FILES.entries()) {
+        const file = files.get(`templates/${name}`);
+        if (!file) throw new Error(`The templates archive has no ${name}`);
+        host.progress(`Downloading ${name}`, index / TEMPLATE_FILES.length);
+        await writeFile(path.join(staging, name), await zipEntry(reader, file));
+      }
+      await rm(folder, { recursive: true, force: true });
+      await rename(staging, folder);
+    } finally {
+      await rm(staging, { recursive: true, force: true });
     }
-    await rm(folder, { recursive: true, force: true });
-    await rename(staging, folder);
+    return folder;
+  })();
+  downloading.set(folder, run);
+  try {
+    return await run;
   } finally {
-    await rm(staging, { recursive: true, force: true });
+    if (downloading.get(folder) === run) downloading.delete(folder);
   }
-  return folder;
 }
 
 async function exportWeb(host) {
@@ -181,7 +207,8 @@ async function exportWeb(host) {
   const run = async (own) => {
     const env = own ? homeEnvironment(host) : undefined;
     host.progress("Importing assets");
-    await host.run("godot", ["--headless", "--path", ".", "--import"], { timeoutMs: 300_000, ...(env ? { env } : {}) });
+    const imported = await host.run("godot", ["--headless", "--path", ".", "--import"], { timeoutMs: 300_000, ...(env ? { env } : {}) });
+    if (imported.exitCode !== 0) throw new Error(`Asset import failed (exit ${imported.exitCode}):\n${errorLines(imported.output).join("\n") || imported.output.slice(-3000)}`);
     host.progress("Exporting the web build");
     return host.run("godot", ["--headless", "--path", ".", "--export-release", PRESET, `${WEB_FOLDER}/index.html`], { timeoutMs: 600_000, ...(env ? { env } : {}) });
   };
@@ -194,6 +221,52 @@ async function exportWeb(host) {
   }
   if (result.exitCode !== 0) throw new Error(`The web export failed (exit ${result.exitCode}):\n${errorLines(result.output).join("\n") || result.output.slice(-3000)}`);
   return build;
+}
+
+const RESERVED_RUN_ENV = new Set([
+  "PATH",
+  "PATHEXT",
+  "COMSPEC",
+  "SYSTEMROOT",
+  "WINDIR",
+  "NODE_OPTIONS",
+  "ELECTRON_RUN_AS_NODE",
+  "PYTHONSTARTUP",
+  "PYTHONPATH",
+  "PYTHONHOME",
+  "PERL5OPT",
+  "RUBYOPT",
+  "BASH_ENV",
+  "ENV",
+  "ZDOTDIR",
+  "IFS",
+  "GCONV_PATH",
+  "CDPATH",
+  "VK_DRIVER_FILES",
+  "VK_ADD_DRIVER_FILES",
+  "VK_ICD_FILENAMES",
+  "VK_LAYER_PATH",
+  "VK_ADD_LAYER_PATH",
+  "VK_IMPLICIT_LAYER_PATH",
+  "VK_ADD_IMPLICIT_LAYER_PATH",
+  "HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_CONFIG_DIRS",
+  "XDG_DATA_HOME",
+  "XDG_DATA_DIRS",
+]);
+
+/** Validates caller-supplied per-run env overrides, including on older engines that only block OMG_*. */
+function checkRunEnv(env) {
+  if (!env) return undefined;
+  for (const [name, value] of Object.entries(env)) {
+    const upper = name.toUpperCase();
+    if (!name || /[=\0]/.test(name) || upper.startsWith("OMG_") || upper.startsWith("LD_") || upper.startsWith("DYLD_") || RESERVED_RUN_ENV.has(upper)) {
+      throw new Error(`godot run: ${name} can't be set`);
+    }
+    if (typeof value !== "string" || value.includes("\0")) throw new Error(`godot run: ${name} has an invalid value`);
+  }
+  return env;
 }
 
 export default [
@@ -213,7 +286,7 @@ export default [
   {
     name: "run",
     summary: "Run the game headless for some frames and report Godot's errors",
-    description: "Runs the main scene (or --scene) without a window for --frames frames (60 by default, about a second), then reports script, parse and resource errors and the end of Godot's output. Run it after editing scripts or scenes. --args go to the game (OS.get_cmdline_user_args()). --window shows the game in a window instead, for the person to watch.",
+    description: "Runs the main scene (or --scene) without a window for --frames frames (60 by default, about a second), then reports script, parse and resource errors and the end of Godot's output. Run it after editing scripts or scenes. --args go to the game (OS.get_cmdline_user_args()). Use --input to pass env overrides for this run only. --window shows the game in a window instead, for the person to watch.",
     risk: "write",
     scope: "project",
     input: {
@@ -222,15 +295,21 @@ export default [
         scene: { type: "string", description: "A scene to run instead of the main one, as res://path.tscn" },
         frames: { type: "integer", minimum: 1, maximum: 36000, default: 60, description: "Frames to run before quitting" },
         args: { type: "array", items: { type: "string" }, maxItems: 50, description: "Arguments for the game" },
+        env: { type: "object", additionalProperties: { type: "string" }, description: "Game environment variables for this run only. Engine (OMG_*) and loader/runtime variables are reserved." },
         window: { type: "boolean", default: false, description: "Show a window instead of running headless" },
       },
     },
     async run(input, host) {
+      const env = checkRunEnv(input.env);
       const args = [...(input.window ? [] : ["--headless"]), "--path", ".", "--quit-after", String(input.frames), ...(input.scene ? [input.scene] : []), ...(input.args?.length ? ["--", ...input.args] : [])];
-      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000 });
+      const { exitCode, output } = await host.run("godot", args, { timeoutMs: 300_000, ...(env ? { env } : {}) });
       const errors = errorLines(output);
       const tail = output.trim().split("\n").slice(-20).join("\n");
-      const head = errors.length ? `${errors.length} error${errors.length === 1 ? "" : "s"} in ${input.frames} frames (exit ${exitCode}):\n${errors.join("\n")}` : `Ran ${input.frames} frames with no errors (exit ${exitCode}).`;
+      const head = errors.length
+        ? `${errors.length} error${errors.length === 1 ? "" : "s"} in ${input.frames} frames (exit ${exitCode}):\n${errors.join("\n")}`
+        : exitCode !== 0
+          ? `Godot run failed (exit ${exitCode}).`
+          : `Ran ${input.frames} frames with no errors (exit ${exitCode}).`;
       return { text: `${head}${tail ? `\nOutput:\n${tail}` : ""}`, data: { exitCode, errors, output: output.slice(-8000) } };
     },
   },

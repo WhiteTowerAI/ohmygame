@@ -1,3 +1,4 @@
+import type { ChatStatusEvent, TelemetryStatus, UpdateActivityStatus, UpdateCheckStatus } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
 import type { Jobs } from "./jobs.ts";
@@ -8,10 +9,22 @@ export interface CoreOptions {
   jobs: Jobs;
   /** Stops the engine after the current response is sent. */
   stop: () => void;
+  /** Canonical Node path when running inside a self-contained macOS `.app` bundle. */
+  desktopRuntime?: string;
   /** A newer version found for this installed package, if any. */
   update?: () => string | undefined;
   /** That version, when it is downloaded and waits to be put in place. */
   downloaded?: () => string | undefined;
+  /** Latest update check status. */
+  updateCheck?: () => UpdateCheckStatus;
+  /** Active update download/install phase, if any. */
+  updateActivity?: () => UpdateActivityStatus | undefined;
+  /** Number of running engine-managed background processes (such as plugin `host.process` workers). */
+  activeProcesses?: () => number;
+  /** Current telemetry opt-in state and build-configured endpoints for frontends. */
+  telemetry?: () => TelemetryStatus;
+  /** Chats currently working or waiting on the person, with canonical project roots. */
+  activeChats?: () => ChatStatusEvent[];
 }
 
 /** Running jobs other than the caller's own. */
@@ -38,22 +51,33 @@ export function coreEntries(options: CoreOptions): Entry[] {
       input: Type.Object({}),
       async run(_input, context) {
         const running = othersRunning(options.jobs, context.jobId);
+        const processesRunning = options.activeProcesses?.() ?? 0;
+        const activeChats = options.activeChats?.() ?? [];
         const update = options.update?.();
         const downloaded = options.downloaded?.();
+        const updateCheck = options.updateCheck?.();
+        const updateActivity = options.updateActivity?.();
         const data = {
           engineVersion: options.version,
           ...(update ? { updateAvailable: update } : {}),
           ...(downloaded ? { updateDownloaded: downloaded } : {}),
+          ...(updateCheck ? { updateCheck } : {}),
+          ...(updateActivity ? { updateActivity } : {}),
           pid: process.pid,
           platform: process.platform,
+          ...(options.desktopRuntime ? { desktopRuntime: options.desktopRuntime } : {}),
           uptimeMs: Date.now() - options.startedAt,
           jobsRunning: running,
+          ...(processesRunning ? { processesRunning } : {}),
+          ...(activeChats.length ? { activeChats } : {}),
           home: context.home,
           cwd: context.cwd ?? null,
+          ...(options.telemetry ? { telemetry: options.telemetry() } : {}),
         };
         const lines = [
           `Engine ${options.version} · pid ${process.pid} · up ${duration(data.uptimeMs)}`,
           `Jobs running: ${running}`,
+          ...(processesRunning ? [`Plugin processes running: ${processesRunning}`] : []),
           `Home: ${context.home}`,
           ...(context.cwd ? [`Folder: ${context.cwd}`] : []),
           ...(update ? [`omg ${update} is available: omg update`] : []),
@@ -88,6 +112,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
       name: "engine_stop",
       command: ["stop"],
       agents: false,
+      localOnly: true,
       summary: "Stop the engine; running jobs are cancelled",
       description: "Stops the engine process. The next command that needs it starts it again.",
       risk: "write",

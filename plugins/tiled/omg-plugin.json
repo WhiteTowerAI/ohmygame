@@ -1,8 +1,13 @@
 {
   "name": "tiled",
   "displayName": "Tiled",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "description": {"en": "Levels made in Tiled: a Phaser template that plays a Tiled map, and the export of .tmx maps to the JSON games load", "zh-CN": "用 Tiled 做关卡：一个播放 Tiled 地图的 Phaser 模板，并把 .tmx 地图导出成游戏可加载的 JSON"},
+  "about": {
+    "en": "Pairs Tiled 1.8+ map editing with web game projects: export .tmx tilemaps and tilesets to game-ready JSON, launch a ready-made Phaser platformer template that loads Tiled levels out of the box, and equip coding agents with a Tiled workflow Skill.",
+    "zh-CN": "将 Tiled 1.8+ 关卡编辑器接入网页游戏项目：支持把 .tmx 瓦片地图导出为游戏直接读取的 JSON，附带开箱即用的 Phaser 平台跳跃模板以及面向智能体的 Tiled 关卡工作流 Skill。"
+  },
+  "homepage": "https://www.mapeditor.org",
   "try": [{"en": "Make the first level as a Tiled map and have the game load it.", "zh-CN": "用 Tiled 做第一关的地图，让游戏读它。"}],
   "icon": "assets/icon.svg",
   "categories": ["design"],
@@ -16,7 +21,8 @@
         "/usr/bin/tiled",
         "/usr/local/bin/tiled",
         "/var/lib/flatpak/exports/bin/org.mapeditor.Tiled",
-        "/snap/bin/tiled"
+        "/snap/bin/tiled",
+        "C:/Program Files/Tiled/tiled.exe"
       ]
     }
   },

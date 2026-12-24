@@ -1,14 +1,14 @@
 {
   "name": "volcengine",
   "displayName": "Seedream & Seedance",
-  "version": "0.2.1",
-  "description": {"en": "Doubao Seedream pictures and Seedance videos on Volcengine Ark (or Seedance on BytePlus ModelArk), and Doubao Speech voices, sound effects and music", "zh-CN": "火山方舟上的豆包 Seedream 图片和 Seedance 视频（或 BytePlus ModelArk 上的 Seedance），以及豆包语音的配音、音效和音乐"},
+  "version": "0.2.4",
+  "description": {"en": "Doubao Seedream pictures, Seedance videos and Seed Audio 1.5 on Volcengine Ark (or BytePlus ModelArk), plus Doubao Speech voices and legacy Seed Audio 1.0", "zh-CN": "火山方舟上的豆包 Seedream 图片、Seedance 视频与 Seed Audio 1.5（或 BytePlus ModelArk），以及豆包语音配音与旧版 Seed Audio 1.0"},
   "try": [{"en": "Make a 5-second Seedance video of the hero waving hello.", "zh-CN": "用 Seedance 做一段 5 秒的视频：主角挥手打招呼。"}],
   "icon": "assets/icon.svg",
   "secrets": {
-    "apiKey": { "about": {"en": "Volcengine Ark API key, from console.volcengine.com/ark (API Key 管理)", "zh-CN": "火山方舟 API 密钥，在 console.volcengine.com/ark（API Key 管理）获取"}, "hosts": ["ark.cn-beijing.volces.com"] },
-    "byteplusKey": { "about": {"en": "BytePlus ModelArk API key, for the Dreamina Seedance models, from console.byteplus.com/ark", "zh-CN": "BytePlus ModelArk API 密钥，用于 Dreamina Seedance 模型，在 console.byteplus.com/ark 获取"}, "hosts": ["ark.ap-southeast.bytepluses.com"] },
-    "speechKey": { "about": {"en": "Doubao Speech API key, for speech and Seed Audio, from console.volcengine.com/speech", "zh-CN": "豆包语音 API 密钥，用于语音和 Seed Audio，在 console.volcengine.com/speech 获取"}, "hosts": ["openspeech.bytedance.com"] }
+    "apiKey": { "about": {"en": "Volcengine Ark API key, for Seedream, Seedance and Seed Audio 1.5, from console.volcengine.com/ark (API Key 管理)", "zh-CN": "火山方舟 API 密钥，用于 Seedream、Seedance 和 Seed Audio 1.5，在 console.volcengine.com/ark（API Key 管理）获取"}, "hosts": ["ark.cn-beijing.volces.com"] },
+    "byteplusKey": { "title": {"en": "BytePlus ModelArk API key", "zh-CN": "BytePlus ModelArk API 密钥"}, "about": {"en": "BytePlus ModelArk API key, for Dreamina Seedance and Dola Seed Audio 1.5, from console.byteplus.com/ark", "zh-CN": "BytePlus ModelArk API 密钥，用于 Dreamina Seedance 和 Dola Seed Audio 1.5，在 console.byteplus.com/ark 获取"}, "hosts": ["ark.ap-southeast.bytepluses.com"] },
+    "speechKey": { "title": {"en": "Doubao Speech API key", "zh-CN": "豆包语音 API 密钥"}, "about": {"en": "Doubao Speech API key (separate product from Ark), only needed for speech synthesis 2.0 and legacy Seed Audio 1.0, from console.volcengine.com/speech", "zh-CN": "豆包语音 API 密钥（与火山方舟独立），仅用于语音合成 2.0 和旧版 Seed Audio 1.0，在 console.volcengine.com/speech 获取"}, "hosts": ["openspeech.bytedance.com"] }
   },
   "entries": "./entries.mjs"
 }

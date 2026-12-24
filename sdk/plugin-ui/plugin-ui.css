@@ -1,9 +1,8 @@
 /* OhMyGame plugin page styles, built on the app's design tokens
-   (src/renderer/ui/tokens.css). When the page connects, and whenever the
-   theme changes, the app sets each token in PAGE_TOKENS
-   (src/renderer/plugin-frame.tsx) on :root. Until then these defaults, the
-   app's own, keep the page readable. The page's root is transparent, so the
-   panel's surface shows through it. */
+   (apps/web/src/ui/tokens.css). When the page loads, and whenever the theme or
+   palette changes, the host sets each token on :root (apps/web/src/pages/plugin-panel.tsx).
+   Until then these defaults keep the page readable. The page's root is
+   transparent, so the panel's surface shows through it. */
 :root {
   --gray-0: #141414;
   --gray-1: #181818;
@@ -36,23 +35,31 @@
   --color-stage: var(--gray-1);
   --color-surface: var(--gray-2);
   --color-surface-raised: var(--gray-3);
+  --color-fill: var(--gray-3);
   --color-hover: var(--gray-4);
   --color-selected: var(--gray-5);
   --color-border: var(--gray-5);
   --color-border-strong: var(--gray-6);
+  --color-hairline: rgb(255 255 255 / 7%);
+  --color-segment: var(--gray-6);
   --color-text: var(--gray-12);
   --color-text-secondary: var(--gray-9);
   --color-text-tertiary: var(--gray-8);
   --color-ink: var(--gray-12);
   --color-on-ink: var(--gray-0);
+  --color-link: #7cb5ff;
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: var(--gray-12);
+  --scrollbar-thumb: rgb(255 255 255 / 10%);
+  --scrollbar-thumb-hover: rgb(255 255 255 / 18%);
   --color-success: var(--hue-success);
   --color-danger: var(--hue-danger);
   --color-warning: var(--hue-warning);
   --shadow-hairline: 0 0 0 1px var(--color-border);
+  --shadow-segment: 0 1px 2px rgb(0 0 0 / 30%);
+  --shadow-surface: 0 0 0 0.5px rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 28%), 0 8px 24px -6px rgb(0 0 0 / 36%);
   --shadow-float: 0 -0.5px 0 rgb(255 255 255 / 6%), 0 0 0 0.5px rgb(255 255 255 / 12%), 0 2px 4px -2px rgb(0 0 0 / 30%), 0 8px 24px rgb(0 0 0 / 30%);
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   --text-xs: 11px;
   --text-sm: 12px;
@@ -105,29 +112,71 @@
   --hue-warning: #a8771f;
   --color-focus: color-mix(in srgb, var(--gray-12) 70%, transparent);
   --color-control-thumb: #ffffff;
+  --color-link: #2563eb;
+  --color-segment: var(--gray-2);
+  --scrollbar-thumb: rgb(0 0 0 / 10%);
+  --scrollbar-thumb-hover: rgb(0 0 0 / 18%);
+  --shadow-segment: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px rgb(0 0 0 / 6%);
+  --shadow-surface: 0 0 0 0.5px rgb(0 0 0 / 4%), 0 1px 2px rgb(0 0 0 / 4%), 0 6px 20px -4px rgb(0 0 0 / 6%);
   --shadow-float: 0 0 0 0.5px rgb(0 0 0 / 12%), 0 2px 4px -2px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 6%);
   --color-hover: rgb(0 0 0 / 4%);
   --color-selected: rgb(0 0 0 / 6%);
   --color-border: rgb(0 0 0 / 10%);
   --color-border-strong: rgb(0 0 0 / 16%);
+  --color-hairline: rgb(0 0 0 / 7%);
   color-scheme: light;
 }
-/* Keep page width stable when tabs or disclosures change its scroll height. */
-html { scrollbar-gutter: stable; }
 * { box-sizing: border-box; }
-body { margin: 0; padding: var(--space-4); }
-@media (min-width: 720px) {
-  body { padding: var(--space-6); }
+[hidden] { display: none !important; }
+/* Match OhMyGame's thin transparent-track scrollbars on pointer devices without setting scrollbar-width on WebKit, which would override ::-webkit-scrollbar. */
+@media (hover: hover) {
+  *::-webkit-scrollbar { width: 8px; height: 8px; }
+  *::-webkit-scrollbar-track { background: transparent; }
+  *::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: var(--radius-pill, 999px); background-color: var(--scrollbar-thumb); background-clip: padding-box; }
+  *::-webkit-scrollbar-thumb:hover { background-color: var(--scrollbar-thumb-hover); }
 }
-:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
+}
+body { margin: 0; padding: var(--space-4); }
+html:has(omg-panel) { height: 100%; }
+body:has(omg-panel) { height: 100%; padding: 0; overflow: hidden; }
+body > :has(> omg-panel) { height: 100%; }
+:where(button, textarea) { color: inherit; font: inherit; }
+:where(button) { -webkit-tap-highlight-color: transparent; }
+:where(button, a[href], input, textarea, select, summary, dialog, [tabindex], [contenteditable]:not([contenteditable="false"])) {
+  outline: 0;
+}
+:where(
+  button,
+  a[href],
+  summary,
+  select,
+  input:is([type="checkbox"], [type="radio"], [type="range"], [type="button"], [type="submit"], [type="reset"], [type="file"], [type="color"]),
+  [role="button"],
+  [role="tab"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"],
+  [role="option"],
+  [role="radio"],
+  [role="checkbox"],
+  [role="switch"]
+):focus-visible {
+  outline: var(--_omg-focus-ring, 2px solid var(--color-focus));
+  outline-offset: 2px;
+}
 
 .omg-row { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; }
 .omg-row + .omg-row { border-top: 1px solid var(--color-border); }
 .omg-muted { color: var(--color-text-secondary); }
+.omg-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px var(--space-4); margin: 0; font-size: var(--text-sm); }
+.omg-kv > dt { color: var(--color-text-secondary); }
+.omg-kv > dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Filled, no outline, as the app's buttons: secondary is a step up from the
    surface, primary is ink. */
-a { color: var(--omg-accent, var(--color-accent)); }
+a { color: var(--omg-accent, var(--color-link, var(--color-accent))); }
 
 .omg-button {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1);
@@ -143,29 +192,126 @@ a { color: var(--omg-accent, var(--color-accent)); }
 .omg-button:disabled { opacity: 0.4; cursor: default; }
 
 /* Fields sit below the surface, outlined by a hairline that firms up on
-   hover and while typing. */
-.omg-input, .omg-select {
-  height: 32px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-md); min-width: 0;
-  background: var(--color-stage); color: var(--color-text); font: inherit;
-  box-shadow: inset 0 0 0 1px var(--color-border);
-  -webkit-appearance: none; appearance: none;
-  transition: box-shadow var(--duration-fast);
-}
-.omg-input::-webkit-search-decoration,
-.omg-input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
-/* A number is typed, or stepped with the arrow keys: WebKit's always-shown stepper is the system's control. */
-.omg-input[type="number"] { appearance: textfield; }
-.omg-input::-webkit-inner-spin-button,
-.omg-input::-webkit-outer-spin-button { margin: 0; appearance: none; }
+   hover and while typing. Bare HTML fields normalize out of WebKit's native
+   Aqua chrome inside @layer ohmygame while yielding to any page styles. */
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"]),
+  textarea,
+  select
+),
+.omg-input,
+.omg-textarea,
 .omg-select {
-  padding-right: 28px; cursor: pointer;
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background-color: var(--color-stage);
+  color: var(--color-text);
+  font: inherit;
+  -webkit-appearance: none;
+  appearance: none;
+  transition: border-color var(--duration-fast);
+}
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"])
+),
+.omg-input {
+  height: 32px;
+  padding: 0 var(--space-2);
+}
+:where(textarea),
+.omg-textarea {
+  min-height: 76px;
+  padding: var(--space-2);
+  line-height: 1.5;
+  resize: vertical;
+}
+:where(select:not([multiple]):not([size]), select[size="1"]:not([multiple])),
+.omg-select {
+  height: 32px;
+  padding: 0 28px 0 var(--space-2);
+  cursor: pointer;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%23808080' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 8px center;
 }
-.omg-input:hover, .omg-select:hover { box-shadow: inset 0 0 0 1px var(--color-border-strong); }
-/* The caret shows where typing goes; a select keeps its keyboard ring. */
-.omg-input:focus { outline: none; }
+:where(select[multiple], select[size]:not([size="1"])) {
+  padding: var(--space-1) var(--space-2);
+}
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"]),
+  textarea,
+  select
+):not(:disabled):hover,
+:is(.omg-input, .omg-textarea, .omg-select):not(:disabled):hover {
+  border-color: var(--color-border-strong);
+}
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"]),
+  textarea,
+  select
+):not(:disabled):focus,
+:is(.omg-input, .omg-textarea, .omg-select):not(:disabled):focus {
+  border-color: var(--color-text-tertiary);
+}
+:where(
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="hidden"]),
+  textarea,
+  select
+):disabled,
+:is(.omg-input, .omg-textarea, .omg-select):disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--color-text-tertiary);
+}
+input::-webkit-search-decoration,
+input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }
+/* A number is typed, or stepped with the arrow keys: WebKit's always-shown stepper is the system's control. */
+:where(input[type="number"]) { appearance: textfield; }
+input::-webkit-inner-spin-button,
+input::-webkit-outer-spin-button { margin: 0; -webkit-appearance: none; appearance: none; }
+
+:where(input[type="checkbox"], input[type="radio"]) {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  border: 1px solid var(--color-border-strong);
+  background-color: var(--color-stage);
+  vertical-align: -3px;
+  cursor: pointer;
+  transition: background-color var(--duration-fast), border-color var(--duration-fast);
+}
+:where(input[type="checkbox"]) { border-radius: 4px; }
+:where(input[type="checkbox"]:checked) {
+  border-color: transparent;
+  background-color: var(--omg-accent, var(--color-accent));
+}
+input[type="checkbox"]:checked::before {
+  content: "";
+  width: 4px;
+  height: 8px;
+  margin-top: -2px;
+  rotate: 45deg;
+  border: solid var(--omg-on-accent, var(--color-on-accent));
+  border-width: 0 1.5px 1.5px 0;
+}
+:where(input[type="radio"]) { border-radius: 50%; }
+:where(input[type="radio"]:checked) {
+  border-width: 5px;
+  border-color: var(--omg-accent, var(--color-accent));
+}
+:where(input[type="checkbox"], input[type="radio"]):disabled {
+  opacity: 0.4;
+  cursor: default;
+}
 
 .omg-menu {
   list-style: none; margin: 0; padding: var(--space-1); border-radius: var(--radius-lg);

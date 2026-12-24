@@ -1,7 +1,7 @@
 // The canvas's board menu, as OhMyGame's: pick a board, make one, and from each board's "…" rename, move or
 // delete it (`omg canvas boards`). The board list comes back by `canvas.changed`, as every canvas change does.
 import type { EngineClient } from "@omg/client";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Layers3, MoreHorizontal, Pencil, Plus, Trash2 } from "../icons.ts";
@@ -17,10 +17,11 @@ export const boardName = (name: string) => (name === "Untitled" ? t("canvas.unti
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 
-export function BoardMenu({ client, boards, current, onPick, onFailed }: {
+export function BoardMenu({ client, boards, current, readOnly = false, onPick, onFailed }: {
   client: EngineClient;
   boards: BoardOption[];
-  current: string;
+  current?: string;
+  readOnly?: boolean;
   /** Shows a board; undefined for the first. */
   onPick: (id: string | undefined) => void;
   onFailed: (cause: unknown) => void;
@@ -28,11 +29,43 @@ export function BoardMenu({ client, boards, current, onPick, onFailed }: {
   const [open, setOpen] = useState(false);
   const [options, setOptions] = useState<{ id: string; point: { x: number; y: number } }>();
   const [naming, setNaming] = useState<{ id?: string; name: string }>();
+  const [editingCurrent, setEditingCurrent] = useState(false);
+  const [inlineName, setInlineName] = useState("");
+  const inlineCancelled = useRef(false);
+  const inlineCommitted = useRef(false);
   const [confirm, confirmDialog] = useConfirm();
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const shown = boards.find((board) => board.id === current);
+  const shown = current ? boards.find((board) => board.id === current) : undefined;
+  const shownName = shown ? boardName(shown.name) : t("canvas.untitledBoard");
   const change = async (input: Record<string, unknown>) => (await client.run("canvas_boards", input)).data as { board: string };
+
+  useEffect(() => {
+    setEditingCurrent(false);
+  }, [current]);
+
+  const startInlineRename = () => {
+    if (readOnly) return;
+    setOpen(false);
+    setOptions(undefined);
+    inlineCancelled.current = false;
+    inlineCommitted.current = false;
+    setInlineName(shownName);
+    setEditingCurrent(true);
+  };
+
+  const finishInlineRename = (raw?: string) => {
+    setEditingCurrent(false);
+    const next = raw?.trim();
+    if (!next || next === shownName) return;
+    if (current && shown) {
+      void change({ board: current, rename: next }).catch(onFailed);
+    } else {
+      void change({ add: next })
+        .then((created) => onPick(created.board))
+        .catch(onFailed);
+    }
+  };
 
   // As the app's menus: the chosen board has focus, and the arrow keys go through the rows.
   useEffect(() => {
@@ -63,77 +96,170 @@ export function BoardMenu({ client, boards, current, onPick, onFailed }: {
 
   return (
     <>
-      <button ref={trigger} type="button" className="canvas-board-button" aria-label={t("canvas.board")} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        <Layers3 size="sm" aria-hidden="true" />
-        <span>{shown && boardName(shown.name)}</span>
-        <ChevronDown size="sm" aria-hidden="true" />
-      </button>
-      <Popover open={open} onClose={() => setOpen(false)} anchor={trigger} className="ui-popover-menu canvas-board-menu">
-        <div ref={list} className="ui-menu" role="menu" aria-label={t("canvas.board")} onKeyDown={arrows}>
-          {boards.map((board) => (
-            <div className="canvas-board-row" key={board.id}>
+      <div className="canvas-board-control">
+        {editingCurrent && !readOnly ? (
+          <div className="canvas-board-button is-editing">
+            <Layers3 size="sm" aria-hidden="true" />
+            <input
+              className="canvas-board-rename"
+              aria-label={t("canvas.renameBoard")}
+              placeholder={t("canvas.boardName")}
+              autoFocus
+              maxLength={120}
+              spellCheck={false}
+              value={inlineName}
+              onChange={(event) => setInlineName(event.target.value)}
+              onFocus={(event) => event.currentTarget.select()}
+              onBlur={(event) => {
+                if (inlineCommitted.current) return;
+                inlineCommitted.current = true;
+                finishInlineRename(inlineCancelled.current ? undefined : event.currentTarget.value);
+              }}
+              onKeyDown={(event) => {
+                event.stopPropagation();
+                if (isComposing(event)) return;
+                if (event.key !== "Enter" && event.key !== "Escape") return;
+                event.preventDefault();
+                if (event.key === "Escape") inlineCancelled.current = true;
+                event.currentTarget.blur();
+              }}
+            />
+          </div>
+        ) : (
+          <>
+            <button
+              ref={trigger}
+              type="button"
+              className="canvas-board-button"
+              aria-label={`${t("canvas.board")}: ${shownName}`}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              onClick={() => setOpen((value) => !value)}
+            >
+              <Layers3 size="sm" aria-hidden="true" />
+              <span
+                className="canvas-board-name"
+                onDoubleClick={
+                  !readOnly
+                    ? (event) => {
+                        event.stopPropagation();
+                        startInlineRename();
+                      }
+                    : undefined
+                }
+              >
+                {shownName}
+              </span>
+              <ChevronDown size="sm" aria-hidden="true" />
+            </button>
+            {!readOnly && (
               <button
                 type="button"
-                role="menuitemradio"
-                aria-checked={board.id === current}
-                className="ui-menu-item"
-                onClick={() => {
-                  setOpen(false);
-                  if (board.id !== current) onPick(board.id);
-                }}
+                className="canvas-board-edit"
+                aria-label={t("canvas.renameBoard")}
+                data-tooltip={t("canvas.renameBoard")}
+                onClick={startInlineRename}
               >
-                <span className="ui-menu-label">{boardName(board.name)}</span>
-                {board.id === current ? <Check size="sm" className="ui-menu-check" aria-hidden="true" /> : null}
+                <Pencil size="xs" aria-hidden="true" />
+              </button>
+            )}
+          </>
+        )}
+      </div>
+      <Popover open={open} onClose={() => setOpen(false)} anchor={trigger} className="ui-popover-menu canvas-board-menu">
+        <div ref={list} className="ui-menu" role="menu" aria-label={t("canvas.board")} onKeyDown={arrows}>
+          {boards.length ? (
+            boards.map((board) => (
+              <div className="canvas-board-row" key={board.id}>
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={board.id === current}
+                  className="ui-menu-item"
+                  onClick={() => {
+                    setOpen(false);
+                    if (board.id !== current) onPick(board.id);
+                  }}
+                >
+                  <span className="ui-menu-label">{boardName(board.name)}</span>
+                  {board.id === current ? <Check size="sm" className="ui-menu-check" aria-hidden="true" /> : null}
+                </button>
+                {!readOnly && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="ui-menu-item canvas-board-options"
+                    aria-label={t("canvas.boardOptions", { name: boardName(board.name) })}
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setOpen(false);
+                      setOptions({ id: board.id, point: { x: rect.left, y: rect.bottom + 4 } });
+                    }}
+                  >
+                    <MoreHorizontal size="sm" />
+                  </button>
+                )}
+              </div>
+            ))
+          ) : (
+            <div className="canvas-board-row">
+              <button type="button" role="menuitemradio" aria-checked="true" className="ui-menu-item" onClick={() => setOpen(false)}>
+                <span className="ui-menu-label">{shownName}</span>
+                <Check size="sm" className="ui-menu-check" aria-hidden="true" />
+              </button>
+            </div>
+          )}
+          {!readOnly && (
+            <>
+              <div className="ui-menu-separator" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="ui-menu-item"
+                onClick={startInlineRename}
+              >
+                <span className="ui-menu-icon" aria-hidden="true">
+                  <Pencil size="sm" />
+                </span>
+                <span className="ui-menu-label">{t("canvas.renameBoard")}</span>
               </button>
               <button
                 type="button"
                 role="menuitem"
-                className="ui-menu-item canvas-board-options"
-                aria-label={t("canvas.boardOptions", { name: boardName(board.name) })}
-                onClick={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect();
+                className="ui-menu-item"
+                onClick={() => {
                   setOpen(false);
-                  setOptions({ id: board.id, point: { x: rect.left, y: rect.bottom + 4 } });
+                  setNaming({ name: "" });
                 }}
               >
-                <MoreHorizontal size="sm" />
+                <span className="ui-menu-icon" aria-hidden="true">
+                  <Plus size="sm" />
+                </span>
+                <span className="ui-menu-label">{t("canvas.newBoard")}</span>
               </button>
-            </div>
-          ))}
-          <div className="ui-menu-separator" role="separator" />
-          <button
-            type="button"
-            role="menuitem"
-            className="ui-menu-item"
-            onClick={() => {
-              setOpen(false);
-              setNaming({ name: "" });
-            }}
-          >
-            <span className="ui-menu-icon" aria-hidden="true">
-              <Plus size="sm" />
-            </span>
-            <span className="ui-menu-label">{t("canvas.newBoard")}</span>
-          </button>
+            </>
+          )}
         </div>
       </Popover>
-      <MenuAtPoint
-        point={options?.point}
-        onClose={() => setOptions(undefined)}
-        items={
-          options && at >= 0
-            ? [
-                { label: t("canvas.rename"), icon: <Pencil size="sm" />, onSelect: () => setNaming({ id: options.id, name: boardName(boards[at]!.name) }) },
-                { label: t("canvas.moveUp"), icon: <ArrowUp size="sm" />, disabled: at === 0, onSelect: () => move(options.id, "up") },
-                { label: t("canvas.moveDown"), icon: <ArrowDown size="sm" />, disabled: at === boards.length - 1, onSelect: () => move(options.id, "down") },
-                "separator",
-                { label: t("canvas.deleteBoard"), icon: <Trash2 size="sm" />, danger: true, disabled: boards.length === 1, onSelect: () => void remove(options.id) },
-              ]
-            : []
-        }
-      />
+      {!readOnly && (
+        <MenuAtPoint
+          point={options?.point}
+          onClose={() => setOptions(undefined)}
+          items={
+            options && at >= 0
+              ? [
+                  { label: t("canvas.rename"), icon: <Pencil size="sm" />, onSelect: () => setNaming({ id: options.id, name: boardName(boards[at]!.name) }) },
+                  { label: t("canvas.moveUp"), icon: <ArrowUp size="sm" />, disabled: at === 0, onSelect: () => move(options.id, "up") },
+                  { label: t("canvas.moveDown"), icon: <ArrowDown size="sm" />, disabled: at === boards.length - 1, onSelect: () => move(options.id, "down") },
+                  "separator",
+                  { label: t("canvas.deleteBoard"), icon: <Trash2 size="sm" />, danger: true, disabled: boards.length === 1, onSelect: () => void remove(options.id) },
+                ]
+              : []
+          }
+        />
+      )}
       {naming && (
-        <NameBoard
+        <NameDialog
           initial={naming.name}
           title={t(naming.id ? "canvas.renameBoard" : "canvas.newBoard")}
           onClose={() => setNaming(undefined)}
@@ -149,7 +275,22 @@ export function BoardMenu({ client, boards, current, onPick, onFailed }: {
   );
 }
 
-function NameBoard({ initial, title, onClose, onSave }: { initial: string; title: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+/** Single-field naming dialog for canvas boards. */
+export function NameDialog({
+  initial,
+  title,
+  maxLength = 120,
+  onClose,
+  onSave,
+}: {
+  initial: string;
+  title: string;
+  maxLength?: number;
+  onClose: () => void;
+  onSave: (name: string) => Promise<void>;
+}) {
+  const formId = useId();
+  const errorId = `${formId}-error`;
   const [name, setName] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
@@ -174,14 +315,14 @@ function NameBoard({ initial, title, onClose, onSave }: { initial: string; title
       footer={
         <>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
-          <Button variant="primary" type="submit" form="name-board" disabled={busy || !typed}>
+          <Button variant="primary" type="submit" form={formId} disabled={busy || !typed}>
             {t("common.save")}
           </Button>
         </>
       }
     >
       <form
-        id="name-board"
+        id={formId}
         onSubmit={(event) => {
           event.preventDefault();
           if (typed) void save();
@@ -192,9 +333,9 @@ function NameBoard({ initial, title, onClose, onSave }: { initial: string; title
             <Input
               aria-label={t("canvas.boardName")}
               placeholder={t("canvas.boardName")}
-              aria-describedby={failed ? "name-board-error" : undefined}
+              aria-describedby={failed ? errorId : undefined}
               aria-invalid={failed ? true : undefined}
-              maxLength={120}
+              maxLength={maxLength}
               value={name}
               onChange={(event) => setName(event.target.value)}
               onFocus={(event) => event.target.select()}
@@ -205,7 +346,7 @@ function NameBoard({ initial, title, onClose, onSave }: { initial: string; title
               spellCheck={false}
             />
             {failed ? (
-              <p id="name-board-error" className="ui-field-error">
+              <p id={errorId} className="ui-field-error">
                 {failed}
               </p>
             ) : null}

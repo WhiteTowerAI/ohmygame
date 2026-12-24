@@ -8,15 +8,17 @@
 // Games built with Vite (`build`) also have a "play" archive, their built game: it goes into the project's dist/, so
 // the game plays at once, before anything is installed; the project's own build makes it again after a change.
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { createWriteStream, existsSync, readFileSync } from "node:fs";
 import { cp, mkdir, readdir, rename, rm, stat, utimes } from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
-import { unzip } from "../core/zip.ts";
+import { fetchWithRetry, netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
+import { expandTilde, isInsidePath, samePath } from "../core/relative.ts";
+import { unzipFile } from "../core/zip.ts";
 import { buildGame, builtFolder } from "../share/pack.ts";
-import { startFrom } from "./archive.ts";
+import { createArchiveTempDir, startFrom } from "./archive.ts";
 import { projectFiles } from "./contents.ts";
 
 export const EXAMPLES = path.join(import.meta.dirname, "examples");
@@ -45,10 +47,17 @@ interface LocalExample extends Example {
   cover?: string;
 }
 
+function hasBuildScript(folder: string): boolean {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(folder, "package.json"), "utf8")) as { scripts?: { build?: unknown } };
+    return typeof pkg.scripts?.build === "string" && pkg.scripts.build.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
 function readLocalCheckout(source: string): { root: string; examples: LocalExample[] } {
-  const expanded = source.replace(/^~(?=[\\/]|$)/, process.env.HOME || os.homedir());
-  const root = path.resolve(expanded);
-  const prefix = `${root}${path.sep}`;
+  const root = path.resolve(expandTilde(source));
   const catalogFile = path.join(root, "catalog.json");
   let raw: { version?: unknown; examples?: unknown };
   try {
@@ -63,10 +72,10 @@ function readLocalCheckout(source: string): { root: string; examples: LocalExamp
     const { id, type, name, description, path: relPath, cover: relCover } = item;
     if (typeof id !== "string" || !id || (type !== undefined && type !== "web-game") || typeof name !== "string" || !name || typeof description !== "string" || typeof relPath !== "string" || !relPath) continue;
     const folder = path.resolve(root, relPath);
-    if (!folder.startsWith(prefix) || !existsSync(folder)) continue;
-    const build = existsSync(path.join(folder, "package.json"));
+    if (!isInsidePath(root, folder) || !existsSync(folder)) continue;
+    const build = hasBuildScript(folder);
     const coverCandidate = typeof relCover === "string" && relCover ? path.resolve(root, relCover) : undefined;
-    const cover = coverCandidate && coverCandidate.startsWith(prefix) && existsSync(coverCandidate) ? coverCandidate : undefined;
+    const cover = coverCandidate && isInsidePath(root, coverCandidate) && existsSync(coverCandidate) ? coverCandidate : undefined;
     examples.push({ id, name, description, ...(build ? { build: true } : {}), folder, ...(cover ? { cover } : {}) });
   }
   return { root, examples };
@@ -136,49 +145,82 @@ export function exampleFolder(home: string, base: string, id: string, kind: "fil
   const key = destination;
   let download = pending.get(key);
   if (!download) {
-    download = fetchExample(destination, base, commit, `${id}/${kind}`, progress, fetcher).finally(() => pending.delete(key));
+    download = fetchExample(home, destination, base, commit, `${id}/${kind}`, progress, fetcher).finally(() => pending.delete(key));
     pending.set(key, download);
   }
   return download;
 }
 
-async function fetchExample(destination: string, base: string, commit: string, key: string, progress: (message: string) => void, fetcher: typeof fetch): Promise<string> {
+async function fetchExample(home: string, destination: string, base: string, commit: string, key: string, progress: (message: string) => void, fetcher: typeof fetch): Promise<string> {
   if (await stat(destination).then((found) => found.isDirectory(), () => false)) return destination;
   const folder = new URL(`${commit}/`, base.endsWith("/") ? base : `${base}/`);
   const offline = (cause: unknown) =>
     new EngineError("unavailable", `Couldn't download the example (${cause instanceof Error ? cause.message : String(cause)}). Examples are downloaded the first time they're used; check the connection and try again, or start from a template.`, { retryable: true });
-  const get = async (url: URL, limit: number) => {
-    const response = await fetcher(url, { redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) }).catch((cause: unknown) => {
+  const openResponse = async (url: URL, limit: number): Promise<Response> => {
+    const response = await fetchWithRetry(url, { redirect: "error" }, { fetcher, retries: 2, timeoutMs: TIMEOUT_MS }).catch((cause: unknown) => {
       throw offline(cause);
     });
-    if (!response.ok) throw offline(new Error(`${url.href} answered ${response.status}`));
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw offline(new Error(`${url.href} answered ${response.status}`));
+    }
     const declared = Number(response.headers.get("content-length") ?? 0);
-    if (declared > limit) throw offline(new Error(`${url.href} is larger than expected`));
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > limit) throw offline(new Error(`${url.href} is larger than expected`));
-    return bytes;
+    if (declared > limit) {
+      await response.body?.cancel().catch(() => {});
+      throw offline(new Error(`${url.href} is larger than expected`));
+    }
+    return response;
   };
   progress("Reading the examples list");
-  const manifest = JSON.parse((await get(new URL("manifest.json", folder), MAX_MANIFEST_BYTES)).toString("utf8")) as { version?: number; commit?: string; archives?: Record<string, { sha256?: string; bytes?: number }> };
+  const manifestUrl = new URL("manifest.json", folder);
+  const manifestResponse = await openResponse(manifestUrl, MAX_MANIFEST_BYTES);
+  const manifestBytes = await readResponseBytes(manifestResponse, MAX_MANIFEST_BYTES, manifestUrl.href).catch((cause: unknown) => {
+    throw offline(cause instanceof ResponseTooLargeError ? new Error(`${manifestUrl.href} is larger than expected`) : cause);
+  });
+  const manifest = JSON.parse(Buffer.from(manifestBytes).toString("utf8")) as { version?: number; commit?: string; archives?: Record<string, { sha256?: string; bytes?: number }> };
   const record = manifest.archives?.[key];
   if (manifest.version !== 1 || manifest.commit !== commit || !record || !/^[0-9a-f]{64}$/.test(record.sha256 ?? "") || !Number.isSafeInteger(record.bytes) || record.bytes! <= 0 || record.bytes! > MAX_ARCHIVE_BYTES)
     throw new EngineError("failed", `The examples download has no valid ${key} for this version of OhMyGame.`);
   progress(`Downloading ${key.split("/")[0]} (${(record.bytes! / 1_048_576).toFixed(1)} MB)`);
-  const archive = await get(new URL(`${record.sha256}.zip`, folder), record.bytes!);
-  if (archive.length !== record.bytes || createHash("sha256").update(archive).digest("hex") !== record.sha256) throw new EngineError("failed", `The download of ${key} doesn't match its SHA-256; nothing was kept.`);
+  const archiveDir = await createArchiveTempDir(home, "example-");
+  const archiveFile = path.join(archiveDir, `${record.sha256}.zip`);
   const staging = `${destination}.partial-${process.pid}`;
-  await rm(staging, { recursive: true, force: true });
-  await mkdir(staging, { recursive: true });
   try {
-    await unzip(archive, staging, { maxFiles: 20_000, maxBytes: 1024 * 1_048_576 });
+    const archiveUrl = new URL(`${record.sha256}.zip`, folder);
+    const response = await openResponse(archiveUrl, record.bytes!);
+    const hash = createHash("sha256");
+    let received = 0;
+    const verify = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        received += chunk.length;
+        if (received > record.bytes!) return done(offline(new Error(`${archiveUrl.href} is larger than expected`)));
+        hash.update(chunk);
+        done(null, chunk);
+      },
+    });
+    const source = response.body
+      ? Readable.fromWeb(response.body as import("node:stream/web").ReadableStream)
+      : Readable.from([Buffer.from(await response.arrayBuffer())], { objectMode: false });
+    try {
+      await pipeline(source, verify, createWriteStream(archiveFile, { flags: "wx", mode: 0o600 }));
+    } catch (cause) {
+      throw cause instanceof EngineError ? cause : offline(cause);
+    }
+    if (received !== record.bytes || hash.digest("hex") !== record.sha256)
+      throw new EngineError("failed", `The download of ${key} doesn't match its SHA-256; nothing was kept.`);
+    await rm(staging, { recursive: true, force: true });
+    await mkdir(staging, { recursive: true });
+    await unzipFile(archiveFile, staging, { maxFiles: 20_000, maxBytes: 1024 * 1_048_576 });
     await stat(path.join(staging, "index.html")).catch(() => {
       throw new EngineError("failed", `The ${key} download has no index.html.`);
     });
     await rename(staging, destination).catch(async (cause: NodeJS.ErrnoException) => {
-      // Another engine got there first.
-      if (cause.code !== "ENOTEMPTY" && cause.code !== "EEXIST") throw cause;
+      // Another engine got there first (Windows reports EPERM when renaming a folder onto an existing one).
+      const alreadyThere = cause.code === "EPERM" && (await stat(destination).then((found) => found.isDirectory(), () => false));
+      if (cause.code !== "ENOTEMPTY" && cause.code !== "EEXIST" && !alreadyThere) throw cause;
     });
   } finally {
+    await rm(archiveDir, { recursive: true, force: true });
     await rm(staging, { recursive: true, force: true });
   }
   // Older downloads aren't used again.
@@ -186,13 +228,17 @@ async function fetchExample(destination: string, base: string, commit: string, k
   return destination;
 }
 
-/** Copies the example into the empty folder `root`; a Vite game's built game goes into dist/. */
+/** Copies the example into the empty folder `root`; a built game's output goes into its build folder (defaulting to dist/). */
 export async function copyExample(home: string, base: string, example: Example, root: string, progress: (message: string) => void, fetcher?: typeof fetch): Promise<void> {
   const files = await exampleFolder(home, base, example.id, "files", progress, fetcher);
   const built = example.build ? await exampleFolder(home, base, example.id, "play", progress, fetcher) : undefined;
   if (!isExamplesUrl(base)) {
-    await startFrom(files, root, progress);
-    if (built) await cp(built, path.join(root, "dist"), { recursive: true });
+    await startFrom(files, root, progress, home);
+    if (built && !samePath(built, files)) {
+      const relOut = path.relative(files, built);
+      const targetOut = relOut && !relOut.startsWith("..") && !path.isAbsolute(relOut) ? path.join(root, relOut) : path.join(root, "dist");
+      await cp(built, targetOut, { recursive: true });
+    }
     return;
   }
   await mkdir(root, { recursive: true });
@@ -207,7 +253,8 @@ export async function copyExample(home: string, base: string, example: Example, 
  */
 export async function settleExample(example: Example, root: string): Promise<void> {
   if (!example.build) return;
+  const target = (await builtFolder(root))?.folder ?? path.join(root, "dist");
   const { files } = await projectFiles(root, Infinity);
   const newest = new Date(files.reduce((latest, file) => Math.max(latest, Date.parse(file.modifiedAt)), Date.now()));
-  await utimes(path.join(root, "dist", "index.html"), newest, newest).catch(() => {});
+  await utimes(path.join(target, "index.html"), newest, newest).catch(() => {});
 }

@@ -6,14 +6,16 @@ import { ConfirmRequired, type EngineClient } from "@omg/client";
 import qrcode from "qrcode-generator";
 import { type FormEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
-import { fileUrl } from "../engine.ts";
+import { engine, fileUrl } from "../engine.ts";
+import { formatBytes } from "../format.ts";
 import { copyText } from "../clipboard.ts";
 import { language, t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
 import { pathName } from "../paths.ts";
-import { Button, Dialog, DropdownMenu, Field, IconButton, Input, Switch, Textarea } from "../ui/index.ts";
+import { Check, ChevronRight, Copy, ExternalLink, Image, Pencil, Share2, Spinner, Upload, UsersGroupRounded, X } from "../icons.ts";
+import { Alert, Button, Dialog, DropdownMenu, Field, IconButton, Input, Select, Switch, Textarea } from "../ui/index.ts";
 import { SignInForm, useUser } from "./account.tsx";
+import { invalidateCommunityCache } from "./community.tsx";
 import { intoProject, MediaPicker } from "./media-picker.tsx";
 
 interface PackFile {
@@ -50,6 +52,13 @@ export interface PublishedGameUpdate {
   playUrl?: string;
 }
 
+interface ExistingShare {
+  id: string;
+  title: string;
+  url: string;
+  project?: string;
+}
+
 const MAX_SHARE_BYTES = 100 * 1024 * 1024;
 const message = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const code = (cause: unknown) => (cause as { body?: { code?: string } }).body?.code;
@@ -57,12 +66,6 @@ const isReservedError = (cause: unknown) => code(cause) === "invalid_input" && /
 const readable = (url: string) => url.replace(/^https?:\/\//, "");
 /** The cloud's rule for a page name. */
 const PAGE_NAME = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
-
-function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
 
 /** The title bar's button, before share.tsx has loaded: the same look, and a click opens it once it has. */
 export function ShareButton({ onClick }: { onClick?: () => void }) {
@@ -88,7 +91,6 @@ export function Share({ client, root, openAtFirst = false }: { client: EngineCli
   const exportWeb = () => {
     const link = document.createElement("a");
     link.href = `/v1/project-export?${new URLSearchParams({ root, web: "1" })}`;
-    link.download = `${pathName(root)}-web.zip`;
     link.click();
   };
   return (
@@ -115,7 +117,7 @@ export function PublishDialog({
   client,
   root,
   onClose,
-  expectedGameId,
+  targetGameId,
   initialEditing = false,
   initialTitle,
   initialDescription,
@@ -125,8 +127,8 @@ export function PublishDialog({
   client: EngineClient;
   root: string;
   onClose: () => void;
-  /** When updating from a Community game page/card, verify the project still targets that exact game. */
-  expectedGameId?: string;
+  /** When updating a specific Community game, target that exact game (even if this project isn't linked to it yet). */
+  targetGameId?: string;
   initialEditing?: boolean;
   initialTitle?: string;
   initialDescription?: string;
@@ -134,50 +136,106 @@ export function PublishDialog({
   onRenamed?: (renamed: { name: string; url: string }) => void;
 }) {
   const user = useUser();
+  const userId = user?.id;
+  const targetSelectId = useId();
   const [preview, setPreview] = useState<Preview>();
-  const [title, setTitle] = useState(initialTitle ?? "");
-  const [description, setDescription] = useState(initialDescription ?? "");
+  const [existingGames, setExistingGames] = useState<ExistingShare[]>([]);
+  const [selectedGameId, setSelectedGameId] = useState("");
+  const [switching, setSwitching] = useState(false);
+  // Optional draft overrides: untouched fields follow `preview`, while user edits survive background refreshes.
+  const [titleDraft, setTitleDraft] = useState<string | undefined>(initialTitle);
+  const [descriptionDraft, setDescriptionDraft] = useState<string | undefined>(initialDescription);
   // Changing a published game's details before publishing it again.
   const [editing, setEditing] = useState(initialEditing);
   const [published, setPublished] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
+  const lookSeq = useRef(0);
+  const busyRef = useRef(false);
+  busyRef.current = Boolean(busy);
+  const selectedGameIdRef = useRef(selectedGameId);
+  selectedGameIdRef.current = selectedGameId;
+  const prevUserId = useRef<string | undefined>(undefined);
+  const activeGameId = targetGameId || selectedGameId || undefined;
+  const title = titleDraft ?? preview?.title ?? "";
+  const description = descriptionDraft ?? preview?.description ?? "";
 
   // Without yes the engine only says what would go: nothing is built or uploaded.
-  const look = useCallback(async () => {
-    try {
-      await client.run("share", {});
-      setFailed("The engine shared without asking.");
-    } catch (cause) {
-      if (!(cause instanceof ConfirmRequired)) return void setFailed(message(cause));
-      const data = cause.confirm.data as Preview;
-      if (expectedGameId && data.gameId !== expectedGameId) {
-        setFailed(t("share.wrongGame"));
-        return;
+  const look = useCallback(
+    async (gameId?: string) => {
+      const seq = ++lookSeq.current;
+      try {
+        await client.run("share", gameId ? { game: gameId } : {});
+        if (seq === lookSeq.current) setFailed("The engine shared without asking.");
+      } catch (cause) {
+        if (seq !== lookSeq.current) return;
+        if (!(cause instanceof ConfirmRequired)) return void setFailed(message(cause));
+        const data = cause.confirm.data as Preview;
+        setFailed(undefined);
+        setPreview(data);
+        return data;
       }
-      setPreview(data);
-      return data;
-    }
-  }, [client, expectedGameId]);
+    },
+    [client],
+  );
   useEffect(() => {
-    if (!user) return;
-    void look().then((data) => {
-      if (!data) return;
-      if (initialTitle === undefined) setTitle(data.title);
-      if (initialDescription === undefined) setDescription(data.description ?? "");
+    if (!userId || busyRef.current) return;
+    const switchedAccount = prevUserId.current !== undefined && prevUserId.current !== userId;
+    prevUserId.current = userId;
+    if (switchedAccount) {
+      selectedGameIdRef.current = "";
+      setSelectedGameId("");
+      setExistingGames([]);
+    }
+    const nextTarget = switchedAccount ? targetGameId : (targetGameId || selectedGameIdRef.current || undefined);
+    let active = true;
+    void look(nextTarget).then((data) => {
+      if (!active || !data) return;
+      if (!nextTarget && !data.url) {
+        // Offer existing cloud games so a re-cloned, exported or rebuilt project can update one instead of duplicating it.
+        void engine
+          .run("shares", {})
+          .then((result) => {
+            if (!active) return;
+            setExistingGames((result.data as { shares: ExistingShare[] }).shares ?? []);
+          })
+          .catch(() => {});
+      }
     });
-  }, [user, look]);
+    return () => {
+      active = false;
+    };
+  }, [userId, look, targetGameId]);
+
+  const selectTarget = (nextId: string) => {
+    selectedGameIdRef.current = nextId;
+    setSelectedGameId(nextId);
+    setEditing(Boolean(nextId));
+    setSwitching(true);
+    setFailed(undefined);
+    const seq = lookSeq.current + 1;
+    void look(nextId || undefined).then((data) => {
+      if (lookSeq.current !== seq) return;
+      setSwitching(false);
+      if (!data) return;
+      setTitleDraft(undefined);
+      setDescriptionDraft(undefined);
+    });
+  };
 
   const publish = async (event: FormEvent) => {
     event.preventDefault();
     const typed = title.trim();
-    if (!typed || busy) return;
+    if (!typed || busy || switching) return;
     setBusy(t("share.sharing"));
     setFailed(undefined);
     try {
-      const { data } = await client.run("share", { title: typed, description: description.trim() }, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
+      const { data } = await client.run("share", { ...(activeGameId ? { game: activeGameId } : {}), title: typed, description: description.trim() }, { yes: true, wait: 0, onProgress: (job) => setBusy(job.progress?.message ?? t("share.sharing")) });
       const result = data as { gameId?: string; title: string; description: string; name?: string; url: string; playUrl?: string };
+      invalidateCommunityCache();
       setPreview((current) => current && { ...current, ...(result.gameId ? { gameId: result.gameId } : {}), title: result.title, description: result.description, ...(result.name ? { name: result.name } : {}), url: result.url, sharedAt: new Date().toISOString() });
+      setTitleDraft(undefined);
+      setDescriptionDraft(undefined);
       setEditing(false);
       setPublished(true);
       onPublished?.(result);
@@ -189,6 +247,8 @@ export function PublishDialog({
 
   const shown = preview?.url && !editing ? { ...preview, url: preview.url } : undefined;
   const heading = shown ? (published ? t("share.gamePublished") : t("share.publishedGame")) : preview?.url ? t("share.again") : t("share.publishGame");
+  const selectedExisting = selectedGameId ? existingGames.find((each) => each.id === selectedGameId) : undefined;
+  const targetReady = !selectedGameId || preview?.gameId === selectedGameId;
   const close = () => {
     if (!busy) onClose();
   };
@@ -196,9 +256,7 @@ export function PublishDialog({
   if (user === null)
     return (
       <Dialog open onClose={close} size="sm" className="publish-dialog" title={t("signIn.title")}>
-        <div className="share-sign-in">
-          <SignInForm />
-        </div>
+        <SignInForm />
       </Dialog>
     );
   if (!preview || user === undefined)
@@ -239,20 +297,70 @@ export function PublishDialog({
           <Button disabled={!!busy} onClick={close}>
             {t("common.close")}
           </Button>
-          <Button variant="primary" type="submit" form="publish-form" disabled={!!busy || !title.trim()} aria-busy={busy ? true : undefined} icon={busy ? <Spinner size="sm" aria-hidden="true" /> : <Upload size="sm" />}>
+          <Button variant="primary" type="submit" form="publish-form" disabled={!!busy || switching || !targetReady || !title.trim()} aria-busy={busy ? true : undefined} icon={busy ? <Spinner size="sm" aria-hidden="true" /> : <Upload size="sm" />}>
             {busy ? `${busy}…` : preview.url ? t("share.again") : t("share.button")}
           </Button>
         </>
       }
     >
       <form id="publish-form" className="publish-form" onSubmit={(event) => void publish(event)}>
-        <CoverField client={client} root={root} preview={preview} disabled={!!busy} onChanged={() => void look()} onFailed={(cause) => setFailed(message(cause))} />
-        <Field label={t("share.name")}>{(props) => <Input {...props} value={title} maxLength={200} disabled={!!busy} required onChange={(event) => setTitle(event.target.value)} />}</Field>
+        {!targetGameId && !published && existingGames.length > 0 ? (
+          <div className="publish-target-field">
+            <div className="publish-target-row">
+              <label className="publish-cover-label" htmlFor={targetSelectId}>
+                {t("share.target")}
+              </label>
+              <Select
+                id={targetSelectId}
+                size="sm"
+                label={t("share.target")}
+                value={selectedGameId}
+                disabled={!!busy || switching}
+                onChange={selectTarget}
+                options={[
+                  { value: "", label: t("share.targetNew") },
+                  ...existingGames.map((each) => ({
+                    value: each.id,
+                    label: each.title,
+                    description: each.project ? t("share.targetLinkedProject", { project: pathName(each.project) }) : readable(each.url),
+                  })),
+                ]}
+              />
+            </div>
+            {preview.url && selectedGameId ? (
+              <p className="publish-cover-status">
+                {selectedExisting?.project
+                  ? t("share.targetReplaceProject", { url: readable(preview.url), project: pathName(selectedExisting.project) })
+                  : t("share.targetUpdate", { url: readable(preview.url) })}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+        <CoverField client={client} root={root} preview={preview} disabled={!!busy || switching} onChanged={() => void look(activeGameId)} onFailed={(cause) => setFailed(message(cause))} />
+        <Field label={t("share.name")}>
+          {(props) => (
+            <Input
+              {...props}
+              value={title}
+              maxLength={200}
+              disabled={!!busy || switching}
+              required
+              onChange={(event) => setTitleDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && isComposing(event)) event.preventDefault();
+              }}
+            />
+          )}
+        </Field>
         <Field label={t("share.description")}>
-          {(props) => <Textarea {...props} value={description} maxLength={2000} disabled={!!busy} rows={4} placeholder={t("share.descriptionPlaceholder")} onChange={(event) => setDescription(event.target.value)} />}
+          {(props) => <Textarea {...props} value={description} maxLength={2000} disabled={!!busy || switching} rows={4} placeholder={t("share.descriptionPlaceholder")} onChange={(event) => setDescriptionDraft(event.target.value)} />}
         </Field>
         <PublishContentsReport preview={preview} />
-        {!preview.url ? <p className="publish-cover-status">{t("share.explain")}</p> : null}
+        {!preview.url ? (
+          <p className="publish-cover-status">{t("share.explain")}</p>
+        ) : targetGameId ? (
+          <p className="publish-cover-status">{t("share.targetUpdate", { url: readable(preview.url) })}</p>
+        ) : null}
         {preview.multiplayer && <p className="publish-cover-status">{t("share.rooms", { count: preview.multiplayer.maxClients })}</p>}
         {failed && (
           <p className="publish-error" role="alert">
@@ -297,7 +405,7 @@ function PublishContentsReport({ preview }: { preview: Preview }) {
       {entries.map((entry) => (
         <li key={entry.path}>
           <span title={entry.path}>{entry.path}</span>
-          <span>{size(entry.bytes)}</span>
+          <span>{formatBytes(entry.bytes)}</span>
         </li>
       ))}
     </ul>
@@ -306,7 +414,7 @@ function PublishContentsReport({ preview }: { preview: Preview }) {
     <div className="publish-contents">
       <div className="publish-contents-heading">
         {heading}
-        <span>{t(preview.files.length === 1 ? "share.oneFile" : "share.files", { count: preview.files.length, size: size(preview.bytes) })}</span>
+        <span>{t(preview.files.length === 1 ? "share.oneFile" : "share.files", { count: preview.files.length, size: formatBytes(preview.bytes) })}</span>
       </div>
       <div
         className={`publish-contents-meter${over ? " over" : ""}`}
@@ -315,12 +423,12 @@ function PublishContentsReport({ preview }: { preview: Preview }) {
         aria-valuemin={0}
         aria-valuemax={MAX_SHARE_BYTES}
         aria-valuenow={Math.min(preview.bytes, MAX_SHARE_BYTES)}
-        aria-valuetext={size(preview.bytes)}
+        aria-valuetext={formatBytes(preview.bytes)}
       >
         <span style={{ width: `${Math.min(100, (preview.bytes / MAX_SHARE_BYTES) * 100)}%` }} />
       </div>
       {preview.source === "build" ? <p className="publish-cover-status">{t("share.contentsFromBuild", { tool: preview.build ?? "" })}</p> : null}
-      {over ? <p className="publish-contents-notice">{t("share.contentsOverLimit", { limit: size(MAX_SHARE_BYTES) })}</p> : null}
+      {over ? <Alert tone="danger" title={t("share.contentsOverLimit", { limit: formatBytes(MAX_SHARE_BYTES) })} /> : null}
       {largest.length ? (
         <details className="publish-contents-details">
           <summary>
@@ -555,6 +663,7 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
     setFailed(undefined);
     try {
       const { data } = await client.run("share_name", { name }, { yes: true });
+      invalidateCommunityCache();
       onRenamed(data as { name: string; url: string });
     } catch (cause) {
       if (code(cause) === "conflict") setFailed(t("share.nameTaken"));
@@ -605,6 +714,10 @@ function PageName({ client, url, name: current, onCancel, onRenamed }: { client:
             setFailed(undefined);
           }}
           onKeyDown={(event) => {
+            if (event.key === "Enter" && isComposing(event)) {
+              event.preventDefault();
+              return;
+            }
             if (event.key !== "Escape" || isComposing(event)) return;
             event.preventDefault();
             event.stopPropagation();

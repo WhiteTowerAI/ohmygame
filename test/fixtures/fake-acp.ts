@@ -5,6 +5,7 @@
 // so a new process can resume one. What a turn does depends on words in the message:
 //   which model / what effort  says the session's model or thought level
 //   edit    reports an edit tool call on notes.txt, writes the file, then "Wrote it."
+//   tools   reports execute, other, search, fetch, and read tool calls with partial/empty updates, then "Done."
 //   run     asks permission to run `rm -rf build` (allow always, allow once, reject) and says what it was told
 //   slow    streams a line every 20 ms until session/cancel
 //   die     quits with an error
@@ -15,6 +16,7 @@
 // plan saying what it was told.
 // Anything else: "You said: <message>". FAKE_ACP_SIGNED_OUT makes session/new fail as a signed-out agent's does.
 // FAKE_ACP_HOLD_START=<file> makes session/new wait until that file is there.
+// FAKE_ACP_REQUIRE_MODEL_SET makes session/prompt fail until session/set_config_option has set the model at least once.
 // FAKE_ACP_LOG names a file each request's method and params go to, one JSON line each.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -41,6 +43,8 @@ interface Session {
   messages: string[];
 }
 const sessions = new Map<string, Session>();
+// The executor's model needs to be confirmed in each process, including after a session is resumed.
+const confirmedModels = new Set<string>();
 const save = (session: Session) => writeFileSync(path.join(state, `${session.id}.json`), JSON.stringify(session));
 function load(id: string): Session | undefined {
   const file = path.join(state, `${id}.json`);
@@ -62,7 +66,9 @@ function ask(method: string, params: Message): Promise<Message> {
 const configOptions = (session: Session) => [
   ...(process.env.FAKE_ACP_NO_MODES ? [] : [{ id: "mode", name: "Mode", category: "mode", type: "select", currentValue: session.mode, options: [{ value: "build", name: "Build" }, { value: "plan", name: "Plan" }] }]),
   { id: "model", name: "Model", category: "model", type: "select", currentValue: session.model, options: [{ value: "fake-fast", name: "Fake Fast", description: "Quick" }, { value: "fake-smart", name: "Fake Smart" }] },
-  { id: "effort", name: "Thinking", category: "thought_level", type: "select", currentValue: session.effort, options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] },
+  ...(process.env.FAKE_ACP_MODEL_LEVELS && session.model === "fake-fast"
+    ? []
+    : [{ id: "effort", name: "Thinking", category: "thought_level", type: "select", currentValue: session.effort, options: [{ value: "low", name: "Low" }, { value: "high", name: "High" }] }]),
 ];
 const commands = (sessionId: string) =>
   setTimeout(() => update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [{ name: "init", description: "Make AGENTS.md" }, { name: "review", description: "Review the changes", input: { hint: "what to review" } }] }), 20);
@@ -70,6 +76,7 @@ const commands = (sessionId: string) =>
 let cancelled: (() => void) | undefined;
 
 async function prompt(session: Session, blocks: Message[]): Promise<Message> {
+  if (process.env.FAKE_ACP_REQUIRE_MODEL_SET && !confirmedModels.has(session.id)) throw new Error("plan model not specified; you must specify a valid model");
   const texts = blocks.filter((block) => block.type === "text").map((block) => String(block.text));
   const told = texts.some((text) => text.startsWith("<instructions from OhMyGame>"));
   const text = texts.filter((each) => !each.startsWith("<instructions from OhMyGame>")).join("\n");
@@ -109,12 +116,108 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     });
     cancelled = undefined;
     return { stopReason: "cancelled" };
+  } else if (/tools/.test(asked)) {
+    update(id, { sessionUpdate: "tool_call", toolCallId: "c1", title: "python3 - <<'EOF'\nprint(1)\nEOF", kind: "execute", status: "in_progress", rawInput: { CommandLine: "python3 - <<'EOF'\nprint(1)\nEOF" } });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "c1", title: "", rawInput: {}, status: "completed", content: [{ type: "content", content: { type: "text", text: "1" } }] });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "c2", title: "npm test", kind: "execute", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o1", title: "Run custom helper", name: "custom_helper", kind: "other", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o1", title: "Run custom helper", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "t_steps", title: "Update steps", name: "update_steps", kind: "other", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "m1", title: "MCP Tool test_slow", kind: "execute", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "m2", title: "MCP Tool github:create_issue", kind: "execute", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o2", title: "Plan layout", kind: "think", status: "in_progress" });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "o2", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "o3", kind: "other", status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "s1", title: "Search", kind: "search", status: "in_progress", rawInput: { query: "playerSpeed" } });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "s1", locations: [], status: "completed" });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "f1", title: "Fetch docs", kind: "fetch", status: "completed", rawInput: { url: "https://example.com/docs" } });
+    update(id, { sessionUpdate: "tool_call", toolCallId: "r1", title: "Read main", kind: "read", status: "completed", rawInput: { file_path: path.join(session.cwd, "notes.txt") } });
+    say(id, "Done.");
   } else if (/edit/.test(asked)) {
     const file = path.join(session.cwd, "notes.txt");
     update(id, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Write notes.txt", kind: "edit", status: "in_progress", locations: [{ path: file }] });
     writeFileSync(file, "notes\n");
-    update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Write notes.txt", locations: [], status: "completed", content: [{ type: "diff", path: file, oldText: null, newText: "notes\n" }] });
     say(id, "Wrote it.");
+  } else if (/questions url/.test(asked)) {
+    const answer = await ask("elicitation/create", {
+      sessionId: id,
+      mode: "url",
+      message: "Sign in via browser",
+      url: "https://example.com/auth",
+    });
+    say(id, `Elicited: ${JSON.stringify(answer)}`);
+  } else if (/questions rich/.test(asked)) {
+    update(id, { sessionUpdate: "tool_call", toolCallId: "q_tool", title: "Ask user", name: "question", kind: "other", status: "in_progress" });
+    const answer = await ask("elicitation/create", {
+      sessionId: id,
+      mode: "form",
+      message: "Clarify build options.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          env: {
+            type: ["string", "null"],
+            title: "Target environment?",
+            enum: ["staging", "prod"],
+            enumNames: ["Staging", "Production"],
+          },
+          count: {
+            title: "How many levels?",
+            anyOf: [
+              {
+                type: "integer",
+                oneOf: [
+                  { const: 1, title: "One" },
+                  { const: 3, title: "Three" },
+                ],
+              },
+              { type: "null" },
+            ],
+          },
+          note: { type: ["string", "null"], title: "Extra note?" },
+        },
+      },
+    });
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: "q_tool", status: "completed" });
+    say(id, `Elicited: ${JSON.stringify(answer)}`);
+  } else if (/questions/.test(asked)) {
+    const answer = await ask("elicitation/create", {
+      sessionId: id,
+      mode: "form",
+      message: "The agent has a question.",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          q1: {
+            type: "string",
+            title: "Which art style?",
+            oneOf: [
+              { const: "1", title: "(Recommended) Pixel art" },
+              { const: "2", title: "Hand-drawn" },
+            ],
+          },
+          q1_other: { type: "string", title: "Other" },
+        },
+      },
+    });
+    say(id, `Elicited: ${JSON.stringify(answer)}`);
+  } else if (/mcp-omg/.test(asked)) {
+    const toolCall = { toolCallId: `omg-${session.messages.length}`, title: "MCP Tool test_slow", kind: "execute", status: "pending", rawInput: { ms: 0 } };
+    update(id, { sessionUpdate: "tool_call", ...toolCall });
+    const answer = await ask("session/request_permission", {
+      sessionId: id,
+      toolCall,
+      options: [
+        { optionId: "always", name: "Always allow", kind: "allow_always" },
+        { optionId: "once", name: "Allow", kind: "allow_once" },
+        { optionId: "reject", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    const outcome = answer.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
+    update(id, { sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId, status: "completed" });
+    say(id, `Told: ${outcome}`);
   } else if (/run/.test(asked)) {
     const toolCall = { toolCallId: `run-${session.messages.length}`, title: "Run rm -rf build", kind: "execute", status: "pending", rawInput: { command: "rm -rf build" } };
     update(id, { sessionUpdate: "tool_call", ...toolCall });
@@ -130,7 +233,12 @@ async function prompt(session: Session, blocks: Message[]): Promise<Message> {
     const outcome = answer.outcome?.outcome === "selected" ? answer.outcome.optionId : "cancelled";
     update(id, { sessionUpdate: "tool_call_update", toolCallId: toolCall.toolCallId, status: outcome === "reject" || outcome === "cancelled" ? "failed" : "completed" });
     say(id, `Told: ${outcome}`);
-  } else say(id, `You said: ${text}`);
+  } else {
+    const pictures = blocks
+      .filter((block) => block.type === "image")
+      .map((block) => `${String(block.mimeType)} ${Buffer.from(String(block.data ?? ""), "base64").length} B`);
+    say(id, `You said: ${text}${pictures.length ? ` (pictures: ${pictures.join(", ")})` : ""}`);
+  }
   return { stopReason: "end_turn", usage };
 }
 
@@ -140,7 +248,7 @@ async function handle(record: Message): Promise<Message> {
     case "initialize":
       return {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: false, promptCapabilities: { image: false }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {}, delete: {} } },
+        agentCapabilities: { loadSession: false, promptCapabilities: { image: Boolean(process.env.FAKE_ACP_IMAGES) }, mcpCapabilities: { http: true }, sessionCapabilities: { resume: {}, close: {}, delete: {} } },
         agentInfo: { name: "fake-acp", version: "1.2.3" },
         authMethods: [],
       };
@@ -148,10 +256,36 @@ async function handle(record: Message): Promise<Message> {
       if (process.env.FAKE_ACP_SIGNED_OUT) throw Object.assign(new Error("Authentication required"), { code: -32000 });
       const hold = process.env.FAKE_ACP_HOLD_START;
       while (hold && !existsSync(hold)) await new Promise((resolve) => setTimeout(resolve, 20));
-      const session: Session = { id: randomUUID(), cwd: params.cwd, model: "fake-fast", effort: "low", mode: "build", cost: 0, messages: [] };
+      const session: Session = { id: randomUUID(), cwd: params.cwd, model: process.env.FAKE_ACP_MODEL_LEVELS ? "fake-smart" : "fake-fast", effort: "low", mode: "build", cost: 0, messages: [] };
       sessions.set(session.id, session);
       save(session);
       commands(session.id);
+      if (process.env.FAKE_ACP_LEGACY_MODELS) {
+        return {
+          sessionId: session.id,
+          models: {
+            currentModelId: session.model,
+            availableModels: [
+              { modelId: "fake-fast", name: "Fake Fast", description: "Quick" },
+              { modelId: "fake-smart", name: "Fake Smart" },
+            ],
+          },
+        };
+      }
+      if (process.env.FAKE_ACP_MODEL_LEVELS) {
+        return {
+          sessionId: session.id,
+          configOptions: configOptions(session),
+          models: {
+            currentModelId: session.model,
+            availableModels: [
+              { modelId: "fake-fast", name: "Fake Fast" },
+              { modelId: "fake-smart-low", name: "Fake Smart Low" },
+              { modelId: "fake-smart-high", name: "Fake Smart High" },
+            ],
+          },
+        };
+      }
       return { sessionId: session.id, configOptions: configOptions(session) };
     }
     case "session/resume": {
@@ -163,17 +297,32 @@ async function handle(record: Message): Promise<Message> {
     }
     case "session/set_config_option": {
       const session = sessions.get(params.sessionId)!;
-      if (params.configId === "model") session.model = params.value;
-      else if (params.configId === "mode") session.mode = params.value;
-      else session.effort = params.value;
+      if (params.configId === "model") {
+        session.model = params.value;
+        confirmedModels.add(session.id);
+      } else if (params.configId === "mode") session.mode = params.value;
+      else {
+        if (process.env.FAKE_ACP_MODEL_LEVELS && session.model === "fake-fast") {
+          throw Object.assign(new Error("thought_level is not supported by fake-fast"), { code: -32602 });
+        }
+        session.effort = params.value;
+      }
       save(session);
       return { configOptions: configOptions(session) };
+    }
+    case "session/set_model": {
+      const session = sessions.get(params.sessionId)!;
+      session.model = params.modelId;
+      confirmedModels.add(session.id);
+      save(session);
+      return {};
     }
     case "session/prompt":
       return prompt(sessions.get(params.sessionId)!, params.prompt ?? []);
     case "session/delete":
     case "session/close":
       sessions.delete(params.sessionId);
+      confirmedModels.delete(params.sessionId);
       return {};
   }
   throw Object.assign(new Error(`No method ${record.method}`), { code: -32601 });

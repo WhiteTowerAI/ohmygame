@@ -12,9 +12,12 @@ plugins start, a local network address) and says how to fix what it lacks;
 keys taken out, to send with a problem report.
 
 From a checkout, `bun run dev` starts the engine on the source in a home of
-its own (`omg-dev` in the system temp folder, or `OMG_HOME`) and the web UI's
+its own (`~/.ohmygame-dev`, or `OMG_HOME`) and the web UI's
 dev server against it (`OMG_ENGINE_URL`), and opens the page signed in, with
-hot reload; `--desktop` opens it in the desktop shell, which shows the dev
+hot reload (`--no-browser` or `OMG_NO_BROWSER=1`, or non-interactive stdin,
+prints the address instead of opening a browser; `OMG_NO_BROWSER=1` also
+suppresses browser launches in `omg` calls against an already-running engine);
+`--desktop` opens it in the desktop shell, which shows the dev
 server (`OMG_DESKTOP_DEV_URL`) instead of the engine's page. Ctrl-C stops the
 services started by that launcher. If the home already has an engine, stop it
 or choose another `OMG_HOME` before starting a new dev session. Without the dev
@@ -23,41 +26,76 @@ changing the page.
 
 ## Packaging and installing
 
-`bun run package` builds one folder for this platform, and a `.tar.gz` of it,
+On macOS, `bun run package` builds a self-contained `OhMyGame.app` (with `omg`,
+Node, the bundled engine, web UI, and Pi inside the bundle), a drag-install
+`.dmg`, an `.app.tar.gz` update archive (plus `.sha256` and optional `.sig`),
+and `macos-update.json` in `dist/`. Open the DMG and drag `OhMyGame.app` to
+Applications or a writable APFS external drive; on launch it quietly links `omg`
+and `ohmygame` in `~/.local/bin`, and choosing **OhMyGame → Install omg
+Command…** (or the button in **Settings › External agents**) links them in
+`/usr/local/bin` so they are immediately available in any terminal.
+
+On Linux and Windows, `bun run package` builds one folder and a `.tar.gz` of it,
 in `dist/`: `bin/omg`, a copy of Node, the bundled engine and Pi, which need
-nothing else installed. It then tries the result in a temp home. Set
+nothing else installed. On Linux, `bin/omg` links statically with musl so it runs
+across older glibc distributions; install the host target once before packaging
+locally (`rustup target add x86_64-unknown-linux-musl` or
+`aarch64-unknown-linux-musl`). Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
+(a release includes the desktop shell on both macOS and Windows). Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
 `OMG_DEFAULT_GAMES_URL` while building to give the package defaults for the
-settings below.
+settings below. `bun run check:desktop` lints and builds the desktop shell and
+tries it in a temp home (not part of `bun run check`: Tauri's first build takes
+minutes).
 
-`bun run package --desktop` adds the desktop shell (`apps/desktop`, Tauri):
-`OhMyGame.app` on macOS, `bin\omg-desktop.exe` on Windows (a release
-has it on both). It runs `omg open` and shows the web UI in a window, with a
-menu bar or tray icon; closing the window keeps the icon, and the engine keeps
-running for agents and phones, while the hidden window's pages and game stop
-rendering. Opening the app again brings back the window already running on
-`~/.ohmygame` rather than a second one. `bun run check:desktop` lints and
-builds it and tries it in a temp home (not part of `bun run check`: Tauri's
-first build takes minutes).
+The desktop shell (`apps/desktop`, Tauri) runs `omg open` and shows the web UI
+in a window; closing the window hides it to the Dock on macOS (stopping hidden
+pages and games from rendering) and exits the shell on Windows and Linux, while
+the engine keeps running for agents and phones until idle. Opening the app again
+brings back the window already running on `~/.ohmygame` rather than a second one.
 
-`install.sh` installs a package for the current user (macOS, Linux) into
-`~/.local/share/omg`, links `omg` and `ohmygame` in `~/.local/bin` (and the
-app in `~/Applications`), and
-checks the download's SHA-256; `--uninstall` removes it and keeps
-`~/.ohmygame`. To try a local build without replacing your own install, give it
-folders of its own: `OMG_DOWNLOAD_URL=dist OMG_INSTALL_DIR=<temp>/omg
-OMG_BIN_DIR=<temp>/bin OMG_APPS_DIR=<temp>/Applications sh install.sh`. `omg update` later fetches a newer package from
-the same place (the `update.url` setting), checks it and swaps it in once no
-chat or generation is running, and the engine starts again with it
-(`--download` only fetches it). An installed engine looks once a day; `omg
-status` says when there is one, and the web UI shows an update button beside
-the account.
-On Windows, `install.ps1` does the same in PowerShell: the package goes to
-`%LOCALAPPDATA%\omg`, its `bin` onto your PATH and the desktop app into the
-Start menu as OhMyGame (`-Uninstall` removes them). Both first stop the engine
-and anything else running from the install, such as the desktop app in the tray;
-try a local build with `OMG_DOWNLOAD_URL` set to `dist`, and `OMG_INSTALL_DIR`,
+`install.sh` installs for the current user (macOS and Linux) without admin
+rights: on macOS it installs the self-contained `OhMyGame.app` into
+`~/Applications` (migrating any older `~/.local/share/omg` install) and links
+`omg` and `ohmygame` in `~/.local/bin`; on Linux it installs into
+`~/.local/share/omg` and links `omg` and `ohmygame` in `~/.local/bin`. It checks
+SHA-256 first, and `--uninstall` removes the install while keeping `~/.ohmygame`.
+To try a local build without replacing your own install, give it folders of its
+own: `OMG_DOWNLOAD_URL=dist OMG_INSTALL_DIR=<temp>/omg OMG_BIN_DIR=<temp>/bin
+OMG_APPS_DIR=<temp>/Applications sh install.sh`.
+
+On Windows, releases also ship a Tauri v2 NSIS installer
+(`OhMyGame-<version>-win-x64-setup.exe`, built by `node scripts/setup.ts` using
+Tauri's built-in NSIS bundler and `apps/desktop/nsis/hooks.nsh`). It installs
+per user (`%LOCALAPPDATA%\OhMyGame`, no administrator), bundles
+`ohmygame-desktop.exe` with `bin\omg.exe`, `bin\ohmygame.cmd`, and `lib\omg\`,
+adds `bin` to the user PATH, creates the `OhMyGame` Start menu shortcut (and
+optional desktop shortcut), registers in Settings > Apps with a standard
+`uninstall.exe`, and supports silent updates (`/S /UPDATE /NS /D=<dir>`).
+`install.ps1` remains alongside it for PowerShell and `#1472` migration
+(`%LOCALAPPDATA%\omg`, `-Uninstall` removes it). Both first stop the engine
+(`omg stop --no-start`) and anything else running from the install; try a local
+`install.ps1` build with `OMG_DOWNLOAD_URL` set to `dist`, and `OMG_INSTALL_DIR`,
 `OMG_START_MENU` and `OMG_KEEP_PATH=1` to keep it apart from your own install.
+
+`omg update`, the sidebar update pill, **Settings › About**, **Settings ›
+General › Auto-update**, and **OhMyGame → Check for Updates…** on macOS all use
+the same engine `update` command (reading the `update.url` setting, or the
+mirror first and GitHub Releases as a fallback). It checks every two hours
+while running (and on startup after a 30-minute cooldown), exposes check and
+progress phases through `omg status`, pins target versions with
+`--expected-version`, swaps in the new package once no chat or generation is
+running, and starts the engine again (`--download` only fetches it). Packaged
+builds also bundle `release-notes.json` (built from `CHANGELOG.md` and
+`CHANGELOG.zh-CN.md`), served offline to every frontend
+via `omg release notes` (`--since`, `--limit`, `--details`) and surfaced once
+per upgrade in the local web UI's What's New dialog. On macOS, updates stage and swap
+`OhMyGame.app` on its own volume (including APFS external drives), verify
+SHA-256, optional minisign signature with signed version binding, and
+`codesign --verify --deep --strict`, then relaunch the app from its original
+path. On Windows installer-managed copies, `omg update` downloads and verifies
+the new setup `.exe` and runs it silently to replace the package and restart the
+desktop app (if it was running) or the engine (for CLI/browser users).
 
 ## Releasing
 
@@ -97,8 +135,8 @@ Plain HTTP and JSON on 127.0.0.1, with a bearer token from
 | `GET /v1/files?root=&path=` | A file of a known project, for `<img>` |
 | `GET /v1/example-cover?id=` | An example game's cover, for the new-project dialog |
 | `PUT /v1/uploads` | Keeps a file the page sends (a game's ZIP) for `omg new --from`, which removes it |
-| `GET /v1/project-export?root=` | A known project as `omg export` packs it, for the page to download |
-| `GET /v1/browser-frames?project=` | The project's browser tab as JPEG frames (`multipart/x-mixed-replace`), for the Browser panel's `<img>`; the tab streams only while one is open |
+| `GET /v1/project-export?root=&...` / `POST /v1/project-export` | One or more known projects as `omg export` packs them (streaming directly on `GET`, or returning a one-time `?ticket=` download link on `POST` for batch export without renderer buffering) |
+| `GET /v1/browser-frames?project=` | The project's browser tab as JPEG frames, each after its length as a 4-byte big-endian number (`application/octet-stream`), which the Browser panel reads with `fetch` and stops by aborting; the tab streams only while one is open |
 | `GET /v1/doctor-bundle` | What `omg doctor --bundle` packs, for Settings to download |
 | `GET /v1/ui`, `PUT /v1/ui` | The pages' choices (language, appearance, sidebar, layouts), kept in `<home>/ui.json`; a PUT sets `{ values }` (null removes one) and sends `ui.changed`. Not on the network listener |
 | `POST /v1/login` | Trades `omg open`'s one-time code for the web UI's cookie |
@@ -121,9 +159,11 @@ the file; `OMG_KEYCHAIN=<path>` uses that macOS keychain file.
 
 ## Chats and agents
 
+When a generation tool returns a job ID, its chat item can include `generation` with the job ID, entry and any error. The tool stays in progress until that job settles, even if a shell pipeline already exited successfully. Immediate failures of in-chat `omg gen` calls include `error.jobId`, printed as `[job <id>]` in text. Standalone waits expose `step.waitForJobs` for grouping. A failed image relay request can include `error.provider` with the model, HTTP status and available error code, type and request ID. Expand the step to inspect or copy details, including associated waits. Older records without job IDs keep their recorded status.
+
 Chats with coding agents: `omg chat send "<message>"` talks
-to the project's latest chat; `omg chat list`, `omg chat show`, `stop` and
-`answer` do the rest. The engine runs the agent and puts what it says and
+to the project's latest chat; `omg chat list`, `omg chat show`, `omg chat export`,
+`stop` and `answer` do the rest. The engine runs the agent and puts what it says and
 does on the event stream (`chat.status`, `chat.item`, `chat.delta`); when it
 needs a yes, a `confirm` item waits for whichever frontend answers first
 (`chat_answer`). Chats are kept in the project's `.ohmygame/chats/`, left out
@@ -139,26 +179,35 @@ the built-in ones that work outside its terminal); a message starting with
 `/<name>` runs one, and `@<plugin>` or `@<Skill>` in a message tells the agent
 about that plugin's commands or to use that Skill. `--images <file>` (or a
 `data:` URL from a browser, up to 4, 5 MB each) sends pictures; they are kept
-in the chat's folder and the agent is told where. A turn that changes files
+in the chat's folder and the agent is told where. `--files` sends any other
+file the same way; a folder among them is not copied, and the agent is told
+where it is. A turn that changes files
 ends with a changes item: `omg chat diff [item] [file]` shows what it did, line
 by line, and `omg chat undo` / `redo` take it back or put it again.
 
 Claude Code (`--agent claude`, found on the PATH, in `~/.local/bin` or at
-`OMG_CLAUDE`) runs with your own settings and sign-in, in `acceptEdits` mode
-with `omg` allowed: it asks in the chat before other commands, and the engine
-asks there before anything an agent does from a chat spends credits or
-publishes, whatever flags it passes. Codex (`--agent codex`, or at
+`OMG_CLAUDE`) runs with your own settings and sign-in, in the chat's permission
+mode (`auto` by default) with `omg` allowed, while publishing still asks in the
+chat whatever flags it passes. Codex (`--agent codex`, or at
 `OMG_CODEX`) runs as `codex app-server` with your own settings, in the
-`workspace-write` sandbox with `on-request` approvals; its sandbox can't reach
+`workspace-write` sandbox (`on-request` approvals in `auto` and `accept-edits`, or
+`untrusted` in `ask`, and `never` in `bypass`); its sandbox can't reach
 the engine, so it gets `omg mcp` for this chat, and the same questions come
 to the chat. An agent can't answer a chat's questions. Answering `always`
 holds for the rest of the chat, kept with it, whichever agent asks again: the
 same command or edit, or the same command spending. The chat answers those
 from then on, and agents are only told yes once, so nothing is written into
-their own settings. Publishing asks every time. `omg chat auto on` (the
-chat's + menu, or the `chat.auto` setting for new chats) answers the agent's
-questions and spending yes without asking, whichever agent it is; publishing
-still asks.
+their own settings. Publishing asks every time unless in `bypass`. New chats
+start in `auto` by default (configurable via `chat.permission` or `chat.auto`,
+and switchable per chat with `omg chat mode` or the composer mode selector):
+`auto` answers the agent's questions and spending yes without asking, whichever
+agent it is; publishing still asks.
+
+On Windows, the engine warms and refreshes the registry PATH in the
+background (on discovery/diagnostics or lookup misses) so newly installed
+agents and plugin tools are found without restarting the engine. Child
+processes using the inherited PATH also receive the new directories,
+including when a command wrapper launches a second program.
 
 Pi (`--agent pi`) comes with OhMyGame and runs as `pi --mode rpc` with its
 settings, models and sessions in the engine's `pi/` folder, not your own
@@ -170,9 +219,9 @@ stopping it. Pi already has OhMyGame's Skill; it needs a key for a model
 provider. `OMG_PI` points at another `pi`.
 
 Other agents come from plugins that declare them and speak ACP (the Agent
-Client Protocol): Antigravity (`--agent antigravity`), OpenCode (`--agent opencode`),
-CodeBuddy Code (`--agent codebuddy`) and Command Code (`--agent command-code`)
-come with OhMyGame and run once their
+Client Protocol): Antigravity (`--agent antigravity`) and OpenCode (`--agent opencode`)
+come with OhMyGame, and CodeBuddy Code (`--agent codebuddy`) and Command Code
+(`--agent command-code`) install from Plugins › Discover. Each runs once its
 program is installed and signed in; `omg chat agents` says how. Each runs with your
 own settings and sign-in, gets `omg mcp` and your MCP servers for the chat, and
 asks in the chat before steps that change things. Their models, thinking
@@ -197,26 +246,36 @@ Pi's models, taking the models it lists when none are named; an image one
 ## Canvas
 
 The canvas keeps the old app's files in `.ohmygame/canvas/`, apart from the
-game's own. `omg canvas read` summarizes the canvas, `omg canvas
-edit` changes boards, `omg canvas boards` adds, renames, moves and removes
-them, `omg canvas gen` runs nodes, `omg canvas documents` and `omg canvas
-document` read and change its documents and the main design document agents
-follow, and `omg gen image` puts what it makes on a board. `omg canvas board` gives a frontend one board whole
-(nodes, lines, the files they made, each node's latest run), and from then on
-`canvas.changed` says when the project's canvas files change, whoever changed
-them.
+game's own. `omg canvas read` summarizes the canvas, `omg canvas edit` changes
+boards, `omg canvas boards` adds, renames, moves and removes them, `omg canvas
+import` turns files into typed nodes, `omg canvas gen` runs media nodes in
+dependency order, `omg project design` sets the main Markdown design document
+agents follow (referenced directly by canvas `document` nodes), and `omg gen`
+puts what it makes on a board. `omg canvas board` gives a frontend one board
+whole (nodes, lines, the files they made, each node's latest run), and from
+then on `canvas.changed` says when the project's canvas files change, whoever
+changed them.
 
 ## Browser
 
-The engine runs one headless Chrome (the one playtests find) with its sign-ins
-and cookies in `<home>/browser`, shared by every project, and one tab for each
-project. `omg browser open` opens a page or searches, `omg browser look` reads
-it as an accessibility snapshot whose refs `omg browser act` clicks and types
-into. Downloads go to the system's Downloads folder (`OMG_DOWNLOADS`), and
-the click that started one says where. The Browser panel shows the same tab
-through `/v1/browser-frames` and sends the person's input with `browser_input`;
-`browser.changed` says when the tab opens, goes somewhere or closes. `omg
-browser clear` forgets every sign-in. The tab closes after 10 minutes unused.
+The engine runs one headless Chrome (the one playtests find, with Chromium's
+sandbox enabled where the host supports it) with its sign-ins and cookies in
+`<home>/browser`, shared by every project, and one tab for each project.
+`omg browser open` opens a page (and can bring the Browser panel to the front
+with `--show`), `omg browser look` observes it (including bounded screenshots,
+crops, or multi-frame contact sheets), and `omg browser act` clicks, types,
+scrolls, and navigates by ref while refusing password fields. All three share
+`--snapshot full|compact|none`, `--screenshot`, `--save-as`, `--max-width`,
+`--clip video|x,y,w,h`, and `--ready auto|dom`; `omg mcp` returns verified
+screenshots inline as MCP image blocks alongside their file paths. Downloads go
+to the system's Downloads folder (`OMG_DOWNLOADS`) for human/CLI calls, and to
+`.ohmygame/browser/downloads/` inside an agent chat so sandboxed agents can
+read them (`.ohmygame/browser/` is excluded from project exports). The Browser
+panel shows an open tab through `/v1/browser-frames` (dropping immediately when
+a paired LAN device is revoked) and sends coalesced user input with
+`browser_input`; `browser.changed` reports tab state and `show` requests.
+`omg browser clear --yes` forgets every sign-in (previewing first without
+`--yes`). The browser closes after 10 idle minutes.
 
 ## Exit codes
 

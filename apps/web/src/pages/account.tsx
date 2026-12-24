@@ -3,12 +3,14 @@
 // to the computer's 127.0.0.1.
 import { type FormEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import mark from "../brand/mark.svg";
-import { engine, isLocal } from "../engine.ts";
+import { useCopied } from "../clipboard.ts";
+import { engine, isLocal, onNewEvents, onResync } from "../engine.ts";
 import { navigate } from "../app.tsx";
 import { t } from "../i18n.ts";
-import { Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound, X } from "../icons.ts";
+import { setTelemetryAccount } from "../telemetry.ts";
+import { Check, Copy, ExternalLink, Gamepad2, InfoCircle, LogIn, Settings, Spinner, UserRound } from "../icons.ts";
 import { shortcut } from "../command-menu.tsx";
-import { Avatar, Button, DropdownMenu, Field, IconButton, Input, type MenuEntry, Separator, useModal } from "../ui/index.ts";
+import { Avatar, Button, Dialog, DropdownMenu, Field, Input, type MenuEntry, Separator } from "../ui/index.ts";
 
 export interface User {
   id: string;
@@ -17,26 +19,65 @@ export interface User {
   avatarUrl?: string;
 }
 
+export function sameUser(a: User | null | undefined, b: User | null | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.email === b.email && a.name === b.name && a.avatarUrl === b.avatarUrl;
+}
+
 /** Signed in or not; undefined until the engine has said. */
 let known: User | null | undefined;
+let userVersion = 0;
+let refreshingUser: Promise<void> | undefined;
 const listeners = new Set<(user: User | null) => void>();
 
 function publishUser(user: User | null): void {
+  userVersion++;
+  refreshingUser = undefined;
+  if (user) recentEmailOtp = undefined;
+  if (known !== undefined && sameUser(known, user)) return;
   known = user;
+  setTelemetryAccount(user?.id ?? null);
   for (const listener of listeners) listener(known);
 }
 
-async function refreshUser(): Promise<void> {
-  const data = (await engine.run("account_whoami", {}).catch(() => undefined))?.data as { signedIn: boolean; user?: User } | undefined;
-  if (!data) return;
-  publishUser(data.user ?? null);
+function refreshUser(force = false): Promise<void> {
+  if (force) {
+    userVersion++;
+    refreshingUser = undefined;
+  }
+  if (!refreshingUser) {
+    const version = userVersion;
+    const pending = engine
+      .run("account_whoami", {})
+      .then(
+        (result) => {
+          if (version !== userVersion) return;
+          const data = result.data as { signedIn: boolean; user?: User } | undefined;
+          if (data) publishUser(data.user ?? null);
+        },
+        () => {
+          // On initial failure, resolve to signed-out so Account does not stay blank forever.
+          if (version === userVersion && known === undefined) publishUser(null);
+        },
+      )
+      .finally(() => {
+        if (refreshingUser === pending) refreshingUser = undefined;
+      });
+    refreshingUser = pending;
+  }
+  return refreshingUser;
 }
+
+const onWindowFocus = () => void refreshUser();
+let stopAccountEvents: (() => void) | undefined;
+let stopAccountResync: (() => void) | undefined;
 
 /** Renames the signed-in account's display name via `omg account rename` and broadcasts it everywhere. */
 export async function renameAccount(name: string): Promise<User> {
   const data = (await engine.run("account_rename", { name })).data as { user?: User };
   if (data.user?.id && (!known || known.id === data.user.id)) publishUser(data.user);
-  else await refreshUser();
+  else await refreshUser(true);
   return data.user!;
 }
 
@@ -44,14 +85,29 @@ export function useUser(): User | null | undefined {
   const [user, setUser] = useState(known);
   useEffect(() => {
     listeners.add(setUser);
+    // Ref-count the shared focus, SSE, and resync listeners so unmounting one consumer never drops them for the rest.
+    if (listeners.size === 1) {
+      addEventListener("focus", onWindowFocus);
+      stopAccountEvents = onNewEvents((event) => {
+        if (event.type !== "account.changed") return;
+        const data = event.data as { signedIn?: boolean; user?: User } | undefined;
+        if (data && "signedIn" in data) publishUser(data.user ?? null);
+        else void refreshUser(true);
+      });
+      stopAccountResync = onResync(() => void refreshUser(true));
+    }
     // Another component may have asked between this one's render and now.
     if (known === undefined) void refreshUser();
     else setUser(known);
-    // Signed in or out from the command line meanwhile.
-    addEventListener("focus", refreshUser);
     return () => {
       listeners.delete(setUser);
-      removeEventListener("focus", refreshUser);
+      if (listeners.size === 0) {
+        removeEventListener("focus", onWindowFocus);
+        stopAccountEvents?.();
+        stopAccountEvents = undefined;
+        stopAccountResync?.();
+        stopAccountResync = undefined;
+      }
     };
   }, []);
   return user;
@@ -90,10 +146,10 @@ export function SignInHost() {
 /** Signs out here, and everywhere the page shows who is signed in. */
 export async function signOut(): Promise<void> {
   await engine.run("account_logout", {}).catch(() => {});
-  await refreshUser();
+  await refreshUser(true);
 }
 
-export function AccountMenu({ avatarSize }: { avatarSize: number }) {
+export function AccountMenu({ avatarSize, iconOnly = false }: { avatarSize: number; iconOnly?: boolean }) {
   const user = useUser();
   const name = user ? (user.name ?? user.email ?? t("account.you")) : user === undefined ? t("sidebar.loadingAccount") : t("sidebar.signIn");
   const face = (
@@ -107,7 +163,7 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
           <UserRound size="md" />
         </span>
       )}
-      <span className="sidebar-item-label">
+      <span className="sidebar-item-label" title={iconOnly ? undefined : name}>
         <strong>{name}</strong>
       </span>
     </>
@@ -130,7 +186,7 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
       placement="top-start"
       items={items}
       trigger={(props) => (
-        <button type="button" {...props} className="sidebar-account" aria-label={name} title={user?.email ?? name} disabled={user === undefined}>
+        <button type="button" {...props} className="sidebar-account" aria-label={name} title={iconOnly ? name : undefined} disabled={user === undefined}>
           {face}
         </button>
       )}
@@ -140,45 +196,41 @@ export function AccountMenu({ avatarSize }: { avatarSize: number }) {
 
 /** OhMyGame's sign-in dialog (sign-in-dialog.tsx), asking the engine instead of the app. */
 function SignInDialog({ onClose }: { onClose: () => void }) {
-  // As every dialog: focus goes in, Tab stays inside, Escape closes, and focus goes back to what opened it.
-  const panel = useModal(true, onClose);
   return (
-    <div
-      className="ui-backdrop"
-      onPointerDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
+    <Dialog
+      open
+      onClose={onClose}
+      size="sm"
+      className="sign-in-dialog"
+      title={
+        <span className="sign-in-heading">
+          <img src={mark} alt="" />
+          <span>{t("signIn.title")}</span>
+        </span>
+      }
     >
-      <div ref={panel} tabIndex={-1} className="ui-dialog ui-dialog-sm sign-in-dialog" role="dialog" aria-modal="true" aria-labelledby="sign-in-title">
-        <div className="ui-dialog-head">
-          <div className="sign-in-heading">
-            <img src={mark} alt="" />
-            <h2 id="sign-in-title" className="ui-dialog-title">
-              {t("signIn.title")}
-            </h2>
-          </div>
-          <IconButton size="sm" label={t("signIn.close")} className="ui-dialog-close" onClick={onClose}>
-            <X size="md" />
-          </IconButton>
-        </div>
-        <SignInForm />
-      </div>
-    </div>
+      <SignInForm />
+    </Dialog>
   );
 }
 
 /** Supabase lets an email address ask for a new code once a minute by default. */
 const EMAIL_RESEND_SECONDS = 60;
+/** Remembered across closing and reopening the dialog so checking email does not trap the user in a 429 cooldown. */
+let recentEmailOtp: { email: string; until: number; active: boolean } | undefined;
 
 export function SignInForm() {
-  const [email, setEmail] = useState("");
-  const [sentTo, setSentTo] = useState<string>();
+  const initialOtp = recentEmailOtp?.active ? recentEmailOtp : undefined;
+  const [email, setEmail] = useState(() => initialOtp?.email ?? "");
+  const [sentTo, setSentTo] = useState<string | undefined>(() => initialOtp?.email);
   const [code, setCode] = useState("");
-  const [resendSeconds, setResendSeconds] = useState(0);
+  const [resendSeconds, setResendSeconds] = useState(() => (initialOtp ? Math.max(0, Math.ceil((initialOtp.until - Date.now()) / 1000)) : 0));
   const [busy, setBusy] = useState<string>();
   const [failed, setFailed] = useState<string>();
+  const [fallbackUrl, setFallbackUrl] = useState<string>();
   const waiting = useRef<AbortController>(undefined);
   const job = useRef<string>(undefined);
+  const { copied, copy } = useCopied();
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
@@ -186,39 +238,70 @@ export function SignInForm() {
     return () => clearTimeout(timer);
   }, [resendSeconds]);
 
-  // Closing the dialog stops waiting for the browser.
-  useEffect(() => () => stopWaiting(), []);
-  const stopWaiting = () => {
+  const stopWaiting = (cancelJob = true) => {
     waiting.current?.abort();
     waiting.current = undefined;
-    if (job.current) void engine.cancel(job.current).catch(() => {});
+    if (cancelJob && job.current) void engine.cancel(job.current).catch(() => {});
     job.current = undefined;
+    setFallbackUrl(undefined);
   };
+  // Closing the dialog stops waiting for the browser, without cancelling an already-completed sign-in's profile sync.
+  useEffect(() => () => stopWaiting(!known), []);
 
-  const attempt = async (what: string, work: () => Promise<unknown>) => {
+  const attempt = async (what: string, work: (signal: AbortSignal) => Promise<unknown>) => {
+    const controller = new AbortController();
+    waiting.current = controller;
     setBusy(what);
     setFailed(undefined);
+    setFallbackUrl(undefined);
     try {
-      await work();
+      await work(controller.signal);
     } catch (cause) {
       // Cancelled here: nothing went wrong.
       if (!(cause instanceof DOMException && cause.name === "AbortError") && (cause as { body?: { code?: string } }).body?.code !== "cancelled") setFailed(message(cause));
     }
+    if (waiting.current === controller) waiting.current = undefined;
     setBusy(undefined);
+    setFallbackUrl(undefined);
   };
 
   const withBrowser = (provider: "github" | "google") =>
-    attempt(provider, async () => {
-      waiting.current = new AbortController();
-      // Answered at once with the running job, so it can be cancelled.
-      await engine.run("account_login", { with: provider }, { wait: 0, signal: waiting.current.signal, onProgress: (running) => (job.current = running.id) });
+    attempt(provider, async (signal) => {
+      // Answered at once with the running job, so it can be cancelled; surface the authorize link if browser launch failed.
+      await engine.run(
+        "account_login",
+        { with: provider },
+        {
+          wait: 0,
+          signal,
+          onProgress: (running) => {
+            job.current = running.id;
+            const match = /https?:\/\/\S+/.exec(running.progress?.message ?? "");
+            if (match) setFallbackUrl(match[0]);
+          },
+        },
+      );
       job.current = undefined;
-      await refreshUser();
+      await refreshUser(true);
     });
 
   const sendCode = (to: string) =>
-    attempt("email", async () => {
-      await engine.run("account_login", { with: to });
+    attempt("email", async (signal) => {
+      try {
+        await engine.run("account_login", { with: to }, { signal });
+      } catch (cause) {
+        const body = (cause as { body?: { code?: string; message?: string } }).body;
+        if (sentTo && body?.code === "unavailable" && body.message) {
+          const wait = /(?:in|after)\s+(\d+)\s*s(?:econds?)?/i.exec(body.message);
+          const seconds = wait ? Math.min(300, Math.max(1, Number(wait[1]))) : 0;
+          if (seconds > 0) {
+            recentEmailOtp = { email: to, until: Date.now() + seconds * 1000, active: true };
+            setResendSeconds(seconds);
+          }
+        }
+        throw cause;
+      }
+      recentEmailOtp = { email: to, until: Date.now() + EMAIL_RESEND_SECONDS * 1000, active: true };
       setSentTo(to);
       setCode("");
       setResendSeconds(EMAIL_RESEND_SECONDS);
@@ -226,13 +309,22 @@ export function SignInForm() {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
+    if (busy) return;
     if (sentTo)
-      void attempt("code", async () => {
-        await engine.run("account_login", { with: sentTo, code: code.trim() });
-        await refreshUser();
+      void attempt("code", async (signal) => {
+        await engine.run("account_login", { with: sentTo, code: code.trim() }, { signal });
+        await refreshUser(true);
       });
     else {
       const to = email.trim();
+      const recent = recentEmailOtp;
+      if (recent && recent.email.toLowerCase() === to.toLowerCase() && recent.until > Date.now()) {
+        recent.active = true;
+        setSentTo(to);
+        setFailed(undefined);
+        setResendSeconds(Math.max(1, Math.ceil((recent.until - Date.now()) / 1000)));
+        return;
+      }
       void sendCode(to);
     }
   };
@@ -259,12 +351,12 @@ export function SignInForm() {
       <form className="sign-in-email" onSubmit={submit}>
         {sentTo ? (
           <>
-            <p className="sign-in-status" role="status">
+            <p className="sign-in-status" role={pending ? undefined : "status"}>
               {t("signIn.codeSent", { email: sentTo })}
             </p>
             <Field label={t("signIn.code")}>
               {(field) => (
-                <Input {...field} autoFocus value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} inputMode="numeric" autoComplete="one-time-code" disabled={!!busy} />
+                <Input {...field} autoFocus maxLength={12} value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} inputMode="numeric" autoComplete="one-time-code" disabled={!!busy} />
               )}
             </Field>
             <Button variant="primary" type="submit" className="sign-in-submit" disabled={!!busy || code.length < 4} icon={busy === "code" ? <Spinner size="md" aria-hidden="true" /> : undefined}>
@@ -274,7 +366,18 @@ export function SignInForm() {
               <Button variant="ghost" size="sm" disabled={!!busy || resendSeconds > 0} onClick={() => void sendCode(sentTo)}>
                 {resendSeconds > 0 ? t("signIn.resendIn", { seconds: resendSeconds }) : t("signIn.resendCode")}
               </Button>
-              <Button variant="ghost" size="sm" disabled={!!busy} onClick={() => (setSentTo(undefined), setCode(""), setResendSeconds(0), setFailed(undefined))}>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={!!busy}
+                onClick={() => {
+                  if (recentEmailOtp) recentEmailOtp.active = false;
+                  setSentTo(undefined);
+                  setCode("");
+                  setResendSeconds(0);
+                  setFailed(undefined);
+                }}
+              >
                 {t("signIn.changeEmail")}
               </Button>
             </div>
@@ -297,12 +400,27 @@ export function SignInForm() {
           {failed}
         </p>
       ) : pending ? (
-        <p className="sign-in-status" role="status">
-          {t("signIn.completeInBrowser", { provider: pending === "google" ? "Google" : "GitHub" })}{" "}
-          <Button variant="ghost" size="sm" onClick={stopWaiting}>
-            {t("common.cancel")}
-          </Button>
-        </p>
+        <div className="sign-in-pending">
+          <p className="sign-in-status" role="status">
+            {t("signIn.completeInBrowser", { provider: pending === "google" ? "Google" : "GitHub" })}
+          </p>
+          <div className="sign-in-pending-actions">
+            {fallbackUrl ? (
+              <>
+                <a className="ui-button ui-button-secondary ui-button-sm" href={fallbackUrl} target="_blank" rel="noreferrer">
+                  <ExternalLink size="sm" />
+                  <span>{t("settings.providerOpenBrowser")}</span>
+                </a>
+                <Button variant="ghost" size="sm" icon={copied ? <Check size="sm" /> : <Copy size="sm" />} onClick={() => void copy(fallbackUrl)}>
+                  {copied ? t("common.copied") : t("common.copyLink")}
+                </Button>
+              </>
+            ) : null}
+            <Button variant="ghost" size="sm" onClick={() => stopWaiting(true)}>
+              {t("common.cancel")}
+            </Button>
+          </div>
+        </div>
       ) : null}
     </div>
   );

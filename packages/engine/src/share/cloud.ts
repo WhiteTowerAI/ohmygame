@@ -3,7 +3,7 @@
 // with the engine's account; nothing here changes the cloud.
 import { randomUUID } from "node:crypto";
 import { openAsBlob } from "node:fs";
-import type { AccountAccess } from "../account/module.ts";
+import { fetchWithTokenRetry, withAbort, type AccountAccess } from "../account/module.ts";
 import type { Config } from "../core/config.ts";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
@@ -56,6 +56,8 @@ export interface CommunityGame {
   id: string;
   title: string;
   description?: string;
+  /** The end of its page's address, `<site>/g/<name>`; older clouds leave it out. */
+  name?: string;
   playUrl: string;
   pageUrl?: string;
   coverUrl?: string;
@@ -68,16 +70,27 @@ export interface CommunityGame {
 }
 
 const UPLOAD_TIMEOUT_MS = 10 * 60_000;
+/** How long `GET /v1/community/games` results stay cached in memory per cloud + account. */
+const COMMUNITY_CACHE_TTL_MS = 5 * 60_000;
 
 export class Cloud {
   readonly #config: Config;
   readonly #account: AccountAccess;
   readonly #fetch: typeof fetch;
+  #communityCache?: { at: number; for: string; limit: number | undefined; games: CommunityGame[] };
+  #communityCacheVersion = 0;
+  readonly #communityInFlight = new Map<string, Promise<CommunityGame[]>>();
 
   constructor(config: Config, account: AccountAccess, fetcher: typeof fetch = netFetch) {
     this.#config = config;
     this.#account = account;
     this.#fetch = fetcher;
+  }
+
+  /** Drops cached community game lists (called after mutating publish/like/comment requests). */
+  clearCommunityCache(): void {
+    this.#communityCache = undefined;
+    this.#communityCacheVersion += 1;
   }
 
   /** The cloud's address; throws when there is none. */
@@ -88,8 +101,43 @@ export class Cloud {
   }
 
   /** The community's games, newest listed first (all of them without a limit), with their counts; anyone may look. */
-  community(limit: number | undefined, signal?: AbortSignal): Promise<CommunityGame[]> {
-    return this.#request(`/v1/community/games?metrics=true${limit ? `&limit=${limit}` : ""}`, { signal, anonymous: true });
+  async community(limit: number | undefined, signal?: AbortSignal, options: { fresh?: boolean } = {}): Promise<CommunityGame[]> {
+    const scope = `${this.url()}\0${this.#account.user()?.id ?? ""}`;
+    const cached = this.#communityCache;
+    if (!options.fresh && cached && cached.for === scope && Date.now() - cached.at < COMMUNITY_CACHE_TTL_MS) {
+      const hasAll = cached.limit === undefined || cached.games.length < cached.limit;
+      if (hasAll || (limit !== undefined && cached.limit !== undefined && cached.limit >= limit)) {
+        return limit === undefined ? [...cached.games] : cached.games.slice(0, limit);
+      }
+    }
+    const flightKey = `${scope}\0${limit ?? "all"}`;
+    let pending = options.fresh ? undefined : this.#communityInFlight.get(flightKey);
+    if (!pending) {
+      const version = this.#communityCacheVersion;
+      const started = this.#request<CommunityGame[]>(`/v1/community/games?metrics=true${limit ? `&limit=${limit}` : ""}`, { anonymous: true }).then((result) => {
+        const list = Array.isArray(result) ? result : [];
+        if (this.#communityCacheVersion === version) {
+          const current = this.#communityCache;
+          const currentFresh = Boolean(current && current.for === scope && Date.now() - current.at < COMMUNITY_CACHE_TTL_MS);
+          const currentCoversMore =
+            currentFresh &&
+            !options.fresh &&
+            current &&
+            limit !== undefined &&
+            (current.limit === undefined || (current.limit !== undefined && current.limit > limit));
+          if (!currentCoversMore) {
+            this.#communityCache = { at: Date.now(), for: scope, limit, games: list };
+          }
+        }
+        return list;
+      }).finally(() => {
+        if (this.#communityInFlight.get(flightKey) === started) this.#communityInFlight.delete(flightKey);
+      });
+      this.#communityInFlight.set(flightKey, started);
+      pending = started;
+    }
+    const games = await withAbort(pending, signal);
+    return [...games];
   }
 
   /** A maker's listed games. */
@@ -167,18 +215,19 @@ export class Cloud {
 
   /** Uploads a zip as the game's new version; the same zip again is answered with the same deployment. */
   deploy(gameId: string, zip: { file: string; bytes: number; sha256: string }, signal?: AbortSignal): Promise<{ game: CloudGame; deployment: CloudDeployment }> {
-    return (async () => {
-      const form = new FormData();
-      form.set("metadata", JSON.stringify({ artifactSha256: zip.sha256, artifactBytes: zip.bytes }));
-      form.set("artifact", await openAsBlob(zip.file, { type: "application/zip" }), "game.zip");
-      return this.#request<{ game: CloudGame; deployment: CloudDeployment }>(`/v1/games/${encodeURIComponent(gameId)}/deployments`, {
-        method: "POST",
-        body: form,
-        idempotencyKey: `deploy-${gameId}-${zip.sha256}`,
-        signal,
-        timeoutMs: UPLOAD_TIMEOUT_MS,
-      });
-    })();
+    const metadata = JSON.stringify({ artifactSha256: zip.sha256, artifactBytes: zip.bytes });
+    return this.#request<{ game: CloudGame; deployment: CloudDeployment }>(`/v1/games/${encodeURIComponent(gameId)}/deployments`, {
+      method: "POST",
+      body: async () => {
+        const form = new FormData();
+        form.set("metadata", metadata);
+        form.set("artifact", await openAsBlob(zip.file, { type: "application/zip" }), "game.zip");
+        return form;
+      },
+      idempotencyKey: `deploy-${gameId}-${zip.sha256}`,
+      signal,
+      timeoutMs: UPLOAD_TIMEOUT_MS,
+    });
   }
 
   async setListing(id: string, status: "listed" | "unlisted", signal?: AbortSignal): Promise<void> {
@@ -190,25 +239,56 @@ export class Cloud {
   }
 
   /** `anonymous`: the cloud answers without a sign-in, so one is sent only when there is one. */
-  async #request<T>(pathname: string, options: { method?: string; json?: unknown; body?: FormData; idempotencyKey?: string; signal?: AbortSignal | undefined; timeoutMs?: number; anonymous?: boolean } = {}): Promise<T> {
+  async #request<T>(pathname: string, options: { method?: string; json?: unknown; body?: FormData | (() => Promise<FormData>); idempotencyKey?: string; signal?: AbortSignal | undefined; timeoutMs?: number; anonymous?: boolean } = {}): Promise<T> {
     const url = options.anonymous ? this.url() : this.ready().url;
-    const headers: Record<string, string> = {};
-    if (!options.anonymous || this.#account.user()) headers.authorization = `Bearer ${await this.#account.accessToken(options.signal)}`;
-    if (options.json !== undefined) headers["content-type"] = "application/json";
-    if (options.idempotencyKey) headers["idempotency-key"] = options.idempotencyKey;
-    const timeout = AbortSignal.timeout(options.timeoutMs ?? 60_000);
-    let response: Response;
-    try {
-      response = await this.#fetch(`${url}${pathname}`, {
+    const authenticated = !options.anonymous || Boolean(this.#account.user());
+    const retry = !options.body || typeof options.body === "function";
+    const send = async (token?: string) => {
+      const headers: Record<string, string> = {};
+      if (token) headers.authorization = `Bearer ${token}`;
+      if (options.json !== undefined) headers["content-type"] = "application/json";
+      if (options.idempotencyKey) headers["idempotency-key"] = options.idempotencyKey;
+      const body = options.json !== undefined ? JSON.stringify(options.json) : typeof options.body === "function" ? await options.body() : options.body;
+      const timeout = AbortSignal.timeout(options.timeoutMs ?? 60_000);
+      return this.#fetch(`${url}${pathname}`, {
         method: options.method ?? "GET",
         headers,
-        ...(options.json !== undefined ? { body: JSON.stringify(options.json) } : options.body ? { body: options.body } : {}),
+        ...(body !== undefined ? { body } : {}),
         signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
       });
+    };
+    let response: Response;
+    try {
+      if (authenticated && options.anonymous) {
+        let inFetch = false;
+        try {
+          response = await fetchWithTokenRetry(
+            this.#account,
+            async (token) => {
+              inFetch = true;
+              const res = await send(token);
+              inFetch = false;
+              return res;
+            },
+            { signal: options.signal, retry },
+          );
+        } catch (cause) {
+          if (options.signal?.aborted || (cause instanceof EngineError && cause.code === "cancelled") || inFetch) throw cause;
+          response = await send();
+        }
+        if (response.status === 401) {
+          await response.body?.cancel().catch(() => {});
+          response = await send();
+        }
+      } else {
+        response = authenticated ? await fetchWithTokenRetry(this.#account, send, { signal: options.signal, retry }) : await send();
+      }
     } catch (cause) {
+      if (cause instanceof EngineError) throw cause;
       if (options.signal?.aborted) throw new EngineError("cancelled", "Cancelled.");
       throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
     }
+    if (response.ok && options.method && options.method !== "GET") this.clearCommunityCache();
     if (response.status === 204) return undefined as T;
     const body = (await response.json().catch(() => undefined)) as { error?: { code?: string; message?: string } | string } | undefined;
     if (!response.ok) {

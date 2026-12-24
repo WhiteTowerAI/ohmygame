@@ -2,16 +2,17 @@
 // spreadsheet fill from the chosen one; a CSV comes in in its place (the engine reads it) and goes out as one.
 import { type CanvasCell, type CanvasTable, parseDelimited, TABLE_LIMITS } from "@omg/protocol";
 import type { NodeProps } from "@xyflow/react";
-import { memo, useContext, useEffect, useRef, useState } from "react";
+import { memo, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { freshId } from "../fresh-id.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Columns2, Download, Plus, Trash2, Upload } from "../icons.ts";
 import { download } from "../download.ts";
+import { useVirtualRows } from "../list-window.tsx";
 import { Actions, handles, Resizer, type Shown } from "./canvas-nodes.tsx";
 
-/** Rows a table node draws; the rest are said as a count. */
-const SHOWN_ROWS = 200;
-const freshId = () => ("randomUUID" in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`);
+/** Fixed height of a table row and sticky header (matches `.canvas-table-scroll :is(th, td)` in `app.css`). */
+const TABLE_ROW_HEIGHT = 32;
 type Spot = { row: string; column: string };
 
 /** What a person typed, as the column keeps it: numbers and true/false where the column says (the engine checks it). */
@@ -37,18 +38,28 @@ function csvOf(table: CanvasTable): string {
  * clicking it, and the footer adds rows and columns or removes the chosen cell's. Each change is one to undo. What an
  * agent writes meanwhile shows, unless a cell is being written.
  */
-export const TableNode = memo(function TableNode({ data: { node, table }, selected }: NodeProps<Shown>) {
-  const { change, readOnly } = useContext(Actions);
+export const TableNode = memo(function TableNode({ data: { node, table, altCopying }, selected }: NodeProps<Shown>) {
+  const { change, readOnly, renamingId, startRename, finishRename } = useContext(Actions);
   const title = node.title || table?.title || t("canvas.kind.table");
   const editable = !readOnly && !!table;
+  const renaming = editable && renamingId === node.id;
   const [local, setLocal] = useState(table);
   const [spot, setSpot] = useState<Spot>();
   const [draft, setDraft] = useState("");
   const [name, setName] = useState(title);
   const titleInput = useRef<HTMLInputElement>(null);
   const cellInput = useRef<HTMLInputElement>(null);
+  const pendingScrollRow = useRef<number | undefined>(undefined);
   // Each cell opened is a new turn; a cell's input closed another way (Enter, Escape, removing) doesn't save on blur.
   const turn = useRef(0);
+  const tableVirtual = useVirtualRows({
+    count: local?.rows.length ?? 0,
+    rowHeight: TABLE_ROW_HEIGHT,
+    overscan: 12,
+    headerHeight: TABLE_ROW_HEIGHT,
+    fallbackHeight: 360,
+  });
+  const scrollRowTo = tableVirtual.scrollToIndex;
   useEffect(() => {
     if (!cellInput.current) setLocal(table);
   }, [table]);
@@ -61,6 +72,17 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
   useEffect(() => {
     if (spot) cellInput.current?.focus();
   }, [spot]);
+  useLayoutEffect(() => {
+    if (pendingScrollRow.current === undefined) return;
+    const index = pendingScrollRow.current;
+    pendingScrollRow.current = undefined;
+    scrollRowTo(index);
+  }, [local?.rows.length, scrollRowTo]);
+  useEffect(() => {
+    if (!renaming) return;
+    titleInput.current?.focus();
+    titleInput.current?.select();
+  }, [renaming]);
 
   const save = (next: CanvasTable) => {
     if (!local) return;
@@ -70,8 +92,10 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
   const cellText = (row: CanvasTable["rows"][number], column: string) => String(row.cells[column] ?? "");
   const open = (next: Spot) => {
     if (!local) return;
-    const row = local.rows.find((each) => each.id === next.row);
+    const rowIndex = next.row === "head" ? -1 : local.rows.findIndex((each) => each.id === next.row);
+    const row = rowIndex >= 0 ? local.rows[rowIndex] : undefined;
     turn.current++;
+    if (rowIndex >= 0) scrollRowTo(rowIndex);
     setDraft(next.row === "head" ? (local.columns.find((column) => column.id === next.column)?.title ?? "") : row ? cellText(row, next.column) : "");
     setSpot(next);
   };
@@ -142,12 +166,28 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
   const rename = () => {
     const next = name.trim();
     if (!next) setName(title);
-    else if (next !== title) void change([{ op: "table", id: node.id, title: next }]);
+    if (renaming) {
+      finishRename(node, next && next !== title ? next : undefined);
+      return;
+    }
+    if (next && next !== title) void change([{ op: "table", id: node.id, title: next }]);
   };
 
-  const shown = local?.rows.slice(0, SHOWN_ROWS) ?? [];
-  const width = 38 + (local?.columns.reduce((sum, column) => sum + (column.width ?? 160), 0) ?? 0);
   const mine = turn.current;
+  const commitAndCloseRef = useRef<() => void>(() => {});
+  commitAndCloseRef.current = () => {
+    if (mine !== turn.current) return;
+    commit();
+    close();
+  };
+  const spotIndex = spot && spot.row !== "head" && local ? local.rows.findIndex((row) => row.id === spot.row) : -1;
+  const spotOutOfWindow = spotIndex >= 0 && (spotIndex < tableVirtual.start || spotIndex >= tableVirtual.end);
+  useEffect(() => {
+    if (spotOutOfWindow) commitAndCloseRef.current();
+  }, [spotOutOfWindow]);
+
+  const visibleRows = local?.rows.slice(tableVirtual.start, tableVirtual.end) ?? [];
+  const width = 38 + (local?.columns.reduce((sum, column) => sum + (column.width ?? 160), 0) ?? 0);
   const editor = (label: string) => (
     <input
       ref={cellInput}
@@ -174,37 +214,51 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
     />
   );
   return (
-    <div className={`canvas-node canvas-text-node canvas-table-node${selected ? " is-selected" : ""}`}>
+    <div className={`canvas-node canvas-text-node canvas-table-node${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`}>
       <Resizer node={node} selected={selected} />
-      <header className="canvas-media-node-label canvas-node-label is-document">
+      <header className="canvas-media-node-label canvas-node-label is-document" data-tooltip={node.description || undefined}>
         <Columns2 size={14} aria-hidden="true" />
-        {editable && selected ? (
+        {editable && (selected || renaming) ? (
           <input
             ref={titleInput}
-            className="canvas-document-title nodrag"
+            className="canvas-document-title nodrag nopan nokey"
             aria-label={t("canvas.tableTitle")}
             value={name}
             maxLength={200}
             onChange={(event) => setName(event.target.value)}
             onBlur={rename}
             onKeyDown={(event) => {
+              event.stopPropagation();
               if (isComposing(event)) return;
               if (event.key === "Enter") event.currentTarget.blur();
               else if (event.key === "Escape") {
                 setName(title);
+                if (renaming) finishRename(node, undefined);
                 requestAnimationFrame(() => titleInput.current?.blur());
               }
             }}
           />
         ) : (
-          <span title={title}>{title}</span>
+          <span
+            title={node.description ? undefined : title}
+            onDoubleClick={
+              editable
+                ? (event) => {
+                    event.stopPropagation();
+                    startRename(node.id);
+                  }
+                : undefined
+            }
+          >
+            {title}
+          </span>
         )}
       </header>
       <div className="canvas-text-output">
         {!local ? (
           <p className="canvas-table-empty">{t("canvas.tableMissing")}</p>
         ) : (
-          <div className={`canvas-table-scroll${selected ? " nowheel" : ""}`} role="region" aria-label={t("canvas.tableLabel", { title })}>
+          <div ref={tableVirtual.ref} onScroll={tableVirtual.onScroll} className={`canvas-table-scroll${selected ? " nowheel" : ""}`} role="region" aria-label={t("canvas.tableLabel", { title })}>
             <table style={{ width }}>
               <colgroup>
                 <col style={{ width: 38 }} />
@@ -226,38 +280,57 @@ export const TableNode = memo(function TableNode({ data: { node, table }, select
                 </tr>
               </thead>
               <tbody>
-                {shown.map((row, index) => (
-                  <tr key={row.id} className={spot?.row === row.id ? "is-current" : undefined}>
-                    <th scope="row" className="canvas-table-row-number">
-                      {index + 1}
-                    </th>
-                    {local.columns.map((column) => {
-                      const here = spot?.row === row.id && spot.column === column.id;
-                      return (
-                        <td key={column.id} className={`${here ? "is-editing" : ""}${column.type === "number" ? " is-number" : ""}`.trim() || undefined} onClick={editable && selected && !here ? () => open({ row: row.id, column: column.id }) : undefined}>
-                          {here ? editor(t("canvas.cellLabel", { row: index + 1, column: column.title })) : cellText(row, column.id)}
-                        </td>
-                      );
-                    })}
+                {tableVirtual.top > 0 ? (
+                  <tr className="canvas-table-spacer" aria-hidden="true">
+                    <td colSpan={local.columns.length + 1} style={{ height: tableVirtual.top }} />
                   </tr>
-                ))}
+                ) : null}
+                {visibleRows.map((row, offset) => {
+                  const index = tableVirtual.start + offset;
+                  return (
+                    <tr key={row.id} className={spot?.row === row.id ? "is-current" : undefined}>
+                      <th scope="row" className="canvas-table-row-number">
+                        {index + 1}
+                      </th>
+                      {local.columns.map((column) => {
+                        const here = spot?.row === row.id && spot.column === column.id;
+                        return (
+                          <td key={column.id} className={`${here ? "is-editing" : ""}${column.type === "number" ? " is-number" : ""}`.trim() || undefined} onClick={editable && selected && !here ? () => open({ row: row.id, column: column.id }) : undefined}>
+                            {here ? editor(t("canvas.cellLabel", { row: index + 1, column: column.title })) : cellText(row, column.id)}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+                {tableVirtual.bottom > 0 ? (
+                  <tr className="canvas-table-spacer" aria-hidden="true">
+                    <td colSpan={local.columns.length + 1} style={{ height: tableVirtual.bottom }} />
+                  </tr>
+                ) : null}
               </tbody>
             </table>
             {!local.rows.length && <p className="canvas-table-empty">{t("canvas.tableNoRows")}</p>}
-            {local.rows.length > SHOWN_ROWS && <p className="canvas-table-empty">{t("canvas.tableMoreRows", { count: local.rows.length - SHOWN_ROWS })}</p>}
           </div>
         )}
         {editable && local && (
           <footer className={`canvas-document-footer canvas-table-footer nodrag${selected ? "" : " is-hidden"}`}>
-            <button type="button" disabled={local.rows.length >= 1000} onClick={() => save({ ...local, rows: [...local.rows, { id: freshId(), cells: {} }] })}>
+            <button
+              type="button"
+              disabled={local.rows.length >= TABLE_LIMITS.rows}
+              onClick={() => {
+                pendingScrollRow.current = local.rows.length;
+                save({ ...local, rows: [...local.rows, { id: freshId(), cells: {} }] });
+              }}
+            >
               <Plus size={14} aria-hidden="true" />
               <span>{t("canvas.addRow")}</span>
             </button>
-            <button type="button" disabled={local.columns.length >= 100} onClick={() => save({ ...local, columns: [...local.columns, { id: freshId(), title: t("canvas.newColumn", { index: local.columns.length + 1 }), type: "text" }] })}>
+            <button type="button" disabled={local.columns.length >= TABLE_LIMITS.columns} onClick={() => save({ ...local, columns: [...local.columns, { id: freshId(), title: t("canvas.newColumn", { index: local.columns.length + 1 }), type: "text" }] })}>
               <Plus size={14} aria-hidden="true" />
               <span>{t("canvas.addColumn")}</span>
             </button>
-            <button type="button" title={t("canvas.importCsvHint")} onClick={() => csvInput.current?.click()}>
+            <button type="button" onClick={() => csvInput.current?.click()}>
               <Upload size={14} aria-hidden="true" />
               <span>{t("canvas.importCsv")}</span>
             </button>

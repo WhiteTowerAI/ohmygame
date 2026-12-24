@@ -55,6 +55,7 @@ import {
   DownloadIcon,
   DownloadMinimalisticIcon,
   EyeIcon,
+  EyeOffIcon,
   FileIcon,
   FileTextIcon,
   FireIcon,
@@ -108,6 +109,8 @@ import {
   SettingsIcon,
   SettingsMinimalisticIcon,
   ShareIcon,
+  ShieldCheckIcon,
+  ShieldWarningIcon,
   SidebarCodeIcon,
   SidebarMinimalisticIcon,
   SmartphoneIcon,
@@ -122,7 +125,6 @@ import {
   TabletIcon,
   TextFieldIcon,
   TextSquareIcon,
-  ToolboxIcon,
   TrashBinMinimalisticIcon,
   Tuning2Icon,
   UfoIcon,
@@ -150,6 +152,7 @@ import {
   MagicWand2Icon as MagicWand2BoldIcon,
   MenuDotsIcon as MenuDotsBoldIcon,
   PlugCircleIcon as PlugCircleBoldIcon,
+  StarIcon as StarBoldIcon,
   UsersGroupRoundedIcon as UsersGroupRoundedBoldIcon,
 } from "@solar-icons/react/bold";
 import type { Icon as SolarIcon, IconProps as SolarIconProps } from "@solar-icons/react/lib/types";
@@ -255,6 +258,20 @@ export const CircleDot = drawn("circle-dot-linear", [
   ["circle", { cx: 12, cy: 12, r: 3, fill: "currentColor", stroke: "none" }],
 ]);
 
+export const Pin = drawn("pin-linear", [
+  ["path", { d: "M14 4L20 10M15 5L11.5 8.5C9.8 9 8 10 6.5 11.5L12.5 17.5C14 16 15 14.2 15.5 12.5L19 9" }],
+  ["path", { d: "M9.5 14.5L4 20" }],
+]);
+
+export const GripVertical = drawn("grip-vertical-linear", [
+  ["circle", { cx: 9, cy: 6, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 15, cy: 6, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 9, cy: 12, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 15, cy: 12, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 9, cy: 18, r: 1.25, fill: "currentColor", stroke: "none" }],
+  ["circle", { cx: 15, cy: 18, r: 1.25, fill: "currentColor", stroke: "none" }],
+]);
+
 export const Archive = icon(ArchiveIcon);
 export const ArrowDown = icon(ArrowDownIcon);
 export const ArrowDownToLine = icon(DownloadMinimalisticIcon);
@@ -305,6 +322,7 @@ export const Download = icon(DownloadIcon);
 export const Duplicate = icon(DocumentsIcon);
 export const ExternalLink = icon(SquareArrowRightUpIcon);
 export const Eye = icon(EyeIcon);
+export const EyeOff = icon(EyeOffIcon);
 export const FileCode2 = icon(CodeFileIcon);
 export const FileDocument = icon(DocumentTextIcon);
 export const FilePlain = icon(FileIcon);
@@ -371,6 +389,8 @@ export const Server = icon(ServerIcon);
 export const Settings = icon(SettingsIcon);
 export const SettingsMinimal = icon(SettingsMinimalisticIcon);
 export const Share2 = icon(ShareIcon);
+export const ShieldCheck = icon(ShieldCheckIcon);
+export const ShieldWarning = icon(ShieldWarningIcon);
 export const SlidersHorizontal = icon(Tuning2Icon);
 export const Smartphone = icon(SmartphoneIcon);
 export const Sparkles = icon(StarsIcon);
@@ -380,7 +400,6 @@ export const Sun = icon(SunIcon);
 export const Tablet = icon(TabletIcon);
 export const Terminal = icon(ProgrammingIcon);
 export const TextField = icon(TextFieldIcon);
-export const Toolbox = icon(ToolboxIcon);
 export const Trash2 = icon(TrashBinMinimalisticIcon);
 export const TriangleAlert = icon(DangerTriangleIcon);
 export const Type = icon(TextSquareIcon);
@@ -403,5 +422,6 @@ export const HouseBold = icon(HomeBoldIcon);
 export const FolderWithFilesBold = icon(FolderWithFilesBoldIcon);
 export const UsersGroupRoundedBold = icon(UsersGroupRoundedBoldIcon);
 export const PlugBold = icon(PlugCircleBoldIcon);
+export const StarBold = icon(StarBoldIcon);
 export const SkillBold = icon(MagicWand2BoldIcon);
 export const BoltBold = icon(BoltBoldIcon);

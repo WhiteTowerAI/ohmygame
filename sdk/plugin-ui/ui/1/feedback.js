@@ -4,11 +4,10 @@ import { OmgElement, css, define, filled, text } from "./base.js";
 const TONES = css(`
   :host { --tone: var(--color-border-strong); --tone-fill: var(--tone); }
   :host([tone="good"]) { --tone: var(--color-success); }
-  /* Radix Amber 11 for foregrounds; Amber 9 for tinted surfaces. */
-  :host([tone="warning"]) { --tone: light-dark(#ab6400, #ffca16); --tone-fill: #ffc53d; }
+  :host([tone="warning"]) { --tone: var(--color-warning); --tone-fill: var(--color-warning); }
   :host([tone="bad"]) { --tone: var(--color-danger); }
-  /* The plugin's brand colour marks progress only; information is the app's accent. */
-  :host([tone="info"]) { --tone: var(--color-accent); }
+  /* The plugin's brand colour marks progress only; information uses the theme's legible link blue. */
+  :host([tone="info"]) { --tone: var(--color-link, var(--color-accent)); --tone-fill: var(--color-accent); }
   :host([tone="busy"]) { --tone: var(--omg-accent, var(--color-accent)); }
 `);
 
@@ -61,27 +60,37 @@ class OmgStatus extends OmgElement {
  * @attr {string} heading - A title above the message.
  * @slot - The message.
  * @slot actions - Buttons after the message.
+ * @part icon - The tone's icon; hidden when plain.
  * @part heading - The title.
  * @part message - The message.
  * @part actions - The buttons' row; hidden when empty.
  */
+const DANGER_TRIANGLE_ICON = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.6363 21H12.3637C17.7864 21 20.4978 21 21.5937 19.428C22.6897 17.856 21.4771 15.7061 19.0519 11.4063L18.6883 10.7615C15.7699 5.58716 14.3107 3 12 3C9.68925 3 8.23007 5.58716 5.31171 10.7615L4.94805 11.4063C2.52291 15.7061 1.31034 17.856 2.40626 19.428C3.50217 21 6.21356 21 11.6363 21Z"/><path d="M12 8V13"/><path d="M12 16H12.0001"/></svg>`;
+const BANNER_ICONS = {
+  good: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5L10.5 14.5L15.5 9.5"/></svg>`,
+  warning: DANGER_TRIANGLE_ICON,
+  bad: DANGER_TRIANGLE_ICON,
+  info: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.875" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 17V11"/><path d="M12 8H12.01"/></svg>`,
+};
+
 class OmgBanner extends OmgElement {
   static observedAttributes = ["tone", "heading"];
   static styles = [
     TONES,
     css(`
-      :host { --tone: var(--color-text-tertiary); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
-        padding: var(--space-3); border-radius: var(--radius-md);
-        background: color-mix(in srgb, var(--tone-fill) 12%, transparent); }
-      .content { flex: 1 1 240px; min-width: 0; display: grid; gap: var(--space-1); overflow-wrap: anywhere; }
-      .heading { margin: 0; font-weight: var(--weight-semibold); color: var(--tone); }
-      :host(:not([tone])) .heading { color: var(--color-text); }
-      .actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
-      /* A see-through button turns muddy on the banner's colour. */
-      ::slotted(omg-button:not([variant])), ::slotted(omg-command-button:not([variant])) { --_button-background: var(--color-surface); }
+      :host { --tone: var(--color-text-secondary); display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2) var(--space-3);
+        padding: 10px var(--space-3); border-radius: var(--radius-md); text-align: start;
+        background: var(--color-stage);
+        box-shadow: inset 0 0 0 1px var(--color-hairline, var(--color-border)); }
+      .icon { flex: none; display: inline-flex; margin-top: 2px; color: var(--tone); }
+      .content { flex: 1 1 220px; min-width: 0; display: grid; gap: 2px; overflow-wrap: anywhere; text-align: start; }
+      .heading { margin: 0; font-weight: var(--weight-medium); color: var(--color-text); }
+      .message { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-2); color: var(--color-text-secondary); font-size: var(--text-sm); text-align: start; }
+      .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
     `),
   ];
   static template = `
+    <span class="icon" part="icon" hidden></span>
     <div class="content"><p class="heading" part="heading"></p><div class="message" part="message"><slot></slot></div></div>
     <div class="actions" part="actions"><slot name="actions"></slot></div>`;
 
@@ -91,7 +100,12 @@ class OmgBanner extends OmgElement {
   }
 
   update() {
-    announce(this, this.getAttribute("tone") === "bad" ? "alert" : "status");
+    const tone = this.getAttribute("tone") ?? "";
+    announce(this, tone === "bad" ? "alert" : "status");
+    const icon = this.part("icon");
+    const markup = BANNER_ICONS[tone];
+    icon.hidden = !markup;
+    icon.innerHTML = markup ?? "";
     text(this.part("heading"), this.getAttribute("heading"));
     this.part("actions").hidden = !filled(this.shadowRoot.querySelector('slot[name="actions"]'));
   }
@@ -121,6 +135,7 @@ class OmgLog extends OmgElement {
         border-radius: var(--radius-md); background: var(--color-stage); box-shadow: inset 0 0 0 1px var(--color-border);
         font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
       }
+      pre:focus-visible { box-shadow: inset 0 0 0 1px var(--color-text-tertiary); }
       .empty { margin: 0; padding: var(--space-2) 0; color: var(--color-text-tertiary); }
     `),
   ];
@@ -273,7 +288,7 @@ class OmgBadge extends OmgElement {
       :host {
         --tone: var(--color-text-secondary); display: inline-flex; align-items: center; height: 20px; padding: 0 7px; width: fit-content;
         border-radius: var(--radius-pill); background: color-mix(in srgb, var(--tone-fill) 16%, transparent); color: var(--tone);
-        font-size: var(--text-xs); font-weight: var(--weight-medium); white-space: nowrap;
+        font-size: var(--text-xs); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; white-space: nowrap;
       }
     `),
   ];

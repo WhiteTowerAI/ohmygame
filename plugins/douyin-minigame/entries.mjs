@@ -4,6 +4,9 @@
 // kept anywhere. A mini game is a folder with project.config.json and game.json: the project itself, or what an engine
 // builds for Douyin (Cocos Creator's build/bytedance-mini-game). A web build isn't one.
 
+import { rm } from "node:fs/promises";
+import path from "node:path";
+
 /** Each preview's own QR code, so two at once can't take each other's. */
 const qrFile = () => `.ohmygame/build/douyin-preview-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.png`;
 /** Where a mini game is looked for when none is named: the project, then Cocos Creator's Douyin build. */
@@ -34,13 +37,18 @@ async function miniGame(host, folder) {
 const tail = (output, lines = 20) => output.trim().split("\n").slice(-lines).join("\n");
 const signedOut = (output) => /未登录|请先登录|重新登录|not logged in/i.test(output);
 
+async function requireTmg(host) {
+  const at = await host.which("tmg");
+  if (!at) throw new Error("There's no tmg on this computer. Install it with npm install -g tt-minigame-ide-cli, then sign in once in a terminal: tmg login.");
+  return at;
+}
+
 /**
  * Runs tmg with OhMyGame's own Node: its launcher looks for `node` on the PATH, which an app started from the Dock
  * hasn't got. A Windows wrapper (.cmd) found on the PATH runs as it is. Its own words when it fails.
  */
-async function tmg(host, args) {
-  const at = await host.which("tmg");
-  if (!at) throw new Error("There's no tmg on this computer. Install it with npm install -g tt-minigame-ide-cli, then sign in once in a terminal: tmg login.");
+async function tmg(host, args, found) {
+  const at = found ?? (await requireTmg(host));
   const { exitCode, output } = /\.(cmd|bat|exe|ps1)$/i.test(at) ? await host.run("tmg", args, { timeoutMs: 900_000 }) : await host.run("node", [at, ...args], { timeoutMs: 900_000 });
   if (signedOut(output)) throw new Error(SIGN_IN);
   if (exitCode !== 0) throw new Error(`tmg failed (exit ${exitCode}):\n${tail(output)}`);
@@ -73,14 +81,20 @@ export default [
     input: { type: "object", properties: { folder: folderInput } },
     async run(input, host) {
       const game = await miniGame(host, input.folder);
+      const executable = await requireTmg(host);
       // tmg says a failed preview and still exits 0: only the image tells.
       const qr = qrFile();
       // Empty, which makes its folder; tmg's image fills it.
       await host.write(qr, "");
       host.progress("Uploading the mini game for a preview");
-      const output = await tmg(host, ["preview", game.at, "--output", `${host.project}/${qr}`]);
-      if (!(await host.read(qr).then((bytes) => bytes.byteLength, () => 0))) throw new Error(`tmg made no QR code:\n${tail(output)}`);
-      return { text: `Scan ${qr} with Douyin to play it.`, data: { qr } };
+      try {
+        const output = await tmg(host, ["preview", game.at, "--output", `${host.project}/${qr}`], executable);
+        if (!(await host.read(qr).then((bytes) => bytes.byteLength, () => 0))) throw new Error(`tmg made no QR code:\n${tail(output)}`);
+        return { text: `Scan ${qr} with Douyin to play it.`, data: { qr } };
+      } catch (cause) {
+        await rm(path.join(host.project, qr), { force: true }).catch(() => {});
+        throw cause;
+      }
     },
   },
   {

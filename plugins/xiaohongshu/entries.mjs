@@ -74,7 +74,7 @@ function zipOf(files) {
   return Buffer.concat([...locals, directory, end]);
 }
 
-const extension = (name) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+const extension = (name) => path.posix.extname(name).slice(1).toLowerCase();
 const EXTERNAL = /^(?:https?:)?\/\//i;
 /** A quoted URL on another host, loaded by code: fetch, XHR's open, import, an element's src. */
 const LOADS = /(?:\b(?:fetch|open|import)\s*\(\s*(?:["'`][A-Z]+["'`]\s*,\s*)?|\.src\s*=\s*|\bfrom\s*)["'`]((?:https?:)?\/\/[^"'`\s]+)/gi;
@@ -121,9 +121,9 @@ function check(files) {
           else if (/^(audio|video|source)$/i.test(tag) && /^(data|blob):/i.test(target)) errors.push(`${name}: sound or video from a ${target.split(":")[0]}: URL; put it in the game's files.`);
         }
       }
-      // The page's own CSS: <style> blocks and style="" attributes.
+      // The page's own CSS: <style> blocks and style="" / style='' attributes.
       for (const [, css] of text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) cssProblems(name, css, errors);
-      for (const [, css] of text.matchAll(/\sstyle\s*=\s*"([^"]*)"/gi)) cssProblems(name, css, errors);
+      for (const [, , css] of text.matchAll(/\sstyle\s*=\s*(["'])([\s\S]*?)\1/gi)) cssProblems(name, css, errors);
     }
     if (type === "css") cssProblems(name, text, errors);
     if (type === "js") {
@@ -155,8 +155,9 @@ export default [
       const kept = new Map();
       const left = [];
       for (const [name, body] of exported) {
-        if (ALLOWED.has(extension(name)) && !QUIET.test(name)) kept.set(name, body);
-        else if (!QUIET.test(name)) left.push(`${name}: mini tools don't take .${extension(name)} files${["ogg", "flac"].includes(extension(name)) ? "; convert it to .mp3 if the game plays it" : ["ttf", "otf"].includes(extension(name)) ? "; convert it to .woff2 if the game uses it" : ""}.`);
+        const ext = extension(name);
+        if (ALLOWED.has(ext) && !QUIET.test(name)) kept.set(name, body);
+        else if (!QUIET.test(name)) left.push(`${name}: mini tools don't take ${ext ? `.${ext} files` : "files without an extension"}${["ogg", "flac"].includes(ext) ? "; convert it to .mp3 if the game plays it" : ["ttf", "otf"].includes(ext) ? "; convert it to .woff2 if the game uses it" : ""}.`);
       }
       const { errors, warnings } = check(kept);
       if (errors.length) {

@@ -1,8 +1,8 @@
-//! `omg setup [claude|codex|pi]`: installs the `ohmygame` Skill for an agent, and for
-//! Codex also registers `omg mcp` (its sandbox can't reach the engine directly).
+//! `omg setup [claude|codex|agy|opencode|pi]`: installs the `ohmygame` Skill for an agent,
+//! and for Codex also registers `omg mcp` (its sandbox can't reach the engine directly).
 //! Pi comes with OhMyGame and the engine gives it the Skill, so there is nothing to
-//! install for it. Without an agent named: Claude Code when it's here, else Codex,
-//! else Pi.
+//! install for it. Without an agent named: Claude Code, Codex, Antigravity CLI, or
+//! OpenCode when installed, else Pi.
 
 use crate::output::{CliError, Exit, Output};
 use std::fs;
@@ -12,20 +12,21 @@ const SKILL: &str = include_str!("../../../skills/ohmygame/SKILL.md");
 const TABLE: &str = "[mcp_servers.ohmygame]";
 
 pub fn run(out: &Output, args: &[String]) -> Result<Exit, CliError> {
-    let usage = || CliError::usage("Usage: omg setup [claude|codex|pi] [--project]");
+    let usage = || CliError::usage("Usage: omg setup [claude|codex|agy|opencode|pi] [--project]");
     let mut agent = None;
     let mut project = false;
     for arg in args {
         match arg.as_str() {
             "--project" => project = true,
-            "claude" | "codex" | "pi" if agent.is_none() => agent = Some(arg.as_str()),
+            "claude" | "codex" | "antigravity" | "opencode" | "pi" if agent.is_none() => agent = Some(arg.as_str()),
+            "agy" if agent.is_none() => agent = Some("antigravity"),
             _ => return Err(usage()),
         }
     }
     let home = home_dir()?;
-    let agent = agent.unwrap_or_else(|| ["claude", "codex"].into_iter().find(|agent| agent_installed(agent, &home)).unwrap_or("pi"));
+    let agent = agent.unwrap_or_else(|| ["claude", "codex", "antigravity", "opencode"].into_iter().find(|agent| agent_installed(agent, &home)).unwrap_or("pi"));
     if agent == "pi" {
-        out.data("Pi comes with OhMyGame and already has the ohmygame Skill: chats use it when neither Claude Code nor Codex is here.");
+        out.data("Pi comes with OhMyGame and already has the ohmygame Skill: chats use it when no other agent CLI is here.");
         out.note("It needs a key for a model provider: add one in OhMyGame's Settings.");
         return Ok(Exit::Ok);
     }
@@ -50,39 +51,31 @@ pub fn run(out: &Output, args: &[String]) -> Result<Exit, CliError> {
         ));
     }
     if !agent_installed(agent, &home) {
-        let (title, command, url, sign_in) = if agent == "claude" {
-            let command = if cfg!(windows) { "irm https://claude.ai/install.ps1 | iex" } else { "curl -fsSL https://claude.ai/install.sh | bash" };
-            ("Claude Code", command, "https://code.claude.com/docs/en/setup", "claude")
-        } else {
-            ("Codex", "npm install -g @openai/codex", "https://github.com/openai/codex", "codex login")
-        };
+        let (title, command, url, sign_in) = install_hint(agent);
         out.note(&format!("{title} isn't on this computer yet; the Skill is ready for when it is. Install it with `{command}` ({url}), then sign in with `{sign_in}`."));
     }
     Ok(Exit::Ok)
 }
 
-/// Whether the agent's program is where the engine looks for it (`findProgram` in the engine's chat/driver.ts):
-/// its OMG_ setting, the PATH, then the folders installers use.
+fn install_hint(agent: &str) -> (&'static str, &'static str, &'static str, &'static str) {
+    match agent {
+        "claude" => {
+            let command = if cfg!(windows) { "irm https://claude.ai/install.ps1 | iex" } else { "curl -fsSL https://claude.ai/install.sh | bash" };
+            ("Claude Code", command, "https://code.claude.com/docs/en/setup", "claude")
+        }
+        "codex" => ("Codex", "npm install -g @openai/codex", "https://github.com/openai/codex", "codex login"),
+        "antigravity" => ("Antigravity CLI", "curl -fsSL https://antigravity.google/cli/install.sh | bash", "https://antigravity.google/docs/cli/install", "agy acp --login"),
+        _ => ("OpenCode", "curl -fsSL https://opencode.ai/install | bash", "https://opencode.ai/docs/", "opencode auth login"),
+    }
+}
+
+/// Whether the agent's program is where the engine looks for it (`engine::find_agent`).
 fn agent_installed(agent: &str, home: &Path) -> bool {
-    let name = if agent == "claude" { "claude" } else { "codex" };
-    if let Some(chosen) = std::env::var_os(if agent == "claude" { "OMG_CLAUDE" } else { "OMG_CODEX" }) {
-        return crate::engine::program_file(Path::new(&chosen)).is_some();
-    }
-    let mut folders: Vec<PathBuf> = std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
-    folders.push(home.join(".local/bin"));
-    if agent == "claude" {
-        folders.push(home.join(".claude/local"));
-    }
-    folders.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-    let names: &[String] = &if cfg!(windows) { vec![format!("{name}.exe"), format!("{name}.cmd"), name.to_owned()] } else { vec![name.to_owned()] };
-    folders.iter().any(|folder| names.iter().any(|file| folder.join(file).is_file()))
+    crate::engine::find_agent(agent, home).is_some()
 }
 
 fn home_dir() -> Result<PathBuf, CliError> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or_else(|| CliError::new(Exit::Failed, "Could not find your home folder"))
+    crate::engine::user_dir().ok_or_else(|| CliError::new(Exit::Failed, "Could not find your home folder"))
 }
 
 fn write(file: &Path, text: &str) -> Result<(), CliError> {
@@ -91,8 +84,7 @@ fn write(file: &Path, text: &str) -> Result<(), CliError> {
         fs::create_dir_all(parent).map_err(fail)?;
     }
     let temporary = file.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temporary, text).map_err(fail)?;
-    fs::rename(&temporary, file).map_err(fail)
+    crate::engine::write_replacing(&temporary, file, text).map_err(fail)
 }
 
 /// The config with our server table added or replaced; everything else, including

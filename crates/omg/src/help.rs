@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 pub const GLOBAL_FLAGS: &str = "Flags for every command:
   --json           Print the engine's answer as one line of JSON
-  --yes, -y        Do public actions instead of previewing them
+  --yes, -y        Confirm previewed actions instead of only previewing them
   --wait <seconds> How long to wait for a result before returning a job (default 45, or OMG_WAIT)
   --no-start       Fail instead of starting the engine
   --help, -h       Show help
@@ -17,11 +17,25 @@ const BUILTINS: &str = "Built in:
   schema <command>       Print an entry's descriptor and input schema
   job wait|get|cancel <id>...  Wait for, show or cancel jobs (one shared wait)
   serve                  Run the engine in this terminal
-  setup [claude|codex|pi]  Teach an agent to use omg (installs a Skill; Codex also gets MCP)
+  setup [claude|codex|agy|opencode|pi]  Teach an agent to use omg (installs a Skill; Codex also gets MCP)
   claude|codex [--model <id>] [args]  Run the agent here on OhMyGame's models, paid from your account
   mcp [--all]            Serve the commands agents use as MCP tools over stdio (for Codex); --all: every one
   completion zsh|bash|fish
   help [command]";
+
+/// Help text for a built-in subcommand (`omg <builtin> --help`).
+pub fn builtin(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "completion" => "Usage: omg completion zsh|bash|fish\n\nPrints the shell completion script for omg and ohmygame.",
+        "serve" => "Usage: omg serve [--home <dir>] [--port <n>] [--idle-timeout <minutes>]\n\nRuns the engine in this terminal.",
+        "setup" => "Usage: omg setup [claude|codex|agy|opencode|pi] [--project]\n\nTeaches an agent to use omg (installs the ohmygame Skill; Codex also gets `omg mcp`).",
+        "mcp" => "Usage: omg mcp [--all]\n\nServes the commands agents use as MCP tools over stdio (--all serves every command).",
+        "schema" => "Usage: omg schema <command or entry name>\n\nPrints an entry's descriptor and JSON input schema.",
+        "call" => "Usage: omg call <entry> [flags]\n\nCalls any catalog entry by name.",
+        "job" => "Usage: omg job wait|get|cancel <id>...\n\nWaits for, shows, or cancels running jobs (one shared --wait).",
+        _ => return None,
+    })
+}
 
 pub fn overview(catalog: Option<&Catalog>) -> String {
     let mut text = String::from("omg: OhMyGame\n\nUsage: omg <command> [arguments] [flags]\n\n");

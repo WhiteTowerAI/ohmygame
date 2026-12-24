@@ -1,34 +1,60 @@
 // Light or dark: the system's (as it changes), or one picked in Settings and kept for this computer's pages (choices.ts), and the palette of
 // greys (OhMyGame's: neutral, warm, high contrast), and the chat's font (default or serif). index.html applies the kept choices before the first paint, so a
-// page never flashes the other one; OhMyGame's tokens read data-appearance and data-palette. In the desktop shell the window's own title bar follows too (apps/desktop: omg-appearance:).
-import { keepChoice } from "./choices.ts";
+// page never flashes the other one; OhMyGame's tokens read data-appearance and data-palette. In the desktop shell the window's own title bar follows too.
+import { keepChoice, readChoice } from "./choices.ts";
 
 export type AppearanceChoice = "system" | "light" | "dark";
 export type Palette = "neutral" | "warm" | "contrast";
+export const APP_ICONS = ["black", "blue"] as const;
+export type AppIcon = (typeof APP_ICONS)[number];
 /** The chat's messages in the page's font or a serif (OhMyGame's tokens read data-chat-font). */
 export type ChatFont = "sans" | "serif";
 
 /** Also read by index.html's first script. */
 const KEY = "omg.appearance";
 const PALETTE_KEY = "omg.palette";
+const APP_ICON_KEY = "omg.appIcon";
 const CHAT_FONT_KEY = "omg.chatFont";
 const ZOOM_KEY = "omg.zoom";
 export const ZOOMS = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300] as const;
-const scheme = matchMedia("(prefers-color-scheme: dark)");
+const scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : undefined;
+
+export function systemAppearance(): "light" | "dark" {
+  return scheme?.matches ? "dark" : "light";
+}
+
+export function onSystemAppearance(listener: () => void): () => void {
+  scheme?.addEventListener("change", listener);
+  return () => scheme?.removeEventListener("change", listener);
+}
 
 export function appearanceChoice(): AppearanceChoice {
-  const kept = localStorage.getItem(KEY);
+  const kept = readChoice(KEY);
   return kept === "light" || kept === "dark" ? kept : "system";
 }
 
 export function paletteChoice(): Palette {
-  const kept = localStorage.getItem(PALETTE_KEY);
+  const kept = readChoice(PALETTE_KEY);
   return kept === "warm" || kept === "contrast" ? kept : "neutral";
 }
 
 export function setPalette(palette: Palette): void {
   keepChoice(PALETTE_KEY, palette === "neutral" ? null : palette);
   applyPalette();
+}
+
+export function appIconChoice(): AppIcon {
+  return readChoice(APP_ICON_KEY) === "blue" ? "blue" : "black";
+}
+
+function tellShellAppIcon(icon: AppIcon): void {
+  if (!inShell()) return;
+  void shellInvoke("set_app_icon", { icon }).catch(() => {});
+}
+
+export function setAppIcon(icon: AppIcon): void {
+  keepChoice(APP_ICON_KEY, icon === "black" ? null : icon);
+  tellShellAppIcon(icon);
 }
 
 function applyPalette(): void {
@@ -40,7 +66,7 @@ function applyPalette(): void {
 /** The page drawn in `dark` or not, at once: no colour fades through the switch. */
 function apply(): void {
   const choice = appearanceChoice();
-  const appearance = choice === "dark" || (choice === "system" && scheme.matches) ? "dark" : "light";
+  const appearance = choice === "dark" || (choice === "system" && Boolean(scheme?.matches)) ? "dark" : "light";
   const root = document.documentElement;
   if (root.dataset.appearance !== appearance) {
     const still = document.createElement("style");
@@ -51,7 +77,6 @@ function apply(): void {
     void getComputedStyle(root).color;
     requestAnimationFrame(() => still.remove());
   }
-  tellShell(choice);
 }
 
 /** In the desktop shell on macOS the window has no title bar of its own: the page's top row is it, as OhMyGame's
@@ -68,7 +93,7 @@ interface ShellInternals {
   invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
   metadata?: { currentWindow?: { label?: string } };
 }
-const shellInternals = (): ShellInternals | undefined => (window as { __TAURI_INTERNALS__?: ShellInternals }).__TAURI_INTERNALS__;
+const shellInternals = (): ShellInternals | undefined => (typeof window !== "undefined" ? (window as { __TAURI_INTERNALS__?: ShellInternals }).__TAURI_INTERNALS__ : undefined);
 
 /** In the desktop shell, which the page can ask for what it allows (apps/desktop/capabilities/main.json). */
 export const inShell = (): boolean => Boolean(shellInternals());
@@ -80,21 +105,26 @@ export function shellInvoke(command: string, args: Record<string, unknown> = {},
   return internals.invoke(command, window ? { label: internals.metadata?.currentWindow?.label, ...args } : args);
 }
 
-/** The desktop shell marks the page (data-shell) and hears the choice as a navigation it cancels. */
+/** Keeps the desktop shell's native application menu in the page's active language. */
+export function tellShellLanguage(language: string): void {
+  if (!inShell()) return;
+  void shellInvoke("set_menu_language", { language }).catch(() => {});
+}
+
+/** The desktop shell matches the chosen mode, including following the OS in system mode. */
 function tellShell(choice: AppearanceChoice): void {
-  if (document.documentElement.dataset.shell !== "desktop") return;
-  const link = document.createElement("a");
-  link.href = `omg-appearance:${choice}`;
-  link.click();
+  if (!inShell()) return;
+  void shellInvoke("set_appearance", { appearance: choice }).catch(() => {});
 }
 
 export function setAppearance(choice: AppearanceChoice): void {
   keepChoice(KEY, choice === "system" ? null : choice);
   apply();
+  tellShell(choice);
 }
 
 export function chatFontChoice(): ChatFont {
-  return localStorage.getItem(CHAT_FONT_KEY) === "serif" ? "serif" : "sans";
+  return readChoice(CHAT_FONT_KEY) === "serif" ? "serif" : "sans";
 }
 
 export function setChatFont(font: ChatFont): void {
@@ -108,7 +138,7 @@ function applyChatFont(): void {
 }
 
 export function zoomChoice(): number {
-  const value = Number(localStorage.getItem(ZOOM_KEY));
+  const value = Number(readChoice(ZOOM_KEY));
   return (ZOOMS as readonly number[]).includes(value) ? value : 100;
 }
 
@@ -125,10 +155,11 @@ export function setZoom(percent: number): void {
 
 /** Follows the system while that's the choice, and the shell once it says it's there. */
 export function followAppearance(): void {
-  scheme.addEventListener("change", apply);
+  scheme?.addEventListener("change", apply);
   addEventListener("omg-shell", () => {
     tellShell(appearanceChoice());
     applyZoomToShell(zoomChoice());
+    tellShellAppIcon(appIconChoice());
   });
   // Desktop menu zoom shortcuts (Cmd+/Cmd-/Cmd+0) notify the page so the setting persists and UI stays in sync.
   addEventListener("omg-zoom", (event) => {
@@ -154,12 +185,20 @@ export function followAppearance(): void {
   });
   // Another tab of the page changed it.
   addEventListener("storage", (event) => {
-    if (event.key === KEY) apply();
-    else if (event.key === PALETTE_KEY) applyPalette();
+    if (event.key === KEY) {
+      apply();
+      tellShell(appearanceChoice());
+    } else if (event.key === PALETTE_KEY) applyPalette();
+    else if (event.key === APP_ICON_KEY) tellShellAppIcon(appIconChoice());
     else if (event.key === CHAT_FONT_KEY) applyChatFont();
     else if (event.key === ZOOM_KEY) applyZoomToShell(zoomChoice());
   });
+  addEventListener("popstate", () => {
+    apply();
+    applyPalette();
+  });
   apply();
   applyChatFont();
+  if (inShell() && appIconChoice() !== "black") tellShellAppIcon(appIconChoice());
   if (zoomChoice() !== 100) applyZoomToShell(zoomChoice());
 }

@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
+import { isKeyboardFocusModality } from "./focus-modality.js";
 
 /** How long the pointer rests on a control before its tip shows. */
-const SHOW_DELAY_MS = 450;
-/** After a tip hides, the next one within this time shows at once, as when running along a toolbar. */
-const WARM_MS = 600;
+const SHOW_DELAY_MS = 550;
+/** After a tip hides, another control in the same group shows at once, as when running along a toolbar. */
+const WARM_MS = 400;
 const GAP = 6;
 const EDGE = 8;
 /**
@@ -40,12 +41,13 @@ export function TooltipLayer() {
     let quiet: Element | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let warmUntil = 0;
+    let warmParent: Element | null = null;
     let shown = false;
     let watch: ReturnType<typeof setInterval> | undefined;
     // The page changed the control's title, or opened what it controls.
     const changes = new MutationObserver(() => {
       if (!current) return;
-      if (current.getAttribute("aria-expanded") === "true" || current.getAttribute("title") === null) return hide();
+      if (current.getAttribute("aria-expanded") === "true" || (current.hasAttribute(HELD_TITLE) && current.getAttribute("title") === null) || !textOf(current)) return hide();
       hold(current);
       if (shown) setTip({ text: textOf(current), anchor: current });
     });
@@ -88,7 +90,10 @@ export function TooltipLayer() {
       clearInterval(watch);
       changes.disconnect();
       if (current) release(current);
-      if (shown) warmUntil = Date.now() + WARM_MS;
+      if (shown) {
+        warmUntil = Date.now() + WARM_MS;
+        warmParent = current?.parentElement ?? null;
+      }
       current = undefined;
       shown = false;
       setTip(undefined);
@@ -99,7 +104,7 @@ export function TooltipLayer() {
       if (element === quiet || !textOf(element)) return;
       current = element;
       hold(element);
-      changes.observe(element, { attributes: true, attributeFilter: ["title", "aria-expanded"] });
+      changes.observe(element, { attributes: true, attributeFilter: ["title", "data-tooltip", "aria-expanded"] });
       timer = setTimeout(() => {
         if (current !== element) return;
         if (!element.isConnected) return hide();
@@ -112,7 +117,7 @@ export function TooltipLayer() {
         watch = setInterval(() => {
           if (!element.isConnected || !(element.matches(":hover") || element === document.activeElement)) hide();
         }, 250);
-      }, Date.now() < warmUntil ? 0 : delay);
+      }, Date.now() < warmUntil && warmParent !== null && element.parentElement === warmParent ? 0 : delay);
     }
 
     const over = (event: PointerEvent) => {
@@ -130,7 +135,9 @@ export function TooltipLayer() {
       const element = sourceOf(event.target);
       if (!element || element !== event.target) return;
       let keyboard = false;
-      try { keyboard = element.matches(":focus-visible"); } catch { keyboard = false; }
+      if (isKeyboardFocusModality()) {
+        try { keyboard = element.matches(":focus-visible"); } catch { keyboard = false; }
+      }
       if (keyboard) start(element, 0);
     };
     const blur = (event: FocusEvent) => {
@@ -167,10 +174,11 @@ export function TooltipLayer() {
   return tip ? createPortal(<Tip text={tip.text} anchor={tip.anchor} />, document.body) : null;
 }
 
-/** A title that says just what the element shows, as a name in the sidebar: there for when the name is cut off. */
+/** A title that says just what the element visibly shows, as a name in the sidebar: there for when the name is cut off. */
 function repeatsText(element: Element, text: string): boolean {
   const flat = (value: string | null) => (value ?? "").replace(/\s+/g, " ").trim();
-  return flat(element.textContent) === flat(text);
+  const shown = element instanceof HTMLElement ? element.innerText : element.textContent;
+  return flat(shown) === flat(text);
 }
 
 /** Text overflows its box only where the box clips it (an ellipsis or a line clamp). */

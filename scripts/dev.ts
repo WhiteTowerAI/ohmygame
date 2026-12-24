@@ -1,4 +1,4 @@
-// `bun run dev [--desktop]`: run this checkout's engine and Vite, opening the page signed in. Ctrl-C stops both.
+// `bun run dev [--desktop] [--no-browser]`: run this checkout's engine and Vite, opening the page signed in. Ctrl-C stops both.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
@@ -12,11 +12,12 @@ import { readText, writeStored } from "../packages/engine/src/core/stored.ts";
 import { openBrowser } from "../packages/engine/src/core/web.ts";
 import { PRODUCTION_CLOUD } from "../packages/engine/src/share/sdk.ts";
 
-const { values } = parseArgs({ options: { desktop: { type: "boolean" } } });
+const { values } = parseArgs({ options: { desktop: { type: "boolean" }, "no-browser": { type: "boolean" } } });
 const repo = path.resolve(import.meta.dirname, "..");
 const exe = process.platform === "win32" ? ".exe" : "";
 const omg = path.join(repo, `crates/omg/target/debug/omg${exe}`);
-const home = path.resolve(process.env.OMG_HOME || path.join(os.tmpdir(), "omg-dev"));
+const configured = process.env.OMG_HOME?.trim();
+const home = path.resolve(configured ? configured.replace(/^~(?=$|[\\/])/, os.homedir()) : path.join(os.homedir(), ".ohmygame-dev"));
 mkdirSync(home, { recursive: true });
 const siblingExamples = path.resolve(repo, "../ohmygame-examples");
 const localExamples = !process.env.OMG_EXAMPLES_URL && existsSync(path.join(siblingExamples, "catalog.json")) ? { OMG_EXAMPLES_URL: siblingExamples } : {};
@@ -67,6 +68,7 @@ async function ready(child: ChildProcess, name: string): Promise<string> {
 process.on("SIGINT", () => void stop(0));
 process.on("SIGTERM", () => void stop(0));
 try {
+  say(`Home: ${home}`);
   say("Building omg");
   run("cargo", ["build", "-q", "--manifest-path", path.join(repo, "crates/omg/Cargo.toml")]);
 
@@ -108,7 +110,7 @@ try {
     follow(shell, "The desktop shell", false);
   } else {
     const url = `${page}/login${signIn.hash}`;
-    if (process.env.OMG_NO_BROWSER === "1" || !openBrowser(url)) say(`Open ${url}`);
+    if (values["no-browser"] || process.env.OMG_NO_BROWSER === "1" || !process.stdin.isTTY || !openBrowser(url)) say(`Open ${url}`);
   }
   say("Ctrl-C stops the dev server and the engine.");
 } catch (cause) {

@@ -5,23 +5,33 @@
 // or GitHub, installs only when its size and digest are the ones signed. The last index is kept for when the network
 // is down. The old app's index (v2) shares the topic, mirror and key; each lists only the plugins its app reads.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchWithRetry, readResponseBytes } from "../core/network.ts";
+import { writeStoredAsync } from "../core/stored.ts";
 import { newer } from "../update/module.ts";
-import { ICON_TYPES, MAX_ICON_BYTES, type Secret, tooNew, type Words, words } from "./manifest.ts";
+import { AGENT_ID, APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX_ICON_BYTES, MAX_PAGES, MAX_TRIES, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_REFRESH_MINUTES = 5;
 const MAX_INDEX_BYTES = 20 * 1024 * 1024;
-const FRESH_MS = 30 * 60_000;
 const TIMEOUT_MS = 15_000;
+const ARCHIVE_TIMEOUT_MS = 120_000;
 const PLUGIN_ID = /^[A-Za-z0-9-]{1,39}\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+
+/** Parses `plugins.refresh` minutes into milliseconds (`0` = manual only → `Infinity`). */
+export function refreshIntervalMs(setting: string | undefined): number {
+  if (setting === "0") return Number.POSITIVE_INFINITY;
+  const parsed = setting !== undefined && /^\d+$/.test(setting) ? Number(setting) : DEFAULT_REFRESH_MINUTES;
+  const minutes = parsed >= 1 && parsed <= 1440 ? parsed : DEFAULT_REFRESH_MINUTES;
+  return minutes * 60_000;
+}
 
 /**
  * The market's keys (public, Ed25519): the OhMyGame plugin market's own, which signs the index
- * WhiteTowerAI/ohmygame-plugins builds (docs/plugins.zh-CN.md, 插件索引). `OMG_PLUGINS_KEYS`
+ * WhiteTowerAI/ohmygame-plugins builds (docs/plugins.md, Plugin index). `OMG_PLUGINS_KEYS`
  * (`{"<id>": "<base64 SPKI>"}`) replaces them, for tests.
  */
 const KEYS: Record<string, string> = { "ohmygame-market-1": "MCowBQYDK2VwAyEA8sWKJq/mIHK7kKptXzPMAvUfM8sbx3pqo7s7zrCXU7s=" };
@@ -45,12 +55,19 @@ export interface IndexedPlugin {
   name: string;
   displayName?: Words;
   description: Words;
+  about?: Words;
+  homepage?: string;
   categories?: string[];
   /** Its icon, beside the index: `assets/<sha256>.<ext>`; once read, a data: URL of it. */
   icon?: string;
   secrets?: Record<string, Secret>;
   uses?: string[];
   programs?: string[];
+  pages?: { id: string; place: (typeof PAGE_PLACES)[number]; title?: Words }[];
+  templates?: { name: string; title: Words }[];
+  skills?: string[];
+  agents?: string[];
+  try?: Words[];
   code?: boolean;
   /** The oldest OhMyGame it runs on, from its manifest. */
   minAppVersion?: string;
@@ -92,12 +109,29 @@ export function indexUrl(setting: string | undefined): string | undefined {
   return url === "off" ? undefined : url;
 }
 
-async function read(url: string, maxBytes: number): Promise<Buffer> {
-  const response = await netFetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!response.ok) throw new Error(`${response.status} from ${url}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) throw new Error(`${url} is larger than expected`);
-  return bytes;
+async function read(url: string, maxBytes: number, timeoutMs = TIMEOUT_MS, retries = 2): Promise<Buffer> {
+  const response = await fetchWithRetry(url, undefined, { timeoutMs, retries });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${response.status} from ${url}`);
+  }
+  const bytes = await readResponseBytes(response, maxBytes, url);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+async function readPointer(url: string, etag: string | undefined): Promise<{ status: 304 } | { status: 200; bytes: Buffer; etag?: string }> {
+  const response = await fetchWithRetry(url, etag ? { headers: { "if-none-match": etag } } : undefined, { timeoutMs: TIMEOUT_MS });
+  if (response.status === 304) {
+    await response.body?.cancel().catch(() => {});
+    return { status: 304 };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${response.status} from ${url}`);
+  }
+  const bytes = await readResponseBytes(response, 64 * 1024, url);
+  const nextEtag = response.headers.get("etag") ?? undefined;
+  return { status: 200, bytes: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), ...(nextEtag ? { etag: nextEtag } : {}) };
 }
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -131,27 +165,79 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
   const index = raw as { schemaVersion?: number; versions?: IndexedVersion[]; repositories?: Record<string, { stars?: number }>; featured?: unknown };
   if (!index || index.schemaVersion !== 3 || !Array.isArray(index.versions)) throw new Error("the plugin index isn't one OhMyGame reads");
   const newest = new Map<string, MarketPlugin>();
+  // A repository's stars belong to a plugin only when no other signed plugin shares that repository.
+  const repoPlugins = new Map<string, Set<string>>();
   for (const version of index.versions) {
     const { plugin, release } = version ?? {};
-    if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id)) continue;
+    if (!plugin || !release || version.rejected?.length || typeof plugin.id !== "string" || !PLUGIN_ID.test(plugin.id) || typeof version.version !== "string" || !version.version) continue;
+    if (plugin.minAppVersion !== undefined && (typeof plugin.minAppVersion !== "string" || !APP_VERSION.test(plugin.minAppVersion))) continue;
     const [owner, name] = plugin.id.split("/") as [string, string];
     if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== publisherOwner(owner)) continue;
     if (release.id !== plugin.id || release.version !== version.version || !words(plugin.description, 500) || (plugin.displayName !== undefined && !words(plugin.displayName, 60))) continue;
     if (!(release.size > 0 && release.size <= MAX_ARCHIVE_BYTES) || !/^[0-9a-f]{64}$/.test(release.sha256) || !https(release.url)) continue;
-    if (!signed(release) || tooNew(plugin, appRelease)) continue;
+    if (!signed(release)) continue;
+    const repoKey = version.repository.toLowerCase();
+    let owners = repoPlugins.get(repoKey);
+    if (!owners) repoPlugins.set(repoKey, (owners = new Set()));
+    owners.add(plugin.id.toLowerCase());
+    if (tooNew(plugin, appRelease)) continue;
     const kept = newest.get(plugin.id);
     if (kept && !newer(version.version, kept.version)) continue;
+    const { about: rawAbout, homepage: rawHomepage, try: rawTry, pages: rawPages, templates: rawTemplates, skills: rawSkills, agents: rawAgents, ...base } = plugin;
+    const about = words(rawAbout, MAX_ABOUT);
+    const homepage = httpsUrl(rawHomepage);
+    const tries = Array.isArray(rawTry) ? rawTry.slice(0, MAX_TRIES).map((each) => words(each, 200)).filter((each): each is Words => Boolean(each)) : [];
+    const seenPages = new Set<string>();
+    const pages = Array.isArray(rawPages)
+      ? rawPages
+          .flatMap((page) => {
+            if (!page || typeof page !== "object" || typeof page.id !== "string" || !PLUGIN_NAME.test(page.id) || page.id.length > 40 || seenPages.has(page.id) || !PAGE_PLACES.includes(page.place)) return [];
+            seenPages.add(page.id);
+            const title = page.title === undefined ? undefined : words(page.title, 40);
+            return [{ id: page.id, place: page.place, ...(title ? { title } : {}) }];
+          })
+          .slice(0, MAX_PAGES)
+      : [];
+    const templates = Array.isArray(rawTemplates)
+      ? rawTemplates
+          .flatMap((template) => {
+            if (!template || typeof template !== "object" || typeof template.name !== "string" || !template.name.trim()) return [];
+            const title = words(template.title, 60);
+            return title ? [{ name: template.name.trim(), title }] : [];
+          })
+          .slice(0, 20)
+      : [];
+    const skills = Array.isArray(rawSkills)
+      ? [...new Set(rawSkills.filter((skill): skill is string => typeof skill === "string").map((skill) => skill.trim()).filter((skill) => Boolean(skill) && skill.length <= 64))].slice(0, 20)
+      : [];
+    const agents = Array.isArray(rawAgents)
+      ? [...new Set(rawAgents.filter((agent): agent is string => typeof agent === "string").map((agent) => agent.trim()).filter((agent) => AGENT_ID.test(agent)))].slice(0, MAX_AGENTS)
+      : [];
     newest.set(plugin.id, {
-      ...plugin,
+      ...base,
+      ...(about ? { about } : {}),
+      ...(homepage ? { homepage } : {}),
+      ...(tries.length ? { try: tries } : {}),
+      ...(pages.length ? { pages } : {}),
+      ...(templates.length ? { templates } : {}),
+      ...(skills.length ? { skills } : {}),
+      ...(agents.length ? { agents } : {}),
       version: version.version,
       repository: version.repository,
       release,
       ...(https(version.github) ? { github: version.github } : {}),
-      ...(typeof index.repositories?.[version.repository]?.stars === "number" ? { stars: index.repositories[version.repository]!.stars } : {}),
     });
   }
   const featured = Array.isArray(index.featured) ? index.featured.filter((id): id is string => typeof id === "string" && newest.has(id)) : [];
-  return { plugins: [...newest.values()].sort((a, b) => (b.stars ?? 0) - (a.stars ?? 0) || a.id.localeCompare(b.id)), featured };
+  const plugins = [...newest.values()]
+    .map((plugin) => {
+      const stars = index.repositories?.[plugin.repository]?.stars;
+      return typeof stars === "number" && Number.isFinite(stars) && stars >= 0 && repoPlugins.get(plugin.repository.toLowerCase())?.size === 1
+        ? { ...plugin, stars }
+        : plugin;
+    })
+    .sort((a, b) => (b.stars ?? 0) - (a.stars ?? 0) || a.id.localeCompare(b.id));
+  return { plugins, featured };
 }
 
 interface Kept {
@@ -160,6 +246,8 @@ interface Kept {
   release?: string;
   at: number;
   from: string;
+  etag?: string;
+  sha256?: string;
   index: PluginIndex;
 }
 
@@ -176,10 +264,16 @@ export function keptIndex(home: string, url: string, release: string | undefined
 }
 
 /**
- * The index for this OhMyGame (`release`, as in tooNew): the kept one while it is fresh, else read again; when that
- * fails, the kept one with `saved` set (`refresh` reads again regardless).
+ * The index for this OhMyGame (`release`, as in tooNew): the kept one while it is fresh, else read again using ETag
+ * and pointer digest short-circuits; when that fails, the kept one with `saved` set (`refresh` re-checks regardless).
  */
-export async function readIndex(home: string, url: string, release: string | undefined, refresh = false): Promise<{ index: PluginIndex; from: string; saved?: boolean; problem?: string }> {
+export async function readIndex(
+  home: string,
+  url: string,
+  release: string | undefined,
+  refresh = false,
+  freshMs = DEFAULT_REFRESH_MINUTES * 60_000,
+): Promise<{ index: PluginIndex; from: string; saved?: boolean; problem?: string }> {
   let kept: Kept | undefined;
   try {
     kept = JSON.parse(readFileSync(keptFile(home), "utf8")) as Kept;
@@ -188,16 +282,32 @@ export async function readIndex(home: string, url: string, release: string | und
   } catch {
     kept = undefined;
   }
-  if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
+  if (kept && !refresh && Date.now() - kept.at < freshMs) return { index: kept.index, from: kept.from };
   try {
-    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: string; sha256?: string };
-    if (typeof pointer.latest !== "string" || typeof pointer.sha256 !== "string") throw new Error("the plugin index's address doesn't name an index");
-    const from = new URL(pointer.latest, url).href;
+    const pointerResult = await readPointer(url, kept?.etag);
+    if (pointerResult.status === 304 && kept) {
+      await writeStoredAsync(keptFile(home), { ...kept, at: Date.now() } satisfies Kept);
+      return { index: kept.index, from: kept.from };
+    }
+    if (pointerResult.status === 304) throw new Error("the plugin index answered 304 without a cached copy");
+    const pointer = JSON.parse(pointerResult.bytes.toString("utf8")) as { latest?: unknown; sha256?: unknown };
+    if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))
+      throw new Error("the plugin index's address doesn't name an index");
+    const resolved = new URL(pointer.latest, url);
+    if (resolved.origin !== new URL(url).origin) throw new Error("the plugin index's address points to another host");
+    const from = resolved.href;
+    if (kept && kept.sha256 === pointer.sha256 && kept.from === from) {
+      await writeStoredAsync(keptFile(home), { ...kept, at: Date.now(), ...(pointerResult.etag ? { etag: pointerResult.etag } : {}) } satisfies Kept);
+      return { index: kept.index, from: kept.from };
+    }
     const bytes = await read(from, MAX_INDEX_BYTES);
     if (sha256(bytes) !== pointer.sha256) throw new Error("the plugin index isn't the one its address names");
     const index = trusted(JSON.parse(bytes.toString("utf8")), release);
     await withIcons(index, from, kept?.index);
-    writeFileSync(keptFile(home), JSON.stringify({ url, ...(release ? { release } : {}), at: Date.now(), from, index } satisfies Kept));
+    await writeStoredAsync(
+      keptFile(home),
+      { url, ...(release ? { release } : {}), at: Date.now(), from, ...(pointerResult.etag ? { etag: pointerResult.etag } : {}), sha256: pointer.sha256, index } satisfies Kept,
+    );
     return { index, from };
   } catch (cause) {
     const problem = cause instanceof Error ? cause.message : String(cause);
@@ -240,9 +350,13 @@ export function downloadOrder(plugin: MarketPlugin, setting: string | undefined,
 /** A plugin's archive as the market signed it, from the first place that has it. */
 export async function downloadPlugin(plugin: MarketPlugin, setting: string | undefined): Promise<Buffer> {
   const problems: string[] = [];
-  for (const url of downloadOrder(plugin, setting)) {
+  const urls = downloadOrder(plugin, setting);
+  for (let i = 0; i < urls.length; i++) {
+    const url = urls[i]!;
+    // When another mirror/source is available, fail over immediately; retry transient errors on the final source.
+    const retries = i === urls.length - 1 ? 2 : 0;
     try {
-      const bytes = await read(url, MAX_ARCHIVE_BYTES);
+      const bytes = await read(url, MAX_ARCHIVE_BYTES, ARCHIVE_TIMEOUT_MS, retries);
       if (bytes.length !== plugin.release.size || sha256(bytes) !== plugin.release.sha256) throw new Error("it isn't the archive the market signed");
       return bytes;
     } catch (cause) {

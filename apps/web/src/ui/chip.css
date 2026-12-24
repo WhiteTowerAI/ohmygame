@@ -33,9 +33,13 @@
 }
 
 .ui-chip-remove {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
   margin-right: -4px;
   width: 16px;
   height: 16px;
+  padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;

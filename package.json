@@ -16,7 +16,7 @@
     "test": "vitest run",
     "test:cli": "cargo test --manifest-path crates/omg/Cargo.toml",
     "typecheck": "node node_modules/tsgo/bin/tsc --noEmit && bun run --cwd apps/web typecheck",
-    "lint": "oxlint --deny-warnings && node scripts/check-compat.ts && cargo clippy -q --manifest-path crates/omg/Cargo.toml -- -D warnings",
+    "lint": "oxlint --deny-warnings && node scripts/check-compat.ts && node scripts/check-docs.ts && cargo clippy -q --manifest-path crates/omg/Cargo.toml -- -D warnings",
     "check": "bun run typecheck && bun run lint && bun run test:cli && bun run test",
     "bench": "node scripts/bench.ts",
     "bench:web": "bun run build:web && node scripts/bench-web.ts",
@@ -30,9 +30,10 @@
     "start:multiplayer": "node --env-file-if-exists=sdk/server/.env sdk/games/dist/server.js"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.13.0",
     "@types/node": "^24.3.0",
     "@types/pngjs": "6.0.5",
-    "oxlint": "1.96.0",
+    "oxlint": "1.97.0",
     "tsgo": "npm:typescript@7.0.2",
     "vitest": "5.1.2"
   }

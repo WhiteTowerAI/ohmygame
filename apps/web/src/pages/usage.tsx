@@ -6,16 +6,19 @@ import { engine } from "../engine.ts";
 import { language, t } from "../i18n.ts";
 import { Share2 } from "../icons.ts";
 import { pathName } from "../paths.ts";
-import { Button, Empty, Loading, SegmentedControl, Stat } from "../ui/index.ts";
+import { Empty, IconButton, Loading, SegmentedControl, Select, Stat } from "../ui/index.ts";
 import { useUser } from "./account.tsx";
-import { Group } from "./settings.tsx";
-import { ColorSwatches, readUsageColor, saveUsageColor, type UsageColor, usageColorValue, UsageShareDialog } from "./usage-card.tsx";
+import { Group } from "./settings-shared.tsx";
+import { money } from "./settings-account.tsx";
+import { useChoiceValue } from "../choices.ts";
+import { ColorSwatches, readUsageColor, saveUsageColor, usageColorValue, UsageShareDialog } from "./usage-card.tsx";
 
 interface Totals {
   input: number;
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  costUsd: number;
   turns: number;
   durationMs: number;
 }
@@ -27,8 +30,21 @@ interface Row extends Totals {
   model: string;
 }
 
+type MediaKind = "image" | "video" | "3d" | "audio";
+const MEDIA_KINDS: readonly MediaKind[] = ["image", "video", "3d", "audio"];
+
+export interface MediaRow {
+  date: string;
+  project: string;
+  media: MediaKind;
+  model: string;
+  count: number;
+  durationMs: number;
+}
+
 export interface Stats {
   rows: Row[];
+  mediaRows?: MediaRow[];
   today: string;
   projects: { root: string; name: string }[];
   agents: Record<string, string>;
@@ -37,7 +53,7 @@ export interface Stats {
 export type Range = "7d" | "30d" | "all";
 export const RANGES: readonly Range[] = ["7d", "30d", "all"];
 
-interface UsageGroup extends Totals {
+export interface UsageGroup extends Totals {
   key: string;
   label: string;
   detail?: string;
@@ -51,12 +67,13 @@ interface Cell {
   future: boolean;
 }
 
-const empty = (): Totals => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, turns: 0, durationMs: 0 });
+const empty = (): Totals => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, turns: 0, durationMs: 0 });
 function add(target: Totals, value: Totals): Totals {
   target.input += value.input;
   target.output += value.output;
   target.cacheRead += value.cacheRead;
   target.cacheWrite += value.cacheWrite;
+  target.costUsd += value.costUsd ?? 0;
   target.turns += value.turns;
   target.durationMs += value.durationMs;
   return target;
@@ -154,17 +171,51 @@ export function duration(ms: number): string {
   return minutes % 60 ? t("usage.hoursMinutes", { hours, minutes: minutes % 60 }) : t("usage.hours", { count: hours });
 }
 
+function mediaDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return t("usage.mediaSeconds", { count: Math.max(1, seconds) });
+  return duration(ms);
+}
+
+interface MediaModelGroup {
+  key: string;
+  label: string;
+  media: MediaKind;
+  count: number;
+  durationMs: number;
+}
+
+function summarizeMedia(rows: readonly MediaRow[], range: Range, today: string, projectFilter: string) {
+  const start = startOf(range, today);
+  const byKind: Record<MediaKind, number> = { image: 0, video: 0, "3d": 0, audio: 0 };
+  const models = new Map<string, MediaModelGroup>();
+  let total = 0;
+  let durationMs = 0;
+  for (const row of rows) {
+    if ((start && row.date < start) || row.date > today) continue;
+    if (projectFilter && row.project !== projectFilter) continue;
+    total += row.count;
+    durationMs += row.durationMs;
+    byKind[row.media] = (byKind[row.media] ?? 0) + row.count;
+    const key = `${row.media}:${row.model}`;
+    const existing = models.get(key) ?? { key, label: row.model, media: row.media, count: 0, durationMs: 0 };
+    existing.count += row.count;
+    existing.durationMs += row.durationMs;
+    models.set(key, existing);
+  }
+  return { total, durationMs, byKind, models: [...models.values()].sort((a, b) => b.count - a.count) };
+}
+
 export function TokenUsage() {
   const user = useUser();
   const [stats, setStats] = useState<Stats>();
   const [error, setError] = useState<string>();
   const [range, setRange] = useState<Range>("30d");
-  const [color, setColor] = useState<UsageColor>(() => readUsageColor());
+  const [agentFilter, setAgentFilter] = useState("");
+  const [projectFilter, setProjectFilter] = useState("");
+  const color = useChoiceValue(readUsageColor);
   const [shareOpen, setShareOpen] = useState(false);
-  const changeColor = (next: UsageColor) => {
-    setColor(next);
-    saveUsageColor(next);
-  };
+  const changeColor = saveUsageColor;
   // Narrower than a year of weeks (a phone), the heatmap scrolls; it starts at today.
   const map = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -177,8 +228,29 @@ export function TokenUsage() {
       live = false;
     };
   }, []);
-  const summary = useMemo(() => (stats ? summarize(stats, range) : undefined), [stats, range]);
-  const weeks = useMemo(() => (stats ? heatmap(stats.rows, stats.today) : undefined), [stats]);
+  const agentOptions = useMemo(() => {
+    if (!stats) return [];
+    const seen = new Set(stats.rows.map((row) => row.agent));
+    return [...seen].map((id) => ({ value: id, label: stats.agents[id] ?? id })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [stats]);
+  const projectOptions = useMemo(() => {
+    if (!stats) return [];
+    const names = new Map(stats.projects.map((project) => [project.root, project.name]));
+    const seen = new Set([...stats.rows.map((row) => row.project), ...(stats.mediaRows ?? []).map((row) => row.project)]);
+    return [...seen].map((root) => ({ value: root, label: names.get(root) ?? pathName(root) })).sort((a, b) => a.label.localeCompare(b.label));
+  }, [stats]);
+  const filteredStats = useMemo<Stats | undefined>(() => {
+    if (!stats) return undefined;
+    if (!agentFilter && !projectFilter) return stats;
+    return {
+      ...stats,
+      rows: stats.rows.filter((row) => (!agentFilter || row.agent === agentFilter) && (!projectFilter || row.project === projectFilter)),
+    };
+  }, [stats, agentFilter, projectFilter]);
+  const summary = useMemo(() => (filteredStats ? summarize(filteredStats, range) : undefined), [filteredStats, range]);
+  const weeks = useMemo(() => (filteredStats ? heatmap(filteredStats.rows, filteredStats.today) : undefined), [filteredStats]);
+  const mediaSummary = useMemo(() => (stats?.mediaRows?.length ? summarizeMedia(stats.mediaRows, range, stats.today, projectFilter) : undefined), [stats, range, projectFilter]);
+  const yearActiveDays = useMemo(() => weeks?.reduce((sum, week) => sum + week.filter((cell) => !cell.future && cell.tokens > 0).length, 0) ?? 0, [weeks]);
   useEffect(() => {
     const element = map.current;
     if (!element) return;
@@ -192,6 +264,7 @@ export function TokenUsage() {
   const start = stats ? startOf(range, stats.today) : undefined;
   const { totals } = summary ?? { totals: empty() };
   const read = totals.input + totals.cacheRead + totals.cacheWrite;
+  const showFilters = agentOptions.length > 1 || projectOptions.length > 1;
 
   return (
     <div className="usage" style={{ "--usage-color": usageColorValue(color) } as CSSProperties}>
@@ -200,11 +273,9 @@ export function TokenUsage() {
         actions={
           <div className="usage-actions">
             <SegmentedControl<Range> size="sm" label={t("usage.range")} value={range} onChange={setRange} options={RANGES.map((value) => ({ value, label: t(`usage.${value}`) }))} />
-            {stats && used ? (
-              <Button size="sm" icon={<Share2 size="sm" />} onClick={() => setShareOpen(true)}>
-                {t("usage.share.open")}
-              </Button>
-            ) : null}
+            <IconButton size="sm" label={t("usage.share.open")} disabled={!filteredStats || !used} onClick={() => setShareOpen(true)}>
+              <Share2 size="sm" />
+            </IconButton>
           </div>
         }
       >
@@ -214,12 +285,35 @@ export function TokenUsage() {
           <Loading label={t("usage.loading")} />
         ) : (
           <>
+            {showFilters ? (
+              <div className="usage-filters">
+                {agentOptions.length > 1 ? (
+                  <Select
+                    size="sm"
+                    label={t("usage.filterAgent")}
+                    value={agentFilter}
+                    onChange={setAgentFilter}
+                    options={[{ value: "", label: t("usage.allAgents") }, ...agentOptions]}
+                  />
+                ) : null}
+                {projectOptions.length > 1 ? (
+                  <Select
+                    size="sm"
+                    label={t("usage.filterProject")}
+                    value={projectFilter}
+                    onChange={setProjectFilter}
+                    options={[{ value: "", label: t("usage.allProjects") }, ...projectOptions]}
+                  />
+                ) : null}
+              </div>
+            ) : null}
             {used ? (
               <div className="usage-totals">
                 <Stat label={t("usage.total")} value={compact(tokensOf(totals))} note={totals.turns ? t(totals.turns === 1 ? "usage.turnsOne" : "usage.turns", { count: totals.turns }) : undefined} />
                 <Stat label={t("usage.input")} value={compact(read)} note={read ? t("usage.cacheHit", { percent: Math.round((totals.cacheRead / read) * 100) }) : undefined} />
                 <Stat label={t("usage.output")} value={compact(totals.output)} />
                 <Stat label={t("usage.time")} value={totals.durationMs ? duration(totals.durationMs) : "—"} note={totals.turns && totals.durationMs ? t("usage.perTurn", { duration: duration(totals.durationMs / totals.turns) }) : undefined} />
+                {totals.costUsd > 0 ? <Stat label={t("usage.apiValue")} value={money(totals.costUsd)} note={t("usage.apiValueNote")} /> : null}
               </div>
             ) : (
               <Empty title={stats.rows.length ? t("usage.emptyRange") : t("usage.empty")} />
@@ -232,7 +326,7 @@ export function TokenUsage() {
                   <span>{t(summary.longest === 1 ? "usage.longestStreakOne" : "usage.longestStreak", { count: summary.longest })}</span>
                 </span>
               </div>
-              <div ref={map} className="usage-heatmap" role="img" aria-label={t(summary.activeDays === 1 ? "usage.heatmapOne" : "usage.heatmap", { count: summary.activeDays })}>
+              <div ref={map} className="usage-heatmap" role="img" aria-label={t(yearActiveDays === 1 ? "usage.heatmapOne" : "usage.heatmap", { count: yearActiveDays })}>
                 {weeks.map((week) => (
                   <div className="usage-heatmap-week" key={week[0]!.date}>
                     {week.map((cell) => (
@@ -262,21 +356,57 @@ export function TokenUsage() {
       {summary && used ? (
         <>
           <Breakdown title={t("usage.byModel")} groups={summary.models} total={tokensOf(totals)} />
-          <Breakdown title={t("usage.byProject")} groups={summary.projects.slice(0, 8)} total={tokensOf(totals)} />
+          {!projectFilter ? <Breakdown title={t("usage.byProject")} groups={summary.projects.slice(0, 8)} total={tokensOf(totals)} /> : null}
         </>
       ) : null}
-      {stats ? (
+      {mediaSummary && mediaSummary.total > 0 ? <MediaUsage summary={mediaSummary} /> : null}
+      {filteredStats ? (
         <UsageShareDialog
           open={shareOpen}
           onClose={() => setShareOpen(false)}
-          stats={stats}
+          stats={filteredStats}
           range={range}
           color={color}
           onColor={changeColor}
-          userName={user?.name}
+          user={user}
         />
       ) : null}
     </div>
+  );
+}
+
+function MediaUsage({ summary }: { summary: ReturnType<typeof summarizeMedia> }) {
+  const activeKinds = MEDIA_KINDS.filter((kind) => summary.byKind[kind] > 0);
+  return (
+    <Group title={t("usage.mediaTitle")}>
+      <div className="usage-totals">
+        <Stat
+          label={t("usage.mediaTotal")}
+          value={whole(summary.total)}
+          note={summary.durationMs ? t("usage.mediaPerRun", { duration: mediaDuration(summary.durationMs / summary.total) }) : undefined}
+        />
+        {activeKinds.map((kind) => (
+          <Stat key={kind} label={t(`usage.mediaKind.${kind}`)} value={whole(summary.byKind[kind])} />
+        ))}
+      </div>
+      {summary.models.slice(0, 8).map((group) => {
+        const share = summary.total ? (group.count / summary.total) * 100 : 0;
+        const avg = group.durationMs ? mediaDuration(group.durationMs / group.count) : undefined;
+        return (
+          <div className="usage-row" key={group.key}>
+            <div className="usage-row-name">
+              <strong title={group.label}>{group.label}</strong>
+              <span>{[t(`usage.mediaKind.${group.media}`), avg].filter(Boolean).join(" · ")}</span>
+            </div>
+            <span className="usage-row-meter" aria-hidden="true">
+              <span style={{ width: `${Math.max(share, 1)}%` }} />
+            </span>
+            <span className="usage-row-tokens">{t(group.count === 1 ? "usage.mediaRunsOne" : "usage.mediaRuns", { count: group.count })}</span>
+            <span className="usage-row-share">{share < 1 ? "<1%" : `${Math.round(share)}%`}</span>
+          </div>
+        );
+      })}
+    </Group>
   );
 }
 
@@ -287,11 +417,12 @@ function Breakdown({ title, groups, total }: { title: string; groups: UsageGroup
       {groups.map((group) => {
         const tokens = tokensOf(group);
         const share = total ? (tokens / total) * 100 : 0;
+        const detail = [group.detail, group.costUsd > 0 ? money(group.costUsd) : undefined].filter(Boolean).join(" · ");
         return (
           <div className="usage-row" key={group.key}>
             <div className="usage-row-name">
               <strong title={group.label}>{group.label}</strong>
-              {group.detail ? <span>{group.detail}</span> : null}
+              {detail ? <span>{detail}</span> : null}
             </div>
             <span className="usage-row-meter" aria-hidden="true">
               <span style={{ width: `${Math.max(share, 1)}%` }} />

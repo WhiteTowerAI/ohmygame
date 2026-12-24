@@ -47,8 +47,9 @@ const omg = (args: string[], cwd = work) => execFileSync(omgBinary, args, { cwd,
 
 try {
   // Seed first-run onboarding as completed so default "/" screenshots render Home; "/welcome" still renders Onboarding directly.
+  // The beta.6 letter shows only with OMG_SHOTS_LETTER=1 (it goes at beta.8, see apps/web/src/update-letter.tsx).
   mkdirSync(env.OMG_HOME, { recursive: true });
-  writeFileSync(path.join(env.OMG_HOME, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done" } })}\n`);
+  writeFileSync(path.join(env.OMG_HOME, "ui.json"), `${JSON.stringify({ version: 1, values: { "omg.choicesMoved": "1", "omg.onboarding": "done", ...(process.env.OMG_SHOTS_LETTER === "1" ? {} : { "omg.letterSeen": "0.0.0-beta.6" }) } })}\n`);
   for (const name of process.env.OMG_SHOTS_EMPTY === "1" ? [] : ["meteor-run", "tiny-farm"]) {
     omg(["new", name]);
     omg(["play", "--step", "hold right 400", "--settle", "300"], path.join(work, name));
@@ -66,6 +67,7 @@ try {
       omg(["new", "space-rocks", "--template", "godot/2d"]);
     }
     if (process.env.OMG_SHOTS_MAKER === "1") {
+      omg(["plugin", "add", path.join(shipped, "taptap-maker"), "--yes"]);
       // A TapTap Maker project as the old app moves one over: no web page, the Maker binding's config.
       omg(["new", "maker-game", "--kind", "assets"]);
       mkdirSync(path.join(work, "maker-game", ".maker-mcp"));
@@ -125,7 +127,11 @@ try {
   for (const scheme of ["light", "dark"] as const) {
     const phone = process.env.OMG_SHOTS_PHONE === "1";
     const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : size, colorScheme: scheme, locale: process.env.OMG_SHOTS_LOCALE || "en-US", ...(phone ? { isMobile: true, hasTouch: true, deviceScaleFactor: 2 } : {}) });
-    if (desktop) await page.addInitScript(`(function mark() { if (document.documentElement) document.documentElement.classList.add('${desktop}'); else document.addEventListener('readystatechange', mark, { once: true }); })();`);
+    if (desktop)
+      await page.addInitScript(
+        `(function mark() { if (document.documentElement) document.documentElement.classList.add('${desktop}'); else document.addEventListener('readystatechange', mark, { once: true }); })();` +
+          (desktop === "desktop-windows" ? `Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });` : ""),
+      );
     page.on("pageerror", (error) => console.error(`page error: ${error.message}`));
     page.on("console", (message) => message.type() === "error" && console.error(`console: ${message.text()}`));
     page.on("requestfailed", (request) => console.error(`failed: ${request.method()} ${request.url()} ${request.failure()?.errorText}`));
@@ -175,7 +181,7 @@ try {
   rmSync(work, { recursive: true, force: true });
 }
 
-/** A canvas as the old daemon writes it: the sketch's art on a board, a note read by the enemy, one node generating, one failed. */
+/** A canvas as the old daemon writes it: the sketch's art on a board, a note read by the enemy, one node generating, one failed, one whose picture is gone. */
 function seedCanvas(game: string) {
   const board = "b0a4d000-0000-4000-8000-000000000001";
   const art = path.join(root, "test/fixtures/art");
@@ -188,7 +194,7 @@ function seedCanvas(game: string) {
     data: { prompt, images: [], model: { provider: "codex-cli", id: "codex-image" }, params: { resolution: "1K", aspectRatio: "1:1" }, ...(assetId ? { assetId } : {}) },
   });
   const files = {
-    ".ohmygame/canvas/index.json": { version: 1, boards: [{ id: board, name: "Art" }], documents: [] },
+    ".ohmygame/canvas/index.json": { version: 1, boards: [{ id: board, name: "Art" }] },
     [`.ohmygame/canvas/boards/${board}.json`]: {
       version: 2, viewport: { width: 1280, height: 720 },
       nodes: [
@@ -196,11 +202,12 @@ function seedCanvas(game: string) {
         image("enemy", "Enemy ship", 300, "top-down alien fighter, red and purple, pointing down", "asset-enemy"),
         image("background", "Background", 600, "deep space, vertical scrolling, stars and a faint nebula"),
         { id: "hero", type: "model-3d", title: "Hero", position: { x: 900, y: 40 }, data: { prompt: "a small friendly robot", images: [], assetId: "asset-hero" } },
+        { ...image("logo", "Logo", 300, "the game's logo, chunky letters", "asset-logo"), position: { x: 300, y: 400 } },
         { id: "waves", type: "text", position: { x: -10, y: 400 }, width: 250, height: 96, data: { text: "Enemies come down from the top in waves of five; the third wave fires back." } },
       ],
       edges: [{ id: "waves-enemy", source: "waves", target: "enemy" }],
     },
-    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" }, "asset-hero": { name: "hero.glb", path: ".ohmygame/media/generated/hero.glb", origin: "generated" } } },
+    ".ohmygame/assets.json": { version: 2, assets: { "asset-player": { name: "a-player.png", path: ".ohmygame/media/generated/a-player.png", origin: "generated" }, "asset-enemy": { name: "a-enemy.png", path: ".ohmygame/media/generated/a-enemy.png", origin: "generated" }, "asset-hero": { name: "hero.glb", path: ".ohmygame/media/generated/hero.glb", origin: "generated" }, "asset-logo": { name: "a-logo.png", path: ".ohmygame/media/generated/a-logo.png", origin: "generated" } } },
     ".ohmygame/jobs/j-enemy.json": { id: "j-enemy", status: "running", createdAt: new Date(Date.now() - 12_000).toISOString(), context: { boardId: board, nodeId: "enemy" } },
     ".ohmygame/jobs/j-background.json": { id: "j-background", status: "failed", error: "The model refused the prompt", createdAt: new Date().toISOString(), context: { boardId: board, nodeId: "background" } },
   };
@@ -223,7 +230,7 @@ function seedChat(game: string): void {
     { item: { id: "8", at: at(7), kind: "usage", usage: { input: 2100, cacheRead: 148_000, cacheWrite: 3400, output: 1850 } } },
     { item: { id: "9", at: at(6), kind: "switched", agent: "fake", from: "claude" } },
     // A turn asked to save the chat as a Skill, and the Skill it wrote.
-    { item: { id: "10", at: at(6), kind: "user", text: "Keep how the boss fires", skill: true } },
+    { item: { id: "10", at: at(6), kind: "user", text: "Keep how the boss fires", folders: ["art/boss"], skill: true } },
     { item: { id: "11", at: at(6), kind: "agent", text: "Saved it as **boss-patterns**." } },
     { item: { id: "12", at: at(6), kind: "skill", name: "boss-patterns", description: "How meteor-run's bosses fire their spreads", updated: false } },
   ];

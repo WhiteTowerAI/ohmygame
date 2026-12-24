@@ -4,18 +4,24 @@
 // the game first.
 import { forgetProject, rememberProject } from "../preferences.ts";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
 import { GameRecordStatus, useGameRecording } from "../game-recording.tsx";
-import { gameLink } from "../native-game.tsx";
-import { engine, fileUrl, isLocal, listProjects, onEvents, pageSettled, type Project as ProjectInfo, projectClient, useGenerating } from "../engine.ts";
-import { t } from "../i18n.ts";
+import { gameLink, useGameWindow } from "../native-game.tsx";
+import { ago, engine, fileUrl, fileVersion, isGameProject, isHistoricalEvent, isLocal, onEvents, onNewEvents, onResync, pageSettled, pluginTitle, type Project as ProjectInfo, projectClient, projectDisplayName, projectKind, useGenerating } from "../engine.ts";
+import { formatDuration } from "../format.ts";
+import { pathName, pathParent, previewErrorFile } from "../paths.ts";
+import { t, wordsIn } from "../i18n.ts";
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   Circle,
+  Copy,
+  Download,
   Globe2,
+  MessageCircle,
+  MessageSquarePlus,
   MoreHorizontal,
   MousePointer2,
   PanelToggle,
@@ -26,36 +32,53 @@ import {
   Search,
   RefreshCw,
   Running,
+  SettingsMinimal,
   Share2,
+  Smartphone,
   Spinner,
+  Terminal,
+  TriangleAlert,
+  Upload,
+  X,
 } from "../icons.ts";
-import { framelessWindow, macWindow, windowsWindow } from "../appearance.ts";
-import { follow, PageFrame, ProjectCover, projectPath, publishProjects, useProjects, useSidebarLayout } from "../shell.tsx";
-import { useProjectMenu } from "./project-menu.tsx";
+import { framelessWindow, inShell, macWindow, windowsWindow } from "../appearance.ts";
+import { follow, PageFrame, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
+import { type ProjectNavChatContext, ProjectNavList } from "../project-list.tsx";
+import { CanvasModelsButton, useProjectMenu } from "./project-menu.tsx";
+import { useProjectPlugins } from "./project-plugins-dialog.tsx";
 import { useFileActions } from "./code-actions.tsx";
-import { Button, Dialog, DropdownMenu, Empty, IconButton, Loading, Tooltip, useToast } from "../ui/index.ts";
-import { ImageDialog } from "../image-viewer.tsx";
+import { Button, CategoryMark, type Command, Dialog, type DialogNav, DropdownMenu, Empty, IconButton, Input, Loading, Skeleton, Tooltip, useToast } from "../ui/index.ts";
+import { useCopied } from "../clipboard.ts";
+import { download } from "../download.ts";
+import { ImageDialog, RevealFileButton } from "../image-viewer.tsx";
 import { useMediaTools } from "../media-tools.ts";
-import { openCommandMenu } from "../command-menu.tsx";
+import { openCommandMenu, useCommands } from "../command-menu.tsx";
 import { AccountMenu } from "./account.tsx";
 import { ChatActions, ChatInput, ChatPane, chatTitle, MAX_PICKS, type PickedElement, useChat } from "./chat.tsx";
-import { FloatingChat } from "./floating-chat.tsx";
+import { ChatExportDialog, type ChatExportTarget, currentExportTarget } from "./chat-history.tsx";
 import type { CanvasFocus } from "./canvas.tsx";
-import { type DesignReference, useDesign } from "./design.tsx";
+import { type DesignReference, documentTitle, useDesign } from "./design.tsx";
 import { ModelDialog, viewable } from "./model-view.tsx";
 import { PluginPanel } from "./plugin-panel.tsx";
+import { PluginLogsDialog } from "./plugin-dialogs.tsx";
 import type { ChatDropItem } from "./chat-drop.ts";
-import { addPanel, type AreaId, BUILT_INS, builtInPanel, defaultLayout, Dock, hasOwnLayout, isPluginPanel, type Layout, loadLayout, pageOfPanel, type PanelDef, type PanelId, pluginPanel, saveLayout, showPanel, visiblePanels } from "./panels.tsx";
+import { addPanel, type AreaId, areaOf, defaultLayout, isOwnPagePanel, isPluginPanel, type Layout, ownPageId, pageOfPanel, type PanelId, showPanel, visiblePanels } from "./panel-layout.ts";
+import { BUILT_INS, builtInPanel, Dock, hasOwnLayout, loadLayout, ownPagePanel, type PanelDef, pluginPanel, saveLayout } from "./panels.tsx";
 import { usePluginPages } from "../plugin-pages.tsx";
-import { isKind, kindPlaceholder, openNewGame, startProject } from "./new-game.tsx";
-import { PluginBuilder } from "./plugin-builder.tsx";
+import { isKind, openNewGame, startProject } from "./new-game.tsx";
+import { PluginBuilder, useProjectPlugin } from "./plugin-builder.tsx";
+import { SkillBuilder, useProjectSkill } from "./skill-builder.tsx";
+import { SkillLab } from "./skill-lab.tsx";
 import { VideoDialog } from "../video-trimmer.tsx";
-import { type GitState, CodePanel, MEDIA, extensionOf } from "./project-code.tsx";
-import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel } from "./project-panels.tsx";
+import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIcon } from "./project-code.tsx";
+import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
+import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
+import { useCoalescedLoader } from "./use-coalesced-loader.ts";
+import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
 import { BrowserPanel } from "./browser-panel.tsx";
 import { Browse } from "../markdown.tsx";
-import type { BrowserChangedEvent } from "@omg/protocol";
-import { keepChoice } from "../choices.ts";
+import type { BrowserChangedEvent, ProjectChangedEvent } from "@omg/protocol";
+import { keepChoice, useChoice } from "../choices.ts";
 
 // With its dialog and QR code, after the first screen, as the account is (H3), or at once when clicked before.
 let shareClicked!: () => void;
@@ -64,11 +87,16 @@ const Share = lazy(async () => {
   await Promise.race([pageSettled, clicked]);
   return { default: (await import("./share.tsx")).Share };
 });
+const LazyQr = lazy(async () => ({ default: (await import("./share.tsx")).Qr }));
+const LazyPublishDialog = lazy(async () => ({ default: (await import("./share.tsx")).PublishDialog }));
 // React Flow and the canvas load when the canvas is first opened.
 const Canvas = lazy(async () => ({ default: (await import("./canvas.tsx")).Canvas }));
 
+const EMPTY_VISIBLE_CHATS = 4;
+
 export interface Playtest {
   at: string;
+  folder?: string;
   screenshots: string[];
   title?: string;
   errors?: string[];
@@ -79,6 +107,8 @@ export interface Playtest {
   incomplete?: boolean;
   /** The playtest as a WebM, when it was recorded. */
   video?: string;
+  /** Audio capture summary when recorded with audio enabled. */
+  audio?: { captured: boolean; activeMs: number; peakDb?: number; sources: { webAudio: number; htmlMedia: number } };
 }
 
 export interface Asset {
@@ -97,14 +127,44 @@ export interface Asset {
 export interface ProjectFile {
   path: string;
   size: number;
+  modifiedAt?: string;
 }
 
 const RAIL_HIDDEN_KEY = "ohmygame:project-rail-hidden";
 
 export function Project({ name, paid }: { name: string; paid: Set<string> }) {
-  const projects = useProjects();
-  if (!projects) return null;
-  const project = projects.find((candidate) => candidate.name === name && !candidate.missing);
+  const { projects, error, retry } = useProjectsState();
+  const { narrow } = useSidebarLayout();
+  // A phone has no room for the rail: hidden until the title bar's button shows it, closing again when switching projects.
+  const desktopRailHidden = useChoice(RAIL_HIDDEN_KEY) === "1";
+  const [narrowRailRoot, setNarrowRailRoot] = useState<string>();
+  const [railChatContext, setRailChatContext] = useState<ProjectNavChatContext>();
+  const project = projects?.find((candidate) => candidate.name === name && !candidate.missing);
+  const projectRoot = project?.root;
+  const railHidden = narrow ? !projectRoot || narrowRailRoot !== projectRoot : desktopRailHidden;
+  const toggleRail = useCallback(() => {
+    if (narrow) setNarrowRailRoot((open) => (open === projectRoot ? undefined : projectRoot));
+    else keepChoice(RAIL_HIDDEN_KEY, desktopRailHidden ? null : "1");
+  }, [narrow, desktopRailHidden, projectRoot]);
+
+  if (!projects) {
+    // Keep `.project-frame` mounted while loading so frameless Windows caption controls hold their project-bar height.
+    if (!error) return <div className="project-frame is-sidebar-collapsed" aria-busy="true" />;
+    return (
+      <PageFrame active="projects">
+        <Empty
+          fill
+          tone="error"
+          title={error}
+          action={
+            <Button variant="primary" onClick={retry}>
+              {t("common.retry")}
+            </Button>
+          }
+        />
+      </PageFrame>
+    );
+  }
   const gone = !project && projects.find((candidate) => candidate.name === name && candidate.missing);
   if (gone) return <FolderGone project={gone} />;
   if (!project) {
@@ -112,29 +172,51 @@ export function Project({ name, paid }: { name: string; paid: Set<string> }) {
     forgetProject(name);
     return (
       <PageFrame active="projects">
-        <Empty fill title={t("project.notFound", { name })} />
+        <Empty
+          fill
+          title={t("project.notFound", { name })}
+          action={
+            <Button variant="secondary" onClick={() => navigate("/projects")}>
+              {t("project.backToProjects")}
+            </Button>
+          }
+        />
       </PageFrame>
     );
   }
-  return <Workspace key={project.root} project={project} projects={projects} paid={paid} />;
+  return (
+    <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
+      <Rail current={project} projects={projects} chatContext={railChatContext?.root === project.root ? railChatContext : undefined} />
+      <Workspace
+        key={project.root}
+        project={project}
+        paid={paid}
+        narrow={narrow}
+        railHidden={railHidden}
+        onToggleRail={toggleRail}
+        onChatContext={setRailChatContext}
+      />
+    </div>
+  );
 }
 
 /** The project's folder was moved or deleted: one place says so, with the ways on. */
 function FolderGone({ project }: { project: ProjectInfo }) {
   const toast = useToast();
-  const back = project.plugin ? "/plugins?tab=mine" : "/projects";
+  const kind = projectKind(project);
+  const back = kind === "plugin" ? "/plugins?tab=mine" : kind === "skill" ? "/skills?tab=mine" : "/projects";
   const remove = async () => {
     try {
       await engine.run("project_forget", { folder: project.root }, { yes: true });
       forgetProject(project.name);
-      publishProjects(await listProjects());
+      await refreshProjects();
       navigate(back);
     } catch (cause) {
       toast({ title: t("projectMenu.forgetFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
     }
   };
   return (
-    <PageFrame active={project.plugin ? "plugins" : "projects"}>
+    <PageFrame active={kind === "plugin" ? "plugins" : kind === "skill" ? "skills" : "projects"}>
       <Empty
         fill
         title={t("project.folderGone")}
@@ -142,7 +224,7 @@ function FolderGone({ project }: { project: ProjectInfo }) {
         action={
           <>
             <Button variant="secondary" onClick={() => navigate(back)}>
-              {project.plugin ? t("plugins.mineTab") : t("project.backToProjects")}
+              {kind === "plugin" ? t("plugins.mineTab") : kind === "skill" ? t("skills.mineTab") : t("project.backToProjects")}
             </Button>
             <Button onClick={() => void remove()}>{t("project.removeFromList")}</Button>
           </>
@@ -152,112 +234,228 @@ function FolderGone({ project }: { project: ProjectInfo }) {
   );
 }
 
-/** The folder of the open project can go while it is open: the list is read again when the page comes back, or a call fails. */
-const recheckProjects = () => void listProjects().then(publishProjects, () => {});
-
-function Workspace({ project, projects, paid }: { project: ProjectInfo; projects: ProjectInfo[]; paid: Set<string> }) {
+function Workspace({
+  project,
+  paid,
+  narrow,
+  railHidden,
+  onToggleRail,
+  onChatContext,
+}: {
+  project: ProjectInfo;
+  paid: Set<string>;
+  narrow: boolean;
+  railHidden: boolean;
+  onToggleRail: () => void;
+  onChatContext: (context: ProjectNavChatContext) => void;
+}) {
   const client = useMemo(() => projectClient(project.root), [project.root]);
-  // Plugin projects live in Plugins › Mine and don't take over "Open to: Last project".
+  // Plugin and Skill studio projects live under Plugins/Skills › Mine and don't take over "Open to: Last project".
   useEffect(() => {
-    if (!project.plugin) rememberProject(project.name);
-  }, [project.name, project.plugin]);
+    if (isGameProject(project)) rememberProject(project.name);
+  }, [project]);
   const projectMenu = useProjectMenu(project);
-  const { narrow } = useSidebarLayout();
-  // A phone has no room for the rail: hidden until the title bar's button shows it.
-  const [railHidden, setRailHidden] = useState(() => localStorage.getItem(RAIL_HIDDEN_KEY) === "1" || matchMedia("(max-width: 720px)").matches);
   const [preview, setPreview] = useState<string>();
+  const [previewLan, setPreviewLan] = useState<string>();
+  const [phoneQrOpen, setPhoneQrOpen] = useState(false);
   // The project has no game page yet (an assets project, a game not made yet), or never will here (TapTap Maker).
   const [noPage, setNoPage] = useState<false | "empty" | "taptap-maker">(false);
-  const [playtest, setPlaytest] = useState<Playtest | null>();
+  // The playtests kept (the last ten), newest first.
+  const [playtests, setPlaytests] = useState<Playtest[]>();
   const [playing, setPlaying] = useState(false);
   const [playError, setPlayError] = useState<string>();
   const [assets, setAssets] = useState<Asset[]>();
   const [files, setFiles] = useState<ProjectFile[]>();
+  const knownFiles = useMemo(() => (files ? new Set(files.map((file) => file.path)) : undefined), [files]);
   const [folders, setFolders] = useState<string[]>([]);
+  const [hiddenFiles, setHiddenFiles] = useState<HiddenEntry[]>([]);
+  const [ignoredFiles, setIgnoredFiles] = useState<string[]>([]);
+  const [filesTruncated, setFilesTruncated] = useState(false);
   const [git, setGit] = useState<GitState>();
   const [codeFile, setCodeFile] = useState<string>();
+  const [codeOpenTick, setCodeOpenTick] = useState(0);
   const [failed, setFailed] = useState<string>();
   const fail = useCallback((cause: unknown) => {
     setFailed(cause instanceof Error ? cause.message : String(cause));
-    recheckProjects();
+    void refreshProjects();
   }, []);
-  useEffect(() => {
-    window.addEventListener("focus", recheckProjects);
-    return () => window.removeEventListener("focus", recheckProjects);
-  }, []);
-  // Made just now from Home (`?kind=`): the asset kind opens on the canvas, and the chat's box asks for the kind's game.
+  // Just created (`?kind=` or `?template=`): the initial panels depend on the chosen starting point.
   // "Try it" on the plugins page (`?try=`): a new chat, its words in the box, not sent.
   // Skills › Add › Make with AI (`?skill=1`): a new chat that asks for a Skill.
-  const [{ kind, tried, makingSkill }] = useState(() => {
+  // Rail hover popover (`?chat=<id>` or `?new=1`): open that specific chat (kept in URL for Back/Forward), or start a new one.
+  const [{ kind, template, tried, makingSkill, freshNew, initialChat }] = useState(() => {
     const query = new URLSearchParams(location.search);
+    const template = query.get("template");
     const asked = query.get("kind");
     const words = query.get("try")?.trim().slice(0, 2000) || undefined;
     const skill = query.get("skill") === "1";
-    if (asked || words || skill) history.replaceState(null, "", location.pathname);
-    return { kind: isKind(asked) ? asked : undefined, tried: words, makingSkill: skill };
+    const fresh = query.get("new") === "1";
+    const chatId = query.get("chat") || undefined;
+    if (asked || template || words || skill || fresh) {
+      for (const key of ["kind", "template", "try", "skill", "new"]) query.delete(key);
+      const rest = query.toString();
+      history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}`);
+    }
+    return { kind: isKind(asked) ? asked : undefined, template, tried: words, makingSkill: skill, freshNew: fresh, initialChat: chatId };
   });
-  const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill });
+  const chat = useChat(client, project.root, { fresh: Boolean(tried) || makingSkill || freshNew, initialChat });
 
-  const loadPlaytest = useCallback(
-    () =>
-      client
-        .run("playtest_list", { limit: 1 })
-        .then((result) => setPlaytest((result.data as { playtests: Playtest[] }).playtests[0] ?? null))
-        .catch(fail),
-    [client, fail],
-  );
-  const loadContents = useCallback(() => {
-    void client
-      .run("project_assets", {})
-      .then((result) => setAssets((result.data as { assets: Asset[] }).assets))
-      .catch(fail);
-    void client
-      .run("project_files", {})
-      .then((result) => {
-        const data = result.data as { files: ProjectFile[]; folders?: string[] };
-        setFiles(data.files);
-        setFolders(data.folders ?? []);
-      })
-      .catch(fail);
-    void client.run("file_changes", {}).then(
-      (result) => setGit(result.data as GitState),
-      (cause: unknown) => setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) }),
+  const playtestSeq = useRef(0);
+  useEffect(() => () => {
+    playtestSeq.current++;
+  }, []);
+  const loadPlaytest = useCallback(() => {
+    const seq = ++playtestSeq.current;
+    return client.run("playtest_list", {}).then(
+      (result) => {
+        if (seq === playtestSeq.current) setPlaytests((result.data as { playtests: Playtest[] }).playtests);
+      },
+      (cause: unknown) => {
+        if (seq === playtestSeq.current) fail(cause);
+      },
     );
   }, [client, fail]);
+  // Coalesced loaders: bursts of edits run at most one in-flight scan plus one trailing scan, ignoring disposed results.
+  const assetsShownRef = useRef(false);
+  const filesShownRef = useRef(false);
+  const loadAssets = useCoalescedLoader(
+    useCallback(
+      async (active) => {
+        try {
+          const result = await client.run("project_assets", {});
+          if (active()) setAssets((result.data as { assets: Asset[] }).assets);
+        } catch (cause) {
+          if (active()) fail(cause);
+        }
+      },
+      [client, fail],
+    ),
+  );
+  const loadFiles = useCoalescedLoader(
+    useCallback(
+      async (active) => {
+        try {
+          const result = await client.run("project_files", {});
+          if (!active()) return;
+          const data = result.data as { files: ProjectFile[]; folders?: string[]; hidden?: HiddenEntry[]; ignored?: string[]; truncated?: boolean };
+          setFiles(data.files);
+          setFolders(data.folders ?? []);
+          setHiddenFiles(data.hidden ?? []);
+          setIgnoredFiles(data.ignored ?? []);
+          setFilesTruncated(Boolean(data.truncated));
+        } catch (cause) {
+          if (active()) fail(cause);
+        }
+      },
+      [client, fail],
+    ),
+  );
+  const loadGit = useCoalescedLoader(
+    useCallback(
+      async (active) => {
+        try {
+          const result = await client.run("file_changes", {});
+          if (active()) setGit(result.data as GitState);
+        } catch (cause) {
+          if (active()) setGit({ failed: (cause as { body?: { message?: string } }).body?.message ?? String(cause) });
+        }
+      },
+      [client],
+    ),
+  );
+  const loadContents = useCallback(() => {
+    loadFiles();
+    if (assetsShownRef.current) loadAssets();
+    if (filesShownRef.current) loadGit();
+  }, [loadFiles, loadAssets, loadGit]);
   const jobs = useGenerating(paid, project.root, loadContents);
-  const fileActions = useFileActions(project.root, { selected: codeFile, onSelect: setCodeFile, onChanged: loadContents });
+  const [designReference, setDesignReference] = useState<DesignReference>();
+  const designRename = useRef<(from: string, to: string) => void>(() => {});
+  const fileActions = useFileActions(project.root, {
+    selected: codeFile,
+    onSelect: setCodeFile,
+    onChanged: loadContents,
+    onRenamed: (from, to) => {
+      designRename.current(from, to);
+      setDesignReference((current) => {
+        if (!current) return current;
+        if (current.path === from || current.path.startsWith(`${from}/`)) {
+          const nextPath = to + current.path.slice(from.length);
+          return { path: nextPath, title: documentTitle(nextPath) };
+        }
+        return current;
+      });
+    },
+  });
+  useEffect(() => {
+    if (!files) return;
+    setDesignReference((current) => (current && !files.some((file) => file.path === current.path) ? undefined : current));
+  }, [files]);
 
   // Asking for the preview again also rebuilds a game a plugin builds (Godot), so reloading asks first; what goes
   // wrong shows in the game panel, where the game would be.
   const [previewError, setPreviewError] = useState<string>();
   const [reloads, setReloads] = useState(0);
-  const loadPreview = useCallback(
-    () =>
-      client.run("preview", {}).then(
-        (result) => {
-          const { url, lanUrl, page, kind } = result.data as { url: string; lanUrl?: string; page?: boolean; kind?: "taptap-maker" };
-          setNoPage(page === false && (kind ?? "empty"));
-          // A paired phone can't reach this computer's 127.0.0.1.
-          setPreview(isLocal() ? url : (lanUrl ?? url));
-          setPreviewError(undefined);
-          setReloads((count) => count + 1);
-        },
-        (cause: unknown) => setPreviewError(cause instanceof Error ? cause.message : String(cause)),
-      ),
-    [client],
-  );
+  const playWindow = useGameWindow(noPage ? undefined : preview);
+  const lastReload = useRef(reloads);
+  const previewSeq = useRef(0);
+  const previewReloaderRef = useRef<DeferredReloader | undefined>(undefined);
+  const recordingActiveRef = useRef(false);
+  const syncPreviewBlockedRef = useRef<() => void>(() => {});
+  useEffect(() => () => {
+    previewSeq.current++;
+  }, []);
+  const loadPreview = useCallback(({ reload = true }: { reload?: boolean } = {}) => {
+    if (reload) previewReloaderRef.current?.markReloaded();
+    const seq = ++previewSeq.current;
+    return client.run("preview", {}).then(
+      (result) => {
+        if (seq !== previewSeq.current) return;
+        const { url, lanUrl, page, kind } = result.data as { url: string; lanUrl?: string; page?: boolean; kind?: "taptap-maker" };
+        setNoPage(page === false && (kind ?? "empty"));
+        // A paired phone can't reach this computer's localhost.
+        setPreview(isLocal() ? url : (lanUrl ?? url));
+        setPreviewLan(lanUrl);
+        setPreviewError(undefined);
+        if (reload) setReloads((count) => count + 1);
+      },
+      (cause: unknown) => {
+        if (seq !== previewSeq.current) return;
+        setPreviewError(cause instanceof Error ? cause.message : String(cause));
+      },
+    );
+  }, [client]);
+  const refreshPreviewLan = useCallback(() => loadPreview({ reload: false }), [loadPreview]);
+  // A plugin project (its ohmygame.json names the plugin's folder) opens on its first declared page or Plugin panel.
+  // A Skill Studio project (its ohmygame.json names the skill folder) opens on Skill + Lab panels.
+  const [pluginProject, setPluginProject] = useState(kind === "plugin" || projectKind(project) === "plugin");
+  const skillProject = kind === "skill" || projectKind(project) === "skill";
+  const ownPluginState = useProjectPlugin(client, project.root, project.pluginInfo?.name);
+  const ownSkillState = useProjectSkill(client, project.root, skillProject);
+  const ownPlugin = ownPluginState.plugin;
+  const validOwnPlugin = ownPlugin && ownPlugin.problem === undefined ? ownPlugin : undefined;
+  const ownPages = useMemo(() => (validOwnPlugin ? validOwnPlugin.pages : []), [validOwnPlugin]);
+  const ownPageIds = useMemo(() => ownPages.map((each) => `page:${each.id}` as const), [ownPages]);
+
   useEffect(() => {
-    void loadPreview();
-    void loadPlaytest();
-    loadContents();
-  }, [loadPreview, loadPlaytest, loadContents]);
+    if (!pluginProject) {
+      void loadPreview();
+      void loadPlaytest();
+    }
+    loadFiles();
+  }, [pluginProject, loadPreview, loadPlaytest, loadFiles]);
 
   // Where the panels are (panels.tsx), kept for each project; on a phone, which one shows.
-  const front: PanelId = kind === "plugin" || project.plugin ? "plugin" : kind === "assets" ? "canvas" : "game";
+  const front: PanelId = pluginProject ? "plugin" : skillProject ? "skill" : kind === "assets" ? "canvas" : "game";
   // A project opened for the first time starts from the latest layout and keeps a copy of its own at once, so
   // arranging another project later doesn't move its panels.
-  const [firstOpen] = useState(() => Boolean(kind) || !hasOwnLayout(project.root));
-  const [layout, setLayout] = useState<Layout>(() => loadLayout(project.root, defaultLayout(front), Boolean(kind)));
+  const openChatOnLoad = Boolean(initialChat || freshNew);
+  const justCreated = Boolean(kind || template);
+  const [firstOpen] = useState(() => justCreated || !hasOwnLayout(project.root));
+  const [layout, setLayout] = useState<Layout>(() => {
+    const loaded = loadLayout(project.root, defaultLayout(front), justCreated);
+    return openChatOnLoad ? showPanel(loaded, "chat") : loaded;
+  });
   // Whether the person arranged the panels since the page opened.
   const arranged = useRef(false);
   const changeLayout = (next: Layout) => {
@@ -266,27 +464,41 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     saveLayout(project.root, next);
   };
   useEffect(() => {
-    if (firstOpen) saveLayout(project.root, layout);
+    if (firstOpen && (!pluginProject || ownPlugin !== undefined)) saveLayout(project.root, layout);
     // Once, as it opened; changes are saved as they are made.
-  }, [firstOpen, project.root]);
-  const [phoneActive, setPhoneActive] = useState<PanelId>(front);
-  // A plugin project (its ohmygame.json names the plugin's folder) opens on its Plugin panel the first time.
-  const [pluginProject, setPluginProject] = useState(kind === "plugin" || Boolean(project.plugin));
-  // What the chat asks for: the kind it was made as, and a plugin project's whenever it opens.
-  const chatKind = kind ?? (pluginProject ? "plugin" : undefined);
+  }, [firstOpen, pluginProject, ownPlugin !== undefined, project.root]);
+  const [phoneActive, setPhoneActive] = useState<PanelId>(openChatOnLoad ? "chat" : front);
+  const focusChatOnOpen = justCreated || pluginProject || skillProject;
+  const seenOwnPages = useRef<{ root: string; ids: Set<string> } | undefined>(undefined);
   useEffect(() => {
-    void client
-      .run("project_plugin", {})
-      .then((result) => {
-        if (!(result.data as { plugin: unknown }).plugin) return;
-        setPluginProject(true);
-        if (!firstOpen || arranged.current) return;
-        changeLayout(defaultLayout("plugin"));
-        setPhoneActive("plugin");
-      })
-      .catch(() => {});
-    // Once a project; the layout is the person's after that.
-  }, [client, project.root]);
+    if (!ownPlugin) return;
+    if (!pluginProject) setPluginProject(true);
+    if (ownPlugin.problem !== undefined) {
+      if (seenOwnPages.current?.root !== project.root) seenOwnPages.current = { root: project.root, ids: new Set() };
+      return;
+    }
+    const prev = seenOwnPages.current?.root === project.root ? seenOwnPages.current.ids : undefined;
+    const nextIds = new Set(ownPages.map((each) => each.id));
+    seenOwnPages.current = { root: project.root, ids: nextIds };
+    if (!prev) {
+      if (!firstOpen || arranged.current) return;
+      const nextLayout = defaultLayout("plugin", ownPageIds);
+      const finalLayout = openChatOnLoad ? showPanel(nextLayout, "chat") : nextLayout;
+      setLayout(finalLayout);
+      saveLayout(project.root, finalLayout);
+      if (!openChatOnLoad) setPhoneActive(ownPageIds[0] ?? "plugin");
+      return;
+    }
+    const added = ownPages.filter((each) => !prev.has(each.id)).map((each) => `page:${each.id}` as const);
+    if (!added.length) return;
+    setLayout((current) => {
+      const hadPage = Object.values(current).some((area) => area.panels.some(isOwnPagePanel));
+      let updated = current;
+      for (const id of added) updated = !hadPage && id === added[0] ? showPanel(updated, id) : addPanel(updated, id);
+      saveLayout(project.root, updated);
+      return updated;
+    });
+  }, [ownPlugin, ownPages, ownPageIds, pluginProject, project.root, firstOpen, openChatOnLoad]);
   // One area filling the body for a while, as OhMyGame's Maximize; the others stay mounted out of sight.
   const [maximized, setMaximized] = useState<AreaId>();
   // Where panels open when they aren't in the layout, as the registry has it (plugin pages say so themselves).
@@ -302,22 +514,49 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     setMaximized(undefined);
     if (narrow) setPhoneActive(id);
   };
+  const chatNavRef = useRef({ open: chat.open, startNew: chat.startNew, show });
+  chatNavRef.current = { open: chat.open, startNew: chat.startNew, show };
+  // Respond to same-project `?chat=` / `?new=1` navigation and browser Back/Forward.
+  useEffect(() => {
+    const onPopState = () => {
+      const query = new URLSearchParams(location.search);
+      const chatId = query.get("chat");
+      if (chatId) {
+        chatNavRef.current.open(chatId);
+        chatNavRef.current.show("chat");
+        return;
+      }
+      if (query.get("new") === "1") {
+        query.delete("new");
+        const rest = query.toString();
+        history.replaceState(null, "", `${location.pathname}${rest ? `?${rest}` : ""}`);
+        chatNavRef.current.startNew();
+        chatNavRef.current.show("chat");
+      }
+    };
+    addEventListener("popstate", onPopState);
+    return () => removeEventListener("popstate", onPopState);
+  }, []);
   // The project's browser tab opening, whoever opened it: the Browser panel comes in beside the game, so the person
-  // sees it. Only then, so a panel the person closed stays closed while the tab browses on.
+  // sees it. Only then, so a panel the person closed stays closed while the tab browses on; `show: true` brings it to
+  // the front explicitly (e.g. showing a page or asking the person to sign in).
   useEffect(() => {
     let open = false;
-    return onEvents((event) => {
+    let live = false;
+    const stop = onEvents((event) => {
       const data = event.data as BrowserChangedEvent;
       if (event.type !== "browser.changed" || data.project !== project.root) return;
       const opened = data.open && !open;
       open = data.open;
-      if (opened)
+      if (live && !isHistoricalEvent(event) && (opened || data.show))
         setLayout((current) => {
-          const next = addPanel(current, "browser");
+          const next = data.show ? showPanel(current, "browser") : addPanel(current, "browser");
           if (next !== current) saveLayout(project.root, next);
           return next;
         });
     });
+    live = true;
+    return stop;
   }, [project.root]);
   // Something generating lands in Assets: open it, without taking the place of what is shown.
   useEffect(() => {
@@ -329,67 +568,165 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       });
   }, [jobs.length, project.root]);
 
-  const playtestNow = async (record = false) => {
+  // AI playtest: the chat's agent plays the game itself with `omg play`, as only it knows the controls; the panel's
+  // quick check below just watches it for two seconds. Desktop brings Playtest to front beside the chat; narrow/phone
+  // views switch to Chat so the person sees the agent running or any setup prompt.
+  const playWindowControl = playWindow.control;
+  const playWindowOpen = playWindow.open;
+  const projectTitle = projectDisplayName(project);
+  const openPlayWindow = (close = false) =>
+    void playWindowControl({ title: projectTitle, close, ...(close ? {} : { size: GAME_SIZES[gameSize] }) }).catch((cause) => setFailed(cause instanceof Error ? cause.message : String(cause)));
+  useEffect(() => {
+    if (reloads === lastReload.current) return;
+    lastReload.current = reloads;
+    if (playWindowOpen) void playWindowControl({ title: projectTitle, reload: true }).catch(() => {});
+  }, [reloads, playWindowOpen, playWindowControl, projectTitle]);
+
+  const askPlaytest = () => {
+    show(narrow ? "chat" : "playtest");
+    void chat.send(PLAYTEST_REQUEST).catch(() => {});
+  };
+  const playtestNow = async () => {
     setPlaying(true);
     setPlayError(undefined);
     show("playtest");
     try {
-      // Without knowing the controls: watch it for two seconds.
-      await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"], ...(record ? { record } : {}) });
+      // The quick check, without knowing the controls: watch it for two seconds.
+      await client.run("play", { step: ["shot", "wait 1000", "shot", "wait 1000"] });
       await loadPlaytest();
     } catch (cause) {
       setPlayError(cause instanceof Error ? cause.message : String(cause));
     }
     setPlaying(false);
   };
-  // The game follows its files: reloaded a moment after they change, or, while an agent is at work, once its turn
-  // ends.
+  // The game follows its files: reloaded a moment after they change, or deferred until every active/waiting chat
+  // on this project finishes (and any live recording stops), using `run-alerts`' hydrated project state. Assets and
+  // files refresh live on `project.changed`, scoped to what actually changed (conservatively on truncated batches).
+  // Every `omg play` run refreshes the Playtest panel at once.
   useEffect(() => {
-    // onEvents first replays what the page has seen; only what comes after counts.
-    let live = false;
-    let working = false;
-    let pending = false;
-    const refresh = () => {
-      pending = false;
-      loadContents();
-      void loadPreview();
+    const reloader = createDeferredReloader({
+      blocked: isProjectBusy(projectAlerts(), project.root) || recordingActiveRef.current,
+      // Slightly longer than `Previews.#watch`'s 400 ms settle window so a late `preview.changed` right after turn end merges into one reload.
+      settleMs: 450,
+      onReload: () => {
+        void loadPreview();
+      },
+    });
+    previewReloaderRef.current = reloader;
+    const syncBlocked = () => {
+      reloader.setBlocked(isProjectBusy(projectAlerts(), project.root) || recordingActiveRef.current);
     };
-    const stop = onEvents((event) => {
-      const data = event.data as { project?: string; status?: string };
-      if (!live || data.project !== project.root) return;
-      if (event.type === "chat.status") {
-        working = data.status === "working" || data.status === "waiting";
-        if (!working && pending) refresh();
-      } else if (event.type === "preview.changed") {
-        if (working) pending = true;
-        else refresh();
+    syncPreviewBlockedRef.current = syncBlocked;
+    const stopAlerts = subscribeProjectAlerts(syncBlocked);
+    const stopEvents = onNewEvents((event) => {
+      if (event.type === "plugin.event") {
+        const plugin = event.data as { event?: string; project?: string; data?: { entry?: string } };
+        if (plugin.event === "job.finished" && plugin.project === project.root && plugin.data?.entry === "play") void loadPlaytest();
+        return;
+      }
+      if (event.type === "devices.changed") {
+        if (!pluginProject) void refreshPreviewLan();
+        return;
+      }
+      if (event.type === "project.changed") {
+        const changed = event.data as ProjectChangedEvent;
+        if (changed.project !== project.root) return;
+        const scope = classifyProjectChange(changed);
+        if (scope.files) loadFiles();
+        if (scope.assets && assetsShownRef.current) loadAssets();
+        if (scope.git && filesShownRef.current) loadGit();
+        return;
+      }
+      if (event.type === "preview.changed") {
+        const data = event.data as { project?: string };
+        if (data.project !== project.root || pluginProject) return;
+        reloader.notify();
       }
     });
-    live = true;
-    return stop;
-  }, [project.root, loadContents, loadPreview]);
+    const stopResync = onResync(() => {
+      loadContents();
+      void loadPlaytest();
+    });
+    return () => {
+      stopAlerts();
+      stopEvents();
+      stopResync();
+      reloader.dispose();
+      if (previewReloaderRef.current === reloader) previewReloaderRef.current = undefined;
+      if (syncPreviewBlockedRef.current === syncBlocked) syncPreviewBlockedRef.current = () => {};
+    };
+  }, [project.root, pluginProject, loadAssets, loadContents, loadFiles, loadGit, loadPreview, loadPlaytest, refreshPreviewLan]);
 
   const [shareWanted, setShareWanted] = useState(false);
-  // A project file a chat reply links to.
-  const [openFile, fileDialog] = useOpenFile(project.root, loadContents);
-  const toggleRail = () =>
-    setRailHidden((hidden) => {
-      if (!narrow) {
-        keepChoice(RAIL_HIDDEN_KEY, hidden ? null : "1");
-      }
-      return !hidden;
-    });
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [exportChatTarget, setExportChatTarget] = useState<ChatExportTarget>();
+  const assetImport = useAssetImport(project.root, loadAssets);
+  // A project file a chat reply or turn change links to: preview-only for images, code/text in the Code panel.
+  const openCodeFile = useCallback((path: string) => {
+    setCodeFile(path);
+    setCodeOpenTick((count) => count + 1);
+    show("files");
+  }, [show]);
+  const fileVersions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const asset of assets ?? []) {
+      const version = fileVersion(asset);
+      if (version) map.set(asset.path, version);
+    }
+    for (const file of files ?? []) {
+      const version = fileVersion(file);
+      if (version) map.set(file.path, version);
+    }
+    return map;
+  }, [files, assets]);
+  const [openFile, fileDialog] = useOpenFile(project.root, loadContents, { onOpenCode: openCodeFile, editable: false, fileVersions });
 
   // The canvas board open and what is selected on it, which the chat sends with a message while the canvas is in
   // sight (as OhMyGame's). On a phone the chat takes the place of what was shown: the canvas just left still counts.
   const [canvasFocus, setCanvasFocus] = useState<CanvasFocus>();
   const phoneBeside = useRef<PanelId>(phoneActive);
   if (phoneActive !== "chat") phoneBeside.current = phoneActive;
-  const canvasShown = narrow ? phoneBeside.current === "canvas" : visiblePanels(layout, maximized).includes("canvas");
+  const shownPanels = narrow ? undefined : visiblePanels(layout, maximized);
+  const canvasShown = narrow ? phoneBeside.current === "canvas" : shownPanels!.includes("canvas");
+  const assetsShown = narrow ? phoneActive === "assets" : shownPanels!.includes("assets");
+  const filesShown = narrow ? phoneActive === "files" : shownPanels!.includes("files");
+  const playtestShown = narrow ? phoneActive === "playtest" : shownPanels!.includes("playtest");
+  assetsShownRef.current = assetsShown;
+  filesShownRef.current = filesShown;
+  // Opening or switching back to Assets or Code re-reads immediately so files and Git changes are fresh on entry.
+  useEffect(() => {
+    if (assetsShown) loadAssets();
+  }, [assetsShown, loadAssets]);
+  useEffect(() => {
+    if (filesShown) loadGit();
+  }, [filesShown, loadGit]);
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshProjects();
+      if (assetsShownRef.current) loadAssets();
+      if (filesShownRef.current) loadGit();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [loadAssets, loadGit]);
 
   // Plugins' project pages, for the + menu: each opens in the area its manifest names.
   const pluginPages = usePluginPages("project");
+  const projectPlugins = useProjectPlugins(project.root, true);
+  const noticeKey = `${project.root}:${projectPlugins.missing.join(",")}:${projectPlugins.disabled.join(",")}`;
+  const [pluginNoticeDismissed, setPluginNoticeDismissed] = useState<string | undefined>(() => {
+    try {
+      return sessionStorage.getItem(`omg:plugin-notice-dismissed:${project.root}`) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  });
   const makerPage = pluginPages?.find((page) => page.plugin === "taptap-maker");
+  const makerPanel = makerPage && (`plugin:${makerPage.plugin}:${makerPage.id}` as const);
+  // Maker supplies the game files only after the person creates or connects a project in its panel.
+  useEffect(() => {
+    if (template === "taptap-maker/game" && makerPanel && !arranged.current) show(makerPanel);
+  }, [template, makerPanel]);
 
   // Picking an element in the game, as OhMyGame's: the preview's bridge (preview/bridge.ts) says it is there, takes
   // the next click as a pick while asked to, and posts it back. Only a pick asked of the game shown here is taken;
@@ -397,32 +734,59 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   const gameFrame = useRef<HTMLIFrameElement>(null);
   const game = useMemo(() => gameLink(gameFrame), []);
   const recording = useGameRecording(game, project.root, () => show("assets"));
+  const recordingActive = recording.status !== "idle";
+  useEffect(() => {
+    recordingActiveRef.current = recordingActive;
+    syncPreviewBlockedRef.current();
+  }, [recordingActive]);
   const [pickable, setPickable] = useState(false);
   const [picking, setPicking] = useState(false);
   const [picks, setPicks] = useState<PickedElement[]>([]);
   const pickingNow = useRef(picking);
   pickingNow.current = picking;
-  useEffect(() =>
-    game.listen((said) => {
-      const data = said as { ohmygame?: string; pick?: unknown } | null;
-      if (!data || typeof data !== "object") return;
-      // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
-      if (data.ohmygame === "bridge") {
-        setPickable(true);
-        setGameError(undefined);
-      }
-      if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
-        const { message, where } = data as { message: string; where?: unknown };
-        setGameError((shown) => shown ?? `${message}${typeof where === "string" && !message.includes(where) ? `\n    at ${where}` : ""}`);
-      }
-      if (data.ohmygame !== "picked" || !pickingNow.current) return;
-      setPicking(false);
-      const pick = pickedElement(data.pick);
-      if (!pick) return;
-      setPicks((list) => (list.some((each) => each.page === pick.page && each.selector === pick.selector) ? list : [...list, pick].slice(-MAX_PICKS)));
-      if (narrow) show("chat");
-    }),
+  useEffect(() => {
+    if (playWindowOpen && picking) setPicking(false);
+  }, [playWindowOpen, picking]);
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
+  const showRef = useRef(show);
+  showRef.current = show;
+  useEffect(
+    () =>
+      game.listen((said) => {
+        const data = said as { ohmygame?: string; pick?: unknown } | null;
+        if (!data || typeof data !== "object") return;
+        // Every document the game loads says so first, a reload from inside the game too: its errors start clean.
+        if (data.ohmygame === "bridge") {
+          game.post({ ohmygame: "hello" });
+          setPickable(true);
+          setGameErrors([]);
+        }
+        if (data.ohmygame === "game-error" && typeof (data as { message?: unknown }).message === "string" && (data as { message: string }).message.trim()) {
+          const { message, where } = data as { message: string; where?: unknown };
+          const whereText = typeof where === "string" && where.trim() ? where.trim() : undefined;
+          const text = `${message}${whereText && !message.includes(whereText) ? `\n    at ${whereText}` : ""}`;
+          setGameErrors((list) => {
+            if (list.length >= 5 || list.some((item) => item.text === text)) return list;
+            return [...list, { text, ...(whereText ? { where: whereText } : {}) }];
+          });
+        }
+        if (data.ohmygame !== "picked" || !pickingNow.current) return;
+        setPicking(false);
+        const pick = pickedElement(data.pick);
+        if (!pick) return;
+        setPicks((list) => (list.some((each) => each.page === pick.page && each.selector === pick.selector) ? list : [...list, pick].slice(-MAX_PICKS)));
+        if (narrowRef.current) showRef.current("chat");
+      }),
+    [game],
   );
+  const gameMounted = Boolean(areaOf(layout, "game")) || recording.status !== "idle";
+  useEffect(() => {
+    if (gameMounted) return;
+    setPickable(false);
+    setPicking(false);
+    setGameErrors([]);
+  }, [gameMounted]);
   useEffect(() => {
     game.post({ ohmygame: "pick", active: picking });
     if (!picking) return;
@@ -432,24 +796,25 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   }, [picking]);
   // The size the game is tried at (More › Size), while the page is open.
   const [gameSize, setGameSize] = useState<GameSize>("fit");
-  // The game's first error since it loaded, under the game; a page loading anew starts clean.
-  const [gameError, setGameError] = useState<string>();
+  // Up to 5 runtime errors since the game loaded, under the game; a page loading anew starts clean.
+  const [gameErrors, setGameErrors] = useState<{ text: string; where?: string }[]>([]);
+  const resolvedGameErrors = useMemo(
+    () =>
+      gameErrors.map((item) => {
+        const file = previewErrorFile(item.where, files);
+        return { text: item.text, ...(file ? { file } : {}) };
+      }),
+    [files, gameErrors],
+  );
   // A page loading anew says again whether it can pick.
   useEffect(() => {
     setPickable(false);
     setPicking(false);
-    setGameError(undefined);
+    setGameErrors([]);
   }, [preview, reloads]);
-  // Fix it: the error goes to the chat's agent, in English as what OhMyGame tells agents is.
-  const askToFix = (what: "start" | "crash", error: string) => {
-    void chat.send(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`).catch(() => {});
-    if (narrow) show("chat");
-  };
-
   // The Design panel, as OhMyGame's: a document the next message carries whole, text picked in it quoted into the box,
   // and "Save style as Skill" asked from the canvas, which the box puts on the next message.
   const toast = useToast();
-  const [designReference, setDesignReference] = useState<DesignReference>();
   const [quote, setQuote] = useState<{ text: string; at: number }>();
   const [attached, setAttached] = useState<{ id: number; item: ChatDropItem }>();
   const attachSeq = useRef(0);
@@ -459,52 +824,129 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
   };
   const [starter, setStarter] = useState<{ text: string; at: number }>();
   const [styleAsked, setStyleAsked] = useState(0);
-  const design = useDesign({
-    client,
-    root: project.root,
-    referenced: designReference?.id,
-    onReference: (document) => {
+  const [previewWidths, setPreviewWidths] = useState<Record<string, "fit" | "dock" | "narrow">>({});
+  const [previewReloads, setPreviewReloads] = useState<Record<string, number>>({});
+  const [previewLogsOpen, setPreviewLogsOpen] = useState(false);
+  const linkOwnPlugin = () =>
+    ownPluginState.link("studio").catch((cause: unknown) => {
+      toast({ title: t("pluginBuilder.problems"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" });
+    });
+  const handleReference = useCallback(
+    (document: DesignReference | undefined) => {
       setDesignReference(document);
       if (document && narrow) show("chat");
     },
-    onQuote: (text) => {
+    [narrow, show],
+  );
+  const handleQuote = useCallback(
+    (text: string) => {
       setQuote({ text, at: Date.now() });
       if (narrow) show("chat");
     },
+    [narrow, show],
+  );
+  const design = useDesign({
+    client,
+    root: project.root,
+    files,
+    knownFiles,
+    actions: fileActions,
+    active: Boolean(areaOf(layout, "design")),
+    referenced: designReference?.path,
+    onReference: handleReference,
+    onQuote: handleQuote,
     onAskAgent: (text) => {
-      void chat.send(text);
+      void chat.send(text).catch(() => {});
       if (narrow) show("chat");
     },
+    onOpenFile: openCodeFile,
+    onChanged: loadContents,
     // A reload failing because the folder went is said once, by the page that replaces this one: no toast over it.
     onFailed: (message) =>
-      void listProjects().then(
-        (list) => {
-          publishProjects(list);
-          if (!list.find((each) => each.root === project.root)?.missing) toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" });
-        },
-        () => toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" }),
-      ),
+      void refreshProjects().then((list) => {
+        if (!list || !list.find((each) => each.root === project.root)?.missing) toast({ title: t("designDoc.actionFailed"), description: message, tone: "danger" });
+      }),
   });
+  designRename.current = design.followRename;
+  const openInDesign = useCallback(
+    (docPath: string) => {
+      design.openDocument(docPath);
+      show("design");
+    },
+    [design, show],
+  );
 
-  // The question waiting for an answer and the composer: in the chat panel, or in the floating bar over the area in
-  // front while the chat panel is out of sight (not on a phone, where the chat is a tab like the rest).
-  const [chatInput] = useState(() => Object.assign(document.createElement("div"), { className: "chat-input" }));
-  const floating = !narrow && chat.chats !== undefined && (chat.ready.length > 0 || chat.chats.length > 0) && !visiblePanels(layout, maximized).includes("chat");
+  const chatVisible = narrow ? phoneActive === "chat" : visiblePanels(layout, maximized).includes("chat");
+  const prefillChat = (text: string) => {
+    setStarter({ text, at: Date.now() });
+    if (!chatVisible) show("chat");
+  };
+  // Fix it: prefill the error into the chat composer so the person can review or add context before sending.
+  const askToFix = (what: "start" | "crash", error: string) =>
+    prefillChat(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`);
+  const chatAttention = chat.attention;
+  const chatRunning = chat.status === "working" || chat.status === "waiting";
+  const chatInputNode = (
+    <ChatInput
+      state={chat}
+      autoFocus={focusChatOnOpen}
+      focus={canvasShown ? canvasFocus : undefined}
+      picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
+      asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, attach: attached, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
+    />
+  );
 
   const views: Record<(typeof BUILT_INS)[number], () => ReactNode> = {
     plugin: () => (
       <PluginBuilder
         client={client}
-        root={project.root}
-        onPrompt={(text) => {
-          setStarter({ text, at: Date.now() });
-          if (narrow) show("chat");
-        }}
+        state={ownPluginState}
+        onOpenPage={(pageId) => show(`page:${pageId}`)}
+        onPrompt={prefillChat}
       />
     ),
-    chat: () => <ChatPane state={chat} input={chatInput} floating={floating} onOpenFile={openFile} />,
+    skill: () => (
+      <SkillBuilder
+        client={client}
+        root={project.root}
+        state={ownSkillState}
+        onOpenLab={() => show("lab")}
+        onPrompt={prefillChat}
+        onOpenFile={openFile}
+      />
+    ),
+    lab: () => (
+      <SkillLab
+        client={client}
+        root={project.root}
+        studio={ownSkillState.studio}
+        onSendFeedback={prefillChat}
+        onOpenFile={openFile}
+        onOpenGame={() => show("game")}
+        onStudioChanged={() => void ownSkillState.reload()}
+      />
+    ),
+    chat: () => <ChatPane state={chat} input={chatInputNode} onOpenFile={openFile} fileVersions={fileVersions} />,
     game: () => (
-      <GamePanel title={project.name} preview={noPage ? undefined : preview} empty={noPage} reloads={reloads} size={gameSize} error={previewError} onRetry={() => void loadPreview()} crash={gameError} onCrashClose={() => setGameError(undefined)} onFix={askToFix} frame={gameFrame} picking={picking} {...(makerPage ? { onMaker: () => show(`plugin:${makerPage.plugin}:${makerPage.id}`) } : {})} />
+      <GamePanel
+        title={projectDisplayName(project)}
+        preview={noPage ? undefined : preview}
+        empty={noPage}
+        reloads={reloads}
+        size={gameSize}
+        error={previewError}
+        onRetry={() => void loadPreview()}
+        crashes={resolvedGameErrors}
+        onCrashClose={() => setGameErrors([])}
+        onOpenFile={openCodeFile}
+        onFix={askToFix}
+        frame={gameFrame}
+        picking={picking}
+        away={playWindowOpen}
+        onPlayHere={() => openPlayWindow(true)}
+        onShowWindow={() => openPlayWindow(false)}
+        onMaker={makerPanel ? () => show(makerPanel) : undefined}
+      />
     ),
     canvas: () => (
       <Suspense fallback={<Loading />}>
@@ -512,16 +954,21 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
           client={client}
           root={project.root}
           phone={narrow}
+          files={files}
+          knownFiles={knownFiles}
           onFocus={setCanvasFocus}
+          onOpenProjectModels={projectMenu.openModels}
+          onOpenDesign={openInDesign}
+          onChanged={loadContents}
           onSaveStyle={() => {
             setStyleAsked((count) => count + 1);
-            if (narrow) show("chat");
+            if (!chatVisible) show("chat");
           }}
         />
       </Suspense>
     ),
     design: () => design.content,
-    playtest: () => <PlaytestPanel root={project.root} playtest={playtest} error={playError} playing={playing} onPlaytest={(record) => void playtestNow(record)} />,
+    playtest: () => <PlaytestPanel root={project.root} playtests={playtests} error={playError} playing={playing} visible={playtestShown} onPlaytest={() => void playtestNow()} onAsk={askPlaytest} />,
     assets: () => (
       <AssetsPanel
         root={project.root}
@@ -532,17 +979,51 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
         actions={fileActions}
         onChanged={loadContents}
         onAttach={attachToChat}
+        importer={assetImport}
       />
     ),
     browser: () => <BrowserPanel root={project.root} client={client} />,
-    files: () => <CodePanel root={project.root} files={files} folders={folders} git={git} actions={fileActions} selected={codeFile} onSelect={setCodeFile} onRefresh={loadContents} narrow={narrow} />,
+    files: () => (
+      <CodePanel
+        root={project.root}
+        files={files}
+        knownFiles={knownFiles}
+        folders={folders}
+        hidden={hiddenFiles}
+        ignored={ignoredFiles}
+        truncated={filesTruncated}
+        git={git}
+        actions={fileActions}
+        selected={codeFile}
+        openTick={codeOpenTick}
+        onSelect={setCodeFile}
+        onRefresh={loadContents}
+        narrow={narrow}
+        visible={filesShown}
+        referenced={designReference?.path}
+        onReference={handleReference}
+        onQuote={handleQuote}
+        onOpenInDesign={openInDesign}
+      />
+    ),
   };
   const toolbars: Partial<Record<PanelId, ReactNode>> = {
     chat: <ChatActions state={chat} />,
+    canvas: <CanvasModelsButton project={project} />,
     design: design.toolbar,
+    assets: (
+      <div className="preview-controls">
+        <IconButton size="sm" label={t(assetImport.importing ? "assets.importing" : "assets.upload")} disabled={assetImport.importing} onClick={assetImport.pick}>
+          {assetImport.importing ? <Spinner size="sm" /> : <Upload size="sm" />}
+        </IconButton>
+        <IconButton size="sm" label={t("assets.refresh")} onClick={loadAssets}>
+          <RefreshCw size="sm" />
+        </IconButton>
+      </div>
+    ),
     // As OhMyGame's code panel: the file opens in its default app, an editor or its folder on this computer; a page
     // anywhere can open it in a tab of its own.
-    ...(codeFile && files?.some((file) => file.path === codeFile)
+    ...(codeFile
       ? {
           files: fileActions.local ? (
             <DropdownMenu
@@ -550,13 +1031,13 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
               items={[...fileActions.openItems({ path: codeFile, folder: false }), "separator", { label: t("files.openInTab"), icon: <Globe2 size="sm" />, onSelect: () => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer") }]}
               trigger={(props) => (
                 <IconButton {...props} size="sm" label={t("files.open")}>
-                  <ExternalLink size="md" />
+                  <ExternalLink size="sm" />
                 </IconButton>
               )}
             />
           ) : (
             <IconButton size="sm" label={t("files.openInTab")} onClick={() => void open(fileUrl(project.root, codeFile), "_blank", "noreferrer")}>
-              <ExternalLink size="md" />
+              <ExternalLink size="sm" />
             </IconButton>
           ),
         }
@@ -564,77 +1045,314 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
     game: (
       <div className="preview-controls">
         <GameRecordStatus recording={recording} />
-        <IconButton size="sm" className="preview-pick-button" label={picking ? t("game.stopPicking") : t("game.pickElement")} active={picking} disabled={!pickable && !picking} onClick={() => setPicking((now) => !now)}>
-          <MousePointer2 size="md" />
+        <IconButton size="sm" className="preview-pick-button" label={picking ? t("game.stopPicking") : t("game.pickElement")} active={picking} disabled={playWindowOpen || (!pickable && !picking)} onClick={() => setPicking((now) => !now)}>
+          <MousePointer2 size="sm" />
         </IconButton>
-        <IconButton size="sm" label={t("game.playtest")} onClick={() => void playtestNow()} disabled={playing}>
-          {playing ? <Spinner size="md" /> : <Running size="md" />}
+        <IconButton size="sm" label={t("game.playtest")} onClick={askPlaytest}>
+          <Running size="sm" />
         </IconButton>
         <IconButton size="sm" label={t("game.reload")} onClick={() => void loadPreview()}>
-          <RefreshCw size="md" />
+          <RefreshCw size="sm" />
         </IconButton>
         <DropdownMenu
           placement="bottom-end"
           items={[
             // As OhMyGame's: recording in the More menu, once the game's page can record (its bridge said so).
-            ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="md" />, onSelect: recording.start }] : []),
-            ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="md" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+            ...(pickable && preview && !noPage && recording.status === "idle" ? [{ label: t("gameRecording.start"), icon: <Circle size="sm" />, onSelect: recording.start }] : []),
+            ...(preview && !noPage ? [{ label: t("game.openInBrowser"), icon: <ExternalLink size="sm" />, onSelect: () => void open(preview, "_blank", "noreferrer") }] : []),
+            ...(preview && !noPage && (previewLan || isLocal()) ? [{ label: t("game.playOnPhone"), icon: <Smartphone size="sm" />, onSelect: () => setPhoneQrOpen(true) }] : []),
             "separator",
             { heading: t("game.size") },
             ...(Object.keys(GAME_SIZES) as GameSize[]).map((id) => ({ label: t(`game.sizes.${id}`), checked: gameSize === id, radio: true, onSelect: () => setGameSize(id) })),
           ]}
           trigger={(props) => (
             <IconButton {...props} size="sm" label={t("game.more")} disabled={!preview || !!noPage}>
-              <MoreHorizontal size="md" />
+              <MoreHorizontal size="sm" />
             </IconButton>
           )}
         />
       </div>
     ),
   };
-  // Plugin projects keep a focused plugin-building workspace (no game preview, canvas, design docs, assets, or external game panels).
-  const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "files", "browser"]);
+  // Plugin projects omit Game and Playtest while keeping Design, Canvas, Assets, Code, Browser, and companion plugins available in `+`.
+  // Skill Studio projects show Skill + Sandbox Lab by default and keep Game/Playtest (backed by sandbox/), Canvas, Assets, Design, Code, and Browser available in `+`.
+  const PLUGIN_PANELS = new Set<PanelId>(["chat", "plugin", "design", "canvas", "assets", "files", "browser"]);
+  const SKILL_PANELS = new Set<PanelId>(["chat", "skill", "lab", "game", "playtest", "design", "canvas", "assets", "files", "browser"]);
+  const ownPluginTitle = validOwnPlugin ? pluginTitle(validOwnPlugin) : projectDisplayName(project);
+  const ownSkillTitle = ownSkillState.studio?.skills[0]?.name ?? projectDisplayName(project);
+  const headerTitle = pluginProject ? ownPluginTitle : skillProject ? ownSkillTitle : projectDisplayName(project);
+  const ownPluginSlug = validOwnPlugin?.name ?? ownPluginState.lastKnownName ?? project.pluginInfo?.name;
+  const ownErrorCount = validOwnPlugin?.errorCount ?? 0;
+  const ownPageDefs: PanelDef[] = pluginProject
+    ? !validOwnPlugin
+      ? [...new Set(Object.values(layout).flatMap((area) => area.panels.filter(isOwnPagePanel).map(ownPageId)))].map((id) =>
+          ownPagePanel(
+            { plugin: ownPluginSlug ?? project.name, id, title: id, icon: project.pluginInfo?.icon },
+            () =>
+              ownPlugin?.problem !== undefined ? (
+                <Empty fill tone="error" title={t("pluginBuilder.broken", { folder: ownPlugin.relative })} description={ownPlugin.problem} />
+              ) : (
+                <Loading />
+              ),
+          ),
+        )
+      : ownPages.map((each) => {
+          const pageTitle = each.title ? wordsIn(each.title) : ownPluginTitle;
+          const widthPreset = previewWidths[each.id] ?? "fit";
+          const isProjectPage = each.place === "project";
+          const toolbar = (
+            <div className="preview-controls">
+              <span className="plugin-preview-place">{t(`plugins.place.${each.place}`)}</span>
+              {ownErrorCount > 0 ? (
+                <Button size="sm" variant="ghost" className="plugin-error-button" icon={<TriangleAlert size="sm" />} onClick={() => setPreviewLogsOpen(true)}>
+                  {t("plugins.logsCount", { count: ownErrorCount })}
+                </Button>
+              ) : null}
+              <IconButton
+                size="sm"
+                label={t("pluginBuilder.refreshPreview")}
+                disabled={!validOwnPlugin.linked}
+                onClick={() => setPreviewReloads((now) => ({ ...now, [each.id]: (now[each.id] ?? 0) + 1 }))}
+              >
+                <RefreshCw size="sm" />
+              </IconButton>
+              <DropdownMenu
+                placement="bottom-end"
+                items={[
+                  { heading: t("pluginBuilder.previewWidth") },
+                  ...(["fit", "dock", "narrow"] as const).map((preset) => ({
+                    label: t(`pluginBuilder.widths.${preset}`),
+                    checked: widthPreset === preset,
+                    radio: true,
+                    onSelect: () => setPreviewWidths((now) => ({ ...now, [each.id]: preset })),
+                  })),
+                ]}
+                trigger={(props) => (
+                  <IconButton {...props} size="sm" label={t("pluginBuilder.previewWidth")}>
+                    <MoreHorizontal size="sm" />
+                  </IconButton>
+                )}
+              />
+            </div>
+          );
+          return ownPagePanel(
+            { plugin: validOwnPlugin.name, id: each.id, title: pageTitle, icon: validOwnPlugin.icon },
+            () =>
+              validOwnPlugin.linked ? (
+                <div className={`plugin-preview-stage is-${widthPreset}`}>
+                  <div className="plugin-preview-frame">
+                    <PluginPanel
+                      client={isProjectPage ? client : engine}
+                      {...(isProjectPage ? { root: project.root, onAttach: attachToChat } : {})}
+                      plugin={validOwnPlugin.name}
+                      page={each.id}
+                      reloadKey={previewReloads[each.id] ?? 0}
+                      deferProject={project.root}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <Empty
+                  fill
+                  title={pageTitle}
+                  description={t("pluginBuilder.notInUse")}
+                  action={
+                    <Button variant="primary" icon={ownPluginState.linking ? <Spinner size="sm" /> : <Play size="sm" />} disabled={ownPluginState.linking} onClick={() => void linkOwnPlugin()}>
+                      {t("pluginBuilder.previewInStudio")}
+                    </Button>
+                  }
+                />
+              ),
+            { toolbar },
+          );
+        })
+    : [];
+  const externalPluginPages = (pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).filter(
+    (page) => !pluginProject || page.plugin !== ownPluginSlug,
+  );
   const registry: PanelDef[] = [
-    ...BUILT_INS.filter((id) => (pluginProject ? PLUGIN_PANELS.has(id) : id !== "plugin")).map((id) =>
+    ...BUILT_INS.filter((id) => (pluginProject ? PLUGIN_PANELS.has(id) : skillProject ? SKILL_PANELS.has(id) : id !== "plugin" && id !== "skill" && id !== "lab")).map((id) =>
       builtInPanel(id, views[id], {
         toolbar: toolbars[id],
+        // Keep Chat (unsent attachments), Canvas (board/undo state), Skill Lab (active A/B runs), and an actively recording Game alive across close/reopen.
+        keepMounted: id === "chat" || id === "canvas" || (id === "lab" && skillProject) || (id === "game" && recording.status !== "idle"),
         // Beside the other panels on a phone, the chat is named by what it is, not by its first message.
-        ...(id === "chat" && !narrow ? { heading: chatTitle(chat) } : {}),
+        ...(id === "chat" && !narrow ? { heading: chatTitle(chat), headingLoading: chat.chats === undefined } : {}),
         ...(id === "assets" && jobs.length ? { badge: jobs.length } : {}),
       }),
     ),
-    ...(pluginProject
-      ? []
-      : (pluginPages ?? Object.values(layout).flatMap((area) => area.panels.filter(isPluginPanel).flatMap((id) => pageOfPanel(id) ?? []))).map((page) =>
-          pluginPanel(page, () => (
-            <PluginPanel
-              client={client}
-              root={project.root}
-              plugin={page.plugin}
-              page={page.id}
-              onAttach={attachToChat}
-            />
-          )),
-        )),
+    ...ownPageDefs,
+    ...externalPluginPages.map((page) =>
+      pluginPanel(page, () => (
+        <PluginPanel
+          client={client}
+          root={project.root}
+          plugin={page.plugin}
+          page={page.id}
+          onAttach={attachToChat}
+        />
+      )),
+    ),
   ];
   homes.current = new Map(registry.flatMap((panel) => (panel.home ? [[panel.id, panel.home] as const] : [])));
   // A link's "Open in the Browser panel": the panel comes to the front, showing the page.
   const browse = useRef((_url: string) => {});
   browse.current = (url) => {
     show("browser");
-    client.run("browser_open", { url }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
+    client.run("browser_open", { url, snapshot: "none", ready: "dom", show: true }).catch((cause: unknown) => toast({ title: t("browser.openFailed"), description: cause instanceof Error ? cause.message : String(cause), tone: "danger" }));
   };
   const openInBrowser = useCallback((url: string) => browse.current(url), []);
+  const onSelectRailChat = useCallback((id: string) => {
+    chatNavRef.current.open(id);
+    chatNavRef.current.show("chat");
+  }, []);
+  const onNewRailChat = useCallback(() => {
+    chatNavRef.current.startNew();
+    chatNavRef.current.show("chat");
+  }, []);
+  const canShare = !pluginProject && !skillProject && noPage !== "taptap-maker";
+  const canExport = isGameProject(project);
+  const canOpenTerminal = inShell() && !project.missing;
+  const openTerminal = projectMenu.openTerminal;
+  const openFileRef = useRef(openFile);
+  openFileRef.current = openFile;
+  const panelCommandsKey = registry.map((panel) => `${panel.id}:${panel.title}`).join("\0");
+  const projectCommands = useMemo<Command[]>(() => {
+    const chats = chat.chats ?? [];
+    const projectFiles = files ?? [];
+    return [
+      ...registry.map((panel) => ({
+        id: `panel-${panel.id}`,
+        group: t("commandMenu.panels"),
+        label: panel.title,
+        keywords: `${panel.id} ${t("commandMenu.keywords.panel")}`,
+        icon: panel.icon,
+        run: () => showRef.current(panel.id),
+      })),
+      {
+        id: "project-new-chat",
+        group: t("commandMenu.chats"),
+        label: t("chat.newConversation"),
+        keywords: t("commandMenu.keywords.newChat"),
+        icon: <MessageSquarePlus size={16} />,
+        run: onNewRailChat,
+      },
+      ...(chat.current
+        ? [
+            {
+              id: "project-export-chat",
+              group: t("commandMenu.chats"),
+              label: t("chat.export"),
+              keywords: t("commandMenu.keywords.exportChat"),
+              icon: <Download size={16} />,
+              run: () => {
+                const target = currentExportTarget(chat);
+                if (target) setExportChatTarget(target);
+              },
+            },
+          ]
+        : []),
+      ...chats.map((item, index) => ({
+        id: `chat-${project.root}-${item.id}`,
+        group: t("commandMenu.chats"),
+        label: item.title || t("chat.newConversation"),
+        subtitle: item.updatedAt ? ago(item.updatedAt) : undefined,
+        keywords: item.title ? undefined : t("commandMenu.keywords.newChat"),
+        searchOnly: index >= EMPTY_VISIBLE_CHATS,
+        icon: <MessageCircle size={16} />,
+        run: () => onSelectRailChat(item.id),
+      })),
+      ...projectFiles.map((file) => {
+        const { icon: FileIcon } = fileIcon(file.path);
+        return {
+          id: `file-${project.root}-${file.path}`,
+          group: t("commandMenu.files"),
+          label: pathName(file.path),
+          subtitle: pathParent(file.path) || undefined,
+          keywords: file.path,
+          searchOnly: true,
+          icon: <FileIcon size={16} />,
+          run: () => openFileRef.current(file.path),
+        };
+      }),
+      ...(canOpenTerminal
+        ? [
+            {
+              id: "project-open-terminal",
+              group: t("commandMenu.actions"),
+              label: t("projectMenu.openTerminal"),
+              keywords: "terminal shell console cli bash zsh cmd powershell",
+              icon: <Terminal size={16} />,
+              run: () => void openTerminal(),
+            },
+          ]
+        : []),
+      ...(canShare
+        ? [
+            {
+              id: "project-action-share",
+              group: t("commandMenu.actions"),
+              label: t("share.toCommunity"),
+              keywords: t("commandMenu.keywords.share"),
+              icon: <Share2 size={16} />,
+              run: () => setPublishOpen(true),
+            },
+          ]
+        : []),
+      {
+        id: "project-action-settings",
+        group: t("commandMenu.actions"),
+        label: t("projectMenu.settings"),
+        keywords: t("commandMenu.keywords.projectSettings"),
+        icon: <SettingsMinimal size={16} />,
+        run: projectMenu.openSettings,
+      },
+      ...(canExport
+        ? [
+            {
+              id: "project-action-export",
+              group: t("commandMenu.actions"),
+              label: t("projectMenu.export"),
+              keywords: t("commandMenu.keywords.export"),
+              icon: <Download size={16} />,
+              run: projectMenu.openExport,
+            },
+          ]
+        : []),
+    ];
+  }, [
+    panelCommandsKey,
+    project.root,
+    chat.chats,
+    chat.current,
+    files,
+    canOpenTerminal,
+    openTerminal,
+    canShare,
+    canExport,
+    projectMenu.openSettings,
+    projectMenu.openExport,
+    onSelectRailChat,
+    onNewRailChat,
+  ]);
+  useCommands(projectCommands);
+  useEffect(() => {
+    onChatContext({
+      root: project.root,
+      chats: chat.chats,
+      currentChatId: chat.current,
+      onSelectChat: onSelectRailChat,
+      onNewChat: onNewRailChat,
+    });
+  }, [onChatContext, project.root, chat.chats, chat.current, onSelectRailChat, onNewRailChat]);
   return (
     <Browse.Provider value={openInBrowser}>
-    <div className={`project-frame is-sidebar-collapsed${railHidden ? " is-rail-hidden" : ""}`}>
-      <Rail current={project} projects={projects} />
       {/* In the desktop shell the title bar: it drags the window, except where it can be pressed. */}
       <header className="project-top" {...(framelessWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
         <div className="project-top-start">
           <div className="project-title-start">
             <div className="project-title-toggle">
-              <IconButton size="sm" label={railHidden ? t("sidebar.showRail") : t("sidebar.hideRail")} aria-expanded={!railHidden} onClick={toggleRail}>
+              <IconButton size="sm" label={railHidden ? t("sidebar.showRail") : t("sidebar.hideRail")} aria-expanded={!railHidden} onClick={onToggleRail}>
                 <PanelToggle size="md" />
               </IconButton>
             </div>
@@ -642,8 +1360,8 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
               <DropdownMenu
                 items={projectMenu.menu}
                 trigger={(props) => (
-                  <button {...props} type="button" className="project-name" title={project.root}>
-                    <span>{project.name}</span>
+                  <button {...props} type="button" className="project-name">
+                    <span title={headerTitle}>{headerTitle}</span>
                     <ChevronDown size="xs" aria-hidden="true" />
                   </button>
                 )}
@@ -658,15 +1376,31 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
                 {failed}
               </span>
             )}
-            {!pluginProject && preview && !noPage && (
+            {!chatVisible && (chatRunning || chatAttention) ? (
+              <Button size="sm" variant={chatAttention ? "primary" : "ghost"} className="project-chat-pill" onClick={() => show("chat")}>
+                <span className={`project-chat-dot${chatAttention ? " is-attention" : ""}`} aria-hidden="true" />
+                {chatAttention ? t("chat.waitingOnYou") : t("chat.workingNotice")}
+              </Button>
+            ) : null}
+            {!pluginProject && !noPage && (
               <span className="project-top-play">
-                <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
-                  <Play size="md" />
-                </a>
+                {inShell() ? (
+                  <IconButton size="sm" active={playWindowOpen} disabled={!preview} label={playWindowOpen ? t("game.returnToWindow") : t("game.playInWindow")} onClick={() => openPlayWindow(false)}>
+                    <Play size="sm" />
+                  </IconButton>
+                ) : preview ? (
+                  <a className="ui-icon-button ui-icon-button-sm" href={preview} target="_blank" rel="noreferrer" aria-label={t("game.openInBrowser")} title={t("game.openInBrowser")}>
+                    <Play size="sm" />
+                  </a>
+                ) : (
+                  <IconButton size="sm" disabled label={t("game.openInBrowser")}>
+                    <Play size="sm" />
+                  </IconButton>
+                )}
               </span>
             )}
-            {/* A plugin project publishes its plugin from the Plugin panel, a TapTap Maker game on Maker: there is no web game to share. */}
-            {pluginProject || noPage === "taptap-maker" ? null : (
+            {/* Plugin and Skill Studio projects publish from their own panels; TapTap Maker games publish on Maker. */}
+            {pluginProject || skillProject || noPage === "taptap-maker" ? null : (
               <Suspense
                 fallback={
                   <Button variant="primary" size="sm" icon={<Share2 size="sm" />} onClick={() => (setShareWanted(true), shareClicked())}>
@@ -683,45 +1417,103 @@ function Workspace({ project, projects, paid }: { project: ProjectInfo; projects
       {projectMenu.dialogs}
       {fileActions.dialogs}
       {fileDialog}
+      {previewLogsOpen && validOwnPlugin ? (
+        <PluginLogsDialog
+          plugin={validOwnPlugin.name}
+          title={ownPluginTitle}
+          onClose={() => setPreviewLogsOpen(false)}
+          onFixWithAi={prefillChat}
+          onChanged={() => void ownPluginState.reload()}
+        />
+      ) : null}
+      {phoneQrOpen ? <PhonePreviewQrDialog url={previewLan} onRefreshPreview={refreshPreviewLan} onClose={() => setPhoneQrOpen(false)} /> : null}
+      {publishOpen ? (
+        <Suspense fallback={null}>
+          <LazyPublishDialog client={client} root={project.root} onClose={() => setPublishOpen(false)} />
+        </Suspense>
+      ) : null}
       <div className="project-body">
+        {(projectPlugins.missing.length > 0 || projectPlugins.disabled.length > 0) && pluginNoticeDismissed !== noticeKey
+          ? (() => {
+              const allNeeded = [...projectPlugins.missing, ...projectPlugins.disabled].join(", ");
+              const noticeText =
+                projectPlugins.missing.length > 0 && projectPlugins.disabled.length > 0
+                  ? t("projectPlugins.noticeBoth", { names: allNeeded })
+                  : projectPlugins.missing.length > 0
+                    ? t("projectPlugins.noticeMissing", { names: projectPlugins.missing.join(", ") })
+                    : t("projectPlugins.noticeDisabled", { names: projectPlugins.disabled.join(", ") });
+              return (
+                <div className="project-plugin-notice" role="status">
+                  <Plug size="sm" aria-hidden="true" />
+                  <span className="project-plugin-notice-text" title={noticeText}>
+                    {noticeText}
+                  </span>
+                  <Button size="sm" variant="ghost" onClick={projectMenu.openPlugins}>
+                    {t("projectPlugins.review")}
+                  </Button>
+                  <IconButton
+                    size="sm"
+                    label={t("common.close")}
+                    onClick={() => {
+                      setPluginNoticeDismissed(noticeKey);
+                      try {
+                        sessionStorage.setItem(`omg:plugin-notice-dismissed:${project.root}`, noticeKey);
+                      } catch {
+                        // Ignore storage errors in restricted browsing modes.
+                      }
+                    }}
+                  >
+                    <X size="sm" />
+                  </IconButton>
+                </div>
+              );
+            })()
+          : null}
         <Dock
+          project={project.root}
           layout={layout}
           panels={registry}
           onChange={changeLayout}
-          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : front))}
+          onReset={() => changeLayout(defaultLayout(pluginProject ? "plugin" : skillProject ? "skill" : front, pluginProject ? ownPageIds : []))}
           maximized={maximized}
           onMaximize={setMaximized}
           phone={narrow}
           phoneActive={phoneActive}
           onPhoneSelect={setPhoneActive}
-          overlay={floating ? <FloatingChat key={chat.current} state={chat} input={chatInput} onExpand={() => show("chat")} onOpenFile={openFile} /> : undefined}
+          starredPlugins={projectPlugins.starred}
+          onToggleStar={projectPlugins.toggleStar}
         />
-        {createPortal(
-          <ChatInput
-            state={chat}
-            placeholder={chatKind && kindPlaceholder(chatKind)}
-            focus={canvasShown ? canvasFocus : undefined}
-            picks={{ list: picks, remove: (index) => setPicks((list) => list.filter((_, at) => at !== index)), sent: (sent) => setPicks((list) => list.filter((pick) => !sent.includes(pick))) }}
-            asks={{ document: designReference, dropDocument: () => setDesignReference(undefined), quote, attach: attached, style: styleAsked, ...(starter ? { draft: starter } : tried ? { draft: tried } : {}), ...(makingSkill && !chat.current ? { skill: true } : {}) }}
-          />,
-          chatInput,
-        )}
+        {exportChatTarget ? (
+          <ChatExportDialog
+            target={exportChatTarget}
+            exportChat={(format, scope, includeFolded) => chat.exportChat(exportChatTarget.id, format, scope, includeFolded)}
+            onClose={() => setExportChatTarget(undefined)}
+          />
+        ) : null}
       </div>
-    </div>
     </Browse.Provider>
   );
 }
 
-/** The collapsed sidebar: in a game project it switches games; in a plugin project it returns to Plugins › Mine and switches plugin workspaces. */
-function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectInfo[] }) {
+/** What the AI playtest button asks the chat's agent; in English, as all text sent to agents. */
+const PLAYTEST_REQUEST = "Playtest the game like a player with `omg play`: get past the start screen into the game, try its main controls and goals, look at the screenshots, and tell me what works and what's broken. Pass --record on the run that plays the most, so I can watch it. Don't change any files.";
+
+/** The collapsed sidebar: in a game project it switches games; in a plugin or skill studio it returns to its Mine tab and switches workspaces of the same kind. */
+function Rail({ current, projects, chatContext }: { current: ProjectInfo; projects: ProjectInfo[]; chatContext?: ProjectNavChatContext }) {
   const [creating, setCreating] = useState(false);
-  const isPlugin = Boolean(current.plugin);
-  const items = projects.filter((project) => !project.missing && (isPlugin ? Boolean(project.plugin) : !project.plugin));
-  const createPlugin = async () => {
+  const kind = projectKind(current);
+  const isPlugin = kind === "plugin";
+  const isSkill = kind === "skill";
+  const isStudio = isPlugin || isSkill;
+  const items = useMemo(() => projects.filter((project) => !project.missing && projectKind(project) === kind), [projects, kind]);
+  const backHref = isPlugin ? "/plugins?tab=mine" : isSkill ? "/skills?tab=mine" : "/";
+  const backLabel = isPlugin ? t("plugins.mineTab") : isSkill ? t("skills.mineTab") : t("sidebar.brandHome");
+  const newLabel = isPlugin ? t("plugins.createWithAi") : isSkill ? t("skills.createWithAi") : t("sidebar.newProject");
+  const createStudio = async () => {
     if (creating) return;
     setCreating(true);
     try {
-      await startProject("plugin", projects);
+      await startProject(isPlugin ? "plugin" : "skill", projects);
     } finally {
       setCreating(false);
     }
@@ -732,41 +1524,24 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
       {macWindow() ? <div className="sidebar-titlebar" data-tauri-drag-region="deep" /> : null}
       <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
         <a
-          href={isPlugin ? "/plugins?tab=mine" : "/"}
+          href={backHref}
           className="sidebar-brand"
-          aria-label={isPlugin ? t("plugins.mineTab") : t("sidebar.brandHome")}
-          title={isPlugin ? t("plugins.mineTab") : t("sidebar.brandHome")}
-          onClick={(event) => follow(event, isPlugin ? "/plugins?tab=mine" : "/")}
+          aria-label={backLabel}
+          title={backLabel}
+          onClick={(event) => follow(event, backHref)}
         >
-          {isPlugin ? <ArrowLeft size="md" /> : <BrandLogo size={32} />}
+          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo seasonal size={windowsWindow() ? 24 : 32} />}
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">
-        <div className="sidebar-project-list">
-          {items.map((project) => {
-            const here = project.root === current.root;
-            return (
-              <a
-                key={project.root}
-                href={projectPath(project)}
-                className={`sidebar-app${here ? " is-active" : ""}`}
-                aria-label={project.name}
-                aria-current={here ? "page" : undefined}
-                title={project.name}
-                onClick={(event) => follow(event, projectPath(project))}
-              >
-                {isPlugin ? <Plug size="md" /> : <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />}
-              </a>
-            );
-          })}
-        </div>
-        <Tooltip content={isPlugin ? t("plugins.createWithAi") : t("sidebar.newProject")} placement="right-start">
+        <ProjectNavList items={items} variant="rail" activeRoot={current.root} chatContext={chatContext} />
+        <Tooltip content={newLabel} placement="right-start">
           <button
             type="button"
             className="sidebar-app sidebar-app-new"
             disabled={creating}
-            aria-label={isPlugin ? t("plugins.createWithAi") : t("sidebar.newProject")}
-            onClick={() => (isPlugin ? void createPlugin() : openNewGame())}
+            aria-label={newLabel}
+            onClick={() => (isStudio ? void createStudio() : openNewGame())}
           >
             {creating ? <Spinner size="md" /> : <CirclePlus size="md" />}
           </button>
@@ -781,7 +1556,7 @@ function Rail({ current, projects }: { current: ProjectInfo; projects: ProjectIn
           <span className="sidebar-item-label">{t("sidebar.search")}</span>
         </button>
         <div className="sidebar-account-row">
-          <AccountMenu avatarSize={28} />
+          <AccountMenu avatarSize={28} iconOnly />
         </div>
       </div>
     </nav>
@@ -800,42 +1575,415 @@ function pickedElement(value: unknown): PickedElement | undefined {
   return { tag, ...(typeof text === "string" && text.trim() ? { text: text.replace(/\s+/g, " ").trim().slice(0, 120) } : {}), selector: selector.slice(0, 500), box: { x: x!, y: y!, width: width!, height: height! }, page: page.slice(0, 2000) };
 }
 
+/** One entry in a media viewer gallery (path + optional details rendered below the viewer footer). */
+export interface MediaItem {
+  path: string;
+  details?: ReactNode;
+}
+
+export type OpenFile = (path: string, details?: ReactNode, gallery?: readonly MediaItem[]) => void;
+
 /**
  * Opens a file: a picture, a sound, a model or a video in its viewer (a video where it can be trimmed, a picture where
- * it can be cropped), `details` under it; the rest in a tab of their own. `onMade`: the viewer saved new files.
+ * it can be cropped), `details` under it, and optional `gallery` for prev/next navigation; the rest in a tab of their
+ * own. `onMade`: the viewer saved new files.
  */
-export function useOpenFile(root: string, onMade?: () => void): [(path: string, details?: ReactNode) => void, ReactNode] {
-  const [shown, setShown] = useState<{ path: string; details?: ReactNode }>();
+export function useOpenFile(
+  root: string,
+  onMade?: () => void,
+  options?: { onOpenCode?: (path: string) => void; editable?: boolean; fileVersions?: ReadonlyMap<string, string> },
+): [OpenFile, ReactNode] {
+  const onOpenCode = options?.onOpenCode;
+  const editable = options?.editable ?? true;
+  const fileVersions = options?.fileVersions;
+  const [shown, setShown] = useState<{ items: MediaItem[]; index: number }>();
   const toast = useToast();
-  const openFile = (path: string, details?: ReactNode) => (viewable(path) || MEDIA[extensionOf(path)] ? setShown({ path, details }) : open(fileUrl(root, path), "_blank"));
+  const openFile = useCallback<OpenFile>(
+    (path, details, gallery) => {
+      if (!viewable(path) && !MEDIA[extensionOf(path)]) {
+        if (onOpenCode) onOpenCode(path);
+        else open(fileUrl(root, path), "_blank");
+        return;
+      }
+      if (gallery?.length) {
+        const items = gallery.filter((item) => viewable(item.path) || MEDIA[extensionOf(item.path)]);
+        const index = items.findIndex((item) => item.path === path);
+        if (index >= 0) {
+          setShown({ items, index });
+          return;
+        }
+      }
+      setShown({ items: [{ path, details }], index: 0 });
+    },
+    [root, onOpenCode],
+  );
   if (!shown) return [openFile, null];
-  const { path, details } = shown;
+  const current = shown.items[shown.index];
+  if (!current) return [openFile, null];
+  const { path, details } = current;
   const name = path.slice(path.lastIndexOf("/") + 1);
   const close = () => setShown(undefined);
+  const nav: DialogNav | undefined =
+    shown.items.length > 1
+      ? {
+          index: shown.index,
+          total: shown.items.length,
+          onPrev: shown.index > 0 ? () => setShown((prev) => (prev && prev.index > 0 ? { ...prev, index: prev.index - 1 } : prev)) : undefined,
+          onNext: shown.index < shown.items.length - 1 ? () => setShown((prev) => (prev && prev.index < prev.items.length - 1 ? { ...prev, index: prev.index + 1 } : prev)) : undefined,
+        }
+      : undefined;
   const made = (paths: string[]) => {
     close();
     onMade?.();
     toast({ title: paths.length === 1 ? t("assets.saved", { path: paths[0]! }) : t("assets.made", { count: paths.length }) });
   };
   const kind = MEDIA[extensionOf(path)];
+  const version = fileVersions?.get(path);
   const dialog = viewable(path) ? (
-    <ModelDialog url={fileUrl(root, path)} name={name} details={details} onClose={close} />
+    editable ? (
+      <ModelWithToolsDialog root={root} path={path} version={version} name={name} details={details} nav={nav} onClose={close} onSaved={made} />
+    ) : (
+      <ModelDialog url={fileUrl(root, path, version)} name={name} root={root} path={path} editable={false} details={details} nav={nav} onClose={close} />
+    )
   ) : kind === "video" ? (
-    <VideoDialog root={root} path={path} details={details} onClose={close} onSaved={(saved) => made([saved])} />
+    editable ? (
+      <VideoWithToolsDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} onSaved={made} />
+    ) : (
+      <VideoDialog root={root} path={path} version={version} editable={false} details={details} nav={nav} onClose={close} />
+    )
   ) : kind === "image" ? (
-    <PictureDialog root={root} path={path} details={details} onClose={close} onSaved={made} />
+    editable ? (
+      <PictureDialog root={root} path={path} details={details} nav={nav} onClose={close} onSaved={made} />
+    ) : (
+      <ImageDialog root={root} path={path} editable={false} details={details} nav={nav} onClose={close} onSaved={made} />
+    )
   ) : (
-    <Dialog open size="sm" title={name} onClose={close}>
-      <audio className="audio-dialog-player" src={fileUrl(root, path)} controls autoPlay />
-      {details}
-    </Dialog>
+    <AudioDialog root={root} path={path} version={version} details={details} nav={nav} onClose={close} />
   );
   return [openFile, dialog];
 }
 
 /** A project picture in the viewer, with the tools there are for pictures. */
-function PictureDialog(props: { root: string; path: string; details: ReactNode; onClose: () => void; onSaved: (paths: string[]) => void }) {
+function PictureDialog(props: { root: string; path: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
   const tools = useMediaTools(props.root);
   return <ImageDialog {...props} tools={tools.filter((tool) => tool.media.includes("image"))} />;
+}
+
+/** A project video in the viewer, with the tools there are for videos. */
+function VideoWithToolsDialog(props: { root: string; path: string; version?: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
+  const tools = useMediaTools(props.root);
+  return <VideoDialog {...props} tools={tools.filter((tool) => tool.media.includes("video"))} />;
+}
+
+/** A project 3D model in the viewer, with the tools there are for 3D models. */
+function ModelWithToolsDialog({ version, ...props }: { root: string; path: string; version?: string; name: string; details: ReactNode; nav?: DialogNav; onClose: () => void; onSaved: (paths: string[]) => void }) {
+  const tools = useMediaTools(props.root);
+  return <ModelDialog {...props} url={fileUrl(props.root, props.path, version)} tools={tools.filter((tool) => tool.media.includes("3d"))} />;
+}
+
+/** A project sound in the same lg viewer frame as pictures, videos and models: centered stage + footer with duration and download. */
+function AudioDialog({ root, path, version, details, nav, onClose }: { root: string; path: string; version?: string; details?: ReactNode; nav?: DialogNav; onClose: () => void }) {
+  const url = fileUrl(root, path, version);
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const ext = extensionOf(path).toUpperCase();
+  const [loaded, setLoaded] = useState<{ url: string; seconds: number }>();
+  const duration = loaded?.url === url ? loaded.seconds : undefined;
+  const meta = [ext, duration !== undefined && Number.isFinite(duration) ? formatDuration(duration) : undefined].filter(Boolean).join(" · ");
+  return (
+    <Dialog open size="lg" title={name} nav={nav} onClose={onClose} className="image-viewer-dialog audio-viewer-dialog" backdropClassName="ui-backdrop-viewer">
+      <div className="image-viewer">
+        <div className="audio-viewer-stage">
+          <span className="audio-viewer-mark" aria-hidden="true">
+            <CategoryMark category="audio" size={28} />
+          </span>
+          <audio
+            key={url}
+            className="audio-dialog-player"
+            src={url}
+            controls
+            autoPlay
+            onLoadedMetadata={(event) => {
+              const value = event.currentTarget.duration;
+              if (Number.isFinite(value) && value >= 0) setLoaded({ url, seconds: value });
+            }}
+          />
+        </div>
+        <div className="image-viewer-footer">
+          <span className="image-viewer-size">{meta}</span>
+          <RevealFileButton root={root} path={path} />
+          <IconButton label={t("imageViewer.download")} onClick={() => download(url, name)}>
+            <Download size="md" />
+          </IconButton>
+        </div>
+        {details}
+      </div>
+    </Dialog>
+  );
+}
+
+interface PairedDevice {
+  id: string;
+  name: string;
+}
+
+interface PairingOffer {
+  url: string;
+  code: string;
+  expiresAt: string;
+  baselineCount: number;
+}
+
+/** Local network QR code, phone pairing, and paired-device management for playing the current preview on a phone. */
+function PhonePreviewQrDialog({ url, onRefreshPreview, onClose }: { url: string | undefined; onRefreshPreview: () => Promise<void>; onClose: () => void }) {
+  const local = isLocal();
+  const { copied, copy } = useCopied();
+  const { copied: codeCopied, copy: copyCode } = useCopied();
+  const [devices, setDevices] = useState<PairedDevice[] | undefined>(local ? undefined : []);
+  const [pairing, setPairing] = useState<PairingOffer>();
+  const [expired, setExpired] = useState(false);
+  const [busy, setBusy] = useState<"pairing" | "refreshing" | string>();
+  const [error, setError] = useState<string>();
+  const pairingRef = useRef<PairingOffer>(undefined);
+  pairingRef.current = pairing;
+  const urlRef = useRef(url);
+  urlRef.current = url;
+  const mountedRef = useRef(true);
+  const refreshSeq = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      refreshSeq.current++;
+    };
+  }, []);
+
+  const refresh = useCallback(
+    async (forcePreview = false) => {
+      if (!local) return;
+      const seq = ++refreshSeq.current;
+      try {
+        const result = await engine.run("device_list", {});
+        if (!mountedRef.current || seq !== refreshSeq.current) return;
+        const data = result.data as { devices: PairedDevice[]; url?: string };
+        setDevices(data.devices);
+        setError(undefined);
+        const current = pairingRef.current;
+        const justPaired = Boolean(current && data.devices.length > current.baselineCount);
+        if (justPaired) {
+          setPairing(undefined);
+          setExpired(false);
+        }
+        if (forcePreview || (!urlRef.current && data.devices.length > 0 && Boolean(data.url))) void onRefreshPreview();
+      } catch (cause) {
+        if (!mountedRef.current || seq !== refreshSeq.current) return;
+        setDevices((prev) => prev ?? []);
+        setError(cause instanceof Error ? cause.message : String(cause));
+      }
+    },
+    [local, onRefreshPreview],
+  );
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!local) return;
+    return onNewEvents((event) => {
+      if (event.type === "devices.changed") void refresh();
+    });
+  }, [local, refresh]);
+
+  useEffect(() => {
+    if (!pairing) {
+      setExpired(false);
+      return;
+    }
+    const remaining = Date.parse(pairing.expiresAt) - Date.now();
+    if (remaining <= 0) {
+      setExpired(true);
+      return;
+    }
+    setExpired(false);
+    const timer = window.setTimeout(() => setExpired(true), remaining);
+    return () => clearTimeout(timer);
+  }, [pairing]);
+
+  const startPair = async () => {
+    setBusy("pairing");
+    setError(undefined);
+    try {
+      const result = await engine.run("pair", {});
+      if (!mountedRef.current) return;
+      const data = result.data as { url: string; code: string; expiresAt: string };
+      setPairing({ ...data, baselineCount: devices?.length ?? 0 });
+      setExpired(false);
+    } catch (cause) {
+      if (!mountedRef.current) return;
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (mountedRef.current) setBusy(undefined);
+    }
+  };
+
+  const removeDevice = async (device: PairedDevice) => {
+    setBusy(device.id);
+    setError(undefined);
+    try {
+      await engine.run("device_unpair", { device: device.id });
+      if (!mountedRef.current) return;
+      await refresh();
+    } catch (cause) {
+      if (!mountedRef.current) return;
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      if (mountedRef.current) setBusy(undefined);
+    }
+  };
+
+  const retryNetwork = async () => {
+    setBusy("refreshing");
+    setError(undefined);
+    await refresh(true);
+    if (mountedRef.current) setBusy(undefined);
+  };
+
+  const hasDevices = (devices?.length ?? 0) > 0;
+  const showPlayQr = !pairing && Boolean(url) && (!local || hasDevices);
+  const manualPairUrl = pairing ? pairing.url.split("#")[0]! : "";
+  const description = pairing
+    ? t("game.playOnPhonePairingHint")
+    : showPlayQr
+      ? t("game.playOnPhoneHint")
+      : devices === undefined
+        ? t("game.playOnPhoneHint")
+        : hasDevices
+          ? t("game.playOnPhoneNoLan")
+          : t("game.playOnPhoneSetupHint");
+
+  return (
+    <Dialog open size="sm" title={t("game.playOnPhone")} description={description} onClose={onClose}>
+      <div className="community-share">
+        {pairing ? (
+          <>
+            <div className={`share-qr${expired ? " is-expired" : ""}`}>
+              <Suspense fallback={<Skeleton width={148} height={148} radius={8} />}>
+                <LazyQr text={pairing.url} size={148} />
+              </Suspense>
+            </div>
+            <p className="phone-preview-note">{t("game.playOnPhonePairManual", { url: manualPairUrl })}</p>
+            <Input
+              readOnly
+              value={pairing.code}
+              className="phone-preview-code"
+              aria-label={t("gate.code")}
+              onFocus={(event) => event.currentTarget.select()}
+              suffix={
+                <IconButton size="sm" label={codeCopied ? t("game.playOnPhoneCodeCopied") : t("game.playOnPhoneCopyCode")} onClick={() => void copyCode(pairing.code)}>
+                  {codeCopied ? <Check size="sm" /> : <Copy size="sm" />}
+                </IconButton>
+              }
+            />
+            {expired ? (
+              <p className="community-share-error" role="alert">
+                {t("game.playOnPhoneCodeExpired")}
+              </p>
+            ) : null}
+            <div className="phone-preview-actions">
+              {hasDevices ? (
+                <Button size="sm" variant="ghost" onClick={() => setPairing(undefined)}>
+                  {t("common.back")}
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                variant={expired ? "primary" : "secondary"}
+                disabled={busy === "pairing"}
+                icon={busy === "pairing" ? <Spinner size="sm" aria-hidden="true" /> : <RefreshCw size="sm" />}
+                onClick={() => void startPair()}
+              >
+                {t("game.playOnPhoneNewCode")}
+              </Button>
+            </div>
+          </>
+        ) : showPlayQr && url ? (
+          <>
+            <Input
+              readOnly
+              value={url}
+              aria-label={t("share.link")}
+              onFocus={(event) => event.currentTarget.select()}
+              suffix={
+                <IconButton size="sm" label={copied ? t("share.linkCopied") : t("share.copyLink")} onClick={() => void copy(url)}>
+                  {copied ? <Check size="sm" /> : <Copy size="sm" />}
+                </IconButton>
+              }
+            />
+            <div className="share-qr">
+              <Suspense fallback={<Skeleton width={148} height={148} radius={8} />}>
+                <LazyQr text={url} size={148} />
+              </Suspense>
+            </div>
+          </>
+        ) : devices === undefined ? (
+          <>
+            <Skeleton width="100%" height={36} radius={8} />
+            <div className="share-qr">
+              <Skeleton width={148} height={148} radius={8} />
+            </div>
+          </>
+        ) : hasDevices ? (
+          <Button
+            variant="primary"
+            disabled={busy === "refreshing"}
+            icon={busy === "refreshing" ? <Spinner size="sm" aria-hidden="true" /> : <RefreshCw size="sm" />}
+            onClick={() => void retryNetwork()}
+          >
+            {t("common.retry")}
+          </Button>
+        ) : (
+          <Button
+            variant="primary"
+            disabled={busy === "pairing"}
+            icon={busy === "pairing" ? <Spinner size="sm" aria-hidden="true" /> : <Smartphone size="sm" />}
+            onClick={() => void startPair()}
+          >
+            {t("game.playOnPhonePair")}
+          </Button>
+        )}
+        {error ? (
+          <p className="community-share-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        {local && !pairing && devices && devices.length > 0 ? (
+          <div className="phone-preview-devices">
+            <div className="phone-preview-devices-head">
+              <span>{t("game.playOnPhoneDevices")}</span>
+              <Button size="sm" variant="ghost" disabled={busy === "pairing"} onClick={() => void startPair()}>
+                {t("game.playOnPhonePairAnother")}
+              </Button>
+            </div>
+            <ul className="phone-preview-device-list">
+              {devices.map((device) => (
+                <li key={device.id} className="phone-preview-device">
+                  <Smartphone size="sm" aria-hidden="true" />
+                  <span title={device.name}>{device.name}</span>
+                  <IconButton
+                    size="sm"
+                    label={t("game.playOnPhoneRemoveDevice", { name: device.name })}
+                    disabled={busy === device.id}
+                    onClick={() => void removeDevice(device)}
+                  >
+                    {busy === device.id ? <Spinner size="sm" aria-hidden="true" /> : <X size="sm" />}
+                  </IconButton>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    </Dialog>
+  );
 }
 

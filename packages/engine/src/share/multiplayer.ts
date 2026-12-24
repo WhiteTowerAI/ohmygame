@@ -25,7 +25,7 @@ type Rules = (typeof BUILT_IN)[number] | "custom" | "owner";
 const MIN_CLIENTS = 2;
 const MAX_CLIENTS = 8;
 const DEFAULT_CLIENTS = 4;
-const OWNER_TICK_MS = 100;
+const OWNER_TICK_MS = 50;
 /** The room client, and what a game's own rules and their tests import (with their types). */
 const ROOM_FILES: Record<string, string> = {
   "multiplayer.js": "@ohmygame/game-sdk/dist/browser/multiplayer.js",
@@ -120,7 +120,7 @@ export const multiplayerSetup = defineEntry({
     rules: Type.Union([...BUILT_IN, "custom", "owner"].map((name) => Type.Literal(name)), { description: "Who runs the game: gomoku, stones, arena, roam, custom (server/rules.ts) or owner" }),
     players: Type.Optional(Type.Integer({ minimum: MIN_CLIENTS, maximum: MAX_CLIENTS, description: "Seats in a room (default 4, or what the rules allow)" })),
     dropIn: Type.Optional(Type.Boolean({ description: "Players join a running round without an invitation (realtime only; roam's default)" })),
-    tick: Type.Optional(Type.Integer({ minimum: 20, maximum: 1000, description: "owner rooms: milliseconds between state updates (default 100)" })),
+    tick: Type.Optional(Type.Integer({ minimum: 20, maximum: 1000, description: "owner rooms: milliseconds between state updates (default 50)" })),
   }),
   async run(input, context) {
     const root = await projectRoot(context.cwd ?? process.cwd());
@@ -150,7 +150,7 @@ export const multiplayerSetup = defineEntry({
       text: [
         `Set up ${config.mode} rooms for ${config.maxClients} players (${config.roomPolicy === "drop-in" ? "drop-in" : "invite or public"}): ${how}.`,
         `Added the game SDK (as \`omg sdk setup\` does) with its room client ${client}, and wrote "multiplayer" in ${relative(root, manifest)}.`,
-        `Use it: const game = await init({ allowLocalhost: true }) from ${sdkFolder}/client.js, then createMultiplayerClient(game, callbacks${own ? `, { rules }) with rules imported from ${relative(root, rulesFile!)}` : ")"} from ${client}. ${sdkFolder}/AGENT_GUIDE.md, "Multiplayer", has the client, rooms and limits.`,
+        `Use it: const game = await init({ allowLocalhost: ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) }) from ${sdkFolder}/client.js, then createMultiplayerClient(game, callbacks${own ? `, { rules }) with rules imported from ${relative(root, rulesFile!)}` : ")"} from ${client}. ${sdkFolder}/AGENT_GUIDE.md, "Multiplayer", has the client, rooms and limits.`,
         own ? `Test the rules with \`omg multiplayer test\`: ${RULES_TEST_FILES[0]} imports { test, simulateRoom } from ${relative(path.join(root, "server"), path.join(folder, "testing.js"))}.` : "",
         "Rooms run on this computer while the engine does. Each browser is one player; playtest players in separate browsers (a second tab is the same player).",
       ]

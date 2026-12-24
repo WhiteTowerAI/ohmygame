@@ -2,29 +2,39 @@
 // workspace-layout.ts). Built-in and plugin panels are in one registry; the layout
 // puts them in four areas (left, center, right, bottom), each a group of tabs. Tabs drag to another area, or to a
 // side with nothing in it yet; the layout is plain data, kept for each project. On a phone the panels share one area.
-import { type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChatSquare, Code2, FileText, GalleryWide, Gamepad2, Globe2, ICON_SIZES, Image, Maximize, Minimize, Plug, Plus, Running, X, type IconComponent } from "../icons.ts";
+import { ChatSquare, ChevronDown, ChevronRight, Code2, FileText, GalleryWide, Gamepad2, Globe2, Image, Maximize, Minimize, Plug, Plus, Running, Search, Skill, Sparkles, Star, StarBold, X, type IconComponent } from "../icons.ts";
 import { t } from "../i18n.ts";
-import { ContextMenu, DropdownMenu, Empty, IconButton, type MenuEntry } from "../ui/index.ts";
-import { keepChoice } from "../choices.ts";
+import { PluginTile } from "../plugin-tile.tsx";
+import { Button, ContextMenu, DropdownMenu, Empty, IconButton, Popover, Skeleton, type MenuEntry } from "../ui/index.ts";
+import { keepChoice, readChoice } from "../choices.ts";
+import { ErrorBoundary } from "../error-boundary.tsx";
+import { AREAS, areaOf, type AreaId, type BuiltIn, closePanel, type Layout, LAYOUT_VERSION, movePanel, type PanelId, parseLayout, resolveLayout, showPanel, type Side, SIDES, SIZES } from "./panel-layout.ts";
 
-export type BuiltIn = "chat" | "game" | "canvas" | "design" | "playtest" | "assets" | "files" | "browser" | "plugin";
-/** A built-in panel, or a plugin's (`plugin:<name>`). */
-export type PanelId = BuiltIn | `plugin:${string}`;
+/** Invokes a panel's content factory inside its own ErrorBoundary so synchronous factory throws stay isolated. */
+function PanelContent({ render }: { render: () => ReactNode }) {
+  return <>{render()}</>;
+}
 
 export interface PanelDef {
   id: PanelId;
   title: string;
   /** What its tab reads where that isn't its name, as the chat's conversation. */
   heading?: string;
-  icon: IconComponent;
+  /** True while `heading` is still loading, so the tab reserves its slot without flashing a placeholder title. */
+  headingLoading?: boolean;
+  icon: ReactNode;
   /** A count on its tab. */
   badge?: number;
   /** Its controls, in its area's tab strip while it is in front. */
   toolbar?: ReactNode;
   /** Where it opens when it isn't in the layout, where that isn't homeOf's. */
   home?: AreaId;
+  /** Plugin name when this panel belongs to an installed plugin (`plugin:<name>:<page>`). */
+  plugin?: string;
+  /** Keep the panel mounted while closed (e.g. unsent chat attachments, canvas undo history, or an active recording). */
+  keepMounted?: boolean;
   content: () => ReactNode;
 }
 
@@ -38,158 +48,55 @@ const BUILT_IN: Record<BuiltIn, { icon: IconComponent; title: () => string }> = 
   files: { icon: Code2, title: () => t("panels.files") },
   browser: { icon: Globe2, title: () => t("panels.browser") },
   plugin: { icon: Plug, title: () => t("panels.plugin") },
+  skill: { icon: Skill, title: () => t("panels.skill") },
+  lab: { icon: Sparkles, title: () => t("panels.lab") },
 };
 
 export const BUILT_INS = Object.keys(BUILT_IN) as BuiltIn[];
-export const isPluginPanel = (id: string): id is `plugin:${string}` => id.startsWith("plugin:");
 
 /** A built-in panel, with what it shows and its controls. */
-export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "badge" | "toolbar"> = {}): PanelDef {
-  const { icon, title } = BUILT_IN[id];
-  return { id, title: title(), icon, content, ...extra };
+export function builtInPanel(id: BuiltIn, content: () => ReactNode, extra: Pick<PanelDef, "heading" | "headingLoading" | "badge" | "toolbar" | "keepMounted"> = {}): PanelDef {
+  const { icon: Icon, title } = BUILT_IN[id];
+  return { id, title: title(), icon: <Icon size="sm" />, content, ...extra };
 }
 
-/** Icons made from a plugin's own, one each, so a tab keeps the same component across renders. */
-const pluginIcons = new Map<string, IconComponent>();
-function pluginIcon(src: string): IconComponent {
-  let icon = pluginIcons.get(src);
-  if (!icon) {
-    const Icon = ({ size }: { size?: number | keyof typeof ICON_SIZES }) => {
-      const pixels = typeof size === "number" ? size : ICON_SIZES[size ?? "md"];
-      return <img className="plugin-icon-image" src={src} width={pixels} height={pixels} alt="" aria-hidden="true" />;
-    };
-    icon = Icon as unknown as IconComponent;
-    pluginIcons.set(src, icon);
-  }
-  return icon;
+/** A plugin project's own page as a first-class Dock panel (`page:<id>`), keeping its layout slot across manifest renames. */
+export function ownPagePanel(
+  page: { plugin: string; id: string; title: string; icon?: string },
+  content: () => ReactNode,
+  extra: Pick<PanelDef, "badge" | "toolbar"> = {},
+): PanelDef {
+  return { id: `page:${page.id}`, title: page.title, icon: <PluginTile size="xs" slug={page.plugin} name={page.title} icon={page.icon} />, content, ...extra };
 }
 
-/** A plugin's project page as a panel (`plugin:<name>:<page>`), under its title, with the plugin's icon (or a plug). */
+/** A plugin's project page as a panel (`plugin:<name>:<page>`), under its title, with the plugin's icon or monogram. */
 export function pluginPanel(page: { plugin: string; id: string; title: string; icon?: string; area?: AreaId }, content: () => ReactNode): PanelDef {
-  return { id: `plugin:${page.plugin}:${page.id}`, title: page.title, icon: page.icon ? pluginIcon(page.icon) : Plug, ...(page.area ? { home: page.area } : {}), content };
+  return { id: `plugin:${page.plugin}:${page.id}`, plugin: page.plugin, title: page.title, icon: <PluginTile size="xs" slug={page.plugin} name={page.title} icon={page.icon} />, ...(page.area ? { home: page.area } : {}), content };
 }
 
-/** The plugin and page a plugin panel's id names; its title is the plugin's name until the pages are listed. */
-export function pageOfPanel(id: `plugin:${string}`): { plugin: string; id: string; title: string } | undefined {
-  const [, plugin, page] = id.split(":");
-  return plugin && page ? { plugin, id: page, title: plugin } : undefined;
-}
-
-// The layout.
-
-export type AreaId = "left" | "center" | "right" | "bottom";
-const AREAS = ["left", "center", "right", "bottom"] as const;
-const SIDES = ["left", "right", "bottom"] as const;
-type Side = (typeof SIDES)[number];
-
-export interface AreaState {
-  panels: PanelId[];
-  active?: PanelId;
-  /** Width for left and right, height for bottom; kept while the area is empty. */
-  size: number;
-}
-export type Layout = Record<AreaId, AreaState>;
-
-const SIZES: Record<AreaId, number> = { left: 380, center: 0, right: 280, bottom: 240 };
 const MIN_SIZE = 200;
 const SIDE_MIN = 160;
 const CENTER_MIN = 320;
+/** How near a crowded tab strip's edge a dragged tab scrolls it, and how far per move. */
+const DRAG_EDGE = 32;
+const DRAG_SCROLL = 12;
 /** The gap between areas, --dock-gap in OhMyGame's panel-layout.css. */
 const GAP = 8;
 
-/** Where a panel opens when it isn't in the layout: the chat on the left, the rest in the middle. */
-export const homeOf = (id: PanelId): AreaId => (id === "chat" ? "left" : "center");
-
-/** The chat on the left, the game and the canvas in the middle with `front` in front; a plugin project's Plugin panel alone. */
-export function defaultLayout(front: PanelId): Layout {
-  return {
-    left: { panels: ["chat"], active: "chat", size: SIZES.left },
-    center: { panels: front === "plugin" ? ["plugin"] : ["game", "canvas"], active: front, size: 0 },
-    right: { panels: [], size: SIZES.right },
-    bottom: { panels: [], size: SIZES.bottom },
-  };
-}
-
-export function areaOf(layout: Layout, id: PanelId): AreaId | undefined {
-  return AREAS.find((area) => layout[area].panels.includes(id));
-}
-
-/** Takes `id` out of its area; the tab beside it comes forward. */
-export function closePanel(layout: Layout, id: PanelId): Layout {
-  const from = areaOf(layout, id);
-  if (!from) return layout;
-  const { panels, active } = layout[from];
-  const index = panels.indexOf(id);
-  const rest = panels.filter((panel) => panel !== id);
-  return { ...layout, [from]: { ...layout[from], panels: rest, active: active === id ? rest[Math.min(index, rest.length - 1)] : active } };
-}
-
-/** Moves `id` into `to`, before `before` or at the end, and brings it forward. */
-export function movePanel(layout: Layout, id: PanelId, to: AreaId, before?: PanelId): Layout {
-  if (before === id) return layout;
-  const next = closePanel(layout, id);
-  const panels = [...next[to].panels];
-  const index = before ? panels.indexOf(before) : -1;
-  panels.splice(index < 0 ? panels.length : index, 0, id);
-  return { ...next, [to]: { ...next[to], panels, active: id } };
-}
-
-/** Brings `id` forward where it is, or opens it in `home`. */
-export function showPanel(layout: Layout, id: PanelId, home = homeOf(id)): Layout {
-  const area = areaOf(layout, id);
-  return area ? { ...layout, [area]: { ...layout[area], active: id } } : movePanel(layout, id, home);
-}
-
-/** Opens `id` where it belongs without taking the place of what is shown, unless it is open already. */
-export function addPanel(layout: Layout, id: PanelId): Layout {
-  if (areaOf(layout, id)) return layout;
-  const home = homeOf(id);
-  return { ...layout, [home]: { ...layout[home], panels: [...layout[home].panels, id], active: layout[home].active ?? id } };
-}
-
-/** The panels in sight: each shown area's front tab. */
-export function visiblePanels(layout: Layout, maximized?: AreaId): PanelId[] {
-  return AREAS.filter((area) => !maximized || area === maximized).flatMap((area) => layout[area].active ?? []);
-}
-
-// Each project keeps its layout; one without its own starts from the latest any project kept, each area's front
-// tab left to its default.
 const LATEST_KEY = "ohmygame:layout";
-const VERSION = 1;
-
-function readLayout(key: string): Layout | undefined {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? "{}") as { version?: number; layout?: Layout };
-    const layout = saved.layout;
-    return saved.version === VERSION && layout && AREAS.every((area) => Array.isArray(layout[area]?.panels) && typeof layout[area].size === "number") ? layout : undefined;
-  } catch {
-    return undefined;
-  }
-}
+const readLayout = (key: string): Layout | undefined => parseLayout(readChoice(key));
 
 /** Whether this project has kept a layout of its own. */
 export const hasOwnLayout = (project: string) => readLayout(`${LATEST_KEY}:${project}`) !== undefined;
 
-/** `made`: the project was just made, so a layout kept for an earlier project in its folder doesn't count. */
+/** `made`: the project was just made, so it starts from its clean default layout rather than inheriting another project's. */
 export function loadLayout(project: string, fallback: Layout, made = false): Layout {
-  const own = made ? undefined : readLayout(`${LATEST_KEY}:${project}`);
-  if (own) return own;
-  const latest = readLayout(LATEST_KEY);
-  // A plugin project's layout isn't a game's, nor a game's a plugin project's: without its Plugin panel it is
-  // the chat alone.
-  if (!latest || fallback.center.active === "plugin" || AREAS.some((area) => latest[area].panels.includes("plugin"))) return fallback;
-  return Object.fromEntries(
-    AREAS.map((area) => {
-      const panels: PanelId[] = latest[area].panels;
-      const front = fallback[area].active;
-      return [area, { ...latest[area], panels, active: front && panels.includes(front) ? front : panels[0] }];
-    }),
-  ) as Layout;
+  return resolveLayout(made ? undefined : readLayout(`${LATEST_KEY}:${project}`), readLayout(LATEST_KEY), fallback, made);
 }
 
 export function saveLayout(project: string, layout: Layout): void {
   try {
-    const value = JSON.stringify({ version: VERSION, layout });
+    const value = JSON.stringify({ version: LAYOUT_VERSION, layout });
     keepChoice(`${LATEST_KEY}:${project}`, value);
     keepChoice(LATEST_KEY, value);
   } catch {
@@ -203,7 +110,7 @@ export function saveLayout(project: string, layout: Layout): void {
 
 type MovingParent = Element & { moveBefore?: (node: Node, child: Node | null) => void };
 
-export function place(parent: Element, node: Element): void {
+function place(parent: Element, node: Element): void {
   if (node.parentNode === parent) return;
   const { moveBefore } = parent as MovingParent;
   if (moveBefore && node.isConnected && parent.isConnected) {
@@ -217,7 +124,7 @@ export function place(parent: Element, node: Element): void {
   parent.append(node);
 }
 
-/** Where a closed panel's node waits, out of sight but in the document: an iframe that leaves it reloads. */
+/** Where a moving panel's node waits between areas, in the document so an iframe does not reload mid-move. */
 function useParking(): HTMLDivElement {
   const [parking] = useState(() => {
     const lot = document.createElement("div");
@@ -250,7 +157,245 @@ const areaLabel = (area: AreaId) => t(`panels.area.${area}`);
 /** On a phone, the panels in one area: the game first, then the chat, then the rest as the layout has them. */
 const PHONE_ORDER: PanelId[] = ["game", "chat", "canvas"];
 
+/** `+` menu on a dock tab bar: built-in panels fixed on top, starred project plugins directly below, and remaining plugin panels folded with search and inline starring. */
+function DockAddPicker({
+  closed,
+  starredPlugins,
+  onToggleStar,
+  onPick,
+}: {
+  closed: readonly PanelDef[];
+  starredPlugins?: ReadonlySet<string>;
+  onToggleStar?: (plugin: string, starred: boolean) => void;
+  onPick: (id: PanelId) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [query, setQuery] = useState("");
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const builtInClosed = closed.filter((panel) => !panel.plugin);
+  const pluginClosed = closed.filter((panel) => Boolean(panel.plugin));
+
+  useEffect(() => {
+    if (!open) return;
+    menuRef.current?.querySelector<HTMLButtonElement>("button.ui-menu-item")?.focus();
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !expanded) return;
+    if (searchRef.current) searchRef.current.focus();
+    else listRef.current?.querySelector<HTMLButtonElement>("button.ui-menu-item")?.focus();
+  }, [open, expanded]);
+
+  const closePicker = () => {
+    setOpen(false);
+    setExpanded(false);
+    setQuery("");
+  };
+
+  const select = (id: PanelId) => {
+    closePicker();
+    onPick(id);
+  };
+
+  const starredClosed = pluginClosed.filter((panel) => starredPlugins?.has(panel.plugin!));
+  const otherClosed = pluginClosed.filter((panel) => !starredPlugins?.has(panel.plugin!));
+  const shouldCollapse = otherClosed.length > 0 && (starredClosed.length > 0 || pluginClosed.length > 2);
+  const searching = query.trim().toLowerCase();
+  const showSearch = (!shouldCollapse || expanded) && pluginClosed.length > 4;
+  const shownMore = searching
+    ? pluginClosed.filter((panel) => `${panel.title} ${panel.plugin ?? ""}`.toLowerCase().includes(searching))
+    : otherClosed;
+
+  const onMenuKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const inSearch = event.target === searchRef.current;
+    if (inSearch && event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") return;
+    const items = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>("button.ui-menu-item") ?? [])];
+    if (!items.length) return;
+    event.preventDefault();
+    if (inSearch) {
+      const targetList = listRef.current?.querySelectorAll<HTMLButtonElement>("button.ui-menu-item");
+      const target = event.key === "ArrowDown" ? targetList?.[0] ?? items[0] : items[items.length - 1];
+      target?.focus();
+      return;
+    }
+    const index = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? items.length - 1
+          : event.key === "ArrowDown"
+            ? (index + 1 + items.length) % items.length
+            : (index - 1 + items.length) % items.length;
+    items[next]?.focus();
+  };
+
+  const pluginRow = (panel: PanelDef) => {
+    const { id, title, icon, plugin } = panel;
+    const starred = Boolean(plugin && starredPlugins?.has(plugin));
+    return (
+      <div key={id} className="dock-picker-row">
+        <button type="button" role="menuitem" className="ui-menu-item dock-picker-open" onClick={() => select(id)}>
+          <span className="ui-menu-icon" aria-hidden="true">
+            {icon}
+          </span>
+          <span className="ui-menu-label">{title}</span>
+        </button>
+        {plugin && onToggleStar ? (
+          <button
+            type="button"
+            className={`dock-picker-star${starred ? " is-starred" : ""}`}
+            aria-label={t(starred ? "projectPlugins.unstar" : "projectPlugins.star", { name: title })}
+            aria-pressed={starred}
+            title={t(starred ? "projectPlugins.unstar" : "projectPlugins.star", { name: title })}
+            onClick={(event) => {
+              event.stopPropagation();
+              onToggleStar(plugin, !starred);
+            }}
+          >
+            {starred ? <StarBold size="sm" /> : <Star size="sm" />}
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
+  return (
+    <>
+      <IconButton
+        ref={triggerRef}
+        size="sm"
+        className="dock-add"
+        label={t("panels.add")}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => (open ? closePicker() : setOpen(true))}
+      >
+        <Plus size="sm" />
+      </IconButton>
+      <Popover open={open} onClose={closePicker} anchor={triggerRef} placement="bottom-start" className={`ui-popover-menu dock-picker${showSearch ? " has-search" : ""}`} label={t("panels.add")}>
+        <div ref={menuRef} className="ui-menu" role="menu" onKeyDown={onMenuKeyDown}>
+          {!searching &&
+            builtInClosed.map(({ id, title, icon }) => (
+              <button key={id} type="button" role="menuitem" className="ui-menu-item" onClick={() => select(id)}>
+                <span className="ui-menu-icon" aria-hidden="true">
+                  {icon}
+                </span>
+                <span className="ui-menu-label">{title}</span>
+              </button>
+            ))}
+          {!searching && builtInClosed.length > 0 && pluginClosed.length > 0 ? <div className="ui-menu-separator" role="separator" /> : null}
+          {!searching ? starredClosed.map(pluginRow) : null}
+          {shouldCollapse && !expanded ? (
+            <button type="button" role="menuitem" className="ui-menu-item dock-picker-more" onClick={() => setExpanded(true)}>
+              <span className="ui-menu-icon" aria-hidden="true">
+                <Plug size="sm" />
+              </span>
+              <span className="ui-menu-label">{t("panels.morePlugins")}</span>
+              <span className="dock-picker-count">{otherClosed.length}</span>
+              <ChevronRight size="xs" aria-hidden="true" />
+            </button>
+          ) : otherClosed.length > 0 || Boolean(searching) ? (
+            <>
+              {shouldCollapse && expanded && !searching ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="ui-menu-item dock-picker-more is-open"
+                  onClick={() => {
+                    setExpanded(false);
+                    setQuery("");
+                  }}
+                >
+                  <span className="ui-menu-icon" aria-hidden="true">
+                    <Plug size="sm" />
+                  </span>
+                  <span className="ui-menu-label">{t("panels.fewerPlugins")}</span>
+                  <ChevronDown size="xs" aria-hidden="true" />
+                </button>
+              ) : null}
+              {showSearch ? (
+                <div className="dock-picker-search">
+                  <Search size="sm" aria-hidden="true" />
+                  <input
+                    ref={searchRef}
+                    type="search"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder={t("panels.searchPlugins")}
+                    aria-label={t("panels.searchPlugins")}
+                  />
+                </div>
+              ) : null}
+              <div ref={listRef} className="dock-picker-list">
+                {shownMore.length ? shownMore.map(pluginRow) : searching ? <div className="dock-picker-empty">{t("plugins.noMatch")}</div> : null}
+              </div>
+            </>
+          ) : null}
+        </div>
+      </Popover>
+    </>
+  );
+}
+
+/**
+ * An area's tab strip: tracks whether its scrollable `.dock-tab-list` overflows (`is-crowded`) and past which edges
+ * (`is-scrolled-start` / `is-scrolled-end`) to show edge fades and the compact `▾` all-tabs menu, and keeps the active
+ * tab scrolled into view without shifting tab widths.
+ */
+function DockTabStrip({
+  single,
+  area,
+  resetKey,
+  children,
+}: {
+  single: boolean;
+  area: AreaId;
+  resetKey: string;
+  children: ReactNode;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+  const [scroll, setScroll] = useState("");
+  useLayoutEffect(() => {
+    const list = strip.current?.querySelector<HTMLElement>(".dock-tab-list");
+    if (!list) return;
+    const measure = () => {
+      const { scrollLeft, scrollWidth, clientWidth } = list;
+      const next = `${scrollWidth > clientWidth + 1 ? " is-crowded" : ""}${scrollLeft > 1 ? " is-scrolled-start" : ""}${scrollLeft + clientWidth < scrollWidth - 1 ? " is-scrolled-end" : ""}`;
+      setScroll((prev) => (prev === next ? prev : next));
+    };
+    const activeTab = list.querySelector<HTMLElement>(".dock-tab.is-active");
+    if (activeTab) {
+      const listRect = list.getBoundingClientRect();
+      const tabRect = activeTab.getBoundingClientRect();
+      if (tabRect.left < listRect.left) list.scrollLeft -= listRect.left - tabRect.left;
+      else if (tabRect.right > listRect.right) list.scrollLeft += tabRect.right - listRect.right;
+    }
+    measure();
+    list.addEventListener("scroll", measure, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    observer?.observe(list);
+    for (const tab of list.querySelectorAll(".dock-tab")) observer?.observe(tab);
+    return () => {
+      list.removeEventListener("scroll", measure);
+      observer?.disconnect();
+    };
+  }, [resetKey]);
+  return (
+    <div ref={strip} className={`dock-tabs${scroll}${single ? " is-single" : ""}`} data-tips-above data-dock-area={area}>
+      {children}
+    </div>
+  );
+}
+
 export function Dock({
+  project,
   layout,
   panels,
   onChange,
@@ -260,8 +405,11 @@ export function Dock({
   phone,
   phoneActive,
   onPhoneSelect,
-  overlay,
+  starredPlugins,
+  onToggleStar,
 }: {
+  /** Project identifier included in each panel's ErrorBoundary resetKey. */
+  project?: string;
   layout: Layout;
   /** Every panel there is; ids in the layout without one are skipped. */
   panels: readonly PanelDef[];
@@ -274,8 +422,8 @@ export function Dock({
   phone: boolean;
   phoneActive: PanelId;
   onPhoneSelect: (id: PanelId) => void;
-  /** Floats over the area in front (the maximized one, else the middle), as the chat's bar. */
-  overlay?: ReactNode;
+  starredPlugins?: ReadonlySet<string>;
+  onToggleStar?: (plugin: string, starred: boolean) => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const parking = useParking();
@@ -308,23 +456,129 @@ export function Dock({
   const phoneIds = [...PHONE_ORDER.filter((id) => byId.has(id) && areaOf(layout, id)), ...AREAS.flatMap(shown).filter((id) => !PHONE_ORDER.includes(id))];
   const phoneFront = phoneIds.includes(phoneActive) ? phoneActive : phoneIds[0];
 
-  // A panel renders once it has been in sight, then stays rendered.
+  // A panel renders once it has been in sight, then stays rendered while it stays in the layout (or asks to stay mounted).
+  // Closing Browser, idle Game, Plugin frames, and other unkept panels unmounts them so streams, iframes, and WebGL stop.
   const mounted = useRef(new Set<PanelId>());
-  for (const id of phone ? [phoneFront] : AREAS.filter(has).map(activeOf)) if (id) mounted.current.add(id);
-
-  function drop(event: DragEvent, area: AreaId, before?: PanelId) {
-    event.preventDefault();
-    event.stopPropagation();
-    if (dragging) onChange(movePanel(layout, dragging, area, before));
-    setDragging(undefined);
-    setTarget(undefined);
+  for (const id of mounted.current) {
+    const def = byId.get(id);
+    if (!def || (!areaOf(layout, id) && !def.keepMounted)) mounted.current.delete(id);
   }
-  function over(event: DragEvent, area: AreaId, before?: PanelId) {
-    if (!dragging) return;
-    event.preventDefault();
-    event.stopPropagation();
-    event.dataTransfer.dropEffect = "move";
-    if (target?.area !== area || target.before !== before) setTarget({ area, before });
+  for (const id of phone ? [phoneFront] : AREAS.filter(has).map(activeOf)) if (id) mounted.current.add(id);
+  // Remove detached container nodes after PanelMount's cleanup has run on commit.
+  useLayoutEffect(() => {
+    for (const [id, node] of nodes.current) {
+      if (!mounted.current.has(id)) {
+        node.remove();
+        nodes.current.delete(id);
+      }
+    }
+  });
+
+  const cancelTabDrag = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelTabDrag.current?.(), []);
+
+  function startTabDrag(event: ReactPointerEvent<HTMLDivElement>, id: PanelId, label: string) {
+    if (phone || event.button !== 0 || (event.target as Element).closest(".dock-tab-close")) return;
+    cancelTabDrag.current?.();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let active = false;
+    let ghost: HTMLElement | undefined;
+    let hoveredTarget: { area: AreaId; before?: PanelId } | undefined;
+
+    const hitDock = (x: number, y: number): { area: AreaId; before?: PanelId } | undefined => {
+      const element = document.elementFromPoint(x, y);
+      if (!element) return undefined;
+      const tab = element.closest<HTMLElement>("[data-dock-tab]");
+      if (tab) {
+        const area = tab.dataset.dockArea as AreaId | undefined;
+        const before = tab.dataset.dockTab as PanelId | undefined;
+        if (area && before) return { area, before };
+      }
+      const zone = element.closest<HTMLElement>("[data-dock-area]");
+      const area = zone?.dataset.dockArea as AreaId | undefined;
+      return area ? { area } : undefined;
+    };
+
+    const suppressClick = (click: MouseEvent) => {
+      click.preventDefault();
+      click.stopPropagation();
+    };
+
+    const cleanup = (commit: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
+      window.removeEventListener("keydown", onKey);
+      cancelTabDrag.current = undefined;
+      if (!active) return;
+      ghost?.remove();
+      document.body.style.cursor = "";
+      document.documentElement.classList.remove("is-resizing-dock");
+      const finalTarget = hoveredTarget;
+      setDragging(undefined);
+      setTarget(undefined);
+      if (commit && finalTarget) onChange(movePanel(layout, id, finalTarget.area, finalTarget.before));
+      if (commit) {
+        window.addEventListener("click", suppressClick, { capture: true, once: true });
+        requestAnimationFrame(() => window.removeEventListener("click", suppressClick, { capture: true }));
+      }
+    };
+
+    const onMove = (move: PointerEvent) => {
+      if (!active) {
+        if (Math.hypot(move.clientX - startX, move.clientY - startY) < 5) return;
+        active = true;
+        onMaximize(undefined);
+        setDragging(id);
+        document.body.style.cursor = "grabbing";
+        document.documentElement.classList.add("is-resizing-dock");
+        ghost = document.createElement("div");
+        ghost.textContent = label;
+        Object.assign(ghost.style, {
+          position: "fixed",
+          left: "0",
+          top: "0",
+          zIndex: "9999",
+          pointerEvents: "none",
+          padding: "5px 10px",
+          borderRadius: "8px",
+          background: "var(--color-surface-raised)",
+          color: "var(--color-text)",
+          boxShadow: "var(--shadow-float)",
+          fontSize: "var(--text-sm, 12px)",
+          fontFamily: "var(--font-sans, system-ui)",
+          opacity: "0.94",
+          willChange: "transform",
+        });
+        document.body.append(ghost);
+      }
+      if (ghost) ghost.style.transform = `translate3d(${Math.round(move.clientX + 12)}px, ${Math.round(move.clientY + 12)}px, 0)`;
+      const hovered = document.elementFromPoint(move.clientX, move.clientY);
+      const list = hovered?.closest<HTMLElement>(".dock-tab-list");
+      if (list && list.scrollWidth > list.clientWidth) {
+        const box = list.getBoundingClientRect();
+        if (move.clientX < box.left + DRAG_EDGE) list.scrollLeft -= DRAG_SCROLL;
+        else if (move.clientX > box.right - DRAG_EDGE) list.scrollLeft += DRAG_SCROLL;
+      }
+      const next = hitDock(move.clientX, move.clientY);
+      if (next?.area !== hoveredTarget?.area || next?.before !== hoveredTarget?.before) {
+        hoveredTarget = next;
+        setTarget(next);
+      }
+    };
+    const onUp = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key === "Escape") cleanup(false);
+    };
+    cancelTabDrag.current = onCancel;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
+    window.addEventListener("keydown", onKey);
   }
 
   const sizeOf = (area: Side) => Math.max(area === "bottom" ? MIN_SIZE : SIDE_MIN, layout[area].size);
@@ -370,13 +624,40 @@ export function Dock({
     const toggleMax = () => onMaximize(max ? undefined : area);
     const canMax = !phone && present.length > 0;
     const toolbar = active && byId.get(active)?.toolbar;
+    const stripResetKey = `${max ?? ""}|${layout[area].size}|${active ?? ""}|${ids.map((id) => `${id}:${byId.get(id)?.heading ?? byId.get(id)?.title ?? ""}`).join(",")}`;
     return (
       <section key={area} className={`${AREA_CLASS[area]}${target?.area === area && !target.before ? " is-drop" : ""}`} style={{ gridArea: area, display: has(area) || phone ? undefined : "none" }}>
-        <div className={`dock-tabs${ids.length === 1 ? " is-single" : ""}`} data-tips-above onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
-          <div className="dock-tab-list" role="tablist" aria-label={phone ? undefined : t("panels.areaPanels", { area: areaLabel(area) })}>
+        <DockTabStrip single={ids.length === 1} area={area} resetKey={stripResetKey}>
+          <div
+            className="dock-tab-list"
+            role="tablist"
+            aria-label={phone ? undefined : t("panels.areaPanels", { area: areaLabel(area) })}
+            onWheel={(event) => {
+              // A mouse wheel scrolls a crowded strip sideways.
+              const list = event.currentTarget;
+              if (!event.deltaX && list.scrollWidth > list.clientWidth) list.scrollLeft += event.deltaY;
+            }}
+            onKeyDown={(event) => {
+              if (ids.length < 2) return;
+              const current = active ? ids.indexOf(active) : 0;
+              const next =
+                event.key === "ArrowRight"
+                  ? (current + 1) % ids.length
+                  : event.key === "ArrowLeft"
+                    ? (current - 1 + ids.length) % ids.length
+                    : event.key === "Home"
+                      ? 0
+                      : event.key === "End"
+                        ? ids.length - 1
+                        : -1;
+              if (next < 0) return;
+              event.preventDefault();
+              select(ids[next]!);
+              event.currentTarget.querySelectorAll<HTMLButtonElement>(".dock-tab-button")[next]?.focus();
+            }}
+          >
             {ids.map((id) => {
               const panel = byId.get(id)!;
-              const { icon: Icon } = panel;
               const label = panel.heading ?? panel.title;
               const others = ids.filter((other) => other !== id);
               const menu: MenuEntry[] = [
@@ -391,7 +672,9 @@ export function Dock({
                 <ContextMenu key={id} items={menu}>
                   <div
                     className={`dock-tab${id === active ? " is-active" : ""}${dragging === id ? " is-dragged" : ""}${target?.area === area && target.before === id ? " is-drop-before" : ""}`}
-                    draggable={!phone}
+                    data-draggable={!phone || undefined}
+                    data-dock-area={area}
+                    data-dock-tab={id}
                     title={label}
                     onMouseDown={(event) => {
                       if (event.button === 1) event.preventDefault();
@@ -400,24 +683,13 @@ export function Dock({
                     onAuxClick={(event) => {
                       if (event.button === 1) close(id);
                     }}
-                    onDragStart={(event) => {
-                      event.dataTransfer.setData("text/plain", panel.title);
-                      event.dataTransfer.effectAllowed = "move";
-                      onMaximize(undefined);
-                      setDragging(id);
-                    }}
-                    onDragEnd={() => {
-                      setDragging(undefined);
-                      setTarget(undefined);
-                    }}
-                    onDragOver={(event) => over(event, area, id)}
-                    onDrop={(event) => drop(event, area, id)}
+                    onPointerDown={(event) => startTabDrag(event, id, label)}
                   >
                     <button type="button" role="tab" aria-selected={id === active} tabIndex={id === active ? 0 : -1} className="dock-tab-button" onClick={() => select(id)} onDoubleClick={canMax ? toggleMax : undefined}>
                       <span className="dock-tab-icon" aria-hidden="true">
-                        <Icon size="md" />
+                        {panel.icon}
                       </span>
-                      <span className="dock-tab-label">{label}</span>
+                      <span className="dock-tab-label">{panel.headingLoading ? <Skeleton width="10em" height={14} /> : label}</span>
                       {panel.badge ? <span className="dock-tab-badge">{panel.badge}</span> : null}
                     </button>
                     <button type="button" className="dock-tab-close" aria-label={t("panels.close", { name: label })} onClick={() => close(id)}>
@@ -428,33 +700,43 @@ export function Dock({
               );
             })}
           </div>
-          {closed.length ? (
+          {ids.length > 1 ? (
             <DropdownMenu
-              placement="bottom-end"
-              items={closed.map(({ id, title, icon: Icon }) => ({ label: title, icon: <Icon size="md" />, onSelect: () => add(id, area) }))}
+              placement="bottom-start"
+              items={ids.map((id) => {
+                const panel = byId.get(id)!;
+                return { label: panel.heading ?? panel.title, icon: panel.icon, checked: id === active, onSelect: () => select(id) };
+              })}
               trigger={(props) => (
-                <IconButton {...props} size="sm" className="dock-add" label={t("panels.add")}>
-                  <Plus size="md" />
+                <IconButton {...props} size="sm" className="dock-all" label={t("panels.all")}>
+                  <ChevronDown size="sm" />
                 </IconButton>
               )}
+            />
+          ) : null}
+          {closed.length ? (
+            <DockAddPicker
+              closed={closed}
+              starredPlugins={starredPlugins}
+              onToggleStar={onToggleStar}
+              onPick={(id) => add(id, area)}
             />
           ) : null}
           {/* There even when empty: it takes the room, so Maximize stays at the end, as OhMyGame's. */}
           <div className="dock-toolbar">{toolbar ? <div className="dock-view-toolbar">{toolbar}</div> : null}</div>
           {canMax ? (
             <IconButton size="sm" className="dock-maximize" label={t(max ? "panels.restore" : "panels.maximize")} onClick={toggleMax}>
-              {max ? <Minimize size="md" /> : <Maximize size="md" />}
+              {max ? <Minimize size="sm" /> : <Maximize size="sm" />}
             </IconButton>
           ) : null}
-        </div>
-        <div className={`dock-body${overlay && area === (max ?? "center") ? " has-float" : ""}`} onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
+        </DockTabStrip>
+        <div className="dock-body" data-dock-area={area}>
           {ids.map((id) => (
             <div key={id} role="tabpanel" aria-label={byId.get(id)!.title} className="dock-panel" hidden={id !== active}>
               {mounted.current.has(id) ? <PanelMount node={nodeOf(id)} parking={parking} /> : null}
             </div>
           ))}
-          {ids.length ? null : <Empty fill title={t("panels.empty")} />}
-          {!phone && area === (max ?? "center") ? overlay : null}
+          {ids.length ? null : <Empty fill title={t("panels.empty")} action={<Button onClick={onReset}>{t("panels.reset")}</Button>} />}
         </div>
         {area === "center" || phone || max ? null : (
           <div
@@ -477,13 +759,16 @@ export function Dock({
             }}
             onPointerUp={finishResize}
             onPointerCancel={finishResize}
+            onLostPointerCapture={finishResize}
             onDoubleClick={() => onChange({ ...layout, [area]: { ...layout[area], size: SIZES[area] } })}
             onKeyDown={(event) => {
               const grow = area === "left" ? "ArrowRight" : area === "right" ? "ArrowLeft" : "ArrowUp";
               const shrink = area === "left" ? "ArrowLeft" : area === "right" ? "ArrowRight" : "ArrowDown";
               if (event.key !== grow && event.key !== shrink) return;
               event.preventDefault();
-              onChange({ ...layout, [area]: { ...layout[area], size: Math.max(MIN_SIZE, sizeOf(area) + (event.key === grow ? 16 : -16)) } });
+              const bounds = root.current?.getBoundingClientRect();
+              const limit = bounds ? (area === "bottom" ? Math.max(MIN_SIZE, bounds.height - 160) : Math.max(MIN_SIZE, bounds.width - CENTER_MIN)) : 960;
+              onChange({ ...layout, [area]: { ...layout[area], size: Math.min(limit, Math.max(MIN_SIZE, sizeOf(area) + (event.key === grow ? 16 : -16))) } });
             }}
           />
         )}
@@ -497,12 +782,20 @@ export function Dock({
       {/* While a tab is dragged, each side with nothing in it shows where it would open. */}
       {dragging
         ? SIDES.filter((area) => !has(area)).map((area) => (
-            <div key={area} className={`${ZONE_CLASS[area]}${target?.area === area ? " is-drop" : ""}`} onDragOver={(event) => over(event, area)} onDrop={(event) => drop(event, area)}>
+            <div key={area} className={`${ZONE_CLASS[area]}${target?.area === area ? " is-drop" : ""}`} data-dock-area={area}>
               {t("panels.moveTo", { area: areaLabel(area) })}
             </div>
           ))
         : null}
-      {panels.filter((panel) => mounted.current.has(panel.id)).map((panel) => createPortal(panel.content(), nodeOf(panel.id), panel.id))}
+      {panels.filter((panel) => mounted.current.has(panel.id)).map((panel) =>
+        createPortal(
+          <ErrorBoundary resetKey={`${panel.id}:${project ?? ""}`} label={panel.title}>
+            <PanelContent render={panel.content} />
+          </ErrorBoundary>,
+          nodeOf(panel.id),
+          panel.id,
+        ),
+      )}
     </div>
   );
 }

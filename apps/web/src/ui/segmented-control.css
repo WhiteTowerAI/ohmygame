@@ -7,6 +7,10 @@
   background: var(--color-hover);
 }
 
+.ui-field-control > .ui-segmented {
+  align-self: flex-start;
+}
+
 .ui-segmented button {
   display: inline-flex;
   align-items: center;
@@ -15,6 +19,7 @@
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-secondary);
+  font-weight: var(--weight-medium);
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -41,7 +46,6 @@
   background: var(--color-segment);
   box-shadow: var(--shadow-segment);
   color: var(--color-text);
-  font-weight: var(--weight-medium);
 }
 
 .ui-segmented button:disabled {

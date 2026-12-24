@@ -2,10 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { init, isOhMyGameError, SAVE_MAX_BYTES, SAVE_MAX_KEYS, SCORE_SUBMITS_PER_MINUTE, type CloudConfig } from "@ohmygame/game-sdk";
 import { gameTokenAudience } from "@ohmygame/game-sdk/account-protocol";
 import type { AccountEnvironment } from "../game-sdk/src/account.js";
+import type { CloudStorage } from "../game-sdk/src/cloud.js";
 import { createMultiplayerServer, MemoryGameDataStore } from "@ohmygame/server";
 
 /** A browser's localStorage, one per simulated browser. */
@@ -234,6 +235,168 @@ describe("cloud saves in the browser SDK", () => {
     // A refused save does not wait to be sent again.
     await game.storage.sync();
     expect(await game.storage.keys()).toHaveLength(SAVE_MAX_KEYS);
+  });
+
+  it("coalesces rapid writes to the same key and flushes immediately on flush()", async () => {
+    const storage = browser();
+    const token = () => sign("burst", "Burst");
+    const realFetch = globalThis.fetch;
+    let puts = 0;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      if (init?.method === "PUT" && String(input).includes("/saves/score")) puts++;
+      return realFetch(input, init);
+    });
+    try {
+      const game = await open(storage, { token });
+      // Rapid synchronous writes coalesce into one PUT with the latest value.
+      const batch = Promise.all([
+        game.storage.set("score", 1),
+        game.storage.set("score", 2),
+        game.storage.set("score", 3),
+      ]);
+      expect(await game.storage.get("score")).toBe(3);
+      await batch;
+      expect(puts).toBe(1);
+      // Follow-up writes inside the debounce window coalesce and flush on demand via flush().
+      const pending = Promise.all([
+        game.storage.set("score", 4),
+        game.storage.set("score", 5),
+      ]);
+      expect(await game.storage.get("score")).toBe(5);
+      await (game.storage as CloudStorage).flush();
+      await pending;
+      expect(puts).toBe(2);
+      const other = await open(browser(), { token });
+      expect(await other.storage.get("score")).toBe(5);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("preserves local saves on transient 429 and 5xx errors instead of deleting progress", async () => {
+    const storage = browser();
+    const token = () => sign("resilient", "Resilient");
+    const realFetch = globalThis.fetch;
+    let failStatus: number | undefined = 429;
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => {
+      if (failStatus !== undefined && init?.method === "PUT" && String(input).includes("/saves/")) {
+        return Promise.resolve(Response.json({ error: "busy" }, { status: failStatus }));
+      }
+      return realFetch(input, init);
+    });
+    try {
+      const game = await open(storage, { token });
+      await expect(game.storage.set("progress", { level: 9 })).rejects.toMatchObject({ code: "rate_limited" });
+      // Local save must still be intact and dirty.
+      expect(await game.storage.get("progress")).toEqual({ level: 9 });
+      failStatus = 503;
+      await expect(game.storage.set("progress", { level: 10 })).rejects.toMatchObject({ code: "request_failed" });
+      expect(await game.storage.get("progress")).toEqual({ level: 10 });
+      // Once the service recovers, sync() delivers the preserved local save.
+      failStatus = undefined;
+      await game.storage.sync();
+      const other = await open(browser(), { token });
+      expect(await other.storage.get("progress")).toEqual({ level: 10 });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps and sends saves even when localStorage is unavailable or full", async () => {
+    const blocked: Storage = {
+      length: 0,
+      key: () => null,
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+      removeItem: () => {
+        throw new Error("SecurityError");
+      },
+      clear: () => {},
+    };
+    const token = () => sign("no-storage", "NoStorage");
+    const game = await open(blocked, { token });
+    const saving = game.storage.set("progress", { level: 4 });
+    expect(await game.storage.get("progress")).toEqual({ level: 4 });
+    await saving;
+    const other = await open(browser(), { token });
+    expect(await other.storage.get("progress")).toEqual({ level: 4 });
+    await game.storage.remove("progress");
+    expect(await other.storage.get("progress")).toBeUndefined();
+  });
+
+  it("flush() drains writes queued while another write is in flight and settles cleanly on failure", async () => {
+    const storage = browser();
+    const token = () => sign("flush-race", "FlushRace");
+    const realFetch = globalThis.fetch;
+    let inflightPuts = 0;
+    let firstStarted!: () => void;
+    const firstInFlight = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let failPuts = 0;
+    let failFirstStarted!: () => void;
+    const failFirstInFlight = new Promise<void>((resolve) => {
+      failFirstStarted = resolve;
+    });
+    let releaseFailFirst!: () => void;
+    const failFirstGate = new Promise<void>((resolve) => {
+      releaseFailFirst = resolve;
+    });
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (init?.method === "PUT" && url.includes("/saves/inflight")) {
+        const call = ++inflightPuts;
+        if (call === 1) {
+          firstStarted();
+          await firstGate;
+        }
+      }
+      if (init?.method === "PUT" && url.includes("/saves/failing")) {
+        const call = ++failPuts;
+        if (call === 1) {
+          failFirstStarted();
+          await failFirstGate;
+        } else {
+          return Response.json({ error: "boom" }, { status: 500 });
+        }
+      }
+      return realFetch(input, init);
+    });
+    try {
+      const game = await open(storage, { token });
+      const first = game.storage.set("inflight", 1);
+      await firstInFlight;
+      const second = game.storage.set("inflight", 2);
+      const flushing = (game.storage as CloudStorage).flush();
+      releaseFirst();
+      await flushing;
+      expect(inflightPuts).toBe(2);
+      await Promise.all([first, second]);
+      const other = await open(browser(), { token });
+      expect(await other.storage.get("inflight")).toBe(2);
+
+      // A failing queued write must not cause flush() to loop forever.
+      const okFirst = game.storage.set("failing", 1);
+      await failFirstInFlight;
+      const badSecond = game.storage.set("failing", 2);
+      const badOutcome = badSecond.catch((cause: unknown) => cause);
+      const flushingFail = (game.storage as CloudStorage).flush();
+      releaseFailFirst();
+      await flushingFail;
+      await okFirst;
+      expect(failPuts).toBe(2);
+      expect(await badOutcome).toMatchObject({ code: "request_failed" });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

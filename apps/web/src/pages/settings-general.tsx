@@ -1,50 +1,101 @@
 // Settings' General, Appearance, Network and About sections (settings.tsx holds the page and its rows).
 
-import { type ReactNode, useEffect, useState } from "react";
-import { entries as CHANGELOG_ENTRIES } from "virtual:changelog";
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { ReleaseNoteEntry, ReleaseNotesResult, TelemetryStatus } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { ExternalLink, Globe2, MessageCircle } from "../icons.ts";
+import { ExternalLink, Globe2, GripVertical, MessageCircle } from "../icons.ts";
 import { engine, isLocal } from "../engine.ts";
 import {
-  type AppearanceChoice,
+  APP_ICONS,
+  appIconChoice,
   appearanceChoice,
-  type ChatFont,
   chatFontChoice,
   inShell,
-  type Palette,
+  macWindow,
+  onSystemAppearance,
   paletteChoice,
+  setAppIcon,
   setAppearance,
   setChatFont,
   setPalette,
   setZoom,
   shellInvoke,
+  systemAppearance,
   ZOOMS,
   zoomChoice,
 } from "../appearance.ts";
-import { LANGUAGE_NAMES, type LanguageChoice, languageChoice, setLanguage, t } from "../i18n.ts";
+import { LANGUAGE_NAMES, type LanguageChoice, language, languageChoice, setLanguage, t } from "../i18n.ts";
 import { Markdown } from "../markdown.tsx";
-import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Switch, Tooltip } from "../ui/index.ts";
-import { IS_MAC, type OpenTo, openTo, runNotifications, runSound, type SendKey, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
-import { chime, notificationsAvailable } from "../run-alerts.ts";
+import { HighlightList } from "../whats-new.tsx";
+import { Alert, Button, Collapsible, Input, SegmentedControl, Select, Skeleton, Switch, Tooltip } from "../ui/index.ts";
+import { IS_MAC, openTo, runNotifications, runSound, sendKey, setOpenTo, setRunNotifications, setRunSound, setSendKey } from "../preferences.ts";
+import {
+  chime,
+  ensureShellNotifications,
+  type NativeNotificationPermission,
+  notificationsAvailable,
+  openNativeNotificationSettings,
+  queryNativeNotificationPermission,
+  requestNativeNotificationPermission,
+  usesNativeNotifications,
+} from "../run-alerts.ts";
+import { useChoiceValue } from "../choices.ts";
 import { type SidebarEntry, useSidebarEntries } from "../sidebar-entries.tsx";
 import { SystemThemePreview, ThemePreview } from "./theme-preview.tsx";
 import { OnboardingPup } from "./onboarding-pup.tsx";
 import { FileHistoryAutoClear } from "./file-history.tsx";
-import { useConfig, Group, Row, TextControl, failure } from "./settings.tsx";
-import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate } from "../update.tsx";
+import { EditableRow, useConfig, Group, Row, failure } from "./settings-shared.tsx";
+import { checkUpdate, downloadUpdate, installUpdate, retryUpdate, useUpdate, useUpdateCheck } from "../update.tsx";
 import { GitHubIcon } from "./account.tsx";
 import { Diagnostics } from "./settings-agents.tsx";
 
 export function General() {
-  const [language, chooseLanguage] = useState<LanguageChoice>(languageChoice);
-  const [opening, chooseOpening] = useState<OpenTo>(openTo);
-  const [sending, chooseSending] = useState<SendKey>(sendKey);
-  const [notifying, setNotifying] = useState(runNotifications);
-  const [sounding, setSounding] = useState(runSound);
-  const [permission, setPermission] = useState(() => (notificationsAvailable() ? Notification.permission : "denied"));
+  const language = useChoiceValue(languageChoice);
+  const opening = useChoiceValue(openTo);
+  const sending = useChoiceValue(sendKey);
+  const notifying = useChoiceValue(runNotifications);
+  const sounding = useChoiceValue(runSound);
+  const nativeNotify = usesNativeNotifications();
+  const webNotify = notificationsAvailable();
+  const desktop = inShell();
+  const [permission, setPermission] = useState<NativeNotificationPermission>(() => (nativeNotify ? "default" : webNotify ? Notification.permission : "unsupported"));
   const config = useConfig();
-  const [platform, setPlatform] = useState<string>();
+  const [platform, setPlatform] = useState<string | undefined>(() => (isLocal() ? (IS_MAC ? "darwin" : /Win/i.test(navigator.platform) ? "win32" : undefined) : undefined));
+  useEffect(() => {
+    if (!nativeNotify && !webNotify) return;
+    let active = true;
+    const refresh = () => {
+      if (nativeNotify) {
+        void queryNativeNotificationPermission().then((next) => {
+          if (active) setPermission(next);
+        });
+      } else {
+        setPermission(Notification.permission);
+      }
+    };
+    refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [nativeNotify, webNotify]);
+  useEffect(() => {
+    if (!webNotify || !notifying || permission !== "default") return;
+    let active = true;
+    void ensureShellNotifications().then((next) => {
+      if (active) setPermission(next);
+    });
+    return () => {
+      active = false;
+    };
+  }, [webNotify, notifying, permission]);
   useEffect(() => {
     void engine.run("status", {}).then(
       (status) => setPlatform((status.data as { platform?: string }).platform),
@@ -57,14 +108,14 @@ export function General() {
     { value: "zh-CN", label: LANGUAGE_NAMES["zh-CN"] },
   ];
   const folder = config.value("projects.folder");
+  const currentFolder = folder ?? config.fallback("projects.folder");
   const local = isLocal();
-  const desktop = inShell();
   const [pickingFolder, setPickingFolder] = useState(false);
   const [pickerUnavailable, setPickerUnavailable] = useState(false);
   const pickFolder = async () => {
     setPickingFolder(true);
     try {
-      const chosen = (await shellInvoke("pick_folder", { initial: folder ?? null })) as string | null;
+      const chosen = (await shellInvoke("pick_folder", { initial: currentFolder })) as string | null;
       if (chosen) await config.change("projects.folder", chosen);
     } catch {
       // Picker unavailable on this OS (e.g. missing zenity): fall back to manual text entry.
@@ -83,13 +134,10 @@ export function General() {
             label={t("account.language")}
             value={language}
             options={languages}
-            onChange={(next) => {
-              chooseLanguage(next);
-              setLanguage(next);
-            }}
+            onChange={setLanguage}
           />
         </Row>
-        <Row title={t("settings.general.openTo")} description={!local ? t("settings.general.browserHint") : undefined}>
+        <Row title={t("settings.general.openTo")} compact={local} description={!local ? t("settings.general.browserHint") : undefined}>
           <Select
             size="sm"
             label={t("settings.general.openTo")}
@@ -98,10 +146,7 @@ export function General() {
               { value: "home", label: t("settings.general.openToHome") },
               { value: "last", label: t("settings.general.openToLast") },
             ]}
-            onChange={(next) => {
-              chooseOpening(next);
-              setOpenTo(next);
-            }}
+            onChange={setOpenTo}
           />
         </Row>
       </Group>
@@ -114,28 +159,40 @@ export function General() {
               { value: "enter", label: "Enter" },
               { value: "mod-enter", label: `${IS_MAC ? "⌘" : "Ctrl"} + Enter` },
             ]}
-            onChange={(next) => {
-              chooseSending(next);
-              setSendKey(next);
-            }}
+            onChange={setSendKey}
           />
         </Row>
       </Group>
       <Group title={t("settings.general.projects")}>
-        <Row title={t("settings.general.projectLocation")} description={folder ?? t("settings.general.projectLocationDefault")}>
-          {local && folder ? (
-            <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
-              {t("settings.general.projectLocationReset")}
-            </Button>
-          ) : null}
-          {local && desktop && !pickerUnavailable ? (
-            <Button size="sm" disabled={pickingFolder} onClick={() => void pickFolder()}>
+        {local && desktop && !pickerUnavailable ? (
+          <Row title={t("settings.general.projectLocation")}>
+            {currentFolder ? (
+              <Tooltip content={currentFolder}>
+                <span className="settings-folder-path">{currentFolder}</span>
+              </Tooltip>
+            ) : !config.loaded ? (
+              <Skeleton width={120} height={14} />
+            ) : null}
+            {folder ? (
+              <Button size="sm" variant="ghost" disabled={pickingFolder} onClick={() => void config.change("projects.folder", "")}>
+                {t("settings.general.projectLocationReset")}
+              </Button>
+            ) : null}
+            <Button size="sm" disabled={pickingFolder || !config.loaded} onClick={() => void pickFolder()}>
               {t("settings.change")}
             </Button>
-          ) : local ? (
-            <TextControl label={t("settings.general.projectLocation")} placeholder="~/Games" value={folder} onChange={(next) => config.change("projects.folder", next)} />
-          ) : null}
-        </Row>
+          </Row>
+        ) : (
+          <EditableRow
+            title={t("settings.general.projectLocation")}
+            value={folder}
+            defaultValue={currentFolder}
+            editable={local}
+            loading={!config.loaded}
+            placeholder={currentFolder ?? ""}
+            onSave={(next) => config.change("projects.folder", next)}
+          />
+        )}
         <FileHistoryAutoClear />
       </Group>
       {local ? (
@@ -151,15 +208,50 @@ export function General() {
         </Group>
       ) : null}
       <Group title={t("settings.general.notifications")}>
-        <Row title={t("settings.general.runNotifications")} description={!notificationsAvailable() ? t("settings.general.notificationsUnavailable") : permission === "denied" ? t("settings.general.notificationsBlocked") : t("settings.general.runNotificationsHint")}>
+        <Row
+          title={t("settings.general.runNotifications")}
+          description={
+            nativeNotify
+              ? permission === "denied"
+                ? t("settings.general.notificationsSystemBlocked")
+                : t("settings.general.runNotificationsHint")
+              : desktop
+                ? t("settings.general.runNotificationsHint")
+                : !webNotify
+                  ? t("settings.general.notificationsUnavailable")
+                  : permission === "denied"
+                    ? t("settings.general.notificationsBlocked")
+                    : t("settings.general.runNotificationsHint")
+          }
+        >
+          {nativeNotify && permission === "denied" ? (
+            <Button size="sm" variant="secondary" onClick={() => void openNativeNotificationSettings()}>
+              {t("settings.general.openSystemSettings")}
+            </Button>
+          ) : null}
           <Switch
-            checked={notifying && permission === "granted"}
-            disabled={!notificationsAvailable() || permission === "denied"}
+            checked={notifying && (nativeNotify ? permission !== "denied" : desktop || (webNotify && permission === "granted"))}
+            disabled={nativeNotify ? permission === "denied" : !desktop && (!webNotify || permission === "denied")}
             label={t("settings.general.runNotifications")}
             onChange={async (on) => {
+              if (nativeNotify) {
+                if (on && permission === "default") {
+                  const next = await requestNativeNotificationPermission();
+                  setPermission(next);
+                  setRunNotifications(next !== "denied");
+                  return;
+                }
+                setRunNotifications(on);
+                return;
+              }
+              if (!desktop && on && webNotify && Notification.permission === "default") {
+                const next = await Notification.requestPermission();
+                setPermission(next);
+                setRunNotifications(next === "granted");
+                return;
+              }
               setRunNotifications(on);
-              setNotifying(on);
-              if (on && Notification.permission === "default") setPermission(await Notification.requestPermission());
+              if (desktop && on) void ensureShellNotifications().then(setPermission);
             }}
           />
         </Row>
@@ -169,7 +261,6 @@ export function General() {
             label={t("settings.general.runSound")}
             onChange={(on) => {
               setRunSound(on);
-              setSounding(on);
               // Heard once, so the person knows it (and the page may play it later).
               if (on) chime();
             }}
@@ -194,24 +285,13 @@ function ThemeTile({ selected, label, description, onSelect, children }: { selec
 }
 
 export function Appearance() {
-  const [appearance, chooseAppearance] = useState<AppearanceChoice>(appearanceChoice);
-  const [palette, choosePalette] = useState<Palette>(paletteChoice);
-  const [font, chooseFont] = useState<ChatFont>(chatFontChoice);
-  const [zoom, chooseZoom] = useState<number>(zoomChoice);
+  const appearance = useChoiceValue(appearanceChoice);
+  const palette = useChoiceValue(paletteChoice);
+  const appIcon = useChoiceValue(appIconChoice);
+  const font = useChoiceValue(chatFontChoice);
+  const zoom = useChoiceValue(zoomChoice);
   const desktop = inShell();
-  useEffect(() => {
-    const sync = (event: Event) => {
-      const percent = (event as CustomEvent<{ percent?: number }>).detail?.percent;
-      chooseZoom(typeof percent === "number" ? percent : zoomChoice());
-    };
-    addEventListener("omg-zoom", sync);
-    addEventListener("storage", sync);
-    return () => {
-      removeEventListener("omg-zoom", sync);
-      removeEventListener("storage", sync);
-    };
-  }, []);
-  const system = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  const system = useSyncExternalStore(onSystemAppearance, systemAppearance);
   const shown = appearance === "system" ? system : appearance;
   return (
     <>
@@ -222,17 +302,14 @@ export function Appearance() {
               key={value}
               selected={appearance === value}
               label={t(`settings.appearances.${value}`)}
-              onSelect={() => {
-                chooseAppearance(value);
-                setAppearance(value);
-              }}
+              onSelect={() => setAppearance(value)}
             >
               {value === "system" ? <SystemThemePreview palette={palette} /> : <ThemePreview appearance={value} palette={palette} />}
             </ThemeTile>
           ))}
         </div>
       </Group>
-      <Group title={t("settings.palette")} description={t("settings.paletteHint")} bare>
+      <Group title={t("settings.palette")} bare>
         <div className="theme-tiles" role="radiogroup" aria-label={t("settings.palette")}>
           {(["neutral", "warm", "contrast"] as const).map((value) => (
             <ThemeTile
@@ -240,10 +317,7 @@ export function Appearance() {
               selected={palette === value}
               label={t(`settings.palettes.${value}`)}
               description={t(`settings.palettes.${value}Hint`)}
-              onSelect={() => {
-                choosePalette(value);
-                setPalette(value);
-              }}
+              onSelect={() => setPalette(value)}
             >
               <ThemePreview appearance={shown} palette={value} />
             </ThemeTile>
@@ -252,17 +326,13 @@ export function Appearance() {
       </Group>
       <Group title={t("settings.display")}>
         {desktop ? (
-          <Row title={t("settings.zoom")} description={t("settings.zoomHint", { zoomIn: IS_MAC ? "⌘+" : "Ctrl+=", zoomOut: IS_MAC ? "⌘−" : "Ctrl+−" })}>
+          <Row title={t("settings.zoom")} compact>
             <Select<string>
               size="sm"
               label={t("settings.zoom")}
               value={String(zoom)}
               options={ZOOMS.map((step) => ({ value: String(step), label: `${step}%` }))}
-              onChange={(next) => {
-                const percent = Number(next);
-                chooseZoom(percent);
-                setZoom(percent);
-              }}
+              onChange={(next) => setZoom(Number(next))}
             />
           </Row>
         ) : null}
@@ -274,12 +344,29 @@ export function Appearance() {
               { value: "sans", label: t("settings.fontDefault") },
               { value: "serif", label: t("settings.fontSerif") },
             ]}
-            onChange={(next) => {
-              chooseFont(next);
-              setChatFont(next);
-            }}
+            onChange={setChatFont}
           />
         </Row>
+        {desktop ? (
+          <Row title={t("settings.appIcon")}>
+            <div className="app-icon-picker" role="radiogroup" aria-label={t("settings.appIcon")}>
+              {APP_ICONS.map((value) => (
+                <Tooltip key={value} content={t(`settings.appIcons.${value}`)} placement="top">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={appIcon === value}
+                    aria-label={t(`settings.appIcons.${value}`)}
+                    className={`app-icon-option${appIcon === value ? " is-selected" : ""}`}
+                    onClick={() => setAppIcon(value)}
+                  >
+                    <BrandLogo size={24} variant={value} />
+                  </button>
+                </Tooltip>
+              ))}
+            </div>
+          </Row>
+        ) : null}
       </Group>
       <SidebarOrder />
     </>
@@ -304,17 +391,75 @@ function SidebarOrder() {
       },
     );
   };
+  const listRef = useRef<HTMLDivElement>(null);
+  const cancelDrag = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => cancelDrag.current?.(), []);
   const moved = (list: SidebarEntry[], id: string, to: number) => {
     const entry = list.find((each) => each.id === id)!;
     const rest = list.filter((each) => each.id !== id);
     return [...rest.slice(0, to), entry, ...rest.slice(to)];
+  };
+  const startDrag = (event: ReactPointerEvent<HTMLDivElement>, id: string) => {
+    if (!local || event.button !== 0 || (event.target as Element).closest("button, input, [role='switch']")) return;
+    cancelDrag.current?.();
+    const startY = event.clientY;
+    let active = false;
+    let current = shown;
+    const finish = (commit: boolean) => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onCancel);
+      window.removeEventListener("keydown", onKey);
+      cancelDrag.current = undefined;
+      document.body.style.cursor = "";
+      if (!active) return;
+      setDragged(undefined);
+      if (commit && current.some((each, at) => each.id !== entries[at]?.id)) keep(current);
+      else setDraft(undefined);
+    };
+    const onMove = (move: PointerEvent) => {
+      if (!active) {
+        if (Math.abs(move.clientY - startY) < 4) return;
+        active = true;
+        setDragged(id);
+        setDraft(current);
+        document.body.style.cursor = "grabbing";
+      }
+      const rows = listRef.current?.querySelectorAll<HTMLElement>("[data-sidebar-order]");
+      if (!rows?.length) return;
+      let to = current.findIndex((each) => each.id === id);
+      for (let index = 0; index < rows.length; index++) {
+        const rect = rows[index]!.getBoundingClientRect();
+        if (move.clientY < rect.top + rect.height / 2) {
+          to = index;
+          break;
+        }
+        to = index;
+      }
+      const from = current.findIndex((each) => each.id === id);
+      if (to >= 0 && to !== from) {
+        current = moved(current, id, to);
+        setDraft(current);
+      }
+    };
+    const onUp = () => finish(true);
+    const onCancel = () => finish(false);
+    const onKey = (key: KeyboardEvent) => {
+      if (key.key === "Escape") finish(false);
+    };
+    cancelDrag.current = onCancel;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onCancel);
+    window.addEventListener("keydown", onKey);
   };
   return (
     <>
       {failed ? <Alert tone="danger" title={failed} /> : null}
       <Group
         title={t("settings.sidebar")}
-        description={local ? t("settings.sidebarHint") : undefined}
         actions={
           customized && local ? (
             <Button size="sm" variant="ghost" onClick={() => keep(undefined)}>
@@ -323,32 +468,18 @@ function SidebarOrder() {
           ) : undefined
         }
       >
-        <div className="sidebar-order" role="list" aria-label={t("settings.sidebar")}>
+        <div ref={listRef} className="sidebar-order" role="list" aria-label={t("settings.sidebar")}>
           {shown.map((entry, index) => (
             <div
               key={entry.id}
               role="listitem"
+              data-sidebar-order={entry.id}
+              data-draggable={local || undefined}
               className={`settings-row sidebar-order-row${dragged === entry.id ? " is-dragged" : ""}`}
-              draggable={local}
               tabIndex={local ? 0 : undefined}
               aria-label={local ? entry.label : undefined}
               aria-keyshortcuts={local ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
-              onDragStart={(event) => {
-                event.dataTransfer.effectAllowed = "move";
-                setDragged(entry.id);
-                setDraft(shown);
-              }}
-              onDragOver={(event) => {
-                if (!dragged || dragged === entry.id) return;
-                event.preventDefault();
-                setDraft(moved(shown, dragged, index));
-              }}
-              onDrop={(event) => event.preventDefault()}
-              onDragEnd={() => {
-                setDragged(undefined);
-                if (draft && draft.some((each, at) => each.id !== entries[at]?.id)) keep(draft);
-                else setDraft(undefined);
-              }}
+              onPointerDown={(event) => startDrag(event, entry.id)}
               onKeyDown={(event) => {
                 if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown") || event.target !== event.currentTarget) return;
                 event.preventDefault();
@@ -361,6 +492,11 @@ function SidebarOrder() {
               }}
             >
               <div className="settings-row-text sidebar-order-name">
+                {local ? (
+                  <span className="sidebar-order-grip" aria-hidden="true">
+                    <GripVertical size="sm" />
+                  </span>
+                ) : null}
                 <span className="sidebar-order-icon" aria-hidden="true">
                   {entry.icon(false)}
                 </span>
@@ -486,11 +622,11 @@ export function Network() {
             check === "checking"
               ? t("settings.network.checking")
               : check && "failed" in check
-                ? check.failed
+                ? <span className="settings-inline-error" role="alert">{check.failed}</span>
                 : done
                   ? done.reachable
                     ? t("settings.network.reached", { ms: done.ms })
-                    : t("settings.network.unreachable", { error: done.error ?? "" })
+                    : <span className="settings-inline-error" role="alert">{t("settings.network.unreachable", { error: done.error ?? "" })}</span>
                   : undefined
           }
         >
@@ -513,8 +649,8 @@ export function Network() {
 }
 
 /** Where OhMyGame lives, as OhMyGame's About links to it. */
+const REPO_URL = "https://github.com/WhiteTowerAI/ohmygame";
 const LINKS = [
-  { href: "https://github.com/WhiteTowerAI/ohmygame", title: () => "GitHub", icon: <GitHubIcon /> },
   { href: "https://ohmygame.ai", title: () => t("settings.about.website"), icon: <Globe2 size="md" /> },
   { href: "https://github.com/WhiteTowerAI/ohmygame/issues", title: () => t("settings.about.reportIssue"), icon: <MessageCircle size="md" /> },
 ];
@@ -527,13 +663,23 @@ const CREDITS = [
 
 /** About, as OhMyGame's: the version with its links and update, what this computer has (`omg doctor`), and credits. */
 export function About() {
-  const [version, setVersion] = useState<string>();
+  const [version, setVersion] = useState<string | undefined>(() => __OMG_APP_VERSION__ || undefined);
+  const [telemetry, setTelemetry] = useState<TelemetryStatus>();
+  const [starHover, setStarHover] = useState(false);
+  const [preferCurrentNotes, setPreferCurrentNotes] = useState(() => new URLSearchParams(location.search).get("notes") === "1");
+  const [notesFocusNonce, setNotesFocusNonce] = useState(0);
+  const changelogRef = useRef<HTMLDivElement>(null);
   const update = useUpdate();
+  const updateCheck = useUpdateCheck();
   const local = isLocal();
   const [checking, setChecking] = useState<"checking" | { failed: string }>();
   useEffect(() => {
     void engine.run("status", {}).then(
-      (status) => setVersion((status.data as { engineVersion?: string }).engineVersion),
+      (status) => {
+        const data = status.data as { engineVersion?: string; telemetry?: TelemetryStatus };
+        setVersion(data.engineVersion);
+        if (data.telemetry) setTelemetry(data.telemetry);
+      },
       () => {},
     );
   }, []);
@@ -546,23 +692,59 @@ export function About() {
       setChecking({ failed: failure(cause) });
     }
   };
-  // The engine looks for a newer version once a day; Check asks now.
+  useEffect(() => {
+    const consume = () => {
+      const params = new URLSearchParams(location.search);
+      if (local && params.get("check") === "1") {
+        history.replaceState(null, "", location.pathname);
+        void checkNow();
+        return;
+      }
+      if (params.get("notes") === "1") {
+        setPreferCurrentNotes(true);
+        setNotesFocusNonce((count) => count + 1);
+        history.replaceState(null, "", location.pathname);
+        requestAnimationFrame(() => changelogRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      }
+    };
+    consume();
+    addEventListener("popstate", consume);
+    return () => removeEventListener("popstate", consume);
+  }, [local]);
+  const formatCheckedTime = (timestamp: number) =>
+    new Intl.DateTimeFormat(language(), { dateStyle: "medium", timeStyle: "short" }).format(timestamp);
+  // The engine checks periodically for a newer version; Check asks now.
+  const macDesktop = macWindow() && inShell();
+  const idleDescription = (() => {
+    if (checking === "checking" || updateCheck?.state === "checking") return t("settings.about.checking");
+    if (checking) return checking.failed;
+    if (updateCheck?.state === "source") return t("settings.about.sourceBuild");
+    if (updateCheck?.state === "disabled") return t("settings.about.checksDisabled");
+    if (updateCheck?.state === "failed") return t("settings.about.checkFailed");
+    if (updateCheck?.state === "unknown") return t("settings.about.notChecked");
+    if (updateCheck?.state === "checked" && updateCheck.checkedAt) {
+      return `${t("settings.newest")} ${t("settings.about.lastChecked", { time: formatCheckedTime(updateCheck.checkedAt) })}`;
+    }
+    return t("settings.newest");
+  })();
   const description =
     update.state === "available"
       ? t("settings.updateAvailable", { latest: update.version, version: version ?? "" })
       : update.state === "ready"
-        ? t("update.ready", { version: update.version })
+        ? t(macDesktop ? "update.readyMac" : "update.ready", { version: update.version })
         : update.state === "downloading"
-          ? `${t("update.downloading")} · ${update.percent}%`
-          : update.state === "installing"
-            ? (update.message ?? t("update.installing"))
-            : update.state === "error"
-              ? `${t("update.failed")}: ${update.message}`
-              : checking === "checking"
-                ? t("settings.about.checking")
-                : checking
-                  ? checking.failed
-                  : t("settings.newest");
+          ? update.percent !== undefined
+            ? `${t("update.downloading")} · ${update.percent}%`
+            : t("update.downloading")
+          : update.state === "verifying"
+            ? t("update.verifying")
+            : update.state === "waiting"
+              ? t("update.waitingTasks", { count: update.count })
+              : update.state === "installing"
+                ? (macDesktop ? t("update.installingMac") : (update.message ?? t("update.installing")))
+                : update.state === "error"
+                  ? <span className="settings-inline-error" role="alert">{`${t("update.failed")}: ${update.message}`}</span>
+                  : idleDescription;
   const action =
     update.state === "available"
       ? { label: t("update.update"), run: downloadUpdate }
@@ -576,7 +758,7 @@ export function About() {
   return (
     <>
       <div className="settings-about-hero">
-        <OnboardingPup />
+        <OnboardingPup excited={starHover} silent />
         <Group label={t("settings.nav.about")}>
           <div className="settings-identity">
             <span className="settings-about-logo">
@@ -587,6 +769,21 @@ export function About() {
               {version ? <span className="settings-mono">v{version}</span> : null}
             </div>
             <nav className="settings-about-links" aria-label={t("settings.about.links")}>
+              <Tooltip content={t("settings.about.github")} placement="bottom">
+                <a
+                  className="ui-button ui-button-secondary ui-button-sm settings-star-link"
+                  href={REPO_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  onMouseEnter={() => setStarHover(true)}
+                  onMouseLeave={() => setStarHover(false)}
+                  onFocus={() => setStarHover(true)}
+                  onBlur={() => setStarHover(false)}
+                >
+                  <GitHubIcon />
+                  <span>{t("settings.about.star")}</span>
+                </a>
+              </Tooltip>
               {LINKS.map((link) => (
                 <Tooltip key={link.href} content={link.title()} placement="bottom">
                   <a className="ui-icon-button ui-icon-button-md" href={link.href} target="_blank" rel="noreferrer" aria-label={link.title()}>
@@ -598,7 +795,7 @@ export function About() {
           </div>
           {version ? (
             <Row title={t("settings.updates")} description={description}>
-              {update.state === "error" ? (
+              {update.state === "error" && update.reason !== "update_translocated" && update.reason !== "update_read_only" ? (
                 <Button size="sm" variant="ghost" onClick={() => navigate("/settings/network")}>
                   {t("settings.about.networkSettings")}
                 </Button>
@@ -619,8 +816,18 @@ export function About() {
           ) : null}
         </Group>
       </div>
-      {version ? <ChangelogPanel currentVersion={version} availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined} /> : null}
+      {version ? (
+        <div ref={changelogRef}>
+          <ChangelogPanel
+            currentVersion={version}
+            availableVersion={update.state === "available" || update.state === "ready" ? update.version : undefined}
+            preferCurrent={preferCurrentNotes}
+            focusNonce={notesFocusNonce}
+          />
+        </div>
+      ) : null}
       <Diagnostics />
+      <UsageDataSettings envDisabled={Boolean(telemetry?.envDisabled)} />
       <Group title={t("settings.about.acknowledgements")}>
         {CREDITS.map((credit) => (
           <Row key={credit.href} title={credit.title()} description={credit.licence}>
@@ -636,49 +843,118 @@ export function About() {
   );
 }
 
+/** Usage data & redacted crash report opt-out backed by the engine's `telemetry.enabled` setting. */
+function UsageDataSettings({ envDisabled }: { envDisabled: boolean }) {
+  const config = useConfig();
+  const local = isLocal();
+  const [saving, setSaving] = useState(false);
+  const enabled = !envDisabled && config.value("telemetry.enabled") !== "off";
+  const label = t("settings.usageData.toggle");
+  const toggle = async (next: boolean) => {
+    setSaving(true);
+    try {
+      await config.change("telemetry.enabled", next ? "" : "off");
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <>
+      {config.failed ? <Alert tone="danger" title={config.failed} /> : null}
+      <Group title={t("settings.usageData.title")}>
+        <Row title={label} description={t(envDisabled ? "settings.usageData.envDisabled" : "settings.usageData.description")}>
+          <Switch checked={enabled} disabled={!local || envDisabled || !config.loaded || saving} label={label} onChange={(next) => void toggle(next)} />
+        </Row>
+      </Group>
+    </>
+  );
+}
+
 const RELEASES_URL = "https://github.com/WhiteTowerAI/ohmygame/releases";
 const SHOWN_RELEASES = 6;
 
-/** Release notes bundled from CHANGELOG.md, with the incoming or running version open by default. */
-function ChangelogPanel({ currentVersion, availableVersion }: { currentVersion: string; availableVersion?: string }) {
-  const entries = [...CHANGELOG_ENTRIES];
-  if (!entries.some((entry) => entry.version === currentVersion)) entries.unshift({ version: currentVersion, notes: "" });
-  if (availableVersion && availableVersion !== currentVersion && !entries.some((entry) => entry.version === availableVersion)) {
-    entries.unshift({ version: availableVersion, notes: "" });
+/** Release notes served by the engine (`omg release notes`), showing localized full changelog notes with fallback highlights. */
+function ChangelogPanel({
+  currentVersion,
+  availableVersion,
+  preferCurrent,
+  focusNonce,
+}: {
+  currentVersion: string;
+  availableVersion?: string;
+  preferCurrent?: boolean;
+  focusNonce: number;
+}) {
+  const [bundle, setBundle] = useState<ReleaseNotesResult | undefined>();
+  useEffect(() => {
+    let live = true;
+    void engine
+      .run("release_notes", { limit: SHOWN_RELEASES, details: true })
+      .then((res) => {
+        if (!live) return;
+        const data = res.data as ReleaseNotesResult | undefined;
+        if (data && Array.isArray(data.releases)) setBundle(data);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [currentVersion]);
+
+  const entries: ReleaseNoteEntry[] = bundle ? [...bundle.releases] : [];
+  if (!entries.some((entry) => entry.version === currentVersion)) {
+    entries.unshift({ version: currentVersion, date: "", highlights: [] });
   }
-  const open = availableVersion ?? currentVersion;
+  if (availableVersion && availableVersion !== currentVersion && !entries.some((entry) => entry.version === availableVersion)) {
+    entries.unshift({ version: availableVersion, date: "", highlights: [] });
+  }
+  const initialOpen = preferCurrent ? currentVersion : (availableVersion ?? currentVersion);
   const shown = entries.slice(0, SHOWN_RELEASES);
-  if (!shown.some((entry) => entry.version === open)) {
-    const target = entries.find((entry) => entry.version === open);
+  if (!shown.some((entry) => entry.version === initialOpen)) {
+    const target = entries.find((entry) => entry.version === initialOpen);
     if (target) shown.push(target);
   }
+  const hasMore = Boolean(bundle?.truncated) || entries.length > shown.length;
+  const zh = language() === "zh-CN";
   return (
     <Group
       title={t("settings.about.changelog")}
       actions={
-        entries.length > shown.length ? (
+        hasMore ? (
           <a className="ui-button ui-button-ghost ui-button-sm" href={RELEASES_URL} target="_blank" rel="noreferrer">
             {t("settings.about.allReleases")}
           </a>
         ) : undefined
       }
     >
-      {shown.map((entry) => (
-        <Collapsible key={`${entry.version}:${open}`} title={`v${entry.version}`} meta={entry.date ? <time dateTime={entry.date}>{entry.date}</time> : undefined} defaultOpen={entry.version === open}>
-          {entry.notes ? (
-            <div className="settings-changelog">
-              <Markdown text={entry.notes} />
-            </div>
-          ) : (
-            <p className="settings-changelog settings-changelog-empty">
-              {t("settings.about.notesUnavailable")}{" "}
-              <a href={`${RELEASES_URL}/tag/v${encodeURIComponent(entry.version)}`} target="_blank" rel="noreferrer">
-                {t("settings.about.viewRelease")}
-              </a>
-            </p>
-          )}
-        </Collapsible>
-      ))}
+      {shown.map((entry) => {
+        const detail = zh && entry.notesZhCN ? entry.notesZhCN : entry.notes;
+        const key = preferCurrent && entry.version === currentVersion ? `${entry.version}:${focusNonce}` : entry.version;
+        return (
+          <Collapsible
+            key={key}
+            title={`v${entry.version}`}
+            meta={entry.date ? <time dateTime={entry.date}>{entry.date}</time> : undefined}
+            defaultOpen={entry.version === initialOpen}
+          >
+            {detail ? (
+              <div className="settings-changelog">
+                <Markdown text={detail} />
+              </div>
+            ) : (
+              <>
+                <HighlightList entry={entry} className="whats-new-items settings-changelog-highlights" />
+                <p className="settings-changelog settings-changelog-empty">
+                  {t("settings.about.notesUnavailable")}{" "}
+                  <a href={`${RELEASES_URL}/tag/v${encodeURIComponent(entry.version)}`} target="_blank" rel="noreferrer">
+                    {t("settings.about.viewRelease")}
+                  </a>
+                </p>
+              </>
+            )}
+          </Collapsible>
+        );
+      })}
     </Group>
   );
 }

@@ -19,10 +19,13 @@
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { type JobState, PLUGIN_EVENTS, type PluginEvent, type PluginEventData } from "@omg/protocol";
 import { useEffect, useRef, useState } from "react";
-import { fileUrl, onNewEvents } from "../engine.ts";
+import { fileUrl, isLocal, onNewEvents, onResync } from "../engine.ts";
+import { freshId } from "../fresh-id.ts";
 import { language, t } from "../i18n.ts";
 import { Button, Empty, Loading, useConfirm } from "../ui/index.ts";
-import { type ChatDropItem, clearActiveDrag, copyFromPlugin, parsePluginDropItem, setActiveDrag } from "./chat-drop.ts";
+import { type ChatDropItem, copyFromPlugin, endPointerDrag, movePointerDrag, parsePluginDropItem, startPointerDrag } from "./chat-drop.ts";
+import { createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
+import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
 
 const TOKENS = [
   "--color-app",
@@ -34,32 +37,51 @@ const TOKENS = [
   "--color-selected",
   "--color-border",
   "--color-border-strong",
+  "--color-hairline",
+  "--color-segment",
   "--color-text",
   "--color-text-secondary",
   "--color-text-tertiary",
   "--color-ink",
   "--color-on-ink",
   "--color-accent",
+  "--color-on-accent",
+  "--color-link",
   "--color-focus",
+  "--color-control-thumb",
   "--color-success",
+  "--color-warning",
   "--color-danger",
+  "--shadow-segment",
+  "--shadow-surface",
   "--shadow-float",
   "--font-sans",
   "--font-mono",
   "--text-xs",
   "--text-sm",
   "--text-md",
+  "--text-lg",
   "--radius-sm",
   "--radius-md",
   "--radius-lg",
+  "--space-1",
+  "--space-2",
+  "--space-3",
+  "--space-4",
+  "--space-6",
+  "--scrollbar-thumb",
+  "--scrollbar-thumb-hover",
 ];
+
+const FRAME_SCROLLBAR = `@media (hover:hover){*::-webkit-scrollbar{width:8px;height:8px}*::-webkit-scrollbar-track{background:transparent}*::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background-color:var(--scrollbar-thumb);background-clip:padding-box}*::-webkit-scrollbar-thumb:hover{background-color:var(--scrollbar-thumb-hover)}}@supports not selector(::-webkit-scrollbar){*{scrollbar-width:thin;scrollbar-color:var(--scrollbar-thumb) transparent}}`;
 
 /** The page's tokens as a stylesheet for the frame, as they are now (light or dark), its appearance for the kit's own, and the language (`<html lang>`) for its words. */
 function tokens(): string {
   const style = getComputedStyle(document.documentElement);
   const values = TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()};`).join("");
   const appearance = document.documentElement.dataset.appearance === "dark" ? "dark" : "light";
-  return `<script>document.documentElement.dataset.appearance="${appearance}";document.documentElement.lang="${language()}";addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)})</script><style>:root{${values}color-scheme:${appearance}}</style>`;
+  const palette = document.documentElement.dataset.palette ?? "neutral";
+  return `<script>(function(){var r=document.documentElement;r.dataset.appearance="${appearance}";r.dataset.palette=${JSON.stringify(palette)};r.lang="${language()}";addEventListener("pointerdown",function(){r.style.setProperty("--_omg-focus-ring","none")},true);function k(e){if(e.key==="Tab"&&!e.metaKey&&!e.ctrlKey)r.style.removeProperty("--_omg-focus-ring")}addEventListener("keydown",k,true);addEventListener("keyup",k,true);addEventListener("message",function(e){var d=e.data;if(e.source===parent&&d&&d.omg==="edit"&&(d.command==="undo"||d.command==="redo"))document.execCommand(d.command)});var pe=0;function rep(m,s){if(++pe>20)return;parent.postMessage({type:"omg:page-error",message:String(m||"Unknown error").slice(0,1000),stack:s?String(s).slice(0,2000):""},"*")}addEventListener("error",function(e){var er=e.error;rep((er&&er.message)||e.message||er,(er&&er.stack)||(e.filename?e.filename+(e.lineno?":"+e.lineno+(e.colno?":"+e.colno:""):""):""))});addEventListener("unhandledrejection",function(e){var u=e.reason;rep((u&&u.message)||u,u&&u.stack)})})()</script><style>:root{${values}color-scheme:${appearance}}${FRAME_SCROLLBAR}</style>`;
 }
 
 /**
@@ -102,7 +124,7 @@ async function projectFile(root: string | undefined, file: unknown): Promise<{ t
 }
 
 /** `client`: the project's, for a project panel, whose entries then run in the project; else the engine's. `root`: that project, whose files the page may read. */
-export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, onAttach }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; onAttach?: (item: ChatDropItem) => void }) {
+export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0, deferProject, trackPresence = true, onAttach }: { client: EngineClient; root?: string; plugin: string; page?: string; reloadKey?: number; deferProject?: string; trackPresence?: boolean; onAttach?: (item: ChatDropItem) => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   // `load` counts the times it was read: each goes in a new frame, even with the same HTML (its scripts may differ).
   const [page, setPage] = useState<{ html: string; base: string; page: string; load: number }>();
@@ -112,19 +134,47 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   const attachRef = useRef(onAttach);
   attachRef.current = onAttach;
   // This frame, for what it says it shows: the same page open twice says what each shows.
-  const [instance] = useState(() => crypto.randomUUID());
+  const [instance] = useState(freshId);
   // The events the page asked for (`subscribe`).
   const heard = useRef(new Set<PluginEvent>());
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
-  const [appearance, setAppearance] = useState(document.documentElement.dataset.appearance);
+  const [themeKey, setThemeKey] = useState(() => `${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`);
   // Calls the page is waiting on, marked on the frame: `omg plugin shot` waits for none before it takes the picture.
   const [calls, setCalls] = useState(0);
-  // A plugin linked with `omg plugin dev` loaded again: its page is read anew.
+  // A plugin linked with `omg plugin dev` or updated loaded again: its page is read anew (deferred while a Studio turn is active).
   const [reloads, setReloads] = useState(0);
-  useEffect(() => onNewEvents((event) => event.type === "plugin.changed" && (event.data as { name?: string }).name === plugin && setReloads((count) => count + 1)), [plugin]);
+  const reloaderRef = useRef<DeferredReloader | undefined>(undefined);
+  useEffect(() => {
+    const reloader = createDeferredReloader({
+      blocked: deferProject ? isProjectBusy(projectAlerts(), deferProject) : false,
+      // Slightly longer than `watchDev`'s 200 ms debounce so a late `plugin.changed` right after turn end merges into one remount.
+      settleMs: 250,
+      onReload: () => setReloads((count) => count + 1),
+    });
+    reloaderRef.current = reloader;
+    const stopAlerts = deferProject
+      ? subscribeProjectAlerts(() => reloader.setBlocked(isProjectBusy(projectAlerts(), deferProject)))
+      : undefined;
+    const stop = onNewEvents((event) => {
+      if (event.type !== "plugin.changed") return;
+      const data = event.data as { name?: string; installed?: boolean; removed?: boolean; enabled?: boolean };
+      if (data.name === plugin && !data.installed && !data.removed && data.enabled === undefined) reloader.notify();
+    });
+    return () => {
+      stopAlerts?.();
+      stop();
+      reloader.dispose();
+      if (reloaderRef.current === reloader) reloaderRef.current = undefined;
+    };
+  }, [plugin, deferProject]);
 
   useEffect(() => {
+    reloaderRef.current?.markReloaded();
+  }, [reloadKey]);
+
+  useEffect(() => {
+    let live = true;
     setFailed(undefined);
     client
       .run("plugin_ui", { plugin, ...(pageId ? { page: pageId } : {}) })
@@ -132,17 +182,27 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         const data = result.data as { html: string; base: string; page: string };
         return { ...data, html: await withKit(data.html) };
       })
-      .then((loaded) => {
-        // A page loaded anew asks again for the events it wants.
-        heard.current = new Set();
-        setPage((last) => ({ ...loaded, load: (last?.load ?? 0) + 1 }));
-      }, (cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)));
+      .then(
+        (nextPage) => {
+          if (!live) return;
+          // A page loaded anew asks again for the events it wants.
+          heard.current = new Set();
+          setPage((last) => ({ ...nextPage, load: (last?.load ?? 0) + 1 }));
+        },
+        (cause: unknown) => {
+          if (!live) return;
+          setFailed(cause instanceof Error ? cause.message : String(cause));
+        },
+      );
+    return () => {
+      live = false;
+    };
   }, [client, plugin, pageId, reloads, reloadKey]);
 
-  // Light or dark changed: the frame starts again with the new colours.
+  // Light, dark, palette, or language changed: the frame starts again with the new tokens and <html lang>.
   useEffect(() => {
-    const observer = new MutationObserver(() => setAppearance(document.documentElement.dataset.appearance));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance"] });
+    const observer = new MutationObserver(() => setThemeKey(`${document.documentElement.dataset.appearance ?? ""}:${document.documentElement.dataset.palette ?? ""}:${document.documentElement.lang}`));
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-appearance", "data-palette", "lang"] });
     return () => observer.disconnect();
   }, []);
 
@@ -150,10 +210,25 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     if (!page) return;
     const listen = async (event: MessageEvent) => {
       const window = frame.current?.contentWindow;
-      const message = event.data as { omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown };
-      if (!window || event.source !== window || typeof message?.omg !== "string") return;
+      if (!window || event.source !== window) return;
+      const raw = event.data as { type?: unknown; message?: unknown; stack?: unknown; omg?: string; id?: unknown; entry?: unknown; input?: unknown; path?: unknown; progress?: unknown; key?: unknown; value?: unknown; remove?: unknown; summary?: unknown; state?: unknown; events?: unknown; item?: unknown; text?: unknown; imageUrl?: unknown; x?: unknown; y?: unknown; cancelled?: unknown } | null;
+      if (raw?.type === "omg:page-error") {
+        if (!trackPresence || !isLocal()) return;
+        const msg = typeof raw.message === "string" ? raw.message.trim() : "";
+        const stack = typeof raw.stack === "string" ? raw.stack.trim() : "";
+        const detail = stack && msg && stack.includes(msg) ? stack : [msg, stack].filter(Boolean).join("\n");
+        if (!detail) return;
+        void client
+          .run("plugin_logs", { name: plugin, page: page.page, level: "error", message: detail })
+          .then(() => dispatchEvent(new CustomEvent("omg-plugin-logs", { detail: { plugin } })))
+          .catch(() => {});
+        return;
+      }
+      const message = raw;
+      if (typeof message?.omg !== "string") return;
       // Said, not asked: nothing to answer.
       if (message.omg === "state") {
+        if (!trackPresence) return;
         const said = { ...(typeof message.summary === "string" ? { summary: message.summary } : {}), ...(message.state === undefined ? {} : { state: message.state }) };
         client.run("panel_state", { plugin, page: page.page, instance, ...said }).catch((cause: unknown) => console.error(`${plugin} page: state failed: ${cause instanceof Error ? cause.message : String(cause)}`));
         return;
@@ -162,11 +237,17 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         heard.current = new Set(Array.isArray(message.events) ? message.events.filter(isPluginEvent) : []);
         return;
       }
-      if (message.omg === "drag") {
-        if (message.item === null || message.item === undefined) clearActiveDrag(instance);
-        else {
+      if (message.omg === "drag-start" || message.omg === "drag-move" || message.omg === "drag-end") {
+        const rect = frame.current?.getBoundingClientRect();
+        const x = typeof message.x === "number" && rect ? rect.left + message.x : undefined;
+        const y = typeof message.y === "number" && rect ? rect.top + message.y : undefined;
+        if (message.omg === "drag-start") {
           const parsed = parsePluginDropItem(message.item);
-          if (parsed) setActiveDrag(parsed, root, instance);
+          if (parsed && x !== undefined && y !== undefined) startPointerDrag(parsed, root, instance, x, y);
+        } else if (message.omg === "drag-move") {
+          if (x !== undefined && y !== undefined) movePointerDrag(instance, x, y);
+        } else {
+          endPointerDrag(instance, x, y, message.cancelled === true);
         }
         return;
       }
@@ -212,7 +293,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
         }
         return;
       }
-      // One a later OhMyGame answers: refused, so the page doesn't wait for good (docs/compatibility.zh-CN.md).
+      // One a later OhMyGame answers: refused, so the page doesn't wait for good (docs/compatibility.md).
       if (message.omg !== "call") return answer({ omg: "error", message: `This OhMyGame doesn't answer ${message.omg} from plugin pages; a newer one may` });
       const entry = String(message.entry);
       const input = message.input ?? {};
@@ -250,27 +331,35 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
     addEventListener("message", listen);
     return () => {
       removeEventListener("message", listen);
-      clearActiveDrag(instance);
+      endPointerDrag(instance, undefined, undefined, true);
     };
-  }, [client, root, page, plugin, confirm, instance]);
+  }, [client, root, page, plugin, confirm, instance, trackPresence]);
 
-  // What it showed is taken back when the page goes, or another page of the plugin takes its place.
+  // Register open presence for `omg panels` and active project Skills (and re-register after engine restarts), clearing on unmount.
   const shown = page?.page;
   useEffect(() => {
-    if (!shown) return;
-    return () => void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
-  }, [client, plugin, shown, instance]);
+    if (!shown || !trackPresence) return;
+    const register = () => void client.run("panel_state", { plugin, page: shown, instance, opened: true }).catch(() => {});
+    register();
+    const stopResync = onResync(register);
+    return () => {
+      stopResync();
+      void client.run("panel_state", { plugin, page: shown, instance, closed: true }).catch(() => {});
+    };
+  }, [client, plugin, shown, instance, trackPresence]);
 
-  // The events it asked for, in its project (any, for a page outside one).
+  // The events it asked for, in its project (any, for a page outside one; global plugin events reach both).
   useEffect(
     () =>
       onNewEvents((event) => {
         if (event.type !== "plugin.event") return;
-        const { event: type, project, data } = event.data as PluginEventData;
-        if (!heard.current.has(type) || (root && project !== root)) return;
-        frame.current?.contentWindow?.postMessage({ omg: "event", type, data: root ? data : { ...data, project } }, "*");
+        const { event: type, project, plugin: targetPlugin, data } = event.data as PluginEventData;
+        if (targetPlugin && targetPlugin !== plugin) return;
+        if (!heard.current.has(type)) return;
+        if (root && project && project !== root) return;
+        frame.current?.contentWindow?.postMessage({ omg: "event", type, data: root || !project ? data : { ...data, project } }, "*");
       }),
-    [root],
+    [plugin, root],
   );
 
   // The desktop shell's Edit › Undo and Redo (`omg-edit`) while the panel has focus: its own text fields', in the frame.
@@ -298,7 +387,7 @@ export function PluginPanel({ client, root, plugin, page: pageId, reloadKey = 0,
   if (!page) return <Loading />;
   return (
     <>
-      <iframe key={`${appearance} ${page.load}`} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html, page.base)} />
+      <iframe key={`${themeKey} ${page.load}`} ref={frame} className="plugin-panel" title={plugin} data-calls={calls} sandbox="allow-scripts allow-forms" srcDoc={withTokens(page.html, page.base)} />
       {confirmDialog}
     </>
   );

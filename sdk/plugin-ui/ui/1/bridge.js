@@ -1,26 +1,42 @@
-// How the components talk to OhMyGame: the page is in a frame, and OhMyGame answers its messages (the plugin guide's
-// "页面"). `<omg-command-button>` runs an entry with `{ omg: "call" }`, asking for its progress, and `<omg-image file>`
-// reads a project file with `{ omg: "file" }`. Ids of their own, so a page's own requests don't mix with them.
+// How plugin pages and components talk to OhMyGame across the sandboxed iframe boundary (`docs/plugins.md`).
+// `<omg-command-button>` and `<omg-image file>` use `host` below; plugin scripts use `window.omg` (or import `omg`
+// from `/_ohmygame/ui/1/index.js`) so pages don't hand-roll postMessage correlation, pointer-capture dragging, or
+// context-menu positioning.
 
-/** @typedef {(progress: { command: string; message?: string; fraction?: number }) => void} Watcher */
+/** @typedef {(progress: { command?: string; message?: string; fraction?: number }) => void} Watcher */
 
 let asked = 0;
 /** @type {Map<string, { command?: string; watcher?: Watcher; resolve(value: unknown): void; reject(error: Error): void }>} */
 const waiting = new Map();
-// A command button listens for progress, then runs its command: the next run is that listener's alone, so two buttons
-// running the same entry each hear their own.
 /** @type {Watcher | undefined} */
 let listening;
 /** @type {Set<Watcher>} */
 const watchers = new Set();
+/** @type {Map<(event: { type: string; data: unknown }) => void, Set<string>>} */
+const subscribers = new Map();
+
+function syncSubscriptions() {
+  const events = new Set();
+  for (const list of subscribers.values()) for (const type of list) events.add(type);
+  parent.postMessage({ omg: "subscribe", events: [...events] }, "*");
+}
 
 addEventListener("message", (event) => {
   const reply = event.data;
-  if (event.source !== parent || typeof reply?.id !== "string") return;
+  if (event.source !== parent || !reply || typeof reply !== "object") return;
+  if (reply.omg === "event" && typeof reply.type === "string") {
+    for (const [fn, types] of subscribers) {
+      if (types.has(reply.type)) fn({ type: reply.type, data: reply.data });
+    }
+    return;
+  }
+  if (typeof reply.id !== "string") return;
   const done = waiting.get(reply.id);
   if (!done) return;
   if (reply.omg === "progress") {
-    if (done.command && done.watcher && watchers.has(done.watcher)) done.watcher({ command: done.command, ...reply.progress });
+    if (done.watcher && (!done.command || watchers.size === 0 || watchers.has(done.watcher))) {
+      done.watcher({ ...(done.command ? { command: done.command } : {}), ...reply.progress });
+    }
     return;
   }
   waiting.delete(reply.id);
@@ -76,3 +92,264 @@ export const host = {
     },
   },
 };
+
+/** @type {HTMLUListElement | undefined} */
+let contextMenu;
+let menuBound = false;
+
+function closeMenu() {
+  if (!contextMenu || contextMenu.hidden) return;
+  contextMenu.hidden = true;
+  contextMenu.replaceChildren();
+}
+
+function ensureMenu() {
+  if (contextMenu) return contextMenu;
+  const ul = document.createElement("ul");
+  ul.className = "omg-menu";
+  ul.setAttribute("role", "menu");
+  ul.hidden = true;
+  ul.style.cssText = "position:fixed;z-index:1000;min-width:156px;font-size:var(--text-sm,12px);user-select:none;-webkit-user-select:none;";
+  document.body.append(ul);
+  contextMenu = ul;
+  if (!menuBound) {
+    menuBound = true;
+    addEventListener("pointerdown", (event) => {
+      if (contextMenu && !contextMenu.hidden && !contextMenu.contains(/** @type {Node} */ (event.target))) closeMenu();
+    });
+    addEventListener("keydown", (event) => {
+      if (!contextMenu || contextMenu.hidden) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMenu();
+        return;
+      }
+      const items = [...contextMenu.querySelectorAll('li[role="menuitem"]:not([aria-disabled="true"])')];
+      if (!items.length) return;
+      const at = items.indexOf(/** @type {Element} */ (document.activeElement));
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        const next = items[(at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length];
+        /** @type {HTMLElement | undefined} */ (next)?.focus();
+      } else if ((event.key === "Enter" || event.key === " ") && at >= 0) {
+        event.preventDefault();
+        /** @type {HTMLElement} */ (items[at]).click();
+      }
+    });
+    addEventListener("blur", closeMenu);
+    addEventListener("scroll", closeMenu, true);
+  }
+  return ul;
+}
+
+export const omg = {
+  /**
+   * Calls an entry by its full name (`<plugin>_<entry>`, `-` as `_`, or an entry listed in `uses`).
+   * Pass a progress callback or `{ onProgress }` to receive `host.progress` updates while it runs.
+   * @param {string} entry
+   * @param {unknown} [input]
+   * @param {((progress: { message?: string; fraction?: number }) => void) | { onProgress?: (progress: { message?: string; fraction?: number }) => void }} [options]
+   */
+  call(entry, input = {}, options = undefined) {
+    const onProgress = typeof options === "function" ? options : options?.onProgress;
+    const watcher = onProgress ? (/** @type {{ message?: string; fraction?: number }} */ progress) => onProgress({ message: progress.message, fraction: progress.fraction }) : undefined;
+    if (watcher) watchers.add(watcher);
+    return ask("call", { entry, input, ...(watcher ? { progress: true } : {}) }, watcher).finally(() => {
+      if (watcher) watchers.delete(watcher);
+    });
+  },
+  /**
+   * Reads a project file's MIME type and bytes (up to 20 MB, on a page in a project).
+   * @param {string} path
+   * @returns {Promise<{ type: string; bytes: ArrayBuffer }>}
+   */
+  file(path) {
+    return /** @type {Promise<{ type: string; bytes: ArrayBuffer }>} */ (ask("file", { path }));
+  },
+  /**
+   * Reads a project file and returns a `blob:` URL; revoke it with `URL.revokeObjectURL` when done.
+   * @param {string} path
+   */
+  fileUrl(path) {
+    return host.files.url(path);
+  },
+  store: {
+    /**
+     * Reads `key` from the plugin's store (or all key-value pairs as an object when `key` is omitted).
+     * @param {string} [key]
+     */
+    async get(key) {
+      const result = /** @type {{ value?: unknown; values?: Record<string, unknown> }} */ (await ask("store", key === undefined ? {} : { key }));
+      return key === undefined ? (result.values ?? {}) : result.value;
+    },
+    /**
+     * Saves any JSON `value` under `key` in the plugin's store.
+     * @param {string} key
+     * @param {unknown} value
+     */
+    async set(key, value) {
+      const result = /** @type {{ value?: unknown }} */ (await ask("store", { key, value }));
+      return result.value;
+    },
+    /**
+     * Removes `key` from the plugin's store.
+     * @param {string} key
+     */
+    async remove(key) {
+      await ask("store", { key, remove: true });
+    },
+  },
+  /**
+   * Reports what the page currently shows so agents see it via `omg panels`.
+   * @param {string} summary
+   * @param {unknown} [state]
+   */
+  state(summary = "", state = undefined) {
+    parent.postMessage({ omg: "state", summary, ...(state === undefined ? {} : { state }) }, "*");
+  },
+  /**
+   * Subscribes to `"job.finished"` and/or `"chat.finished"` events; returns an unsubscribe function.
+   * @param {Array<"job.finished" | "chat.finished">} events
+   * @param {(event: { type: string; data: unknown }) => void} handler
+   */
+  subscribe(events, handler) {
+    subscribers.set(handler, new Set(events));
+    syncSubscriptions();
+    return () => {
+      subscribers.delete(handler);
+      syncSubscriptions();
+    };
+  },
+  /**
+   * Attaches an asset or reference item (`{ name, imageUrl?, text? }`) to the project's chat composer.
+   * @param {{ name: string; imageUrl?: string; text?: string }} item
+   */
+  attach(item) {
+    return ask("attach", { item });
+  },
+  /**
+   * Copies text (pass a string or `{ text }`) or an image (`{ imageUrl }`) to the system clipboard.
+   * @param {string | { text?: string; imageUrl?: string }} payload
+   */
+  copy(payload) {
+    return ask("copy", typeof payload === "string" ? { text: payload } : payload);
+  },
+  /**
+   * Binds pointer-capture dragging across the sandboxed iframe boundary into OhMyGame's chat or canvas.
+   * @param {HTMLElement} element
+   * @param {(() => { name: string; imageUrl?: string; text?: string } | null | undefined) | { name: string; imageUrl?: string; text?: string }} source
+   */
+  drag(element, source) {
+    const resolveItem = typeof source === "function" ? source : () => source;
+    /** @type {{ pointerId: number; startX: number; startY: number; dragging: boolean; item: { name: string; imageUrl?: string; text?: string } } | null} */
+    let active = null;
+    let suppressClick = false;
+    const onDown = (/** @type {PointerEvent} */ event) => {
+      if (event.button !== 0) return;
+      const item = resolveItem();
+      if (!item) return;
+      active = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, dragging: false, item };
+      try {
+        element.setPointerCapture(event.pointerId);
+      } catch {}
+    };
+    const onMove = (/** @type {PointerEvent} */ event) => {
+      if (!active || event.pointerId !== active.pointerId) return;
+      if (!active.dragging) {
+        if (Math.hypot(event.clientX - active.startX, event.clientY - active.startY) < 6) return;
+        active.dragging = true;
+        closeMenu();
+        parent.postMessage({ omg: "drag-start", item: active.item, x: event.clientX, y: event.clientY }, "*");
+      } else {
+        parent.postMessage({ omg: "drag-move", x: event.clientX, y: event.clientY }, "*");
+      }
+    };
+    const onFinish = (/** @type {PointerEvent} */ event) => {
+      if (!active || event.pointerId !== active.pointerId) return;
+      const wasDragging = active.dragging;
+      active = null;
+      try {
+        element.releasePointerCapture(event.pointerId);
+      } catch {}
+      if (wasDragging) {
+        suppressClick = true;
+        setTimeout(() => {
+          suppressClick = false;
+        }, 0);
+        parent.postMessage({ omg: "drag-end", x: event.clientX, y: event.clientY, cancelled: event.type === "pointercancel" }, "*");
+      }
+    };
+    const onClick = (/** @type {MouseEvent} */ event) => {
+      if (suppressClick) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    element.addEventListener("pointerdown", onDown);
+    element.addEventListener("pointermove", onMove);
+    element.addEventListener("pointerup", onFinish);
+    element.addEventListener("pointercancel", onFinish);
+    element.addEventListener("click", onClick, true);
+    return () => {
+      element.removeEventListener("pointerdown", onDown);
+      element.removeEventListener("pointermove", onMove);
+      element.removeEventListener("pointerup", onFinish);
+      element.removeEventListener("pointercancel", onFinish);
+      element.removeEventListener("click", onClick, true);
+    };
+  },
+  /**
+   * Opens a viewport-clamped context menu at a MouseEvent (calling `preventDefault()`) or `(x, y)` coordinates.
+   * @param {MouseEvent | number} atOrX
+   * @param {Array<{ label: string; danger?: boolean; disabled?: boolean; onSelect?: () => void; run?: () => void }> | number} itemsOrY
+   * @param {Array<{ label: string; danger?: boolean; disabled?: boolean; onSelect?: () => void; run?: () => void }>} [maybeItems]
+   */
+  menu(atOrX, itemsOrY, maybeItems = undefined) {
+    let rawX = 0;
+    let rawY = 0;
+    /** @type {Array<{ label: string; danger?: boolean; disabled?: boolean; onSelect?: () => void; run?: () => void }>} */
+    let items = [];
+    if (typeof atOrX === "number") {
+      rawX = atOrX;
+      rawY = Number(itemsOrY) || 0;
+      items = maybeItems ?? [];
+    } else {
+      atOrX?.preventDefault?.();
+      rawX = atOrX?.clientX ?? 0;
+      rawY = atOrX?.clientY ?? 0;
+      items = Array.isArray(itemsOrY) ? itemsOrY : [];
+    }
+    const ul = ensureMenu();
+    ul.replaceChildren(
+      ...items.map((entry) => {
+        const li = document.createElement("li");
+        li.setAttribute("role", "menuitem");
+        li.tabIndex = entry.disabled ? -1 : 0;
+        if (entry.disabled) {
+          li.setAttribute("aria-disabled", "true");
+          li.style.opacity = "0.4";
+          li.style.cursor = "default";
+        }
+        if (entry.danger) li.style.color = "var(--color-danger)";
+        li.textContent = entry.label;
+        li.onclick = () => {
+          if (entry.disabled) return;
+          closeMenu();
+          (entry.onSelect ?? entry.run)?.();
+        };
+        return li;
+      }),
+    );
+    ul.hidden = false;
+    const rect = ul.getBoundingClientRect();
+    const x = Math.min(rawX, Math.max(8, innerWidth - rect.width - 8));
+    const y = Math.min(rawY, Math.max(8, innerHeight - rect.height - 8));
+    ul.style.left = `${x}px`;
+    ul.style.top = `${y}px`;
+  },
+  closeMenu,
+};
+
+if (typeof globalThis === "object" && !("omg" in globalThis)) {
+  Object.defineProperty(globalThis, "omg", { value: omg, configurable: true, writable: true });
+}

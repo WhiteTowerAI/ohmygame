@@ -3,7 +3,9 @@
 // Only read: git runs without optional locks or the fsmonitor, so a person's own Git never finds the index locked,
 // and nothing is staged or committed for them. A project inside another repository isn't one: its parent's changes
 // aren't its own.
+import { isInsidePath } from "../core/relative.ts";
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
@@ -62,16 +64,23 @@ function git(root: string, args: string[], maxBuffer = 16 * MAX_BYTES): Promise<
   });
 }
 
-/** The repository the project is the top of, with its last commit; none when it isn't one or git isn't installed. */
-async function repository(root: string): Promise<{ head?: string } | undefined> {
+/** Whether `root` is the top of a Git repository and `git` is installed. */
+async function isRepositoryRoot(root: string): Promise<boolean> {
+  // Only a repository whose top is `root` counts (line below checks realpath(top) === realpath(root)), so skip spawning git when `.git` isn't there.
+  if (!existsSync(path.join(root, ".git"))) return false;
   let top: string;
   try {
     top = (await git(root, ["rev-parse", "--show-toplevel"])).toString().trim();
   } catch (cause) {
-    if (cause instanceof GitFailed && (cause.missing || /not a git repository/i.test(cause.stderr))) return undefined;
+    if (cause instanceof GitFailed && (cause.missing || /not a git repository/i.test(cause.stderr))) return false;
     throw cause;
   }
-  if ((await realpath(top).catch(() => top)) !== root) return undefined;
+  return (await realpath(top).catch(() => top)) === (await realpath(root).catch(() => root));
+}
+
+/** The repository the project is the top of, with its last commit; none when it isn't one or git isn't installed. */
+async function repository(root: string): Promise<{ head?: string } | undefined> {
+  if (!(await isRepositoryRoot(root))) return undefined;
   try {
     const head = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])).toString().trim();
     return head ? { head } : {};
@@ -79,6 +88,22 @@ async function repository(root: string): Promise<{ head?: string } | undefined> 
     if (cause instanceof GitFailed && cause.status === 1) return {};
     throw cause;
   }
+}
+
+/**
+ * Untracked files and whole directories ignored by Git in `root` (`.gitignore`, `.git/info/exclude`, global excludes),
+ * with forward slashes and no trailing slash, for pruning checkpoint snapshots; undefined outside a Git repository.
+ */
+export async function gitIgnored(root: string): Promise<ReadonlySet<string> | undefined> {
+  if (!(await isRepositoryRoot(root).catch(() => false))) return undefined;
+  const out = await git(root, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).catch(() => undefined);
+  if (!out) return undefined;
+  const ignored = new Set<string>();
+  for (const entry of out.toString("utf8").split("\0")) {
+    if (!entry) continue;
+    ignored.add(entry.endsWith("/") ? entry.slice(0, -1) : entry);
+  }
+  return ignored.size ? ignored : undefined;
 }
 
 /** HEAD, or before a first commit the empty tree (in the repository's own hash). */
@@ -89,59 +114,152 @@ async function baseline(root: string, head: string | undefined): Promise<string>
 /** The engine's own work is not the game's, as in the file tree. */
 const own = (file: string) => file === ".ohmygame" || file.startsWith(".ohmygame/");
 
-const DIFF = ["diff", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"];
+const DIFF = ["diff", "--raw", "--numstat", "-z", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv"];
+const INDEX_REMOVAL_CONCURRENCY = 8;
+const UNTRACKED_CONCURRENCY = 16;
+
+function parseDiff(output: Buffer): Map<string, GitChange> {
+  const changes = new Map<string, GitChange>();
+  const records = output.toString("utf8").split("\0");
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index]!;
+    if (!record) continue;
+    if (record.startsWith(":")) {
+      const status = record.slice(record.lastIndexOf(" ") + 1);
+      const file = records[++index];
+      if (!file || own(file)) continue;
+      changes.set(file, { path: file, change: status === "A" ? "added" : status === "D" ? "removed" : "modified" });
+    } else {
+      const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(record);
+      const change = match && changes.get(match[3]!);
+      if (change && match[1] !== "-") Object.assign(change, { added: Number(match[1]), removed: Number(match[2]) });
+    }
+  }
+  return changes;
+}
+
+/** Compares a file removed from the index (`git rm --cached`) whose working copy remains on disk against `base`. */
+async function diffIndexRemoval(
+  root: string,
+  base: string,
+  file: string,
+  modeSettings: Map<string, Promise<Buffer>>,
+): Promise<Buffer | undefined> {
+  try {
+    const diff = await git(root, [...DIFF, `${base}:${file}`, "--", file]);
+    // Blob/file comparisons do not apply Git's mode settings. Compare the bare blob when Git ignores executable bits
+    // or stores symlinks as regular placeholder files.
+    const modes = /^:([0-7]{6}) ([0-7]{6}) ([a-f0-9]+) /.exec(diff.toString("utf8"));
+    if (!modes || !/^100(644|755)$/.test(modes[2]!)) return diff;
+    let setting: string;
+    if (modes[1] === "120000") setting = "core.symlinks";
+    else if (/^100(644|755)$/.test(modes[1]!) && modes[1] !== modes[2]) setting = "core.filemode";
+    else return diff;
+
+    let value = modeSettings.get(setting);
+    if (!value) {
+      value = git(root, ["config", "--type=bool", "--default=true", "--get", setting]);
+      modeSettings.set(setting, value);
+    }
+    return (await value).toString("utf8").trim() === "false"
+      ? await git(root, [...DIFF, modes[3]!, "--", file])
+      : diff;
+  } catch (cause) {
+    // The untracked snapshot may outlive the file. Keep its deletion when it disappears or becomes a directory;
+    // propagate other Git failures.
+    const info = await lstat(path.join(root, file)).catch((error) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (!info || info.isDirectory()) return undefined;
+    throw cause;
+  }
+}
 
 export async function gitChanges(root: string): Promise<GitChanges> {
   const repo = await repository(root);
   if (!repo) return { available: false };
   const base = await baseline(root, repo.head);
-  const [status, counts, untracked] = await Promise.all([git(root, [...DIFF, "--name-status", base, "--"]), git(root, [...DIFF, "--numstat", base, "--"]), git(root, ["ls-files", "--others", "--exclude-standard", "-z"])]);
-  const changes = new Map<string, GitChange>();
-  const fields = status.toString().split("\0");
-  for (let index = 0; index + 1 < fields.length; index += 2) {
-    const [letter, file] = [fields[index]!, fields[index + 1]!];
-    if (!file || own(file)) continue;
-    changes.set(file, { path: file, change: letter === "A" ? "added" : letter === "D" ? "removed" : "modified" });
+  const [tracked, untracked] = await Promise.all([
+    git(root, [...DIFF, base, "--"]),
+    git(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
+  ]);
+  const changes = parseDiff(tracked);
+  const untrackedPaths = untracked.toString("utf8").split("\0").filter((file) => file && !own(file));
+  const indexRemovals: string[] = [];
+  const addedUntracked: string[] = [];
+  for (const file of untrackedPaths) {
+    // An index removal (`git rm --cached`) leaves the working copy on disk; compare it to HEAD instead of leaving it as removed.
+    if (changes.get(file)?.change === "removed") indexRemovals.push(file);
+    else if (!changes.has(file)) addedUntracked.push(file);
   }
-  for (const record of counts.toString().split("\0")) {
-    const match = /^(\d+|-)\t(\d+|-)\t(.+)$/s.exec(record);
-    const change = match && changes.get(match[3]!);
-    if (change && match[1] !== "-") Object.assign(change, { added: Number(match[1]), removed: Number(match[2]) });
-  }
-  for (const file of untracked.toString().split("\0")) {
-    if (!file || own(file) || changes.has(file)) continue;
-    const change: GitChange = { path: file, change: "added", untracked: true };
-    const bytes = (await lstat(path.join(root, file)).catch(() => undefined))?.size ?? Infinity;
-    if (bytes <= MAX_BYTES) {
-      const shown = compareBytes(change, undefined, await readFile(path.join(root, file)).catch(() => undefined));
-      if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
+  if (indexRemovals.length) {
+    const modeSettings = new Map<string, Promise<Buffer>>();
+    for (let start = 0; start < indexRemovals.length; start += INDEX_REMOVAL_CONCURRENCY) {
+      await Promise.all(
+        indexRemovals.slice(start, start + INDEX_REMOVAL_CONCURRENCY).map(async (file) => {
+          const diff = await diffIndexRemoval(root, base, file, modeSettings);
+          if (diff === undefined) return;
+          const current = parseDiff(diff).get(file);
+          if (current) changes.set(file, { ...current, untracked: true });
+          else changes.delete(file);
+        }),
+      );
     }
-    changes.set(file, change);
+  }
+  const room = Math.max(0, MAX_CHANGES - changes.size);
+  const truncated = addedUntracked.length > room;
+  const toRead = addedUntracked.slice(0, room);
+  if (toRead.length) {
+    const rootReal = await realpath(root).catch(() => root);
+    for (let start = 0; start < toRead.length; start += UNTRACKED_CONCURRENCY) {
+      await Promise.all(
+        toRead.slice(start, start + UNTRACKED_CONCURRENCY).map(async (file) => {
+          const change: GitChange = { path: file, change: "added", untracked: true };
+          const full = path.join(root, file);
+          const info = await lstat(full).catch(() => undefined);
+          if (info?.isFile() && info.size <= MAX_BYTES) {
+            const real = await realpath(full).catch(() => undefined);
+            if (real && isInsidePath(rootReal, real)) {
+              const shown = compareBytes(change, undefined, await readFile(real).catch(() => undefined));
+              if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
+            }
+          }
+          changes.set(file, change);
+        }),
+      );
+    }
   }
   const all = [...changes.values()].sort((a, b) => a.path.localeCompare(b.path));
-  return { available: true, ...(repo.head ? { head: repo.head } : {}), changes: all.slice(0, MAX_CHANGES), ...(all.length > MAX_CHANGES ? { truncated: true as const } : {}) };
+  return { available: true, ...(repo.head ? { head: repo.head } : {}), changes: all.slice(0, MAX_CHANGES), ...(truncated || all.length > MAX_CHANGES ? { truncated: true as const } : {}) };
 }
 
 /** One file against the last commit, line by line; links and submodules aren't compared. */
-export async function gitDiff(root: string, given: string): Promise<FileDiff & { unsupported?: true; head?: string }> {
+export async function gitDiff(root: string, given: string): Promise<FileDiff & { change: "added" | "modified" | "removed"; unsupported?: true; head?: string }> {
   const file = given.trim().replace(/\\/g, "/").replace(/^\.\/+/, "");
   const full = path.resolve(root, file);
-  if (!file || !full.startsWith(`${root}${path.sep}`)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  if (!file || !isInsidePath(root, full)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   const repo = await repository(root);
   if (!repo) throw new EngineError("not_found", "This project isn't a Git repository.");
   const relative = path.relative(root, full).split(path.sep).join("/");
   // What the last commit has there: a file, a link (120000) or a submodule (160000).
   const entry = repo.head ? /^(\d{6}) (\w+) (\w+)\t/.exec((await git(root, ["ls-tree", "-z", repo.head, "--", relative])).toString()) : null;
   const info = await lstat(full).catch(() => undefined);
-  const change: FileDiff["change"] = entry && info ? "modified" : entry ? "removed" : "added";
+  const change: "added" | "modified" | "removed" = entry && info ? "modified" : entry ? "removed" : "added";
   const head = repo.head ? { head: repo.head } : {};
-  if ((entry && entry[1] !== "100644" && entry[1] !== "100755") || info?.isSymbolicLink() || info?.isDirectory()) return { path: relative, change, added: 0, removed: 0, bytes: {}, unsupported: true, ...head };
+  if ((entry && entry[1] !== "100644" && entry[1] !== "100755") || (info && !info.isFile())) return { path: relative, change, added: 0, removed: 0, bytes: {}, unsupported: true, ...head };
   if (!entry && !info) throw new EngineError("not_found", `There is no ${relative} in the project or its last commit.`);
+  let real: string | undefined;
+  if (info) {
+    const rootReal = await realpath(root).catch(() => root);
+    real = await realpath(full).catch(() => undefined);
+    if (!real || !isInsidePath(rootReal, real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
+  }
   const beforeSize = entry ? Number((await git(root, ["cat-file", "-s", entry[3]!])).toString().trim()) : 0;
   if (beforeSize > MAX_BYTES || (info?.size ?? 0) > MAX_BYTES) return { path: relative, change, added: 0, removed: 0, large: true, bytes: { ...(entry ? { before: beforeSize } : {}), ...(info ? { after: info.size } : {}) }, ...head };
   const before = entry ? await git(root, ["cat-file", "blob", entry[3]!]) : undefined;
-  const after = info ? await readFile(full) : undefined;
-  return { ...compareBytes({ path: relative, change }, before, after), ...head };
+  const after = real ? await readFile(real) : undefined;
+  return { ...compareBytes({ path: relative, change }, before, after), change, ...head };
 }
 
 export function gitEntries(): Entry[] {

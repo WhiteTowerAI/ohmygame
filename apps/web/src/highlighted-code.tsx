@@ -36,6 +36,51 @@ function lineNumbers(content: string): string {
   return Array.from({ length: count }, (_, index) => index + 1).join("\n");
 }
 
+let sharedWorker: Worker | undefined;
+let workerChain: Promise<void> = Promise.resolve();
+
+/** Reuses one lazy highlight worker so opening files doesn't reload PrismJS + 8 grammars on every click. */
+function highlightInWorker(language: string, code: string, cancelled: () => boolean): Promise<string | undefined> {
+  if (typeof Worker === "undefined") return Promise.resolve(undefined);
+  const run = workerChain.then(
+    () =>
+      new Promise<string | undefined>((resolve) => {
+        if (cancelled()) {
+          resolve(undefined);
+          return;
+        }
+        try {
+          sharedWorker ??= new Worker(new URL("./code-highlight.worker.ts", import.meta.url), { type: "module" });
+        } catch {
+          resolve(undefined);
+          return;
+        }
+        const worker = sharedWorker;
+        const finish = (html: string | undefined, broken = false) => {
+          worker.onmessage = null;
+          worker.onerror = null;
+          if (broken) {
+            worker.terminate();
+            if (sharedWorker === worker) sharedWorker = undefined;
+          }
+          resolve(html);
+        };
+        worker.onmessage = (event: MessageEvent<string>) => finish(event.data);
+        worker.onerror = () => finish(undefined, true);
+        try {
+          worker.postMessage(JSON.stringify({ language, code, immediateClose: false }));
+        } catch {
+          finish(undefined, true);
+        }
+      }),
+  );
+  workerChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 export function HighlightedCode({ path, content: text }: { path: string; content: string }) {
   // A file's final newline would show as an empty, numbered line.
   const content = text.endsWith("\n") ? text.slice(0, -1) : text;
@@ -44,21 +89,14 @@ export function HighlightedCode({ path, content: text }: { path: string; content
   const [result, setResult] = useState<{ content: string; language: string; html: string }>();
 
   useEffect(() => {
-    if (!language || !content || typeof Worker === "undefined") return;
-    let worker: Worker | undefined;
-    try {
-      worker = new Worker(new URL("./code-highlight.worker.ts", import.meta.url), { type: "module" });
-    } catch {
-      return;
-    }
-    worker.onmessage = (event: MessageEvent<string>) => {
-      setResult({ content, language, html: event.data });
-      worker?.terminate();
+    if (!language || !content) return;
+    let live = true;
+    void highlightInWorker(language, content, () => !live).then((html) => {
+      if (live && html !== undefined) setResult({ content, language, html });
+    });
+    return () => {
+      live = false;
     };
-    // The plain text stays readable when the worker can't load.
-    worker.onerror = () => worker?.terminate();
-    worker.postMessage(JSON.stringify({ language, code: content, immediateClose: true }));
-    return () => worker?.terminate();
   }, [content, language]);
 
   return (

@@ -114,6 +114,12 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
         out.data(&help::overview(load_cached(&home).as_ref()));
         return Ok(Exit::Ok);
     };
+    if globals.help && (first != "call" || rest.len() == 1) {
+        if let Some(text) = help::builtin(first) {
+            out.data(text);
+            return Ok(Exit::Ok);
+        }
+    }
     match first {
         "help" => {
             if rest.len() == 1 {
@@ -148,6 +154,16 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
     }
 }
 
+/// Fetches the live catalog JSON from the engine and updates the on-disk cache.
+fn fetch_catalog(start: bool, home: &Path) -> Result<Value, CliError> {
+    let endpoint = engine::connect(home, start)?;
+    // The first run may still be loading commands, e.g. plugins'.
+    let settle = Duration::from_secs(90);
+    let value = Client::new(endpoint, settle).catalog(settle)?;
+    let _ = write_cache(home, &value);
+    Ok(value)
+}
+
 /// The catalog, refreshed from the engine when the cached one lacks what we need.
 fn catalog_for(start: bool, home: &Path, has: impl Fn(&Catalog) -> bool) -> Result<Catalog, CliError> {
     if let Some(cached) = load_cached(home) {
@@ -155,25 +171,19 @@ fn catalog_for(start: bool, home: &Path, has: impl Fn(&Catalog) -> bool) -> Resu
             return Ok(cached);
         }
     }
-    let endpoint = engine::connect(home, start)?;
-    // The first run may still be loading commands, e.g. plugins'.
-    let settle = Duration::from_secs(90);
-    let value = Client::new(endpoint, settle).catalog(settle)?;
-    let catalog: Catalog = serde_json::from_value(value.clone()).map_err(|cause| CliError::new(Exit::Unavailable, format!("Unreadable catalog: {cause}")))?;
-    let _ = write_cache(home, &value);
-    Ok(catalog)
+    let value = fetch_catalog(start, home)?;
+    serde_json::from_value(value).map_err(|cause| CliError::new(Exit::Unavailable, format!("Unreadable catalog: {cause}")))
 }
 
 fn load_cached(home: &Path) -> Option<Catalog> {
     let text = fs::read_to_string(home.join(CATALOG_FILE)).ok()?;
-    serde_json::from_str::<Catalog>(&text).ok().filter(|catalog| catalog.protocol_version == PROTOCOL_VERSION)
+    serde_json::from_str::<Catalog>(&text).ok().filter(|catalog| catalog.protocol_version == PROTOCOL_VERSION && catalog.engine_version == VERSION)
 }
 
 fn write_cache(home: &Path, value: &Value) -> std::io::Result<()> {
     let file = home.join(CATALOG_FILE);
     let temporary = home.join(format!("{CATALOG_FILE}.{}.tmp", std::process::id()));
-    fs::write(&temporary, value.to_string())?;
-    fs::rename(temporary, file)
+    engine::write_replacing(&temporary, &file, &value.to_string())
 }
 
 enum Match<'a> {
@@ -202,13 +212,11 @@ fn resolve<'a>(catalog: &'a Catalog, words: &[String]) -> Match<'a> {
 }
 
 fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Result<Exit, CliError> {
-    let found = |catalog: &Catalog| !matches!(resolve(catalog, words), Match::None);
     let catalog = match catalog_for(!globals.no_start, home, |catalog| matches!(resolve(catalog, words), Match::Entry(..))) {
         Ok(catalog) => catalog,
         // An unreachable engine with a usable cache still gives group help and suggestions.
-        Err(error) => match load_cached(home).filter(|catalog| found(catalog)) {
+        Err(error) => match load_cached(home) {
             Some(catalog) => catalog,
-            None if load_cached(home).is_some() => load_cached(home).unwrap(),
             None => return Err(error),
         },
     };
@@ -221,10 +229,23 @@ fn run_command(out: &Output, globals: &Globals, home: &Path, words: &[String]) -
             run_entry(out, globals, home, entry, &words[used..])
         }
         Match::Group(entries, depth) => {
-            out.data(&help::group(&words[..depth], &entries));
-            Ok(if globals.help || words.len() == depth { if globals.help { Exit::Ok } else { Exit::Usage } } else {
-                return Err(CliError::usage(format!("Unknown command omg {}", words.iter().take_while(|word| !word.starts_with('-')).cloned().collect::<Vec<_>>().join(" "))));
-            })
+            if globals.help {
+                out.data(&help::group(&words[..depth], &entries));
+                return Ok(Exit::Ok);
+            }
+            let prefix = words[..depth].join(" ");
+            if words.len() == depth {
+                if out.json {
+                    return Err(CliError::usage(format!("Missing subcommand for omg {prefix}")).next(format!("omg {prefix} --help")));
+                }
+                out.data(&help::group(&words[..depth], &entries));
+                return Ok(Exit::Usage);
+            }
+            if !out.json {
+                out.data(&help::group(&words[..depth], &entries));
+            }
+            let unknown = words.iter().take_while(|word| !word.starts_with('-')).cloned().collect::<Vec<_>>().join(" ");
+            Err(CliError::usage(format!("Unknown command omg {unknown}")).next(format!("omg {prefix} --help")))
         }
         Match::None => {
             let words_known = catalog.commands().into_iter().map(|entry| entry.command[0].as_str()).chain(["call", "schema", "job", "serve", "mcp", "setup", "claude", "codex", "completion", "help"]);
@@ -254,11 +275,12 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
+        Reply::TooLarge(_) => false,
         Reply::Lost(_) => entry.risk == "read",
         Reply::Answer(..) => false,
     };
     if retry {
-        client.set_endpoint(engine::reconnect(home)?);
+        client.set_endpoint(engine::reconnect(home, !globals.no_start)?);
         reply = client.call(&entry.name, &input, globals.yes, globals.wait);
     }
     // `--wait 0` asks to start the work and go on: a job still running is what was asked for.
@@ -284,6 +306,12 @@ fn answer(out: &Output, reply: Reply, risk: &str) -> Result<Exit, CliError> {
             out.engine_error(&body, &args::flag_for_path)
         }),
         Reply::NotSent(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
+        Reply::TooLarge(message) if risk == "read" => Err(CliError::new(Exit::Failed, format!("The engine's answer was too large ({message})."))),
+        Reply::TooLarge(message) => Err(CliError::new(
+            Exit::UnknownOutcome,
+            format!("The engine's answer was too large ({message}). It may or may not have done it; this was not retried."),
+        )
+        .next("check with `omg jobs` before running it again")),
         Reply::Lost(message) if risk == "read" => Err(CliError::new(Exit::Unavailable, format!("Lost the engine's answer: {message}"))),
         Reply::Lost(message) => Err(CliError::new(
             Exit::UnknownOutcome,
@@ -316,24 +344,39 @@ fn job(out: &Output, globals: &Globals, home: &Path, rest: &[String]) -> Result<
     Ok(exits.iter().copied().find(|exit| !matches!(exit, Exit::Ok | Exit::Running)).or_else(|| exits.iter().copied().find(|exit| *exit == Exit::Running)).unwrap_or(Exit::Ok))
 }
 
+fn find_schema_entry(catalog: &Value, words: &[String]) -> Option<Value> {
+    if catalog["protocolVersion"].as_u64() != Some(PROTOCOL_VERSION) {
+        return None;
+    }
+    catalog["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|entry| {
+            entry["name"].as_str() == Some(words[0].as_str())
+                || entry["command"].as_array().is_some_and(|command| command.iter().map(|word| word.as_str().unwrap_or("")).eq(words.iter().map(String::as_str)))
+        })
+        .cloned()
+}
+
+fn resolve_schema(cached: Option<Value>, fetch: impl FnOnce() -> Result<Value, CliError>, words: &[String]) -> Result<Value, CliError> {
+    if let Some(found) = cached.as_ref().and_then(|value| find_schema_entry(value, words)) {
+        return Ok(found);
+    }
+    // Use the live engine's catalog directly even if its engineVersion differs from this CLI binary.
+    let live = fetch()?;
+    find_schema_entry(&live, words).ok_or_else(|| CliError::usage(format!("No command or entry {}", words.join(" "))).next("omg help"))
+}
+
 fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Result<Exit, CliError> {
     if words.is_empty() {
         return Err(CliError::usage("Usage: omg schema <command or entry name>"));
     }
-    let matches = |entry: &Value| {
-        entry["name"].as_str() == Some(words[0].as_str())
-            || entry["command"].as_array().map(|command| command.iter().map(|word| word.as_str().unwrap_or("")).eq(words.iter().map(String::as_str))).unwrap_or(false)
-    };
-    let raw = || fs::read_to_string(home.join(CATALOG_FILE)).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    let mut value = raw();
-    if !value.as_ref().map(|value| value["entries"].as_array().into_iter().flatten().any(matches)).unwrap_or(false) {
-        catalog_for(!globals.no_start, home, |_| false)?;
-        value = raw();
-    }
-    let entry = value
-        .as_ref()
-        .and_then(|value| value["entries"].as_array().into_iter().flatten().find(|entry| matches(entry)).cloned())
-        .ok_or_else(|| CliError::usage(format!("No command or entry {}", words.join(" "))).next("omg help"))?;
+    let cached = fs::read_to_string(home.join(CATALOG_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .filter(|value| value["protocolVersion"].as_u64() == Some(PROTOCOL_VERSION) && value["engineVersion"].as_str() == Some(VERSION));
+    let entry = resolve_schema(cached, || fetch_catalog(!globals.no_start, home), words)?;
     out.data(&serde_json::to_string_pretty(&entry).unwrap_or_default());
     Ok(Exit::Ok)
 }
@@ -351,5 +394,42 @@ fn serve(home: &Path, rest: &[String]) -> Result<Exit, CliError> {
     {
         let status = command.status().map_err(|error| CliError::new(Exit::Unavailable, format!("Could not run the engine: {error}")))?;
         Ok(if status.success() { Exit::Ok } else { Exit::Failed })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_help_exits_ok_without_running_side_effects() {
+        for builtin in ["setup", "mcp", "serve", "completion", "job", "schema", "call"] {
+            assert_eq!(run(vec![builtin.into(), "--help".into()]), Exit::Ok, "expected Exit::Ok for `omg {builtin} --help`");
+        }
+    }
+
+    #[test]
+    fn load_cached_rejects_mismatched_engine_version() {
+        let dir = env::temp_dir().join(format!("omg-catalog-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(CATALOG_FILE);
+        fs::write(&file, format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"engineVersion":"0.0.0-old","entries":[]}}"#)).unwrap();
+        assert!(load_cached(&dir).is_none());
+        fs::write(&file, format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"engineVersion":"{VERSION}","entries":[]}}"#)).unwrap();
+        assert!(load_cached(&dir).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_schema_uses_live_catalog_when_engine_version_differs_from_cli() {
+        let live: Value = serde_json::json!({
+            "protocolVersion": PROTOCOL_VERSION,
+            "engineVersion": "9.9.9-other",
+            "entries": [{ "name": "status", "command": ["status"], "summary": "Show status" }]
+        });
+        let words = vec!["status".to_owned()];
+        let entry = resolve_schema(None, || Ok(live.clone()), &words).expect("live schema should succeed");
+        assert_eq!(entry["name"], "status");
     }
 }

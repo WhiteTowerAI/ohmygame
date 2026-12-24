@@ -33,10 +33,36 @@ pub fn popup<R: tauri::Runtime>(_window: &tauri::WebviewWindow<R>) {
     let _ = _window.with_webview(|platform| mac::popup(platform.inner().cast()));
 }
 
+/// Shows a native informational alert on macOS (reuses AppKit's `NSAlert`, no extra crate needed).
+#[cfg(target_os = "macos")]
+pub fn alert_message(title: &str, message: &str) {
+    mac::alert_message(title, message);
+}
+
+/// Shows a native macOS `NSAlert` asking whether to reload a crashed WebView or close its window.
+/// Returns `true` when the primary `reload_label` button was chosen.
+#[cfg(target_os = "macos")]
+pub fn confirm_recovery(title: &str, message: &str, reload_label: &str, close_label: &str) -> bool {
+    mac::confirm_recovery(title, message, reload_label, close_label)
+}
+
+/// Whether the WKWebView at `view` currently holds Pointer Lock.
+#[cfg(target_os = "macos")]
+pub fn is_pointer_locked(view: usize) -> bool {
+    mac::is_pointer_locked(view)
+}
+
+/// Clears any tracked Pointer Lock state for a WKWebView being removed, crashed, or destroyed.
+#[cfg(target_os = "macos")]
+pub fn clear_pointer_lock(view: usize) {
+    mac::clear_pointer_lock(view);
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::collections::HashSet;
     use std::ffi::{c_char, c_void};
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
 
     use block2::Block;
     use objc2::encode::{Encode, Encoding};
@@ -84,6 +110,7 @@ mod mac {
         }
         let class = object_getClass(delegate.cast());
         class_addMethod(class, sel!(_webViewDidRequestPointerLock:completionHandler:), pointer_lock as *const c_void, c"v@:@@?".as_ptr());
+        class_addMethod(class, sel!(_webViewDidLosePointerLock:), pointer_lock_lost as *const c_void, c"v@:@".as_ptr());
         class_addMethod(class, sel!(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:), alert as *const c_void, c"v@:@@@@?".as_ptr());
         class_addMethod(class, sel!(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:), confirm as *const c_void, c"v@:@@@@?".as_ptr());
         class_addMethod(class, sel!(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:), prompt as *const c_void, c"v@:@@@@@?".as_ptr());
@@ -92,8 +119,8 @@ mod mac {
         let navigation: *mut AnyObject = msg_send![view, navigationDelegate];
         if !navigation.is_null() {
             DECIDE.get_or_init(|| {
-                let class = object_getClass(navigation.cast());
-                class_replaceMethod(class, sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as *mut c_void, c"v@:@@@?".as_ptr()) as usize
+                let nav_class = object_getClass(navigation.cast());
+                class_replaceMethod(nav_class, sel!(webView:decidePolicyForNavigationAction:decisionHandler:), decide as *mut c_void, c"v@:@@@?".as_ptr()) as usize
             });
         }
     }
@@ -124,13 +151,47 @@ mod mac {
         }
     }
 
+    static POINTER_LOCKED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
+
+    pub fn is_pointer_locked(view: usize) -> bool {
+        POINTER_LOCKED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|views| views.contains(&view))
+    }
+
+    pub fn clear_pointer_lock(view: usize) {
+        if let Some(views) = POINTER_LOCKED.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_mut() {
+            views.remove(&view);
+        }
+    }
+
     /// As a browser: the page asked from a click or a key, which WebKit has checked; Escape gives the pointer back.
-    extern "C" fn pointer_lock(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, done: &Block<dyn Fn(Bool)>) {
+    extern "C" fn pointer_lock(_this: *mut AnyObject, _: Sel, view: *mut AnyObject, done: &Block<dyn Fn(Bool)>) {
+        if !view.is_null() {
+            POINTER_LOCKED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert_with(HashSet::new)
+                .insert(view as usize);
+        }
         done.call((Bool::YES,));
+    }
+
+    /// WebKit ended pointer lock (Escape, `document.exitPointerLock()`, or focus loss).
+    extern "C" fn pointer_lock_lost(_this: *mut AnyObject, _: Sel, view: *mut AnyObject) {
+        if !view.is_null() {
+            clear_pointer_lock(view as usize);
+        }
     }
 
     /// The page asked to close its window: a popup's closes; any other page's request does nothing.
     extern "C" fn close(_this: *mut AnyObject, _: Sel, view: *mut AnyObject) {
+        if view.is_null() {
+            return;
+        }
+        clear_pointer_lock(view as usize);
         unsafe {
             if !objc_getAssociatedObject(view, (&raw const POPUP).cast()).is_null() {
                 let window: *mut AnyObject = msg_send![view, window];
@@ -141,17 +202,51 @@ mod mac {
         }
     }
 
-    extern "C" fn alert(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, _frame: *mut AnyObject, done: &Block<dyn Fn()>) {
+    /// Formats a `WKFrameInfo`'s security origin so native alert/confirm/prompt dialogs clearly identify which site asked.
+    unsafe fn frame_origin(frame: *mut AnyObject) -> Option<String> {
+        if frame.is_null() {
+            return None;
+        }
+        let origin: *mut AnyObject = msg_send![frame, securityOrigin];
+        if origin.is_null() {
+            return None;
+        }
+        let host_obj: *mut AnyObject = msg_send![origin, host];
+        let host_ptr: *const c_char = if host_obj.is_null() { std::ptr::null() } else { msg_send![host_obj, UTF8String] };
+        if host_ptr.is_null() {
+            return None;
+        }
+        let host = std::ffi::CStr::from_ptr(host_ptr).to_string_lossy();
+        if host.is_empty() {
+            return None;
+        }
+        let port: isize = msg_send![origin, port];
+        Some(if port > 0 { format!("{host}:{port}") } else { host.into_owned() })
+    }
+
+    unsafe fn dialog_panel(frame: *mut AnyObject, message: *mut AnyObject) -> *mut AnyObject {
+        match frame_origin(frame) {
+            Some(origin) => {
+                let heading = if crate::chinese() { format!("{origin} 提示") } else { format!("{origin} says") };
+                let alert = panel(text(&heading));
+                let _: () = msg_send![alert, setInformativeText: if message.is_null() { text("") } else { message }];
+                alert
+            }
+            None => panel(message),
+        }
+    }
+
+    extern "C" fn alert(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, frame: *mut AnyObject, done: &Block<dyn Fn()>) {
         unsafe {
-            let panel = panel(message);
+            let panel = dialog_panel(frame, message);
             let _: isize = msg_send![panel, runModal];
         }
         done.call(());
     }
 
-    extern "C" fn confirm(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, _frame: *mut AnyObject, done: &Block<dyn Fn(Bool)>) {
+    extern "C" fn confirm(_this: *mut AnyObject, _: Sel, _view: *mut AnyObject, message: *mut AnyObject, frame: *mut AnyObject, done: &Block<dyn Fn(Bool)>) {
         let ok = unsafe {
-            let panel = panel(message);
+            let panel = dialog_panel(frame, message);
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("OK", "好"))];
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("Cancel", "取消"))];
             let answer: isize = msg_send![panel, runModal];
@@ -166,11 +261,11 @@ mod mac {
         _view: *mut AnyObject,
         message: *mut AnyObject,
         default_text: *mut AnyObject,
-        _frame: *mut AnyObject,
+        frame: *mut AnyObject,
         done: &Block<dyn Fn(*mut AnyObject)>,
     ) {
         let answer = unsafe {
-            let panel = panel(message);
+            let panel = dialog_panel(frame, message);
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("OK", "好"))];
             let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("Cancel", "取消"))];
             let empty = text("");
@@ -189,6 +284,28 @@ mod mac {
         done.call((answer,));
     }
 
+    /// Shows a simple informational NSAlert with one OK button.
+    pub fn alert_message(title: &str, message: &str) {
+        unsafe {
+            let panel = panel(text(title));
+            let _: () = msg_send![panel, setInformativeText: text(message)];
+            let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(say("OK", "好"))];
+            let _: isize = msg_send![panel, runModal];
+        }
+    }
+
+    /// Shows a native NSAlert for repeated WebContent process termination with primary Reload and secondary Close buttons.
+    pub fn confirm_recovery(title: &str, message: &str, reload_label: &str, close_label: &str) -> bool {
+        unsafe {
+            let panel = panel(text(title));
+            let _: () = msg_send![panel, setInformativeText: text(message)];
+            let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(reload_label)];
+            let _: *mut AnyObject = msg_send![panel, addButtonWithTitle: text(close_label)];
+            let answer: isize = msg_send![panel, runModal];
+            answer == FIRST_BUTTON
+        }
+    }
+
     /// An alert saying `message`, the page's words.
     unsafe fn panel(message: *mut AnyObject) -> *mut AnyObject {
         let panel: *mut AnyObject = msg_send![class!(NSAlert), new];
@@ -203,8 +320,7 @@ mod mac {
     }
 
     fn say(en: &'static str, cn: &'static str) -> &'static str {
-        static CHINESE: OnceLock<bool> = OnceLock::new();
-        if *CHINESE.get_or_init(crate::chinese) {
+        if crate::chinese() {
             cn
         } else {
             en

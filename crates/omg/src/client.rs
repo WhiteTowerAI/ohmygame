@@ -1,9 +1,18 @@
 //! HTTP calls to the engine.
 
 use crate::output::{CliError, Exit};
-use crate::protocol::{Endpoint, CHAT_HEADER, CWD_HEADER, MCP_CLIENT_HEADER};
+use crate::protocol::{Endpoint, CHAT_HEADER, CWD_HEADER, MCP_CLIENT_HEADER, NO_BROWSER_HEADER};
 use serde_json::Value;
+use std::io::Read;
 use std::time::Duration;
+
+/// Maximum JSON response accepted from the local engine (64 MiB), replacing ureq's 10 MiB `into_string` cap.
+const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Valid `OMG_CHAT` identifier when invoked from inside an OhMyGame chat.
+pub fn chat_id() -> Option<String> {
+    std::env::var("OMG_CHAT").ok().filter(|chat| !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+}
 
 pub struct Client {
     endpoint: Endpoint,
@@ -20,6 +29,8 @@ pub enum Reply {
     Answer(u16, Value),
     /// The connection failed before the request reached the engine.
     NotSent(String),
+    /// The engine answered, but the body exceeded the client's response limit (do not retry).
+    TooLarge(String),
     /// The request may have reached the engine; its outcome is unknown.
     Lost(String),
 }
@@ -53,10 +64,11 @@ impl Client {
             Some(name) => request.set(MCP_CLIENT_HEADER, &percent_encode(name)),
             None => request,
         };
-        let request = match std::env::var("OMG_CHAT") {
-            Ok(chat) if !chat.is_empty() && chat.bytes().all(|byte| byte.is_ascii_alphanumeric()) => request.set(CHAT_HEADER, &chat),
-            _ => request,
+        let request = match chat_id() {
+            Some(chat) => request.set(CHAT_HEADER, &chat),
+            None => request,
         };
+        let request = if std::env::var("OMG_NO_BROWSER").as_deref() == Ok("1") { request.set(NO_BROWSER_HEADER, "1") } else { request };
         match &self.cwd {
             Some(cwd) => request.set(CWD_HEADER, &percent_encode(&cwd.to_string_lossy())),
             None => request,
@@ -80,9 +92,20 @@ impl Client {
             }
         };
         let status = response.status();
-        match response.into_string().map(|text| serde_json::from_str::<Value>(&text)) {
-            Ok(Ok(value)) => Reply::Answer(status, value),
-            Ok(Err(cause)) => Reply::Lost(format!("unreadable answer: {cause}")),
+        if let Some(length) = response.header("content-length").and_then(|value| value.parse::<u64>().ok()) {
+            if length > MAX_RESPONSE_BYTES {
+                return Reply::TooLarge(format!("engine response was {length} bytes (limit {} MiB)", MAX_RESPONSE_BYTES / (1024 * 1024)));
+            }
+        }
+        let mut bytes = Vec::new();
+        match response.into_reader().take(MAX_RESPONSE_BYTES + 1).read_to_end(&mut bytes) {
+            Ok(_) if (bytes.len() as u64) > MAX_RESPONSE_BYTES => {
+                Reply::TooLarge(format!("engine response exceeded {} MiB", MAX_RESPONSE_BYTES / (1024 * 1024)))
+            }
+            Ok(_) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(value) => Reply::Answer(status, value),
+                Err(cause) => Reply::Lost(format!("unreadable answer: {cause}")),
+            },
             Err(cause) => Reply::Lost(cause.to_string()),
         }
     }
@@ -93,7 +116,11 @@ impl Client {
     }
 
     pub fn job(&self, id: &str, wait: Duration) -> Reply {
-        self.send(self.request("GET", &format!("/v1/jobs/{}?wait={}", percent_encode(id), wait.as_millis())), None)
+        self.send(
+            self.request("GET", &format!("/v1/jobs/{}?wait={}", percent_encode(id), wait.as_millis()))
+                .timeout(wait + Duration::from_secs(5)),
+            None,
+        )
     }
 
     pub fn cancel(&self, id: &str) -> Reply {
@@ -105,7 +132,7 @@ impl Client {
         match self.send(self.request("GET", &format!("/v1/catalog?settle={}", settle.as_millis())), None) {
             Reply::Answer(200, value) => Ok(value),
             Reply::Answer(_, value) => Err(CliError::new(Exit::Unavailable, value["error"]["message"].as_str().unwrap_or("Could not read the catalog").to_owned())),
-            Reply::NotSent(message) | Reply::Lost(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
+            Reply::NotSent(message) | Reply::TooLarge(message) | Reply::Lost(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
         }
     }
 }

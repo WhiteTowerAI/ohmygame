@@ -1,35 +1,26 @@
 # @ohmygame/plugin-ui
 
-Styles and page components for [OhMyGame](https://github.com/WhiteTowerAI/ohmygame)
-plugin pages, and the types of the messages a page and OhMyGame exchange.
+Styles, page components, and the runtime host bridge for [OhMyGame](https://github.com/WhiteTowerAI/ohmygame)
+plugin pages.
 
-OhMyGame puts these into a page that asks for them, so a page names them by
-OhMyGame's addresses rather than loading them from this package:
+OhMyGame injects these into any page that references them by OhMyGame's addresses:
 
 ```html
 <link rel="stylesheet" href="/_ohmygame/plugin-ui.css" />
 <script type="module" src="/_ohmygame/ui/1/index.js"></script>
 
-<omg-command-button command="palette_make" input='{"color":"#336699"}'>Make a palette</omg-command-button>
-<omg-image file="assets/hero.png" ratio="1"></omg-image>
+<omg-panel>
+  <omg-input slot="header" id="query" type="search" placeholder="Search…"></omg-input>
+  <omg-command-button slot="header" variant="primary" command="palette_make">Make</omg-command-button>
+  <omg-image file="assets/hero.png" ratio="1"></omg-image>
+</omg-panel>
 ```
 
-A page loads its own scripts, styles and pictures by relative address, from
-its folder in the plugin. `<omg-command-button>` runs one of the plugin's
-entries and shows its progress; `<omg-image file>` shows a picture of the
-project, on a page in a project. A page's own script talks to OhMyGame with
-`postMessage`: it calls entries, reads the project's files, keeps values in the
-plugin's store, says what it shows for agents and hears when files change. The
-plugin guide in the repository describes the messages.
+- **Layouts**: `<omg-panel>` builds a full-height dock tool panel (sticky `header` toolbar, scrolling body, optional docked `footer` detail bar); `<omg-page>` builds a centered settings or multi-step setup flow.
+- **Bridge (`window.omg`)**: Loading `/_ohmygame/ui/1/index.js` sets `window.omg` (`omg.call(entry, input, onProgress)`, `omg.store.get/set/remove`, `omg.state(summary, state)`, `omg.subscribe(events, fn)`, `omg.file(path)` / `omg.fileUrl(path)`, `omg.attach(item)`, `omg.copy(payload)`, `omg.drag(el, getItem)`, and `omg.menu(event, items)`).
+- **Types & editor support**:
+  - `@ohmygame/plugin-ui` types the messages and `OmgBridge` (`PageRequest`, `PageReply`, `PageEvent`, `CallResult`, `PageDropItem`, `OmgBridge`).
+  - `@ohmygame/plugin-ui/ui/1` types the custom elements, their attributes, and `window.omg`.
+  - `ui/1/custom-elements.json` is a Custom Elements Manifest for editor completions.
 
-Install the package for its types and for editor support:
-
-- `@ohmygame/plugin-ui` types the messages: `PageRequest`, `PageReply`,
-  `PageEvent`, `CallResult`.
-- `@ohmygame/plugin-ui/ui/1` types the page components and their attributes.
-- `ui/1/custom-elements.json` is a Custom Elements Manifest, which editors
-  read for completions.
-
-Versions 2.x were for the earlier OhMyGame app, whose pages connected with
-`connect()`; this app doesn't have that bridge. A plugin says which OhMyGame it
-needs with `minAppVersion` in its manifest.
+Versions 2.x were for the legacy Electron app; set `minAppVersion` in `omg-plugin.json` when relying on newer capabilities.

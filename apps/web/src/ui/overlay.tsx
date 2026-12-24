@@ -16,10 +16,11 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Check, Search, X } from "../icons.js";
+import { Check, ChevronLeft, ChevronRight, CircleCheck, DangerCircle, InfoCircle, Search, X } from "../icons.js";
 import { t } from "../i18n.js";
 import { isComposing } from "../keys.ts";
 import { Button, IconButton } from "./button.js";
+import { rankCommands, type SearchableCommand, type TextRange } from "./command-search.ts";
 import { Kbd } from "./display.js";
 import "./overlay.css";
 
@@ -48,7 +49,8 @@ export function useAnchoredPosition(
     const a = anchor.current?.getBoundingClientRect();
     const f = floating.current;
     if (!a || !f) return;
-    const { width, height } = f.getBoundingClientRect();
+    const width = f.offsetWidth,
+      height = f.offsetHeight;
     let top = placement.startsWith("top")
       ? a.top - height - offset
       : placement === "right"
@@ -97,21 +99,28 @@ export function useAnchoredPosition(
   return style;
 }
 
+/** Lets nested portaled popovers (such as a Select inside a Popover) stay inside their parent's dismiss boundary. */
+const OverlayNesting = createContext<((node: HTMLElement) => () => void) | null>(null);
+
 /** Closes on a press outside `refs` or on Escape; `refs[0]` is the anchor, which gets focus back from inside. */
 function useDismiss(
   open: boolean,
   onClose: () => void,
   refs: RefObject<HTMLElement | null>[],
+  descendants?: RefObject<Set<HTMLElement>>,
 ) {
   useEffect(() => {
     if (!open) return;
     const onPointer = (event: PointerEvent) => {
-      if (refs.some((ref) => ref.current?.contains(event.target as Node)))
-        return;
+      const target = event.target as Node;
+      if (refs.some((ref) => ref.current?.contains(target))) return;
+      if (descendants && [...descendants.current].some((node) => node.contains(target))) return;
       onClose();
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        // Let the innermost open nested popover handle Escape first.
+        if (descendants && descendants.current.size > 0) return;
         event.stopPropagation();
         const focused = refs.some((ref) => ref.current?.contains(document.activeElement));
         onClose();
@@ -124,7 +133,7 @@ function useDismiss(
       document.removeEventListener("pointerdown", onPointer, true);
       document.removeEventListener("keydown", onKey, true);
     };
-  }, [open, onClose, refs]);
+  }, [open, onClose, refs, descendants]);
 }
 
 // ---------- Popover ----------
@@ -150,25 +159,44 @@ export function Popover({
   children: ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  const descendants = useRef(new Set<HTMLElement>());
+  const registerWithParent = useContext(OverlayNesting);
+  const registerChild = useCallback(
+    (node: HTMLElement) => {
+      descendants.current.add(node);
+      const unregisterParent = registerWithParent?.(node);
+      return () => {
+        descendants.current.delete(node);
+        unregisterParent?.();
+      };
+    },
+    [registerWithParent],
+  );
+  useLayoutEffect(() => {
+    if (!open || !registerWithParent || !panel.current) return;
+    return registerWithParent(panel.current);
+  }, [open, registerWithParent]);
   const style = useAnchoredPosition(open, anchor, panel, placement);
   const refs = useRef([anchor, panel]).current;
-  useDismiss(open, onClose, refs);
+  useDismiss(open, onClose, refs, descendants);
   if (!open) return null;
   return createPortal(
-    <div
-      ref={panel}
-      className={`ui-popover ${className}`}
-      role="dialog"
-      aria-label={label}
-      style={{
-        ...style,
-        ...(matchWidth && anchor.current
-          ? { minWidth: anchor.current.offsetWidth }
-          : {}),
-      }}
-    >
-      {children}
-    </div>,
+    <OverlayNesting.Provider value={registerChild}>
+      <div
+        ref={panel}
+        className={`ui-popover ${className}`}
+        role="dialog"
+        aria-label={label}
+        style={{
+          ...style,
+          ...(matchWidth && anchor.current
+            ? { minWidth: anchor.current.offsetWidth }
+            : {}),
+        }}
+      >
+        {children}
+      </div>
+    </OverlayNesting.Provider>,
     document.body,
   );
 }
@@ -194,26 +222,54 @@ export function Tooltip({
   const hide = () => setOpen(false);
   useEffect(() => {
     if (!open) return;
-    const dismiss = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
-    document.addEventListener("keydown", dismiss);
-    return () => document.removeEventListener("keydown", dismiss);
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!anchor.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const away = () => setOpen(false);
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("wheel", away, { capture: true, passive: true });
+    window.addEventListener("blur", away);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("wheel", away, true);
+      window.removeEventListener("blur", away);
+    };
   }, [open]);
   if (!isValidElement(children)) return children;
+  const childProps = children.props;
+  const childRef = childProps.ref as ((node: HTMLElement | null) => void) | RefObject<HTMLElement | null> | undefined;
   return (
     <>
       {cloneElement(children, {
         ref: (node: HTMLElement | null) => {
           anchor.current = node;
+          if (typeof childRef === "function") childRef(node);
+          else if (childRef && typeof childRef === "object" && "current" in childRef) childRef.current = node;
         },
-        onPointerEnter: show,
-        onPointerLeave: hide,
-        onFocus: show,
-        onBlur: hide,
+        onPointerEnter: (event: React.PointerEvent) => {
+          show();
+          (childProps.onPointerEnter as ((event: React.PointerEvent) => void) | undefined)?.(event);
+        },
+        onPointerLeave: (event: React.PointerEvent) => {
+          hide();
+          (childProps.onPointerLeave as ((event: React.PointerEvent) => void) | undefined)?.(event);
+        },
+        onFocus: (event: React.FocusEvent) => {
+          show();
+          (childProps.onFocus as ((event: React.FocusEvent) => void) | undefined)?.(event);
+        },
+        onBlur: (event: React.FocusEvent) => {
+          hide();
+          (childProps.onBlur as ((event: React.FocusEvent) => void) | undefined)?.(event);
+        },
         // A click that does something hides the tip; on a mark that only
         // explains, such as a help icon, it shows it.
         onClick: (event: React.MouseEvent) => {
-          const onClick = children.props.onClick as ((event: React.MouseEvent) => void) | undefined;
-          if (!onClick && !children.props.href) return show();
+          const onClick = childProps.onClick as ((event: React.MouseEvent) => void) | undefined;
+          if (!onClick && !childProps.href) return show();
           hide();
           onClick?.(event);
         },
@@ -421,6 +477,7 @@ export function MenuAtPoint({ point, items, onClose, className = "" }: {
         )
       : null}
     <Popover
+      key={point ? `${point.x}:${point.y}` : undefined}
       open={!!point}
       onClose={onClose}
       anchor={anchor}
@@ -472,6 +529,9 @@ function modalFor(target: EventTarget | null): RefObject<HTMLDivElement | null> 
   return holding.find((modal) => holding.every((other) => other === modal || !modal.current?.contains(other.current))) ?? openModals.at(-1);
 }
 
+const MODAL_INITIAL_FOCUS =
+  '[autofocus]:not(:disabled), input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="file"], [type="range"], [type="button"], [type="submit"], [type="reset"], :disabled), textarea:not(:disabled), select:not(:disabled)';
+
 /** Focus, Esc and Tab handling for a modal panel, nested modals included. */
 export function useModal(open: boolean, onClose: () => void) {
   const panel = useRef<HTMLDivElement>(null);
@@ -483,15 +543,17 @@ export function useModal(open: boolean, onClose: () => void) {
     if (!open) return;
     openModals.push(panel);
     const previous = document.activeElement as HTMLElement | null;
-    // Content that focused its own field on mount keeps it.
+    // Content that focused its own field on mount keeps it. Otherwise focus an
+    // explicit target or text/select field, falling back to the modal container
+    // itself so info/media dialogs never highlight an arbitrary button on open.
     if (!panel.current?.contains(document.activeElement)) {
       const target = panel.current?.querySelector<HTMLElement>("[data-modal-initial-focus]")
-        ?? panel.current?.querySelector<HTMLElement>("[autofocus], input, textarea, select, button:not(.ui-dialog-close)");
-      (target ?? panel.current)?.focus();
+        ?? panel.current?.querySelector<HTMLElement>(MODAL_INITIAL_FOCUS);
+      (target ?? panel.current)?.focus({ preventScroll: true });
     }
     const onKey = (event: KeyboardEvent) => {
       if (modalFor(event.target) !== panel) return;
-      if (event.key === "Escape" && !isComposing(event)) {
+      if (event.key === "Escape" && !event.defaultPrevented && !isComposing(event)) {
         // Handled here, so a page's own Escape listener doesn't close it too.
         event.stopPropagation();
         close.current();
@@ -499,7 +561,7 @@ export function useModal(open: boolean, onClose: () => void) {
       if (event.key !== "Tab" || !panel.current) return;
       const focusable = [
         ...panel.current.querySelectorAll<HTMLElement>(
-          "button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])",
+          "button, [href], input, select, textarea, summary, [tabindex]:not([tabindex='-1'])",
         ),
       ].filter((el) => !el.hasAttribute("disabled") && el.getAttribute("tabindex") !== "-1" && !el.closest("[hidden]"));
       const first = focusable[0],
@@ -525,11 +587,22 @@ export function useModal(open: boolean, onClose: () => void) {
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
-      openModals.splice(openModals.indexOf(panel), 1);
-      previous?.focus();
+      const index = openModals.indexOf(panel);
+      if (index >= 0) openModals.splice(index, 1);
+      const top = openModals.at(-1)?.current;
+      if (previous?.isConnected && (!top || top.contains(previous))) previous.focus();
+      else top?.focus();
     };
   }, [open]);
   return panel;
+}
+
+/** Previous/next item navigation in a Dialog's header, with ArrowLeft / ArrowRight shortcuts. */
+export interface DialogNav {
+  index: number;
+  total: number;
+  onPrev?: () => void;
+  onNext?: () => void;
 }
 
 /** A centered modal. Closes on Esc, the close button, or a click on the backdrop. */
@@ -541,7 +614,9 @@ export function Dialog({
   footer,
   size = "md",
   media,
+  nav,
   className,
+  backdropClassName,
   children,
 }: {
   open: boolean;
@@ -552,21 +627,45 @@ export function Dialog({
   size?: "sm" | "md" | "lg";
   /** Art across the top, above the title, such as a new game type's picture. */
   media?: ReactNode;
+  nav?: DialogNav;
   className?: string;
+  /** Extra class on the backdrop, e.g. `ui-backdrop-viewer` to stack media viewers above Windows window controls. */
+  backdropClassName?: string;
   children?: ReactNode;
 }) {
   const panel = useModal(open, onClose);
   const id = useId();
+  const hasNav = Boolean(nav && nav.total > 1);
+  const onPrev = nav?.onPrev;
+  const onNext = nav?.onNext;
+  useEffect(() => {
+    if (!open || !hasNav) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (["INPUT", "TEXTAREA", "SELECT", "AUDIO", "VIDEO"].includes(target.tagName) || target.isContentEditable)) return;
+      if (event.key === "ArrowLeft" && onPrev) {
+        event.preventDefault();
+        onPrev();
+      } else if (event.key === "ArrowRight" && onNext) {
+        event.preventDefault();
+        onNext();
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [open, hasNav, onPrev, onNext]);
   if (!open) return null;
   return createPortal(
     <div
-      className="ui-backdrop"
+      className={`ui-backdrop${backdropClassName ? ` ${backdropClassName}` : ""}`}
       onPointerDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
     >
       <div
         ref={panel}
+        tabIndex={-1}
         className={`ui-dialog ui-dialog-${size}${className ? ` ${className}` : ""}`}
         role="dialog"
         aria-modal="true"
@@ -582,14 +681,29 @@ export function Dialog({
               <p className="ui-dialog-description">{description}</p>
             ) : null}
           </div>
-          <IconButton
-            size="sm"
-            label={t("common.close")}
-            className="ui-dialog-close"
-            onClick={onClose}
-          >
-            <X size="md" />
-          </IconButton>
+          <div className="ui-dialog-controls">
+            {hasNav && nav ? (
+              <>
+                <span className="ui-dialog-count" aria-live="polite">
+                  {nav.index + 1} / {nav.total}
+                </span>
+                <IconButton size="sm" label={t("common.previous")} disabled={!nav.onPrev} onClick={nav.onPrev}>
+                  <ChevronLeft size="sm" />
+                </IconButton>
+                <IconButton size="sm" label={t("common.next")} disabled={!nav.onNext} onClick={nav.onNext}>
+                  <ChevronRight size="sm" />
+                </IconButton>
+              </>
+            ) : null}
+            <IconButton
+              size="sm"
+              label={t("common.close")}
+              className="ui-dialog-close"
+              onClick={onClose}
+            >
+              <X size="md" />
+            </IconButton>
+          </div>
         </div>
         {children ? <div className="ui-dialog-body">{children}</div> : null}
         {footer ? <div className="ui-dialog-footer">{footer}</div> : null}
@@ -648,59 +762,75 @@ export function useConfirm(): [confirm: (request: ConfirmRequest) => Promise<boo
   return [confirm, dialog];
 }
 
-export interface Command {
-  id: string;
-  label: string;
-  /** The heading it lists under; commands keep their order within it. */
-  group: string;
+export interface Command extends SearchableCommand {
   icon?: ReactNode;
   shortcut?: string;
-  /** More words it matches, such as an English name. */
-  keywords?: string;
   run: () => void;
+}
+
+function HighlightedText({ text, ranges }: { text: string; ranges: readonly TextRange[] }) {
+  if (!ranges.length) return <>{text}</>;
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  for (const range of ranges) {
+    if (range.start > cursor) nodes.push(text.slice(cursor, range.start));
+    nodes.push(
+      <mark key={`${range.start}-${range.end}`} className="ui-command-match">
+        {text.slice(range.start, range.end)}
+      </mark>,
+    );
+    cursor = range.end;
+  }
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return <>{nodes}</>;
 }
 
 /**
  * The command menu: type to filter, arrows to move, Enter to run. Commands list
- * under their group's heading, in the order given.
+ * under their group's heading, ranked by match relevance while searching.
  */
 export function CommandMenu({
   open,
   onClose,
   commands,
   placeholder,
+  recentIds,
+  onSelect,
 }: {
   open: boolean;
   onClose: () => void;
   commands: readonly Command[];
   placeholder?: string;
+  recentIds?: readonly string[];
+  onSelect?: (command: Command) => void;
 }) {
   const panel = useModal(open, onClose);
   const id = useId();
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
+  const [activeId, setActiveId] = useState<string>();
   const list = useRef<HTMLDivElement>(null);
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const matching = needle
-      ? commands.filter((command) => `${command.label} ${command.group} ${command.keywords ?? ""}`.toLowerCase().includes(needle))
-      : commands;
-    // Grouped in the order the groups first appear, so the list reads top to bottom.
-    const groups = [...new Set(matching.map((command) => command.group))];
-    return groups.flatMap((group) => matching.filter((command) => command.group === group));
-  }, [commands, query]);
+  const filtered = useMemo(
+    () => rankCommands(commands, query, { recentIds, recentGroup: t("commandMenu.recent") }),
+    [commands, query, recentIds],
+  );
+  const active = useMemo(() => {
+    if (!filtered.length) return 0;
+    if (!activeId) return 0;
+    const found = filtered.findIndex((item) => item.command.id === activeId);
+    return found >= 0 ? found : 0;
+  }, [filtered, activeId]);
   useEffect(() => {
-    if (!open) return;
+    if (open) return;
     setQuery("");
-    setActive(0);
+    setActiveId(undefined);
   }, [open]);
-  useEffect(() => setActive(0), [query]);
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: "nearest" });
   }, [active]);
   if (!open) return null;
   const run = (command?: Command) => {
     if (!command) return;
+    onSelect?.(command);
     onClose();
     command.run();
   };
@@ -712,7 +842,7 @@ export function CommandMenu({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div ref={panel} className="ui-command" role="dialog" aria-modal="true" aria-label={t("commandMenu.label")}>
+      <div ref={panel} tabIndex={-1} className="ui-command" role="dialog" aria-modal="true" aria-label={t("commandMenu.label")}>
         <div className="ui-command-input">
           <Search size="md" aria-hidden="true" />
           <input
@@ -724,17 +854,20 @@ export function CommandMenu({
             aria-controls={`${id}-list`}
             aria-activedescendant={filtered[active] ? option(active) : undefined}
             aria-autocomplete="list"
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActiveId(undefined);
+            }}
             onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
+              if (event.key === "ArrowDown" && filtered.length) {
                 event.preventDefault();
-                setActive((index) => Math.min(filtered.length - 1, index + 1));
-              } else if (event.key === "ArrowUp") {
+                setActiveId(filtered[(active + 1) % filtered.length]?.command.id);
+              } else if (event.key === "ArrowUp" && filtered.length) {
                 event.preventDefault();
-                setActive((index) => Math.max(0, index - 1));
+                setActiveId(filtered[(active - 1 + filtered.length) % filtered.length]?.command.id);
               } else if (event.key === "Enter" && !isComposing(event)) {
                 event.preventDefault();
-                run(filtered[active]);
+                run(filtered[active]?.command);
               } else if (event.key === "Escape" && !isComposing(event)) {
                 // Closes the menu before Escape reaches a dialog beneath that
                 // listens for it on the document or window.
@@ -747,24 +880,36 @@ export function CommandMenu({
           <Kbd>Esc</Kbd>
         </div>
         <div ref={list} id={`${id}-list`} className="ui-command-list" role="listbox" aria-label={t("commandMenu.label")}>
-          {filtered.length ? filtered.map((command, index) => (
-            <Fragment key={command.id}>
-              {command.group !== filtered[index - 1]?.group ? <div className="ui-command-heading" role="presentation">{command.group}</div> : null}
-              <div
-                id={option(index)}
-                data-index={index}
-                role="option"
-                aria-selected={index === active}
-                className={`ui-command-item${index === active ? " is-active" : ""}`}
-                onPointerMove={() => setActive(index)}
-                onClick={() => run(command)}
-              >
-                <span className="ui-command-icon" aria-hidden="true">{command.icon}</span>
-                <span className="ui-command-label">{command.label}</span>
-                {command.shortcut ? <kbd>{command.shortcut}</kbd> : null}
-              </div>
-            </Fragment>
-          )) : <p className="ui-command-empty">{t("commandMenu.empty", { query: query.trim() })}</p>}
+          {filtered.length ? filtered.map((entry, index) => {
+            const { command, group, labelRanges, subtitleRanges } = entry;
+            return (
+              <Fragment key={command.id}>
+                {group !== filtered[index - 1]?.group ? <div className="ui-command-heading" role="presentation">{group}</div> : null}
+                <div
+                  id={option(index)}
+                  data-index={index}
+                  role="option"
+                  aria-selected={index === active}
+                  className={`ui-command-item${index === active ? " is-active" : ""}`}
+                  onPointerMove={() => setActiveId(command.id)}
+                  onClick={() => run(command)}
+                >
+                  <span className="ui-command-icon" aria-hidden="true">{command.icon}</span>
+                  <span className="ui-command-text">
+                    <span className="ui-command-label">
+                      <HighlightedText text={command.label} ranges={labelRanges} />
+                    </span>
+                    {command.subtitle ? (
+                      <span className="ui-command-subtitle">
+                        <HighlightedText text={command.subtitle} ranges={subtitleRanges} />
+                      </span>
+                    ) : null}
+                  </span>
+                  {command.shortcut ? <kbd>{command.shortcut}</kbd> : null}
+                </div>
+              </Fragment>
+            );
+          }) : <p className="ui-command-empty">{t("commandMenu.empty", { query: query.trim() })}</p>}
         </div>
       </div>
     </div>,
@@ -798,6 +943,7 @@ export function Sheet({
     >
       <div
         ref={panel}
+        tabIndex={-1}
         className="ui-sheet"
         role="dialog"
         aria-modal="true"
@@ -830,51 +976,177 @@ interface ToastItem {
   id: number;
   title: ReactNode;
   description?: ReactNode;
-  tone?: "default" | "success" | "danger";
+  tone?: "default" | "info" | "success" | "danger";
   action?: { label: string; onClick: () => void };
+  leaving?: boolean;
 }
-const ToastContext = createContext<(toast: Omit<ToastItem, "id">) => void>(
+const ToastContext = createContext<(toast: Omit<ToastItem, "id" | "leaving">) => void>(
   () => {},
 );
+
+const TOAST_EXIT_MS = 160;
+const TOAST_ICONS = {
+  success: CircleCheck,
+  danger: DangerCircle,
+  info: InfoCircle,
+} as const;
 
 /** Holds the toast stack; `useToast()` returns the function that shows one. */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const next = useRef(0);
-  const show = useCallback((toast: Omit<ToastItem, "id">) => {
-    const id = (next.current += 1);
-    setToasts((list) => [...list.slice(-2), { ...toast, id }]);
-    window.setTimeout(
-      () => setToasts((list) => list.filter((item) => item.id !== id)),
-      4000,
+  const hovered = useRef(false);
+  const focused = useRef(false);
+  const timers = useRef(
+    new Map<number, { timer?: number; exit?: number; remaining: number; startedAt: number }>(),
+  );
+
+  const isPaused = () => hovered.current || focused.current;
+
+  const clearEntry = (id: number) => {
+    const entry = timers.current.get(id);
+    if (!entry) return;
+    if (entry.timer !== undefined) window.clearTimeout(entry.timer);
+    if (entry.exit !== undefined) window.clearTimeout(entry.exit);
+    timers.current.delete(id);
+  };
+
+  const dismiss = useCallback((id: number) => {
+    const entry = timers.current.get(id);
+    if (entry?.exit !== undefined) return;
+    if (entry?.timer !== undefined) window.clearTimeout(entry.timer);
+    setToasts((list) =>
+      list.map((item) => (item.id === id ? { ...item, leaving: true } : item)),
     );
+    const exit = window.setTimeout(() => {
+      timers.current.delete(id);
+      if (timers.current.size === 0) {
+        hovered.current = false;
+        focused.current = false;
+      }
+      setToasts((list) => list.filter((item) => item.id !== id));
+    }, TOAST_EXIT_MS);
+    timers.current.set(id, { exit, remaining: 0, startedAt: 0 });
   }, []);
+
+  const schedule = useCallback(
+    (id: number, remaining: number) => {
+      const timer = isPaused()
+        ? undefined
+        : window.setTimeout(() => dismiss(id), remaining);
+      timers.current.set(id, { timer, remaining, startedAt: Date.now() });
+    },
+    [dismiss],
+  );
+
+  const syncPause = useCallback(() => {
+    const pause = isPaused();
+    const now = Date.now();
+    for (const [id, entry] of timers.current) {
+      if (entry.exit !== undefined) continue;
+      if (pause && entry.timer !== undefined) {
+        window.clearTimeout(entry.timer);
+        timers.current.set(id, {
+          remaining: Math.max(0, entry.remaining - (now - entry.startedAt)),
+          startedAt: 0,
+        });
+      } else if (!pause && entry.timer === undefined) {
+        const timer = window.setTimeout(() => dismiss(id), entry.remaining);
+        timers.current.set(id, { timer, remaining: entry.remaining, startedAt: now });
+      }
+    }
+  }, [dismiss]);
+
+  useEffect(
+    () => () => {
+      for (const id of timers.current.keys()) clearEntry(id);
+    },
+    [],
+  );
+
+  const show = useCallback(
+    (toast: Omit<ToastItem, "id" | "leaving">) => {
+      const id = (next.current += 1);
+      const duration = toast.tone === "danger" || toast.action ? 5000 : 4000;
+      setToasts((list) => {
+        const active = list.filter((item) => !item.leaving);
+        const evicted = active.slice(0, Math.max(0, active.length - 2));
+        for (const item of evicted) clearEntry(item.id);
+        const evictedIds = new Set(evicted.map((item) => item.id));
+        return [...list.filter((item) => !evictedIds.has(item.id)), { ...toast, id }];
+      });
+      schedule(id, duration);
+    },
+    [schedule],
+  );
+
   return (
     <ToastContext.Provider value={show}>
       {children}
       {createPortal(
-        <ol className="ui-toasts" aria-live="polite">
-          {toasts.map((toast) => (
-            <li
-              key={toast.id}
-              className={`ui-toast ui-toast-${toast.tone ?? "default"}`}
-              role="status"
-            >
-              <div className="ui-toast-text">
-                <strong>{toast.title}</strong>
-                {toast.description ? <span>{toast.description}</span> : null}
-              </div>
-              {toast.action ? (
-                <button
-                  type="button"
-                  className="ui-toast-action"
-                  onClick={toast.action.onClick}
-                >
-                  {toast.action.label}
-                </button>
-              ) : null}
-            </li>
-          ))}
+        <ol
+          className="ui-toasts"
+          aria-live="polite"
+          onPointerEnter={() => {
+            hovered.current = true;
+            syncPause();
+          }}
+          onPointerLeave={() => {
+            hovered.current = false;
+            syncPause();
+          }}
+          onFocus={() => {
+            focused.current = true;
+            syncPause();
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              focused.current = false;
+              syncPause();
+            }
+          }}
+        >
+          {toasts.map((toast) => {
+            const tone = toast.tone ?? "default";
+            const Icon = tone === "default" ? undefined : TOAST_ICONS[tone];
+            return (
+              <li
+                key={toast.id}
+                className={`ui-toast ui-toast-${tone}${toast.leaving ? " is-leaving" : ""}`}
+                role={tone === "danger" ? "alert" : "status"}
+                aria-atomic="true"
+                onClick={(event) => {
+                  if ((event.target as Element).closest("button, a")) return;
+                  if (window.getSelection()?.toString()) return;
+                  dismiss(toast.id);
+                }}
+              >
+                {Icon ? (
+                  <span className="ui-toast-icon" aria-hidden="true">
+                    <Icon size="md" />
+                  </span>
+                ) : null}
+                <div className="ui-toast-text">
+                  <p className="ui-toast-title">{toast.title}</p>
+                  {toast.description ? (
+                    <p className="ui-toast-description">{toast.description}</p>
+                  ) : null}
+                </div>
+                {toast.action ? (
+                  <button
+                    type="button"
+                    className="ui-toast-action"
+                    onClick={() => {
+                      toast.action?.onClick();
+                      dismiss(toast.id);
+                    }}
+                  >
+                    {toast.action.label}
+                  </button>
+                ) : null}
+              </li>
+            );
+          })}
         </ol>,
         document.body,
       )}

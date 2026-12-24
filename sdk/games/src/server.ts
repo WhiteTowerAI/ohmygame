@@ -14,13 +14,14 @@ const databaseUrl = process.env.GAME_DATA_DATABASE_URL;
 const cloudApiUrl = process.env.OHMYGAME_CLOUD_API_URL;
 if (databaseUrl && !cloudApiUrl)
   throw new Error("Set OHMYGAME_CLOUD_API_URL so cloud saves serve only games published to OhMyGame.");
+const allowGame = cloudApiUrl ? publishedGameCheck(cloudApiUrl) : undefined;
 let gameData;
 if (databaseUrl) {
   const store = new PostgresGameDataStore({ connection: databaseUrl });
   await store.migrate();
   gameData = {
     store,
-    allowGame: publishedGameCheck(cloudApiUrl!),
+    allowGame: allowGame!,
     adminToken: process.env.GAME_DATA_ADMIN_TOKEN || undefined,
   };
 }
@@ -45,6 +46,7 @@ const service = createMultiplayerServer({
     clientIpHeader: process.env.MULTIPLAYER_CLIENT_IP_HEADER?.trim() || undefined,
     trustProxyHops: process.env.MULTIPLAYER_TRUST_PROXY_HOPS ? Number(process.env.MULTIPLAYER_TRUST_PROXY_HOPS) : undefined,
   },
+  ...(allowGame ? { allowGame } : {}),
   ...(gameData ? { gameData } : {}),
   ...(registration ? { registration } : {}),
 });

@@ -1,23 +1,22 @@
 // Drives Claude Code for a chat (H9): one long-lived `claude -p` per chat speaking stream-json on stdin and
 // stdout. Its permission requests come to us as `can_use_tool` control requests and become questions in the
-// chat. It runs in the project in `acceptEdits` mode with `omg` allowed, so the person is asked about other
-// commands by Claude Code and about spending and publishing by the engine. The person's own Claude Code
-// settings, sign-in and Skills apply.
-import { killProgram, spawnProgram, type Message, readRecords } from "../core/process.ts";
+// chat. It runs in the project in the chat's permission mode (`auto` by default) with `omg` allowed, while
+// publishing still asks in the engine. The person's own Claude Code settings, sign-in and Skills apply.
+import { envValue, killProcessTree, spawnProgram, type Message, readRecords } from "../core/process.ts";
 import { type McpForAgent, mcpServersObject, mcpVariables } from "../mcp/module.ts";
 import { gatewayAccess, isOwnModel, ownModels, relayModel } from "../gateway/module.ts";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { stageSkills } from "../skills/library.ts";
-import type { ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, type DriverSink, findProgram, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
-import { relativePath } from "../core/relative.ts";
+import { readSkill, sameSkillFolder, stageSkills } from "../skills/library.ts";
+import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatHelperMeta, type ChatHelperStep, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
+import { type AgentDriver, type AgentLimit, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, agentQuestions, chatApprovalInstructions, diagnosticTail, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
+import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
+import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
-const INSTRUCTIONS =
-  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the `omg` command for OhMyGame (generating images and sounds, playtesting with `omg play`; see `omg help`). Run the OhMyGame commands that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask. Each `omg` command run on its own (no `cd`, `&&`, `;`, pipes or loops around it) runs without the person approving it; every other shell command waits for their approval, so edit files with your edit tools rather than sed or scripts, and use `omg` for pictures: `omg gen image` (several at once: run each with `--wait 0`, then `omg job wait <id> <id>…`), `omg image cutout <file> --trim --max-size 256` (transparent, cropped and smaller).";
+const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the \`omg\` command for OhMyGame (generating images and sounds, playtesting with \`omg play\`, browsing real websites or showing pages with \`omg browser\`; see \`omg help\`). ${chatApprovalInstructions("cli")} Each \`omg\` command run on its own (no \`cd\`, \`&&\`, \`;\`, pipes or loops around it) runs without the person approving it; every other shell command waits for their approval, so edit files with your edit tools rather than sed or scripts, and use \`omg\` for pictures: \`omg gen image\` (several at once: run each with \`--wait 0\`, then \`omg job wait <id> <id>…\`).`;
 /** How long `omg` waits before it hands back a job id: under the two minutes Claude Code gives a command,
  * so a generation answers in one command rather than a round of `omg job wait`. */
 const COMMAND_WAIT_S = 110;
@@ -28,8 +27,26 @@ export interface ClaudeOptions {
   command?: string[];
 }
 
-/** Where Claude Code is: `OMG_CLAUDE`, the PATH, or where its installers put it. */
-export const claudePath = (env: NodeJS.ProcessEnv = process.env) => findProgram("claude", env.OMG_CLAUDE, [path.join(os.homedir(), ".claude/local")], env);
+/** Where Claude Code is: `OMG_CLAUDE`, the PATH, common installers, or Claude Desktop's bundled versions. */
+export function claudePath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string {
+  return findProgram(
+    "claude",
+    envValue(env, "OMG_CLAUDE", platform),
+    () => {
+      const home = homeDir(env, platform);
+      const appData = platform === "win32" ? envValue(env, "APPDATA", platform) : undefined;
+      const desktopRoot =
+        platform === "darwin"
+          ? path.join(home, "Library/Application Support/Claude/claude-code")
+          : appData
+            ? path.join(appData, "Claude/claude-code")
+            : "";
+      return [path.join(home, ".claude/local"), ...(desktopRoot ? versionedSubdirs(desktopRoot) : [])];
+    },
+    env,
+    platform,
+  );
+}
 
 /** One line a person reads for a tool call, e.g. "Ran omg play" or "Edited game.js". */
 export function describeTool(name: string, input: Message, cwd: string): string {
@@ -59,8 +76,15 @@ export function describeTool(name: string, input: Message, cwd: string): string 
     case "TodoWrite":
       return "Updated its to-do list";
     case "Task":
-    case "Agent":
-      return `Asked a helper: ${line(input.description, 60)}`;
+    case "Agent": {
+      const target = [input.description, input.prompt, input.subagent_type].find((v): v is string => typeof v === "string" && v.trim().length > 0);
+      const isBackground = input.run_in_background === true;
+      return target
+        ? `${isBackground ? "Started a helper" : "Asked a helper"}: ${line(target, 60)}`
+        : isBackground
+          ? "Started a helper"
+          : "Asked a helper";
+    }
     default: {
       const mcp = mcpName(name);
       return mcp ? (mcp.server === "ohmygame" ? `Used OhMyGame: ${mcp.name}` : `Used ${mcp.server} ${mcp.name}`) : `Used ${name}`;
@@ -81,7 +105,7 @@ export function toolStep(name: string, input: Message, cwd: string): ChatStep {
   const step = (action: ChatStep["action"], target?: string): ChatStep => (target ? { action, target } : { action });
   switch (name) {
     case "Bash":
-      return step("command", text(input.command));
+      return shellStep(typeof input.command === "string" ? input.command : "");
     case "Write":
       return step("write", file(input.file_path));
     case "Edit":
@@ -101,11 +125,16 @@ export function toolStep(name: string, input: Message, cwd: string): ChatStep {
     case "TodoWrite":
       return step("todo");
     case "Task":
-    case "Agent":
-      return step("helper", text(input.description));
+    case "Agent": {
+      const target = text(input.description) ?? text(input.prompt) ?? text(input.subagent_type);
+      const role = text(input.subagent_type)?.slice(0, 80);
+      const isBackground = input.run_in_background === true;
+      const helper: ChatHelperMeta = { mode: isBackground ? "launch" : "tracked", ...(role ? { role } : {}) };
+      return { action: "helper", ...(isBackground ? { name: "start" } : {}), ...(target ? { target } : {}), helper };
+    }
     default: {
       const mcp = mcpName(name);
-      return mcp ? { action: "mcp", server: mcp.server, name: mcp.name } : { action: "other", name };
+      return mcp ? mcpStep(mcp.server, mcp.name, input) : { action: "other", name };
     }
   }
 }
@@ -139,12 +168,30 @@ function resultText(content: unknown): string {
   return text.trim();
 }
 
+/** Maps OhMyGame's unified permission mode to Claude Code's native `--permission-mode` / `set_permission_mode`. */
+function claudePermissionMode(mode: ChatPermissionMode): string {
+  switch (mode) {
+    case "ask":
+      return "manual";
+    case "accept-edits":
+      return "acceptEdits";
+    case "auto":
+      return "auto";
+    case "bypass":
+      return "bypassPermissions";
+  }
+}
+
 /** The arguments every `claude -p` we run takes: stream-json both ways, permission requests to us. */
 const STREAM_ARGS = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-prompt-tool", "stdio"];
 
-/** A chat reports its own client name. Keep the tool list Claude Code normally gives its headless sessions. */
+/**
+ * A chat reports its own client name. Keep the tool list Claude Code normally gives its headless sessions. Not
+ * CLAUDECODE, which an engine started from a Claude Code session inherits: Claude Code refuses to start inside one.
+ */
 function claudeClientEnvironment(identifyAsOhMyGame = false): NodeJS.ProcessEnv {
   return {
+    CLAUDECODE: undefined,
     CLAUDE_CODE_ENTRYPOINT: identifyAsOhMyGame ? "ohmygame" : undefined,
     CLAUDE_CODE_DISABLE_ARTIFACT: identifyAsOhMyGame ? "1" : undefined,
   };
@@ -166,12 +213,21 @@ const SKILLS_PLUGIN = "ohmygame";
  * of the chat's own (`--plugin-dir`), whose folder is a working directory too, so reading a Skill's files is no
  * request to reach outside the project. A Skill the project's .claude/skills has of the same name stays out.
  */
-function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills">): string[] {
+function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills" | "env">): string[] {
   const skills = start.skills;
   if (!skills?.folders.length) return [];
+  const effectiveEnv = { ...process.env, ...start.env };
   const own = path.join(start.cwd, ".claude", "skills");
+  const claudeHome = effectiveEnv.CLAUDE_CONFIG_DIR || path.join(homeDir(effectiveEnv), ".claude");
+  const userSkills = path.join(claudeHome, "skills");
   const staged = stageSkills(
-    skills.folders.filter((folder) => !existsSync(path.join(own, path.basename(folder), "SKILL.md"))),
+    skills.folders.filter((folder) => {
+      const name = path.basename(folder);
+      if (readSkill(path.join(own, name)) !== undefined) return false;
+      // Skip staging an exact duplicate of an up-to-date user-level Skill (e.g. `omg setup claude`).
+      if (sameSkillFolder(folder, path.join(userSkills, name))) return false;
+      return true;
+    }),
     path.join(skills.staging, "skills"),
   );
   if (!staged.length) return [];
@@ -187,23 +243,32 @@ function skillsPlugin(start: Pick<StartOptions, "cwd" | "skills">): string[] {
  */
 const CLAUDE_BUILT_INS = new Set(["compact", "context", "usage", "init", "code-review", "simplify", "verify", "goal"]);
 
-/** Claude Code's models, from its answer to `initialize`: no model request is made. */
+/** Claude Code's models, from its answer to `initialize` (falling back to `list_models` when empty): no model request is made. */
 async function listModels(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatModel[]> {
-  const listed: Message[] = (await initialize(program, first, start)).models ?? [];
+  const init = await initialize(program, first, start, "models");
+  const listed: Message[] = init.models ?? [];
+  const disabledReason = typeof init.fast_mode_disabled_reason === "string" ? init.fast_mode_disabled_reason : undefined;
+  // Headless Claude Code reports `sdk_opt_in_required` until the client opts in via flag settings; other reasons (e.g. org policy) mean fast mode is unavailable.
+  const fastAllowed = !disabledReason || disabledReason === "sdk_opt_in_required";
+  const fastOn = init.fast_mode_state === "on";
   return listed
     .filter((model) => typeof model.value === "string" && typeof model.displayName === "string")
-    .map((model) => ({
-      id: model.value,
-      title: model.displayName,
-      ...(typeof model.description === "string" ? { description: model.description } : {}),
-      ...(model.value === "default" ? { default: true } : {}),
-      ...effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels),
-    }));
+    .map((model) => {
+      const hasFast = fastAllowed && model.supportsFastMode === true;
+      return {
+        id: model.value,
+        title: model.displayName,
+        ...(typeof model.description === "string" ? { description: model.description } : {}),
+        ...(model.value === "default" ? { default: true } : {}),
+        ...effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels),
+        ...(hasFast ? { speeds: [{ id: "fast", label: "Fast" }], ...(fastOn ? { defaultSpeed: "fast" } : {}) } : {}),
+      };
+    });
 }
 
 /** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
 async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
-  const listed: Message[] = (await initialize(program, first, start)).commands ?? [];
+  const listed: Message[] = (await initialize(program, first, start, "commands")).commands ?? [];
   return listed
     .filter((command) => typeof command.name === "string" && command.name && (!command.builtin || CLAUDE_BUILT_INS.has(command.name)))
     .map((command) => {
@@ -213,35 +278,85 @@ async function listCommands(program: string, first: string[], start: Omit<StartO
 }
 
 /**
- * Claude Code's answer to `initialize` on a short-lived process: no model request is made. With `usage`, also its
- * answer to `get_usage` (the account's plan windows), or none when it couldn't say.
+ * Claude Code's answer to `initialize` on a short-lived process: no model request is made. When `need === "models"`
+ * and `initialize` returns an empty model list, falls back to `list_models` (#1087). With `need === "usage"`, also
+ * requests `get_usage` (the account's plan windows).
  */
-function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, usage = false): Promise<Message> {
+function initialize(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">, need: "models" | "commands" | "usage"): Promise<Message> {
   return new Promise((resolve, reject) => {
-    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], { cwd: start.cwd, env: { ...process.env, ...start.env, ...claudeClientEnvironment() }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawnProgram(program, [...first, ...STREAM_ARGS, ...skillsPlugin(start)], {
+      cwd: start.cwd,
+      env: { ...process.env, ...start.env, ...claudeClientEnvironment() },
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: process.platform !== "win32",
+    });
     let stderr = "";
     let done = false;
+    let exitDrain: NodeJS.Timeout | undefined;
     const finish = (error?: Error, answer?: Message) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      void killProgram(child).finally(() => (error ? reject(error) : resolve(answer!)));
+      clearTimeout(exitDrain);
+      child.stdin?.end();
+      void killProcessTree(child, { graceMs: 1_500 }).finally(() => (error ? reject(error) : resolve(answer!)));
     };
     let listed: Message | undefined;
-    const timer = setTimeout(() => (listed ? finish(undefined, listed) : finish(new Error("Claude Code didn't list its models in time."))), MODELS_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      const said = diagnosticTail(stderr, 2);
+      const base = listed && need === "usage" ? "Claude Code didn't read usage limits in time" : "Claude Code didn't list its models in time";
+      finish(new Error(`${base}${said ? `: ${said}` : "."}`));
+    }, MODELS_TIMEOUT_MS);
+    timer.unref();
     child.once("error", (cause) => finish(new Error(couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"))));
     child.stdin!.on("error", () => {});
-    child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-1_000)));
-    child.once("exit", (code) => finish(new Error(`Claude Code quit (${code}) before listing its models${stderr.trim() ? `: ${stderr.trim().split("\n").at(-1)}` : "."}`)));
+    child.stderr!.on("data", (chunk: Buffer) => (stderr = (stderr + chunk.toString()).slice(-2_000)));
+    const onClosed = (code: number | null) => {
+      const said = diagnosticTail(stderr, 2);
+      finish(new Error(`Claude Code quit (${code}) before listing its models${said ? `: ${said}` : "."}`));
+    };
+    child.once("close", onClosed);
+    child.once("exit", (code) => {
+      if (done) return;
+      exitDrain = setTimeout(() => onClosed(code), 250);
+      exitDrain.unref();
+    });
     readRecords(child.stdout!, (message) => {
       if (message.type !== "control_response") return;
-      if (message.response?.request_id === "usage" && listed) return finish(undefined, { ...listed, ...(message.response.subtype === "success" ? { usage: message.response.response ?? {} } : {}) });
-      if (message.response?.request_id !== "models") return;
+      const requestId = message.response?.request_id;
+      if (requestId === "usage" && listed) {
+        if (message.response.subtype !== "success") {
+          return finish(new Error(String(message.response.error ?? "Claude Code couldn't read usage limits.")));
+        }
+        return finish(undefined, { ...listed, usage: message.response.response ?? {} });
+      }
+      if (requestId === "list_models" && listed) {
+        if (message.response.subtype !== "success") {
+          const reason = String(message.response.error ?? "");
+          if (/unknown|unsupported|unrecognized|not found/i.test(reason)) return finish(undefined, listed);
+          return finish(new Error(reason || "Claude Code couldn't list its models."));
+        }
+        const answer: Message = message.response.response ?? {};
+        return finish(undefined, { ...listed, models: Array.isArray(answer.models) ? answer.models : listed.models });
+      }
+      if (requestId !== "models") return;
       if (message.response.subtype !== "success") return finish(new Error(String(message.response.error ?? "Claude Code couldn't list its models.")));
       const answer: Message = message.response.response ?? {};
-      listed = { models: Array.isArray(answer.models) ? answer.models : [], commands: Array.isArray(answer.commands) ? answer.commands : [] };
-      if (!usage) return finish(undefined, listed);
-      child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
+      listed = {
+        models: Array.isArray(answer.models) ? answer.models : [],
+        commands: Array.isArray(answer.commands) ? answer.commands : [],
+        ...(typeof answer.fast_mode_state === "string" ? { fast_mode_state: answer.fast_mode_state } : {}),
+        ...(typeof answer.fast_mode_disabled_reason === "string" ? { fast_mode_disabled_reason: answer.fast_mode_disabled_reason } : {}),
+      };
+      if (need === "models" && !listed.models.length) {
+        child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "list_models", request: { subtype: "list_models" } })}\n`);
+        return;
+      }
+      if (need === "usage") {
+        child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "usage", request: { subtype: "get_usage" } })}\n`);
+        return;
+      }
+      return finish(undefined, listed);
     });
     child.stdin!.write(`${JSON.stringify({ type: "control_request", request_id: "models", request: { subtype: "initialize" } })}\n`);
   });
@@ -262,11 +377,53 @@ export function withGateway(env: NodeJS.ProcessEnv, model: string | undefined): 
   return { ...rest, ANTHROPIC_BASE_URL: access.url, ANTHROPIC_AUTH_TOKEN: access.token, ANTHROPIC_DEFAULT_OPUS_MODEL: id, ANTHROPIC_DEFAULT_SONNET_MODEL: id, ANTHROPIC_DEFAULT_HAIKU_MODEL: id, ANTHROPIC_SMALL_FAST_MODEL: id };
 }
 
+const truthyFlag = (value: string | undefined) => /^(?:1|true)$/i.test(value?.trim() ?? "");
+
+function readClaudeSettings(file: string): { env?: Record<string, string>; apiKeyHelper?: string } {
+  try {
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { env?: unknown; apiKeyHelper?: unknown };
+    const env: Record<string, string> = {};
+    if (parsed.env && typeof parsed.env === "object" && !Array.isArray(parsed.env)) {
+      for (const [key, value] of Object.entries(parsed.env as Record<string, unknown>)) {
+        if (typeof value === "string") env[key] = value;
+      }
+    }
+    const apiKeyHelper = typeof parsed.apiKeyHelper === "string" && parsed.apiKeyHelper.trim() ? parsed.apiKeyHelper.trim() : undefined;
+    return { env, ...(apiKeyHelper ? { apiKeyHelper } : {}) };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Checks whether Claude Code is configured to authenticate without `claude auth login`:
+ * `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `apiKeyHelper`, or Bedrock/Vertex/Foundry flags
+ * in `process.env` or `<configDir>/settings(.local).json`.
+ */
+export function claudeCustomAuth(
+  configDir: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): { signedIn: true; detail: string } | undefined {
+  const base = configDir ? readClaudeSettings(path.join(configDir, "settings.json")) : {};
+  const local = configDir ? readClaudeSettings(path.join(configDir, "settings.local.json")) : {};
+  const merged: Record<string, string | undefined> = { ...base.env, ...local.env };
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  if (truthyFlag(merged.CLAUDE_CODE_USE_BEDROCK)) return { signedIn: true, detail: "Bedrock" };
+  if (truthyFlag(merged.CLAUDE_CODE_USE_VERTEX)) return { signedIn: true, detail: "Vertex" };
+  if (truthyFlag(merged.CLAUDE_CODE_USE_FOUNDRY)) return { signedIn: true, detail: "Foundry" };
+  if (merged.ANTHROPIC_API_KEY?.trim() || merged.ANTHROPIC_AUTH_TOKEN?.trim()) return { signedIn: true, detail: "API key" };
+  if (local.apiKeyHelper || base.apiKeyHelper) return { signedIn: true, detail: "API key helper" };
+  return undefined;
+}
+
 /** From code.claude.com/docs/en/setup: the native installer. */
 export const CLAUDE_INSTALL: AgentInstall = {
   command: process.platform === "win32" ? "irm https://claude.ai/install.ps1 | iex" : "curl -fsSL https://claude.ai/install.sh | bash",
   url: "https://code.claude.com/docs/en/setup",
   signIn: "claude auth login",
+  update: "claude update",
 };
 
 /** A turn Claude Code ended because it isn't signed in, said as what to do here. */
@@ -285,12 +442,37 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
       const [program, ...first] = options.command ?? [claudePath()];
       return programVersion(program!, [...first, "--version"], { ...process.env, ...claudeClientEnvironment() });
     },
-    async signedIn() {
+    async auth() {
       const [program, ...first] = options.command ?? [claudePath()];
       const said = await programOutput(program!, [...first, "auth", "status"], { ...process.env, ...claudeClientEnvironment() });
       try {
-        const status = JSON.parse(said?.text.slice(said.text.indexOf("{"), said.text.lastIndexOf("}") + 1) ?? "") as { loggedIn?: unknown };
-        return typeof status.loggedIn === "boolean" ? status.loggedIn : undefined;
+        const status = JSON.parse(said?.text.slice(said.text.indexOf("{"), said.text.lastIndexOf("}") + 1) ?? "") as {
+          loggedIn?: unknown;
+          email?: unknown;
+          orgName?: unknown;
+          subscriptionType?: unknown;
+          authMethod?: unknown;
+        };
+        if (typeof status.loggedIn !== "boolean") return undefined;
+        if (!status.loggedIn) {
+          const configDir = process.env.CLAUDE_CONFIG_DIR ?? (options.command ? undefined : path.join(os.homedir(), ".claude"));
+          const env = options.command && !process.env.CLAUDE_CONFIG_DIR ? {} : process.env;
+          return claudeCustomAuth(configDir, env) ?? { signedIn: false };
+        }
+        const str = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+        const account = str(status.email) ?? str(status.orgName);
+        const sub = str(status.subscriptionType);
+        const rawMethod = str(status.authMethod);
+        const method =
+          rawMethod === "oauth_token"
+            ? "OAuth"
+            : rawMethod === "api_key" || rawMethod === "apiKey"
+              ? "API key"
+              : rawMethod && rawMethod !== "none"
+                ? rawMethod
+                : undefined;
+        const detail = sub ? sub[0]!.toUpperCase() + sub.slice(1) : method;
+        return { signedIn: true, ...(account ? { account } : {}), ...(detail ? { detail } : {}) };
       } catch {
         return undefined;
       }
@@ -306,7 +488,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     },
     async limits(start) {
       const [program, ...first] = options.command ?? [claudePath()];
-      return claudeUsageLimits((await initialize(program!, first, start, true)).usage?.rate_limits);
+      return claudeUsageLimits((await initialize(program!, first, start, "usage")).usage?.rate_limits);
     },
     answer(answer) {
       const [program, ...first] = options.command ?? [claudePath()];
@@ -321,6 +503,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
     start(start, sink) {
       const [program, ...first] = options.command ?? [claudePath()];
       const mcp = mcpVariables(start.mcp ?? []);
+      const permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
       const args = [
         ...first,
         "-p",
@@ -329,7 +512,8 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         "--verbose",
         "--include-partial-messages",
         "--permission-prompt-tool", "stdio",
-        "--permission-mode", "acceptEdits",
+        // Omit `--permission-mode` for `ask` so both newer (`manual`) and older (`default`) Claude CLIs start in ask mode.
+        ...(permission === "ask" ? [] : ["--permission-mode", claudePermissionMode(permission)]),
         "--allowedTools", "Bash(omg:*)", "Bash(ohmygame:*)",
         "--append-system-prompt", withInstructions(INSTRUCTIONS, start),
         // Going back: a new session from the old one, through the message `--resume-session-at` names.
@@ -339,7 +523,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
         ...mcpConfig(mcp.servers),
       ];
       const env = { ...process.env, ...start.env, ...mcp.env, ...claudeClientEnvironment(start.identifyAsOhMyGame), OMG_WAIT: String(COMMAND_WAIT_S) };
-      const child = spawnProgram(program!, args, { cwd: start.cwd, env: withGateway(env, start.model), stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnProgram(program!, args, { cwd: start.cwd, env: withGateway(env, start.model), stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
       return new ClaudeSession(child, program!, start, sink);
     },
   };
@@ -355,17 +539,31 @@ const QUESTION_TOOL = "AskUserQuestion";
 class ClaudeSession {
   readonly #process: AgentProcess;
   readonly #sink: DriverSink;
+  readonly #start: StartOptions;
   readonly #cwd: string;
   /** Titles of tool calls by id, to report them done. */
   readonly #tools = new Map<string, { title: string; step: ChatStep }>();
+  /** Active helper (`Task`/`Agent`) progress state keyed by parent `tool_use_id`. */
+  readonly #helpers = new Map<string, { title: string; step: ChatStep; steps: number; recent: ChatHelperStep[]; activeTools: Map<string, ChatHelperStep>; isBackground: boolean; taskTracked: boolean }>();
+  /** Maps Claude Code background `task_id` to its originating parent `tool_use_id`. */
+  readonly #taskToHelper = new Map<string, string>();
   /** Messages whose text was streamed. Their complete copy counts blocks differently (no thinking), so it is skipped whole. */
   readonly #streamed = new Set<string>();
+  /** Pending `"manual"` permission-mode probes, so `"manual"` can fall back to `"default"` before sending a turn. */
+  readonly #modeRequests = new Map<string, { mode: string; done: () => void }>();
+  /** Resolved ask mode for this process; flips to `"default"` once `"manual"` is rejected by an older Claude CLI. */
+  #askMode: "manual" | "default" = "manual";
+  #modeReady: Promise<void> | undefined;
+  #gone = false;
   #message = "";
   #model: string | undefined;
-  /** The permission mode it is in: it starts accepting edits; a turn in plan mode switches it. */
-  #mode: "plan" | "acceptEdits" = "acceptEdits";
+  #permission: ChatPermissionMode;
+  /** The permission mode Claude Code is currently in; a turn in plan mode switches it temporarily to `"plan"`. */
+  #mode: string;
   /** The effort level set on it; undefined: its own (it starts with no `--effort`, so clearing the overlay goes back there). */
   #effort: string | undefined;
+  /** The speed tier set on it (`"fast"`, `"standard"`, or undefined for its own). */
+  #speed: string | undefined;
   #busy = false;
   /** The session's cost so far (`costTotals`); undefined while it isn't known. */
   #costBefore: number | undefined;
@@ -374,43 +572,138 @@ class ClaudeSession {
   #sends = 0;
   /** The last request's prompt and reply, in tokens, and its model: how full the context is. */
   #request: { prompt: number; output: number; model?: string } = { prompt: 0, output: 0 };
+  /** Accumulated assistant text and verified written markdown plan path for `ExitPlanMode` calls that omit `input.plan`. */
+  #lastText = "";
+  #planFile: string | undefined;
+  readonly #pendingPlanWrites = new Map<string, string>();
+  /** Tasks created/updated via Claude Code's newer `TaskCreate`/`TaskUpdate` tools, committed once `tool_result` succeeds. */
+  readonly #tasks = new Map<string, { content: string; status: "pending" | "in_progress" | "completed" }>();
+  readonly #pendingTasks = new Map<string, { kind: "create" | "update"; input: Message }>();
+  #taskSeq = 0;
   /** This turn's API error was that it isn't signed in. */
   #signedOut = false;
+  #retries = 0;
+  #compactions = 0;
+  #compactingId: string | undefined;
+  #lastErrorStatus: number | undefined;
+  #lastErrorCode: string | undefined;
+  #lastErrorModel: string | undefined;
   #requests = 0;
 
   constructor(child: ChildProcess, program: string, start: StartOptions, sink: DriverSink) {
     this.#sink = sink;
+    this.#start = start;
     this.#cwd = start.cwd;
     this.#model = start.model;
+    this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
+    this.#mode = this.#permission === "ask" ? "" : claudePermissionMode(this.#permission);
     const from = start.fork?.session ?? start.resume;
     this.#costBefore = from === undefined ? 0 : costTotals.get(from);
-    this.#process = new AgentProcess(child, { title: "Claude Code", notRun: (cause) => couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"), record: (message) => this.#handle(message), exited: (why) => sink.exited(why) });
+    this.#process = new AgentProcess(child, {
+      title: "Claude Code",
+      notRun: (cause) => couldNotRun("Claude Code", program, cause, CLAUDE_INSTALL, "OMG_CLAUDE"),
+      record: (message) => this.#handle(message),
+      exited: (why) => {
+        this.#gone = true;
+        for (const pending of this.#modeRequests.values()) pending.done();
+        this.#modeRequests.clear();
+        sink.exited(why);
+      },
+    });
     this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
+    // Explicitly enforce Ask mode immediately after initialize so a user's global Claude defaultMode (e.g. auto/bypass) can't leak in.
+    if (this.#permission === "ask") this.#setMode(this.#claudeMode("ask"));
+  }
+
+  #claudeMode(mode: ChatPermissionMode): string {
+    return mode === "ask" ? this.#askMode : claudePermissionMode(mode);
   }
 
   send(message: UserMessage): void {
     this.#busy = true;
     this.#stopping = false;
     this.#sends++;
+    this.#request = { prompt: 0, output: 0 };
+    this.#lastText = "";
+    this.#planFile = undefined;
+    this.#retries = 0;
+    this.#lastErrorStatus = undefined;
+    this.#lastErrorCode = undefined;
+    this.#lastErrorModel = undefined;
+    this.#pendingPlanWrites.clear();
+    this.#pendingTasks.clear();
+    this.#helpers.clear();
+    this.#taskToHelper.clear();
     // Claude Code takes requests in order, so the turn runs on the new model.
     if (message.model && message.model !== this.#model) {
       this.#model = message.model;
       this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_model", model: relayModel(message.model) } });
     }
-    // Plan mode is Claude Code's own permission mode, for this turn; the next one goes back to accepting edits.
-    const mode = message.plan ? "plan" : "acceptEdits";
-    if (mode !== this.#mode) {
-      this.#mode = mode;
-      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode } });
-    }
-    // The effort is a flag setting of this process only, as `--effort` would be; null takes it off again.
+    if (message.permission) this.#permission = message.permission;
+    // Plan mode is Claude Code's own permission mode, for this turn; the next one restores the chat's permission mode.
+    this.#setMode(message.plan ? "plan" : this.#claudeMode(this.#permission));
+    // Effort and fast mode are flag settings of this process only; null clears each overlay back to Claude Code's own setting.
+    const flagSettings: Record<string, unknown> = {};
     if (message.effort !== this.#effort) {
       this.#effort = message.effort;
-      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: { effortLevel: message.effort ?? null } } });
+      flagSettings.effortLevel = message.effort ?? null;
+    }
+    if (message.speed !== this.#speed) {
+      this.#speed = message.speed;
+      flagSettings.fastMode = !isOwnModel(message.model ?? this.#start.model) ? (message.speed === "fast" ? true : message.speed === "standard" ? false : null) : null;
+    }
+    if (Object.keys(flagSettings).length) {
+      this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "apply_flag_settings", settings: flagSettings } });
     }
     const text = message.text + attachedNote(message, this.#cwd);
-    const pictures = message.images.map((file) => ({ type: "image", source: { type: "base64", media_type: imageType(file), data: readFileSync(file).toString("base64") } }));
-    this.#process.write({ type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } });
+    const pictures = message.images.map((file) => {
+      const bytes = readFileSync(file);
+      return { type: "image", source: { type: "base64", media_type: imageType(file, bytes), data: bytes.toString("base64") } };
+    });
+    const userRecord: Message = { type: "user", message: { role: "user", content: pictures.length ? [{ type: "text", text }, ...pictures] : text } };
+    if (this.#mode === "manual" && this.#modeReady) {
+      const wait = this.#modeReady;
+      void wait.then(() => {
+        if (this.#gone) return;
+        if (this.#stopping) {
+          this.#busy = false;
+          this.#stopping = false;
+          this.#sink.ended({ stopped: true });
+          return;
+        }
+        this.#process.write(userRecord);
+      });
+      return;
+    }
+    this.#process.write(userRecord);
+  }
+
+  setPermission(mode: ChatPermissionMode): void {
+    this.#permission = mode;
+    if (this.#mode !== "plan") this.#setMode(this.#claudeMode(mode));
+  }
+
+  #setMode(mode: string): void {
+    if (mode === this.#mode) return;
+    this.#mode = mode;
+    const id = this.#id();
+    if (mode === "manual") {
+      let resolve!: () => void;
+      const ready = new Promise<void>((r) => (resolve = r));
+      const finish = () => {
+        clearTimeout(timer);
+        if (this.#modeReady === ready) this.#modeReady = undefined;
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        this.#modeRequests.delete(id);
+        finish();
+      }, 5_000);
+      timer.unref();
+      this.#modeReady = ready;
+      this.#modeRequests.set(id, { mode, done: finish });
+    }
+    this.#process.write({ type: "control_request", request_id: id, request: { subtype: "set_permission_mode", mode } });
   }
 
   stop(): void {
@@ -427,23 +720,73 @@ class ClaudeSession {
     return `omg-${++this.#requests}`;
   }
 
+  #finishCompaction(status: "done" | "failed", create = false): void {
+    const id = this.#compactingId ?? (create ? `compact-${++this.#compactions}` : undefined);
+    if (!id) return;
+    this.#compactingId = undefined;
+    this.#sink.tool(id, COMPACTION_TITLE, status, undefined, COMPACTION_STEP);
+  }
+
   #handle(message: Message): void {
+    const parentId = typeof message.parent_tool_use_id === "string" && message.parent_tool_use_id.length > 0 ? message.parent_tool_use_id : undefined;
+    const isSubagent = Boolean(parentId);
     switch (message.type) {
       case "system":
         if (message.subtype === "init" && typeof message.session_id === "string") this.#sink.session(message.session_id);
+        if (message.subtype === "api_retry" && !isSubagent) {
+          this.#retries++;
+          const { attempt, max_retries: max, error_status: status, error } = message;
+          if (count(status)) this.#lastErrorStatus = count(status);
+          if (typeof error === "string" && error) this.#lastErrorCode = error;
+          const delay = count(message.retry_delay_ms);
+          const detail = [
+            count(attempt) && (count(max) ? `${attempt}/${max}` : attempt),
+            count(status) && `HTTP ${status}`,
+            typeof error === "string" && error.replaceAll("_", " "),
+            delay && `${Math.ceil(delay / 1000)}s`,
+          ].filter(Boolean).join(" · ");
+          return this.#sink.retrying?.(`retry-${this.#sends}`, detail || "Claude Code");
+        }
+        if (message.subtype === "status" && message.status === "compacting" && !isSubagent) {
+          if (!this.#compactingId) {
+            this.#compactingId = `compact-${++this.#compactions}`;
+            this.#sink.tool(this.#compactingId, COMPACTION_TITLE, "running", undefined, COMPACTION_STEP);
+          }
+          return;
+        }
+        if (message.subtype === "compact_boundary" && !isSubagent) {
+          this.#request = { prompt: 0, output: 0 };
+          return this.#finishCompaction("done", true);
+        }
+        if (
+          message.subtype === "task_started" ||
+          message.subtype === "task_progress" ||
+          message.subtype === "task_updated" ||
+          message.subtype === "task_notification"
+        ) {
+          this.#handleTaskEvent(message);
+        }
         return;
       case "stream_event": {
+        if (isSubagent) return;
         const event = message.event ?? {};
         if (event.type === "message_start") this.#message = event.message?.id ?? "";
         // A request's reply as it ends: its whole length, which the message's own usage doesn't have yet.
         if (event.type === "message_delta" && count(event.usage?.output_tokens)) this.#request.output = count(event.usage.output_tokens);
         if (event.type === "content_block_delta" && event.delta?.type === "text_delta") {
           this.#streamed.add(this.#message);
+          this.#lastText += String(event.delta.text ?? "");
           this.#sink.text(`${this.#message}:${event.index}`, event.delta.text);
         }
         return;
       }
       case "assistant": {
+        // Subagent transcripts carry `parent_tool_use_id` and must not pollute the parent reply, context window, fork mark, or todos,
+        // but we safely relay their inner tool calls as ephemeral helper progress.
+        if (parentId) {
+          this.#handleSubagentAssistant(parentId, message);
+          return;
+        }
         // Each request's prompt and reply, on its model: the context the next one starts from.
         const request: Message = message.message?.usage ?? {};
         const prompt = count(request.input_tokens) + count(request.cache_read_input_tokens) + count(request.cache_creation_input_tokens);
@@ -451,35 +794,111 @@ class ClaudeSession {
         // An API error comes as a made-up reply and again as the turn's result: said once, there.
         if (message.is_api_error_message) {
           if (message.error === "authentication_failed") this.#signedOut = true;
+          if (typeof message.error === "string" && message.error) this.#lastErrorCode = message.error;
+          if (typeof message.message?.model === "string" && message.message.model) this.#lastErrorModel = message.message.model;
           return;
         }
         // The turn's last reply is where a fork goes through to.
+        this.#finishCompaction("done");
         if (typeof message.uuid === "string") this.#sink.mark?.(message.uuid);
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
         content.forEach((block, index) => {
           // Without partial messages, the whole text arrives here only.
-          if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) this.#sink.text(`${message.message?.id}:${index}`, block.text);
+          if (block.type === "text" && block.text && !this.#streamed.has(message.message?.id)) {
+            this.#lastText += String(block.text);
+            this.#sink.text(`${message.message?.id}:${index}`, block.text);
+          }
+          // Sync Claude Code's self-initiated `EnterPlanMode` so the next non-plan turn restores permission mode.
+          if (block.type === "tool_use" && block.name === "EnterPlanMode") {
+            this.#mode = "plan";
+            return;
+          }
           // The plan it proposes in plan mode is an item of its own; `#answer` refuses the switch out of plan mode.
-          if (block.type === "tool_use" && block.name === PLAN_TOOL && typeof block.input?.plan === "string") this.#sink.plan?.(block.id, block.input.plan);
-          // Its to-do list is the turn's progress, one item a turn.
-          else if (block.type === "tool_use" && block.name === "TodoWrite") this.#sink.todos?.(`todos-${this.#sends}`, todoList(block.input?.todos, "content"));
-          // Its questions show as their own card (`#answer`), not as a tool call.
-          else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
+          if (block.type === "tool_use" && block.name === PLAN_TOOL) {
+            const inline = typeof block.input?.plan === "string" && block.input.plan.trim() ? block.input.plan : undefined;
+            const fromFile = !inline && this.#planFile ? readClaudePlanFile(this.#planFile, this.#cwd) : undefined;
+            const text = inline ?? fromFile ?? (this.#lastText.trim() || undefined);
+            if (text) this.#sink.plan?.(block.id, text);
+            return;
+          }
+          // Its to-do list is the turn's progress, one item a turn (TodoWrite or newer TaskCreate/TaskUpdate).
+          if (block.type === "tool_use" && block.name === "TodoWrite") {
+            this.#sink.todos?.(`todos-${this.#sends}`, todoList(block.input?.todos, "content"));
+          } else if (block.type === "tool_use" && (block.name === "TaskCreate" || block.name === "TaskUpdate")) {
+            this.#pendingTasks.set(block.id, { kind: block.name === "TaskCreate" ? "create" : "update", input: (block.input ?? {}) as Message });
+          } else if (block.type === "tool_use" && (block.name === "TaskList" || block.name === "TaskGet")) {
+            return;
+          } else if (block.type === "tool_use" && block.name !== QUESTION_TOOL) {
+            if (this.#mode === "plan" && block.name === "Write" && typeof block.input?.file_path === "string" && /\.md$/i.test(block.input.file_path)) {
+              this.#pendingPlanWrites.set(block.id, block.input.file_path);
+            }
             const title = describeTool(block.name, block.input ?? {}, this.#cwd);
             const step = toolStep(block.name, block.input ?? {}, this.#cwd);
             this.#tools.set(block.id, { title, step });
-            this.#sink.tool(block.id, title, "running", undefined, step);
+            if (step.action === "helper") {
+              const isBackground = step.helper?.mode === "launch";
+              this.#helpers.set(block.id, { title, step, steps: 0, recent: [], activeTools: new Map(), isBackground, taskTracked: false });
+              this.#sink.tool(block.id, title, "running", undefined, step);
+              if (!isBackground) this.#sink.helperProgress?.(block.id, { state: "starting", steps: 0, lastActivityAt: new Date().toISOString() });
+            } else {
+              this.#sink.tool(block.id, title, "running", undefined, step);
+            }
           }
         });
         return;
       }
       case "user": {
+        if (parentId) {
+          this.#handleSubagentUser(parentId, message);
+          return;
+        }
         const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
-        for (const block of content)
-          if (block.type === "tool_result" && this.#tools.has(block.tool_use_id)) {
-            const { title, step } = this.#tools.get(block.tool_use_id)!;
-            this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", resultText(block.content) || undefined, step);
+        for (const block of content) {
+          if (block.type !== "tool_result") continue;
+          const pendingPlan = this.#pendingPlanWrites.get(block.tool_use_id);
+          if (pendingPlan) {
+            this.#pendingPlanWrites.delete(block.tool_use_id);
+            if (!block.is_error) this.#planFile = pendingPlan;
           }
+          const pendingTask = this.#pendingTasks.get(block.tool_use_id);
+          if (pendingTask) {
+            this.#pendingTasks.delete(block.tool_use_id);
+            if (!block.is_error) this.#commitTask(pendingTask.kind, pendingTask.input, resultText(block.content));
+          }
+          if (this.#tools.has(block.tool_use_id)) {
+            const { title, step } = this.#tools.get(block.tool_use_id)!;
+            this.#tools.delete(block.tool_use_id);
+            const helper = this.#helpers.get(block.tool_use_id);
+            const detail = resultText(block.content) || undefined;
+            if (helper) {
+              if (helper.isBackground && !block.is_error) {
+                // Background launch returned a launch receipt: if `task_started` already bound a live lifecycle, keep it
+                // running until `task_notification`; otherwise settle honestly as `launch` without claiming completion.
+                if (helper.taskTracked) continue;
+                const launchStep: ChatStep = { ...step, name: "start", helper: { ...(step.helper ?? { mode: "launch" }), mode: "launch" } };
+                helper.step = launchStep;
+                this.#sink.helperProgress?.(block.tool_use_id, null);
+                this.#sink.tool(block.tool_use_id, title, "done", detail, launchStep);
+                continue;
+              }
+              const finishedStep: ChatStep = {
+                ...step,
+                helper: {
+                  ...(step.helper ?? { mode: "tracked" }),
+                  mode: "tracked",
+                  outcome: block.is_error ? "failed" : "completed",
+                  ...(helper.steps > 0 ? { steps: helper.steps } : {}),
+                  finishedAt: new Date().toISOString(),
+                },
+              };
+              this.#helpers.delete(block.tool_use_id);
+              this.#sink.helperProgress?.(block.tool_use_id, null);
+              this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", detail, finishedStep);
+              continue;
+            }
+            this.#sink.tool(block.tool_use_id, title, block.is_error ? "failed" : "done", detail, step);
+          }
+        }
         return;
       }
       case "rate_limit_event":
@@ -487,10 +906,30 @@ class ClaudeSession {
       case "control_request":
         void this.#answer(message);
         return;
+      case "control_response": {
+        const response = message.response ?? {};
+        const id = typeof response.request_id === "string" ? response.request_id : undefined;
+        const pending = id ? this.#modeRequests.get(id) : undefined;
+        if (pending) {
+          this.#modeRequests.delete(id!);
+          // Older Claude Code versions use `"default"` where newer versions use `"manual"`.
+          if (response.subtype === "error" && pending.mode === "manual") {
+            this.#askMode = "default";
+            if (this.#mode === "manual") {
+              this.#mode = "default";
+              this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "set_permission_mode", mode: "default" } });
+            }
+          }
+          pending.done();
+        }
+        return;
+      }
       case "result": {
         this.#busy = false;
         const stopped = this.#stopping;
         this.#stopping = false;
+        this.#finishCompaction(stopped || message.is_error || message.subtype !== "success" ? "failed" : "done");
+        this.#streamed.clear();
         // The result's usage adds up the turn's requests.
         // The window of the model that made the last request; the result lists each model the turn used.
         const window = this.#request.model ? count((message.modelUsage as Record<string, Message> | undefined)?.[this.#request.model]?.contextWindow) : 0;
@@ -498,20 +937,179 @@ class ClaudeSession {
         const total = count(message.total_cost_usd);
         if (total) {
           this.#costBefore = total;
-          if (typeof message.session_id === "string") costTotals.set(message.session_id, total);
+          if (typeof message.session_id === "string") {
+            costTotals.delete(message.session_id);
+            costTotals.set(message.session_id, total);
+            while (costTotals.size > 1_000) {
+              const oldest = costTotals.keys().next().value;
+              if (!oldest) break;
+              costTotals.delete(oldest);
+            }
+          }
         }
         const spent = usage ? { usage } : {};
         if (stopped) return this.#sink.ended({ stopped: true, ...spent });
         if (message.subtype === "success" && !message.is_error) return this.#sink.ended(spent);
         const said = typeof message.result === "string" && message.result ? message.result : Array.isArray(message.errors) ? message.errors.join(" ") : "";
+        const activeModel = this.#lastErrorModel ?? this.#request.model ?? this.#model ?? this.#start.model;
+        const diagnostics = {
+          provider: isOwnModel(this.#model ?? this.#start.model) ? "ohmygame" : "anthropic",
+          ...(activeModel ? { model: activeModel } : {}),
+          ...(this.#lastErrorStatus !== undefined ? { status: this.#lastErrorStatus } : {}),
+          ...(this.#retries ? { retries: this.#retries } : {}),
+          ...(this.#lastErrorCode ? { code: this.#lastErrorCode } : typeof message.subtype === "string" && message.subtype !== "success" ? { code: message.subtype } : {}),
+          ...(said ? { detail: said } : {}),
+        };
         // Its own words are "Please run /login", a command of its terminal.
         if (this.#signedOut) {
           this.#signedOut = false;
-          return this.#sink.ended({ error: CLAUDE_SIGNED_OUT, signedOut: true, ...spent });
+          return this.#sink.ended({ error: CLAUDE_SIGNED_OUT, signedOut: true, diagnostics, ...spent });
         }
-        return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.`, ...spent });
+        return this.#sink.ended({ error: said || `Claude Code ended the turn: ${message.subtype}.`, diagnostics, ...spent });
       }
     }
+  }
+
+  #handleSubagentAssistant(parentId: string, message: Message): void {
+    const helper = this.#helpers.get(parentId);
+    if (!helper) return;
+    const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
+    let latestActivity: ChatStep | undefined;
+    let latestTitle: string | undefined;
+    for (const block of content) {
+      if (block.type !== "tool_use" || !block.name) continue;
+      const title = describeTool(block.name, block.input ?? {}, this.#cwd);
+      const step = toolStep(block.name, block.input ?? {}, this.#cwd);
+      const entry: ChatHelperStep = { title, status: "running", step };
+      helper.steps += 1;
+      helper.recent.push(entry);
+      if (helper.recent.length > 6) helper.recent.splice(0, helper.recent.length - 6);
+      if (typeof block.id === "string" && block.id) helper.activeTools.set(block.id, entry);
+      latestActivity = step;
+      latestTitle = title;
+    }
+    if (!latestActivity && !latestTitle) return;
+    this.#sink.helperProgress?.(parentId, {
+      state: "running",
+      ...(latestActivity ? { activity: latestActivity } : {}),
+      ...(latestTitle ? { activityTitle: latestTitle } : {}),
+      steps: helper.steps,
+      recent: helper.recent.map((entry) => ({ ...entry })),
+      lastActivityAt: new Date().toISOString(),
+    });
+  }
+
+  #handleSubagentUser(parentId: string, message: Message): void {
+    const helper = this.#helpers.get(parentId);
+    if (!helper) return;
+    const content: Message[] = Array.isArray(message.message?.content) ? message.message.content : [];
+    let changed = false;
+    for (const block of content) {
+      if (block.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
+      const active = helper.activeTools.get(block.tool_use_id);
+      if (!active) continue;
+      active.status = block.is_error ? "failed" : "done";
+      helper.activeTools.delete(block.tool_use_id);
+      changed = true;
+    }
+    if (!changed) return;
+    const running = [...helper.activeTools.values()].at(-1);
+    const tail = running ?? helper.recent.at(-1);
+    this.#sink.helperProgress?.(parentId, {
+      state: "running",
+      ...(tail?.step ? { activity: tail.step } : {}),
+      ...(tail?.title ? { activityTitle: tail.title } : {}),
+      steps: helper.steps,
+      recent: helper.recent.map((entry) => ({ ...entry })),
+      lastActivityAt: new Date().toISOString(),
+    });
+  }
+
+  #handleTaskEvent(message: Message): void {
+    const taskId = typeof message.task_id === "string" && message.task_id ? message.task_id : undefined;
+    const toolId =
+      (typeof message.tool_use_id === "string" && message.tool_use_id) ||
+      (typeof message.parent_tool_use_id === "string" && message.parent_tool_use_id) ||
+      (taskId ? this.#taskToHelper.get(taskId) : undefined);
+    if (!toolId) return;
+    if (taskId) this.#taskToHelper.set(taskId, toolId);
+    const helper = this.#helpers.get(toolId);
+    if (!helper) return;
+    const nowIso = new Date().toISOString();
+    if (message.subtype === "task_started") {
+      helper.taskTracked = true;
+      const role = typeof message.task_type === "string" && message.task_type.trim() ? message.task_type.trim().slice(0, 80) : helper.step.helper?.role;
+      const { name: _dropStart, ...rest } = helper.step;
+      helper.step = { ...rest, helper: { ...(helper.step.helper ?? { mode: "tracked" }), mode: "tracked", ...(role ? { role } : {}) } };
+      this.#sink.tool(toolId, helper.title, "running", undefined, helper.step);
+      this.#sink.helperProgress?.(toolId, { state: "running", steps: helper.steps, recent: helper.recent.map((entry) => ({ ...entry })), lastActivityAt: nowIso });
+      return;
+    }
+    if (message.subtype === "task_progress" || message.subtype === "task_updated") {
+      const toolUses = count(message.usage?.tool_uses);
+      if (toolUses > helper.steps) helper.steps = toolUses;
+      const lastTool = typeof message.last_tool_name === "string" && message.last_tool_name.trim() ? message.last_tool_name.trim() : undefined;
+      const desc = typeof message.description === "string" && message.description.trim() ? message.description.trim().slice(0, 160) : undefined;
+      const activityStep = lastTool ? toolStep(lastTool, {}, this.#cwd) : undefined;
+      const activityTitle = lastTool ? describeTool(lastTool, {}, this.#cwd) : desc;
+      this.#sink.helperProgress?.(toolId, {
+        state: "running",
+        ...(activityStep ? { activity: activityStep } : {}),
+        ...(activityTitle ? { activityTitle } : {}),
+        ...(helper.steps > 0 ? { steps: helper.steps } : {}),
+        ...(helper.recent.length ? { recent: helper.recent.map((entry) => ({ ...entry })) } : {}),
+        lastActivityAt: nowIso,
+      });
+      return;
+    }
+    if (message.subtype === "task_notification") {
+      const rawStatus = String(message.status ?? "");
+      const outcome: ChatHelperMeta["outcome"] =
+        rawStatus === "completed"
+          ? "completed"
+          : rawStatus === "stopped" || rawStatus === "cancelled" || rawStatus === "interrupted"
+            ? "interrupted"
+            : "failed";
+      const toolUses = count(message.usage?.tool_uses);
+      if (toolUses > helper.steps) helper.steps = toolUses;
+      const summary = [message.summary, message.result, message.error].find((v): v is string => typeof v === "string" && v.trim().length > 0)?.trim();
+      const { name: _dropStart, ...rest } = helper.step;
+      const finishedStep: ChatStep = {
+        ...rest,
+        helper: {
+          ...(helper.step.helper ?? { mode: "tracked" }),
+          mode: "tracked",
+          outcome,
+          ...(helper.steps > 0 ? { steps: helper.steps } : {}),
+          finishedAt: nowIso,
+        },
+      };
+      this.#tools.delete(toolId);
+      this.#helpers.delete(toolId);
+      if (taskId) this.#taskToHelper.delete(taskId);
+      this.#sink.helperProgress?.(toolId, null);
+      this.#sink.tool(toolId, helper.title, outcome === "completed" ? "done" : "failed", summary, finishedStep);
+    }
+  }
+
+  #commitTask(kind: "create" | "update", input: Message, result: string): void {
+    if (kind === "create") {
+      const fromResult = /Task\s+#?([a-z0-9_-]+)/i.exec(result)?.[1];
+      const taskId = fromResult ?? (typeof input.id === "string" && input.id ? input.id : String(++this.#taskSeq));
+      const label = typeof input.subject === "string" && input.subject.trim() ? input.subject.trim() : typeof input.description === "string" ? input.description.trim() : "";
+      if (label) this.#tasks.set(taskId, { content: label, status: "pending" });
+    } else {
+      const taskId = typeof input.taskId === "string" ? input.taskId : typeof input.id === "string" ? input.id : "";
+      if (!taskId) return;
+      if (input.status === "deleted") this.#tasks.delete(taskId);
+      else {
+        const existing = this.#tasks.get(taskId);
+        const nextStatus = input.status === "completed" || input.status === "in_progress" || input.status === "pending" ? input.status : (existing?.status ?? "pending");
+        const nextContent = typeof input.subject === "string" && input.subject.trim() ? input.subject.trim() : existing?.content;
+        if (nextContent) this.#tasks.set(taskId, { content: nextContent, status: nextStatus });
+      }
+    }
+    this.#sink.todos?.(`todos-${this.#sends}`, todoList([...this.#tasks.values()], "content"));
   }
 
   async #answer(message: Message): Promise<void> {
@@ -531,14 +1129,47 @@ class ClaudeSession {
       if (!answers) return reply({ behavior: "deny", message: "The person skipped these questions, or the turn ended. No answer was given." });
       return reply({ behavior: "allow", updatedInput: { ...input, answers: Object.fromEntries(questions.map((question) => [question.question, answers[question.id]!.join(", ")])) } });
     }
+    // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask.
+    if (isOhMyGameMcpTool(undefined, request.tool_name, request.tool_name === "Bash" ? String(input.command ?? "") : undefined, this.#start.ohmygameTools?.())) return reply({ behavior: "allow", updatedInput: input });
     const title = describeTool(request.tool_name, input, this.#cwd).replace(/^Ran /, "Run ").replace(/^Wrote /, "Write ").replace(/^Edited /, "Edit ").replace(/^Read /, "Read ").replace(/^Used /, "Use ");
     const detail = typeof request.description === "string" && request.description !== title ? request.description : undefined;
-    // The key: Bash's whole command, the file a built-in editing tool works on, or else all of the tool's input.
-    const exact = request.tool_name === "Bash" && typeof input.command === "string" ? input.command : EDITING_TOOLS.has(request.tool_name) && typeof (input.file_path ?? input.notebook_path) === "string" ? String(input.file_path ?? input.notebook_path) : JSON.stringify(input);
-    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, key: `claude\0${request.tool_name}\0${exact}`, step: toolStep(request.tool_name, input, this.#cwd) });
+    const mcp = parseMcpTool(undefined, request.tool_name);
+    const key =
+      request.tool_name === "Bash" && typeof input.command === "string"
+        ? commandPermissionKey("claude", input.command, this.#cwd)
+        : EDITING_TOOLS.has(request.tool_name) && typeof (input.file_path ?? input.notebook_path) === "string"
+          ? pathPermissionKey("claude", "edit", String(input.file_path ?? input.notebook_path))
+          : mcp.tool
+            ? mcpPermissionKey(mcp.server, mcp.tool)
+            : `claude\0${request.tool_name}\0${JSON.stringify(input)}`;
+    const answer = await this.#sink.confirm({ title, ...(detail ? { detail } : {}), always: true, key, step: toolStep(request.tool_name, input, this.#cwd) });
     if (answer === "no") return reply({ behavior: "deny", message: "The person said no." });
-    // "Always" is the chat's to keep (`Chats.ask`): Claude Code is told yes for this once, and keeps no rule of its own.
-    reply({ behavior: "allow", updatedInput: input });
+    const updatedPermissions = answer === "always" && Array.isArray(request.permission_suggestions) && request.permission_suggestions.length ? request.permission_suggestions : undefined;
+    reply({ behavior: "allow", updatedInput: input, ...(updatedPermissions ? { updatedPermissions } : {}) });
+  }
+}
+
+/** Reads a verified non-symlink markdown plan file confined to `~/.claude/plans` or the project folder. */
+function readClaudePlanFile(filePath: string, cwd: string): string | undefined {
+  if (!/\.md$/i.test(filePath) || !existsSync(filePath)) return undefined;
+  try {
+    const info = lstatSync(filePath);
+    if (!info.isFile() || info.isSymbolicLink() || info.size === 0 || info.size > 65_536) return undefined;
+    const real = realpathSync(filePath);
+    const allowedRoots = [cwd, path.join(os.homedir(), ".claude", "plans")];
+    const allowed = allowedRoots.some((root) => {
+      try {
+        const resolved = realpathSync(root);
+        return isWithinPath(resolved, real);
+      } catch {
+        return false;
+      }
+    });
+    if (!allowed) return undefined;
+    const text = readFileSync(real, "utf8").trim();
+    return text || undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -569,5 +1200,13 @@ export function claudeLimits(info: Message | undefined): AgentLimit[] {
     typeof utilization === "number" && CLAUDE_WINDOWS[name] ? [{ id: `claude/${name}`, usedPercent: Math.max(0, Math.min(100, utilization * 100)), windowMinutes: CLAUDE_WINDOWS[name], ...(typeof resetsAt === "number" ? { resetsAt } : {}) }] : [];
   const windows: Message | undefined = info?.unifiedWindows;
   const tracked = Object.keys(CLAUDE_WINDOWS).flatMap((name) => limit(name, windows?.[name]?.utilization, windows?.[name]?.resetsAt));
-  return tracked.length ? tracked : limit(String(info?.rateLimitType), info?.utilization, info?.resetsAt);
+  if (tracked.length) return tracked;
+  const fallback = limit(String(info?.rateLimitType), info?.utilization, info?.resetsAt);
+  if (fallback.length) return fallback;
+  if (info?.status === "rejected" && typeof info.resetsAt === "number") {
+    const name = typeof info.rateLimitType === "string" && info.rateLimitType ? info.rateLimitType : "limit";
+    const minutes = CLAUDE_WINDOWS[name];
+    return [{ id: `claude/${name}`, usedPercent: 100, ...(minutes ? { windowMinutes: minutes } : {}), resetsAt: info.resetsAt }];
+  }
+  return [];
 }

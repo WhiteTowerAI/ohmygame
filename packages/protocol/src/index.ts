@@ -59,6 +59,8 @@ export interface EntryDescriptor {
    * person let that plugin use their AI (`plugin_ai`).
    */
   ai?: true;
+  /** Previews what it would do before doing it; pass `yes: true` (CLI `--yes`) to confirm. */
+  preview?: true;
 }
 
 export interface Catalog {
@@ -98,12 +100,18 @@ export interface InputIssue {
 export interface ErrorBody {
   code: ErrorCode;
   message: string;
+  /** Optional machine-readable sub-code so frontends can localize without matching English prose. */
+  reason?: string;
   /** A command that moves things forward, e.g. `omg account login`. */
   next?: string;
   /** Whether repeating the same call may succeed. */
   retryable: boolean;
   /** Every problem with the input, found in one pass. */
   issues?: InputIssue[];
+  /** Correlates an immediate generation error with its job in the originating chat. */
+  jobId?: string;
+  /** Bounded diagnostics for a failed model request. Never includes headers or raw response bodies. */
+  provider?: { model: string; httpStatus: number; code?: string; type?: string; requestId?: string };
 }
 
 export type JobStatus = "running" | "succeeded" | "failed" | "cancelled";
@@ -145,20 +153,52 @@ export const EVENT_TYPES = [
   "chat.finished",
   "chat.item",
   "chat.delta",
+  "chat.helper",
   "chat.queue",
   "chat.later",
   "chat.changed",
   "canvas.changed",
   "preview.changed",
+  "project.changed",
   "browser.changed",
   "project.renamed",
+  "project.plugins",
+  "skills.changed",
   "plugin.changed",
   "plugin.event",
   "providers.changed",
+  "provider.auth",
+  "account.changed",
+  "devices.changed",
   "update.changed",
   "ui.changed",
+  "config.changed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/** `devices.changed`: a phone paired or was removed, or the local network listener started or stopped. */
+export interface DevicesChangedEvent {
+  count: number;
+  listening: boolean;
+}
+
+/** A setting in `<home>/config.json` changed (`omg config set|unset`): names only the key, never its value. */
+export interface ConfigChangedEvent {
+  key: string;
+}
+
+/** Effective telemetry state shared by the engine with local and paired frontends. */
+export interface TelemetryStatus {
+  enabled: boolean;
+  /** True when disabled by `OMG_NO_TELEMETRY` or `DO_NOT_TRACK`. */
+  envDisabled?: boolean;
+  configured: { analytics: boolean; crashes: boolean };
+  /** Anonymous per-home device identifier; present only while telemetry is enabled and configured. */
+  deviceId?: string;
+  posthogKey?: string;
+  posthogHost?: string;
+  sentryDsn?: string;
+}
 
 /** A project's folder took a new name: `omg project rename`, or its first chat message named it. Absolute paths. */
 /** The engine found a newer omg, downloaded one, or has none to offer any more. */
@@ -166,6 +206,76 @@ export interface UpdateChangedEvent {
   available?: string;
   downloaded?: string;
 }
+
+/** State of the engine's latest update check. */
+export interface UpdateCheckStatus {
+  state: "unknown" | "checking" | "checked" | "failed" | "disabled" | "source";
+  checkedAt?: number;
+  reason?: string;
+}
+
+/** Active download, verification, waiting, install, or restart phase for an update. */
+export interface UpdateActivityStatus {
+  phase: "downloading" | "verifying" | "waiting" | "installing" | "restarting";
+  targetVersion: string;
+  fraction?: number;
+  waitingFor?: number;
+}
+
+/** Localized human-facing text with English as the required fallback. */
+export type LocalizedText = {
+  en: string;
+  [locale: string]: string;
+};
+
+/** One structured release highlight (`title` + `body`) served by `omg release notes`. */
+export interface ReleaseHighlight {
+  title: LocalizedText;
+  body: LocalizedText;
+}
+
+/** One release entry served by `omg release notes`. */
+export interface ReleaseNoteEntry {
+  version: string;
+  date: string;
+  highlights: LocalizedText[];
+  highlightItems?: ReleaseHighlight[];
+  notes?: string;
+  notesZhCN?: string;
+}
+
+/** Result payload for `omg release notes`. */
+export interface ReleaseNotesResult {
+  currentVersion: string;
+  installed: boolean;
+  truncated: boolean;
+  releases: ReleaseNoteEntry[];
+}
+
+export type ProviderAuthMethodType = "oauth" | "api_key";
+
+export interface ProviderAuthMethod {
+  type: ProviderAuthMethodType;
+  label: string;
+  signedInLabel?: string;
+}
+
+export type ProviderAuthPrompt =
+  | { type: "select"; message: string; options: { id: string; label: string }[] }
+  | { type: "text" | "secret" | "manual_code"; message: string; placeholder?: string; optional?: boolean };
+
+export type ProviderAuthNotification =
+  | { type: "auth_url"; url: string; instructions?: string }
+  | { type: "device_code"; userCode: string; verificationUri: string; verificationUriComplete?: string; instructions?: string }
+  | { type: "progress"; message: string }
+  | { type: "info"; message: string; links?: { label: string; url: string }[] };
+
+export type ProviderAuthEvent =
+  | { operationId: string; provider: string; seq: number; type: "notification"; notification: ProviderAuthNotification }
+  | { operationId: string; provider: string; seq: number; type: "prompt"; promptId: string; prompt: ProviderAuthPrompt }
+  | { operationId: string; provider: string; seq: number; type: "completed" }
+  | { operationId: string; provider: string; seq: number; type: "cancelled" }
+  | { operationId: string; provider: string; seq: number; type: "error"; error: string };
 
 /** Choices made in the pages on this computer changed (`omg ui set`): the new values, null for removed ones. */
 export interface UiChangedEvent {
@@ -175,6 +285,17 @@ export interface UiChangedEvent {
 export interface ProjectRenamedEvent {
   from: string;
   to: string;
+}
+
+/** `project.plugins`: a project's starred plugins or open plugin panels changed. */
+export interface ProjectPluginsEvent {
+  project: string;
+  plugins: string[];
+}
+
+/** `skills.changed`: installed or project-toggled Skills changed (`project` omitted for global changes). */
+export interface SkillsChangedEvent {
+  project?: string;
 }
 
 /** `job.finished`'s data: a job ended (succeeded, failed or cancelled), with the files it wrote when it succeeded. */
@@ -196,18 +317,21 @@ export interface ChatFinishedEvent {
 }
 
 /** The events plugin pages may subscribe to (`{ omg: "subscribe", events }`). */
-export const PLUGIN_EVENTS = ["job.finished", "chat.finished"] as const;
+export const PLUGIN_EVENTS = ["job.finished", "chat.finished", "process.changed"] as const;
 export type PluginEvent = (typeof PLUGIN_EVENTS)[number];
 
 /**
- * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. It is in
- * `project`, and its files are relative to it. Of jobs, only those of entries that change something count.
+ * `plugin.event`'s data: one of PLUGIN_EVENTS as plugin pages get it, worked out once by the engine. Project-scoped
+ * events carry `project` (absolute path, with files relative to it); plugin-private events such as `process.changed`
+ * also carry `plugin` so only that plugin's pages receive them.
  */
 export interface PluginEventData {
   event: PluginEvent;
-  /** The project's folder, absolute. */
-  project: string;
-  /** For job.finished: entry, status, subject?, files; for chat.finished: chat. */
+  /** The project's folder, absolute; omitted for global plugin process events. */
+  project?: string;
+  /** Restricts delivery to pages belonging to this plugin. */
+  plugin?: string;
+  /** Event payload: job.finished (entry, status, subject?, files), chat.finished (chat), process.changed (id, program, status, pid?, exitCode?, signal?). */
   data: Record<string, unknown>;
 }
 
@@ -230,12 +354,16 @@ export interface ChatSummary {
   model?: string;
   /** How hard its model thinks, one of the model's `efforts`; the agent's own when absent. A new model starts at its own. */
   effort?: string;
+  /** Speed tier for its model (one of its `speeds`, or `"standard"`); the agent's own when absent. A new model starts at its own. */
+  speed?: string;
   title: string;
   createdAt: string;
   updatedAt: string;
   status: ChatStatus;
   /** Auto (`chat_auto`): the agent's questions and spending are answered yes without asking; publishing still asks. */
   auto?: true;
+  /** The chat's permission mode (`chat_mode`); absent means `"accept-edits"` (or `"auto"` when `auto` is true). */
+  permission?: ChatPermissionMode;
   /** Messages waiting for the agent's turn to end, first to go first; absent when none wait. */
   queued?: ChatQueued[];
   /** When it was archived: out of the list until brought back (`chat_archive --restore`, or a message sent to it). */
@@ -253,6 +381,8 @@ export interface ChatQueued {
   images?: string[];
   /** Other files going with it, relative to the project. */
   files?: string[];
+  /** Folders going with it, not copied: relative to the project when inside it, else absolute. */
+  folders?: string[];
   at: string;
 }
 
@@ -267,6 +397,13 @@ export interface AgentLimit {
   resetsAt?: number;
 }
 
+/** A selectable speed tier offered by a model (e.g. Codex `priority`/`ultrafast`, Claude Code `fast`). */
+export interface ChatModelSpeed {
+  id: string;
+  label: string;
+  description?: string;
+}
+
 /** A model an agent offers, as `chat_models` lists them. */
 export interface ChatModel {
   /** The agent's own id for it, e.g. `sonnet` or `gpt-6.2-sol`. */
@@ -279,6 +416,10 @@ export interface ChatModel {
   efforts?: string[];
   /** The level it thinks at when none is chosen, when the agent says. */
   defaultEffort?: string;
+  /** Optional speed tiers offered by this model; absent when there is no choice. */
+  speeds?: ChatModelSpeed[];
+  /** The speed tier it runs at when none is chosen, when the agent says. */
+  defaultSpeed?: string;
 }
 
 /**
@@ -295,6 +436,11 @@ export interface ChatCommand {
 /** `waiting`: a confirm item needs an answer. `off`: no agent process right now; the next message starts one. */
 export type ChatStatus = "off" | "idle" | "working" | "waiting";
 export type ChatAnswer = "yes" | "always" | "no";
+/** Unified permission modes mapped onto each agent's native permission / sandbox system. */
+export const CHAT_PERMISSION_MODES = ["ask", "accept-edits", "auto", "bypass"] as const;
+export type ChatPermissionMode = (typeof CHAT_PERMISSION_MODES)[number];
+/** Default permission mode for new chats when neither `chat.permission` nor `chat.auto=off` overrides it. */
+export const DEFAULT_CHAT_PERMISSION: ChatPermissionMode = "auto";
 
 /**
  * A question an agent asks the person (Claude Code's `AskUserQuestion`, Codex's `requestUserInput`). `header`: a short
@@ -319,6 +465,42 @@ export interface ChatTodo {
 /** The person's answers to a questions item, by question id: the options' labels picked, or what they wrote. */
 export type ChatQuestionAnswers = Record<string, string[]>;
 
+/** Durable helper metadata persisted on `ChatStep` when `action === "helper"`. */
+export interface ChatHelperMeta {
+  /** `"tracked"` reports real start and completion; `"launch"` only confirms asynchronous dispatch (e.g. ACP `invoke_subagent`). */
+  mode: "tracked" | "launch";
+  /** Optional helper role or type label (e.g. `explore`, `reviewer`, `agentPath` leaf). */
+  role?: string;
+  /** Confirmed terminal outcome; `"unknown"` means the parent turn ended before the helper reported completion. */
+  outcome?: "completed" | "failed" | "interrupted" | "unknown";
+  /** Total inner tool calls observed while this helper ran, when reported by the driver. */
+  steps?: number;
+  /** ISO timestamp when this helper reached its terminal state. */
+  finishedAt?: string;
+}
+
+/** One bounded recent inner action observed inside a running helper. */
+export interface ChatHelperStep {
+  title: string;
+  status: "running" | "done" | "failed";
+  step?: ChatStep;
+}
+
+/** Ephemeral live progress for an active helper step: streamed over `chat.helper` and overlaid by `chat_show`, never persisted to `.jsonl`. */
+export interface ChatHelperProgress {
+  state: "starting" | "running" | "waiting" | "unknown";
+  /** Structured current inner action, for UIs to localize with `stepLine`. */
+  activity?: ChatStep;
+  /** Human-readable fallback for `activity` when no structured `ChatStep` applies. */
+  activityTitle?: string;
+  /** Total inner steps observed so far. */
+  steps?: number;
+  /** Bounded recent inner actions (newest last). */
+  recent?: ChatHelperStep[];
+  /** ISO timestamp of the latest observed helper activity. */
+  lastActivityAt?: string;
+}
+
 /**
  * What a tool call (or a question about one) does, for a page to say in its own language; `title` says it in English.
  * `target`: the command line for command; the file for read, edit, write and list; the pattern for search; the query
@@ -326,10 +508,14 @@ export type ChatQuestionAnswers = Record<string, string[]>;
  * engine's entries when `server` is "ohmygame"). other: the tool's `name`.
  */
 export interface ChatStep {
+  /** Only for a standalone CLI or MCP wait, so a viewer may fold it into the referenced steps. */
+  waitForJobs?: string[];
   action: "command" | "read" | "edit" | "write" | "list" | "search" | "web_search" | "web_fetch" | "todo" | "helper" | "mcp" | "other";
   target?: string;
   server?: string;
   name?: string;
+  /** Durable helper lifecycle metadata when `action === "helper"`. */
+  helper?: ChatHelperMeta;
 }
 
 /** One thing in a chat. Items keep their id when they change (a tool finishing, a confirm answered). */
@@ -337,19 +523,21 @@ export type ChatItem = { id: string; at: string } & (
   /**
    * `images`: pictures sent with it, project-relative, in the chat's own folder (`GET /v1/files` serves them).
    * `files`: other files sent with it (documents, ZIPs, sounds…), the same way but not served; the agent got their paths.
+   * `folders`: folders sent with it, not copied: project-relative when inside the project, else absolute.
    * `canvas`: the canvas board the person had open, and how many of its nodes were selected; the agent was told which.
    * `elements`: what the person picked in the game preview, as the chat names each (`<button> "Start"`); the agent was
    * told where they are. `skill`: the person asked for what the chat worked out to be saved as a Skill. `plan`: sent
    * in plan mode: the agent plans and changes nothing (`chat_send --plan`). `steered`: sent into the turn running
    * (`chat_send_now`), which carries on.
    */
-  | { kind: "user"; text: string; images?: string[]; files?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; style?: true; document?: string; plan?: true; steered?: true }
+  | { kind: "user"; text: string; images?: string[]; files?: string[]; folders?: string[]; canvas?: { name: string; selected: number }; elements?: string[]; skill?: true; style?: true; document?: string; plan?: true; steered?: true }
   | { kind: "agent"; text: string }
   /**
    * A step the agent took. `detail`: what it returned, shortened. `files`: the project's pictures, models, sounds and
    * videos it named once done (what an entry made, a picture the agent read), project-relative, at most 8.
+   * `generation`: the matched job whose lifecycle determines this step's status, even after the shell returns.
    */
-  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[] }
+  | { kind: "tool"; title: string; detail?: string; status: "running" | "done" | "failed"; step?: ChatStep; files?: string[]; generation?: { jobId: string; entry: string; error?: Pick<ErrorBody, "code" | "provider"> }; helperProgress?: ChatHelperProgress }
   /** The agent, or an entry it called, needs a yes; answer with `chat_answer`. `always` offers "always allow". */
   | { kind: "confirm"; title: string; detail?: string; always: boolean; answer?: ChatAnswer; step?: ChatStep }
   /**
@@ -367,22 +555,44 @@ export type ChatItem = { id: string; at: string } & (
   | { kind: "skill"; name: string; description: string; updated: boolean }
   /**
    * Said by the engine: stopped, the agent quit, an error. `about` says which, for a page to word and offer what fits:
-   * `stopped` (the person stopped the turn), `error`, `limit` (at a usage limit; `resets`: when it can go on) or
-   * `signedOut`. Absent in chats from before it was said.
+   * `stopped` (the person stopped the turn), `error`, `limit` (at a usage limit; `resets`: when it can go on),
+   * `signedOut` or `retrying` (transient: the agent's request to its model failed and it tries again by itself; `text`
+   * is its words, changed in place for each try, never persisted to the chat file, and cleared with `text: ""` once the
+   * turn recovers or ends). Absent in chats from before it was said.
    */
-  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut"; resets?: string }
+  | { kind: "note"; text: string; about?: "stopped" | "error" | "limit" | "signedOut" | "retrying"; resets?: string; diagnostics?: ChatErrorDiagnostics }
   /**
    * The project files a turn changed, after it (at most 200 listed; `count` is all). `chat_undo` with this item's id
    * puts them back and sets `undone`; `chat_redo` puts the turn's versions again. `kept`: files edited since that the
    * last undo or redo left as they were.
    */
   /** `added`, `removed`: the turn's lines, over its text files; absent in chats from before they were counted. */
-  | { kind: "changes"; checkpoint: string; files: { path: string; change: "added" | "modified" | "removed" }[]; count: number; added?: number; removed?: number; undone?: boolean; kept?: number }
+  | {
+      kind: "changes";
+      checkpoint: string;
+      files: {
+        path: string;
+        change: "added" | "modified" | "removed" | "renamed";
+        /** Previous path when `change === "renamed"`. */
+        from?: string;
+        added?: number;
+        removed?: number;
+        binary?: true;
+        large?: true;
+        bytes?: { before?: number; after?: number };
+      }[];
+      count: number;
+      added?: number;
+      removed?: number;
+      undone?: boolean;
+      kept?: number;
+    }
   /**
    * What a turn spent, as its agent reported it, after the turn; a turn the agent reported nothing for has none.
+   * `agent`: which agent ran the turn (absent in older chats, which fall back to the chat's agent);
    * `model`: the model the chat had picked, by the agent's id; absent for the agent's default and in older chats.
    */
-  | { kind: "usage"; usage: ChatUsage; model?: string }
+  | { kind: "usage"; usage: ChatUsage; agent?: string; model?: string }
   /**
    * The chat went back to before user item `from` (`chat_edit`): the items from `from` up to this one are folded, kept
    * to read but no longer the conversation, and their file changes were undone. `edited`: the message was changed;
@@ -395,6 +605,18 @@ export type ChatItem = { id: string; at: string } & (
    */
   | { kind: "switched"; agent: string; from: string }
 );
+
+/** Bounded, secret-free diagnostic metadata attached to failed turn notes. */
+export interface ChatErrorDiagnostics {
+  status?: number;
+  provider?: string;
+  model?: string;
+  requestId?: string;
+  proxy?: string;
+  retries?: number;
+  code?: string;
+  detail?: string;
+}
 
 /**
  * Tokens a turn used, as the agent counts them: `input` read fresh, `cacheRead` read from its prompt cache,
@@ -462,6 +684,13 @@ export interface ChatDeltaEvent {
   offset: number;
   text: string;
 }
+/** `chat.helper`'s data: ephemeral live progress for a running helper tool item (`null` clears it). */
+export interface ChatHelperEvent {
+  chat: string;
+  project: string;
+  item: string;
+  progress: ChatHelperProgress | null;
+}
 
 /**
  * A project's canvas as `canvas_board` reads it from OhMyGame's canvas files. Nodes and
@@ -471,20 +700,20 @@ export interface CanvasBoardData {
   boards: { id: string; name: string }[];
   /** The board asked for, or the first; absent when there is none. */
   board?: { id: string; name: string; nodes: CanvasNode[]; edges: CanvasEdge[] };
-  /** The files the board's nodes made (their current versions), by asset id. */
-  assets: Record<string, { path: string; name: string }>;
+  /** The files the board's nodes made (their current versions), by asset id; `missing` when the file isn't in the project any more (the record stays, so an undo that puts it back shows it again). */
+  assets: Record<string, { path: string; name: string; bytes?: number; mtimeMs?: number; width?: number; height?: number; missing?: true }>;
   /** Each node's latest generation. */
-  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string }>;
+  runs: Record<string, { status: "running" | "succeeded" | "failed" | "cancelled"; error?: string; at: string; jobId?: string; by?: "agent" }>;
   /** Each node's versions: what its successful runs made, oldest first. Showing another sets the node's `data.assetId`. */
-  versions: Record<string, { assetId: string; at: string }[]>;
-  /** The board's document nodes' documents, by document id: the title and the Markdown (absent when the file is gone; cut short, and `truncated`, when very long). */
-  documents: Record<string, { title: string; markdown?: string; truncated?: boolean }>;
-  /** The game's main design document's id (OhMyGame's `mainDocumentId`; the first document when none is chosen), on whichever board it is. */
+  versions: Record<string, { assetId: string; at: string; by?: "agent" }[]>;
+  /** The board's document nodes' files, by project-relative path: their Markdown (truncated when very long) or `missing` when the file is gone. */
+  documents: Record<string, { markdown?: string; truncated?: boolean; missing?: true }>;
+  /** The game's main design document's project-relative path (`design` in ohmygame.json), when set and present. */
   mainDocument?: string;
   /** The board's table nodes' tables, by table id (.ohmygame/canvas/tables/<id>.json); a file that can't be read is left out and said in `issues`. */
   tables: Record<string, CanvasTable>;
-  /** The board's file nodes' files and folders, by project path: a file's bytes, how many things a folder holds, or missing. */
-  files: Record<string, { bytes?: number; items?: number; missing?: true }>;
+  /** The board's file nodes' files and folders, by project path: a file's bytes and mtime, how many things a folder holds, or missing. */
+  files: Record<string, { bytes?: number; mtimeMs?: number; items?: number; missing?: true }>;
   /** Files that couldn't be read, said for a person. What could be read is still there. */
   issues: string[];
 }
@@ -548,7 +777,7 @@ export const HTTP_STATUS = {
 
 /** Header carrying the caller's working folder, percent-encoded UTF-8. */
 export const CWD_HEADER = "x-omg-cwd";
-/** Names the chat a coding agent runs in (its `OMG_CHAT`): paid and public calls wait for the person to answer there. */
+/** Names the chat a coding agent runs in (its `OMG_CHAT`): execution of paid, public and previewed calls follows the chat's approval rules. */
 export const CHAT_HEADER = "x-omg-chat";
 /**
  * Names the plugin page a call comes from (`<plugin>/<page>`): the engine holds it to what that plugin may call and
@@ -557,12 +786,15 @@ export const CHAT_HEADER = "x-omg-chat";
 export const PAGE_HEADER = "x-omg-page";
 /** Names the outside MCP client `omg mcp` serves (its `clientInfo.name`), percent-encoded: Settings › MCP Server lists them. */
 export const MCP_CLIENT_HEADER = "x-omg-mcp-client";
+/** Set to `"1"` when the caller set `OMG_NO_BROWSER=1` so an already-running engine skips launching the host browser. */
+export const NO_BROWSER_HEADER = "x-omg-no-browser";
 /** Sent by a signed-in browser (cookie, no token) on every request; required on those that change things. */
 export const WEB_HEADER = "x-omg-web";
-/** On `GET /v1/events`: this run of the engine (event ids start again at 1 in the next) and the oldest event id it still
- * keeps; asking `since` an id before that one less missed events. */
+/** On `GET /v1/events`: this run of the engine (event ids start again at 1 in the next), the oldest event id it still
+ * keeps, and the latest event id published when the stream opened (so a client can tell replay apart from live events). */
 export const EVENTS_BOOT_HEADER = "x-omg-boot";
 export const EVENTS_OLDEST_HEADER = "x-omg-oldest";
+export const EVENTS_LATEST_HEADER = "x-omg-latest";
 
 /** Files under the engine's home (`OMG_HOME`, or `~/.ohmygame`). */
 export const ENDPOINT_FILE = "run/endpoint.json";
@@ -577,11 +809,36 @@ export interface PluginChangedEvent {
   problems: string[];
 }
 
-/** `preview.changed`: files of a previewed game changed (the engine's own folders aside), a moment after the last. */
+/** `preview.changed`: runnable game files of a previewed project changed (excluding non-game docs, metadata, and engine/build folders), a moment after the last. */
 export interface PreviewChangedEvent {
   project: string;
   /** Up to 20, relative to the project. */
   files: string[];
+}
+
+/** `project.changed`: project files or media assets under `.ohmygame/media/` changed, a moment after the last write. */
+export interface ProjectChangedEvent {
+  project: string;
+  /** Up to 20, relative to the project. */
+  files: string[];
+  /** Set when more than 20 files changed in the batch and the rest were omitted. */
+  truncated?: true;
+}
+
+/** A pending `<input type="file">` chooser awaiting files selected by the person in the Browser panel. */
+export interface BrowserFileChooserState {
+  /** Monotonic identifier unique across tab recreations (e.g. `fc1`). */
+  id: string;
+  /** Page version (`pageId`) that opened this chooser; submissions must match. */
+  pageId: string;
+  /** Requesting frame's origin (or redacted URL fallback), shown so the person knows which site asks for files. */
+  origin: string;
+  /** True when the control accepts multiple files. */
+  multiple: boolean;
+  /** True when the control requests a folder (`webkitdirectory`). */
+  directory: boolean;
+  /** Raw `accept` attribute hint from the file input, when present. */
+  accept?: string;
 }
 
 /** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
@@ -592,6 +849,14 @@ export interface BrowserChangedEvent {
   url?: string;
   title?: string;
   canGoBack?: boolean;
+  viewport?: { width: number; height: number };
+  viewportPinned?: boolean;
+  pageId?: string;
+  pages?: number;
+  /** When true, the caller asked to bring the Browser panel to the front so the person sees the page immediately. */
+  show?: boolean;
+  /** Present while a file chooser is open and awaiting files from the Browser panel. */
+  fileChooser?: BrowserFileChooserState;
 }
 
 /**
@@ -607,6 +872,8 @@ export const PROJECT_SYMBOLS = [
 export type ProjectSymbol = (typeof PROJECT_SYMBOLS)[number];
 /** How many backgrounds the library has. */
 export const PROJECT_TONES = 4;
+/** Default placeholder display title seeded into ohmygame.json on auto-named new projects. */
+export const UNTITLED_PROJECT = "Untitled Project";
 
 /** The symbol and tone a project shows: what it chose, else one picked from its name (FNV-1a, as OhMyGame's from its id). */
 export function projectSymbol(name: string, chosen?: { icon?: string; tone?: number }): { icon: ProjectSymbol; tone: number } {
@@ -618,6 +885,49 @@ export function projectSymbol(name: string, chosen?: { icon?: string; tone?: num
     icon: icon ?? PROJECT_SYMBOLS[hash % PROJECT_SYMBOLS.length]!,
     tone: Number.isInteger(tone) && tone! >= 0 && tone! < PROJECT_TONES ? tone! : (hash >>> 16) % PROJECT_TONES,
   };
+}
+
+/** True when `value` is a strict SemVer release string (no leading `v`, no leading zeroes on numeric identifiers). */
+export function isReleaseVersion(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match =
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(
+      value,
+    );
+  return match !== null && (match[4] ?? "").split(".").every((part) => !/^0\d+$/.test(part));
+}
+
+/** Compares two semver strings (`1` when `a > b`, `-1` when `a < b`, `0` when equal); pre-releases come before releases. */
+export function compareVersion(a: string, b: string): number {
+  const parse = (version: string) => {
+    const trimmed = version.trim().replace(/^v/, "");
+    const plus = trimmed.indexOf("+");
+    const clean = plus === -1 ? trimmed : trimmed.slice(0, plus);
+    const dash = clean.indexOf("-");
+    const main = dash === -1 ? clean : clean.slice(0, dash);
+    const pre = dash === -1 ? undefined : clean.slice(dash + 1);
+    return { parts: main.split(".").map((part) => Number.parseInt(part, 10) || 0), pre };
+  };
+  const one = parse(a);
+  const other = parse(b);
+  for (let index = 0; index < Math.max(one.parts.length, other.parts.length); index++) {
+    const difference = (one.parts[index] ?? 0) - (other.parts[index] ?? 0);
+    if (difference) return difference > 0 ? 1 : -1;
+  }
+  if (one.pre === other.pre) return 0;
+  if (one.pre === undefined) return 1;
+  if (other.pre === undefined) return -1;
+  const mine = one.pre.split(".");
+  const theirs = other.pre.split(".");
+  for (let index = 0; index < Math.min(mine.length, theirs.length); index++) {
+    const [left = "", right = ""] = [mine[index], theirs[index]];
+    if (left === right) continue;
+    const [x, y] = [/^\d+$/.test(left) ? Number(left) : undefined, /^\d+$/.test(right) ? Number(right) : undefined];
+    if (x !== undefined && y !== undefined) return x > y ? 1 : -1;
+    if (x !== undefined || y !== undefined) return y !== undefined ? 1 : -1;
+    return left > right ? 1 : -1;
+  }
+  return mine.length === theirs.length ? 0 : mine.length > theirs.length ? 1 : -1;
 }
 
 /** How big a canvas table can be. */

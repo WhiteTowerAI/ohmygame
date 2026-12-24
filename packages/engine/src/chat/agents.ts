@@ -1,59 +1,69 @@
 // The agents plugins declare (manifest `agents`): the bundled plugins' always (their manifests come with Next and
 // run nothing until a chat uses the agent), and the installed ones', which win. An "acp" agent gets the ACP driver;
 // the engine's own drivers (Claude Code, Codex, Pi) are given by main.ts and win over any plugin's of the same id.
+import { expandTilde } from "../core/relative.ts";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { type AgentSpec, readAgents } from "../plugins/manifest.ts";
-import { bundledFolder } from "../plugins/bundled.ts";
+import { type AgentSpec, iconOf, installedPlugins, installedState, MANIFEST, readAgents } from "../plugins/manifest.ts";
+import { bundledFolder, excludedFromBundle } from "../plugins/bundled.ts";
 import { EngineError } from "../core/errors.ts";
-import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
+import { programAt } from "../core/process.ts";
+import { parseJson, readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
 import { acpDriver, agentSetting } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
 
-const MANIFEST = "omg-plugin.json";
 /** After Pi, Claude Code and Codex (the engine's own). */
 const RECOMMENDED = ["antigravity", "opencode"];
 
+interface DeclaredAgent {
+  spec: AgentSpec;
+  plugin: string;
+  folder: string;
+  iconFile?: string;
+}
+
 /** The agents of the plugin in `folder`, as its manifest lists them; none when it can't be read. */
-function agentsIn(folder: string): AgentSpec[] {
+function agentsIn(plugin: string, folder: string): DeclaredAgent[] {
   try {
     // Checked as the manifest is: a plugin with a bad list adds none.
-    return readAgents((JSON.parse(readFileSync(path.join(folder, MANIFEST), "utf8")) as { agents?: unknown }).agents);
+    const parsed = parseJson(readFileSync(path.join(folder, MANIFEST), "utf8")) as { agents?: unknown; icon?: unknown };
+    const iconFile = typeof parsed.icon === "string" && parsed.icon.trim() ? parsed.icon.trim() : undefined;
+    return readAgents(parsed.agents).map((spec) => ({ spec, plugin, folder, ...(iconFile ? { iconFile } : {}) }));
   } catch {
     return [];
   }
 }
 
-/** Installed plugin records in `home` (from plugins.json). */
-function installedState(home: string): Record<string, { disabled?: boolean }> {
-  try {
-    return (JSON.parse(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean }> }).plugins ?? {};
-  } catch {
-    return {};
-  }
+/** Every installed (including disabled) and shipped/market plugin name known in `home`. */
+export function knownPluginNames(home: string): Set<string> {
+  const names = new Set(Object.keys(installedState(home)));
+  const bundled = bundledFolder();
+  if (bundled) for (const name of readdirSync(bundled)) if (existsSync(path.join(bundled, name, MANIFEST))) names.add(name);
+  return names;
 }
 
-/** Active (non-disabled) installed plugin names in `home` (from plugins.json), sorted. */
-export function installedPlugins(home: string): string[] {
-  return Object.entries(installedState(home))
-    .filter(([, value]) => !value?.disabled)
-    .map(([name]) => name)
-    .sort();
-}
-
-/** The plugin folders to read, by name: bundled, then installed over them (excluding disabled plugins). */
+/**
+ * The plugin folders to read, by name: bundled (not the market ones a checkout keeps beside them, which come only
+ * once installed), then installed over them (excluding disabled plugins).
+ */
 export function pluginFolders(home: string): Map<string, string> {
   const folders = new Map<string, string>();
   const bundled = bundledFolder();
-  if (bundled) for (const name of readdirSync(bundled).sort()) if (existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
+  const excluded = bundled ? excludedFromBundle(bundled) : new Set<string>();
+  if (bundled) for (const name of readdirSync(bundled).sort()) if (!excluded.has(name) && existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
   const map = installedState(home);
   for (const [name, value] of Object.entries(map)) if (value?.disabled) folders.delete(name);
-  for (const name of Object.entries(map).filter(([, value]) => !value?.disabled).map(([name]) => name).sort()) folders.set(name, path.join(home, "plugins", name));
+  for (const name of installedPlugins(home)) folders.set(name, path.join(home, "plugins", name));
   return folders;
 }
 
 const cache = new Map<string, { stamp: string; drivers: Record<string, AgentDriver> }>();
+
+/** Drops the cached plugin agent drivers for `home` (or all homes) so plugin install/remove/dev-reload takes effect immediately. */
+export function invalidatePluginAgents(home?: string): void {
+  if (home === undefined) cache.clear();
+  else cache.delete(home);
+}
 
 /**
  * The ACP agents plugins declare, by id (the first plugin to declare an id has it). The same drivers come back while
@@ -61,14 +71,27 @@ const cache = new Map<string, { stamp: string; drivers: Record<string, AgentDriv
  */
 export function pluginAgents(home: string): Record<string, AgentDriver> {
   const list = path.join(home, "plugins.json");
-  const stamp = existsSync(list) ? String(statSync(list).mtimeMs) : "";
+  let stamp = "";
+  if (existsSync(list)) {
+    const info = statSync(list);
+    stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
+  }
   const known = cache.get(home);
   if (known?.stamp === stamp) return known.drivers;
   const drivers: Record<string, AgentDriver> = {};
-  const found = [...pluginFolders(home).values()].flatMap(agentsIn).filter((spec) => spec.driver === "acp");
+  const found = [...pluginFolders(home).entries()]
+    .flatMap(([plugin, folder]) => agentsIn(plugin, folder))
+    .filter(({ spec }) => spec.driver === "acp");
   // The ones OhMyGame suggests first, in that order (docs/decisions.md), then the rest as their plugins come.
   const rank = (id: string) => (RECOMMENDED.includes(id) ? RECOMMENDED.indexOf(id) : RECOMMENDED.length);
-  for (const spec of found.sort((a, b) => rank(a.id) - rank(b.id))) if (!drivers[spec.id]) drivers[spec.id] = acpDriver(spec);
+  for (const { spec, plugin, folder, iconFile } of found.sort((a, b) => rank(a.spec.id) - rank(b.spec.id))) {
+    if (!drivers[spec.id]) {
+      drivers[spec.id] = acpDriver(spec, {
+        plugin,
+        ...(iconFile ? { icon: () => iconOf(folder, { icon: iconFile }) } : {}),
+      });
+    }
+  }
   cache.set(home, { stamp, drivers });
   return drivers;
 }
@@ -99,8 +122,8 @@ export const programFromEnv = (agent: string) => started.has(agentSetting(agent)
  * agent's id or `<plugin>/<program>`; an agent's drivers use it as `OMG_<AGENT>`. Returns the path saved.
  */
 export function setProgram(home: string, key: string, typed: string | undefined): string | undefined {
-  const file = typed?.trim().replace(/^~(?=$|[\\/])/, os.homedir());
-  if (file !== undefined && !(path.isAbsolute(file) && existsSync(file))) throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give its absolute path.`);
+  const file = typed === undefined ? undefined : expandTilde(typed.trim());
+  if (file !== undefined && !(path.isAbsolute(file) && programAt(file))) throw new EngineError("invalid_input", `${typed} isn't a program on this computer: give the absolute path of its file.`);
   const stored = readPrograms(home);
   refuseUnreadable(stored, programsFile(home));
   const programs = { ...stored.value };

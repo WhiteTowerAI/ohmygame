@@ -17,14 +17,17 @@
 //   exhausted  stops at a usage limit that resets in an hour, as Claude Code and Codex report one
 //   recall  says the messages its session has (their first lines), and whether it was told what was said before
 //   your instructions  says the instructions it was started with
-// Anything else: it replies "You said: <message>", how many pictures came with it and where the other files are. A resumed session says so
+// Anything else: it replies "You said: <message>", how many pictures came with it and where the other files and folders are. A resumed session says so
 // in its first reply. Its models: Fake Small (the default) and Fake Large, which thinks at low, medium or high; its `/` commands: /wave and /compact
-// (said back like any message). Asked for a project's name, it gives
-// what follows "call it" in the request, or none. Its sessions go back "through" a turn, as Claude Code's do.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+// (said back like any message). When a message includes "call it <name>" and ohmygame.json still carries the
+// "Untitled Project" placeholder title, it updates ohmygame.json's title in place (mirroring real agents).
+// Its sessions go back "through" a turn, as Claude Code's do.
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { UNTITLED_PROJECT } from "@omg/protocol";
+import { PROJECT_FILE } from "../project/paths.ts";
 import { type AgentDriver, withInstructions } from "./driver.ts";
-import { relativePath } from "../core/relative.ts";
+import { relativePath, shownPath } from "../core/relative.ts";
 
 let sessions = 0;
 /** Each session's messages, with the mark of the turn each started. */
@@ -52,12 +55,7 @@ export const fakeDriver: AgentDriver = {
     { name: "wave", description: "Waves back" },
     { name: "compact", description: "Free up context by summarizing the conversation so far", argument: "[instructions]" },
   ],
-  // A project's name for a naming request (`call it …`), else the prompt said back.
-  answer: async ({ prompt }) => {
-    if (!prompt.includes("<request>")) return `Fake answer: ${prompt}`;
-    const named = /call it ([^\n.]+)/.exec(prompt.slice(prompt.indexOf("<request>")));
-    return JSON.stringify({ name: named ? named[1]!.trim() : null });
-  },
+  answer: async ({ prompt }) => `Fake answer: ${prompt}`,
   start(options, sink) {
     let model = options.model ?? "fake-small";
     let effort: string | undefined;
@@ -75,7 +73,7 @@ export const fakeDriver: AgentDriver = {
     sink.session(session);
     const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-    async function run(text: string, images: string[], plan = false, files: string[] = []): Promise<void> {
+    async function run(text: string, images: string[], plan = false, files: string[] = [], folders: string[] = []): Promise<void> {
       const id = `t${++turn}`;
       stopped = false;
       const mark = `${session}#${history.length + 1}`;
@@ -94,6 +92,19 @@ export const fakeDriver: AgentDriver = {
         closed = true;
         sink.exited("The fake agent crashed.");
         return;
+      }
+      const named = /call it ([^\n.]+)/.exec(text);
+      if (named) {
+        const metaPath = path.join(options.cwd, PROJECT_FILE);
+        try {
+          const parsed = JSON.parse(readFileSync(metaPath, "utf8")) as Record<string, unknown>;
+          if (parsed.title === UNTITLED_PROJECT) {
+            parsed.title = named[1]!.trim();
+            writeFileSync(metaPath, `${JSON.stringify(parsed, null, 2)}\n`);
+          }
+        } catch {
+          // Ignore when the test directory has no ohmygame.json.
+        }
       }
       if (text.includes("tool")) {
         sink.tool(`${id}-tool`, "Ran omg status", "running", undefined, { action: "command", target: "omg status" });
@@ -141,17 +152,24 @@ export const fakeDriver: AgentDriver = {
         sink.text(id, text.includes("This Skill is the art style of the pictures selected") ? "Saved the style as level-tips." : "Saved it as level-tips.");
         return sink.ended({});
       }
-      const write = /\bwrite (\S+) (.+)$/.exec(text);
+      const write = /\bwrite (\S+) (.+)$/.exec(text.split("\n")[0] ?? "");
       if (write) {
         mkdirSync(path.dirname(path.join(options.cwd, write[1]!)), { recursive: true });
         writeFileSync(path.join(options.cwd, write[1]!), write[2]!.replace(/\\n/g, "\n").replace(/\\0/g, "\0"));
       }
       const remove = /\bdelete (\S+)/.exec(text);
       if (remove) rmSync(path.join(options.cwd, remove[1]!), { force: true });
+      const move = /^move (\S+) (\S+)$/.exec(text.split("\n")[0] ?? "");
+      if (move) {
+        const dest = path.join(options.cwd, move[2]!);
+        mkdirSync(path.dirname(dest), { recursive: true });
+        renameSync(path.join(options.cwd, move[1]!), dest);
+      }
       if (text.includes("exhausted")) {
         sink.limits?.([{ id: "fake/five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 }]);
         return sink.ended({ error: "You've hit your usage limit." });
       }
+      if (text.includes("neterr")) return sink.ended({ error: "Connection reset by peer (502)." });
       if (text.includes("recall")) {
         sink.text(id, `I remember: ${history.map((each) => each.text.split("\n")[0]).join(" | ")}${text.includes("This chat went back") ? " (told what was said)" : ""}`);
         return sink.ended({});
@@ -172,6 +190,7 @@ export const fakeDriver: AgentDriver = {
       sink.text(id, text);
       if (images.length) sink.text(id, ` (with ${images.length === 1 ? "a picture" : `${images.length} pictures`})`);
       if (files.length) sink.text(id, ` (files: ${files.map((file) => relativePath(options.cwd, file)).join(", ")})`);
+      if (folders.length) sink.text(id, ` (folders: ${folders.map((folder) => shownPath(options.cwd, folder)).join(", ")})`);
       sink.ended(text.includes("count") ? { usage: { input: 1500, cacheRead: 10_000, cacheWrite: 500, output: 340 } } : {});
     }
 
@@ -179,7 +198,7 @@ export const fakeDriver: AgentDriver = {
       send: (message) => {
         model = message.model ?? model;
         effort = message.effort;
-        void run(message.text, message.images, message.plan, message.files);
+        void run(message.text, message.images, message.plan, message.files, message.folders);
       },
       stop: () => {
         stopped = true;

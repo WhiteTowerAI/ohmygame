@@ -1,8 +1,9 @@
 .ui-popover {
   position: fixed;
   z-index: var(--z-popover);
-  max-height: min(420px, calc(100vh - 16px));
+  max-height: min(420px, calc(100dvh - 16px));
   overflow: auto;
+  overscroll-behavior: contain;
   padding: var(--space-1);
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
@@ -41,6 +42,7 @@
 /* menu */
 .ui-popover-menu {
   min-width: 200px;
+  max-width: min(320px, calc(100vw - 16px));
 }
 
 .ui-menu {
@@ -64,9 +66,12 @@
   cursor: pointer;
 }
 
-.ui-menu-item:hover,
 .ui-menu-item:focus-visible {
   outline: none;
+}
+
+.ui-menu-item:hover,
+:where(:root[data-focus-modality="keyboard"]) .ui-menu-item:focus-visible {
   background: var(--color-hover);
 }
 
@@ -106,7 +111,10 @@
   padding-block: 6px;
 }
 
-.ui-menu-item.has-description .ui-menu-icon {
+.ui-menu-item.has-description .ui-menu-icon,
+.ui-menu-item.has-description .ui-menu-check {
+  display: grid;
+  place-items: center;
   height: 20px;
 }
 
@@ -134,6 +142,10 @@
   color: var(--color-text-secondary);
 }
 
+.ui-menu-item.is-danger .ui-menu-check {
+  color: inherit;
+}
+
 .ui-menu-separator {
   height: 1px;
   margin: var(--space-1) calc(var(--space-1) * -1);
@@ -158,12 +170,23 @@
   z-index: var(--z-dialog);
   inset: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
   padding: var(--space-4);
   background: var(--color-scrim);
   animation: ui-fade-in var(--duration-base) var(--ease-out);
   /* Over the desktop title bar, clicks reach the modal instead of dragging the window. */
   app-region: no-drag;
+}
+
+/* Media viewers sit over Windows frameless window controls (--z-window-controls: 2000) so clicking the top-right corner
+   never triggers window close; popovers opened from inside a viewer (Tools menu, crop/grid Select) stack right above it. */
+.ui-backdrop-viewer {
+  z-index: var(--z-viewer);
+}
+
+body:has(> .ui-backdrop-viewer) > .ui-popover {
+  z-index: calc(var(--z-viewer) + 10);
 }
 
 @keyframes ui-fade-in {
@@ -178,7 +201,8 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-height: calc(100vh - 32px);
+  min-width: 0;
+  max-height: calc(100dvh - 32px);
   --dialog-inset: calc(var(--space-4) + var(--space-1));
   border-radius: var(--radius-lg);
   background: var(--color-surface);
@@ -225,10 +249,30 @@
   padding: var(--dialog-inset) var(--space-4) var(--space-2) var(--dialog-inset);
 }
 
+.ui-dialog-head > div:first-child {
+  min-width: 0;
+}
+
+.ui-dialog-controls {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.ui-dialog-count {
+  margin-right: var(--space-1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .ui-dialog-title {
   margin: 0;
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
+  overflow-wrap: anywhere;
 }
 
 .ui-dialog-description {
@@ -236,6 +280,7 @@
   color: var(--color-text-secondary);
   font-size: var(--text-md);
   line-height: 1.55;
+  overflow-wrap: anywhere;
 }
 
 .ui-dialog-body {
@@ -245,6 +290,8 @@
   min-height: 0;
   padding: var(--space-2) var(--dialog-inset) var(--space-4);
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .ui-dialog-footer {
@@ -290,6 +337,8 @@
   min-height: 0;
   padding: var(--space-2) var(--dialog-inset) var(--dialog-inset);
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 /* toast */
@@ -300,34 +349,73 @@
   bottom: var(--space-4);
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
+  pointer-events: none;
 }
 
 .ui-toast {
   display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 280px;
-  max-width: 380px;
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  max-width: min(360px, calc(100vw - var(--space-4) * 2));
+  padding: 11px 14px;
+  border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
-  animation: ui-sheet-in var(--duration-base) var(--ease-out);
+  pointer-events: auto;
+  animation: ui-toast-in 260ms var(--ease-spring);
 }
 
-.ui-toast-success {
-  box-shadow:
-    var(--shadow-float),
-    inset 3px 0 0 var(--color-success);
+[data-appearance="light"] .ui-toast {
+  background: var(--color-surface);
 }
-.ui-toast-danger {
-  box-shadow:
-    var(--shadow-float),
-    inset 3px 0 0 var(--color-danger);
+
+.ui-toast.is-leaving {
+  animation: ui-toast-out 160ms var(--ease-out) forwards;
+}
+
+@keyframes ui-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+}
+
+@keyframes ui-toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-toast,
+  .ui-toast.is-leaving {
+    animation-duration: 1ms;
+  }
+}
+
+.ui-toast-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.ui-toast-success .ui-toast-icon {
+  color: var(--color-success);
+}
+
+.ui-toast-danger .ui-toast-icon {
+  color: var(--color-danger);
+}
+
+.ui-toast-info .ui-toast-icon {
+  color: var(--color-text-secondary);
 }
 
 .ui-toast-text {
@@ -335,21 +423,58 @@
   flex: 1;
   flex-direction: column;
   gap: 2px;
-  font-size: var(--text-md);
+  min-width: 0;
 }
 
-.ui-toast-text span {
+.ui-toast-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ui-toast-description {
+  margin: 0;
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .ui-toast-action {
+  flex-shrink: 0;
+  align-self: center;
+  height: 26px;
+  margin: -3px -2px -3px 2px;
+  padding: 0 10px;
   border: 0;
-  background: transparent;
+  border-radius: var(--radius-sm);
+  background: var(--color-hover);
   color: var(--color-text);
   font-size: var(--text-sm);
   font-weight: var(--weight-medium);
+  white-space: nowrap;
   cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-pk);
+}
+
+.ui-toast-action:hover {
+  background: var(--color-selected);
+}
+
+.ui-toast-action:active {
+  transform: scale(0.97);
+  transition-duration: 60ms;
+}
+
+.ui-toast-action:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 2px;
 }
 
 /* The command menu: a search field over a grouped list, near the top. */
@@ -358,19 +483,20 @@
 .ui-command-backdrop {
   z-index: var(--z-workspace-tool);
   place-items: start center;
-  padding-top: 14vh;
+  padding-top: 14dvh;
+  animation: none;
 }
 
 .ui-command {
   display: flex;
   flex-direction: column;
   width: min(560px, 100%);
-  max-height: 60vh;
+  max-height: 60dvh;
   overflow: hidden;
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);
-  animation: ui-dialog-in var(--duration-base) var(--ease-out);
+  animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 
 .ui-command-input {
@@ -407,6 +533,8 @@
 
 .ui-command-list {
   overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: var(--space-1) var(--space-2) var(--space-2);
 }
 
@@ -440,12 +568,35 @@
   color: var(--color-text-secondary);
 }
 
-.ui-command-label {
+.ui-command-text {
+  display: flex;
   flex: 1;
+  min-width: 0;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+
+.ui-command-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ui-command-subtitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-command-match {
+  background: transparent;
+  color: var(--color-accent);
+  font-weight: 600;
 }
 
 .ui-command-empty {

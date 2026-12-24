@@ -2,55 +2,69 @@
 // of the companies whose keys give OhMyGame its models (`omg provider list`), and installed plugins that make media.
 // Each opens a page of its own (/settings/providers/<id>): its key, its models and the plugin that makes its media.
 // A model service's plugin page shows the same page as its Settings.
-import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import type { ProviderAuthEvent, ProviderAuthMethodType, ProviderAuthNotification, ProviderAuthPrompt } from "@omg/protocol";
 import { navigate } from "../app.tsx";
 import { BrandLogo } from "../brand/brand-logo.tsx";
-import { engine, isLocal, onNewEvents } from "../engine.ts";
-import { t, type Words, wordsIn } from "../i18n.ts";
+import { engine, isLocal, onEvents, onNewEvents, pluginSecretTitle, pluginTitle } from "../engine.ts";
+import { type Language, language, t, type Words, wordsIn } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { ChevronLeft, CirclePlus, ExternalLink, Pencil, Plus, RefreshCw, Search, SettingsMinimal } from "../icons.ts";
-import { Alert, Button, Checkbox, Dialog, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Switch, Tabs, useToast } from "../ui/index.ts";
+import { Ban, ChevronLeft, ChevronRight, CirclePlus, Copy, ExternalLink, Pencil, Plus, RefreshCw, Search, SlidersHorizontal } from "../icons.ts";
+import { Alert, Button, Checkbox, Dialog, Disclosure, Empty, Field, IconButton, Input, Loading, SearchInput, Select, Spinner, Switch, Tabs, Tooltip, useConfirm, useToast } from "../ui/index.ts";
 import { openSignIn, useUser } from "./account.tsx";
-import { failure, Group, KeyControl, Row, SettingsMark, TextControl, useConfig } from "./settings.tsx";
-import { PluginTile } from "./plugins.tsx";
+import { EditableRow, failure, Group, Row, SettingsMark, useConfig } from "./settings-shared.tsx";
+import { type AgentRow, agentStateOf, setAgentShown } from "./settings-agents.tsx";
+import { PluginTile } from "../plugin-tile.tsx";
+import { mediaModelName, providerLabel } from "../providers/icons.ts";
 import { ProviderMark } from "./model-picker.tsx";
-import { money, type Usage } from "./settings-account.tsx";
+import { runPluginUpdate } from "./plugin-dialogs.tsx";
+import { type AccountSubscription, money, paymentIssueStatusLabel, refreshAccountSubscription, useAccountSubscription } from "./settings-account.tsx";
+import {
+  ALL_CUSTOM_APIS,
+  AddCustomModelDialog,
+  CustomModelDialog,
+  CustomProviderDialog,
+  EditCustomConnectionDialog,
+  LOCAL_PROVIDER_PRESETS,
+  RefreshCustomModelsDialog,
+  effectiveModelUsages,
+  formatTokenCount,
+  imageProtocolShortLabel,
+  videoProtocolShortLabel,
+  type CustomModelConfig,
+  type CustomPresetId,
+  type CustomProviderSummary,
+  providerName as nameOf,
+  ownsKey,
+  providerKeyLink,
+  type LocalProviderPreset,
+} from "./custom-provider.tsx";
 
 const MEDIA = ["image", "video", "3d", "audio"] as const;
 const KINDS = ["language", "image", "video", "3d", "audio"] as const;
 type Kind = (typeof KINDS)[number];
+type ModelProvider = CustomProviderSummary;
 
-interface ModelProvider {
-  id: string;
-  title: string;
-  /** One an installed plugin adds: its name in the plugin's words. */
-  displayName?: Words;
-  kinds: Kind[];
-  keyUrl?: string;
-  set: boolean;
-  enabled: boolean;
-  baseUrl?: string;
-  canBaseUrl?: boolean;
-  /** Pi's provider: its language models are `<pi>/<model>`. */
-  pi?: string;
-  plugin?: string;
-  pluginKey?: string;
-  /** One added by its address (`omg provider add`). */
-  custom?: { url: string; api: string; models: string[] };
+/** Parses `?kind=<language|image|video|3d|audio>` from `/settings/providers` query strings. */
+export function parseProviderKind(search: string): Kind | undefined {
+  const value = new URLSearchParams(search).get("kind")?.trim().toLowerCase();
+  return value && (KINDS as readonly string[]).includes(value) ? (value as Kind) : undefined;
 }
 
-const nameOf = (provider: ModelProvider) => (provider.displayName ? wordsIn(provider.displayName) : provider.title);
-const pagePath = (provider: ModelProvider) => `/settings/providers/${encodeURIComponent(provider.id)}`;
+const POPULAR_BY_LANG: Record<Language, readonly string[]> = {
+  en: ["openai", "anthropic", "google", "deepseek", "github-copilot", "meshy", "tripo", "fal", "elevenlabs"],
+  "zh-CN": ["deepseek", "moonshotai-cn", "kimi-coding", "zhipu", "minimax-cn", "qwen-token-plan-cn", "volcengine", "openai", "anthropic", "google"],
+};
 
-/** The APIs a custom provider may speak, as OhMyGame's custom provider dialog names them. */
-const APIS = [
-  { value: "openai-completions", label: "OpenAI Chat Completions" },
-  { value: "openai-responses", label: "OpenAI Responses" },
-  { value: "anthropic-messages", label: "Anthropic Messages" },
-  { value: "google-generative-ai", label: "Google Gemini" },
-  { value: "openai-images", label: "OpenAI Images" },
-] as const;
-type Api = (typeof APIS)[number]["value"];
+const pagePath = (provider: ModelProvider) => `/settings/providers/${encodeURIComponent(provider.id)}`;
+const refreshToastTitle = (added: number, removed: number) =>
+  added && removed
+    ? t("settings.providerModelsUpdated", { added, removed })
+    : added
+      ? t("settings.providerNewModels", { count: added })
+      : removed
+        ? t("settings.providerRemovedModels", { count: removed })
+        : t("settings.providerNoNewModels");
 
 interface Listed {
   name: string;
@@ -60,7 +74,7 @@ interface Listed {
 
 /** `detail`: one provider's page. */
 export function Providers({ detail }: { detail?: string }) {
-  return detail ? <ProviderDetail id={detail} /> : <ProviderList />;
+  return detail === "ohmygame" ? <OhMyGameProviderDetail /> : detail ? <ProviderDetail key={detail} id={detail} /> : <ProviderList />;
 }
 
 function ProviderList() {
@@ -68,22 +82,52 @@ function ProviderList() {
   const config = useConfig();
   const [models, setModels] = useState<Record<string, Listed[]>>();
   const [providers, setProviders] = useState<ModelProvider[]>();
+  const [agents, setAgents] = useState<AgentRow[]>([]);
+  const [togglingAgent, setTogglingAgent] = useState<string>();
   const [failed, setFailed] = useState<string>();
-  const [kind, setKind] = useState<"all" | "added" | Kind>("all");
+  const [kind, setKind] = useState<"all" | "added" | Kind>(() => parseProviderKind(location.search) ?? "all");
   const [query, setQuery] = useState("");
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<"custom" | CustomPresetId>();
+  const [moreOpen, setMoreOpen] = useState(false);
   const [own, setOwn] = useState<OwnModels>();
-  // Whether Codex Image is on; undefined without Codex.
+  const catalogueRef = useRef<HTMLElement>(null);
+  // Whether CLI image generators are on; undefined when their CLI isn't installed.
   const [codexImage, setCodexImage] = useState<boolean>();
+  const [antigravityImage, setAntigravityImage] = useState<boolean>();
   const user = useUser();
+  useEffect(() => {
+    const sync = () => {
+      if (location.pathname !== "/settings/providers") return;
+      setKind(parseProviderKind(location.search) ?? "all");
+    };
+    addEventListener("popstate", sync);
+    return () => removeEventListener("popstate", sync);
+  }, []);
+  const chooseKind = (next: "all" | "added" | Kind) => {
+    setKind(next);
+    if (location.search) {
+      const params = new URLSearchParams(location.search);
+      if (next === "all" || next === "added") params.delete("kind");
+      else params.set("kind", next);
+      const nextSearch = params.toString();
+      const nextUrl = nextSearch ? `${location.pathname}?${nextSearch}` : location.pathname;
+      if (nextUrl !== `${location.pathname}${location.search}`) history.replaceState(null, "", nextUrl);
+    }
+  };
   const load = useCallback(async () => {
     try {
-      const [listed, offered] = await Promise.all([engine.run("models", {}), engine.run("providers", {})]);
-      const lists = listed.data as { media: { media: string; models: Listed[] }[]; codexImage?: boolean };
+      const [listed, offered, loadedAgents] = await Promise.all([
+        engine.run("models", {}),
+        engine.run("providers", {}),
+        engine.run("agents", {}).catch(() => undefined),
+      ]);
+      const lists = listed.data as { media: { media: string; models: Listed[] }[]; codexImage?: boolean; antigravityImage?: boolean };
       setModels(Object.fromEntries(lists.media.map((list) => [list.media, list.models])));
       setCodexImage(lists.codexImage);
+      setAntigravityImage(lists.antigravityImage);
       setProviders((offered.data as { providers: ModelProvider[] }).providers);
       setOwn((offered.data as { ohmygame?: OwnModels }).ohmygame);
+      if (loadedAgents) setAgents((loadedAgents.data as { agents: AgentRow[] }).agents);
       setFailed(undefined);
     } catch (cause) {
       setFailed(failure(cause));
@@ -91,76 +135,112 @@ function ProviderList() {
   }, []);
   // Signing in or out changes OhMyGame's models; the engine says when it has them.
   useEffect(() => void load(), [load, user?.id]);
-  useEffect(() => onNewEvents((event) => event.type === "providers.changed" && void load()), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
   const error = failed ?? config.failed;
   // Defaults matter once some model can be picked: from a provider, the OhMyGame app, or one set before.
   const hasModels = MEDIA.some((media) => models?.[media]?.length || config.value(`gen.${media}`));
   // A custom provider is added whether or not it has a key (a model on this computer needs none).
   const added = providers?.filter((provider) => provider.set || provider.custom) ?? [];
+  const installedAgents = agents.filter((agent) => agent.installed && agent.name !== "pi");
+  const readyAgents = installedAgents.filter((agent) => !agent.hidden && !agent.needs);
+  const addedCount = added.length + readyAgents.length + (own?.signedIn ? 1 : 0) + (codexImage ? 1 : 0) + (antigravityImage ? 1 : 0);
   // Added goes with the last provider in it.
-  const shown = kind === "added" && !added.length ? "all" : kind;
+  const shown = kind === "added" && !addedCount ? "all" : kind;
   const words = query.trim().toLowerCase();
   const found = (text: string) => !words || text.toLowerCase().includes(words);
-  const matches = (provider: ModelProvider) => (shown === "all" || shown === "added" || provider.kinds.includes(shown)) && found(`${nameOf(provider)} ${provider.id}`);
+  const matches = (provider: ModelProvider) =>
+    (shown === "all" || shown === "added" || provider.kinds.includes(shown)) &&
+    found(`${nameOf(provider)} ${provider.id} ${provider.gateway ? t("settings.providerGateway") : ""}`);
+  const shownAgents = (shown === "added" ? readyAgents : shown === "all" || shown === "language" ? installedAgents : []).filter((agent) =>
+    found(`${agent.title} ${agent.name} ${t("settings.providerAgents")} ${t("settings.providerKinds.language")}`),
+  );
   const rest = (providers ?? []).filter((provider) => !added.includes(provider) && shown !== "added" && matches(provider));
+  const localPresets = (Object.values(LOCAL_PROVIDER_PRESETS) as LocalProviderPreset[]).filter(
+    (preset) =>
+      local &&
+      shown !== "added" &&
+      (shown === "all" || shown === "language") &&
+      !providers?.some((provider) => provider.custom?.preset === preset.preset || provider.id === preset.preset) &&
+      found(`${preset.name} ${preset.preset} ${t("settings.providerLocal")}`),
+  );
+  const customNames = (providers ?? []).filter((provider) => Boolean(provider.custom)).map((provider) => provider.title);
+  const grouped = !words && (shown === "all" || shown === "language") && rest.length > 10;
+  const gateways = grouped ? rest.filter((provider) => provider.gateway) : [];
+  const lang = language();
+  const popularOrder = POPULAR_BY_LANG[lang];
+  const popularIds = new Set(popularOrder);
+  const popular = grouped
+    ? rest
+        .filter((provider) => !provider.gateway && popularIds.has(provider.id))
+        .sort((a, b) => popularOrder.indexOf(a.id) - popularOrder.indexOf(b.id))
+    : [];
+  const more = grouped
+    ? rest
+        .filter((provider) => !provider.gateway && !popularIds.has(provider.id))
+        .sort((a, b) => nameOf(a).localeCompare(nameOf(b), lang))
+    : [];
   const tabs = [
     { value: "all" as const, label: t("settings.providerFilter.all") },
-    ...(added.length ? [{ value: "added" as const, label: `${t("settings.providerFilter.added")} ${added.length}` }] : []),
+    ...(addedCount ? [{ value: "added" as const, label: t("settings.providerFilter.added"), count: addedCount }] : []),
     ...KINDS.map((each) => ({ value: each, label: t(`settings.providerKinds.${each}`) })),
   ];
   // As OhMyGame's: the default for each kind first, each model with its provider's mark; Automatic names the one it takes.
   const mark = (model: Listed) => {
     const provider = model.name.split("/")[0]!;
     const found = providers?.find((each) => each.id === provider || each.plugin === provider);
-    return <ProviderMark provider={provider} name={found ? nameOf(found) : provider} />;
+    return <ProviderMark provider={provider} model={model.name} name={found ? nameOf(found) : provider} />;
   };
   const defaults = hasModels ? (
       <Group title={t("settings.models")}>
-        {/* As OhMyGame's, a kind shows once some model makes it. */}
-        {MEDIA.filter((media) => models?.[media]?.length || config.value(`gen.${media}`)).map((media) => {
+        {MEDIA.map((media) => {
           const list = models?.[media] ?? [];
-          const current = config.value(`gen.${media}`);
-          const automatic = list.find((model) => model.default);
+          const rawCurrent = config.value(`gen.${media}`);
+          const current = rawCurrent?.trim().toLowerCase() === "off" ? "off" : (rawCurrent ?? "");
+          if (models && !list.length && !current) {
+            const href = `/settings/providers?kind=${encodeURIComponent(media)}`;
+            return (
+              <Row key={media} compact title={t(`settings.media.${media}`)}>
+                <a
+                  href={href}
+                  className="ui-button ui-button-ghost ui-button-sm"
+                  aria-label={t("settings.providerConnectFor", { kind: t(`settings.media.${media}`) })}
+                  onClick={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+                    event.preventDefault();
+                    setQuery("");
+                    setKind(media);
+                    if (`${location.pathname}${location.search}` !== href) navigate(href);
+                    catalogueRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                  }}
+                >
+                  {t("settings.providerConnectKind")}
+                </a>
+              </Row>
+            );
+          }
+          const automatic = list.find((model) => model.default) ?? list[0];
           const options = [
             automatic
-              ? { value: "", label: t("settings.automaticModel", { model: automatic.label ?? automatic.name }), icon: mark(automatic) }
+              ? { value: "", label: t("settings.automaticModel", { model: mediaModelName(automatic) }), icon: mark(automatic) }
               : { value: "", label: t("settings.automatic") },
+            { value: "off", label: t("settings.mediaOff"), icon: <Ban size="sm" /> },
             ...list.map((model) => {
-              const from = providers?.find((each) => each.id === model.name.split("/")[0] || each.plugin === model.name.split("/")[0]);
-              return { value: model.name, label: model.label ?? model.name, description: from && nameOf(from), icon: mark(model) };
+              const providerId = model.name.split("/")[0]!;
+              const from = providers?.find((each) => each.id === providerId || each.plugin === providerId);
+              const description = from ? nameOf(from) : providerLabel(providerId);
+              return { value: model.name, label: mediaModelName(model), description, icon: mark(model) };
             }),
             // Set to one this page doesn't list (the app's, or a plugin since removed): still shown.
-            ...(current && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
+            ...(current && current !== "off" && !list.some((model) => model.name === current) ? [{ value: current, label: current }] : []),
           ];
           return (
             <Row key={media} compact title={t(`settings.media.${media}`)}>
-              <Select size="sm" label={t(`settings.media.${media}`)} value={current ?? ""} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
+              <Select size="sm" label={t(`settings.media.${media}`)} value={current} options={options} disabled={!models || (!list.length && !current)} onChange={(next) => void config.change(`gen.${media}`, next)} />
             </Row>
           );
         })}
       </Group>
   ) : null;
-  // What OhMyGame brings without a key: the account's models, and Codex Image with Codex.
-  const ownRow = own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn)) && found("OhMyGame");
-  const codexRow = codexImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && codexImage)) && found("Codex Image");
-  const builtIn =
-    ownRow || codexRow ? (
-      <section className="settings-group" aria-label="OhMyGame">
-        <div className="settings-card">
-          {ownRow ? <OwnModelsRow own={own} /> : null}
-          {codexRow ? (
-            <CodexImageRow
-              on={codexImage}
-              onChange={async (on) => {
-                setCodexImage(on);
-                await config.change("gen.codex-image", on ? "" : "off");
-                await load();
-              }}
-            />
-          ) : null}
-        </div>
-      </section>
-    ) : null;
   const toggleProvider = async (providerId: string, enabled: boolean) => {
     try {
       await engine.run("provider_enable", { provider: providerId, enabled });
@@ -169,15 +249,71 @@ function ProviderList() {
       setFailed(failure(cause));
     }
   };
+  // What OhMyGame brings without a key: the account's models, and CLI image generators when installed.
+  const ownRow = own && (shown === "all" || shown === "language" || (shown === "added" && own.signedIn)) && found("OhMyGame");
+  const codexRow = codexImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && codexImage)) && found("Codex Image");
+  const antigravityRow = antigravityImage !== undefined && (shown === "all" || shown === "image" || (shown === "added" && antigravityImage)) && found("Antigravity Image Nano Banana");
+  const builtIn =
+    ownRow || codexRow || antigravityRow ? (
+      <section className="settings-group" aria-label="OhMyGame">
+        <div className="settings-card">
+          {ownRow ? <OwnModelsRow own={own} userId={user?.id} onToggle={local && own.signedIn ? (on) => void toggleProvider("ohmygame", on) : undefined} /> : null}
+          {codexRow ? (
+            <CliImageRow
+              id="codex"
+              markName="Codex"
+              title="Codex Image"
+              description={t("settings.codexImage")}
+              switchLabel={t("settings.codexImageSwitch")}
+              on={codexImage}
+              onChange={async (on) => {
+                setCodexImage(on);
+                await config.change("gen.codex-image", on ? "" : "off");
+                await load();
+              }}
+            />
+          ) : null}
+          {antigravityRow ? (
+            <CliImageRow
+              id="antigravity"
+              markName="Antigravity"
+              title="Antigravity Image"
+              description={t("settings.antigravityImage")}
+              switchLabel={t("settings.antigravityImageSwitch")}
+              on={antigravityImage}
+              onChange={async (on) => {
+                setAntigravityImage(on);
+                await config.change("gen.antigravity-image", on ? "" : "off");
+                await load();
+              }}
+            />
+          ) : null}
+        </div>
+      </section>
+    ) : null;
+  const toggleAgent = async (name: string, enabled: boolean) => {
+    setTogglingAgent(name);
+    try {
+      await setAgentShown(agents, name, enabled);
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setTogglingAgent(undefined);
+    }
+  };
   return (
     <>
       {error ? <Alert tone="danger" title={error} /> : null}
       {adding ? (
-        <CustomDialog
-          onClose={() => setAdding(false)}
-          onSaved={async () => {
-            setAdding(false);
+        <CustomProviderDialog
+          initialPreset={adding === "custom" ? undefined : LOCAL_PROVIDER_PRESETS[adding]}
+          existingNames={customNames}
+          onClose={() => setAdding(undefined)}
+          onSaved={async (newId) => {
+            setAdding(undefined);
             await load();
+            navigate(`/settings/providers/${encodeURIComponent(newId)}`);
           }}
         />
       ) : null}
@@ -185,25 +321,94 @@ function ProviderList() {
       {!providers ? (
         failed ? null : <Loading />
       ) : (
-        <section className="settings-catalogue" aria-label={t("settings.providers")}>
+        <section ref={catalogueRef} className="settings-catalogue" aria-label={t("settings.providers")}>
           <header className="settings-catalogue-head">
             <div>
-              <h2>{added.length || own?.models.length ? t("settings.providers") : t("settings.providersStart")}</h2>
+              {hasModels || !(addedCount || own?.models.length) ? (
+                <h2>{addedCount || own?.models.length ? t("settings.providers") : t("settings.providersStart")}</h2>
+              ) : null}
             </div>
             {local ? (
-              <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAdding(true)}>
+              <Button size="sm" variant="ghost" icon={<CirclePlus size="sm" />} onClick={() => setAdding("custom")}>
                 {t("settings.providerCustom")}
               </Button>
             ) : null}
           </header>
           <div className="settings-catalogue-filters">
             <SearchInput value={query} onChange={setQuery} placeholder={t("settings.providerSearch")} label={t("settings.providerSearch")} />
-            <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={setKind} />
+            <Tabs variant="pills" label={t("settings.providerFilter.label")} tabs={tabs} value={shown} onChange={chooseKind} />
           </div>
           {builtIn}
+          {shownAgents.length ? (
+            <section className="settings-group" aria-label={t("settings.providerAgents")}>
+              <header>
+                <div>
+                  <h2>
+                    {t("settings.providerAgents")} <span className="settings-count">{shownAgents.length}</span>
+                  </h2>
+                </div>
+              </header>
+              <div className="settings-card">
+                {shownAgents.map((agent) => (
+                  <Row
+                    key={agent.name}
+                    className="settings-provider-row"
+                    icon={<SettingsMark id={agent.name} name={agent.title} icon={agent.icon} plugin={agent.plugin} />}
+                    title={agent.title}
+                    description={[agentStateOf(agent), t("settings.providerKinds.language")].filter(Boolean).join(" · ")}
+                    onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}
+                  >
+                    <Switch
+                      checked={!agent.hidden}
+                      disabled={togglingAgent === agent.name}
+                      label={t("settings.agentShowToggle", { name: agent.title })}
+                      onChange={(on) => void toggleAgent(agent.name, on)}
+                    />
+                    <IconButton size="sm" tooltip={false} label={t("settings.agentManage", { name: agent.title })} onClick={() => navigate(`/settings/agents/${encodeURIComponent(agent.name)}`)}>
+                      <ChevronRight size="md" />
+                    </IconButton>
+                  </Row>
+                ))}
+              </div>
+            </section>
+          ) : null}
           {added.some(matches) ? <ProviderGroup title={t("settings.providerFilter.added")} providers={added.filter(matches)} onToggle={local ? toggleProvider : undefined} /> : null}
-          {rest.length ? <ProviderGroup title={added.length ? t("settings.providersMore") : t("settings.providers")} providers={rest} /> : null}
-          {!builtIn && !added.some(matches) && !rest.length ? <Empty icon={<Search size="md" />} title={t("settings.providerNoMatch")} /> : null}
+          {grouped ? (
+            <>
+              {gateways.length ? <ProviderGroup title={t("settings.providersGateways")} providers={gateways} /> : null}
+              {popular.length ? <ProviderGroup title={t("settings.providersPopular")} providers={popular} /> : null}
+              {localPresets.length ? (
+                <ProviderGroup title={t("settings.providersLocal")} providers={[]} localPresets={localPresets} onConnectPreset={(preset) => setAdding(preset)} />
+              ) : null}
+              {more.length ? (
+                <Disclosure
+                  variant="section"
+                  className="provider-more-disclosure"
+                  open={moreOpen}
+                  onOpenChange={setMoreOpen}
+                  summary={
+                    <>
+                      {t("settings.providersMore")} <span className="settings-count">{more.length}</span>
+                    </>
+                  }
+                >
+                  <div className="settings-card">
+                    {more.map((provider) => (
+                      <ProviderRow key={provider.id} provider={provider} />
+                    ))}
+                  </div>
+                </Disclosure>
+              ) : null}
+            </>
+          ) : rest.length || localPresets.length ? (
+            <ProviderGroup
+              title={added.length ? t("settings.providersMore") : t("settings.providers")}
+              providers={rest}
+              localPresets={localPresets}
+              onConnectPreset={(preset) => setAdding(preset)}
+            />
+          ) : null}
+          {!builtIn && !shownAgents.length && !added.some(matches) && !rest.length && !localPresets.length ? <Empty icon={<Search size="md" />} title={t("settings.providerNoMatch")} /> : null}
         </section>
       )}
     </>
@@ -213,25 +418,41 @@ function ProviderList() {
 /** OhMyGame's own models, from the account signed in: no key, only signing in. */
 interface OwnModels {
   signedIn: boolean;
+  enabled?: boolean;
   models: string[];
 }
 
-function OwnModelsRow({ own }: { own: OwnModels }) {
-  // What's left on the account, when the cloud says.
-  const [balance, setBalance] = useState<number>();
-  useEffect(() => {
-    if (!own.signedIn) return setBalance(undefined);
-    let live = true;
-    engine.run("account_usage", {}).then(
-      (result) => live && setBalance((result.data as Usage).summary.available_balance),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [own.signedIn]);
+function OwnModelsRow({ own, userId, onToggle }: { own: OwnModels; userId?: string; onToggle?: (enabled: boolean) => void }) {
+  // Share the cached subscription snapshot so navigating Settings never refetches or flashes "Not subscribed".
+  const { subscription: sub, loading: subLoading, error: subError } = useAccountSubscription(own.signedIn ? userId : undefined);
+  const enabled = own.enabled !== false;
+  const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : typeof sub?.wallet_credits === "number" ? sub.wallet_credits : undefined;
+  const baseMeta = !own.signedIn
+    ? t("settings.ownSignIn")
+    : sub?.current
+      ? [
+          sub.current.plan_name,
+          ...(own.models.length ? [t("settings.ownModels", { count: own.models.length })] : []),
+          ...(remaining !== undefined ? [t("settings.ownBalance", { amount: money(remaining) })] : []),
+          ...(sub.payment_issue ? [t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(sub.payment_issue.status) })] : []),
+        ].join(" · ")
+      : sub?.payment_issue
+        ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(sub.payment_issue.status) })
+        : sub?.activation
+          ? t("settings.account.activating", { plan: sub.activation.plan_name })
+          : sub?.paused
+            ? t("settings.account.paused", { plan: sub.paused.plan_name })
+            : own.models.length
+              ? t("settings.ownModels", { count: own.models.length })
+              : subLoading && !sub
+                ? t("common.loading")
+                : subError
+                  ? t("settings.subscriptionFailed")
+                  : t("settings.ownModelsNone");
+  const meta = own.signedIn && !enabled ? [baseMeta, t("settings.providerDisabled")].join(" · ") : baseMeta;
+  const open = () => navigate("/settings/providers/ohmygame");
   return (
-    <div className="settings-row settings-provider-row">
+    <div className={`settings-row settings-provider-row${own.signedIn ? " is-link" : ""}${own.signedIn && !enabled ? " is-disabled" : ""}`} onClick={own.signedIn ? open : undefined}>
       <span className="settings-row-icon">
         <span className="settings-mark is-color" aria-hidden="true">
           <BrandLogo size={20} />
@@ -241,11 +462,16 @@ function OwnModelsRow({ own }: { own: OwnModels }) {
         <strong>
           <span className="settings-provider-name">OhMyGame</span>
         </strong>
-        <span className="settings-meta">{own.signedIn ? [own.models.length ? t("settings.ownModels", { count: own.models.length }) : t("settings.ownModelsNone"), ...(balance === undefined ? [] : [t("settings.ownBalance", { amount: money(balance) })])].join(" · ") : t("settings.ownSignIn")}</span>
+        <span className="settings-meta">{meta}</span>
       </div>
-      <div className="settings-row-control">
+      <div className="settings-row-control" onClick={(event) => event.stopPropagation()}>
         {own.signedIn ? (
-          <span className="settings-key-state">{t("settings.ownConnected")}</span>
+          <>
+            {onToggle ? <Switch checked={enabled} label={t("settings.providerEnableName", { name: "OhMyGame" })} onChange={onToggle} /> : null}
+            <IconButton size="sm" tooltip={false} label={t("settings.providerManage", { name: "OhMyGame" })} onClick={open}>
+              <ChevronRight size="md" />
+            </IconButton>
+          </>
         ) : (
           <Button size="sm" onClick={openSignIn}>
             {t("sidebar.signIn")}
@@ -256,33 +482,268 @@ function OwnModelsRow({ own }: { own: OwnModels }) {
   );
 }
 
-/** Codex Image: draws with the person's Codex sign-in, so it has a switch instead of a key. */
-function CodexImageRow({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+/** OhMyGame's own provider page (`/settings/providers/ohmygame`): subscription status, enable toggle, and synced models. */
+function OhMyGameProviderDetail() {
+  const local = isLocal();
+  const toast = useToast();
+  const user = useUser();
+  const userId = user?.id;
+  const [own, setOwn] = useState<OwnModels>();
+  const [hiddenModels, setHiddenModels] = useState<Set<string>>(new Set());
+  const [media, setMedia] = useState<Record<string, PageModel[]>>({});
+  const { subscription: sub, loading: subLoading, error: subError } = useAccountSubscription(own?.signedIn === false ? undefined : userId);
+  const [failed, setFailed] = useState<string>();
+  const [refreshing, setRefreshing] = useState(false);
+  const seq = useRef(0);
+
+  const load = useCallback(async (): Promise<string[] | undefined> => {
+    const id = ++seq.current;
+    try {
+      const [offered, listed] = await Promise.all([engine.run("providers", {}), engine.run("models", { all: true })]);
+      const offeredData = offered.data as { ohmygame?: OwnModels; hiddenModels?: string[] };
+      const ownData = offeredData.ohmygame ?? { signedIn: Boolean(userId), enabled: true, models: [] };
+      const nextMedia = Object.fromEntries(
+        (listed.data as { media: { media: string; models: PageModel[] }[] }).media.map((list) => [list.media, list.models.filter((model) => model.name.startsWith("ohmygame/"))]),
+      );
+      if (id === seq.current) {
+        setOwn(ownData);
+        setHiddenModels(new Set(offeredData.hiddenModels ?? []));
+        setMedia(nextMedia);
+        setFailed(undefined);
+      }
+      return [...ownData.models.map((model) => `ohmygame/${model}`), ...Object.values(nextMedia).flat().map((model) => model.name)];
+    } catch (cause) {
+      if (id === seq.current) setFailed(failure(cause));
+      return undefined;
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    void load();
+    return () => {
+      seq.current += 1;
+    };
+  }, [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+
+  const refreshModels = async () => {
+    setRefreshing(true);
+    setFailed(undefined);
+    const before = new Set([...(own?.models ?? []).map((id) => `ohmygame/${id}`), ...Object.values(media).flat().map((model) => model.name)]);
+    try {
+      let sub: AccountSubscription | undefined;
+      if (user?.id) {
+        sub = await refreshAccountSubscription(user.id, { refresh: true, reconcile: true, throwOnError: true });
+      } else {
+        try {
+          sub = (await engine.run("account_subscription", { refresh: true, reconcile: true })).data as AccountSubscription;
+        } catch (cause) {
+          if ((cause as { body?: { code?: string } } | undefined)?.body?.code !== "not_found") throw cause;
+        }
+      }
+      if (!sub) {
+        await engine.run("gateway_status", { refresh: true });
+      } else if (sub.modelsError) {
+        throw new Error(sub.modelsError);
+      }
+      const after = await load();
+      if (after) {
+        const afterSet = new Set(after);
+        const added = [...afterSet].filter((name) => !before.has(name)).length;
+        const removed = [...before].filter((name) => !afterSet.has(name)).length;
+        toast({ title: refreshToastTitle(added, removed) });
+      }
+    } catch (cause) {
+      await load();
+      toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const updateVisibility = async (hide: string[], show: string[]) => {
+    try {
+      const result = (await engine.run("provider_models", { ...(hide.length ? { hide } : {}), ...(show.length ? { show } : {}) })).data as { hiddenModels: string[] };
+      setHiddenModels(new Set(result.hiddenModels));
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+
+  if (!own) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
+
+  const enabled = own.enabled !== false;
+  const languageModels: PageModel[] = own.models.map((id) => ({ name: `ohmygame/${id}`, label: id }));
+  const mediaKinds = MEDIA.filter((kind) => (media[kind]?.length ?? 0) > 0);
+  const kinds: Kind[] = ["language", ...mediaKinds];
+  const totalModels = languageModels.length + mediaKinds.reduce((sum, kind) => sum + (media[kind]?.length ?? 0), 0);
+  const remaining = sub?.current && sub.quota ? Math.max(sub.quota.total - sub.quota.used, 0) : typeof sub?.wallet_credits === "number" ? sub.wallet_credits : undefined;
+  const subTitle = sub?.current
+    ? sub.current.plan_name
+    : sub?.payment_issue
+      ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(sub.payment_issue.status) })
+      : sub?.activation
+        ? t("settings.account.activating", { plan: sub.activation.plan_name })
+        : sub?.paused
+          ? t("settings.account.paused", { plan: sub.paused.plan_name })
+          : subLoading && !sub
+            ? t("common.loading")
+            : subError
+              ? t("settings.subscriptionFailed")
+              : t("settings.account.notSubscribed");
+  const subDescription = sub?.current
+    ? [
+        remaining !== undefined ? t("settings.ownBalance", { amount: money(remaining) }) : undefined,
+        totalModels ? t("settings.ownModels", { count: totalModels }) : undefined,
+        sub.payment_issue ? t("settings.account.paymentIssue", { status: paymentIssueStatusLabel(sub.payment_issue.status) }) : undefined,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : sub?.payment_issue
+      ? sub.payment_issue.status === "incomplete"
+        ? t("settings.account.paymentIssueHintIncomplete")
+        : t("settings.account.paymentIssueHint")
+      : sub?.activation
+        ? t("settings.account.activatingHint")
+        : sub?.paused
+          ? t("settings.account.pausedHint")
+          : subLoading && !sub
+            ? undefined
+            : subError
+              ? subError
+              : t("settings.account.notSubscribedHint");
+  const hasSubscription = Boolean(sub?.current || sub?.activation || sub?.payment_issue || sub?.paused);
+
+  return (
+    <div className="settings-provider-detail">
+      <header className="settings-detail-head">
+        <IconButton label={t("settings.nav.providers")} onClick={() => navigate("/settings/providers")}>
+          <ChevronLeft size="md" />
+        </IconButton>
+        <span className="settings-detail-mark">
+          <span className="settings-mark is-color" aria-hidden="true">
+            <BrandLogo size={24} />
+          </span>
+        </span>
+        <div className="settings-detail-title">
+          <h1>OhMyGame</h1>
+          <p className="settings-provider-details">
+            <span className="settings-meta">
+              {kinds.map((kind) => (
+                <span className="settings-cap" key={kind}>
+                  {t(`settings.providerKinds.${kind}`)}
+                </span>
+              ))}
+            </span>
+          </p>
+        </div>
+        {own.signedIn && local ? (
+          <div className="settings-detail-actions">
+            <Switch
+              checked={enabled}
+              label={t("settings.providerEnableName", { name: "OhMyGame" })}
+              onChange={(on) => void engine.run("provider_enable", { provider: "ohmygame", enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
+            />
+          </div>
+        ) : null}
+      </header>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <Group title={t("settings.providerConnection")}>
+        {!own.signedIn ? (
+          <Row title={t("settings.signedOut")} description={t("settings.ownSignIn")}>
+            <Button size="sm" variant="primary" onClick={openSignIn}>
+              {t("sidebar.signIn")}
+            </Button>
+          </Row>
+        ) : (
+          <Row title={subTitle} description={subDescription}>
+            {subError && !sub ? (
+              <Button size="sm" variant="secondary" disabled={subLoading} onClick={() => user?.id && void refreshAccountSubscription(user.id, { refresh: true })}>
+                {t("common.retry")}
+              </Button>
+            ) : (
+              <Button size="sm" variant={hasSubscription ? "ghost" : "primary"} onClick={() => navigate("/settings/account")}>
+                {hasSubscription ? t("settings.account.manage") : t("settings.account.viewPlans")}
+              </Button>
+            )}
+          </Row>
+        )}
+      </Group>
+      <Group
+        title={t("settings.providerModelsTitle")}
+        bare={own.signedIn && enabled}
+        actions={
+          own.signedIn ? (
+            <IconButton size="sm" label={t("settings.providerRefreshModels")} disabled={refreshing} onClick={() => void refreshModels()}>
+              <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
+            </IconButton>
+          ) : undefined
+        }
+      >
+        {own.signedIn && enabled ? (
+          kinds.map((kind) => (
+            <ModelList
+              key={kind}
+              kind={kind}
+              models={kind === "language" ? languageModels : media[kind]}
+              ready
+              hiddenModels={hiddenModels}
+              onVisibility={local ? updateVisibility : undefined}
+            />
+          ))
+        ) : (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{own.signedIn ? t("settings.providerDisabled") : t("settings.ownModelsAfterSignIn")}</span>
+            </span>
+          </div>
+        )}
+      </Group>
+    </div>
+  );
+}
+
+/** CLI-backed image generation (Codex Image, Antigravity Image): draws with a local CLI sign-in, toggled with a switch. */
+function CliImageRow({ id, markName, title, description, switchLabel, on, onChange }: { id: string; markName: string; title: string; description: string; switchLabel: string; on: boolean; onChange: (on: boolean) => void }) {
   return (
     <div className="settings-row settings-provider-row">
       <span className="settings-row-icon">
-        <SettingsMark id="codex" name="Codex" />
+        <SettingsMark id={id} name={markName} />
       </span>
       <div className="settings-row-text">
         <strong>
-          <span className="settings-provider-name">Codex Image</span>
+          <span className="settings-provider-name">{title}</span>
         </strong>
-        <span className="settings-meta">{t("settings.codexImage")}</span>
+        <span className="settings-meta">{description}</span>
       </div>
       <div className="settings-row-control">
-        <Switch checked={on} label={t("settings.codexImageSwitch")} onChange={onChange} />
+        <Switch checked={on} label={switchLabel} onChange={onChange} />
+        <span className="settings-row-chevron-spacer" aria-hidden="true" />
       </div>
     </div>
   );
 }
 
-function ProviderGroup({ title, providers, onToggle }: { title: string; providers: ModelProvider[]; onToggle?: (id: string, enabled: boolean) => void }) {
+function ProviderGroup({
+  title,
+  providers,
+  localPresets = [],
+  onToggle,
+  onConnectPreset,
+}: {
+  title: string;
+  providers: ModelProvider[];
+  localPresets?: readonly LocalProviderPreset[];
+  onToggle?: (id: string, enabled: boolean) => void;
+  onConnectPreset?: (preset: CustomPresetId) => void;
+}) {
+  const total = providers.length + localPresets.length;
   return (
     <section className="settings-group" aria-label={title}>
       <header>
         <div>
           <h2>
-            {title} <span className="settings-count">{providers.length}</span>
+            {title} <span className="settings-count">{total}</span>
           </h2>
         </div>
       </header>
@@ -290,16 +751,45 @@ function ProviderGroup({ title, providers, onToggle }: { title: string; provider
         {providers.map((provider) => (
           <ProviderRow key={provider.id} provider={provider} onToggle={onToggle} />
         ))}
+        {localPresets.map((preset) => (
+          <div key={preset.preset} className="settings-row settings-provider-row is-link" onClick={() => onConnectPreset?.(preset.preset)}>
+            <span className="settings-row-icon">
+              <SettingsMark id={preset.preset} name={preset.name} />
+            </span>
+            <div className="settings-row-text">
+              <strong>
+                <span className="settings-provider-name">{preset.name}</span>
+              </strong>
+              <span className="settings-meta settings-provider-details">
+                <span className="settings-meta">
+                  <span className="settings-cap">{t("settings.providerKinds.language")}</span>
+                  <span className="settings-cap">{t("settings.providerLocal")}</span>
+                </span>
+              </span>
+            </div>
+            <div className="settings-row-control" onClick={(event) => event.stopPropagation()}>
+              <Button size="sm" aria-label={t("settings.providerConnectName", { name: preset.name })} onClick={() => onConnectPreset?.(preset.preset)}>
+                {t("settings.providerConnect")}
+              </Button>
+            </div>
+          </div>
+        ))}
       </div>
     </section>
   );
 }
 
-/** What a provider makes, as small labels; a custom one says so. */
+/** What a provider makes, as small labels; a custom, local, or gateway one says so. */
 function Kinds({ provider }: { provider: ModelProvider }) {
+  const tag = provider.custom?.preset ? t("settings.providerLocal") : provider.custom ? t("settings.providerCustom") : undefined;
+  const labels = [
+    ...(provider.gateway ? [t("settings.providerGateway")] : []),
+    ...provider.kinds.map((kind) => t(`settings.providerKinds.${kind}`)),
+    ...(tag ? [tag] : []),
+  ];
   return (
     <span className="settings-meta">
-      {[...provider.kinds.map((kind) => t(`settings.providerKinds.${kind}`)), ...(provider.custom ? [t("settings.providerCustom")] : [])].map((label) => (
+      {labels.map((label) => (
         <span className="settings-cap" key={label}>
           {label}
         </span>
@@ -316,7 +806,7 @@ function ProviderRow({ provider, onToggle }: { provider: ModelProvider; onToggle
   return (
     <div className={`settings-row settings-provider-row is-link${configured && !provider.enabled ? " is-disabled" : ""}`} onClick={open}>
       <span className="settings-row-icon">
-        <SettingsMark id={provider.id} name={name} />
+        <SettingsMark id={provider.custom?.preset ?? provider.id} name={name} icon={provider.icon} plugin={provider.plugin} />
       </span>
       <div className="settings-row-text">
         <strong>
@@ -324,6 +814,7 @@ function ProviderRow({ provider, onToggle }: { provider: ModelProvider; onToggle
         </strong>
         <span className="settings-meta settings-provider-details">
           <Kinds provider={provider} />
+          {configured && provider.enabled && provider.authType === "oauth" ? <span>{t("settings.providerSignedIn")}</span> : null}
           {configured && !provider.enabled ? <span>{t("settings.providerDisabled")}</span> : null}
         </span>
       </div>
@@ -331,8 +822,8 @@ function ProviderRow({ provider, onToggle }: { provider: ModelProvider; onToggle
         {configured ? (
           <>
             {onToggle ? <Switch checked={provider.enabled} label={t("settings.providerEnableName", { name })} onChange={(on) => onToggle(provider.id, on)} /> : null}
-            <IconButton size="sm" label={t("settings.providerManage", { name })} onClick={open}>
-              <SettingsMinimal size="md" />
+            <IconButton size="sm" tooltip={false} label={t("settings.providerManage", { name })} onClick={open}>
+              <ChevronRight size="md" />
             </IconButton>
           </>
         ) : (
@@ -350,11 +841,17 @@ interface PluginRow {
   name: string;
   displayName?: Words;
   version: string;
+  source?: string;
+  update?: string;
   icon?: string;
   builtIn?: true;
   keys: Record<string, boolean>;
   keyNotes: Record<string, Words>;
+  keyTitles?: Record<string, Words>;
 }
+
+const isOfficialPluginRow = (plugin: PluginRow) =>
+  Boolean(plugin.builtIn || plugin.source === plugin.name || plugin.source?.toLowerCase() === `market:ohmygame/${plugin.name}`);
 
 /** A model on a provider's page: `models` lists media models, `chat models` Pi's language models. */
 interface PageModel {
@@ -366,29 +863,218 @@ interface PageModel {
 /** How many of a kind's models show before Show all. */
 const FEW_MODELS = 8;
 
-/**
- * One provider's page, as OhMyGame's ConnectedProvider: its key, its models by kind with the default for each kind of
- * media, and the plugin that makes its media. `plugin` picks the provider a model service's plugin adds; `embedded`
- * is the plugin's Settings tab, without the page's head or the plugin.
- */
-export function ProviderDetail({ id, plugin, embedded = false, fallback, onChanged }: { id?: string; plugin?: string; embedded?: boolean; fallback?: ReactNode; onChanged?: () => Promise<void> }) {
+/** Compact provider card shown in a model-service plugin's Settings tab, linking straight to Settings › Providers. */
+export function ProviderCard({ plugin, fallback, onChanged }: { plugin: string; fallback?: ReactNode; onChanged?: () => Promise<void> }) {
   const local = isLocal();
-  const config = useConfig();
-  const toast = useToast();
   const [provider, setProvider] = useState<ModelProvider | null>();
+  const [failed, setFailed] = useState<string>();
+  const load = useCallback(async () => {
+    try {
+      const offered = (await engine.run("providers", {})).data as { providers: ModelProvider[] };
+      setProvider(offered.providers.find((each) => each.plugin === plugin) ?? null);
+      setFailed(undefined);
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, [plugin]);
+  useEffect(() => void load(), [load]);
+  useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
+  const toggle = async (id: string, enabled: boolean) => {
+    try {
+      await engine.run("provider_enable", { provider: id, enabled });
+      await load();
+      await onChanged?.();
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  };
+  if (provider === undefined) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
+  if (provider === null) return fallback;
+  return (
+    <Group title={t("settings.nav.providers")}>
+      {failed ? <Alert tone="danger" title={failed} /> : null}
+      <ProviderRow provider={provider} onToggle={local ? (id, on) => void toggle(id, on) : undefined} />
+    </Group>
+  );
+}
+
+const otherKeys = (provider: ModelProvider, from?: PluginRow) => from ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
+
+function providerCredentialState(provider: ModelProvider, from?: PluginRow) {
+  const isOAuth = provider.authType === "oauth";
+  const oauthMethod = provider.authMethods?.find((method) => method.type === "oauth");
+  const isMultiStep = Boolean(provider.multiStepApiKey);
+  const ownKey = ownsKey(provider);
+  const pluginKeys = otherKeys(provider, from);
+  return { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys };
+}
+
+/** The same credential fields are used in Settings and during first run. */
+function ProviderFields({
+  provider, from, switchingToKey = false, onKeySaved, load,
+}: {
+  provider: ModelProvider;
+  from?: PluginRow;
+  switchingToKey?: boolean;
+  onKeySaved?: () => void;
+  load: () => Promise<unknown>;
+}) {
+  const local = isLocal();
+  const name = nameOf(provider);
+  const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
+  const hasMediaKinds = provider.kinds.some((kind) => kind !== "language");
+  const showOwnKeyRow = ownKey && (!isOAuth || switchingToKey) && (!provider.custom || provider.custom.auth !== "none" || provider.set);
+  return (
+    <>
+      {showOwnKeyRow ? (
+        <EditableRow
+          title={t("settings.providerApiKey")}
+          description={
+            provider.custom && !provider.set
+              ? t("settings.providerKeyOptional")
+              : isOAuth && switchingToKey
+                ? hasMediaKinds
+                  ? t("settings.providerReplaceSignInMediaHint")
+                  : t("settings.providerReplaceSignInHint")
+                : undefined
+          }
+          secret
+          set={Boolean(provider.keySet ?? (provider.set && !isOAuth))}
+          defaultOpen={(!provider.set && !provider.custom && !oauthMethod) || switchingToKey}
+          editable={local}
+          placeholder={t("plugins.keyPlaceholder")}
+          onSave={async (value) => {
+            await engine.run("provider_key", { provider: provider.id, value });
+            onKeySaved?.();
+            await load();
+          }}
+        />
+      ) : provider.custom?.auth === "none" ? (
+        <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} />
+      ) : null}
+      {provider.canBaseUrl && !isOAuth ? (
+        <EditableRow
+          title={t("settings.providerBaseUrl")}
+          description={
+            provider.requiresBaseUrl && !provider.baseUrl
+              ? t("settings.providerAzureBaseUrlHint")
+              : provider.baseUrl && provider.plugin
+                ? t("settings.providerBaseUrlLanguageOnly")
+                : undefined
+          }
+          value={provider.baseUrl}
+          defaultValue={provider.defaultBaseUrl}
+          defaultOpen={Boolean(provider.requiresBaseUrl && !provider.baseUrl)}
+          editable={local}
+          placeholder={provider.requiresBaseUrl ? "https://<resource>.openai.azure.com/openai/v1" : (provider.defaultBaseUrl ?? "https://api.example.com/v1")}
+          onSave={async (next) => {
+            await engine.run("provider_url", { provider: provider.id, url: next });
+            await load();
+          }}
+        />
+      ) : null}
+      {pluginKeys.map((key) => {
+        const keyLabel = pluginSecretTitle(from, key);
+        return (
+          <EditableRow
+            key={key}
+            title={keyLabel}
+            label={`${name} ${keyLabel}`}
+            description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}
+            secret
+            set={from!.keys[key]!}
+            defaultOpen={!ownKey && pluginKeys.length === 1 && !from!.keys[key]}
+            editable={local}
+            placeholder={t("plugins.keyPlaceholder")}
+            onSave={async (value) => {
+              await engine.run("plugin_config", { plugin: provider.plugin!, key, value });
+              await load();
+            }}
+          />
+        );
+      })}
+      {!ownKey && !oauthMethod && !isMultiStep && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
+    </>
+  );
+}
+
+/** Guided setup without leaving the current step. Auth flows own their cancellation on unmount. */
+export function ProviderSetup({ provider, load, onClose, switchingToKey = false }: { provider: ModelProvider; load: () => Promise<unknown>; onClose: () => void; switchingToKey?: boolean }) {
+  const [from, setFrom] = useState<PluginRow>();
+  const [failed, setFailed] = useState<string>();
+  const method = switchingToKey ? undefined : provider.oauthOnly ? "oauth" : provider.multiStepApiKey ? "api_key" : undefined;
+  const plugin = method ? undefined : provider.plugin;
+  const reload = useCallback(async () => {
+    if (!plugin) return;
+    try {
+      const result = await engine.run("plugin_list", { all: true });
+      const found = (result.data as { plugins: PluginRow[] }).plugins.find((entry) => entry.name === plugin);
+      setFrom(found);
+      setFailed(found ? undefined : t("settings.providerMissing"));
+    } catch (cause) {
+      setFailed(failure(cause));
+    }
+  }, [plugin]);
+  useEffect(() => void reload(), [reload]);
+  if (method) {
+    return <ProviderAuthFlow provider={provider} method={method} onClose={onClose} onCompleted={async () => {
+      onClose();
+      void load();
+    }} />;
+  }
+  if (failed) return <Alert tone="danger" title={failed} action={<Button onClick={() => void reload()}>{t("common.retry")}</Button>} />;
+  if (plugin && !from) return <Loading />;
+  return (
+    <Group title={t("settings.providerConnection")} footer={providerKeyLink(provider)}>
+      <ProviderFields
+        provider={provider}
+        from={from}
+        switchingToKey={switchingToKey}
+        onKeySaved={switchingToKey ? onClose : undefined}
+        load={async () => { await Promise.all([load(), reload()]); }}
+      />
+    </Group>
+  );
+}
+
+/** One provider's page: its key, Base URL, models by kind, and linked plugin. */
+function ProviderDetail({ id }: { id: string }) {
+  const local = isLocal();
+  const toast = useToast();
+  const [confirm, confirmDialog] = useConfirm();
+  const [provider, setProvider] = useState<ModelProvider | null>();
+  const [customNames, setCustomNames] = useState<string[]>([]);
   const [hiddenModels, setHiddenModels] = useState<Set<string>>(new Set());
   const [media, setMedia] = useState<Record<string, PageModel[]>>({});
   const [language, setLanguage] = useState<PageModel[]>();
   const [from, setFrom] = useState<PluginRow>();
   const [failed, setFailed] = useState<string>();
   const [editingCustom, setEditingCustom] = useState(false);
+  const [addingCustomModel, setAddingCustomModel] = useState(false);
+  const [addingBuiltInModels, setAddingBuiltInModels] = useState(false);
+  const [configuringModel, setConfiguringModel] = useState<string>();
+  const [refreshCandidate, setRefreshCandidate] = useState<{
+    newModels: string[];
+    delistedModels: string[];
+    fetchedConfigs: Record<string, CustomModelConfig>;
+    fetchedAll: string[];
+    truncated?: boolean;
+  }>();
   const [refreshing, setRefreshing] = useState(false);
+  const [updatingPlugin, setUpdatingPlugin] = useState(false);
+  const [activeAuth, setActiveAuth] = useState<ProviderAuthMethodType>();
+  const [switchingToKey, setSwitchingToKey] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const [offered, listed, plugins] = await Promise.all([engine.run("providers", {}), engine.run("models", { all: true }), engine.run("plugin_list", { all: true })]);
+      if (seq !== loadSeq.current) return;
       const offeredData = offered.data as { providers: ModelProvider[]; hiddenModels?: string[] };
-      const found = offeredData.providers.find((each) => (id ? each.id === id : each.plugin === plugin)) ?? null;
+      const found = offeredData.providers.find((each) => each.id === id) ?? null;
       setProvider(found);
+      setCustomNames(offeredData.providers.filter((each) => Boolean(each.custom)).map((each) => each.title));
       setHiddenModels(new Set(offeredData.hiddenModels ?? []));
       const owner = found?.plugin ?? found?.id;
       setMedia(Object.fromEntries((listed.data as { media: { media: string; models: PageModel[] }[] }).media.map((list) => [list.media, list.models.filter((model) => model.name.startsWith(`${owner}/`))])));
@@ -398,30 +1084,46 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
       if (found?.kinds.includes("language") && found.enabled && (found.set || found.custom)) {
         const prefix = `${found.pi ?? found.id}/`;
         engine.run("chat_models", { agent: "pi", all: true }).then(
-          (result) => setLanguage((result.data as { models: { id: string; title: string }[] }).models.filter((model) => model.id.startsWith(prefix)).map((model) => ({ name: model.id, label: model.title }))),
-          () => setLanguage([]),
+          (result) => {
+            if (seq === loadSeq.current) setLanguage((result.data as { models: { id: string; title: string }[] }).models.filter((model) => model.id.startsWith(prefix)).map((model) => ({ name: model.id, label: model.title })));
+          },
+          () => {
+            if (seq === loadSeq.current) setLanguage([]);
+          },
         );
       } else setLanguage(undefined);
     } catch (cause) {
-      setFailed(failure(cause));
+      if (seq === loadSeq.current) setFailed(failure(cause));
     }
-  }, [id, plugin]);
-  useEffect(() => void load(), [load]);
+  }, [id]);
+  useEffect(() => {
+    void load();
+    return () => {
+      loadSeq.current += 1;
+    };
+  }, [load]);
   useEffect(() => onNewEvents((event) => (event.type === "providers.changed" || event.type === "plugin.changed") && void load()), [load]);
-  const changed = async () => {
-    await load();
-    await onChanged?.();
-  };
   if (provider === undefined) return failed ? <Alert tone="danger" title={failed} /> : <Loading />;
-  // A plugin that isn't a provider here (its name is another provider's) has its plugin page's own settings.
-  if (provider === null) return embedded ? fallback : <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
+  if (provider === null) return <Empty title={t("settings.providerMissing")} action={<Button onClick={() => navigate("/settings/providers")}>{t("settings.nav.providers")}</Button>} />;
   const name = nameOf(provider);
   const configured = provider.set || Boolean(provider.custom);
-  // The provider's own key (a plugin's one key is it), then the plugin's other keys once it is installed: a second
-  // region's, a service of its own. A plugin with no keys has no key to set.
-  const ownKey = !provider.plugin || Boolean(provider.pluginKey);
-  const pluginKeys = from && !from.builtIn ? Object.keys(from.keys).filter((key) => key !== provider.pluginKey) : [];
+  const { isOAuth, oauthMethod, isMultiStep, ownKey, pluginKeys } = providerCredentialState(provider, from);
+  const hasPluginKey = pluginKeys.some((key) => from?.keys[key]);
+  const signOut = async () => {
+    setSigningOut(true);
+    setFailed(undefined);
+    try {
+      await engine.run("provider_logout", { provider: provider.id });
+      setSwitchingToKey(false);
+      await load();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setSigningOut(false);
+    }
+  };
   const removeCustom = async () => {
+    if (!(await confirm({ title: t("settings.providerRemove"), description: t("settings.providerRemoveHint"), confirmLabel: t("files.delete"), danger: true }))) return;
     try {
       await engine.run("provider_remove", { provider: provider.id });
       navigate("/settings/providers");
@@ -430,13 +1132,37 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
     }
   };
   const refreshModels = async () => {
-    if (!provider.custom) return;
+    if (!provider.custom && !provider.pi) return;
     setRefreshing(true);
     try {
-      const result = (await engine.run("provider_fetch_models", { provider: provider.id, refresh: true })).data as { added?: string[] };
-      const count = result.added?.length ?? 0;
-      toast({ title: count ? t("settings.providerNewModels", { count }) : t("settings.providerNoNewModels") });
-      await changed();
+      if (provider.custom) {
+        // Preview discovered models and let the user pick which new ones to add (and whether to prune delisted ones).
+        const fetched = (await engine.run("provider_fetch_models", { provider: provider.id })).data as {
+          models: string[];
+          modelConfigs?: Record<string, CustomModelConfig>;
+          truncated?: boolean;
+        };
+        const existingSet = new Set(provider.custom.models);
+        const fetchedSet = new Set(fetched.models);
+        const discoveredSet = new Set(provider.custom.discoveredModels ?? []);
+        const newModels = fetched.models.filter((modelId) => !existingSet.has(modelId));
+        const delistedModels = fetched.truncated ? [] : provider.custom.models.filter((modelId) => discoveredSet.has(modelId) && !fetchedSet.has(modelId));
+        if (!newModels.length && !delistedModels.length) {
+          toast({ title: t("settings.providerNoNewModels") });
+        } else {
+          setRefreshCandidate({
+            newModels,
+            delistedModels,
+            fetchedConfigs: fetched.modelConfigs ?? {},
+            fetchedAll: fetched.models,
+            truncated: fetched.truncated,
+          });
+        }
+        return;
+      }
+      const result = (await engine.run("provider_fetch_models", { provider: provider.id, refresh: true })).data as { added?: string[]; removed?: string[] };
+      toast({ title: refreshToastTitle(result.added?.length ?? 0, result.removed?.length ?? 0) });
+      await load();
     } catch (cause) {
       toast({ title: t("settings.providerRefreshFailed"), description: failure(cause), tone: "danger" });
     } finally {
@@ -451,143 +1177,319 @@ export function ProviderDetail({ id, plugin, embedded = false, fallback, onChang
       setFailed(failure(cause));
     }
   };
-  const kinds = provider.kinds.filter((kind) => kind === "language" || media[kind]?.length || !provider.set);
+  const builtInLanguage = Boolean(provider.pi && !provider.custom);
+  const extraModelSet = builtInLanguage && provider.extraModels?.models.length ? new Set(provider.extraModels.models) : undefined;
+  const activeModelConfigs = provider.custom ? provider.custom.modelConfigs : builtInLanguage ? provider.extraModels?.modelConfigs : undefined;
+  const customModelsByKind = provider.custom
+    ? (() => {
+        const grouped: { language: PageModel[]; image: PageModel[]; video: PageModel[]; unassigned: string[] } = { language: [], image: [], video: [], unassigned: [] };
+        for (const model of provider.custom.models) {
+          const config = provider.custom.modelConfigs?.[model];
+          const usages = effectiveModelUsages(provider.custom.api, config);
+          const item: PageModel = { name: `${provider.id}/${model}`, label: config?.name };
+          if (usages.language) grouped.language.push(item);
+          if (usages.image) grouped.image.push(item);
+          if (usages.video) grouped.video.push(item);
+          if (!usages.language && !usages.image && !usages.video) grouped.unassigned.push(model);
+        }
+        return grouped;
+      })()
+    : undefined;
+  const kinds = provider.custom
+    ? (["language", "image", "video"] as const).filter((kind) => (customModelsByKind?.[kind].length ?? 0) > 0)
+    : provider.kinds.filter((kind) => kind === "language" || media[kind]?.length || !provider.set);
   return (
     <div className="settings-provider-detail">
       {editingCustom && provider.custom ? (
-        <CustomDialog
+        <EditCustomConnectionDialog
           provider={provider}
+          existingNames={customNames}
           onClose={() => setEditingCustom(false)}
           onSaved={async () => {
             setEditingCustom(false);
-            await changed();
+            await load();
           }}
         />
       ) : null}
-      {embedded ? null : (
-        <header className="settings-detail-head">
-          <IconButton label={t("settings.nav.providers")} onClick={() => navigate("/settings/providers")}>
-            <ChevronLeft size="md" />
-          </IconButton>
-          <span className="settings-detail-mark">{from?.icon && !provider.pi && !provider.keyUrl ? <PluginTile name={name} icon={from.icon} large /> : <SettingsMark id={provider.id} name={name} />}</span>
-          <div className="settings-detail-title">
-            <h1>{name}</h1>
-            <p className="settings-provider-details">
-              <Kinds provider={provider} />
-            </p>
+      {addingCustomModel && provider.custom ? (
+        <AddCustomModelDialog
+          provider={provider}
+          onClose={() => setAddingCustomModel(false)}
+          onSaved={async () => {
+            setAddingCustomModel(false);
+            await load();
+          }}
+        />
+      ) : null}
+      {refreshCandidate && provider.custom ? (
+        <RefreshCustomModelsDialog
+          provider={provider}
+          newModels={refreshCandidate.newModels}
+          delistedModels={refreshCandidate.delistedModels}
+          fetchedConfigs={refreshCandidate.fetchedConfigs}
+          fetchedAll={refreshCandidate.fetchedAll}
+          truncated={refreshCandidate.truncated}
+          onClose={() => setRefreshCandidate(undefined)}
+          onApplied={async ({ added, removed }) => {
+            setRefreshCandidate(undefined);
+            toast({ title: refreshToastTitle(added, removed) });
+            await load();
+          }}
+        />
+      ) : null}
+      {addingBuiltInModels && builtInLanguage ? (
+        <BuiltInModelsDialog
+          provider={provider}
+          existingBuiltIn={new Set((language ?? []).map((model) => model.name.slice(model.name.indexOf("/") + 1)).filter((modelId) => !extraModelSet?.has(modelId)))}
+          onClose={() => setAddingBuiltInModels(false)}
+          onSaved={async () => {
+            setAddingBuiltInModels(false);
+            await load();
+          }}
+        />
+      ) : null}
+      {configuringModel && (provider.custom || (builtInLanguage && extraModelSet?.has(configuringModel))) ? (
+        <CustomModelDialog
+          provider={provider}
+          model={configuringModel}
+          config={activeModelConfigs?.[configuringModel]}
+          onClose={() => setConfiguringModel(undefined)}
+          onSaved={async () => {
+            setConfiguringModel(undefined);
+            await load();
+          }}
+        />
+      ) : null}
+      <header className="settings-detail-head">
+        <IconButton label={t("settings.nav.providers")} onClick={() => navigate("/settings/providers")}>
+          <ChevronLeft size="md" />
+        </IconButton>
+        <span className="settings-detail-mark">
+          <SettingsMark id={provider.custom?.preset ?? provider.id} name={name} icon={provider.icon ?? (!provider.pi && !provider.keyUrl ? from?.icon : undefined)} plugin={provider.plugin ?? from?.name} size="lg" />
+        </span>
+        <div className="settings-detail-title">
+          <h1>{name}</h1>
+          <p className="settings-provider-details">
+            <Kinds provider={provider} />
+          </p>
+        </div>
+        {(configured || hasPluginKey) && local ? (
+          <div className="settings-detail-actions">
+            <Switch
+              checked={provider.enabled}
+              label={t("settings.providerEnableName", { name })}
+              onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(load, (cause) => setFailed(failure(cause)))}
+            />
           </div>
-          {provider.keyUrl ? (
-            <div className="settings-detail-actions">
-              <a className="provider-key-link" href={provider.keyUrl} target="_blank" rel="noreferrer">
-                {t("settings.providerGetKey", { name })} <ExternalLink size="sm" />
-              </a>
-            </div>
-          ) : null}
-        </header>
-      )}
+        ) : null}
+      </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
       <Group
         title={t("settings.providerConnection")}
         actions={
           provider.custom && local ? (
-            <Button size="sm" variant="ghost" icon={<Pencil size="sm" />} onClick={() => setEditingCustom(true)}>
-              {t("settings.providerEdit")}
-            </Button>
+            <IconButton size="sm" label={t("settings.providerEdit")} onClick={() => setEditingCustom(true)}>
+              <Pencil size="sm" />
+            </IconButton>
           ) : undefined
         }
+        footer={providerKeyLink(provider)}
       >
-        {configured && local ? (
-          <Row title={t("settings.providerEnabled")} description={provider.enabled ? t("settings.providerAvailable") : t("settings.providerDisabled")}>
-            <Switch
-              checked={provider.enabled}
-              label={t("settings.providerEnableName", { name })}
-              onChange={(on) => void engine.run("provider_enable", { provider: provider.id, enabled: on }).then(changed, (cause) => setFailed(failure(cause)))}
-            />
-          </Row>
-        ) : null}
         {provider.custom ? (
           <>
-            <Row title="Base URL">
-              <span className="settings-value plugins-mono">{provider.custom.url}</span>
+            <Row title={t("settings.providerBaseUrl")}>
+              <Tooltip content={provider.custom.url}>
+                <span className="settings-folder-path">{provider.custom.url}</span>
+              </Tooltip>
             </Row>
-            <Row title={t("settings.providerApi")}>
-              <span className="settings-value">{APIS.find((api) => api.value === provider.custom!.api)?.label ?? provider.custom.api}</span>
+            <Row title={t("settings.providerDefaultProtocol")}>
+              <span className="settings-value">{ALL_CUSTOM_APIS.find((api) => api.value === provider.custom!.api)?.label ?? provider.custom.api}</span>
             </Row>
           </>
         ) : null}
-        {ownKey ? (
+        {oauthMethod ? (
           <Row
-            title={t("settings.providerApiKey")}
-            description={embedded && (provider.pi || provider.keyUrl) ? t("settings.providerSharedKey", { name }) : provider.custom && !provider.set ? t("settings.providerKeyOptional") : undefined}
+            title={t("settings.providerSignIn")}
+            description={isOAuth ? (provider.signedInLabel ?? t("settings.providerSignedIn")) : oauthMethod.label}
           >
-            <KeyControl label={t("settings.providerApiKey")} set={provider.set} local={local} onSave={async (value) => (await engine.run("provider_key", { provider: provider.id, value }), await changed())} />
-          </Row>
-        ) : null}
-        {provider.canBaseUrl ? (
-          <Row title="Base URL" description={provider.baseUrl ?? t("settings.providerBaseUrlHint")}>
             {local ? (
-              <TextControl
-                label="Base URL"
-                placeholder="https://api.example.com/v1"
-                value={provider.baseUrl}
-                onChange={async (next) => {
-                  await engine.run("provider_url", { provider: provider.id, url: next });
-                  await changed();
-                }}
-              />
+              isOAuth ? (
+                <>
+                  <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setActiveAuth("oauth")}>
+                    {t("settings.providerReconnect")}
+                  </Button>
+                  {ownKey && !switchingToKey ? (
+                    <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setSwitchingToKey(true)}>
+                      {t("settings.providerUseApiKey")}
+                    </Button>
+                  ) : null}
+                  <Button size="sm" variant="danger" disabled={Boolean(activeAuth) || signingOut} onClick={() => void signOut()}>
+                    {t("settings.providerSignOut")}
+                  </Button>
+                </>
+              ) : (
+                <Button size="sm" variant={provider.oauthOnly || !configured ? "primary" : "ghost"} disabled={Boolean(activeAuth)} onClick={() => setActiveAuth("oauth")}>
+                  {t("settings.providerSignIn")}
+                </Button>
+              )
             ) : null}
           </Row>
         ) : null}
-        {pluginKeys.map((key) => (
-          <Row key={key} title={key} description={from?.keyNotes[key] && wordsIn(from.keyNotes[key])}>
-            <KeyControl label={`${name} ${key}`} set={from!.keys[key]!} local={local} onSave={async (value) => (await engine.run("plugin_config", { plugin: provider.plugin!, key, value }), await changed())} />
+        {isMultiStep ? (
+          <Row
+            title={t("settings.providerCredentials")}
+            description={provider.set ? t("settings.providerConnected") : t("settings.providerMultiStepHint")}
+          >
+            {local ? (
+              provider.set ? (
+                <>
+                  <Button size="sm" variant="ghost" disabled={Boolean(activeAuth) || signingOut} onClick={() => setActiveAuth("api_key")}>
+                    {t("settings.providerReconfigure")}
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={Boolean(activeAuth) || signingOut} onClick={() => void signOut()}>
+                    {t("settings.providerSignOut")}
+                  </Button>
+                </>
+              ) : (
+                <Button size="sm" variant="primary" disabled={Boolean(activeAuth)} onClick={() => setActiveAuth("api_key")}>
+                  {t("settings.providerConnect")}
+                </Button>
+              )
+            ) : null}
           </Row>
-        ))}
-        {!ownKey && !pluginKeys.length && !provider.custom ? <Row title={t("settings.providerApiKey")} description={t("settings.providerNoKey")} /> : null}
+        ) : null}
+        {activeAuth ? (
+          <ProviderAuthFlow
+            provider={provider}
+            method={activeAuth}
+            onClose={() => setActiveAuth(undefined)}
+            onCompleted={async () => {
+              setActiveAuth(undefined);
+              setSwitchingToKey(false);
+              await load();
+            }}
+          />
+        ) : null}
+        <ProviderFields provider={provider} from={from} switchingToKey={switchingToKey} onKeySaved={() => setSwitchingToKey(false)} load={load} />
       </Group>
       <Group
         title={t("settings.providerModelsTitle")}
-        bare
+        bare={provider.enabled && (configured || hasPluginKey) && (kinds.length > 0 || Boolean(customModelsByKind?.unassigned.length))}
         actions={
-          provider.custom && local ? (
-            <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={refreshing} onClick={() => void refreshModels()}>
-              {t("settings.providerRefreshModels")}
-            </Button>
+          local && (provider.custom || (builtInLanguage && configured && provider.enabled)) ? (
+            <>
+              <IconButton
+                size="sm"
+                label={t("settings.providerAddModel")}
+                onClick={() => (provider.custom ? setAddingCustomModel(true) : setAddingBuiltInModels(true))}
+              >
+                <Plus size="sm" />
+              </IconButton>
+              <IconButton size="sm" label={t("settings.providerRefreshModels")} disabled={refreshing} onClick={() => void refreshModels()}>
+                <RefreshCw size="sm" className={refreshing ? "spin" : undefined} />
+              </IconButton>
+            </>
           ) : undefined
         }
       >
-        {kinds.map((kind) => (
-          <ModelList
-            key={kind}
-            kind={kind}
-            models={kind === "language" ? (provider.custom && !language?.length ? provider.custom.models.map((model) => ({ name: `${provider.id}/${model}` })) : language) : media[kind]}
-            ready={provider.enabled && configured}
-            disabled={!provider.enabled && configured}
-            current={kind === "language" ? undefined : config.value(`gen.${kind}`)}
-            hiddenModels={hiddenModels}
-            onDefault={kind === "language" || !local ? undefined : (model) => void config.change(`gen.${kind}`, model).then(load)}
-            onVisibility={local ? updateVisibility : undefined}
-          />
-        ))}
+        {provider.enabled && (configured || hasPluginKey) ? (
+          kinds.length || customModelsByKind?.unassigned.length ? (
+            <>
+              {kinds.map((kind) => (
+                <ModelList
+                  key={kind}
+                  kind={kind}
+                  models={
+                    kind === "language"
+                      ? provider.custom
+                        ? language?.length
+                          ? language
+                          : customModelsByKind?.language
+                        : language
+                      : provider.custom
+                        ? media[kind]?.length
+                          ? media[kind]
+                          : customModelsByKind?.[kind as "image" | "video"]
+                        : media[kind]
+                  }
+                  ready={configured || (kind !== "language" && hasPluginKey)}
+                  hiddenModels={hiddenModels}
+                  customConfigs={activeModelConfigs}
+                  customProviderApi={provider.custom?.api}
+                  configurableIds={kind === "language" && builtInLanguage ? extraModelSet : undefined}
+                  onVisibility={local ? updateVisibility : undefined}
+                  onConfigure={(provider.custom || (kind === "language" && Boolean(extraModelSet?.size))) && local ? setConfiguringModel : undefined}
+                />
+              ))}
+              {customModelsByKind?.unassigned.length ? (
+                <UnassignedModelList
+                  models={customModelsByKind.unassigned}
+                  configs={activeModelConfigs}
+                  onConfigure={local ? setConfiguringModel : undefined}
+                />
+              ) : null}
+            </>
+          ) : (
+            <div className="settings-row">
+              <span className="settings-row-text">
+                <span>{t("settings.providerNoModels")}</span>
+              </span>
+            </div>
+          )
+        ) : (
+          <div className="settings-row">
+            <span className="settings-row-text">
+              <span>{configured || hasPluginKey ? t("settings.providerDisabled") : oauthMethod || isMultiStep ? t("settings.providerModelsAfterConnect") : t("settings.providerModelsAfterKey")}</span>
+            </span>
+          </div>
+        )}
       </Group>
-      {from && !embedded ? (
+      {from ? (
         <Group title={t("settings.providerPlugin")}>
-          <Row icon={<PluginTile name={from.displayName ? wordsIn(from.displayName) : from.name} icon={from.icon} />} title={from.displayName ? wordsIn(from.displayName) : from.name} description={[`v${from.version}`, ...(from.builtIn || provider.keyUrl ? [t("settings.providerBuiltIn")] : [])].join(" · ")}>
-            <Button size="sm" variant="ghost" onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
-              {t("settings.providerOpenPlugin")}
-            </Button>
+          <Row
+            icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
+            title={pluginTitle(from)}
+            description={[`v${from.version}`, ...(isOfficialPluginRow(from) ? [t("settings.providerBuiltIn")] : [])].join(" · ")}
+            onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
+          >
+            {local && from.update && !from.builtIn ? (
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={updatingPlugin}
+                icon={updatingPlugin ? <Spinner size={12} /> : undefined}
+                onClick={async (event) => {
+                  event.stopPropagation();
+                  setUpdatingPlugin(true);
+                  setFailed(undefined);
+                  try {
+                    if ((await runPluginUpdate(from, confirm)) === "updated") await load();
+                  } catch (cause) {
+                    setFailed(failure(cause));
+                  } finally {
+                    setUpdatingPlugin(false);
+                  }
+                }}
+              >
+                {t("plugins.updateTo", { version: from.update })}
+              </Button>
+            ) : null}
+            <IconButton size="sm" tooltip={false} label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
+              <ChevronRight size="md" />
+            </IconButton>
           </Row>
         </Group>
       ) : null}
       {provider.custom && local ? (
         <Group>
-          <Row title={t("settings.providerRemove")} description={t("settings.providerRemoveHint")}>
+          <Row title={t("settings.providerRemove")}>
             <Button size="sm" variant="danger" onClick={() => void removeCustom()}>
-              {t("settings.providerRemove")}
+              {t("files.delete")}
             </Button>
           </Row>
         </Group>
       ) : null}
+      {confirmDialog}
     </div>
   );
 }
@@ -597,20 +1499,22 @@ function ModelList({
   kind,
   models,
   ready,
-  disabled,
-  current,
   hiddenModels,
-  onDefault,
+  customConfigs,
+  customProviderApi,
+  configurableIds,
   onVisibility,
+  onConfigure,
 }: {
   kind: Kind;
   models?: PageModel[];
   ready: boolean;
-  disabled?: boolean;
-  current?: string;
   hiddenModels: Set<string>;
-  onDefault?: (model: string) => void;
+  customConfigs?: Record<string, CustomModelConfig>;
+  customProviderApi?: string;
+  configurableIds?: ReadonlySet<string>;
   onVisibility?: (hide: string[], show: string[]) => Promise<void>;
+  onConfigure?: (modelId: string) => void;
 }) {
   const [all, setAll] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -644,32 +1548,25 @@ function ModelList({
         </h3>
         <div className="provider-models-tools">
           {ready && list.length > FEW_MODELS ? <SearchInput size="sm" value={query} onChange={setQuery} placeholder={t("settings.providerSearchModels")} label={t("settings.providerSearchModels")} /> : null}
+          {editing && ready && list.length > 1 ? (
+            <>
+              <Button size="sm" variant="ghost" disabled={busy || hiddenCount === 0} onClick={() => void change([], list.map((model) => model.name))}>
+                {t("settings.providerShowAllModels")}
+              </Button>
+              <Button size="sm" variant="ghost" disabled={busy || visibleCount === 0} onClick={() => void change(list.map((model) => model.name), [])}>
+                {t("settings.providerHideAllModels")}
+              </Button>
+            </>
+          ) : null}
           {ready && onVisibility && list.length > 0 ? (
-            <Button size="sm" variant="ghost" onClick={() => setEditing((was) => !was)}>
+            <Button size="sm" variant={editing ? "secondary" : "ghost"} onClick={() => setEditing((was) => !was)}>
               {editing ? t("common.done") : t("settings.providerEditModels")}
             </Button>
           ) : null}
         </div>
       </div>
-      {editing && ready && list.length > 1 ? (
-        <div className="provider-models-bulk">
-          <span>{t("settings.providerModelsShownCount", { shown: visibleCount, total: list.length })}</span>
-          <Button size="sm" variant="ghost" disabled={busy || hiddenCount === 0} onClick={() => void change([], list.map((model) => model.name))}>
-            {t("settings.providerShowAllModels")}
-          </Button>
-          <Button size="sm" variant="ghost" disabled={busy || visibleCount === 0} onClick={() => void change(list.map((model) => model.name), [])}>
-            {t("settings.providerHideAllModels")}
-          </Button>
-        </div>
-      ) : null}
       <div className="settings-card">
-        {disabled ? (
-          <div className="settings-row">
-            <span className="settings-row-text">
-              <span>{t("settings.providerDisabled")}</span>
-            </span>
-          </div>
-        ) : !ready ? (
+        {!ready ? (
           <div className="settings-row">
             <span className="settings-row-text">
               <span>{t("settings.providerModelsAfterKey")}</span>
@@ -691,24 +1588,56 @@ function ModelList({
         ) : (
           shown.map((model) => {
             const id = model.name.slice(model.name.indexOf("/") + 1);
-            const isDefault = current ? current === model.name : model.default;
             const visible = !hiddenModels.has(model.name);
+            const config = customConfigs?.[id];
+            const caps: string[] = [];
+            if (kind === "language") {
+              if (config?.api && customProviderApi && config.api !== customProviderApi) {
+                caps.push(ALL_CUSTOM_APIS.find((a) => a.value === config.api)?.label ?? config.api);
+              }
+              if (config?.reasoning) caps.push(t("settings.providerModelCapReasoning"));
+              if (config?.vision) caps.push(t("settings.providerModelCapVision"));
+              if (config?.contextWindow && config?.maxTokens) {
+                caps.push(`${formatTokenCount(config.contextWindow)} / ${formatTokenCount(config.maxTokens)}`);
+              } else if (config?.contextWindow) {
+                caps.push(formatTokenCount(config.contextWindow));
+              } else if (config?.maxTokens) {
+                caps.push(`≤${formatTokenCount(config.maxTokens)}`);
+              }
+            } else if (kind === "image" && customProviderApi) {
+              const imgUsage = effectiveModelUsages(customProviderApi, config).image;
+              if (imgUsage) caps.push(imageProtocolShortLabel(imgUsage.protocol));
+            } else if (kind === "video" && customProviderApi) {
+              const vidUsage = effectiveModelUsages(customProviderApi, config).video;
+              if (vidUsage) caps.push(videoProtocolShortLabel(vidUsage.protocol));
+            }
+            const title = mediaModelName(model);
+            const showId = title !== id;
+            const description = showId ? <span className="plugins-mono">{id}</span> : undefined;
+            const control = editing ? (
+              <Switch
+                checked={visible}
+                disabled={busy}
+                label={t("settings.providerShowModel", { name: title })}
+                onChange={(checked) => void change(checked ? [] : [model.name], checked ? [model.name] : [])}
+              />
+            ) : onConfigure && (!configurableIds || configurableIds.has(id)) ? (
+              <IconButton size="sm" label={t("settings.providerModelConfigure", { name: title })} onClick={() => onConfigure(id)}>
+                <SlidersHorizontal size="sm" />
+              </IconButton>
+            ) : null;
             return (
-              <Row key={model.name} compact className="provider-model" title={model.label ?? id} description={model.label && model.label !== id ? id : undefined}>
-                {editing ? (
-                  <Checkbox
-                    checked={visible}
-                    disabled={busy}
-                    label={t("settings.providerShowModel", { name: model.label ?? id })}
-                    onChange={(checked) => void change(checked ? [] : [model.name], checked ? [model.name] : [])}
-                  />
-                ) : isDefault ? (
-                  <span className="settings-key-state">{t("settings.providerDefault")}</span>
-                ) : onDefault ? (
-                  <Button size="sm" variant="ghost" onClick={() => onDefault(model.name)}>
-                    {t("settings.providerMakeDefault")}
-                  </Button>
+              <Row key={model.name} compact className="provider-model" title={title} description={description}>
+                {caps.length ? (
+                  <span className="provider-model-caps">
+                    {caps.map((cap) => (
+                      <span className="provider-model-cap" key={cap}>
+                        {cap}
+                      </span>
+                    ))}
+                  </span>
                 ) : null}
+                {control}
               </Row>
             );
           })
@@ -728,44 +1657,361 @@ function ModelList({
   );
 }
 
-/** Add or edit a custom provider: name, Base URL, API, key, and model selection (fetched or typed). */
-function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider; onClose: () => void; onSaved: () => Promise<void> }) {
-  const editing = Boolean(provider?.custom);
-  const [name, setName] = useState(provider?.title ?? "");
-  const [url, setUrl] = useState(provider?.custom?.url ?? "");
-  const [api, setApi] = useState<Api>((provider?.custom?.api as Api) ?? "openai-completions");
-  const [key, setKey] = useState("");
-  const [models, setModels] = useState(provider?.custom?.models.join(", ") ?? "");
-  const [discovered, setDiscovered] = useState<string[]>();
-  const [selected, setSelected] = useState<Set<string>>(() => new Set(provider?.custom?.models ?? []));
-  const [modelSearch, setModelSearch] = useState("");
+/** Interactive Pi authentication flow (OAuth browser / device code, or multi-step cloud setup like Bedrock/Vertex/Cloudflare). */
+function ProviderAuthFlow({
+  provider,
+  method,
+  onClose,
+  onCompleted,
+}: {
+  provider: ModelProvider;
+  method: ProviderAuthMethodType;
+  onClose: () => void;
+  onCompleted: () => Promise<void>;
+}) {
+  const toast = useToast();
+  const [operationId, setOperationId] = useState<string>();
+  const [notification, setNotification] = useState<ProviderAuthNotification>();
+  const [prompt, setPrompt] = useState<{ id: string; value: ProviderAuthPrompt }>();
+  const [answer, setAnswer] = useState("");
+  const [responding, setResponding] = useState(false);
+  const [error, setError] = useState<string>();
+  const opRef = useRef<string | undefined>(undefined);
+  const seenSeq = useRef(0);
+  const openedUrl = useRef<string | undefined>(undefined);
+  const callbacks = useRef({ onClose, onCompleted });
+  callbacks.current = { onClose, onCompleted };
+
+  const applyEvent = useCallback((event: ProviderAuthEvent) => {
+    if (event.seq <= seenSeq.current) return;
+    seenSeq.current = event.seq;
+    if (event.type === "notification") {
+      setNotification(event.notification);
+    } else if (event.type === "prompt") {
+      setPrompt({ id: event.promptId, value: event.prompt });
+      setAnswer(event.prompt.type === "select" ? (event.prompt.options[0]?.id ?? "") : "");
+    } else if (event.type === "completed") {
+      opRef.current = undefined;
+      setOperationId(undefined);
+      setPrompt(undefined);
+      void callbacks.current.onCompleted();
+    } else if (event.type === "cancelled") {
+      opRef.current = undefined;
+      setOperationId(undefined);
+      setPrompt(undefined);
+      callbacks.current.onClose();
+    } else if (event.type === "error") {
+      opRef.current = undefined;
+      setOperationId(undefined);
+      setPrompt(undefined);
+      setError(event.error);
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    seenSeq.current = 0;
+    openedUrl.current = undefined;
+    setNotification(undefined);
+    setPrompt(undefined);
+    setError(undefined);
+    void engine
+      .run("provider_login", { provider: provider.id, method, background: true })
+      .then((result) => {
+        const snap = result.data as { operationId: string; events: ProviderAuthEvent[]; finished: boolean };
+        if (!active) {
+          if (!snap.finished) void engine.run("provider_auth_cancel", { operation: snap.operationId }).catch(() => undefined);
+          return;
+        }
+        opRef.current = snap.finished ? undefined : snap.operationId;
+        setOperationId(snap.finished ? undefined : snap.operationId);
+        for (const event of snap.events) applyEvent(event);
+      })
+      .catch((cause) => {
+        if (active) setError(failure(cause));
+      });
+    return () => {
+      active = false;
+      const pendingId = opRef.current;
+      opRef.current = undefined;
+      if (pendingId) void engine.run("provider_auth_cancel", { operation: pendingId }).catch(() => undefined);
+    };
+  }, [provider.id, method, applyEvent]);
+
+  useEffect(() => {
+    if (!operationId) return;
+    return onEvents((event) => {
+      if (event.type !== "provider.auth") return;
+      const payload = event.data as ProviderAuthEvent | undefined;
+      if (payload?.operationId === operationId) applyEvent(payload);
+    });
+  }, [operationId, applyEvent]);
+
+  const externalUrl =
+    notification?.type === "auth_url"
+      ? notification.url
+      : notification?.type === "device_code"
+        ? (notification.verificationUriComplete ?? notification.verificationUri)
+        : undefined;
+
+  useEffect(() => {
+    if (method !== "oauth" || !externalUrl || openedUrl.current === externalUrl) return;
+    openedUrl.current = externalUrl;
+    window.open(externalUrl, "_blank", "noopener,noreferrer");
+  }, [method, externalUrl]);
+
+  const cancel = async () => {
+    const id = opRef.current;
+    opRef.current = undefined;
+    setOperationId(undefined);
+    if (id) await engine.run("provider_auth_cancel", { operation: id }).catch(() => undefined);
+    onClose();
+  };
+
+  const submitPrompt = async (event: FormEvent) => {
+    event.preventDefault();
+    const id = opRef.current;
+    if (!id || !prompt || responding) return;
+    const value = prompt.value.type === "select" ? (answer || prompt.value.options[0]?.id || "") : answer;
+    setResponding(true);
+    setError(undefined);
+    try {
+      const currentPromptId = prompt.id;
+      const res = await engine.run("provider_auth_respond", { operation: id, prompt: currentPromptId, value });
+      const snap = res.data as { events: ProviderAuthEvent[] };
+      setPrompt((current) => (current?.id === currentPromptId ? undefined : current));
+      for (const next of snap.events) applyEvent(next);
+    } catch (cause) {
+      setError(failure(cause));
+    } finally {
+      setResponding(false);
+    }
+  };
+
+  const copyCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      toast({ title: t("settings.providerCopiedCode") });
+    } catch {
+      // Clipboard may be unavailable; code stays selectable in the box.
+    }
+  };
+
+  const browserFallback = prompt?.value.type === "manual_code" && Boolean(externalUrl);
+  const statusCopy =
+    notification?.type === "progress" || notification?.type === "info"
+      ? notification.message
+      : notification?.type === "auth_url" || notification?.type === "device_code"
+        ? (notification.instructions ?? t("settings.providerFinishInBrowser"))
+        : t("settings.providerPreparingAuth");
+
+  return (
+    <div className="provider-auth-box">
+      {error ? <Alert tone="danger" title={error} /> : null}
+      {prompt && !browserFallback ? (
+        <form className="settings-form" onSubmit={(event) => void submitPrompt(event)}>
+          {notification?.type === "info" ? (
+            <p className="settings-detail-hint">
+              {notification.message}
+              {notification.links?.length ? (
+                <span className="provider-auth-links">
+                  {notification.links.map((link) => (
+                    <a key={link.url} className="provider-key-link" href={link.url} target="_blank" rel="noreferrer">
+                      {link.label} <ExternalLink size="xs" />
+                    </a>
+                  ))}
+                </span>
+              ) : null}
+            </p>
+          ) : null}
+          <Field
+            label={prompt.value.message}
+            hint={prompt.value.type !== "select" && prompt.value.optional ? t("settings.providerOptionalField") : undefined}
+          >
+            {(props) =>
+              prompt.value.type === "select" ? (
+                <Select
+                  id={props.id}
+                  size="sm"
+                  label={prompt.value.message}
+                  value={answer || prompt.value.options[0]?.id || ""}
+                  options={prompt.value.options.map((option) => ({ value: option.id, label: option.label }))}
+                  onChange={setAnswer}
+                />
+              ) : (
+                <Input
+                  {...props}
+                  size="sm"
+                  type={prompt.value.type === "secret" ? "password" : "text"}
+                  autoFocus
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={answer}
+                  placeholder={prompt.value.placeholder}
+                  onChange={(event) => setAnswer(event.target.value)}
+                />
+              )
+            }
+          </Field>
+          <div className="provider-auth-actions">
+            <Button size="sm" variant="ghost" disabled={responding} onClick={() => void cancel()}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              type="submit"
+              disabled={responding || (prompt.value.type !== "select" && !prompt.value.optional && !answer.trim())}
+              icon={responding ? <Spinner size={12} /> : undefined}
+            >
+              {t("settings.providerContinue")}
+            </Button>
+          </div>
+        </form>
+      ) : (
+        <>
+          {!error ? (
+            <div className="provider-auth-status">
+              <Spinner size={14} />
+              <span className="provider-auth-status-copy">
+                <strong>{method === "oauth" ? t("settings.providerWaitingSignIn") : t("settings.providerPreparingAuth")}</strong>
+                <small>{statusCopy}</small>
+              </span>
+            </div>
+          ) : null}
+          {notification?.type === "device_code" ? (
+            <div className="settings-device-code">{notification.userCode}</div>
+          ) : null}
+          <div className="provider-auth-actions">
+            <Button size="sm" variant="ghost" onClick={() => void cancel()}>
+              {t("common.cancel")}
+            </Button>
+            {notification?.type === "device_code" ? (
+              <Button size="sm" variant="secondary" icon={<Copy size="sm" />} onClick={() => void copyCode(notification.userCode)}>
+                {t("settings.providerCopyCode")}
+              </Button>
+            ) : null}
+            {externalUrl ? (
+              <Button size="sm" variant="primary" icon={<ExternalLink size="sm" />} onClick={() => window.open(externalUrl, "_blank", "noopener,noreferrer")}>
+                {t("settings.providerOpenBrowser")}
+              </Button>
+            ) : null}
+          </div>
+          {browserFallback && prompt ? (
+            <form className="provider-auth-fallback" onSubmit={(event) => void submitPrompt(event)}>
+              <span className="settings-detail-hint">{t("settings.providerRedirectHint")}</span>
+              <div className="provider-auth-inline">
+                <Input
+                  size="sm"
+                  spellCheck={false}
+                  value={answer}
+                  placeholder={prompt.value.type === "manual_code" ? prompt.value.placeholder : undefined}
+                  onChange={(event) => setAnswer(event.target.value)}
+                />
+                <Button size="sm" variant="secondary" type="submit" disabled={responding || !answer.trim()}>
+                  {t("settings.providerContinue")}
+                </Button>
+              </div>
+            </form>
+          ) : null}
+        </>
+      )}
+    </div>
+  );
+}
+
+/** Models discovered on a custom provider whose ID looks non-chat/non-media: collapsed by default with a Set use action. */
+function UnassignedModelList({
+  models,
+  configs,
+  onConfigure,
+}: {
+  models: readonly string[];
+  configs?: Record<string, CustomModelConfig>;
+  onConfigure?: (modelId: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="provider-models" aria-label={t("settings.providerNeedsUse")}>
+      <div className="provider-models-head">
+        <h3>
+          {t("settings.providerNeedsUse")} <span className="settings-count">{models.length}</span>
+        </h3>
+        <Button size="sm" variant="ghost" onClick={() => setOpen((was) => !was)}>
+          {open ? t("common.done") : t("settings.providerShowAll", { count: models.length })}
+        </Button>
+      </div>
+      {open ? (
+        <div className="settings-card">
+          {models.map((id) => {
+            const name = configs?.[id]?.name?.trim() || id;
+            const showId = name !== id;
+            return (
+              <Row key={id} compact className="provider-model" title={name} description={showId ? <span className="plugins-mono">{id}</span> : undefined}>
+                {onConfigure ? (
+                  <Button size="sm" variant="ghost" onClick={() => onConfigure(id)}>
+                    {t("settings.providerSetUse")}
+                  </Button>
+                ) : null}
+              </Row>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Add or manage extra models on a built-in language provider (e.g. newly released models not yet in Pi's catalog). */
+function BuiltInModelsDialog({
+  provider,
+  existingBuiltIn,
+  onClose,
+  onSaved,
+}: {
+  provider: ModelProvider;
+  existingBuiltIn: ReadonlySet<string>;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const form = useId();
+  const initial = provider.extraModels?.models ?? [];
+  const [known, setKnown] = useState<string[]>(initial);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set(initial));
+  const [fetchedConfigs, setFetchedConfigs] = useState<Record<string, CustomModelConfig>>();
   const [extraModel, setExtraModel] = useState("");
+  const [search, setSearch] = useState("");
   const [fetching, setFetching] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
-  const image = api === "openai-images";
-  const typedIds = models.split(/[\s,]+/).filter(Boolean);
-  const chosenIds = discovered ? [...selected] : typedIds;
-  const validUrl = /^https?:\/\/\S+/.test(url.trim());
-  const ready = Boolean(name.trim() && validUrl && (discovered ? chosenIds.length > 0 : (!image && !editing) || typedIds.length > 0));
+
+  const addManual = () => {
+    const ids = extraModel
+      .split(/[\s,]+/)
+      .map((each) => each.trim())
+      .filter(Boolean);
+    if (!ids.length) return;
+    setKnown((prev) => [...new Set([...ids, ...prev])]);
+    setSelected((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      return next;
+    });
+    setExtraModel("");
+  };
 
   const fetchAvailable = async () => {
-    if (!validUrl) return;
     setFetching(true);
     setFailed(undefined);
     try {
-      const result = (
-        await engine.run("provider_fetch_models", {
-          url: url.trim(),
-          api,
-          ...(key.trim() ? { key: key.trim() } : {}),
-          ...(provider ? { provider: provider.id } : {}),
-        })
-      ).data as { models: string[] };
-      const existing = discovered ? [...selected] : typedIds;
-      const merged = [...new Set([...existing, ...result.models])];
-      setDiscovered(merged);
-      setSelected(new Set(existing.length ? existing : result.models.slice(0, 12)));
+      const result = (await engine.run("provider_fetch_models", { provider: provider.id })).data as {
+        models: string[];
+        modelConfigs?: Record<string, CustomModelConfig>;
+      };
+      const novel = result.models.filter((id) => !existingBuiltIn.has(id));
+      const pool = novel.length ? novel : result.models;
+      setKnown((prev) => [...new Set([...prev, ...pool])]);
+      if (result.modelConfigs) setFetchedConfigs((prev) => ({ ...prev, ...result.modelConfigs }));
     } catch (cause) {
       setFailed(failure(cause));
     } finally {
@@ -773,38 +2019,21 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
     }
   };
 
-  const addExtra = () => {
-    const id = extraModel.trim();
-    if (!id) return;
-    setDiscovered((prev) => (prev ? (prev.includes(id) ? prev : [id, ...prev]) : [id]));
-    setSelected((prev) => new Set([...prev, id]));
-    setExtraModel("");
-  };
-
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!ready) return;
+    const pending = extraModel
+      .split(/[\s,]+/)
+      .map((each) => each.trim())
+      .filter(Boolean);
+    const nextModels = [...new Set([...selected, ...pending])];
     setBusy(true);
     setFailed(undefined);
     try {
-      if (editing && provider) {
-        await engine.run("provider_update", {
-          provider: provider.id,
-          name: name.trim(),
-          url: url.trim(),
-          api,
-          models: chosenIds,
-          ...(key.trim() ? { key: key.trim() } : {}),
-        });
-      } else {
-        await engine.run("provider_add", {
-          name: name.trim(),
-          url: url.trim(),
-          api,
-          ...(key.trim() ? { key: key.trim() } : {}),
-          ...(chosenIds.length ? { models: chosenIds } : {}),
-        });
-      }
+      await engine.run("provider_update", {
+        provider: provider.id,
+        models: nextModels,
+        ...(fetchedConfigs && Object.keys(fetchedConfigs).length ? { modelConfigs: fetchedConfigs } : {}),
+      });
       await onSaved();
     } catch (cause) {
       setFailed(failure(cause));
@@ -812,72 +2041,61 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
     }
   };
 
-  const shownDiscovered = (discovered ?? []).filter((id) => !modelSearch.trim() || id.toLowerCase().includes(modelSearch.trim().toLowerCase()));
-  const form = "provider-custom";
+  const needle = search.trim().toLowerCase();
+  const shown = known.filter((id) => !needle || id.toLowerCase().includes(needle));
+  const title = nameOf(provider);
+
   return (
     <Dialog
       open
+      onClose={onClose}
       size="md"
-      title={editing ? t("settings.providerEditTitle") : t("settings.providerCustomTitle")}
-      description={t("settings.providerCustomHint")}
-      onClose={() => (busy ? undefined : onClose())}
+      title={t("settings.providerAddModelTitle", { name: title })}
       footer={
         <>
           <Button variant="ghost" disabled={busy} onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button variant="primary" type="submit" form={form} disabled={busy || !ready}>
-            {editing ? t("common.save") : t("settings.providerCustomAdd")}
+          <Button variant="primary" type="submit" form={form} disabled={busy}>
+            {t("common.save")}
           </Button>
         </>
       }
     >
       <form id={form} className="provider-key-form" onSubmit={(event) => void submit(event)}>
-        <Field label={t("settings.providerName")}>
-          {(field) => <Input {...field} value={name} onChange={(event) => setName(event.target.value)} placeholder={t("settings.providerNamePlaceholder")} disabled={busy} />}
-        </Field>
-        <Field label="Base URL" hint={t("settings.providerUrlHint")}>
-          {(field) => <Input {...field} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://api.example.com/v1" spellCheck={false} disabled={busy} />}
-        </Field>
-        <Field label={t("settings.providerApi")}>
-          {(field) => <Select id={field.id} label={t("settings.providerApi")} value={api} options={APIS} onChange={setApi} disabled={busy} />}
-        </Field>
-        <Field label={t("settings.providerApiKey")}>
-          {(field) => (
-            <Input
-              {...field}
-              type="password"
-              value={key}
-              onChange={(event) => setKey(event.target.value)}
-              placeholder={editing && provider?.set ? t("settings.providerKeepKey") : t("settings.providerKeyOptional")}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={busy}
-            />
-          )}
-        </Field>
         <div className="ui-field">
           <div className="provider-fetch-head">
             <span className="ui-field-label">{t("settings.providerModels")}</span>
-            <Button size="sm" variant="ghost" icon={<RefreshCw size="sm" />} disabled={busy || fetching || !validUrl} onClick={() => void fetchAvailable()}>
-              {fetching ? t("settings.providerFetchingModels") : t("settings.providerFetchModels")}
-            </Button>
+            <IconButton size="sm" label={fetching ? t("settings.providerFetchingModels") : t("settings.providerFetchModels")} disabled={busy || fetching} onClick={() => void fetchAvailable()}>
+              <RefreshCw size="sm" className={fetching ? "spin" : undefined} />
+            </IconButton>
           </div>
-          {discovered ? (
+          <div className="provider-fetch-extra">
+            <Input
+              size="sm"
+              data-modal-initial-focus=""
+              value={extraModel}
+              onChange={(event) => setExtraModel(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !isComposing(event)) {
+                  event.preventDefault();
+                  addManual();
+                }
+              }}
+              placeholder={t("settings.providerAddModelPlaceholder")}
+              spellCheck={false}
+              disabled={busy}
+            />
+            <IconButton size="sm" label={t("settings.providerCustomAdd")} disabled={busy || !extraModel.trim()} onClick={addManual}>
+              <Plus size="sm" />
+            </IconButton>
+          </div>
+          {known.length > 0 ? (
             <div className="provider-fetch-picker">
-              {discovered.length > 8 ? <SearchInput size="sm" value={modelSearch} onChange={setModelSearch} placeholder={t("settings.providerSearchModels")} label={t("settings.providerSearchModels")} /> : null}
-              <div className="provider-fetch-bulk">
-                <span>{t("settings.providerSelectedCount", { selected: selected.size, total: discovered.length })}</span>
-                <Button size="sm" variant="ghost" onClick={() => setSelected(new Set(discovered))}>
-                  {t("settings.providerShowAllModels")}
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>
-                  {t("settings.providerHideAllModels")}
-                </Button>
-              </div>
+              {known.length > 8 ? <SearchInput size="sm" value={search} onChange={setSearch} placeholder={t("settings.providerSearchModels")} label={t("settings.providerSearchModels")} /> : null}
               <div className="provider-fetch-list" role="group" aria-label={t("settings.providerModels")}>
-                {shownDiscovered.map((modelId) => (
-                  <label key={modelId} className="provider-fetch-item">
+                {shown.map((modelId) => (
+                  <div key={modelId} className="provider-fetch-item">
                     <Checkbox
                       checked={selected.has(modelId)}
                       label={modelId}
@@ -890,36 +2108,12 @@ function CustomDialog({ provider, onClose, onSaved }: { provider?: ModelProvider
                         })
                       }
                     />
-                  </label>
+                  </div>
                 ))}
               </div>
-              <div className="provider-fetch-extra">
-                <Input
-                  size="sm"
-                  value={extraModel}
-                  onChange={(event) => setExtraModel(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !isComposing(event)) {
-                      event.preventDefault();
-                      addExtra();
-                    }
-                  }}
-                  placeholder={t("settings.providerAddModelPlaceholder")}
-                  spellCheck={false}
-                  disabled={busy}
-                />
-                <Button size="sm" icon={<Plus size="sm" />} disabled={busy || !extraModel.trim()} onClick={addExtra}>
-                  {t("settings.providerCustomAdd")}
-                </Button>
-              </div>
-              {failed ? <Alert tone="danger" title={failed} /> : null}
             </div>
-          ) : (
-            <div className="ui-field-control">
-              <Input aria-label={t("settings.providerModels")} value={models} onChange={(event) => setModels(event.target.value)} placeholder={image ? "gpt-image-2" : "gpt-5, claude-sonnet-5"} spellCheck={false} disabled={busy} />
-              {failed ? <p className="ui-field-error">{failed}</p> : <p className="ui-field-hint">{image ? t("settings.providerModelsImage") : t("settings.providerModelsHint")}</p>}
-            </div>
-          )}
+          ) : null}
+          {failed ? <Alert tone="danger" title={failed} /> : null}
         </div>
       </form>
     </Dialog>

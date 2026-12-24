@@ -1,16 +1,21 @@
 import { StrictMode, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app.tsx";
-import { onResync } from "./engine.ts";
 import { followAppearance } from "./appearance.ts";
-import { language, onLanguage } from "./i18n.ts";
+import { Christmas2026 } from "./christmas.tsx";
+import { installChunkRecovery } from "./chunk-recovery.ts";
+import { onResync } from "./engine.ts";
+import { ErrorBoundary } from "./error-boundary.tsx";
+import { initLanguage, language, onLanguage } from "./i18n.ts";
+import { preflightLogin } from "./pages/login.tsx";
 import { startPath } from "./preferences.ts";
-import { ToastProvider, TooltipLayer } from "./ui/index.ts";
-import { WindowControls } from "./shell.tsx";
+import { OpenExternalFailureListener, WindowControls } from "./shell.tsx";
+import { ToastProvider, TooltipLayer, watchFocusModality } from "./ui/index.ts";
 import "./ohmygame.css";
 import "./app.css";
 
 followAppearance();
+watchFocusModality();
 // Opened at Home: the last project instead, when Settings › General asks for it (only as the page loads).
 const start = location.pathname === "/" ? startPath() : undefined;
 if (start) history.replaceState(null, "", start);
@@ -28,18 +33,28 @@ function Localized() {
   const current = useSyncExternalStore(onLanguage, language);
   const epoch = useSyncExternalStore(onResynced, () => resynced);
   return (
-    <>
+    <ErrorBoundary resetKey={`${current}:${epoch}`} className="error-boundary-page">
       <App key={`${current}:${epoch}`} />
       <WindowControls key={current} />
-    </>
+    </ErrorBoundary>
   );
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <ToastProvider>
-      <Localized />
-      <TooltipLayer />
-    </ToastProvider>
-  </StrictMode>,
-);
+// Start redeeming `/login#<code>` in parallel with fetching the active locale chunk so cold sign-in avoids a serial round trip.
+const loginFlight = location.pathname === "/login" ? preflightLogin() : undefined;
+if (loginFlight) void loginFlight.finally(() => installChunkRecovery());
+else installChunkRecovery();
+
+void initLanguage().finally(() => {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <ToastProvider>
+        <Christmas2026>
+          <Localized />
+        </Christmas2026>
+        <OpenExternalFailureListener />
+        <TooltipLayer />
+      </ToastProvider>
+    </StrictMode>,
+  );
+});

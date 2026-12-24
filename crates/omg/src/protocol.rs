@@ -10,10 +10,12 @@ pub const ENDPOINT_FILE: &str = "run/endpoint.json";
 pub const LOCK_FILE: &str = "run/engine.lock";
 pub const CATALOG_FILE: &str = "catalog.json";
 pub const CWD_HEADER: &str = "x-omg-cwd";
-/// Names the engine chat an agent runs in (from `OMG_CHAT`): its paid and public calls wait for the person there.
+/// Names the engine chat an agent runs in (from `OMG_CHAT`): execution of paid, public and previewed calls follows the chat's approval rules.
 pub const CHAT_HEADER: &str = "x-omg-chat";
 /// Names the outside MCP client `omg mcp` serves, percent-encoded: Settings › MCP Server lists them.
 pub const MCP_CLIENT_HEADER: &str = "x-omg-mcp-client";
+/// Set to `"1"` when the caller set `OMG_NO_BROWSER=1` so an already-running engine skips launching the host browser.
+pub const NO_BROWSER_HEADER: &str = "x-omg-no-browser";
 
 #[derive(Deserialize, Clone, Debug)]
 pub struct Endpoint {
@@ -27,6 +29,8 @@ pub struct Endpoint {
 pub struct Catalog {
     #[serde(rename = "protocolVersion")]
     pub protocol_version: u64,
+    #[serde(rename = "engineVersion", default)]
+    pub engine_version: String,
     pub entries: Vec<Entry>,
 }
 
@@ -49,6 +53,9 @@ pub struct Entry {
     pub agents: bool,
     /// Set on a model, which `omg gen` reaches: not a command of its own.
     pub provides: Option<String>,
+    /// Previews what it would do unless confirmed (`yes: true` / `--yes`), for public and guarded write entries.
+    #[serde(default)]
+    pub preview: bool,
 }
 
 fn yes() -> bool {
@@ -66,6 +73,11 @@ impl Entry {
     /// Whether agents get it as an MCP tool: not what only a person does, a key to set, or a model.
     pub fn for_agents(&self) -> bool {
         self.agents && self.risk != "secret" && self.provides.is_none()
+    }
+
+    /// Whether the entry previews before acting unless confirmed with `yes` (`--yes`).
+    pub fn previews(&self) -> bool {
+        self.preview || self.risk == "public"
     }
 
     pub fn path(&self) -> String {
@@ -89,7 +101,7 @@ impl Entry {
 pub fn risk_note(risk: &str) -> &'static str {
     match risk {
         "read" => "read: only looks",
-        "write" => "write: changes files or settings on this machine",
+        "write" => "write: changes files, settings, or browser state",
         "paid" => "paid: spends provider or account credits",
         "public" => "public: visible to other people; previews unless --yes",
         "secret" => "secret: handles credentials; never echoed",

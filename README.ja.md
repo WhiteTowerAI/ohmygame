@@ -12,7 +12,7 @@
 
 <p><a href="https://trendshift.io/repositories/291307?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-291307" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/291307" alt="WhiteTowerAI%2Fohmygame | Trendshift" width="250" height="55"/></a></p>
 
-<p><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <b>日本語</b></p>
+<p><a href="README.md">English</a> | <a href="README.zh-CN.md">简体中文</a> | <b>日本語</b> | <a href="README.ko.md">한국어</a></p>
 
 <p>
   <a href="https://ohmygame.ai">ウェブサイト</a> ·
@@ -32,20 +32,20 @@
 
 ## ダウンロード
 
-| プラットフォーム        | ダウンロード                                                 |
-| ----------------------- | ------------------------------------------------------------ |
-| macOS（Apple シリコン） | [OhMyGame for Mac](https://ohmygame.ai/download/mac)         |
-| Windows（x64）          | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
+| プラットフォーム               | ダウンロード                                                 |
+| ------------------------------ | ------------------------------------------------------------ |
+| macOS（Apple シリコンと Intel） | [OhMyGame for Mac](https://ohmygame.ai/download/mac)         |
+| Windows（x64）                 | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
 
 過去のビルドとリリースノートは [Releases](https://github.com/WhiteTowerAI/ohmygame/releases) にあります。Windows 版はまだコード署名されていないため、初回インストール時に SmartScreen の警告が出ることがあります。
 
-Intel Mac や Linux、または `omg` コマンドだけを使う場合は、ターミナルからインストールします（Mac ではアプリも `~/Applications` に入り、Linux では `omg open` でブラウザに OhMyGame を開きます）：
+macOS では DMG を開き、OhMyGame を「アプリケーション」または書き込み可能な APFS 外付けドライブにドラッグします（ターミナルで使うには **OhMyGame → omg コマンドをインストール…** を選びます）。Linux や macOS のターミナルからインストールすることもできます（macOS では `~/Applications` にアプリが入り、Linux では `omg open` でブラウザに OhMyGame を開きます）：
 
 ```bash
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
 ```
 
-Windows では PowerShell で `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex` を実行します。以前の OhMyGame を使っていた場合は、その最後のアップデートがプロジェクトと設定を移します。以前のアプリのデータはそのまま残ります。チャットは以前のアプリに残り、それぞれテキストとしてコピーして新しいチャットに貼り付けられます。
+Windows では PowerShell で `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex` を実行します。以前の OhMyGame を使っていた場合は、その最後のアップデートがこのアプリをインストールし、プロジェクト、キャンバス、チャット、公開したゲーム、キー、設定を移します。Windows では移したあと以前のアプリをアンインストールします。以前のアプリのデータフォルダはそのまま残ります。
 
 OhMyGame にはモデルが同梱されていません。初回起動時に、モデルプロバイダーか、すでに使っているコーディングエージェントを接続してください：[初回起動](https://ohmygame.ai/docs/first-run/)。
 
@@ -90,7 +90,7 @@ OhMyGame にはモデルが同梱されていません。初回起動時に、�
 
 OhMyGame の使い方ガイドは **[ohmygame.ai/docs](https://ohmygame.ai/docs/)** にあります：[インストール](https://ohmygame.ai/docs/install/)、[初回起動](https://ohmygame.ai/docs/first-run/)、[モデル](https://ohmygame.ai/docs/models/)、[Skill](https://ohmygame.ai/docs/skills/)、[プラグイン](https://ohmygame.ai/docs/plugins/)。
 
-技術リファレンスはこのリポジトリの [`docs/`](docs/) にあります。たとえば[エンジン](docs/engine.md)（実行、パッケージング、エージェント、プロトコル。英語）、[決定事項](docs/decisions.md)、[ゲーム SDK](sdk/README.md)（英語）、[プラグイン仕様](docs/plugins.zh-CN.md)と [Skill](docs/skills.zh-CN.md)（中国語）などです。
+技術リファレンス（英語）はこのリポジトリの [`docs/`](docs/) にあります。たとえば[エンジン](docs/engine.md)（実行、パッケージング、エージェント、プロトコル）、[決定事項](docs/decisions.md)、[ゲーム SDK](sdk/README.md)、[プラグイン仕様](docs/plugins.md)、[Skill](docs/skills.md) などです。
 
 ## ソースからビルド
 

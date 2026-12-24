@@ -1,5 +1,8 @@
 import type { CallResult, ConfirmBody, EntryDescriptor, Provides, Risk, Scope, Tool } from "@omg/protocol";
 import type { Static, TObject } from "typebox";
+import { EngineError } from "./errors.ts";
+
+export const LOCAL_ONLY_MESSAGE = "This action is only available on this computer.";
 
 /** What an entry gets besides its input. */
 export interface CallContext {
@@ -15,6 +18,19 @@ export interface CallContext {
   chat?: string;
   /** The job this call runs as; absent in previews. */
   jobId?: string;
+  /** True when the call came through the local network listener (a paired phone or tablet). */
+  lan?: boolean;
+  /** True when the caller asked not to open the host browser (`OMG_NO_BROWSER=1`). */
+  noBrowser?: boolean;
+  /** Paid-entry cost approved in chat before running, used to prevent model/billing drift before dispatch. */
+  approved?: Cost;
+  /** Internal recursion depth across nested plugin `host.call` invocations; preserved across context copies. */
+  callDepth?: number;
+}
+
+/** Refuses a call from a paired LAN device for mutations that must run on this computer. */
+export function requireLocal(context: CallContext): void {
+  if (context.lan) throw new EngineError("invalid_input", LOCAL_ONLY_MESSAGE);
 }
 
 interface EntrySpecBase<S extends TObject> {
@@ -45,14 +61,22 @@ export interface Cost {
   free: boolean;
 }
 
+/** Preview outcome for non-public entries: either something to confirm, or a ready result when nothing would change. */
+export type PreviewOutcome = ConfirmBody | { unchanged: CallResult };
+
+/** Whether a preview found nothing to change and already produced the call's final result. */
+export function isUnchangedPreview(value: PreviewOutcome | undefined): value is { unchanged: CallResult } {
+  return Boolean(value && "unchanged" in value);
+}
+
 /**
  * A public entry must say what it would do before it does it; a paid one may say what it would cost. Any other may
- * preview too (installing a plugin): it then runs only with --yes, unless the preview finds nothing to change and
- * returns undefined (every plugin already up to date).
+ * preview too (installing a plugin): without `--yes` (everywhere, including inside a chat) it returns only the
+ * preview—or `{ unchanged }` when there is nothing to change—and never runs.
  */
 export type EntrySpec<S extends TObject> =
   | (EntrySpecBase<S> & { risk: "paid"; preview?: undefined; cost?(input: Static<S>, context: CallContext): Promise<Cost | undefined> })
-  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public" | "paid">; preview?(input: Static<S>, context: CallContext): Promise<ConfirmBody | undefined> })
+  | (EntrySpecBase<S> & { risk: Exclude<Risk, "public" | "paid">; preview?(input: Static<S>, context: CallContext): Promise<PreviewOutcome> })
   | (EntrySpecBase<S> & { risk: "public"; preview(input: Static<S>, context: CallContext): Promise<ConfirmBody> });
 
 export interface Entry {
@@ -60,7 +84,7 @@ export interface Entry {
   schema: TObject;
   localOnly?: true;
   run(input: unknown, context: CallContext): Promise<CallResult>;
-  preview?(input: unknown, context: CallContext): Promise<ConfirmBody | undefined>;
+  preview?(input: unknown, context: CallContext): Promise<PreviewOutcome>;
   cost?(input: unknown, context: CallContext): Promise<Cost | undefined>;
 }
 
@@ -79,6 +103,7 @@ export function defineEntry<S extends TObject>(spec: EntrySpec<S>): Entry {
     ...(spec.tool ? { tool: spec.tool } : {}),
     ...(spec.agents === false ? { agents: false as const } : {}),
     ...(spec.ai ? { ai: true as const } : {}),
+    ...(spec.preview ? { preview: true as const } : {}),
   };
   return {
     descriptor,

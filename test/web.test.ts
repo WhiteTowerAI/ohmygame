@@ -1,14 +1,49 @@
 // The engine as a web server: the app, browser sign-in, and GET /v1/files.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { pathName, pathParent, within } from "../apps/web/src/paths.ts";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { formatTargetPath, joinPath, pathName, pathParent, previewErrorFile, projectFile, samePath, slugOf, stepProjectFile, within } from "../apps/web/src/paths.ts";
+import { formatBytes } from "../apps/web/src/format.ts";
+import { freshId } from "../apps/web/src/fresh-id.ts";
+import { installChunkRecovery, isChunkLoadError, recoverChunkLoad, resetChunkRecoveryForTest } from "../apps/web/src/chunk-recovery.ts";
+import { resolveUpdateState } from "../apps/web/src/update-state.ts";
+import { resolveWhatsNewPlan } from "../apps/web/src/whats-new-state.ts";
 import { isComposing } from "../apps/web/src/keys.ts";
+import { virtualRange } from "../apps/web/src/virtual-range.ts";
+import { blocks, stripChatDirectives } from "../apps/web/src/markdown-blocks.ts";
+import { parseHttpUrl, parseInline } from "../apps/web/src/markdown-inline.ts";
+import { highlightCode } from "../apps/web/src/code-highlight.worker.ts";
+import { displayModelName, mediaModelName, modelIconProvider, providerLabel } from "../apps/web/src/providers/vendor.ts";
+import { mcpStep, shellStep } from "../packages/engine/src/chat/driver.ts";
+import { foldGenerationWaits } from "../apps/web/src/pages/generation-steps.ts";
+import { chatDraftKey, clearChatDraftText, deleteChatDraft, readChatDraft, resetChatDraftsForTest, writeChatDraft } from "../apps/web/src/pages/chat-drafts.ts";
+import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, showLatestThreshold } from "../apps/web/src/pages/chat-scroll.ts";
+import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
+import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
+import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
+import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
+import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
+import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
+import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
+import enLocale from "../apps/web/src/locales/en.ts";
+import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { projectModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
+import { createEngineServer } from "../packages/engine/src/core/server.ts";
+import { streamFile } from "../packages/engine/src/core/files.ts";
+import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { acpDriver } from "../packages/engine/src/chat/acp.ts";
+import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
+import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { findWebKit, launchBrowser } from "../packages/engine/src/preview/browser.ts";
 
 let home: string;
@@ -35,13 +70,14 @@ afterEach(async () => {
 const tokenClient = (cwd?: string) => new EngineClient({ url: engine.url, token: engine.token, ...(cwd ? { cwd } : {}) });
 
 /** Signs in like the page does and returns the cookie. */
-async function signIn(): Promise<string> {
-  const { data } = await tokenClient().run("web_open", { browser: false });
+async function signIn(target: RunningEngine = engine): Promise<string> {
+  const client = new EngineClient({ url: target.url, token: target.token });
+  const { data } = await client.run("web_open", { browser: false });
   const code = new URL((data as { url: string }).url).hash.slice(1);
-  const response = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+  const response = await fetch(`${target.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
   expect(response.status).toBe(200);
   const cookie = response.headers.get("set-cookie")!;
-  expect(cookie).toMatch(/^omg_session=[\w-]+; HttpOnly; SameSite=Strict; Path=\/$/);
+  expect(cookie).toMatch(/^omg_session_[0-9a-f]{8}=[\w-]+; HttpOnly; SameSite=Strict; Path=\/$/);
   return cookie.split(";")[0]!;
 }
 
@@ -58,7 +94,30 @@ describe("web UI", () => {
     }
     const plain = await fetch(`${engine.url}/assets/index-abc.js`, { headers: { "accept-encoding": "identity" } });
     expect(plain.headers.get("content-encoding")).toBeNull();
+    expect((await fetch(`${engine.url}/assets/missing-chunk.js`)).status).toBe(404);
+    expect((await fetch(`${engine.url}/%61ssets/missing-chunk.js`)).status).toBe(404);
+    expect((await fetch(`${engine.url}/%E0%A4%A`)).status).toBe(400);
+    const nulPath = await fetch(`${engine.url}/assets/app%00.js`);
+    expect(nulPath.status).toBe(400);
+    expect(await nulPath.text()).not.toContain(home);
+    // Traversal out of /assets/ falls back to index.html and must NEVER receive immutable asset caching.
+    const traversed = await fetch(`${engine.url}/assets/..%2Findex.html`);
+    expect(traversed.status).toBe(200);
+    expect(traversed.headers.get("cache-control")).toBe("no-cache");
     expect((await fetch(`${engine.url}/v1/catalog`)).status).toBe(401);
+
+    // Missing index.html (e.g. during an in-place Windows update) returns 503 with Retry-After instead of throwing ENOENT.
+    const indexPath = path.join(home, "app", "index.html");
+    const savedIndex = readFileSync(indexPath, "utf8");
+    rmSync(indexPath);
+    try {
+      const updating = await fetch(`${engine.url}/`, { headers: { "accept-encoding": "gzip" } });
+      expect(updating.status).toBe(503);
+      expect(updating.headers.get("retry-after")).toBe("1");
+    } finally {
+      writeFileSync(indexPath, savedIndex);
+    }
+    expect(await (await fetch(`${engine.url}/`)).text()).toBe("<title>app</title>");
   });
 
   test("an appearance picked in Settings is the first one drawn: no flash of the system's", async () => {
@@ -66,7 +125,7 @@ describe("web UI", () => {
     writeFileSync(path.join(home, "app", "index.html"), readFileSync(path.join(import.meta.dirname, "../apps/web/index.html"), "utf8"));
     const browser = await launchBrowser();
     try {
-      const page = await browser.newPage({ colorScheme: "light" });
+      const page = await browser.newPage({ colorScheme: "light", locale: "zh-CN" });
       // Every value data-appearance takes, from before the page's own scripts. (Strings: these tests have no DOM types.)
       await page.addInitScript({
         content: `window.seen = []; new MutationObserver(() => window.seen.push(document.documentElement.dataset.appearance)).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-appearance"] });`,
@@ -74,22 +133,50 @@ describe("web UI", () => {
       const seen = () => page.evaluate("window.seen") as Promise<string[]>;
       await page.goto(`${engine.url}/login`);
       expect(await seen()).toEqual(["light"]);
-      await page.evaluate(`localStorage.setItem("omg.appearance", "dark")`);
+      expect(await page.evaluate(`document.documentElement.lang`)).toBe("zh-CN");
+      await page.evaluate(`localStorage.setItem("omg.appearance", "dark"); localStorage.setItem("omg.language", "en")`);
       await page.reload();
       expect(await seen()).toEqual(["dark"]);
+      expect(await page.evaluate(`document.documentElement.lang`)).toBe("en");
+      // Headless `omg plugin shot` ignores persisted appearance/palette choices so Playwright's colorScheme stays authoritative.
+      await page.evaluate(`localStorage.setItem("omg.palette", "warm")`);
+      await page.goto(`${engine.url}/shot/plugin/demo/panel`);
+      expect(await seen()).toEqual(["light"]);
+      expect(await page.evaluate(`document.documentElement.dataset.palette ?? null`)).toBeNull();
     } finally {
       await browser.close();
     }
   });
 
-  test("a one-time code becomes a cookie that works once", async () => {
+  test("a one-time code becomes a cookie that works once, and rejects cross-origin POST or non-loopback Host", async () => {
     const { data } = await tokenClient().run("web_open", { browser: false });
     const code = new URL((data as { url: string }).url).hash.slice(1);
-    const first = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+    const crossOrigin = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1", origin: "https://evil.example" }, body: JSON.stringify({ code }) });
+    expect(crossOrigin.status).toBe(401);
+    const missingHeader = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { origin: engine.url }, body: JSON.stringify({ code }) });
+    expect(missingHeader.status).toBe(401);
+    // Rejecting cross-origin or missing X-OMG-Web must not burn the valid code.
+    const first = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1", origin: engine.url }, body: JSON.stringify({ code }) });
     expect(first.status).toBe(200);
-    const again = await fetch(`${engine.url}/v1/login`, { method: "POST", body: JSON.stringify({ code }) });
+    const again = await fetch(`${engine.url}/v1/login`, { method: "POST", headers: { "x-omg-web": "1" }, body: JSON.stringify({ code }) });
     expect(again.status).toBe(401);
     expect(((await again.json()) as { error: { message: string } }).error.message).toContain("omg open");
+    // DNS rebinding against the loopback listener is refused.
+    const rebound = await new Promise<number>((resolve, reject) => {
+      const req = httpRequest(`${engine.url}/v1/health`, { agent: false, headers: { host: "evil.example:4399" } }, (res) => {
+        res.resume();
+        res.on("end", () => resolve(res.statusCode ?? 0));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(rebound).toBe(404);
+  });
+
+  test("openBrowser rejects non-http(s) URLs and malformed input", () => {
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "ms-msdt:/id", "data:text/html,hi", "mailto:test@example.com", "not a url"]) {
+      expect(openBrowser(bad)).toBe(false);
+    }
   });
 
   test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {
@@ -161,6 +248,19 @@ describe("web UI", () => {
     expect((await put({ "": "x" })).status).toBe(400);
     expect(JSON.parse(readFileSync(path.join(home, "ui.json"), "utf8"))).toEqual({ version: 1, values: { "ohmygame:layout:/games/duel": '{"version":1}' } });
     expect(await (await choices()).json()).toMatchObject({ ok: true, values: { "ohmygame:layout:/games/duel": '{"version":1}' } });
+
+    // Conditional writes (`ifValues`) enforce optimistic concurrency for monotonic keys like lastSeenVersion.
+    const putCond = (values: unknown, ifValues: unknown) =>
+      choices({ method: "PUT", headers: { "x-omg-web": "1" }, body: JSON.stringify({ values, ifValues }) });
+    expect((await putCond({ "omg.whatsNew.lastSeenVersion": "0.0.0-beta.6.2" }, { "omg.whatsNew.lastSeenVersion": "0.0.0-beta.6.1" })).status).toBe(409);
+    expect((await putCond({ "omg.whatsNew.lastSeenVersion": "0.0.0-beta.6.2" }, { "omg.whatsNew.lastSeenVersion": null })).status).toBe(200);
+    expect((await putCond({ "omg.whatsNew.lastSeenVersion": "0.0.0-beta.6.1" }, { "omg.whatsNew.lastSeenVersion": null })).status).toBe(409);
+    expect(JSON.parse(readFileSync(path.join(home, "ui.json"), "utf8")).values["omg.whatsNew.lastSeenVersion"]).toBe("0.0.0-beta.6.2");
+
+    // Unreadable or future-version ui.json is surfaced to clients so they never mistake it for a fresh install.
+    writeFileSync(path.join(home, "ui.json"), '{"version":99}');
+    expect(await (await choices()).json()).toMatchObject({ ok: true, values: {}, unreadable: true });
+    writeFileSync(path.join(home, "ui.json"), JSON.stringify({ version: 1, values: {} }));
   });
 
   test("the cookie reads freely, changes only with the web header, and never from another origin", async () => {
@@ -171,7 +271,48 @@ describe("web UI", () => {
     expect((await call({ "x-omg-web": "1" })).status).toBe(200);
     // A game preview on another local port is the same site, but not the same origin.
     expect((await call({ "x-omg-web": "1", origin: "http://127.0.0.1:1234" })).status).toBe(401);
+    const cookieName = cookie.split("=")[0]!;
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: `${cookieName}=forged` } })).status).toBe(401);
     expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: "omg_session=forged" } })).status).toBe(401);
+  });
+
+  test("each OMG_HOME gets its own cookie name so multiple instances coexist on 127.0.0.1; default ~/.ohmygame keeps omg_session", async () => {
+    // Two concurrent engines on 127.0.0.1 issue distinct cookies and stay signed in when a browser sends both.
+    const secondHome = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-web-second-")));
+    const second = await startEngine({ home: secondHome, modules: [projectModule()] });
+    try {
+      const cookieA = await signIn(engine);
+      const cookieB = await signIn(second);
+      expect(cookieA.split("=")[0]).not.toBe(cookieB.split("=")[0]);
+      const combined = `${cookieA}; ${cookieB}`;
+      expect((await fetch(`${engine.url}/v1/catalog`, { headers: { cookie: combined } })).status).toBe(200);
+      expect((await fetch(`${second.url}/v1/catalog`, { headers: { cookie: combined } })).status).toBe(200);
+      expect((await fetch(`${second.url}/v1/catalog`, { headers: { cookie: cookieA } })).status).toBe(401);
+    } finally {
+      await second.close();
+      rmSync(secondHome, { recursive: true, force: true, maxRetries: 20 });
+    }
+
+    // Default ~/.ohmygame keeps the unsuffixed cookie with 30-day Max-Age; persistent non-default homes suffix a hash with Max-Age.
+    const previousHome = process.env.HOME;
+    const fakeProfile = mkdtempSync(path.join(os.tmpdir(), "omg-profile-"));
+    try {
+      process.env.HOME = fakeProfile;
+      const usual = path.join(fakeProfile, ".ohmygame");
+      mkdirSync(usual, { recursive: true });
+      expect(homeCookie("omg_session", usual)).toEqual({ name: "omg_session", temporary: false });
+      expect(new WebAccess(usual).cookie("tok")).toBe("omg_session=tok; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000");
+
+      const persistentNonDefault = path.resolve(path.parse(os.tmpdir()).root, "omg-persistent-home-check");
+      expect(homeCookie("omg_session", persistentNonDefault).temporary).toBe(false);
+      expect(new WebAccess(persistentNonDefault).cookie("tok")).toMatch(
+        /^omg_session_[0-9a-f]{8}=tok; HttpOnly; SameSite=Strict; Path=\/; Max-Age=2592000$/,
+      );
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(fakeProfile, { recursive: true, force: true, maxRetries: 20 });
+    }
   });
 
   test("a folder the page packs uploads with the web header and starts a project as it was", async () => {
@@ -196,26 +337,455 @@ describe("web UI", () => {
     expect(within("/games/ship", "/games/ship\\a.png")).toBeUndefined();
     expect(within("D:\\games\\ship", "D:\\games\\ship\\.ohmygame\\playtest\\1\\1.png")).toBe(".ohmygame/playtest/1/1.png");
     expect(within("D:\\games\\ship", "D:\\games\\ship/assets/a.png")).toBe("assets/a.png");
+    expect(within("D:\\games\\ship", "d:/Games/Ship/assets\\a.png")).toBe("assets/a.png");
+    expect(within("\\\\server\\games\\ship", "\\\\SERVER\\Games\\Ship/assets/a.png")).toBe("assets/a.png");
     expect(within("D:\\games\\ship", "D:\\games\\ship2\\a.png")).toBeUndefined();
     expect(pathName("D:\\games\\名字 QA\\ship")).toBe("ship");
+    expect(pathName("C:\\Users\\Pat\\Game\\")).toBe("Game");
     expect(pathParent("D:\\games\\名字 QA\\ship")).toBe("D:\\games\\名字 QA");
+    expect(pathParent("C:\\my-game")).toBe("C:\\");
     expect(pathName("\\\\server\\games\\ship")).toBe("ship");
     expect(pathParent("D:\\games\\名字 QA/ship")).toBe("D:\\games\\名字 QA");
     expect(pathName("/games/name\\with-backslash")).toBe("name\\with-backslash");
+    expect(joinPath("C:\\Users\\Pat\\Games", "my-game")).toBe("C:\\Users\\Pat\\Games\\my-game");
+    expect(joinPath("~/Games", "my-game")).toBe("~/Games/my-game");
+    expect(samePath("C:\\Users\\Pat\\Game", "c:/users/pat/game/")).toBe(true);
+    expect(samePath("/games/ship", "/games/Ship")).toBe(false);
   });
 
-  test("GET /v1/files serves known projects' files only", async () => {
+  test("GET /v1/files serves known projects' files only and honors ETag/304 and ?v= immutable caching", async () => {
     const game = path.join(home, "game");
     mkdirSync(path.join(game, "assets"), { recursive: true });
-    writeFileSync(path.join(game, "assets", "ship 1.png"), "png");
+    const shipPath = path.join(game, "assets", "ship 1.png");
+    writeFileSync(shipPath, "png");
+    writeFileSync(path.join(game, "assets", "intro.mov"), "MOV");
     writeFileSync(path.join(home, "secret.txt"), "secret");
-    const files = (root: string, file: string) => fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file })}`, { headers: { authorization: `Bearer ${engine.token}` } });
+    const files = (root: string, file: string, extra: Record<string, string> = {}, headers: Record<string, string> = {}) =>
+      fetch(`${engine.url}/v1/files?${new URLSearchParams({ root, path: file, ...extra })}`, { headers: { authorization: `Bearer ${engine.token}`, ...headers } });
     expect((await files(game, "assets/ship 1.png")).status).toBe(404);
     await tokenClient(game).run("project_init", {});
+
+    // Unversioned request gets ETag + private, no-cache and honors If-None-Match -> 304.
     const image = await files(game, "assets/ship 1.png");
-    expect([image.status, image.headers.get("content-type"), await image.text()]).toEqual([200, "image/png", "png"]);
+    const info = statSync(shipPath);
+    const expectedVersion = `${Math.trunc(info.mtimeMs)}-${info.size}`;
+    const expectedEtag = `W/"${info.size}-${Math.trunc(info.mtimeMs)}"`;
+    expect([image.status, image.headers.get("content-type"), image.headers.get("etag"), image.headers.get("cache-control"), await image.text()]).toEqual([
+      200,
+      "image/png",
+      expectedEtag,
+      "private, no-cache",
+      "png",
+    ]);
+    const notModified = await files(game, "assets/ship 1.png", {}, { "if-none-match": expectedEtag });
+    expect([notModified.status, notModified.headers.get("etag"), notModified.headers.get("cache-control"), await notModified.text()]).toEqual([
+      304,
+      expectedEtag,
+      "private, no-cache",
+      "",
+    ]);
+
+    // Matching ?v= (including revision derived from project_assets and project_list) returns immutable caching.
+    await tokenClient(game).run("project_cover", { image: "assets/ship 1.png" });
+    await tokenClient(game).run("project_icon", { image: "assets/ship 1.png" });
+    const listedProjects = ((await tokenClient(game).run("project_list", {})).data as { projects: { root: string; coverVersion?: string; iconVersion?: string }[] }).projects;
+    const listedGame = listedProjects.find((item) => item.root === realpathSync(game))!;
+    expect([listedGame.coverVersion, listedGame.iconVersion]).toEqual([expectedVersion, expectedVersion]);
+    const listed = ((await tokenClient(game).run("project_assets", {})).data as { assets: { path: string; size: number; modifiedAt: string }[] }).assets;
+    const shipAsset = listed.find((asset) => asset.path === "assets/ship 1.png")!;
+    expect(`${Date.parse(shipAsset.modifiedAt)}-${shipAsset.size}`).toBe(expectedVersion);
+    const immutable = await files(game, "assets/ship 1.png", { v: expectedVersion });
+    expect([immutable.status, immutable.headers.get("etag"), immutable.headers.get("cache-control"), await immutable.text()]).toEqual([
+      200,
+      expectedEtag,
+      "private, max-age=31536000, immutable",
+      "png",
+    ]);
+
+    // Overwriting the file invalidates the old ?v= so a stale request never receives immutable, and project_list exposes the new revision.
+    writeFileSync(shipPath, "png-updated");
+    const bumped = new Date(Math.trunc(info.mtimeMs) + 2000);
+    utimesSync(shipPath, bumped, bumped);
+    const updatedInfo = statSync(shipPath);
+    const updatedVersion = `${Math.trunc(updatedInfo.mtimeMs)}-${updatedInfo.size}`;
+    const stale = await files(game, "assets/ship 1.png", { v: expectedVersion });
+    expect([stale.status, stale.headers.get("cache-control"), await stale.text()]).toEqual([200, "private, no-cache", "png-updated"]);
+    expect(stale.headers.get("etag")).not.toBe(expectedEtag);
+    const listedAfterUpdate = ((await tokenClient(game).run("project_list", {})).data as { projects: { root: string; coverVersion?: string; iconVersion?: string }[] }).projects;
+    const updatedGame = listedAfterUpdate.find((item) => item.root === realpathSync(game))!;
+    expect([updatedGame.coverVersion, updatedGame.iconVersion]).toEqual([updatedVersion, updatedVersion]);
+    const refreshed = await files(game, "assets/ship 1.png", { v: updatedVersion });
+    expect([refreshed.status, refreshed.headers.get("cache-control")]).toEqual([200, "private, max-age=31536000, immutable"]);
+
+    const clip = await files(game, "assets/intro.mov");
+    expect([clip.status, clip.headers.get("content-type"), await clip.text()]).toEqual([200, "video/quicktime", "MOV"]);
+
+    // HEAD /v1/files works for both bearer and cookie-only requests (needed by poster missing-file probes), returning empty bodies.
+    const cookie = await signIn();
+    const headBearer = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, path: "assets/intro.mov" })}`, {
+      method: "HEAD",
+      headers: { authorization: `Bearer ${engine.token}` },
+    });
+    expect([headBearer.status, headBearer.headers.get("content-type"), headBearer.headers.get("content-length"), headBearer.headers.get("accept-ranges"), await headBearer.text()]).toEqual([
+      200,
+      "video/quicktime",
+      "3",
+      "bytes",
+      "",
+    ]);
+    const headCookie = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, path: "assets/intro.mov" })}`, {
+      method: "HEAD",
+      headers: { cookie },
+    });
+    expect([headCookie.status, headCookie.headers.get("content-length"), await headCookie.text()]).toEqual([200, "3", ""]);
+    const headMissing = await fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, path: "assets/missing.mov" })}`, {
+      method: "HEAD",
+      headers: { cookie },
+    });
+    expect([headMissing.status, await headMissing.text()]).toEqual([404, ""]);
+
+    // If-Range honors matching Last-Modified (-> 206) and falls back to full 200 on stale dates or weak ETags.
+    const lastModified = clip.headers.get("last-modified");
+    expect(lastModified).toBeTruthy();
+    const validIfRange = await files(game, "assets/intro.mov", {}, { range: "bytes=0-1", "if-range": lastModified! });
+    expect([validIfRange.status, validIfRange.headers.get("content-range"), await validIfRange.text()]).toEqual([206, "bytes 0-1/3", "MO"]);
+    const staleIfRange = await files(game, "assets/intro.mov", {}, { range: "bytes=0-1", "if-range": "Mon, 01 Jan 2024 00:00:00 GMT" });
+    expect([staleIfRange.status, staleIfRange.headers.has("content-range"), await staleIfRange.text()]).toEqual([200, false, "MOV"]);
+    const weakIfRange = await files(game, "assets/intro.mov", {}, { range: "bytes=0-1", "if-range": clip.headers.get("etag")! });
+    expect([weakIfRange.status, weakIfRange.headers.has("content-range"), await weakIfRange.text()]).toEqual([200, false, "MOV"]);
+
     expect((await files(game, "../secret.txt")).status).toBe(404);
     expect((await files(home, "secret.txt")).status).toBe(404);
+  });
+
+  test("GET /v1/files serves checkpoint media with Range support and blocks unsafe types or plugins", async () => {
+    const game = path.join(home, "media-game");
+    mkdirSync(path.join(game, "assets"), { recursive: true });
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-OLD");
+    await tokenClient(game).run("project_init", {});
+
+    const before = (await snapshot(game)).files;
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-NEW-DATA");
+    writeFileSync(path.join(game, "assets", "bgm.mp3"), "ID3-AUDIO-BYTES");
+    writeFileSync(path.join(game, "assets", "clip.mov"), "MOV-VIDEO-BYTES");
+    writeFileSync(path.join(game, "index.html"), "<script>alert(1)</script>");
+    const after = (await snapshot(game)).files;
+    const checkpoint = await saveCheckpoint(game, before, after);
+
+    // Working-tree deletion or mutation must not break historical checkpoint previews.
+    rmSync(path.join(game, "assets", "bgm.mp3"));
+    rmSync(path.join(game, "assets", "clip.mov"));
+    writeFileSync(path.join(game, "assets", "hero.png"), "PNG-LATER");
+
+    const fetchCp = (params: Record<string, string>, headers: Record<string, string> = {}) =>
+      fetch(`${engine.url}/v1/files?${new URLSearchParams({ root: game, checkpoint, ...params })}`, {
+        headers: { authorization: `Bearer ${engine.token}`, ...headers },
+      });
+
+    const audio = await fetchCp({ path: "assets/bgm.mp3", side: "after" });
+    expect([
+      audio.status,
+      audio.headers.get("content-type"),
+      audio.headers.get("accept-ranges"),
+      audio.headers.get("x-content-type-options"),
+      audio.headers.get("cache-control"),
+      await audio.text(),
+    ]).toEqual([200, "audio/mpeg", "bytes", "nosniff", "private, immutable", "ID3-AUDIO-BYTES"]);
+
+    const range = await fetchCp({ path: "assets/bgm.mp3", side: "after" }, { range: "bytes=0-3" });
+    expect([range.status, range.headers.get("content-range"), await range.text()]).toEqual([206, "bytes 0-3/15", "ID3-"]);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "after" }, { range: "bytes=99-100" })).status).toBe(416);
+
+    const imgBefore = await fetchCp({ path: "assets/hero.png", side: "before" });
+    const imgAfter = await fetchCp({ path: "assets/hero.png", side: "after" });
+    expect([imgBefore.status, imgBefore.headers.get("content-type"), await imgBefore.text()]).toEqual([200, "image/png", "PNG-OLD"]);
+    expect([imgAfter.status, imgAfter.headers.get("content-type"), await imgAfter.text()]).toEqual([200, "image/png", "PNG-NEW-DATA"]);
+    const movAfter = await fetchCp({ path: "assets/clip.mov", side: "after" });
+    expect([movAfter.status, movAfter.headers.get("content-type"), await movAfter.text()]).toEqual([200, "video/quicktime", "MOV-VIDEO-BYTES"]);
+
+    // Unsafe extensions, plugin context, missing sides, and invalid ids/sides are rejected.
+    expect((await fetchCp({ path: "index.html", side: "after" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "after", for: "plugin" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "before" })).status).toBe(404);
+    expect((await fetchCp({ path: "assets/bgm.mp3", side: "now" })).status).toBe(404);
+    expect((await fetchCp({ checkpoint: "../bad", path: "assets/bgm.mp3", side: "after" })).status).toBe(404);
+  });
+
+  test("a file removed before its stream opens returns 404 without an uncaught stream error", async () => {
+    await engine.close();
+    engine = await startEngine({
+      home,
+      modules: [
+        ({ route }) => {
+          route("cleared-media", (_url, response, request) => streamFile(path.join(home, "cleared.mp3"), 16, "audio/mpeg", response, request));
+          return { async stop() {} };
+        },
+      ],
+    });
+    const authorization = `Bearer ${engine.token}`;
+    for (const range of [undefined, "bytes=0-3"]) {
+      const headers = { authorization, ...(range ? { range } : {}) };
+      const response = await fetch(`${engine.url}/v1/cleared-media`, { headers });
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe("Not found");
+    }
+    expect((await fetch(`${engine.url}/v1/catalog`, { headers: { authorization } })).status).toBe(200);
+  });
+
+  test("client-aborted video Range streams close cleanly without triggering onUnexpectedError", async () => {
+    const big = path.join(home, "clip-4k.mp4");
+    writeFileSync(big, Buffer.alloc(4 * 1024 * 1024, 0x42));
+    const unexpected: unknown[] = [];
+    const { EntryCatalog } = await import("../packages/engine/src/core/catalog.ts");
+    const { EventLog } = await import("../packages/engine/src/core/events.ts");
+    const { Jobs } = await import("../packages/engine/src/core/jobs.ts");
+    const events = new EventLog();
+    const catalog = new EntryCatalog("0.0.0");
+    const jobs = new Jobs(events);
+    const routes = new Map([["files", (_url: URL, res: import("node:http").ServerResponse, req?: import("node:http").IncomingMessage) => streamFile(big, 4 * 1024 * 1024, "video/mp4", res, req)]]);
+    const srv = createEngineServer({ catalog, jobs, events, token: "tok", home, routes, onUnexpectedError: (cause) => unexpected.push(cause) });
+    await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", () => resolve()));
+    try {
+      const { port } = srv.address() as { port: number };
+      await new Promise<void>((resolve) => {
+        const req = httpRequest({ host: "127.0.0.1", port, path: "/v1/files", headers: { authorization: "Bearer tok", range: "bytes=0-" } }, (res) => {
+          expect(res.statusCode).toBe(206);
+          res.once("data", () => {
+            req.destroy();
+            resolve();
+          });
+        });
+        req.on("error", () => resolve());
+        req.end();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(unexpected).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
+  });
+
+  test("chat steps: paths keep filenames sharp and shorten deep or external folders; chats from beta.5 get their tools' icons", () => {
+    expect(["bash", "Bash", "bash: echo hello", "powershell: dir", "shell", "Ran npm test"].map(icon)).toEqual(Array(6).fill(Terminal));
+    expect(["read", "Read", "read: game.js", "opencode_native_tools__read", "ls"].map(icon)).toEqual(Array(5).fill(FileText));
+    expect(["edit", "Write", "edit: game.js", "apply_patch", "MultiEdit"].map(icon)).toEqual(Array(5).fill(Pencil));
+    expect(["grep", "Glob", "WebSearch"].map(icon)).toEqual(Array(3).fill(Search));
+    expect(["ohmygame/gen_image", "Generated an image"].map(icon)).toEqual(Array(2).fill(WandSparkles));
+    expect(["someone/odd_tool", "todo"].map(icon)).toEqual([Bolt, Bolt]);
+    expect(formatTargetPath("src/data.js")).toEqual({ name: "data.js", dir: "src" });
+    expect(formatTargetPath("../../.gemini/antigravity-cli/brain/SKILL.md")).toEqual({ name: "SKILL.md", dir: "…/brain" });
+    expect(formatTargetPath("packages/engine/src/chat/acp.ts")).toEqual({ name: "acp.ts", dir: "…/src/chat" });
+    expect(formatTargetPath("C:\\Users\\pat\\project\\src\\game.js")).toEqual({ name: "game.js", dir: "…/src" });
+    expect(formatTargetPath("a/one.js, b/two.js")).toEqual({ name: "one.js, two.js" });
+    expect(formatTargetPath("AGENTS.md")).toEqual({ name: "AGENTS.md" });
+    expect(stepProjectFile({ action: "read", target: ".tmp/order/app.jpg" })).toBe(".tmp/order/app.jpg");
+    expect(stepProjectFile({ action: "read", target: "./assets/hero.PNG" })).toBe("assets/hero.PNG");
+    expect(stepProjectFile({ action: "read", target: "assets\\icon.svg" })).toBe("assets/icon.svg");
+    expect(stepProjectFile({ action: "edit", target: "./src/main.ts" })).toBe("src/main.ts");
+    expect(stepProjectFile({ action: "command", target: "cat assets/hero.png" })).toBeUndefined();
+    for (const outside of ["/tmp/a.png", "../outside.png", "a/../../outside.png", "~/Desktop/a.png", "C:\\tmp\\a.png", "\\\\server\\share\\a.png", "https://example.com/a.png", "a.png, b.png", "."]) {
+      expect(stepProjectFile({ action: "read", target: outside })).toBeUndefined();
+    }
+  });
+
+  test("markdown projectFile resolves baseDir relative links, preserves .ohmygame paths, and blocks escapes", () => {
+    const known = new Set(["assets/hero.png", "docs/design.md", "docs/notes.md", "README.md"]);
+    expect(projectFile("../assets/hero.png", "/game", "docs/")).toBe("assets/hero.png");
+    expect(projectFile("./notes.md", "/game", "docs/")).toBe("docs/notes.md");
+    expect(projectFile("notes.md", "/game", "docs/", known)).toBe("docs/notes.md");
+    expect(projectFile("assets/hero.png", "/game", "docs/", known)).toBe("assets/hero.png");
+    expect(projectFile(".ohmygame/media/gen/boss.png", "/game", "docs/")).toBe(".ohmygame/media/gen/boss.png");
+    expect(projectFile("../.ohmygame/media/gen/boss.png", "/game", "docs/")).toBe(".ohmygame/media/gen/boss.png");
+    expect(projectFile("../../secret.txt", "/game", "docs/")).toBeUndefined();
+    expect(projectFile("/game/src/main.js", "/game", "docs/")).toBe("src/main.js");
+    expect(projectFile("file:///C:/Users/Pat/game/assets/hero.png", "C:\\Users\\Pat\\game", "docs/")).toBe("assets/hero.png");
+    expect(projectFile("https://example.com/a.png", "/game", "docs/")).toBeUndefined();
+  });
+
+  test("markdown inline parses angle-bracket links, bare URLs, balanced parens, and keeps code/streaming/unsafe inputs safe", () => {
+    const authUrl = "https://example.test/creator?_withType=true&tab_name=ai_workshop&space=%22ai_ext_personal%22&cli_auth=TOKEN-1#done";
+
+    // Angle-bracketed Markdown links, bare URLs, and <url> autolinks all produce validated webLinks preserving encoding.
+    expect(parseInline(`打开[链接](<${authUrl}>)，或者直接访问：`)).toEqual([
+      { kind: "text", text: "打开" },
+      { kind: "webLink", href: authUrl, children: [{ kind: "text", text: "链接" }] },
+      { kind: "text", text: "，或者直接访问：" },
+    ]);
+    expect(parseInline(authUrl)).toEqual([
+      { kind: "webLink", href: authUrl, children: [{ kind: "text", text: authUrl }] },
+    ]);
+    expect(parseInline(`See <${authUrl}> now.`)).toEqual([
+      { kind: "text", text: "See " },
+      { kind: "webLink", href: authUrl, children: [{ kind: "text", text: authUrl }] },
+      { kind: "text", text: " now." },
+    ]);
+
+    // Bare URLs stop at CJK/English punctuation and unmatched closing brackets while keeping balanced parentheses inside the URL.
+    expect(parseInline("请打开https://example.test/a，然后确认（https://example.test/b）。")).toEqual([
+      { kind: "text", text: "请打开" },
+      { kind: "webLink", href: "https://example.test/a", children: [{ kind: "text", text: "https://example.test/a" }] },
+      { kind: "text", text: "，然后确认（" },
+      { kind: "webLink", href: "https://example.test/b", children: [{ kind: "text", text: "https://example.test/b" }] },
+      { kind: "text", text: "）。" },
+    ]);
+    expect(parseInline("请看(https://example.test/a)后再试")).toEqual([
+      { kind: "text", text: "请看(" },
+      { kind: "webLink", href: "https://example.test/a", children: [{ kind: "text", text: "https://example.test/a" }] },
+      { kind: "text", text: ")后再试" },
+    ]);
+    expect(parseInline("See (https://en.wikipedia.org/wiki/Rust_(programming_language)).")).toEqual([
+      { kind: "text", text: "See (" },
+      {
+        kind: "webLink",
+        href: "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+        children: [{ kind: "text", text: "https://en.wikipedia.org/wiki/Rust_(programming_language)" }],
+      },
+      { kind: "text", text: ")." },
+    ]);
+
+    // Explicit Markdown links support balanced parens, escaped parens, optional titles, uppercase schemes, and formatted labels.
+    expect(parseInline('[Rust](https://en.wikipedia.org/wiki/Rust_(programming_language) "Wiki")')).toEqual([
+      {
+        kind: "webLink",
+        href: "https://en.wikipedia.org/wiki/Rust_(programming_language)",
+        children: [{ kind: "text", text: "Rust" }],
+      },
+    ]);
+    expect(parseInline("[fn](https://example.test/a\\(b\\))")).toEqual([
+      { kind: "webLink", href: "https://example.test/a(b)", children: [{ kind: "text", text: "fn" }] },
+    ]);
+    expect(parseInline("[`API`](HTTPS://Example.Test/Path)")).toEqual([
+      { kind: "webLink", href: "https://Example.Test/Path", children: [{ kind: "code", text: "API" }] },
+    ]);
+    expect(parseInline("**[bold link](<https://example.test/x>)**")).toEqual([
+      { kind: "strong", children: [{ kind: "webLink", href: "https://example.test/x", children: [{ kind: "text", text: "bold link" }] }] },
+    ]);
+    // Unmatched parens before a link title are rejected instead of producing a broken link destination.
+    expect(parseInline('[bad](https://example.test/a(b "title")')).toEqual([
+      { kind: "text", text: '[bad](https://example.test/a(b "title")' },
+    ]);
+
+    // Local file links (including angle-bracket paths with spaces and Windows backslashes/parens) stay `link` tokens intact.
+    expect(parseInline("[ship](<assets/my ship.png>) and [hero](C:\\game\\assets\\(draft)\\hero.png)")).toEqual([
+      { kind: "link", target: "assets/my ship.png", raw: "[ship](<assets/my ship.png>)", children: [{ kind: "text", text: "ship" }] },
+      { kind: "text", text: " and " },
+      {
+        kind: "link",
+        target: "C:\\game\\assets\\(draft)\\hero.png",
+        raw: "[hero](C:\\game\\assets\\(draft)\\hero.png)",
+        children: [{ kind: "text", text: "hero" }],
+      },
+    ]);
+
+    // Formatting delimiters skip links/titles/escapes and handle combined strong+emphasis cleanly.
+    expect(parseInline("*[docs](https://example.test/a*b)*")).toEqual([
+      { kind: "em", children: [{ kind: "webLink", href: "https://example.test/a*b", children: [{ kind: "text", text: "docs" }] }] },
+    ]);
+    expect(parseInline('**[docs](https://example.test "a**b")**')).toEqual([
+      { kind: "strong", children: [{ kind: "webLink", href: "https://example.test", children: [{ kind: "text", text: "docs" }] }] },
+    ]);
+    expect(parseInline("***abc*** **bold *em*** **bold***italic* \\*literal\\*")).toEqual([
+      { kind: "strong", children: [{ kind: "em", children: [{ kind: "text", text: "abc" }] }] },
+      { kind: "text", text: " " },
+      { kind: "strong", children: [{ kind: "text", text: "bold " }, { kind: "em", children: [{ kind: "text", text: "em" }] }] },
+      { kind: "text", text: " " },
+      { kind: "strong", children: [{ kind: "text", text: "bold" }] },
+      { kind: "em", children: [{ kind: "text", text: "italic" }] },
+      { kind: "text", text: " *literal*" },
+    ]);
+    // Trailing backslashes inside code spans and Windows UNC paths in plain text stay intact.
+    expect(parseInline("`C:\\temp\\` and `curl https://x.test` on \\\\server\\share\\folder")).toEqual([
+      { kind: "code", text: "C:\\temp\\" },
+      { kind: "text", text: " and " },
+      { kind: "code", text: "curl https://x.test" },
+      { kind: "text", text: " on \\\\server\\share\\folder" },
+    ]);
+
+    // Security, privacy, and code-span invariants: unsafe schemes, empty/blank labels, remote images, code spans, and nested links stay safe.
+    for (const invalid of ["javascript:alert(1)", "data:text/html,hi", "file:///etc/passwd", "https://", "https://.", "https://..", "http://:8080", "https://example.test/a b"]) {
+      expect(parseHttpUrl(invalid)).toBeUndefined();
+    }
+    expect(parseInline("[xss](javascript:alert(1))")).toEqual([
+      { kind: "link", target: "javascript:alert(1)", raw: "[xss](javascript:alert(1))", children: [{ kind: "text", text: "xss" }] },
+    ]);
+    expect(parseInline("![tracker](https://example.test/pixel.png)")).toEqual([
+      { kind: "image", target: "https://example.test/pixel.png", alt: "tracker", raw: "![tracker](https://example.test/pixel.png)" },
+    ]);
+    expect(parseInline("[](https://example.test/a) [   ](https://example.test/b)")).toEqual([
+      { kind: "text", text: "[](https://example.test/a) [   ](https://example.test/b)" },
+    ]);
+    expect(parseInline("`https://example.test/code` and `` `https://example.test/nested` ``")).toEqual([
+      { kind: "code", text: "https://example.test/code" },
+      { kind: "text", text: " and " },
+      { kind: "code", text: "`https://example.test/nested`" },
+    ]);
+    expect(parseInline("[see https://a.test](https://b.test)")).toEqual([
+      { kind: "webLink", href: "https://b.test", children: [{ kind: "text", text: "see https://a.test" }] },
+    ]);
+
+    // Every incomplete streaming prefix of links, images, and code spans avoids premature active links.
+    const hasInteractiveNode = (nodes: ReturnType<typeof parseInline>): boolean =>
+      nodes.some((node) => node.kind === "webLink" || node.kind === "link" || node.kind === "image" || ("children" in node && hasInteractiveNode(node.children)));
+    for (const streaming of [
+      '[link](<https://example.test/p> "title")',
+      "![alt](<https://example.test/p>)",
+      "![alt](https://example.test/p)",
+      "`curl **https://example.test/**`",
+      "`[link](https://example.test/p)`",
+      "`https://example.test/code`",
+    ]) {
+      for (let len = 1; len < streaming.length; len++) {
+        expect(hasInteractiveNode(parseInline(streaming.slice(0, len)))).toBe(false);
+      }
+    }
+    for (const partial of [
+      "[链接](<https://example.test/auth",
+      "[链接](https://example.test/auth",
+      "[链接]( https://example.test/auth",
+      "[go](https://a.test/?next=https://b.test",
+      "[https://shown.test](https://actual.test",
+      "<https://example.test/auth",
+      "`curl https://example.test/auth",
+      "foohttps://example.test/auth",
+    ]) {
+      expect(parseInline(partial)).toEqual([{ kind: "text", text: partial }]);
+    }
+
+    // Existing emphasis and math spacing remain intact, and adversarial unmatched delimiters stay linear-time.
+    expect(parseInline("**bold `a*b` text** *em* ~~old~~ 2 * 3 * 4")).toEqual([
+      { kind: "strong", children: [{ kind: "text", text: "bold " }, { kind: "code", text: "a*b" }, { kind: "text", text: " text" }] },
+      { kind: "text", text: " " },
+      { kind: "em", children: [{ kind: "text", text: "em" }] },
+      { kind: "text", text: " " },
+      { kind: "del", children: [{ kind: "text", text: "old" }] },
+      { kind: "text", text: " 2 * 3 * 4" },
+    ]);
+    const startedAt = performance.now();
+    parseInline("[".repeat(1200) + "`".repeat(1200));
+    parseInline("[x](".repeat(4000));
+    parseInline("[x](".repeat(4000) + ")");
+    parseInline("https://example.test/a" + ")".repeat(2000));
+    parseInline("*a ".repeat(1500));
+    expect(performance.now() - startedAt).toBeLessThan(100);
+  });
+
+  test("previewErrorFile maps bridge locations back to project files", () => {
+    const files = [{ path: "game.js" }, { path: "src/Main.js" }];
+    expect(previewErrorFile("/game.js:42", files)).toBe("game.js");
+    expect(previewErrorFile("/src/main.js:12:5", files)).toBe("src/Main.js");
+    expect(previewErrorFile("/src/Main.js?t=1:12", files)).toBe("src/Main.js");
+    expect(previewErrorFile("/dist/bundle.js:1", files)).toBeUndefined();
+    expect(previewErrorFile("https://cdn.example/lib.js:1", files)).toBeUndefined();
+
+    // Imported ZIP/folder slugs never collapse to "-", ".", or "..".
+    expect(slugOf("我的游戏.zip")).toBe("my-game");
+    expect(slugOf("我的游戏")).toBe("my-game");
+    expect(slugOf("..zip")).toBe("my-game");
+    expect(slugOf("...zip")).toBe("my-game");
+    expect(slugOf(".")).toBe("my-game");
+    expect(slugOf("..")).toBe("my-game");
+    expect(slugOf("---.zip")).toBe("my-game");
+    expect(slugOf("Space Invaders!.zip")).toBe("Space-Invaders");
   });
 
   test("IME composition keys are detected, including WebKit's keyCode 229 Enter after compositionend", () => {
@@ -228,6 +798,198 @@ describe("web UI", () => {
     expect(isComposing({ key: "Process", isComposing: false })).toBe(true);
     expect(isComposing({ key: "Escape", keyCode: 229, isComposing: false })).toBe(true);
     expect(isComposing({ key: "Escape", keyCode: 27, isComposing: false })).toBe(false);
+  });
+
+  test("Markdown blocks keep ordered list numbering across nested sub-lists, blank lines, and interruptions", () => {
+    // Ordered list with indented sub-bullets and blank lines stays one continuous <ol> with nested <ul> children.
+    expect(
+      blocks([
+        "1. First item",
+        "   - Sub note A",
+        "   - Sub note B",
+        "",
+        "2. Second item",
+        "   - Sub note C",
+        "3. Third item",
+      ].join("\n")),
+    ).toEqual([
+      {
+        kind: "ol",
+        items: [
+          { lines: ["First item"], children: [{ kind: "ul", items: [{ lines: ["Sub note A"], children: [] }, { lines: ["Sub note B"], children: [] }] }] },
+          { lines: ["Second item"], children: [{ kind: "ul", items: [{ lines: ["Sub note C"], children: [] }] }] },
+          { lines: ["Third item"], children: [] },
+        ],
+      },
+    ]);
+
+    // Unindented bullets or code blocks between numbered items preserve the resumed `start` number instead of resetting to 1.
+    expect(
+      blocks([
+        "1. First",
+        "- Flat note",
+        "2. Second",
+        "",
+        "```js",
+        "ok();",
+        "```",
+        "",
+        "3. Third",
+      ].join("\n")),
+    ).toEqual([
+      { kind: "ol", items: [{ lines: ["First"], children: [] }] },
+      { kind: "ul", items: [{ lines: ["Flat note"], children: [] }] },
+      { kind: "ol", start: 2, items: [{ lines: ["Second"], children: [] }] },
+      { kind: "code", lang: "js", lines: ["ok();"] },
+      { kind: "ol", start: 3, items: [{ lines: ["Third"], children: [] }] },
+    ]);
+
+    // Assistant-only chat directives (`::browser-complete{title="..."}`) parse only when opted in, stay literal in docs/code fences/partial streams, and strip cleanly on copy.
+    const sampleDirective = [
+      '::browser-complete{title="Checked file picker access"}',
+      "Done.",
+      "```md",
+      '::browser-complete{title="Inside code fence"}',
+      "```",
+      '::browser-complete{title="Unfinished stream',
+    ].join("\n");
+    expect(blocks(sampleDirective)).toEqual([
+      { kind: "p", lines: ['::browser-complete{title="Checked file picker access"}', "Done."] },
+      { kind: "code", lang: "md", lines: ['::browser-complete{title="Inside code fence"}'] },
+      { kind: "p", lines: ['::browser-complete{title="Unfinished stream'] },
+    ]);
+    expect(blocks(sampleDirective, { directives: true })).toEqual([
+      { kind: "directive", name: "browser-complete", title: "Checked file picker access" },
+      { kind: "p", lines: ["Done."] },
+      { kind: "code", lang: "md", lines: ['::browser-complete{title="Inside code fence"}'] },
+      { kind: "p", lines: ['::browser-complete{title="Unfinished stream'] },
+    ]);
+    expect(stripChatDirectives(sampleDirective)).toBe(
+      ["Done.", "```md", '::browser-complete{title="Inside code fence"}', "```", '::browser-complete{title="Unfinished stream'].join("\n"),
+    );
+
+    // Aggregator models (OhMyGame, OpenRouter) resolve to their maker's icon key and fall back to the aggregator.
+    expect(modelIconProvider("ohmygame", "ohmygame/anthropic/claude-sonnet-4-5")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame", "ohmygame/claude-opus-4-6")).toBe("anthropic");
+    expect(modelIconProvider("ohmygame", "ohmygame/gpt-5.4")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/o4-mini")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/gpt-image-1")).toBe("openai");
+    expect(modelIconProvider("ohmygame", "ohmygame/gemini-2.5-pro")).toBe("google");
+    expect(modelIconProvider("ohmygame", "ohmygame/deepseek-r1")).toBe("deepseek");
+    expect(modelIconProvider("ohmygame", "ohmygame/moonshotai/kimi-k2")).toBe("moonshot");
+    expect(modelIconProvider("ohmygame", "ohmygame/Gen-2.5-Medium")).toBe("hyper3d");
+    expect(modelIconProvider("ohmygame", "ohmygame/custom-model")).toBe("ohmygame");
+    expect(modelIconProvider("openrouter", "openrouter/x-ai/grok-4")).toBe("xai");
+    expect(modelIconProvider("openrouter", "openrouter/z-ai/glm-4.6")).toBe("zai");
+    expect(modelIconProvider("openrouter", "openrouter/bytedance-seed/seedream-5-0-lite")).toBe("volcengine");
+    expect(modelIconProvider("openrouter", "openrouter/unknown/foo")).toBe("openrouter");
+    // New Pi gateways, token plans, and cloud providers resolve upstream makers and fall back to their vendor icon.
+    expect(modelIconProvider("vercel-ai-gateway", "vercel-ai-gateway/anthropic/claude-sonnet-4-6")).toBe("anthropic");
+    expect(modelIconProvider("opencode", "opencode/claude-opus-4-5")).toBe("anthropic");
+    expect(modelIconProvider("opencode-go", "opencode-go/unknown-model")).toBe("opencode");
+    expect(modelIconProvider("qwen-token-plan-cn", "qwen-token-plan-cn/deepseek-v4-pro")).toBe("deepseek");
+    expect(modelIconProvider("qwen-token-plan-cn", "qwen-token-plan-cn/unknown")).toBe("qwen");
+    expect(modelIconProvider("cloudflare-ai-gateway", "cloudflare-ai-gateway/unknown")).toBe("cloudflare");
+    expect(modelIconProvider("openai-codex")).toBe("codex");
+    expect(modelIconProvider("google-ai-ultra")).toBe("google");
+    expect(modelIconProvider("kimi-coding")).toBe("kimi-coding");
+    // Direct providers and agents keep their own mark.
+    expect(modelIconProvider("claude", "ohmygame/claude-sonnet-4-5")).toBe("claude");
+    expect(modelIconProvider("anthropic", "claude-sonnet-4-5")).toBe("anthropic");
+    // A region Pi has as a provider of its own wears its maker's mark.
+    expect(modelIconProvider("minimax-cn")).toBe("minimax");
+    expect(modelIconProvider("zai-coding-cn", "zai-coding-cn/glm-5.3")).toBe("zhipu");
+    expect(modelIconProvider("ohmygame")).toBe("ohmygame");
+
+    // Model display names strip redundant namespace prefixes without altering human titles.
+    expect(displayModelName("openai/gpt-5.4", { provider: "ohmygame", modelId: "ohmygame/openai/gpt-5.4" })).toBe("gpt-5.4");
+    expect(displayModelName("anthropic/claude-sonnet-4-6", { provider: "ohmygame", modelId: "ohmygame/anthropic/claude-sonnet-4-6" })).toBe("claude-sonnet-4-6");
+    expect(displayModelName("accounts/fireworks/models/deepseek-r1")).toBe("deepseek-r1");
+    expect(displayModelName("Anthropic: Claude Sonnet 4.6", { provider: "openrouter", modelId: "openrouter/anthropic/claude-sonnet-4.6" })).toBe("Claude Sonnet 4.6");
+    expect(displayModelName("Z.AI: GLM 4.6", { provider: "openrouter", modelId: "openrouter/z-ai/glm-4.6" })).toBe("GLM 4.6");
+    expect(displayModelName("Mistral AI: Mistral Large", { provider: "openrouter", modelId: "openrouter/mistralai/mistral-large" })).toBe("Mistral Large");
+    expect(displayModelName("Meta: Llama 4 Maverick", { provider: "openrouter", modelId: "openrouter/meta-llama/llama-4-maverick" })).toBe("Llama 4 Maverick");
+    // Unknown-icon vendors keep their colon prefix so the maker stays visible.
+    expect(displayModelName("Cohere: Command A", { provider: "openrouter", modelId: "openrouter/cohere/command-a" })).toBe("Cohere: Command A");
+    expect(displayModelName("GPT-4o / Mini")).toBe("GPT-4o / Mini");
+    // Media models drop leading provider and aggregator vendor prefixes when unlabeled or raw-slugged.
+    expect(mediaModelName({ name: "fal/flux-schnell" })).toBe("flux-schnell");
+    expect(mediaModelName({ name: "openai/gpt-image-2.5-flare" })).toBe("gpt-image-2.5-flare");
+    expect(mediaModelName({ name: "gemini/gemini-nano-banana-2.1" })).toBe("gemini-nano-banana-2.1");
+    expect(mediaModelName({ name: "ohmygame/openai/gpt-image-1", label: "openai/gpt-image-1" })).toBe("gpt-image-1");
+    expect(mediaModelName({ name: "openrouter/openai/gpt-image-2.5-flare", label: "GPT Image 2.5 Flare" })).toBe("GPT Image 2.5 Flare");
+    expect(mediaModelName({ name: "codex/codex-image", label: "Codex Image" })).toBe("Codex Image");
+    expect(mediaModelName({ name: "antigravity/antigravity-image", label: "Antigravity Image" })).toBe("Antigravity Image");
+    expect(providerLabel("antigravity")).toBe("Antigravity");
+    expect(providerLabel("fal")).toBe("fal.ai");
+    expect(providerLabel("ohmygame")).toBe("OhMyGame");
+    expect(providerLabel("minimax-cn")).toBe("MiniMax (China)");
+    expect(providerLabel("zai-coding-cn")).toBe("Zhipu");
+    expect(providerLabel("opencode")).toBe("OpenCode Zen");
+    expect(providerLabel("opencode-go")).toBe("OpenCode Go");
+    expect(providerLabel("vercel-ai-gateway")).toBe("Vercel AI Gateway");
+    expect(providerLabel("kimi-coding")).toBe("Kimi For Coding");
+
+    // Default panels per project front, and clean starts for newly created projects.
+    expect(defaultLayout("game").center).toMatchObject({ panels: ["game", "canvas"], active: "game" });
+    expect(defaultLayout("canvas").center).toMatchObject({ panels: ["canvas", "assets"], active: "canvas" });
+    expect(defaultLayout("plugin", ["page:main"]).center).toMatchObject({ panels: ["page:main", "plugin"], active: "page:main" });
+
+    // A customized previous project's layout never bleeds into a newly created project (`made = true`).
+    const customGame = {
+      ...defaultLayout("game"),
+      center: { panels: ["files" as const, "game" as const], active: "files" as const, size: 0 },
+      right: { panels: ["browser" as const], active: "browser" as const, size: 320 },
+    };
+    expect(resolveLayout(customGame, customGame, defaultLayout("game"), true)).toEqual(defaultLayout("game"));
+    expect(resolveLayout(undefined, customGame, defaultLayout("canvas"), true)).toEqual(defaultLayout("canvas"));
+
+    // An imported game project (`made = false`) inherits a compatible game layout, but ignores an assets layout missing `game`.
+    const inherited = resolveLayout(undefined, customGame, defaultLayout("game"), false);
+    expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
+    expect(inherited.right.panels).toEqual(["browser"]);
+    expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+
+    // Sidebar project navigation keeps stable spatial order (pinned, then addedAt descending + manual order),
+    // never reshuffling when an older project's lastUsedAt moves ahead.
+    const alpha = { root: "/g/alpha", addedAt: "2026-12-01T00:00:00.000Z" };
+    const beta = { root: "/g/beta", addedAt: "2026-12-02T00:00:00.000Z" };
+    const gamma = { root: "/g/gamma", addedAt: "2026-12-03T00:00:00.000Z" };
+    const delta = { root: "/g/delta", addedAt: "2026-12-04T00:00:00.000Z" };
+    // Even if the engine returns alpha first because it was just edited (lastUsedAt), default sidebar order follows addedAt.
+    expect(splitOrderedProjects([alpha, gamma, beta, delta], [], []).recent.map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/beta",
+      "/g/alpha",
+    ]);
+    // Pinned items stay first in user order; newly added items sit ahead of manually ordered unpinned items.
+    const mixed = splitOrderedProjects([alpha, beta, gamma, delta], ["/g/beta"], ["/g/alpha", "/g/gamma"]);
+    expect(mixed.pinned.map((p) => p.root)).toEqual(["/g/beta"]);
+    expect(mixed.recent.map((p) => p.root)).toEqual(["/g/delta", "/g/alpha", "/g/gamma"]);
+    // Identical timestamps break ties deterministically by root path.
+    const tieA = { root: "/g/a", addedAt: "2026-12-05T00:00:00.000Z" };
+    const tieB = { root: "/g/b", addedAt: "2026-12-05T00:00:00.000Z" };
+    expect(splitOrderedProjects([tieB, tieA], [], []).recent.map((p) => p.root)).toEqual(["/g/a", "/g/b"]);
+    // Quick access limit preserves slots 0..slots-1 and keeps out-of-limit active/attention projects visible at the end.
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 3, new Set(["/g/alpha"])).map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/alpha",
+    ]);
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 3).map((p) => p.root)).toEqual(["/g/delta", "/g/gamma"]);
+    expect(visibleUnpinnedProjects([delta, gamma, beta, alpha], 1, 0).map((p) => p.root)).toEqual([
+      "/g/delta",
+      "/g/gamma",
+      "/g/beta",
+      "/g/alpha",
+    ]);
+    // Scroll reveal leaves already-visible items (including padding) untouched and scrolls minimally for off-screen items.
+    expect(revealScrollTop(300, 90, 484, 288, 320, 4, 4)).toBe(300);
+    expect(revealScrollTop(406, 90, 484, 448, 480, 4, 4)).toBe(406);
+    expect(revealScrollTop(0, 90, 484, 854, 886, 4, 4)).toBe(406);
+    expect(revealScrollTop(300, 90, 484, 50, 82, 4, 4)).toBe(256);
+    expect(revealScrollTop(20, 90, 484, 50, 82, 4, 4)).toBe(0);
   });
 
   test("desktop WebKit movement shim restores coalesced movementX/Y without double-counting coalesced children", async () => {
@@ -275,4 +1037,3471 @@ describe("web UI", () => {
       await browser.close();
     }
   });
+
+  test("desktop context-menu guard suppresses blank chrome menus while preserving editable fields, active selections, and custom menus", async () => {
+    const html = `<!doctype html>
+      <style>body { margin: 0; font: 16px/24px sans-serif; } #blank { width: 200px; height: 60px; } #prose { display: inline-block; margin: 16px; }</style>
+      <div id="blank"></div>
+      <p id="prose">Select this sentence to copy it.</p>
+      <button id="btn" type="button">Action</button>
+      <input id="text-input" type="text" value="hello" />
+      <input id="disabled-input" type="text" value="locked" disabled />
+      <input id="chk" type="checkbox" />
+      <textarea id="area">notes</textarea>
+      <div id="editable" contenteditable="true">rich text</div>
+      <div id="custom">Custom menu target</div>
+      <iframe id="child" srcdoc="<div id='inner' style='width:120px;height:60px'>frame</div><script>window.seen=[];window.addEventListener('contextmenu',(e)=>window.seen.push(e.defaultPrevented));</script>"></iframe>
+      <script>
+        window.customOpened = 0;
+        window.seen = [];
+        document.getElementById("custom").addEventListener("contextmenu", (event) => {
+          event.preventDefault();
+          window.customOpened++;
+        });
+        window.addEventListener("contextmenu", (event) => {
+          window.seen.push({ target: event.target && event.target.id, prevented: event.defaultPrevented });
+        });
+      </script>`;
+    writeFileSync(path.join(home, "app", "index.html"), html);
+    const guard = readFileSync(path.join(import.meta.dirname, "../apps/desktop/src/context-menu.js"), "utf8");
+    const engines: ("chromium" | "webkit")[] = findWebKit() ? ["chromium", "webkit"] : ["chromium"];
+    for (const kind of engines) {
+      const browser = await launchBrowser(kind);
+      try {
+        const page = await browser.newPage();
+        await page.addInitScript({ content: guard });
+        await page.goto(`${engine.url}/`);
+        await page.waitForSelector("#child");
+
+        const rightClickPrevented = async (selector: string) => {
+          const box = (await page.locator(selector).boundingBox())!;
+          const before = await page.evaluate<number>("window.seen.length");
+          await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: "right" });
+          const seen = await page.evaluate<{ target: string; prevented: boolean }[]>("window.seen");
+          expect(seen.length).toBeGreaterThan(before);
+          return seen.at(-1)!.prevented;
+        };
+
+        // Blank chrome, non-text controls, disabled inputs, and unselected text stay clean.
+        expect(await rightClickPrevented("#blank")).toBe(true);
+        expect(await rightClickPrevented("#btn")).toBe(true);
+        expect(await rightClickPrevented("#chk")).toBe(true);
+        expect(await rightClickPrevented("#disabled-input")).toBe(true);
+        expect(await rightClickPrevented("#prose")).toBe(true);
+
+        // Editable controls keep the native Cut/Copy/Paste/Spellcheck menu.
+        expect(await rightClickPrevented("#text-input")).toBe(false);
+        expect(await rightClickPrevented("#area")).toBe(false);
+        expect(await rightClickPrevented("#editable")).toBe(false);
+
+        // Selecting text keeps native Copy / Look Up on the selection, while blank space elsewhere stays suppressed.
+        await page.evaluate(`(() => {
+          const node = document.getElementById("prose").firstChild;
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        })()`);
+        expect(await rightClickPrevented("#prose")).toBe(false);
+        expect(await rightClickPrevented("#blank")).toBe(true);
+
+        // Custom in-app context menus continue to fire normally.
+        expect(await rightClickPrevented("#custom")).toBe(true);
+        expect(await page.evaluate("window.customOpened")).toBe(1);
+
+        // Subframes are never suppressed even if the script were injected into one.
+        const frame = page.frameLocator("#child");
+        const innerBox = (await frame.locator("#inner").boundingBox())!;
+        const frameProbe = page.frames().find((entry) => entry !== page.mainFrame())!;
+        await page.mouse.click(innerBox.x + innerBox.width / 2, innerBox.y + innerBox.height / 2, { button: "right" });
+        expect(await frameProbe.evaluate<boolean[]>("window.seen")).toEqual([false]);
+      } finally {
+        await browser.close();
+      }
+    }
+  });
+
+  function buildWeb() {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const appDir = path.join(home, "app");
+    execFileSync("bun", ["run", "--cwd", webRoot, "build", "--", "--outDir", appDir, "--emptyOutDir", "--sourcemap=false", "--minify=false"], { stdio: "pipe" });
+  }
+
+  test("first run keeps install and sign-in in setup, shares provider keys and only finishes on the assets step", async () => {
+    buildWeb();
+    await engine.close();
+    let installed = false;
+    const codex = { ...codexDriver({ command: [process.execPath] }), installed: () => installed, auth: async () => ({ signedIn: false }) };
+    const antigravity = acpDriver({ id: "antigravity", title: "Antigravity CLI", driver: "acp", command: "agy", install: ANTIGRAVITY_INSTALL }, { program: path.join(home, "no-agy") });
+    engine = await startEngine({
+      home,
+      modules: [projectModule(), pluginsModule(), providersModule(), chatModule({ drivers: { codex, antigravity } }), generateModule({ codex: { command: [process.execPath] } })],
+    });
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ locale: "en-US", timezoneId: "Asia/Shanghai" });
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const row = (name: string) => page.getByRole("group", { name, exact: true });
+      const images = page.getByRole("radio", { name: "Image", exact: true });
+      const completion = async () => (await (await page.request.get(`${engine.url}/v1/ui`)).json()).values["omg.onboarding"];
+      await page.goto((data as { url: string }).url);
+      // Simulate Chrome/Edge Translate wrapping the CTA's text node in nested `<font>` elements (OHMYGAME-7Q).
+      const wrapButtonText = async (selector: string) => {
+        await page.locator(selector).first().waitFor();
+        await page.evaluate(`(() => {
+          const el = document.querySelector(${JSON.stringify(selector)});
+          if (!el) throw new Error("missing button");
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const textNode = walker.nextNode();
+          if (!textNode || !textNode.parentNode) throw new Error("missing text node");
+          const outer = document.createElement("font");
+          const inner = document.createElement("font");
+          textNode.parentNode.insertBefore(outer, textNode);
+          outer.appendChild(inner);
+          inner.appendChild(textNode);
+        })()`);
+      };
+      await wrapButtonText("button.onboarding-cta");
+      await button("Continue").click();
+      await wrapButtonText("button.onboarding-cta");
+      await page.getByRole("button", { name: /Agents on this computer/ }).click();
+      await row("Codex").getByRole("button", { name: "Install guide" }).click();
+      expect(await page.getByRole("dialog").textContent()).toContain(codex.install!.command);
+      await page.keyboard.press("Escape");
+      await button("Skip this step").click();
+      expect(pageErrors).toEqual([]);
+      await images.click();
+      await row("Codex Image").getByText("Install guide").waitFor();
+      await row("Antigravity Image").getByText("Install guide").waitFor();
+      await row("Gemini Image").getByText("Add key").waitFor();
+
+      // An audio key enables assets but is not a connection for the game agent.
+      // Wrap the Save button's label before clicking so inserting its conditional spinner exercises Button text resilience.
+      await page.getByRole("radio", { name: "Audio" }).click();
+      await row("ElevenLabs").getByText("Add key").click();
+      await page.getByLabel("API key", { exact: true }).fill("test-audio");
+      await wrapButtonText('.onboarding-key-form button[type="submit"]');
+      await button("Save").click();
+      await row("ElevenLabs").getByText("Ready").waitFor();
+      expect(pageErrors).toEqual([]);
+      await button("Enter OhMyGame").waitFor();
+      await images.click();
+
+      // A local install does not imply a sign-in. Neither inspecting the instructions nor leaving
+      // them cancels the setup or writes the completion flag.
+      installed = true;
+      const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3_000); // Past the engine's two-second installation cache.
+      try {
+        await page.evaluate("window.dispatchEvent(new Event('focus'))");
+        await row("Codex Image").getByRole("button", { name: "Sign in" }).click();
+      } finally {
+        later.mockRestore();
+      }
+      expect(await page.getByRole("dialog").textContent()).toContain(codex.install!.signIn);
+      await page.keyboard.press("Escape");
+      expect(await completion()).toBeUndefined();
+
+      // A custom provider whose language models are all hidden is ready for images on step 3,
+      // but does not make chat ready on step 2.
+      await tokenClient().run("provider_add", {
+        name: "Hidden Chat",
+        url: "https://example.test/v1",
+        api: "openai-completions",
+        models: ["chat-1", "img-1"],
+        hiddenModels: ["chat-1"],
+        modelConfigs: { "img-1": { usages: { image: { protocol: "openai-images" } } } },
+      });
+      await row("Hidden Chat").getByText("Ready").waitFor();
+      await button("Back").click();
+      await button("Skip this step").waitFor();
+      expect(await row("Hidden Chat").count()).toBe(0);
+      await tokenClient().run("provider_remove", { provider: "hidden-chat" });
+
+      // Chat OAuth credentials count for chat on step 2, but not for media generation on step 3.
+      const piAuthFile = path.join(home, "pi", "auth.json");
+      mkdirSync(path.dirname(piAuthFile), { recursive: true });
+      writeFileSync(piAuthFile, JSON.stringify({ openai: { type: "oauth", access: "tok" } }));
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await row("OpenAI").getByText("Ready").waitFor();
+      await button("Continue").click();
+      await page.getByRole("button", { name: /more media providers/ }).click();
+      await row("OpenAI").getByRole("button", { name: "Connect" }).click();
+      await page.getByRole("dialog").getByText(/API key/i).first().waitFor();
+      await page.keyboard.press("Escape");
+      rmSync(piAuthFile);
+      await button("Back").click();
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await button("Skip this step").waitFor();
+
+      await row("Google Gemini").getByText("Add key").click();
+      await page.getByLabel("API key", { exact: true }).fill("test-gemini");
+      await button("Save").click();
+      await row("Google Gemini").getByText("Ready").waitFor();
+      await button("Continue").click();
+      expect(await images.getAttribute("aria-checked")).toBe("true");
+      await row("Gemini Image").getByText("Ready").waitFor();
+      await tokenClient().run("config_set", { key: "gen.image", value: "off" });
+      await button("Enable").click();
+      await page.getByRole("dialog").waitFor();
+      await page.keyboard.press("Escape");
+      expect(await row("Gemini Image").getByText("Ready").count()).toBe(0);
+      expect((await tokenClient().run("models")).data).toMatchObject({ media: expect.arrayContaining([expect.objectContaining({ media: "image", off: true })]) });
+      expect(await completion()).toBeUndefined();
+      await button("Start creating").click();
+      await page.waitForSelector(".home-page");
+      await expect.poll(completion).toBe("done");
+
+      // A window kept open overnight or resumed after Christmas keeps the same controls.
+      await page.clock.install({ time: new Date("2026-12-21T23:59:00+08:00") });
+      await page.goto(`${engine.url}/welcome?replay=1`);
+      const pup = button("Pet the Shiba pup");
+      await pup.focus();
+      const decorations = page.locator(".christmas-hat, .christmas-scene");
+      expect(await decorations.count()).toBe(0);
+      await page.clock.fastForward(60_000);
+      await expect.poll(() => decorations.count()).toBe(2);
+      // Sleeping across midnight without a foreground event still clears on the bounded recheck.
+      await page.clock.setSystemTime(new Date("2026-12-26T00:00:00+08:00"));
+      await page.clock.fastForward(60_000);
+      await expect.poll(() => decorations.count()).toBe(0);
+      await page.clock.setSystemTime(new Date("2026-12-25T23:59:00+08:00"));
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await expect.poll(() => decorations.count()).toBe(2);
+      await page.clock.setSystemTime(new Date("2026-12-26T00:00:00+08:00"));
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await expect.poll(() => decorations.count()).toBe(0);
+      expect(await pup.and(page.locator(":focus")).count()).toBe(1);
+      await button("Continue").click();
+      await button("Continue").click();
+      await button("Done").click();
+      await page.waitForURL("**/settings/about");
+      expect(await completion()).toBe("done");
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  test("Home loads only its entry and active locale chunk, keeps the sidebar mounted across routes, and lazily fetches route and language chunks on demand", async () => {
+    buildWeb();
+    const quickGame = path.join(home, "quick-access-game");
+    mkdirSync(quickGame, { recursive: true });
+    // Minimal 1x1 transparent PNG so Quick Access renders a real versioned <img> icon.
+    writeFileSync(
+      path.join(quickGame, "icon.png"),
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64"),
+    );
+    await tokenClient(quickGame).run("project_init", {});
+    await tokenClient(quickGame).run("project_icon", { image: "icon.png" });
+    const cookie = await signIn();
+    const putUi = await fetch(`${engine.url}/v1/ui`, {
+      method: "PUT",
+      headers: { cookie, "x-omg-web": "1", "content-type": "application/json" },
+      body: JSON.stringify({ values: { "omg.choicesMoved": "1", "omg.onboarding": "done", "omg.letterSeen": "0.0.0-beta.6" } }),
+    });
+    expect(putUi.status).toBe(200);
+    const { data } = await tokenClient().run("web_open", { browser: false });
+    const openUrl = (data as { url: string }).url;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
+      });
+      const fetched: string[] = [];
+      const iconRequestsAfterHome: string[] = [];
+      let trackIconRequests = false;
+      page.on("request", (req) => {
+        const parsed = new URL(req.url());
+        if (parsed.pathname.startsWith("/assets/") && parsed.pathname.endsWith(".js")) fetched.push(path.basename(parsed.pathname));
+        if (trackIconRequests && parsed.pathname === "/v1/files" && parsed.searchParams.get("path") === "icon.png") {
+          iconRequestsAfterHome.push(parsed.search);
+        }
+      });
+
+      await page.goto(openUrl);
+      await page.waitForSelector(".home-page");
+      await page.waitForFunction(`document.documentElement.lang === "en" && document.querySelector("#home-new-heading")?.textContent === ${JSON.stringify(enLocale.home.newGame)}`);
+
+      // Initial Home load must fetch the entry chunk and English locale only — never zh-CN or lazy route chunks.
+      expect(fetched.some((name) => name.startsWith("index-"))).toBe(true);
+      expect(fetched.some((name) => name.startsWith("en-"))).toBe(true);
+      for (const deferred of ["zh-CN-", "settings-", "plugins-", "skills-", "community-", "onboarding-", "chat-composer-", "new-game-dialog-"]) {
+        expect(fetched.some((name) => name.startsWith(deferred)), `Home should not eagerly fetch ${deferred}`).toBe(false);
+      }
+
+      // Quick access renders a versioned eager <img> and keeps both sidebar and icon DOM mounted across route switches.
+      await page.waitForFunction(`(() => { const img = document.querySelector(".sidebar-project-list img"); return Boolean(img && img.complete && img.naturalWidth > 0); })()`);
+      const iconAttrs = await page.evaluate(`(() => {
+        const sidebar = document.querySelector("nav.sidebar");
+        const img = document.querySelector(".sidebar-project-list img");
+        window.__omgSidebar = sidebar;
+        window.__omgQuickIcon = img;
+        return {
+          src: img?.getAttribute("src") ?? "",
+          loading: img?.getAttribute("loading"),
+          decoding: img?.getAttribute("decoding"),
+        };
+      })()`) as { src: string; loading: string | null; decoding: string | null };
+      expect(iconAttrs.src).toContain("/v1/files?");
+      expect(iconAttrs.src).toContain("&v=");
+      expect(iconAttrs.loading).toBeNull();
+      expect(iconAttrs.decoding).toBeNull();
+
+      trackIconRequests = true;
+      await page.locator('nav.sidebar a[href="/projects"]').click();
+      await page.waitForSelector(".projects-import-region");
+      // Force scroll overflow on Projects, then verify navigating to Skills resets .sidebar-page scrollTop to 0.
+      await page.evaluate(`(() => {
+        const region = document.querySelector(".projects-import-region");
+        const scroller = document.querySelector("main.sidebar-page");
+        if (region) region.style.minHeight = "2400px";
+        if (scroller) scroller.scrollTop = 320;
+      })()`);
+      await page.locator('nav.sidebar a[href="/skills"]').click();
+      await page.waitForSelector(".skills-page");
+      expect(await page.evaluate(`document.querySelector("main.sidebar-page")?.scrollTop ?? -1`)).toBe(0);
+      await page.locator('nav.sidebar a[href="/plugins"]').click();
+      await page.waitForSelector(".plugins-page");
+      await page.locator('nav.sidebar a[href="/"]').first().click();
+      await page.waitForSelector(".home-page");
+
+      const preserved = await page.evaluate(`({
+        sameSidebar: window.__omgSidebar === document.querySelector("nav.sidebar"),
+        sameIcon: window.__omgQuickIcon === document.querySelector(".sidebar-project-list img"),
+      })`) as { sameSidebar: boolean; sameIcon: boolean };
+      expect(preserved).toEqual({ sameSidebar: true, sameIcon: true });
+      expect(iconRequestsAfterHome).toEqual([]);
+      trackIconRequests = false;
+
+      // Navigating to Settings lazily loads the settings chunk and renders localized content.
+      await page.evaluate(`history.pushState(null, "", "/settings/general"); dispatchEvent(new PopStateEvent("popstate"));`);
+      await page.waitForFunction(`document.querySelector(".settings-head h1")?.textContent === ${JSON.stringify(enLocale.settings.nav.general)}`);
+      expect(fetched.some((name) => name.startsWith("settings-"))).toBe(true);
+      expect(fetched.some((name) => name.startsWith("zh-CN-"))).toBe(false);
+
+      // Switching language to zh-CN via Settings › General dynamically fetches the Chinese locale chunk and updates the UI in place.
+      await page.getByRole("combobox", { name: enLocale.account.language }).click();
+      await page.getByRole("option", { name: "简体中文" }).click();
+      await page.waitForFunction(`document.documentElement.lang === "zh-CN" && document.querySelector(".settings-head h1")?.textContent === ${JSON.stringify(zhCNLocale.settings.nav.general)}`);
+      expect(fetched.some((name) => name.startsWith("zh-CN-"))).toBe(true);
+    } finally {
+      await browser.close();
+    }
+  }, 60_000);
+
+  test("ErrorBoundary isolates panel failures, recovers on Retry, resets on resetKey change, and omits URL secrets", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "boundary-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const errorBoundaryPath = path.join(webRoot, "src/error-boundary.tsx");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { ErrorBoundary } from ${JSON.stringify(errorBoundaryPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+let shouldThrow = true;
+
+function BoomPanel() {
+  if (shouldThrow) throw new Error("canvas exploded");
+  return h("div", { "data-testid": "panel-ok" }, "Canvas ok");
+}
+
+function Harness() {
+  const [resetKey, setResetKey] = useState("canvas:proj-1");
+  const [siblingCount, setSiblingCount] = useState(0);
+  const [tick, setTick] = useState(0);
+  return h(
+    "div",
+    null,
+    h("button", { type: "button", "data-testid": "fix", onClick: () => { shouldThrow = false; } }, "Fix"),
+    h("button", { type: "button", "data-testid": "crash", onClick: () => { shouldThrow = true; setTick((n: number) => n + 1); } }, "Crash"),
+    h("button", { type: "button", "data-testid": "switch", onClick: () => { shouldThrow = false; setResetKey("canvas:proj-2"); } }, "Switch"),
+    h(
+      "div",
+      { "data-testid": "panel-wrap", "data-tick": tick },
+      h(ErrorBoundary, { resetKey, label: "Canvas" }, h(BoomPanel)),
+    ),
+    h(
+      "div",
+      { "data-testid": "sibling" },
+      h("button", { type: "button", "data-testid": "bump", onClick: () => setSiblingCount((n: number) => n + 1) }, \`Sibling \${siblingCount}\`),
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--outdir", path.join(home, "app", "assets")], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];"}}</script></head><body><div id="root"></div><script type="module" src="/assets/boundary-entry.js"></script></body></html>`,
+    );
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US", permissions: ["clipboard-read", "clipboard-write"] });
+      const page = await context.newPage();
+      await page.goto(`${engine.url}/p/demo?token=secret-query#secret-hash`);
+
+      // Crashed panel shows the localized recovery card while the sibling panel stays live and interactive.
+      const alert = page.locator('[role="alert"]');
+      await alert.waitFor();
+      expect(await alert.textContent()).toContain("Canvas ran into an error");
+      expect(await alert.textContent()).toContain("canvas exploded");
+
+      await page.click('[data-testid="bump"]');
+      expect(await page.textContent('[data-testid="bump"]')).toBe("Sibling 1");
+
+      // Error details include pathname and view label, never query or hash secrets.
+      await page.click("summary");
+      const detailsText = (await page.textContent('[role="alert"] pre')) ?? "";
+      expect(detailsText).toContain("View: Canvas");
+      expect(detailsText).toContain("Path: /p/demo");
+      expect(detailsText).toContain("canvas exploded");
+      expect(detailsText).not.toContain("secret-query");
+      expect(detailsText).not.toContain("secret-hash");
+
+      // Copy error details button copies and flips to Copied.
+      await page.getByRole("button", { name: "Copy error details" }).click();
+      await page.getByRole("button", { name: "Copied" }).waitFor();
+
+      // Clicking Try again recovers once the underlying failure clears.
+      await page.click('[data-testid="fix"]');
+      await page.getByRole("button", { name: "Try again" }).click();
+      await page.waitForSelector('[data-testid="panel-ok"]');
+
+      // A second crash resets automatically when resetKey changes (e.g. switching projects/tabs).
+      await page.click('[data-testid="crash"]');
+      await alert.waitFor();
+      await page.click('[data-testid="switch"]');
+      await page.waitForSelector('[data-testid="panel-ok"]');
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("ErrorBoundary auto-reloads once on a stale dynamic-import chunk, stops looping in cooldown, and reloads on Retry", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "chunk-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const errorBoundaryPath = path.join(webRoot, "src/error-boundary.tsx");
+    const chunkRecoveryPath = path.join(webRoot, "src/chunk-recovery.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, lazy, Suspense } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { ErrorBoundary } from ${JSON.stringify(errorBoundaryPath)};
+import { installChunkRecovery } from ${JSON.stringify(chunkRecoveryPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+installChunkRecovery();
+const count = Number(sessionStorage.getItem("test.loads") || "0") + 1;
+sessionStorage.setItem("test.loads", String(count));
+const staleUrl = "/assets/stale-chunk.js";
+const LazyView = lazy(() => import(/* @vite-ignore */ staleUrl).then((mod) => ({ default: mod.View })));
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    h(
+      ErrorBoundary,
+      { className: "error-boundary-page" },
+      h(Suspense, { fallback: h("div", { "data-testid": "loading" }, "Loading") }, h(LazyView)),
+    ),
+  );
+});
+`,
+    );
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--outdir", path.join(home, "app", "assets")], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div><script type="module" src="/assets/chunk-entry.js"></script></body></html>`,
+    );
+
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ locale: "en-US" });
+      await page.goto(`${engine.url}/p/demo`);
+
+      // Load #1 sees 404 on `/assets/stale-chunk.js`, probes `/` (200 HTML), and reloads once; load #2 stays in cooldown and shows the recovery card.
+      const alert = page.locator('[role="alert"]');
+      await alert.waitFor({ timeout: 10_000 });
+      expect(await page.evaluate(() => Number(sessionStorage.getItem("test.loads")))).toBe(2);
+      expect(await alert.textContent()).toContain("Failed to fetch dynamically imported module");
+
+      // Once the updated asset is in place, clicking Try again reloads the page and renders the recovered view.
+      writeFileSync(
+        path.join(home, "app", "assets", "stale-chunk.js"),
+        `export function View() { return { $$typeof: Symbol.for("react.transitional.element"), type: "div", key: null, props: { "data-testid": "lazy-ok", children: "Recovered" } }; }\n`,
+      );
+      await page.getByRole("button", { name: "Try again" }).click();
+      await page.waitForSelector('[data-testid="lazy-ok"]', { timeout: 10_000 });
+      expect(await page.evaluate(() => Number(sessionStorage.getItem("test.loads")))).toBe(3);
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("PublishDialog preserves edited title and description across window focus, profile updates, and cover refreshes", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "publish-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const sharePath = path.join(webRoot, "src/pages/share.tsx");
+    const accountPath = path.join(webRoot, "src/pages/account.tsx");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h, useRef } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { PublishDialog } from ${JSON.stringify(sharePath)};
+import { useUser } from ${JSON.stringify(accountPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+function Harness() {
+  const user = useUser();
+  const seen = useRef(new Set());
+  if (user) seen.current.add(user);
+  return h(
+    "div",
+    { "data-testid": "user-ref-count", "data-count": String(seen.current.size) },
+    h(PublishDialog, {
+      client: projectClient("/tmp/demo-game"),
+      root: "/tmp/demo-game",
+      onClose: () => {},
+    }),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(Harness));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/publish-entry.js"></script></body></html>`,
+    );
+
+    let currentUserName = "Alice";
+    let currentCoverFrom: "chosen" | "playtest" = "chosen";
+    let whoamiCalls = 0;
+    let previewCalls = 0;
+    let publishedInput: { title?: string; description?: string } | undefined;
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/files*", (route) =>
+        route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const entry = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const yes = url.searchParams.get("yes") === "1";
+        const input = JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>;
+        if (entry === "account_whoami") {
+          whoamiCalls++;
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ result: { text: "", data: { signedIn: true, user: { id: "u-1", name: currentUserName, email: "alice@example.com" } } } }),
+          });
+        }
+        if (entry === "project_cover") {
+          currentCoverFrom = "playtest";
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data: { from: "playtest" } } }) });
+        }
+        if (entry === "share" && !yes) {
+          previewCalls++;
+          return route.fulfill({
+            status: 428,
+            contentType: "application/json",
+            body: JSON.stringify({
+              confirm: {
+                text: "Preview",
+                data: {
+                  gameId: "g-1",
+                  title: "Fly",
+                  description: "Old description",
+                  name: "fly",
+                  url: "https://ohmygame.ai/g/fly",
+                  source: "build",
+                  build: "npm run build",
+                  files: [{ path: "index.html", bytes: 128 }],
+                  bytes: 128,
+                  cover: "cover.png",
+                  coverFrom: currentCoverFrom,
+                },
+              },
+            }),
+          });
+        }
+        if (entry === "share" && yes) {
+          publishedInput = input as { title?: string; description?: string };
+          return route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              result: {
+                text: "Shared",
+                data: {
+                  gameId: "g-1",
+                  title: publishedInput.title ?? "Fly",
+                  description: publishedInput.description ?? "",
+                  name: "fly",
+                  url: "https://ohmygame.ai/g/fly",
+                },
+              },
+            }),
+          });
+        }
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data: {} } }) });
+      });
+
+      await page.goto(`${engine.url}/p/demo`);
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+
+      const nameInput = page.getByLabel(enLocale.share.name);
+      const descInput = page.getByLabel(enLocale.share.description);
+      expect(await nameInput.inputValue()).toBe("Fly");
+      expect(await descInput.inputValue()).toBe("Old description");
+      expect(previewCalls).toBe(1);
+
+      // Edit both fields, then trigger repeated window focus events (previously wiped both fields back to share.json).
+      await nameInput.fill("Fly v2");
+      await descInput.fill("Brand new description");
+      const whoamiBeforeFocus = whoamiCalls;
+      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
+      await page.waitForFunction(() => true);
+      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeFocus);
+      // Unchanged account_whoami payload must not churn the user object reference or re-run share preview.
+      expect(await page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("1");
+      expect(previewCalls).toBe(1);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Even a genuine user profile change (display name updated) must still keep the user's draft intact.
+      currentUserName = "Alice Renamed";
+      const whoamiBeforeRenameFocus = whoamiCalls;
+      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
+      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeRenameFocus);
+      await expect.poll(() => page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("2");
+      expect(previewCalls).toBe(1);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Changing the cover re-runs preview (`look()`) without clobbering edited title/description.
+      await page.getByRole("switch", { name: enLocale.share.automaticLabel }).click();
+      await expect.poll(() => previewCalls).toBe(2);
+      expect(await nameInput.inputValue()).toBe("Fly v2");
+      expect(await descInput.inputValue()).toBe("Brand new description");
+
+      // Clearing description to "" stays empty instead of falling back to preview's old description.
+      await descInput.fill("");
+      expect(await descInput.inputValue()).toBe("");
+      await descInput.fill("Brand new description");
+
+      await page.getByRole("button", { name: enLocale.share.again }).click();
+      await expect.poll(() => publishedInput).toEqual({ title: "Fly v2", description: "Brand new description" });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("StrictMode dev replay keeps workspace Code/Assets/Git loaders, studio reloads, PhonePreviewQrDialog, and useAgentModels working", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "strict-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const projectPath = path.join(webRoot, "src/pages/project.tsx");
+    const pluginBuilderPath = path.join(webRoot, "src/pages/plugin-builder.tsx");
+    const skillBuilderPath = path.join(webRoot, "src/pages/skill-builder.tsx");
+    const modelPickerPath = path.join(webRoot, "src/pages/model-picker.tsx");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const enginePath = path.join(webRoot, "src/engine.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { StrictMode, createElement as h, useEffect, useState } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { Project } from ${JSON.stringify(projectPath)};
+import { useProjectPlugin } from ${JSON.stringify(pluginBuilderPath)};
+import { useProjectSkill } from ${JSON.stringify(skillBuilderPath)};
+import { useAgentModels } from ${JSON.stringify(modelPickerPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { projectClient } from ${JSON.stringify(enginePath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+function StrictProbe() {
+  const [mountCount, setMountCount] = useState(0);
+  const [skillActive, setSkillActive] = useState(true);
+  const pluginClient = projectClient("/tmp/strict-plugin");
+  const skillClient = projectClient("/tmp/strict-skill");
+  const pluginState = useProjectPlugin(pluginClient, "/tmp/strict-plugin", "demo-plugin");
+  const skillState = useProjectSkill(skillClient, "/tmp/strict-skill", skillActive);
+  const { models, load } = useAgentModels(pluginClient);
+
+  useEffect(() => {
+    setMountCount((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    load(["pi"]);
+  }, [load]);
+
+  const piModels = models.pi;
+  const piText = Array.isArray(piModels) ? piModels.map((m) => m.id).join(",") : String(piModels ?? "none");
+  const pluginTitle = pluginState.plugin && pluginState.plugin.problem === undefined ? String(pluginState.plugin.displayName ?? pluginState.plugin.name) : "none";
+  const skillName = skillState.studio ? (skillState.studio.skills[0]?.name ?? "empty") : skillState.studio === null ? "null" : "loading";
+
+  return h(
+    "div",
+    { "data-testid": "strict-probe" },
+    h("span", { "data-testid": "strict-mounts" }, String(mountCount)),
+    h("span", { "data-testid": "probe-plugin" }, pluginTitle),
+    h("span", { "data-testid": "probe-skill" }, skillName),
+    h("span", { "data-testid": "probe-models" }, piText),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "trigger-plugin-log",
+        onClick: () => window.dispatchEvent(new CustomEvent("omg-plugin-logs", { detail: { plugin: "demo-plugin" } })),
+      },
+      "Log",
+    ),
+    h(
+      "button",
+      {
+        type: "button",
+        "data-testid": "toggle-skill-active",
+        onClick: () => setSkillActive((current) => !current),
+      },
+      "ToggleSkill",
+    ),
+  );
+}
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(
+    h(
+      StrictMode,
+      null,
+      h(
+        ToastProvider,
+        null,
+        h(StrictProbe),
+        h(Project, { name: "strict-demo", paid: new Set() }),
+      ),
+    ),
+  );
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        'process.env.NODE_ENV="development"',
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, env: { ...process.env, NODE_ENV: "development" }, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/strict-entry.js"></script></body></html>`,
+    );
+
+    let filesCalls = 0;
+    let assetsCalls = 0;
+    let gitCalls = 0;
+    let pluginCalls = 0;
+    let skillCalls = 0;
+    let deviceCalls = 0;
+    let chatModelsCalls = 0;
+    let releaseFirstFiles!: () => void;
+    const firstFilesGate = new Promise<void>((resolve) => (releaseFirstFiles = resolve));
+    let releaseSlowSkill!: () => void;
+    const slowSkillGate = new Promise<void>((resolve) => (releaseSlowSkill = resolve));
+    let slowSkillStarted!: () => void;
+    const slowSkillReady = new Promise<void>((resolve) => (slowSkillStarted = resolve));
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      page.setDefaultTimeout(5_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (err) => pageErrors.push(err.message));
+      await page.addInitScript({
+        content: `localStorage.setItem("omg.onboarding", "done"); localStorage.setItem("omg.letterSeen", "0.0.0-beta.6");`,
+      });
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/ui*", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ values: {} }) }),
+      );
+      await page.route("**/v1/files*", (route) =>
+        route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const entryName = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) =>
+          route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (entryName === "project_list") {
+          return ok({
+            projects: [{ name: "strict-demo", root: "/tmp/strict-demo", missing: false, addedAt: "2026-12-23T00:00:00Z", lastUsedAt: "2026-12-23T00:00:00Z" }],
+          });
+        }
+        if (entryName === "preview") return ok({ url: "about:blank", lanUrl: "http://192.168.1.9:4321", page: true });
+        if (entryName === "project_files") {
+          const call = ++filesCalls;
+          if (call === 1) {
+            // Delay the first StrictMode-mount request so it resolves after the remount's fresh loader.
+            await firstFilesGate;
+            return ok({ files: [{ path: "stale-first.ts", size: 10 }], folders: [] });
+          }
+          const files = [
+            { path: "index.html", size: 120 },
+            { path: "main.ts", size: 480 },
+            ...(call > 2 ? [{ path: "refreshed.ts", size: 64 }] : []),
+          ];
+          return ok({ files, folders: [] });
+        }
+        if (entryName === "project_assets") {
+          const call = ++assetsCalls;
+          return ok({
+            assets: [
+              { path: "hero.png", kind: "image", size: 256, modifiedAt: "2026-12-23T00:00:00Z", inGame: true },
+              ...(call > 1 ? [{ path: "boss.png", kind: "image", size: 512, modifiedAt: "2026-12-23T00:01:00Z", inGame: true }] : []),
+            ],
+          });
+        }
+        if (entryName === "file_changes") {
+          gitCalls++;
+          return ok({ available: true, changes: [{ path: "main.ts", change: "modified" }] });
+        }
+        if (entryName === "device_list") {
+          deviceCalls++;
+          return ok({
+            devices: [{ id: "dev-1", name: "Pixel Phone", lastSeenAt: "2026-12-23T00:00:00Z" }],
+            url: "http://192.168.1.9:4321",
+          });
+        }
+        if (entryName === "project_plugin") {
+          const cwd = decodeURIComponent(route.request().headers()["x-omg-cwd"] ?? "");
+          if (cwd !== "/tmp/strict-plugin") return ok({ plugin: null });
+          const call = ++pluginCalls;
+          return ok({
+            plugin: {
+              name: "demo-plugin",
+              displayName: call <= 2 ? "Demo Plugin v1" : "Demo Plugin v2",
+              description: "Demo",
+              version: "0.1.0",
+              folder: "/tmp/strict-plugin/plugin",
+              relative: "plugin",
+              linked: false,
+              scope: "studio",
+              pages: [],
+              entries: [],
+              uses: [],
+              secrets: [],
+              programs: [],
+              skills: [],
+              templates: [],
+              errorCount: 0,
+            },
+          });
+        }
+        if (entryName === "project_skill") {
+          const call = ++skillCalls;
+          if (call === 3) {
+            slowSkillStarted();
+            await slowSkillGate;
+          }
+          return ok({
+            studio: {
+              folder: "/tmp/strict-skill/skills",
+              relative: "skills",
+              skills: [{ name: call <= 2 ? "demo-skill-v1" : "stale-skill", path: "skills/demo/SKILL.md", description: "Demo", linked: false }],
+            },
+          });
+        }
+        if (entryName === "chat_models") {
+          chatModelsCalls++;
+          return ok({ models: [{ id: "gpt-5", title: "GPT-5", default: true }] });
+        }
+        if (entryName === "playtest_list") return ok({ playtests: [] });
+        if (entryName === "chats") return ok({ chats: [], agents: [] });
+        if (entryName === "skill_list") return ok({ skills: [] });
+        if (entryName === "account_whoami") return ok({ signedIn: false });
+        if (entryName === "agents") return ok({ agents: [] });
+        if (entryName === "plugin_list") return ok({ plugins: [] });
+        return ok({});
+      });
+
+      await page.goto(`${engine.url}/p/strict-demo`);
+
+      // Confirm dev React StrictMode actually replayed mount effects twice.
+      await expect.poll(async () => ({ mounts: await page.getByTestId("strict-mounts").textContent(), errors: [...pageErrors] }), { timeout: 5_000 }).toEqual({
+        mounts: "2",
+        errors: [],
+      });
+
+      // Open Code panel via `+` picker: files and Git changes load under StrictMode instead of rendering an empty `.dock-view`.
+      await page.locator(".dock-area-center .dock-add").click();
+      await page.getByRole("menuitem", { name: enLocale.panels.files }).click();
+      await page.waitForSelector(".code-view");
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("index.html");
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("main.ts");
+      await expect.poll(() => gitCalls).toBeGreaterThan(0);
+      await expect.poll(() => page.locator(".git-change-count").textContent()).toBe("1");
+
+      // Release the delayed first-mount `project_files` response: its disposed loader must not overwrite live files.
+      releaseFirstFiles();
+      await page.waitForTimeout(50);
+      expect(await page.locator(".code-view").textContent()).not.toContain("stale-first.ts");
+      expect(await page.locator(".code-view").textContent()).toContain("main.ts");
+
+      // Manual refresh in Code panel still triggers the active coalesced loader.
+      await page.getByRole("button", { name: enLocale.files.refresh }).click();
+      await expect.poll(() => page.locator(".code-view").textContent()).toContain("refreshed.ts");
+
+      // Open Assets panel via `+` picker: assets load and refresh under StrictMode instead of rendering an empty `.dock-view`.
+      await page.locator(".dock-area-center .dock-add").click();
+      await page.getByRole("menuitem", { name: enLocale.panels.assets }).click();
+      await page.waitForSelector(".assets-pane");
+      await expect.poll(() => page.locator(".assets-pane").textContent()).toContain("hero.png");
+      await page.getByRole("button", { name: enLocale.assets.refresh }).click();
+      await expect.poll(() => page.locator(".assets-pane").textContent()).toContain("boss.png");
+
+      // PhonePreviewQrDialog restores `mountedRef.current = true` across StrictMode replay and loads devices.
+      await page.getByRole("tab", { name: enLocale.panels.game }).click();
+      await page.getByRole("button", { name: enLocale.game.more }).click();
+      await page.getByRole("menuitem", { name: enLocale.game.playOnPhone }).click();
+      await expect.poll(() => deviceCalls).toBeGreaterThan(0);
+      await expect.poll(() => page.getByRole("dialog").textContent()).toContain("Pixel Phone");
+      await page.keyboard.press("Escape");
+
+      // Studio hooks keep live coalesced reloads alive after StrictMode replay, and Skill deactivation ignores stale results.
+      await expect.poll(() => page.getByTestId("probe-plugin").textContent()).toBe("Demo Plugin v1");
+      await page.getByTestId("trigger-plugin-log").click();
+      await expect.poll(() => page.getByTestId("probe-plugin").textContent()).toBe("Demo Plugin v2");
+
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("demo-skill-v1");
+      // Toggle off -> on (starts slow call #3) -> off before call #3 resolves; stale response must not overwrite `null`.
+      await page.getByTestId("toggle-skill-active").click();
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("null");
+      await page.getByTestId("toggle-skill-active").click();
+      await slowSkillReady;
+      await page.getByTestId("toggle-skill-active").click();
+      await expect.poll(() => page.getByTestId("probe-skill").textContent()).toBe("null");
+      releaseSlowSkill();
+      await page.waitForTimeout(50);
+      expect(await page.getByTestId("probe-skill").textContent()).toBe("null");
+
+      // `useAgentModels` recovers cleanly when StrictMode cleanup aborts the initial request on mount.
+      await expect.poll(() => chatModelsCalls).toBeGreaterThanOrEqual(2);
+      await expect.poll(() => page.getByTestId("probe-models").textContent()).toBe("gpt-5");
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  });
+});
+
+test("en and zh-CN locale trees have exact key parity including errorBoundary strings", () => {
+  const leafKeys = (node: Record<string, unknown>, prefix = ""): string[] =>
+    Object.entries(node).flatMap(([key, value]) => {
+      const full = prefix ? `${prefix}.${key}` : key;
+      return typeof value === "object" && value !== null ? leafKeys(value as Record<string, unknown>, full) : [full];
+    });
+  const enKeys = leafKeys(enLocale).sort();
+  const zhKeys = leafKeys(zhCNLocale).sort();
+  expect(zhKeys).toEqual(enKeys);
+  for (const key of ["pageTitle", "panelTitle", "description", "copyDetails"] as const) {
+    expect(enLocale.errorBoundary[key].length).toBeGreaterThan(0);
+    expect(zhCNLocale.errorBoundary[key].length).toBeGreaterThan(0);
+  }
+});
+
+test("generation steps fold only waits for known jobs and keep the error and command available", () => {
+  const id = "cd333faf-dd41-44bd-9b81-b1c6210c1ba8";
+  const other = "84002ccf-352c-46c6-8e77-5501ce01cae5";
+  type Tool = Extract<ChatItem, { kind: "tool" }>;
+  const tool: Tool = {
+    kind: "tool", at: "", id: "1", status: "failed", title: "Run", detail: "openai_error",
+    step: { action: "command", target: "omg gen image ship --wait 0" },
+    generation: { jobId: id, entry: "gen_image" },
+  };
+  const wait = (target: string): Tool => ({ kind: "tool", at: "", id: "2", title: "Wait", status: "done", step: shellStep(target) });
+  const command = `omg job wait ${id} 2>&1 | tail -3`;
+  expect(foldGenerationWaits([tool, wait(command)])).toEqual([{ ...tool, detail: `openai_error\n$ ${command}` }]);
+  const second: Tool = { ...tool, id: "3", generation: { jobId: other, entry: "gen_image" } };
+  const batch: Tool = { ...wait(""), detail: "mixed batch output", step: mcpStep("ohmygame", "job_wait", { job_ids: [id, other] }) };
+  const foldedBatch = foldGenerationWaits([tool, second, batch]);
+  expect(foldedBatch.map((item) => item.id)).toEqual(["1", "3"]);
+  expect(foldedBatch[0]!.detail).toBe(`openai_error\njob_wait ${id} ${other}`);
+  expect(shellStep(`omg job wait ${id} | tail -n 3`).waitForJobs).toEqual([id]);
+  for (const target of [`${command}; ls`, `omg job wait ${id} ${other}`, "omg job wait unknown"]) {
+    const tools = [tool, wait(target)];
+    expect(foldGenerationWaits(tools)).toEqual(tools);
+  }
+});
+
+test("focus modality stays off until real keyboard navigation and clears on pointer input", () => {
+  const listeners = new Map<string, Set<(event: Record<string, unknown>) => void>>();
+  const doc: FocusModalityDocument = {
+    documentElement: { dataset: { focusModality: "keyboard" } },
+    addEventListener(type, listener) {
+      let set = listeners.get(type);
+      if (!set) listeners.set(type, (set = new Set()));
+      set.add(listener as (event: Record<string, unknown>) => void);
+    },
+    removeEventListener(type, listener) {
+      listeners.get(type)?.delete(listener as (event: Record<string, unknown>) => void);
+    },
+  };
+  const emit = (type: string, event: Record<string, unknown> = {}) => {
+    for (const listener of listeners.get(type) ?? []) listener(event);
+  };
+
+  const stop = watchFocusModality(doc);
+  try {
+    // Starts suppressed so cold load / window reactivation / programmatic focus draws no ring.
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    // Cmd+Tab / Ctrl+Tab window/tab switches and IME composition must not turn keyboard rings on.
+    for (const ignored of [
+      { key: "Tab", metaKey: true },
+      { key: "Tab", ctrlKey: true },
+      { key: "Tab", isComposing: true },
+    ]) {
+      emit("keydown", ignored);
+      emit("keyup", ignored);
+      expect(isKeyboardFocusModality(doc)).toBe(false);
+    }
+    // Plain Tab, Shift+Tab, and macOS WebKit Option+Tab turn keyboard modality on; pointerdown clears it.
+    emit("keydown", { key: "Tab" });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    emit("keyup", { key: "Tab", shiftKey: true });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+    emit("keydown", { key: "Tab", altKey: true });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    expect(isKeyboardFocusModality(doc)).toBe(false);
+
+    // Arrow keys inside text inputs, textareas, contentEditable, or comboboxes stay suppressed.
+    for (const target of [
+      { localName: "input", type: "text" },
+      { localName: "textarea" },
+      { localName: "div", isContentEditable: true },
+      { localName: "button", getAttribute: (name: string) => (name === "role" ? "combobox" : null) },
+    ]) {
+      emit("keydown", { key: "ArrowDown", target });
+      expect(isKeyboardFocusModality(doc)).toBe(false);
+    }
+    // Arrow keys on buttons or non-text inputs (radio/range) enable keyboard modality.
+    emit("keydown", { key: "ArrowDown", target: { localName: "button" } });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+    emit("pointerdown");
+    emit("keydown", { key: "ArrowRight", target: { localName: "input", type: "radio" } });
+    expect(isKeyboardFocusModality(doc)).toBe(true);
+  } finally {
+    stop();
+  }
+  expect(isKeyboardFocusModality(doc)).toBe(false);
+  emit("keydown", { key: "Tab" });
+  expect(isKeyboardFocusModality(doc)).toBe(false);
+});
+
+test("web IDs work without randomUUID and keep distinct prefixes for canvas copies", () => {
+  try {
+    vi.stubGlobal("crypto", { randomUUID: () => "native-id" });
+    expect(freshId()).toBe("native-id");
+
+    let value = 0;
+    vi.stubGlobal("crypto", { getRandomValues: (bytes: Uint8Array) => bytes.fill(++value) });
+    expect(freshId().slice(0, 8)).toBe("01010101");
+    expect(freshId().slice(0, 8)).toBe("02020202");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("chunk recovery probes past transient 503s, bounds hangs, requires persisted cooldown, and supports forced retry", async () => {
+  expect(isChunkLoadError(new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1:4321/assets/settings-abc.js"))).toBe(true);
+  expect(isChunkLoadError(new TypeError("Importing a module script failed."))).toBe(true);
+  expect(isChunkLoadError(new TypeError("error loading dynamically imported module: http://127.0.0.1/assets/x.js"))).toBe(true);
+  expect(isChunkLoadError(new Error("Unable to preload CSS for /assets/index.css"))).toBe(true);
+  expect(isChunkLoadError(Object.assign(new Error("missing"), { name: "ChunkLoadError" }))).toBe(true);
+  expect(isChunkLoadError(new TypeError("Failed to fetch"))).toBe(false);
+  expect(isChunkLoadError(new Error("boom"))).toBe(false);
+
+  const backing = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => backing.get(key) ?? null,
+    setItem: (key: string, value: string) => void backing.set(key, value),
+  };
+  const okFetch = (async () => new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } })) as unknown as typeof fetch;
+  let now = 10_000;
+  let reloads = 0;
+  let probeCount = 0;
+  const flakyFetch = (async () => {
+    probeCount++;
+    if (probeCount < 3) return new Response("temporarily unavailable", { status: 503, headers: { "content-type": "text/plain" } });
+    return new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html; charset=utf-8" } });
+  }) as unknown as typeof fetch;
+
+  resetChunkRecoveryForTest();
+  // Retries past transient 503 responses during an in-place update, then reloads once HTML is back.
+  expect(recoverChunkLoad({ storage, fetchFn: flakyFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {}, probeAttempts: 4 })).toBe(true);
+  // A concurrent failure in the same page load joins the active recovery instead of starting a second probe.
+  expect(recoverChunkLoad({ storage, fetchFn: flakyFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(probeCount).toBe(3);
+  expect(reloads).toBe(1);
+
+  // A subsequent load within the cooldown window refuses to loop; manual force retry bypasses cooldown while still probing.
+  resetChunkRecoveryForTest();
+  now += 5_000;
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(false);
+  expect(recoverChunkLoad({ force: true, storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(2);
+
+  // Clock rollback does not permanently lock out automatic recovery.
+  resetChunkRecoveryForTest();
+  now -= 10_000;
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(3);
+
+  // Exhausted probes notify onFailed WITHOUT burning the cooldown, so recovery still works once the engine returns.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  let failed = 0;
+  const downFetch = (async () => new Response("unavailable", { status: 503, headers: { "content-type": "text/plain" } })) as unknown as typeof fetch;
+  expect(
+    recoverChunkLoad({
+      storage,
+      fetchFn: downFetch,
+      reload: () => { reloads++; },
+      now: () => now,
+      sleep: async () => {},
+      probeAttempts: 2,
+      onFailed: () => { failed++; },
+    }),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(failed).toBe(1);
+  expect(reloads).toBe(3);
+  // Immediately afterward, engine is back: automatic recovery succeeds because the failed attempt did not consume cooldown.
+  expect(recoverChunkLoad({ storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} })).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(reloads).toBe(4);
+
+  // Hanging probe aborts via probeTimeoutMs and notifies onFailed instead of leaving the UI stuck.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  let aborted = 0;
+  const hangingFetch = ((_url: string, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => {
+        aborted++;
+        reject(new Error("aborted"));
+      });
+    })) as unknown as typeof fetch;
+  expect(
+    recoverChunkLoad({
+      storage,
+      fetchFn: hangingFetch,
+      reload: () => { reloads++; },
+      now: () => now,
+      sleep: async () => {},
+      probeAttempts: 1,
+      probeTimeoutMs: 25,
+      maxDurationMs: 100,
+      onFailed: () => { failed++; },
+    }),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(aborted).toBe(1);
+  expect(failed).toBe(2);
+  expect(reloads).toBe(4);
+
+  // Broken, blocked, or silently no-op storage refuses automatic reload so restricted webviews cannot enter a reload loop.
+  for (const badStorage of [
+    { getItem: () => { throw new Error("blocked"); }, setItem: () => { throw new Error("blocked"); } },
+    { getItem: () => null, setItem: () => {} },
+  ]) {
+    resetChunkRecoveryForTest();
+    now += 20_000;
+    expect(
+      recoverChunkLoad({
+        storage: badStorage,
+        fetchFn: okFetch,
+        reload: () => { reloads++; },
+        now: () => now,
+        sleep: async () => {},
+        onFailed: () => { failed++; },
+      }),
+    ).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  expect(failed).toBe(4);
+  expect(reloads).toBe(4);
+
+  // A probe that resolves after maxDurationMs has already elapsed is rejected instead of reloading late.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  const lateFetch = (async () => {
+    now += 500;
+    return new Response("<!doctype html>", { status: 200, headers: { "content-type": "text/html" } });
+  }) as unknown as typeof fetch;
+  expect(
+    recoverChunkLoad({
+      storage,
+      fetchFn: lateFetch,
+      reload: () => { reloads++; },
+      now: () => now,
+      sleep: async () => {},
+      probeAttempts: 1,
+      maxDurationMs: 100,
+      onFailed: () => { failed++; },
+    }),
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(failed).toBe(5);
+  expect(reloads).toBe(4);
+
+  // installChunkRecovery handles unhandled chunk rejections using native EventTarget while ignoring unrelated errors.
+  resetChunkRecoveryForTest();
+  now += 20_000;
+  const target = new EventTarget();
+  const stop = installChunkRecovery(target, { storage, fetchFn: okFetch, reload: () => { reloads++; }, now: () => now, sleep: async () => {} });
+  try {
+    const rejectionEvent = Object.assign(new Event("unhandledrejection", { cancelable: true }), {
+      reason: new TypeError("Failed to fetch dynamically imported module: http://127.0.0.1/assets/a.js"),
+    });
+    target.dispatchEvent(rejectionEvent);
+    expect(rejectionEvent.defaultPrevented).toBe(true);
+  } finally {
+    stop();
+    resetChunkRecoveryForTest();
+  }
+});
+
+test("canvas drag planning reparents nodes, expands overflowing groups bottom-up, and clamps at 4096", () => {
+  const byId = (edits: ReturnType<typeof planDragEdits>) => Object.fromEntries(edits.map((edit) => [edit.id, edit]));
+
+  // Dragging a node into a group across its top-left corner reparents it, expands the group, and keeps siblings fixed on screen.
+  const dropInto = byId(
+    planDragEdits(
+      [
+        { id: "g1", type: "group", parentId: null, position: { x: 100, y: 100 }, width: 400, height: 300 },
+        { id: "sib", type: "text", parentId: "g1", position: { x: 200, y: 120 }, width: 100, height: 80 },
+        // Center at (130, 120) lands inside g1, while top-left (80, 90) overflows g1 by (-20, -10).
+        { id: "moved", type: "text", parentId: null, position: { x: 80, y: 90 }, width: 100, height: 60 },
+      ],
+      new Set(["moved"]),
+    ),
+  );
+  const shiftX = 20 + GROUP_EXPAND_PAD;
+  const shiftY = 10 + GROUP_EXPAND_TOP_PAD;
+  expect(dropInto.g1).toEqual({ op: "update", id: "g1", position: { x: 100 - shiftX, y: 100 - shiftY }, width: 400 + shiftX, height: 300 + shiftY });
+  expect(dropInto.moved).toEqual({ op: "update", id: "moved", parentId: "g1", position: { x: GROUP_EXPAND_PAD, y: GROUP_EXPAND_TOP_PAD } });
+  expect(dropInto.sib).toEqual({ op: "update", id: "sib", position: { x: 200 + shiftX, y: 120 + shiftY } });
+
+  // Dragging a child completely outside its group detaches it without growing the group.
+  const detach = byId(
+    planDragEdits(
+      [
+        { id: "g1", type: "group", parentId: null, position: { x: 100, y: 100 }, width: 300, height: 300 },
+        { id: "child", type: "text", parentId: "g1", position: { x: 400, y: 50 }, width: 100, height: 80 },
+      ],
+      new Set(["child"]),
+    ),
+  );
+  expect(detach.g1).toBeUndefined();
+  expect(detach.child).toEqual({ op: "update", id: "child", parentId: null, position: { x: 500, y: 150 } });
+
+  // Nested groups: moving a node in outer and a node in inner simultaneously (outer listed first) expands inner first,
+  // then propagates upward so outer encloses the newly expanded inner group.
+  const nestedNodes: DragNode[] = [
+    { id: "outer", type: "group", parentId: null, position: { x: 0, y: 0 }, width: 500, height: 400 },
+    { id: "inner", type: "group", parentId: "outer", position: { x: 100, y: 100 }, width: 300, height: 200 },
+    { id: "inOuter", type: "text", parentId: "outer", position: { x: 20, y: 60 }, width: 60, height: 60 },
+    // Center stays inside inner ([100, 400]), while right edge (410) overflows inner and cascades past outer (500).
+    { id: "inInner", type: "text", parentId: "inner", position: { x: 180, y: 80 }, width: 230, height: 60 },
+  ];
+  const nested = byId(planDragEdits(nestedNodes, new Set(["inOuter", "inInner"])));
+  const expectedInnerW = 180 + 230 + GROUP_EXPAND_PAD;
+  const expectedOuterW = 100 + expectedInnerW + GROUP_EXPAND_PAD;
+  expect(nested.inner).toEqual({ op: "update", id: "inner", position: { x: 100, y: 100 }, width: expectedInnerW, height: 200 });
+  expect(nested.outer).toEqual({ op: "update", id: "outer", position: { x: 0, y: 0 }, width: expectedOuterW, height: 400 });
+
+  // Simultaneous left + right overflow near MAX_GROUP_SIZE splits the remaining budget and never exceeds 4096.
+  const clamped = byId(
+    planDragEdits(
+      [
+        { id: "big", type: "group", parentId: null, position: { x: 200, y: 0 }, width: 4000, height: 400 },
+        { id: "leftEdge", type: "text", parentId: "big", position: { x: -60, y: 100 }, width: 200, height: 80 },
+        { id: "rightEdge", type: "text", parentId: "big", position: { x: 3860, y: 100 }, width: 200, height: 80 },
+      ],
+      new Set(["leftEdge", "rightEdge"]),
+    ),
+  );
+  // Left needs 60 + 40 = 100, right needs 60 + 40 = 100, remaining budget = 96 -> 48 each.
+  expect(clamped.big).toEqual({ op: "update", id: "big", position: { x: 152, y: 0 }, width: MAX_GROUP_SIZE, height: 400 });
+  expect(clamped.leftEdge).toEqual({ op: "update", id: "leftEdge", position: { x: -12, y: 100 } });
+  expect(clamped.rightEdge).toEqual({ op: "update", id: "rightEdge", position: { x: 3908, y: 100 } });
+});
+
+test("virtualRange computes bounded slices, spacers, sticky header offset, and clamped shrink", () => {
+  expect(virtualRange(0, 24, 0, 600)).toEqual({ start: 0, end: 0, top: 0, bottom: 0 });
+  expect(virtualRange(10, 24, 0, 600, 12)).toEqual({ start: 0, end: 10, top: 0, bottom: 0 });
+
+  // 3,000-row file tree: mounts ~38–50 rows while preserving exact total height.
+  const top = virtualRange(3000, 24, 0, 600, 12);
+  expect(top).toEqual({ start: 0, end: 38, top: 0, bottom: (3000 - 38) * 24 });
+  expect(top.top + (top.end - top.start) * 24 + top.bottom).toBe(3000 * 24);
+
+  const mid = virtualRange(3000, 24, 36_000, 600, 12);
+  expect(mid).toEqual({ start: 1488, end: 1538, top: 1488 * 24, bottom: (3000 - 1538) * 24 });
+  expect(mid.top + (mid.end - mid.start) * 24 + mid.bottom).toBe(3000 * 24);
+
+  const bottom = virtualRange(3000, 24, 72_000, 600, 12);
+  expect(bottom.end).toBe(3000);
+  expect(bottom.bottom).toBe(0);
+  expect(bottom.top + (bottom.end - bottom.start) * 24 + bottom.bottom).toBe(3000 * 24);
+
+  // Shrinking count (e.g. applying a filter while scrolled far down) clamps scroll safely without empty slices.
+  expect(virtualRange(5, 24, 36_000, 600, 12)).toEqual({ start: 0, end: 5, top: 0, bottom: 0 });
+
+  // 1,000-row canvas table with 32px sticky header and 32px rows reaches row 1,000 cleanly.
+  const tableEnd = virtualRange(1000, 32, 32_000, 360, 12, 32);
+  expect(tableEnd.end).toBe(1000);
+  expect(tableEnd.bottom).toBe(0);
+  expect(tableEnd.end - tableEnd.start).toBeLessThan(40);
+  expect(tableEnd.top + (tableEnd.end - tableEnd.start) * 32 + tableEnd.bottom).toBe(1000 * 32);
+});
+
+test("canvas optimistic edits patch deterministic updates, connections, removals, and tables while deferring server-computed ops", () => {
+  const base: CanvasBoardData = {
+    boards: [{ id: "b1", name: "Main" }],
+    board: {
+      id: "b1",
+      name: "Main",
+      nodes: [
+        { id: "note", type: "text", position: { x: 40, y: 40 }, data: { text: "hello" } },
+        { id: "hero", type: "image", title: "Hero", position: { x: 300, y: 40 }, data: { prompt: "knight", assetId: "a1", params: { resolution: "1K", aspectRatio: "1:1" }, images: [] } },
+        { id: "grp", type: "group", position: { x: 200, y: 10 }, width: 400, height: 300, data: { name: "Cast" } },
+        { id: "tbl", type: "table", title: "Stats", position: { x: 0, y: 400 }, data: { tableId: "t1" } },
+      ],
+      edges: [{ id: "e1", source: "note", target: "hero" }],
+    },
+    assets: { a1: { path: "hero-v1.png", name: "hero-v1.png" } },
+    runs: {},
+    versions: { hero: [{ assetId: "a1", at: "1" }, { assetId: "a2", at: "2" }] },
+    documents: {},
+    tables: { t1: { version: 1, id: "t1", title: "Stats", columns: [{ id: "c1", title: "Name", type: "text" }], rows: [{ id: "r1", cells: { c1: "Hero" } }] } },
+    files: {},
+    issues: [],
+  };
+
+  // Version switch: cached asset applies optimistically; uncached asset bails out to server so MediaNode never blanks.
+  const cached = new Map([["a2", { path: "hero-v2.png", name: "hero-v2.png" }]]);
+  const hit = applyOptimisticEdits(base, [{ op: "update", id: "hero", data: { assetId: "a2", params: { aspectRatio: "16:9", resolution: null } } }], cached)!;
+  expect(hit.assets.a2).toEqual({ path: "hero-v2.png", name: "hero-v2.png" });
+  expect(hit.board!.nodes.find((n) => n.id === "hero")?.data).toMatchObject({ assetId: "a2", params: { aspectRatio: "16:9" } });
+  expect((hit.board!.nodes.find((n) => n.id === "hero")?.data.params as Record<string, unknown> | undefined)?.resolution).toBeUndefined();
+  expect(applyOptimisticEdits(base, [{ op: "update", id: "hero", data: { assetId: "a2" } }])).toBeUndefined();
+
+  // Connect + disconnect update node references and drawn edges immediately.
+  const connected = applyOptimisticEdits(base, [{ op: "connect", from: "note", to: "hero" }])!;
+  expect(connected.board!.nodes.find((n) => n.id === "hero")?.data.promptSource).toEqual({ type: "node", nodeId: "note" });
+  const disconnected = applyOptimisticEdits(connected, [{ op: "disconnect", from: "note", to: "hero" }])!;
+  expect(disconnected.board!.nodes.find((n) => n.id === "hero")?.data.promptSource).toBeUndefined();
+  expect(disconnected.board!.edges).toEqual([]);
+
+  // Reparenting puts parent group before child and computes relative coordinates; removing group restores absolute coords.
+  const reparented = applyOptimisticEdits(base, [{ op: "update", id: "hero", parentId: "grp" }])!;
+  const ids = reparented.board!.nodes.map((n) => n.id);
+  expect(ids.indexOf("grp")).toBeLessThan(ids.indexOf("hero"));
+  expect(reparented.board!.nodes.find((n) => n.id === "hero")).toMatchObject({ parentId: "grp", position: { x: 100, y: 30 } });
+  const ungrouped = applyOptimisticEdits(reparented, [{ op: "remove", id: "grp" }])!;
+  expect(ungrouped.board!.nodes.find((n) => n.id === "hero")).toMatchObject({ position: { x: 300, y: 40 } });
+  expect(ungrouped.board!.nodes.find((n) => n.id === "hero")?.parentId).toBeUndefined();
+
+  // Table rename + cell update works; CSV, add, group, and unresolved library paths bail out to server.
+  const tablePatched = applyOptimisticEdits(base, [{ op: "table", id: "tbl", title: "Units", rows: [{ id: "r1", cells: { c1: "Knight" } }] }])!;
+  expect(tablePatched.tables.t1?.title).toBe("Units");
+  expect(tablePatched.tables.t1?.rows[0]?.cells.c1).toBe("Knight");
+  expect(applyOptimisticEdits(base, [{ op: "table", id: "tbl", csv: "a,b\n1,2" }])).toBeUndefined();
+  expect(applyOptimisticEdits(base, [{ op: "add", type: "text", id: "t2" }])).toBeUndefined();
+  expect(applyOptimisticEdits(base, [{ op: "update", id: "hero", data: { images: [{ type: "library", path: "refs/x.png" }] } }])).toBeUndefined();
+});
+
+test("canvas drag alignment snapping aligns edges/centers within threshold, merges guides, and respects groups", () => {
+  const sibling: DragNode = { id: "a", type: "image", parentId: null, position: { x: 100, y: 200 }, width: 240, height: 180 };
+  const sibling2: DragNode = { id: "b", type: "image", parentId: null, position: { x: 100, y: 460 }, width: 240, height: 180 };
+  const dragged: DragNode = { id: "c", type: "image", parentId: null, position: { x: 100 + SNAP_THRESHOLD - 1, y: 204 }, width: 240, height: 180 };
+
+  // Within threshold on both axes: snaps left/top to sibling and merges coincident vertical guides across a and b.
+  const snapped = snapNodeAlignment(dragged, [sibling, sibling2, dragged]);
+  expect(snapped.position).toEqual({ x: 100, y: 200 });
+  const verticals = snapped.guides.filter((g) => g.axis === "vertical");
+  expect(verticals).toEqual([
+    { axis: "vertical", position: 100, from: 200, to: 640 },
+    { axis: "vertical", position: 220, from: 200, to: 640 },
+    { axis: "vertical", position: 340, from: 200, to: 640 },
+  ]);
+  const horizontals = snapped.guides.filter((g) => g.axis === "horizontal");
+  expect(horizontals).toEqual([
+    { axis: "horizontal", position: 200, from: 100, to: 340 },
+    { axis: "horizontal", position: 290, from: 100, to: 340 },
+    { axis: "horizontal", position: 380, from: 100, to: 340 },
+  ]);
+
+  // Outside threshold: no snap and no guides.
+  const far: DragNode = { id: "c", type: "image", parentId: null, position: { x: 100 + SNAP_THRESHOLD + 2, y: 0 }, width: 100, height: 100 };
+  expect(snapNodeAlignment(far, [sibling, far])).toEqual({ position: { x: 100 + SNAP_THRESHOLD + 2, y: 0 }, guides: [] });
+
+  // Center-to-center snapping with different widths, plus relative coordinates inside a parent group (ancestor ignored).
+  const group: DragNode = { id: "g", type: "group", parentId: null, position: { x: 50, y: 50 }, width: 500, height: 400 };
+  const outside: DragNode = { id: "out", type: "image", parentId: null, position: { x: 200, y: 0 }, width: 200, height: 100 }; // centerX = 300
+  const child: DragNode = { id: "in", type: "image", parentId: "g", position: { x: 203, y: 120 }, width: 100, height: 80 }; // abs left 253, centerX 303 (3px off 300)
+  const groupedSnap = snapNodeAlignment(child, [group, outside, child]);
+  expect(groupedSnap.position).toEqual({ x: 200, y: 120 });
+  expect(groupedSnap.guides).toEqual([{ axis: "vertical", position: 300, from: 0, to: 250 }]);
+
+  // Dragging a parent group does not snap to its own descendant.
+  const draggedGroup: DragNode = { id: "g", type: "group", parentId: null, position: { x: 52, y: 50 }, width: 500, height: 400 };
+  expect(snapNodeAlignment(draggedGroup, [draggedGroup, child])).toEqual({ position: { x: 52, y: 50 }, guides: [] });
+});
+
+test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU view persistence behave cleanly", () => {
+  // Adaptive aspect ratios and clamping.
+  expect(fitMediaSize(1)).toEqual({ width: 240, height: 240 });
+  expect(fitMediaSize(16 / 9)).toEqual({ width: 320, height: 180 });
+  expect(fitMediaSize(9 / 16)).toEqual({ width: 180, height: 320 });
+  expect(fitMediaSize(4)).toEqual({ width: 360, height: 150 });
+  expect(fitMediaSize(0.25)).toEqual({ width: 180, height: 340 });
+  expect(mediaNodeSize("audio")).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("image", { width: 1920, height: 1080 })).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("image", undefined, "9:16")).toEqual({ width: 180, height: 320 });
+  expect(mediaNodeSize("video", undefined, "adaptive")).toEqual({ width: 320, height: 180 });
+  expect(mediaNodeSize("model", { width: 1920, height: 1080 })).toEqual({ width: 240, height: 240 });
+
+  // Prompt submit shortcut respects Enter/Cmd+Enter, Shift+Enter newline, and IME composition guard.
+  expect(shouldSubmitCanvasPrompt({ key: "Enter" })).toBe(true);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", shiftKey: false })).toBe(true);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", shiftKey: true })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", altKey: true })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", isComposing: true })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", keyCode: 229 })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", nativeEvent: { isComposing: true } })).toBe(false);
+  expect(shouldSubmitCanvasPrompt({ key: "Enter", defaultPrevented: true })).toBe(false);
+
+  // Pinch-zoom keeps pointer coordinate fixed in flow space and clamps zoom bounds.
+  const start = { x: 100, y: 50, zoom: 1 };
+  const pointer = { x: 300, y: 200 };
+  const zoomed = pinchedViewport(start, pointer, { deltaY: -10, deltaMode: 0 }, { minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, mac: true });
+  expect(zoomed.zoom).toBeGreaterThan(1);
+  // Flow point under pointer before and after zoom matches.
+  expect((pointer.x - zoomed.x) / zoomed.zoom).toBeCloseTo((pointer.x - start.x) / start.zoom, 6);
+  expect((pointer.y - zoomed.y) / zoomed.zoom).toBeCloseTo((pointer.y - start.y) / start.zoom, 6);
+  expect(pinchedViewport(start, pointer, { deltaY: -10_000, deltaMode: 0 }, { minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, mac: true }).zoom).toBe(MAX_ZOOM);
+  expect(pinchedViewport(start, pointer, { deltaY: 10_000, deltaMode: 0 }, { minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, mac: true }).zoom).toBe(MIN_ZOOM);
+
+  // Download naming uses sanitized node title + real extension.
+  expect(canvasDownloadName("Player Ship", ".ohmygame/media/generated/img-9f21a.png")).toBe("Player Ship.png");
+  expect(canvasDownloadName("Boss.png", "assets/hash.png")).toBe("Boss.png");
+  expect(canvasDownloadName('Hero: "Final" / v2?', "assets/abc.webp")).toBe("Hero Final  v2.webp");
+  expect(canvasDownloadName("CON", "assets/abc.png")).toBe("_CON.png");
+  expect(canvasDownloadName("   ", "assets/fallback.mp4")).toBe("fallback.mp4");
+  const longCjk = canvasDownloadName("角色".repeat(60), "assets/char.png");
+  expect(longCjk.endsWith(".png")).toBe(true);
+  expect(new TextEncoder().encode(longCjk).length).toBeLessThanOrEqual(200);
+
+  // Bounded LRU viewport map parsing and eviction.
+  expect(parseCanvasViews('{"ok":[12,34,0.8],"badZoom":[0,0,99],"bad":[1,2]}')).toEqual({ ok: [12, 34, 0.8] });
+  let map = putCanvasView({}, "p\0b1", { x: 10, y: 20, zoom: 1 }, 2)!;
+  map = putCanvasView(map, "p\0b2", { x: 30, y: 40, zoom: 0.5 }, 2)!;
+  expect(putCanvasView(map, "p\0b2", { x: 30, y: 40, zoom: 0.5 }, 2)).toBeUndefined();
+  map = putCanvasView(map, "p\0b1", { x: 11, y: 20, zoom: 1 }, 2)!;
+  map = putCanvasView(map, "p\0b3", { x: 50, y: 60, zoom: 1.5 }, 2)!;
+  expect(Object.keys(map)).toEqual(["p\0b1", "p\0b3"]);
+});
+
+test("canvas remembered generation settings keep per-kind choices and filter incompatible models/params (#51)", () => {
+  const memory = new GenerationMemory();
+  const imageModels: ModelSchemaLike[] = [
+    {
+      provider: "openai",
+      id: "gpt-image-1",
+      default: true,
+      settings: {
+        aspectRatio: { enum: ["1:1", "16:9"] },
+        resolution: { enum: ["1K", "2K"] },
+        quality: { anyOf: [{ const: "standard", title: "Standard" }, { const: "hd", title: "HD" }] },
+      },
+    },
+    {
+      provider: "fal",
+      id: "flux-pro",
+      settings: {
+        aspectRatio: { enum: ["1:1", "21:9"] },
+        steps: { type: "integer", minimum: 1, maximum: 50 },
+        seed: { type: "number", minimum: 0 },
+      },
+    },
+  ];
+  const videoModels: ModelSchemaLike[] = [
+    {
+      provider: "fal",
+      id: "kling-2",
+      default: true,
+      settings: {
+        aspectRatio: { enum: ["16:9", "9:16"] },
+        seconds: { enum: [5, 10] },
+        audio: { type: "boolean" },
+      },
+    },
+  ];
+  const model3dModels: ModelSchemaLike[] = [
+    {
+      provider: "hyper3d",
+      id: "rodin",
+      default: true,
+      settings: {
+        targetPolycount: { type: "integer", minimum: 1000, maximum: 50000 },
+        pbr: { type: "boolean" },
+      },
+    },
+  ];
+
+  // Stores independently per kind and maps `seconds` schema key <-> `duration` node param.
+  memory.remember("image", { model: { provider: "fal", id: "flux-pro" }, params: { aspectRatio: "21:9", steps: 28, resolution: "4K", bogus: true } });
+  memory.remember("video", { model: { provider: "fal", id: "kling-2" }, params: { aspectRatio: "9:16", duration: 10, audio: true, unsupported: "x" } });
+  memory.remember("3d", { params: { targetPolycount: 20000, pbr: true } });
+
+  expect(memory.resolve("image", imageModels)).toEqual({
+    model: { provider: "fal", id: "flux-pro" },
+    params: { aspectRatio: "21:9", steps: 28 },
+  });
+  expect(memory.resolve("video", videoModels)).toEqual({
+    model: { provider: "fal", id: "kling-2" },
+    params: { aspectRatio: "9:16", duration: 10, audio: true },
+  });
+  expect(memory.resolve("3d", model3dModels)).toEqual({
+    params: { targetPolycount: 20000, pbr: true },
+  });
+  expect(memory.resolve("audio", [])).toEqual({});
+
+  // When a remembered model is no longer offered, drop the model and filter params against the default model's schema.
+  memory.remember("image", { model: { provider: "gemini", id: "removed-model" }, params: { aspectRatio: "16:9", steps: 28, quality: "hd" } });
+  expect(memory.resolve("image", imageModels)).toEqual({
+    params: { aspectRatio: "16:9", quality: "hd" },
+  });
+  // When default generation is turned off and the remembered model is missing, seed nothing.
+  expect(memory.resolve("image", imageModels, true)).toEqual({});
+
+  // Schema bounds reject out-of-range numbers, non-integers for integer settings, and wrong types.
+  expect(
+    filterParamsForSettings(
+      { steps: 100, seed: -1, aspectRatio: "4:3" },
+      imageModels[1]!.settings,
+    ),
+  ).toEqual({});
+  expect(
+    filterParamsForSettings(
+      { steps: 12.5, seed: 42.5, aspectRatio: "1:1" },
+      imageModels[1]!.settings,
+    ),
+  ).toEqual({ seed: 42.5, aspectRatio: "1:1" });
+});
+
+test("cloneNodeForDuplicate preserves authored fields while stripping transient runtime fields and external node links (#230)", () => {
+  expect(ALT_COPY_MIN_DISTANCE).toBe(8);
+
+  const imageNode = {
+    id: "image-orig",
+    type: "image",
+    title: "Hero Portrait",
+    description: "Main character bust",
+    position: { x: 10, y: 20 },
+    parentId: "group-1",
+    jobId: "job-top-level",
+    status: "running",
+    error: "stale-top",
+    startedAt: "2026-12-01T00:00:00Z",
+    by: "agent",
+    source: "upstream",
+    data: {
+      id: "stale-data-id",
+      prompt: "pixel art hero knight",
+      model: { provider: "openai", id: "gpt-image-1" },
+      params: { aspectRatio: "16:9", resolution: "2K" },
+      assetId: "asset-42",
+      images: [
+        { type: "library", assetId: "lib-ref-1" },
+        { type: "node", nodeId: "image-upstream" },
+      ],
+      promptSource: { type: "node", nodeId: "text-upstream" },
+      jobId: "job-123",
+      status: "failed",
+      error: "rate limited",
+      startedAt: "2026-12-01T00:00:00Z",
+      by: "agent",
+      source: { type: "node", nodeId: "model-upstream" },
+    },
+  } as unknown as CanvasNode;
+
+  const cloned = cloneNodeForDuplicate(imageNode, { x: 145.6, y: 210.2 });
+  expect(cloned).toEqual({
+    op: "add",
+    type: "image",
+    title: "Hero Portrait",
+    description: "Main character bust",
+    position: { x: 146, y: 210 },
+    data: {
+      prompt: "pixel art hero knight",
+      model: { provider: "openai", id: "gpt-image-1" },
+      params: { aspectRatio: "16:9", resolution: "2K" },
+      assetId: "asset-42",
+      images: [{ type: "library", assetId: "lib-ref-1" }],
+    },
+  });
+  for (const forbidden of ["id", "jobId", "status", "error", "startedAt", "by", "source", "parentId"]) {
+    expect(Object.hasOwn(cloned, forbidden)).toBe(false);
+    expect(Object.hasOwn(cloned.data, forbidden)).toBe(false);
+  }
+  // Deep-cloned: mutating the copy never mutates the original node.
+  (cloned.data.params as Record<string, unknown>).resolution = "4K";
+  expect((imageNode.data.params as Record<string, unknown>).resolution).toBe("2K");
+
+  // Multi-node remap preserves internal wires between duplicated siblings while still stripping external ones.
+  const remapped = cloneNodeForDuplicate(imageNode, { x: 300, y: 400 }, {
+    id: "image-copy",
+    parentId: "group-copy",
+    remapNodeRef: (nodeId) => (nodeId === "text-upstream" ? "text-copy" : undefined),
+  });
+  expect(remapped.id).toBe("image-copy");
+  expect(remapped.parentId).toBe("group-copy");
+  expect(remapped.data.promptSource).toEqual({ type: "node", nodeId: "text-copy" });
+  expect(remapped.data.images).toEqual([{ type: "library", assetId: "lib-ref-1" }]);
+
+  // Table clone strips `tableId` and carries cloned `title`, `columns`, and `rows` so `canvas_edit` creates an independent table.
+  const tableNode: CanvasNode = {
+    id: "table-1",
+    type: "table",
+    title: "Units",
+    width: 640,
+    height: 360,
+    position: { x: 0, y: 0 },
+    data: { tableId: "tbl-orig", status: "running" },
+  };
+  const tableClone = cloneNodeForDuplicate(tableNode, { x: 50, y: 60 }, {
+    table: {
+      title: "Units Table",
+      columns: [{ id: "c1", title: "Name", type: "text" }],
+      rows: [{ id: "r1", cells: { c1: "Knight" } }],
+    },
+  });
+  expect(tableClone).toEqual({
+    op: "add",
+    type: "table",
+    title: "Units",
+    width: 640,
+    height: 360,
+    position: { x: 50, y: 60 },
+    columns: [{ id: "c1", title: "Name", type: "text" }],
+    rows: [{ id: "r1", cells: { c1: "Knight" } }],
+    data: {},
+  });
+
+  // Table clone without explicit `node.title` falls back to `table.title`.
+  const untitledTableNode: CanvasNode = {
+    id: "table-2",
+    type: "table",
+    width: 640,
+    height: 360,
+    position: { x: 0, y: 0 },
+    data: { tableId: "tbl-2" },
+  };
+  const untitledTableClone = cloneNodeForDuplicate(untitledTableNode, { x: 10, y: 20 }, {
+    table: {
+      title: "Loot Table",
+      columns: [{ id: "c1", title: "Item", type: "text" }],
+      rows: [],
+    },
+  });
+  expect(untitledTableClone.title).toBe("Loot Table");
+
+  // 3D nodes (`model-3d` / `animate-3d`) preserve and remap internal `data.source` node refs while dropping external ones.
+  const animateNode: CanvasNode = {
+    id: "anim-orig",
+    type: "animate-3d",
+    title: "Walk Cycle",
+    position: { x: 300, y: 0 },
+    data: { source: { type: "node", nodeId: "model-orig" }, prompt: "walk forward", status: "succeeded" },
+  };
+  const internal3dClone = cloneNodeForDuplicate(animateNode, { x: 360, y: 40 }, {
+    id: "anim-copy",
+    remapNodeRef: (nodeId) => (nodeId === "model-orig" ? "model-copy" : undefined),
+  });
+  expect(internal3dClone.data.source).toEqual({ type: "node", nodeId: "model-copy" });
+  const external3dClone = cloneNodeForDuplicate(animateNode, { x: 360, y: 40 }, {
+    id: "anim-solo",
+    remapNodeRef: () => undefined,
+  });
+  expect(Object.hasOwn(external3dClone.data, "source")).toBe(false);
+  expect(remapNodeRefs({ source: { type: "node", nodeId: "m1" }, prompt: "hi" }, (id) => (id === "m1" ? "m2" : undefined))).toEqual({
+    source: { type: "node", nodeId: "m2" },
+    prompt: "hi",
+  });
+
+  // Option/Alt-drag placement via `planDragEdits`: dropping a cloned node from `g1` across `g2`'s top-left corner
+  // reparents the clone into `g2`, expands `g2`, and shifts `g2`'s existing siblings while keeping `g1` untouched.
+  const existingSnapshot: DragNode[] = [
+    { id: "g1", type: "group", parentId: null, position: { x: 0, y: 0 }, width: 300, height: 240 },
+    { id: "orig", type: "text", parentId: "g1", position: { x: 40, y: 60 }, width: 120, height: 80 },
+    { id: "g2", type: "group", parentId: null, position: { x: 500, y: 100 }, width: 400, height: 300 },
+    { id: "g2-sib", type: "text", parentId: "g2", position: { x: 180, y: 120 }, width: 100, height: 80 },
+  ];
+  const cloneRoot: DragNode = { id: "text-clone", type: "text", parentId: null, position: { x: 480, y: 90 }, width: 120, height: 80 };
+  const rootCloneIds = new Set(["text-clone"]);
+  const placementEdits = planDragEdits([...existingSnapshot, cloneRoot], rootCloneIds);
+  const placementById = new Map(placementEdits.map((edit) => [edit.id, edit]));
+  const groupAdjustEdits = placementEdits.filter((edit) => !rootCloneIds.has(edit.id));
+  const cloneShiftX = 20 + GROUP_EXPAND_PAD;
+  const cloneShiftY = 10 + GROUP_EXPAND_TOP_PAD;
+  expect(placementById.get("text-clone")).toEqual({
+    op: "update",
+    id: "text-clone",
+    parentId: "g2",
+    position: { x: GROUP_EXPAND_PAD, y: GROUP_EXPAND_TOP_PAD },
+  });
+  expect(groupAdjustEdits).toEqual([
+    { op: "update", id: "g2", position: { x: 500 - cloneShiftX, y: 100 - cloneShiftY }, width: 400 + cloneShiftX, height: 300 + cloneShiftY },
+    { op: "update", id: "g2-sib", position: { x: 180 + cloneShiftX, y: 120 + cloneShiftY } },
+  ]);
+});
+
+test("shouldConfirmFolderDrop triggers only for > 12 files or > 50 MB folder/multi-file drops (#382)", () => {
+  expect(shouldConfirmFolderDrop([])).toBe(false);
+  expect(summarizeFolderDrop([])).toEqual({ count: 0, bytes: 0, hasFolder: false });
+
+  // Exact count boundary (12) does not confirm; 13 files does.
+  const twelve = Array.from({ length: FOLDER_DROP_CONFIRM_FILES }, () => ({ size: 1024 }));
+  expect(shouldConfirmFolderDrop(twelve)).toBe(false);
+  expect(shouldConfirmFolderDrop([...twelve, { size: 1024 }])).toBe(true);
+
+  // A single large non-folder file (> 50 MB) imports directly without a false folder confirmation.
+  expect(shouldConfirmFolderDrop([{ size: FOLDER_DROP_CONFIRM_BYTES }])).toBe(false);
+  expect(shouldConfirmFolderDrop([{ size: 60 * 1024 * 1024 }])).toBe(false);
+  expect(summarizeFolderDrop([{ size: 60 * 1024 * 1024 }])).toEqual({ count: 1, bytes: 60 * 1024 * 1024, hasFolder: false });
+
+  // A dropped folder with even 1 file over 50 MB confirms; exact 50 MB and empty folders do not.
+  expect(shouldConfirmFolderDrop([{ size: FOLDER_DROP_CONFIRM_BYTES, folder: true }])).toBe(false);
+  expect(shouldConfirmFolderDrop([{ size: 0, count: 0, folder: true }])).toBe(false);
+  expect(summarizeFolderDrop([{ size: 60 * 1024 * 1024, folder: true }])).toEqual({ count: 1, bytes: 60 * 1024 * 1024, hasFolder: true });
+  expect(shouldConfirmFolderDrop([{ size: 60 * 1024 * 1024, folder: true }])).toBe(true);
+
+  // Desktop dropped folder entry carrying bounded scan count & bytes triggers confirmation.
+  expect(summarizeFolderDrop([{ size: 1024, count: 15, folder: true }])).toEqual({ count: 15, bytes: 1024, hasFolder: true });
+  expect(shouldConfirmFolderDrop([{ size: 1024, count: 15, folder: true }])).toBe(true);
+
+  // Multi-file batch over 50 MB confirms with hasFolder === false.
+  const multiBatch = [{ size: 30 * 1024 * 1024 }, { size: 30 * 1024 * 1024 }];
+  expect(summarizeFolderDrop(multiBatch)).toEqual({ count: 2, bytes: 60 * 1024 * 1024, hasFolder: false });
+  expect(shouldConfirmFolderDrop(multiBatch)).toBe(true);
+  expect(shouldConfirmFolderDrop([{ size: 25 * 1024 * 1024 }, { size: 25 * 1024 * 1024 }])).toBe(false);
+
+  // Aggregated folder count + invalid/negative size handling.
+  expect(summarizeFolderDrop([{ count: 15, size: 12_000, folder: true }, { size: -5 }, { size: Number.NaN }])).toEqual({ count: 17, bytes: 12_000, hasFolder: true });
+  expect(shouldConfirmFolderDrop([{ count: 13, size: 100 }])).toBe(true);
+});
+
+test("chat drafts persist text + planning per chat across reloads and guard async upload clear races (#119)", () => {
+  const backing = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      backing.set(k, v);
+    },
+    removeItem: (k: string) => {
+      backing.delete(k);
+    },
+  };
+  const previous = (globalThis as { localStorage?: unknown }).localStorage;
+  Object.defineProperty(globalThis, "localStorage", { value: fakeStorage, configurable: true, writable: true });
+  try {
+    resetChatDraftsForTest();
+    const keyA = chatDraftKey("/proj", "chat-a");
+    const keyB = chatDraftKey("/proj", "chat-b");
+
+    writeChatDraft(keyA, { text: "Draft A", planning: true });
+    writeChatDraft(keyB, { text: "Draft B" });
+    expect(readChatDraft(keyA)).toEqual({ text: "Draft A", planning: true });
+    expect(readChatDraft(keyB)).toEqual({ text: "Draft B", planning: false });
+
+    // Simulated reload rehydrates both text and planning from localStorage.
+    resetChatDraftsForTest();
+    expect(readChatDraft(keyA)).toEqual({ text: "Draft A", planning: true });
+    expect(readChatDraft(keyB)).toEqual({ text: "Draft B", planning: false });
+
+    // Async upload clear race: if the user typed newer text while uploading, snapshot-checked clear does NOT wipe it.
+    writeChatDraft(keyA, { text: "Follow-up typed during upload" });
+    expect(clearChatDraftText(keyA, "Draft A")).toBe(false);
+    expect(readChatDraft(keyA)).toEqual({ text: "Follow-up typed during upload", planning: true });
+
+    // Matching snapshot clears text while preserving the chat's planning toggle.
+    expect(clearChatDraftText(keyA, "Follow-up typed during upload")).toBe(true);
+    expect(readChatDraft(keyA)).toEqual({ text: "", planning: true });
+
+    // Deleting a chat removes its draft completely.
+    deleteChatDraft(keyA);
+    expect(readChatDraft(keyA)).toEqual({ text: "", planning: false });
+
+    // Bounded LRU keeps at most 50 drafts.
+    for (let i = 0; i < 60; i++) writeChatDraft(chatDraftKey("/proj", `c${i}`), { text: `msg ${i}` });
+    resetChatDraftsForTest();
+    expect(readChatDraft(chatDraftKey("/proj", "c0")).text).toBe("");
+    expect(readChatDraft(chatDraftKey("/proj", "c59")).text).toBe("msg 59");
+  } finally {
+    resetChatDraftsForTest();
+    if (previous === undefined) delete (globalThis as { localStorage?: unknown }).localStorage;
+    else Object.defineProperty(globalThis, "localStorage", { value: previous, configurable: true, writable: true });
+  }
+});
+
+test("formatBytes formats byte boundaries and rolls up before rounding reaches 1024", () => {
+  expect(formatBytes(-5)).toBe("0 B");
+  expect(formatBytes(0)).toBe("0 B");
+  expect(formatBytes(512)).toBe("512 B");
+  expect(formatBytes(1023)).toBe("1023 B");
+  expect(formatBytes(1023.6)).toBe("1.0 KB");
+  expect(formatBytes(1024)).toBe("1.0 KB");
+  expect(formatBytes(1536)).toBe("1.5 KB");
+  expect(formatBytes(1023.94 * 1024)).toBe("1023.9 KB");
+  expect(formatBytes(1023.95 * 1024)).toBe("1.0 MB");
+  expect(formatBytes(1024 * 1024 - 1)).toBe("1.0 MB");
+  expect(formatBytes(1024 * 1024)).toBe("1.0 MB");
+  expect(formatBytes(1024 ** 3 - 1)).toBe("1.0 GB");
+  expect(formatBytes(1.5 * 1024 ** 3)).toBe("1.5 GB");
+  expect(formatBytes(1024 ** 4)).toBe("1.0 TB");
+});
+
+test("resolveUpdateState never masks a newer available release with an older downloaded version", () => {
+  expect(resolveUpdateState({})).toEqual({ state: "none" });
+  expect(resolveUpdateState({ updateAvailable: "0.2.0" })).toEqual({ state: "available", version: "0.2.0" });
+  expect(resolveUpdateState({ updateAvailable: "0.2.0", updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
+  expect(resolveUpdateState({ updateAvailable: "0.3.0", updateDownloaded: "0.2.0" })).toEqual({ state: "available", version: "0.3.0" });
+  expect(resolveUpdateState({ updateAvailable: "0.0.0-beta.10", updateDownloaded: "0.0.0-beta.6" })).toEqual({ state: "available", version: "0.0.0-beta.10" });
+  expect(resolveUpdateState({ updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0" } })).toEqual({ state: "downloading", version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42 } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0" } })).toEqual({ state: "verifying", version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "waiting", targetVersion: "0.3.0", waitingFor: 2 } })).toEqual({ state: "waiting", count: 2, version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "installing", targetVersion: "0.3.0" } })).toEqual({ state: "installing", version: "0.3.0" });
+});
+
+test("resolveWhatsNewPlan handles upgrades, multi-version jumps, mixed hotfixes, missing notes, downgrades, and beta.6 coexistence", () => {
+  const releases = [
+    { version: "0.0.0-beta.6.3", date: "2026-12-21", highlights: [], highlightItems: [] },
+    {
+      version: "0.0.0-beta.6.2",
+      date: "2026-12-19",
+      highlights: [{ en: "Skill Studio: Build Skills", "zh-CN": "技能工作室：构建技能" }],
+      highlightItems: [{ title: { en: "Skill Studio", "zh-CN": "技能工作室" }, body: { en: "Build Skills", "zh-CN": "构建技能" } }],
+    },
+    { version: "0.0.0-beta.6.1", date: "2026-12-17", highlights: [{ en: "Canvas groups", "zh-CN": "画布分组" }] },
+    { version: "0.0.0-beta.6", date: "2026-12-17", highlights: [{ en: "One engine", "zh-CN": "统一引擎" }] },
+  ];
+  const base = { installed: true, letterSeen: "0.0.0-beta.6", letterVersion: "0.0.0-beta.6", releases };
+
+  // Source checkout stays quiet unless forceShow is enabled (and forceShow never opens an empty all-hotfix modal).
+  expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, installed: false, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null, forceShow: true })).toMatchObject({ kind: "modal", version: "0.0.0-beta.6.2" });
+  expect(resolveWhatsNewPlan({ ...base, releases: [releases[0]!], currentVersion: "0.0.0-beta.6.3", lastSeenVersion: null, forceShow: true })).toEqual({ kind: "none" });
+
+  // Pending beta.6 letter takes priority so two dialogs never stack.
+  expect(resolveWhatsNewPlan({ ...base, letterSeen: null, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null })).toEqual({ kind: "none" });
+
+  // Existing beta.6 user seeing generic What's New for the first time gets only the current version.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: null })).toEqual({
+    kind: "modal",
+    version: "0.0.0-beta.6.2",
+    releases: [releases[1]!],
+  });
+
+  // Multi-version jump aggregates unread releases cleanly.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.5.14" })).toEqual({
+    kind: "modal",
+    version: "0.0.0-beta.6.2",
+    releases: [releases[1]!, releases[2]!, releases[3]!],
+  });
+
+  // Mixed upgrade (micro-hotfix on top of a feature release) filters out empty hotfix headings while advancing to currentVersion.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.1" })).toEqual({
+    kind: "modal",
+    version: "0.0.0-beta.6.3",
+    releases: [releases[1]!],
+  });
+
+  // Missing or empty release notes must stay quiet instead of emitting a false hotfix toast.
+  expect(resolveWhatsNewPlan({ ...base, releases: [], currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.4", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+
+  // Same version, downgrade, or corrupt stored value stays quiet.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.1", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({ kind: "none" });
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.2", lastSeenVersion: "corrupt" })).toEqual({ kind: "none" });
+
+  // Pure micro-hotfix with empty highlights shows a subtle toast instead of blocking with a modal.
+  expect(resolveWhatsNewPlan({ ...base, currentVersion: "0.0.0-beta.6.3", lastSeenVersion: "0.0.0-beta.6.2" })).toEqual({
+    kind: "toast",
+    version: "0.0.0-beta.6.3",
+  });
+});
+
+test("chat scroll decouples auto-follow from Back to latest with hysteresis, jump protection, and resize sync", () => {
+  // Adaptive show threshold: 30% of readable area above the composer, clamped to [160, 240].
+  expect(showLatestThreshold(420, 140)).toBe(160);
+  expect(showLatestThreshold(740, 140)).toBe(180);
+  expect(showLatestThreshold(1400, 140)).toBe(240);
+
+  const at = (scrollTop: number, scrollHeight = 2000, clientHeight = 740, inputHeight = 140) => ({
+    scrollTop,
+    scrollHeight,
+    clientHeight,
+    inputHeight,
+  });
+  // Max scrollTop is 2000 - 740 = 1260; show threshold for (740, 140) is 180.
+  let state = initialChatScrollState(1260);
+
+  // Tiny upward brush (6 px) stays within bottom jitter tolerance.
+  state = onChatScroll(state, at(1254));
+  expect(state).toMatchObject({ following: true, jumping: false, behind: false });
+
+  // Deliberate upward scroll past 8 px disengages auto-follow without flashing the button.
+  state = onChatScroll(state, at(1250)); // gap = 10
+  expect(state).toMatchObject({ following: false, jumping: false, behind: false });
+
+  // Sub-pixel upward ticks accumulate past 0.5 px and disengage auto-follow once gap > 8 px.
+  let fractional = initialChatScrollState(1251.4);
+  fractional = onChatScroll(fractional, at(1251.0)); // -0.4 px: keeps high-water mark
+  expect(fractional.following).toBe(true);
+  fractional = onChatScroll(fractional, at(1250.6)); // -0.8 px cumulative, gap = 9.4 -> unpins
+  expect(fractional).toMatchObject({ following: false, behind: false });
+
+  // Modest upward scroll (120 px) still keeps "Back to latest" hidden; crossing 180 px shows it.
+  state = onChatScroll(state, at(1140));
+  expect(state).toMatchObject({ following: false, behind: false });
+  state = onChatScroll(state, at(1060)); // gap = 200 >= 180
+  expect(state).toMatchObject({ following: false, behind: true });
+
+  // Hysteresis: scrolling down into the middle band (gap = 100) keeps the button visible without flickering.
+  state = onChatScroll(state, at(1160));
+  expect(state).toMatchObject({ following: false, behind: true });
+
+  // Entering the hide zone (gap = 50 <= 64) hides the button; reaching gap <= 28 re-engages auto-follow.
+  state = onChatScroll(state, at(1210));
+  expect(state).toMatchObject({ following: false, behind: false });
+  state = onChatScroll(state, at(1236)); // gap = 24 <= 28
+  expect(state).toMatchObject({ following: true, behind: false });
+
+  // Non-upward scroll while pinned (e.g. an image grew scrollHeight before ResizeObserver re-pinned) never unpins.
+  state = onChatScroll(state, at(1236, 2150));
+  expect(state).toMatchObject({ following: true, behind: false });
+
+  // In-flight smooth jump ignores downward frames until reaching the bottom, and yields immediately on interruption.
+  let jumping = { following: true, jumping: true, behind: false, prevScrollTop: 400 };
+  jumping = onChatScroll(jumping, at(700)); // gap = 560, still descending
+  expect(jumping).toMatchObject({ following: true, jumping: true, behind: false });
+  expect(interruptChatJump(jumping, at(700))).toMatchObject({ following: false, jumping: false, behind: true });
+  expect(onChatScroll(jumping, at(680))).toMatchObject({ following: false, jumping: false, behind: true });
+  jumping = onChatScroll(jumping, at(1240)); // gap = 20 <= 28 -> landed
+  expect(jumping).toMatchObject({ following: true, jumping: false, behind: false });
+
+  // Resize sync: streaming growth reveals the button when unpinned; collapsing content hides it and re-pins; hidden tabs do nothing.
+  let unpinned = { following: false, jumping: false, behind: false, prevScrollTop: 1200 };
+  unpinned = onChatResize(unpinned, at(1200, 2200)); // gap grew from 60 to 260 >= 180
+  expect(unpinned).toMatchObject({ following: false, behind: true });
+  expect(onChatResize(unpinned, { scrollTop: 0, scrollHeight: 0, clientHeight: 0, inputHeight: 0 })).toEqual(unpinned);
+  unpinned = onChatResize(unpinned, at(0, 600)); // collapsed to fit viewport (gap = 0)
+  expect(unpinned).toMatchObject({ following: true, behind: false });
+});
+
+test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, provider deep-links, skills, plugin search, and assets panel helpers", async () => {
+  // Root tsconfig compiles tests without --jsx; dynamic imports let Vitest's Vite pipeline load the real TSX modules.
+  vi.stubGlobal("document", { readyState: "complete" });
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+  vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
+  try {
+    const loadTsx = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { redeemLogin } = await loadTsx<{ redeemLogin: (code: string, fetcher?: typeof fetch) => Promise<"ok" | "expired" | "stopped"> }>("../apps/web/src/pages/login.tsx");
+    const fakeFetch = (statuses: number[]): typeof fetch => {
+      let index = 0;
+      return (async () => new Response("", { status: statuses[index++] ?? 500 })) as typeof fetch;
+    };
+    expect(await redeemLogin("good", fakeFetch([200]))).toBe("ok");
+    expect(await redeemLogin("used", fakeFetch([401, 200]))).toBe("ok");
+    expect(await redeemLogin("used", fakeFetch([401, 401]))).toBe("expired");
+    expect(await redeemLogin("good", fakeFetch([502]))).toBe("stopped");
+    expect(await redeemLogin("used", fakeFetch([401, 502]))).toBe("stopped");
+    expect(await redeemLogin("", fakeFetch([502]))).toBe("stopped");
+    expect(await redeemLogin("", fakeFetch([401]))).toBe("expired");
+    expect(await redeemLogin("good", (async () => { throw new TypeError("fetch failed"); }) as typeof fetch)).toBe("stopped");
+    const { decodeTextPreview } = await loadTsx<{ decodeTextPreview: (bytes: Uint8Array, truncated: boolean, limit?: number) => { content: string; truncated: boolean; binary: boolean } }>("../apps/web/src/pages/project-code.tsx");
+    const { codeLanguageLabel, Markdown } = await loadTsx<{
+      codeLanguageLabel: (lang: string) => string;
+      Markdown: (props: { text: string; root?: string; onFile?: (file: string) => void }) => unknown;
+    }>("../apps/web/src/markdown.tsx");
+    const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
+    const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
+    const { publisherHandle, skillRepoLink } = await loadTsx<{
+      publisherHandle: (publisher: string) => string;
+      skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
+    }>("../apps/web/src/pages/skill-discover.tsx");
+    const { matchesPluginQuery } = await loadTsx<{
+      matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
+    }>("../apps/web/src/pages/plugins.tsx");
+
+    // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
+    const full = new TextEncoder().encode("你好世界🎮");
+    const cutInsideCjk = full.subarray(0, 4); // "你" (3 bytes) + first byte of "好"
+    expect(decodeTextPreview(cutInsideCjk, true)).toEqual({ content: "你", truncated: true, binary: false });
+    const cutInsideEmoji = full.subarray(0, 14); // "你好世界" (12 bytes) + 2 bytes of "🎮"
+    expect(decodeTextPreview(cutInsideEmoji, true)).toEqual({ content: "你好世界", truncated: true, binary: false });
+    expect(decodeTextPreview(full, false, 7)).toEqual({ content: "你好", truncated: true, binary: false });
+    expect(decodeTextPreview(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]), false)).toEqual({ content: "", truncated: false, binary: true });
+
+    // Prism syntax highlighter preserves literal NBSP (\u00a0) while still escaping HTML metacharacters.
+    const highlighted = highlightCode("typescript", 'const label = "a\u00a0b & <c>";');
+    expect(highlighted).toContain("a\u00a0b &amp; &lt;c>");
+    expect(highlighted).not.toContain("<c>");
+
+    // Readable markdown code block headers.
+    expect(codeLanguageLabel("ts")).toBe("TypeScript");
+    expect(codeLanguageLabel("TSX")).toBe("TSX");
+    expect(codeLanguageLabel("gdscript")).toBe("GDScript");
+    expect(codeLanguageLabel("csharp")).toBe("C#");
+    expect(codeLanguageLabel("zsh")).toBe("Shell");
+    expect(codeLanguageLabel("wgsl")).toBe("WGSL");
+    expect(codeLanguageLabel("customlang")).toBe("customlang");
+
+    // Rendered Markdown preserves link/privacy invariants and avoids nesting <button> inside <a> for linked images.
+    const webRequire = createRequire(path.join(import.meta.dirname, "../apps/web/package.json"));
+    const { createElement } = webRequire("react") as { createElement: (component: unknown, props: Record<string, unknown>) => unknown };
+    const { renderToStaticMarkup } = webRequire("react-dom/server") as { renderToStaticMarkup: (element: unknown) => string };
+    const rendered = renderToStaticMarkup(
+      createElement(Markdown, {
+        text: [
+          "打开[链接](<https://example.test/a?space=%22x%22&k=1>)或 https://example.test/b",
+          "![tracker](https://example.test/pixel.png) [xss](javascript:alert(1))",
+          "[![ship](assets/ship.png)](docs/design.md)",
+        ].join("\n\n"),
+        root: "/game",
+        onFile: () => {},
+      }),
+    );
+    expect(rendered).toContain('href="https://example.test/a?space=%22x%22&amp;k=1"');
+    expect(rendered).toContain('href="https://example.test/b"');
+    expect(rendered).toContain('target="_blank" rel="noreferrer"');
+    expect(rendered).not.toContain("<img src=\"https://example.test/pixel.png\"");
+    expect(rendered).toContain("![tracker](https://example.test/pixel.png)");
+    expect(rendered).not.toContain('href="javascript:');
+    expect(rendered).toContain("[xss](javascript:alert(1))");
+    expect(rendered).toContain('<a href="#docs/design.md" title="docs/design.md"><img src="/v1/files?');
+    expect(rendered).not.toContain("<button");
+
+    // Provider query parameter parsing.
+    expect(parseProviderKind("?kind=video")).toBe("video");
+    expect(parseProviderKind("?kind=3D")).toBe("3d");
+    expect(parseProviderKind("?kind=language")).toBe("language");
+    expect(parseProviderKind("?kind=invalid")).toBeUndefined();
+    expect(parseProviderKind("")).toBeUndefined();
+
+    // Skill display titles use localized metadata first, then clean SKILL_DISPLAY_TERMS casing.
+    expect(skillDisplayName("godot-2d-ui", { en: "Godot UI Helper" })).toBe("Godot UI Helper");
+    expect(skillDisplayName("threejs-webgl-3d-ui")).toBe("Three.js WebGL 3D UI");
+    expect(skillDisplayName("godot-gdscript-mcp-sdk")).toBe("Godot GDScript MCP SDK");
+    expect(skillDisplayName("phaser-typescript-svg")).toBe("Phaser TypeScript SVG");
+
+    // Skill Discover publisher handles and validated GitHub repo links.
+    expect(publisherHandle("ohmygame")).toBe("@ohmygame");
+    expect(publisherHandle("@alice")).toBe("@alice");
+    expect(skillRepoLink("WhiteTowerAI/ohmygame-skills")).toEqual({ href: "https://github.com/WhiteTowerAI/ohmygame-skills", label: "WhiteTowerAI/ohmygame-skills" });
+    expect(skillRepoLink("https://github.com/octo/hit-feel/")).toEqual({ href: "https://github.com/octo/hit-feel", label: "octo/hit-feel" });
+    expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
+    expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
+
+    // Plugin search matches id, name, title/displayName, description, repository, source, and categories.
+    const plugin = {
+      id: "alice/pixel-forge",
+      name: "pixel-forge",
+      displayName: { en: "Pixel Forge", "zh-CN": "像素工坊" },
+      description: { en: "Retro sprite tooling" },
+      source: "market:alice/pixel-forge",
+      repository: "alice-dev/pixel-forge",
+      categories: ["art", "3d"],
+    };
+    expect(matchesPluginQuery(plugin, "alice/pixel-forge")).toBe(true);
+    expect(matchesPluginQuery(plugin, "alice-dev")).toBe(true);
+    expect(matchesPluginQuery(plugin, "retro sprite")).toBe(true);
+    expect(matchesPluginQuery(plugin, "3d")).toBe(true);
+    expect(matchesPluginQuery(plugin, "像素")).toBe(true);
+    expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
+    expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Assets panel pure helpers: sort parsing & persisted choices, stable tie-breakers, source classification, and time-range filtering.
+    type AssetLike = { path: string; size: number; modifiedAt: string; origin?: "generated" | "uploaded" | "source" };
+    type AssetSort = "newest" | "oldest" | "largest" | "smallest" | "name";
+    type AssetSource = "generated" | "imported" | "recorded" | "project";
+    type AssetTimeRange = "all" | "today" | "week" | "month";
+    const panels = await loadTsx<{
+      ASSETS_SORT_KEY: string;
+      ASSET_SORTS: readonly AssetSort[];
+      parseAssetSort: (value: string | null | undefined) => AssetSort;
+      assetSourceOf: (asset: Pick<AssetLike, "path" | "origin"> | string) => AssetSource;
+      matchesAssetTime: (modifiedAt: string | number | undefined, range: AssetTimeRange, now?: number) => boolean;
+      sortAssets: <T extends Pick<AssetLike, "path" | "size" | "modifiedAt">>(assets: readonly T[], sort: AssetSort) => T[];
+    }>("../apps/web/src/pages/project-panels.tsx");
+    const choices = await loadTsx<{
+      keepChoice: (key: string, value: string | null) => void;
+      readChoice: (key: string) => string | null;
+    }>("../apps/web/src/choices.ts");
+
+    for (const sort of panels.ASSET_SORTS) expect(panels.parseAssetSort(sort)).toBe(sort);
+    expect(panels.parseAssetSort(null)).toBe("newest");
+    expect(panels.parseAssetSort(undefined)).toBe("newest");
+    expect(panels.parseAssetSort("bogus")).toBe("newest");
+    expect(panels.ASSETS_SORT_KEY).toBe("omg.assets-sort");
+    choices.keepChoice(panels.ASSETS_SORT_KEY, "largest");
+    expect(panels.parseAssetSort(choices.readChoice(panels.ASSETS_SORT_KEY))).toBe("largest");
+    choices.keepChoice(panels.ASSETS_SORT_KEY, null);
+    expect(panels.parseAssetSort(choices.readChoice(panels.ASSETS_SORT_KEY))).toBe("newest");
+
+    const sameTime = "2026-12-10T12:00:00.000Z";
+    const assetItems: AssetLike[] = [
+      { path: "z/sprite-10.png", size: 500, modifiedAt: sameTime },
+      { path: "b/hero.png", size: 500, modifiedAt: sameTime },
+      { path: "a/hero.png", size: 200, modifiedAt: "2026-12-15T12:00:00.000Z" },
+      { path: "m/sprite-2.png", size: 900, modifiedAt: "2026-12-01T12:00:00.000Z" },
+      { path: "c/missing-date.png", size: 500, modifiedAt: "" },
+    ];
+    const reversedAssets = [...assetItems].reverse();
+    const assetSnapshot = assetItems.map((item) => item.path);
+
+    expect(panels.sortAssets(assetItems, "newest").map((item) => item.path)).toEqual([
+      "a/hero.png",
+      "b/hero.png",
+      "z/sprite-10.png",
+      "m/sprite-2.png",
+      "c/missing-date.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "newest").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "newest").map((item) => item.path));
+    expect(panels.sortAssets(assetItems, "oldest").map((item) => item.path)).toEqual([
+      "m/sprite-2.png",
+      "b/hero.png",
+      "z/sprite-10.png",
+      "a/hero.png",
+      "c/missing-date.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "oldest").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "oldest").map((item) => item.path));
+    expect(panels.sortAssets(assetItems, "largest").map((item) => item.path)).toEqual([
+      "m/sprite-2.png",
+      "b/hero.png",
+      "c/missing-date.png",
+      "z/sprite-10.png",
+      "a/hero.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "largest").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "largest").map((item) => item.path));
+    expect(panels.sortAssets(assetItems, "smallest").map((item) => item.path)).toEqual([
+      "a/hero.png",
+      "b/hero.png",
+      "c/missing-date.png",
+      "z/sprite-10.png",
+      "m/sprite-2.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "smallest").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "smallest").map((item) => item.path));
+    expect(panels.sortAssets(assetItems, "name").map((item) => item.path)).toEqual([
+      "a/hero.png",
+      "b/hero.png",
+      "c/missing-date.png",
+      "m/sprite-2.png",
+      "z/sprite-10.png",
+    ]);
+    expect(panels.sortAssets(reversedAssets, "name").map((item) => item.path)).toEqual(panels.sortAssets(assetItems, "name").map((item) => item.path));
+    expect(assetItems.map((item) => item.path)).toEqual(assetSnapshot);
+
+    // Source classification: recordings take precedence even with origin="uploaded", plugin outputs default to generated unless origin="source".
+    expect(panels.assetSourceOf({ path: "assets/hero.png", origin: "generated" })).toBe("generated");
+    expect(panels.assetSourceOf({ path: "assets/hero.png", origin: "uploaded" })).toBe("imported");
+    expect(panels.assetSourceOf({ path: "assets/hero.png", origin: "source" })).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame/media/plugins/foo/out.png")).toBe("generated");
+    expect(panels.assetSourceOf({ path: ".ohmygame/media/plugins/kenney/tile.png", origin: "source" })).toBe("imported");
+    expect(panels.assetSourceOf({ path: ".ohmygame/media/recordings/clip.webm", origin: "uploaded" })).toBe("recorded");
+    expect(panels.assetSourceOf(".ohmygame/media/codex/ship.png")).toBe("generated");
+    expect(panels.assetSourceOf(".OHMYGAME/MEDIA/ohmygame/tile.png")).toBe("generated");
+    expect(panels.assetSourceOf(".ohmygame/media/imported-lookalike.png")).toBe("generated");
+    expect(panels.assetSourceOf(".ohmygame/media/imported/photo.png")).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame\\media\\imported\\win.png")).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame/media/files/clip.mp4")).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame/imported/legacy.png")).toBe("imported");
+    expect(panels.assetSourceOf(".ohmygame/media/recordings/run.webm")).toBe("recorded");
+    expect(panels.assetSourceOf(".ohmygame/playtest/2026-12-18/1.jpg")).toBe("recorded");
+    expect(panels.assetSourceOf(".ohmygame/playtests/2026-12-18/1.jpg")).toBe("recorded");
+    expect(panels.assetSourceOf("assets/sprites/hero.png")).toBe("project");
+    expect(panels.assetSourceOf("sprites\\boss.png")).toBe("project");
+    expect(panels.assetSourceOf("hero.png")).toBe("project");
+
+    // Time-range filtering: exact rolling boundaries for ISO strings and epoch ms, invalid timestamps excluded except "all".
+    const now = Date.parse("2026-12-18T12:00:00.000Z");
+    const day = 24 * 60 * 60 * 1000;
+    expect(panels.matchesAssetTime(now - day, "today", now)).toBe(true);
+    expect(panels.matchesAssetTime(new Date(now - day).toISOString(), "today", now)).toBe(true);
+    expect(panels.matchesAssetTime(now - day - 1, "today", now)).toBe(false);
+    expect(panels.matchesAssetTime(now - 7 * day, "week", now)).toBe(true);
+    expect(panels.matchesAssetTime(now - 7 * day - 1, "week", now)).toBe(false);
+    expect(panels.matchesAssetTime(now - 30 * day, "month", now)).toBe(true);
+    expect(panels.matchesAssetTime(now - 30 * day - 1, "month", now)).toBe(false);
+    expect(panels.matchesAssetTime(0, "all", now)).toBe(true);
+    expect(panels.matchesAssetTime(undefined, "all", now)).toBe(true);
+    expect(panels.matchesAssetTime("", "today", now)).toBe(false);
+    expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
+    expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
+
+    // @-mention filtering: New Game (`projectScoped: false`) keeps unstarred skill-only plugins through mentionMenuRows;
+    // project scope hides unstarred skill-only plugins; media-only and UI-only plugins stay excluded in both scopes.
+    const { fetchMentions } = await loadTsx<{
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }, options?: { projectScoped?: boolean }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
+    }>("../apps/web/src/pages/chat.tsx");
+    const { mentionMenuRows } = await loadTsx<{
+      mentionMenuRows: (mentions: { kind: string; name: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
+    }>("../apps/web/src/pages/chat-composer.tsx");
+    const fakeClient = {
+      run: async (name: string) => ({
+        data:
+          name === "plugin_list"
+            ? {
+                plugins: [
+                  { name: "skill-kit", hasCommands: false, skills: ["level-design"] },
+                  { name: "starred-kit", starred: true, hasCommands: false, skills: ["shader"] },
+                  { name: "cli-tool", hasCommands: true },
+                  { name: "media-only", provides: ["image"], hasCommands: false, skills: ["prompting"] },
+                  { name: "ui-only", hasCommands: false, skills: [] },
+                  { name: "off-tool", disabled: true, hasCommands: true },
+                ],
+              }
+            : { skills: [{ name: "pixel", description: "Pixel art", on: true }] },
+      }),
+    };
+    const projectMentions = await fetchMentions(fakeClient);
+    expect(mentionMenuRows(projectMentions, "", () => {}).map((row) => row.key)).toEqual([
+      "plugin:starred-kit",
+      "plugin:cli-tool",
+      "skill:pixel",
+    ]);
+    const newGameMentions = await fetchMentions(fakeClient, { projectScoped: false });
+    expect(mentionMenuRows(newGameMentions, "", () => {}).map((row) => row.key)).toEqual([
+      "plugin:starred-kit",
+      "plugin:skill-kit",
+      "plugin:cli-tool",
+      "skill:pixel",
+    ]);
+
+    // Video poster helpers: reject all-transparent frames, flag uniform fade-ins, preserve small alpha sprites,
+    // choose multi-point poster timestamps, prioritize foreground playback, tear down decoders, and format durations cleanly.
+    const { beginForegroundVideo, classifyFramePixels, releaseVideo, videoPosterTimestamps, waitForegroundVideoIdle } = await loadTsx<{
+      beginForegroundVideo: () => () => void;
+      classifyFramePixels: (data: Uint8ClampedArray, width: number, height: number) => { kind: "transparent" | "uniform" | "content"; hasAlpha: boolean };
+      releaseVideo: (video: HTMLVideoElement | null) => void;
+      videoPosterTimestamps: (duration: number) => number[];
+      waitForegroundVideoIdle: (signal?: AbortSignal) => Promise<void>;
+    }>("../apps/web/src/media-thumbnails.ts");
+    const { formatDuration } = await import("../apps/web/src/format.ts");
+
+    // Foreground video gate defers waiters until all foreground holders release, and honors AbortSignal immediately.
+    await expect(waitForegroundVideoIdle()).resolves.toBeUndefined();
+    const releaseA = beginForegroundVideo();
+    const releaseB = beginForegroundVideo();
+    let resumed = false;
+    const waiting = waitForegroundVideoIdle().then(() => {
+      resumed = true;
+    });
+    const abortCtrl = new AbortController();
+    const abortedWait = waitForegroundVideoIdle(abortCtrl.signal);
+    abortCtrl.abort();
+    await expect(abortedWait).rejects.toThrow("Aborted");
+    await Promise.resolve();
+    expect(resumed).toBe(false);
+    releaseA();
+    releaseA(); // idempotent double release must not drop ref-count below B
+    await Promise.resolve();
+    expect(resumed).toBe(false);
+    releaseB();
+    await waiting;
+    expect(resumed).toBe(true);
+
+    // releaseVideo pauses, strips src, and reloads once when loaded; skips load() when already cleared.
+    const calls: string[] = [];
+    let hasSrc = true;
+    const fakeVideo = {
+      pause: () => calls.push("pause"),
+      hasAttribute: (name: string) => name === "src" && hasSrc,
+      get currentSrc() {
+        return hasSrc ? "/v1/files?path=clip.mp4" : "";
+      },
+      removeAttribute: (name: string) => {
+        if (name === "src") hasSrc = false;
+        calls.push(`remove:${name}`);
+      },
+      load: () => calls.push("load"),
+    } as unknown as HTMLVideoElement;
+    releaseVideo(fakeVideo);
+    releaseVideo(fakeVideo);
+    expect(calls).toEqual(["pause", "remove:src", "load", "pause"]);
+
+    const w = 32;
+    const h = 32;
+    const transparent = new Uint8ClampedArray(w * h * 4);
+    expect(classifyFramePixels(transparent, w, h)).toEqual({ kind: "transparent", hasAlpha: false });
+
+    const flatBlack = new Uint8ClampedArray(w * h * 4);
+    for (let i = 3; i < flatBlack.length; i += 4) flatBlack[i] = 255;
+    expect(classifyFramePixels(flatBlack, w, h)).toEqual({ kind: "uniform", hasAlpha: false });
+
+    const flatGray = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < flatGray.length; i += 4) {
+      flatGray[i] = 240;
+      flatGray[i + 1] = 240;
+      flatGray[i + 2] = 240;
+      flatGray[i + 3] = 255;
+    }
+    expect(classifyFramePixels(flatGray, w, h)).toEqual({ kind: "uniform", hasAlpha: false });
+
+    const tinySprite = new Uint8ClampedArray(w * h * 4);
+    tinySprite[0] = 220;
+    tinySprite[1] = 40;
+    tinySprite[2] = 60;
+    tinySprite[3] = 255;
+    expect(classifyFramePixels(tinySprite, w, h)).toEqual({ kind: "content", hasAlpha: true });
+
+    const gradient = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const at = (y * w + x) * 4;
+        gradient[at] = x * 8;
+        gradient[at + 1] = y * 8;
+        gradient[at + 2] = 128;
+        gradient[at + 3] = 255;
+      }
+    }
+    expect(classifyFramePixels(gradient, w, h)).toEqual({ kind: "content", hasAlpha: false });
+
+    expect(videoPosterTimestamps(Number.NaN)).toEqual([0]);
+    expect(videoPosterTimestamps(Number.POSITIVE_INFINITY)).toEqual([0]);
+    expect(videoPosterTimestamps(0)).toEqual([0]);
+    expect(videoPosterTimestamps(0.2)).toEqual([0.05]);
+    expect(videoPosterTimestamps(2)).toEqual([0.3, 0.7]);
+    expect(videoPosterTimestamps(12)).toEqual([0.5, 1.5]);
+
+    expect(formatDuration(0)).toBe("0:00");
+    expect(formatDuration(8.4)).toBe("0:08");
+    expect(formatDuration(65)).toBe("1:05");
+    expect(formatDuration(3661)).toBe("1:01:01");
+    expect(formatDuration(Number.NaN)).toBe("0:00");
+
+    // Composer send vs send-now shortcuts: Alt/Option+Enter sends immediately in both Enter and Mod+Enter modes
+    // while ignoring Shift, Meta, Ctrl (AltGr), and IME composition.
+    type ComposerKeyEvent = { key: string; shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean; isComposing?: boolean; keyCode?: number };
+    const { IS_MAC, sendNowShortcut, sendsMessage, sendsNow, setSendKey } = await loadTsx<{
+      IS_MAC: boolean;
+      sendNowShortcut: () => string;
+      sendsMessage: (event: ComposerKeyEvent) => boolean;
+      sendsNow: (event: ComposerKeyEvent) => boolean;
+      setSendKey: (value: "enter" | "mod-enter") => void;
+    }>("../apps/web/src/preferences.ts");
+    const keyEvent = (overrides: Partial<ComposerKeyEvent> = {}): ComposerKeyEvent => ({
+      key: "Enter",
+      shiftKey: false,
+      altKey: false,
+      metaKey: false,
+      ctrlKey: false,
+      isComposing: false,
+      ...overrides,
+    });
+    expect(sendNowShortcut()).toBe(IS_MAC ? "⌥↵" : "Alt+↵");
+    expect(sendsNow(keyEvent({ altKey: true }))).toBe(true);
+    expect(sendsNow(keyEvent())).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, shiftKey: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, ctrlKey: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, metaKey: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, isComposing: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true, keyCode: 229 }))).toBe(false);
+    setSendKey("enter");
+    expect(sendsMessage(keyEvent())).toBe(true);
+    expect(sendsMessage(keyEvent({ altKey: true }))).toBe(false);
+    setSendKey("mod-enter");
+    expect(sendsMessage(keyEvent())).toBe(false);
+    expect(sendsMessage(keyEvent(IS_MAC ? { metaKey: true } : { ctrlKey: true }))).toBe(true);
+    expect(sendsMessage(keyEvent({ altKey: true }))).toBe(false);
+    expect(sendsNow(keyEvent({ altKey: true }))).toBe(true);
+    setSendKey("enter");
+
+    // Canvas timeline steps: canvas_boards maps to localized canvasEdit and failed canvas_gen reports failure instead of success.
+    const prevDoc = (globalThis as { document?: Record<string, unknown> }).document;
+    vi.stubGlobal("document", { ...prevDoc, documentElement: { lang: "en" } });
+    const i18n = await loadTsx<{ setLanguage: (lang: string) => Promise<void> }>("../apps/web/src/i18n.ts");
+    await i18n.setLanguage("en");
+    const { stepLine } = await loadTsx<{ stepLine: (tool: ChatItem & { kind: "tool" }) => { label: string } }>("../apps/web/src/pages/steps.ts");
+    expect(
+      stepLine({
+        id: "t-boards-mcp",
+        at: "2026-12-19T00:00:00Z",
+        kind: "tool",
+        title: "Used OhMyGame: canvas_boards",
+        status: "done",
+        step: { action: "mcp", server: "ohmygame", name: "canvas_boards" },
+      }).label,
+    ).toBe("Edited the canvas");
+    expect(
+      stepLine({
+        id: "t-boards-cli",
+        at: "2026-12-19T00:00:00Z",
+        kind: "tool",
+        title: "Ran omg canvas boards --rename Main",
+        status: "done",
+        step: { action: "command", target: "omg canvas boards --rename Main" },
+      }).label,
+    ).toBe("Edited the canvas");
+    expect(
+      stepLine({
+        id: "t-canvas-gen-fail",
+        at: "2026-12-19T00:00:00Z",
+        kind: "tool",
+        title: "Used OhMyGame: canvas_gen",
+        status: "failed",
+        step: { action: "mcp", server: "ohmygame", name: "canvas_gen" },
+      }).label,
+    ).toBe("Canvas generation failed");
+
+    // Agent-switch items sit between turns as their own divider instead of merging into the previous turn's entries
+    // (which would otherwise break splitTurn and collapse the previous turn's final reply into work-activity).
+    const { chatTurns, splitTurn } = await loadTsx<{
+      chatTurns: (items: Record<string, unknown>[], folded: Set<string>) => Array<{ user?: { id: string }; switched?: { id: string; agent: string; from: string }; rewound?: { id: string }; entries: unknown[] }>;
+      splitTurn: (entries: unknown[]) => { work: unknown[]; final: unknown[]; footer: unknown[] };
+    }>("../apps/web/src/pages/chat-thread.tsx");
+    const switchAt = "2026-12-19T10:00:00.000Z";
+    const switchedTurns = chatTurns(
+      [
+        { id: "1", at: switchAt, kind: "user", text: "first" },
+        { id: "2", at: switchAt, kind: "tool", title: "Read game.js", status: "done" },
+        { id: "3", at: switchAt, kind: "agent", text: "Done first." },
+        { id: "4", at: switchAt, kind: "usage", usage: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20 } },
+        { id: "5", at: switchAt, kind: "switched", agent: "codex", from: "claude" },
+        { id: "6", at: switchAt, kind: "user", text: "second" },
+        { id: "7", at: switchAt, kind: "agent", text: "Done second." },
+      ],
+      new Set(),
+    );
+    expect(switchedTurns).toHaveLength(3);
+    expect(switchedTurns[0]?.user?.id).toBe("1");
+    expect(switchedTurns[1]?.switched).toMatchObject({ id: "5", agent: "codex", from: "claude" });
+    expect(switchedTurns[2]?.user?.id).toBe("6");
+    const firstParts = splitTurn(switchedTurns[0]!.entries);
+    expect(firstParts.work).toHaveLength(1);
+    expect(firstParts.final).toHaveLength(1);
+    expect(firstParts.footer).toHaveLength(1);
+
+    // Consecutive switch dividers separated only by an empty failed retry (no assistant reply) collapse to the latest switch.
+    const collapsedTurns = chatTurns(
+      [
+        { id: "1", at: switchAt, kind: "user", text: "first" },
+        { id: "2", at: switchAt, kind: "agent", text: "Done first." },
+        { id: "3", at: switchAt, kind: "switched", agent: "antigravity", from: "claude" },
+        { id: "4", at: switchAt, kind: "user", text: "second" },
+        { id: "5", at: switchAt, kind: "note", about: "error", text: "Invalid image" },
+        { id: "6", at: switchAt, kind: "rewound", from: "4", edited: false },
+        { id: "7", at: switchAt, kind: "switched", agent: "codex", from: "antigravity" },
+        { id: "8", at: switchAt, kind: "user", text: "second" },
+        { id: "9", at: switchAt, kind: "agent", text: "Fixed." },
+      ],
+      new Set(["4", "5"]),
+    );
+    expect(collapsedTurns.filter((turn) => turn.switched).map((turn) => turn.switched?.id)).toEqual(["7"]);
+
+    // 3D frame scheduler: synchronous re-entrant wake() inside onFrame (e.g. OrbitControls "change") must never
+    // double-schedule rAF callbacks; delta clamps at 0.1s; pause and dispose cancel pending frames.
+    const { createFrameScheduler } = await loadTsx<{
+      createFrameScheduler: (options: {
+        onFrame(deltaSeconds: number): boolean;
+        requestFrame?: (cb: (now: number) => void) => number;
+        cancelFrame?: (id: number) => void;
+        now?: () => number;
+      }) => { wake(): void; setPaused(paused: boolean): void; dispose(): void };
+    }>("../apps/web/src/pages/model-scene.ts");
+    let nextRafId = 1;
+    let clockMs = 1000;
+    const pendingRafs = new Map<number, (now: number) => void>();
+    const deltas: number[] = [];
+    let keepRunning = true;
+    const scheduler = createFrameScheduler({
+      onFrame(delta) {
+        deltas.push(delta);
+        // Simulate OrbitControls.update() synchronously firing "change" -> wake() while returning true.
+        scheduler.wake();
+        scheduler.wake();
+        return keepRunning;
+      },
+      requestFrame(cb) {
+        const id = nextRafId++;
+        pendingRafs.set(id, cb);
+        return id;
+      },
+      cancelFrame(id) {
+        pendingRafs.delete(id);
+      },
+      now: () => clockMs,
+    });
+    scheduler.wake();
+    expect(pendingRafs.size).toBe(1);
+    for (let tick = 0; tick < 10; tick++) {
+      clockMs += 16;
+      const batch = [...pendingRafs.entries()];
+      pendingRafs.clear();
+      for (const [, cb] of batch) cb(clockMs);
+      expect(pendingRafs.size).toBe(1);
+    }
+    expect(deltas).toHaveLength(10);
+    expect(deltas[0]).toBeCloseTo(0.016, 4);
+    // Long stall clamps delta to 0.1s.
+    clockMs += 500;
+    const [stalledId, stalledCb] = [...pendingRafs.entries()][0]!;
+    pendingRafs.delete(stalledId);
+    stalledCb(clockMs);
+    expect(deltas.at(-1)).toBe(0.1);
+    // Pause cancels pending rAF and ignores wake() until resumed.
+    scheduler.setPaused(true);
+    expect(pendingRafs.size).toBe(0);
+    scheduler.wake();
+    expect(pendingRafs.size).toBe(0);
+    // Resume schedules one frame; returning false stops the loop.
+    keepRunning = false;
+    scheduler.setPaused(false);
+    expect(pendingRafs.size).toBe(1);
+    clockMs += 16;
+    const [, finalCb] = [...pendingRafs.entries()][0]!;
+    pendingRafs.clear();
+    finalCb(clockMs);
+    expect(pendingRafs.size).toBe(0);
+    scheduler.dispose();
+    scheduler.wake();
+    expect(pendingRafs.size).toBe(0);
+
+    // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers.
+    const { stillCacheKey } = await loadTsx<{
+      stillCacheKey: (url: string, version: string) => string;
+    }>("../apps/web/src/pages/model-view.tsx");
+    const versionedModelUrl = "/v1/files?root=%2Fproj&path=hero.glb&v=1700000000-4096";
+    const keyFromAssets = stillCacheKey(versionedModelUrl, "1700000000-4096");
+    const keyFromChat = stillCacheKey(versionedModelUrl, "2026-12-20T00:00:00.000Z");
+    expect(keyFromAssets).toBe(keyFromChat);
+    expect(keyFromAssets).not.toContain("still_theme");
+    expect(stillCacheKey("/v1/files?root=%2Fproj&path=hero.glb", "fallback-v1")).toContain("v=fallback-v1");
+
+    // ChatItemsStoreImpl merges 5,000 items linearly, prevents stale running tools / unanswered confirms from overwriting terminal server states,
+    // and chatTurns keeps steered user messages inside their active turn instead of splitting into a synthetic turn.
+    const { ChatItemsStoreImpl } = await loadTsx<{
+      ChatItemsStoreImpl: new (standIn?: ChatItem[]) => {
+        subscribe(listener: () => void): () => void;
+        subscribeStructure(listener: () => void): () => void;
+        upsert(item: ChatItem): void;
+        beginSync(): number;
+        mergeFromServer(serverItems: ChatItem[], sinceEpoch?: number): void;
+        getSnapshot(): ChatItem[];
+        applyHelperProgress(event: { chat: string; project: string; item: string; progress: unknown }, activeChat: string | undefined): void;
+      };
+    }>("../apps/web/src/pages/chat.tsx");
+    const store = new ChatItemsStoreImpl();
+    store.upsert({ id: "t1", at: "2026-12-20T00:00:01Z", kind: "tool", title: "Build", status: "running" });
+    store.upsert({ id: "c1", at: "2026-12-20T00:00:02Z", kind: "confirm", title: "Publish?", always: false });
+    const epoch = store.beginSync();
+    store.upsert({ id: "live-after", at: "2026-12-20T00:00:10Z", kind: "agent", text: "streaming live" });
+
+    const serverItems: ChatItem[] = [
+      { id: "t1", at: "2026-12-20T00:00:01Z", kind: "tool", title: "Build", status: "done", detail: "ok" },
+      { id: "c1", at: "2026-12-20T00:00:02Z", kind: "confirm", title: "Publish?", always: false, answer: "yes" },
+    ];
+    for (let i = 0; i < 5000; i++) {
+      serverItems.push({ id: `bulk-${i}`, at: "2026-12-20T00:00:03Z", kind: "tool", title: `Step ${i}`, status: "done" });
+    }
+    store.mergeFromServer(serverItems, epoch);
+    const merged = store.getSnapshot();
+    expect(merged).toHaveLength(5003);
+    expect(merged.find((item) => item.id === "t1")).toMatchObject({ status: "done", detail: "ok" });
+    expect(merged.find((item) => item.id === "c1")).toMatchObject({ answer: "yes" });
+    expect(merged.find((item) => item.id === "live-after")).toMatchObject({ text: "streaming live" });
+
+    store.upsert({ id: "t1", at: "2026-12-20T00:00:01Z", kind: "tool", title: "Build", status: "running" });
+    store.mergeFromServer(serverItems);
+    expect(store.getSnapshot().find((item) => item.id === "t1")).toMatchObject({ status: "done" });
+
+    // A retrying note cleared via SSE while a snapshot fetch is in flight must not be resurrected by the delayed snapshot.
+    const retryEpoch = store.beginSync();
+    store.upsert({ id: "retry-1", at: "2026-12-20T00:00:11Z", kind: "note", about: "retrying", text: "" });
+    store.mergeFromServer(
+      [...serverItems, { id: "retry-1", at: "2026-12-20T00:00:11Z", kind: "note", about: "retrying", text: "Retrying (1/3)" }],
+      retryEpoch,
+    );
+    expect(store.getSnapshot().some((item) => item.id === "retry-1")).toBe(false);
+
+    const steeredTurns = chatTurns(
+      [
+        { id: "u1", at: switchAt, kind: "user", text: "make game" },
+        { id: "s1", at: switchAt, kind: "tool", title: "Edit", status: "done" },
+        { id: "u2", at: switchAt, kind: "user", text: "also add sound", steered: true },
+        { id: "a1", at: switchAt, kind: "agent", text: "Done." },
+      ],
+      new Set(),
+    );
+    expect(steeredTurns).toHaveLength(1);
+    expect(steeredTurns[0]?.user?.id).toBe("u1");
+    expect(steeredTurns[0]?.entries).toHaveLength(3);
+
+    // Helper steps stay grouped separately from regular tools so running helpers never collapse into "N steps running".
+    const mixedHelperTurns = chatTurns(
+      [
+        { id: "u1", at: "2026-12-20T00:00:00Z", kind: "user", text: "build" },
+        { id: "r1", at: "2026-12-20T00:00:01Z", kind: "tool", title: "Read a.ts", status: "running", step: { action: "read", target: "a.ts" } },
+        { id: "h1", at: "2026-12-20T00:00:02Z", kind: "tool", title: "Art", status: "running", step: { action: "helper", target: "Art", helper: { mode: "tracked" } } },
+        { id: "h2", at: "2026-12-20T00:00:03Z", kind: "tool", title: "Audio", status: "running", step: { action: "helper", target: "Audio", helper: { mode: "tracked" } } },
+        { id: "r2", at: "2026-12-20T00:00:04Z", kind: "tool", title: "Read b.ts", status: "running", step: { action: "read", target: "b.ts" } },
+      ],
+      new Set(),
+    );
+    expect(mixedHelperTurns).toHaveLength(1);
+    const mixedEntries = mixedHelperTurns[0]!.entries as ChatItem[][];
+    expect(mixedEntries).toHaveLength(3);
+    expect(mixedEntries[0]!.map((i) => i.id)).toEqual(["r1"]);
+    expect(mixedEntries[1]!.map((i) => i.id)).toEqual(["h1", "h2"]);
+    expect(mixedEntries[2]!.map((i) => i.id)).toEqual(["r2"]);
+
+    // Parallel running step counts, helper failure/plural summaries, async invoke_subagent launch wording,
+    // distinct role icons, ephemeral helper progress store updates, and approval/questionnaire card keyboard shortcut guards.
+    const { helperActivityLabel, helperIcon, runningStepsSummary, stepsSummary } = await loadTsx<{
+      helperActivityLabel: (tool: ChatItem & { kind: "tool" }) => string | undefined;
+      helperIcon: (step: Extract<ChatItem, { kind: "tool" }>["step"]) => unknown;
+      runningStepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => { label: string } | undefined;
+      stepsSummary: (steps: (ChatItem & { kind: "tool" })[]) => string;
+    }>("../apps/web/src/pages/steps.ts");
+    const { Archive, Bot, Code2, Compass, Image, Music2, Rocket, ShieldCheck } = await loadTsx<{
+      Archive: unknown;
+      Bot: unknown;
+      Code2: unknown;
+      Compass: unknown;
+      Image: unknown;
+      Music2: unknown;
+      Rocket: unknown;
+      ShieldCheck: unknown;
+    }>("../apps/web/src/icons.ts");
+    const { parseTurnError, shouldHandleCardShortcut } = await loadTsx<{
+      parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
+        category: string;
+        status?: number;
+        code?: string;
+        badge?: string;
+        cleanMessage?: string;
+        prettyRaw: string;
+      };
+      shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
+    }>("../apps/web/src/pages/chat-thread.tsx");
+    const { hasTurnErrorNote } = await loadTsx<{
+      hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
+    }>("../apps/web/src/pages/chat.tsx");
+
+    // TurnError parser extracts structured gateway JSON errors cleanly and suppresses duplicate timeline `failed` banners.
+    const parsed422 = parseTurnError({
+      about: "error",
+      text: '422: {"message":"请求未能完成，请稍后重试。 ","type":"gateway_error","param":"","code":"gateway_model_group_unavailable"}',
+      diagnostics: { status: 422, provider: "ohmygame", model: "ohmygame/claude-opus-5-6", requestId: "a6dd1e796d6d1950-LAX" },
+    });
+    expect(parsed422.category).toBe("modelUnavailable");
+    expect(parsed422.status).toBe(422);
+    expect(parsed422.code).toBe("gateway_model_group_unavailable");
+    expect(parsed422.badge).toBe("HTTP 422");
+    expect(parsed422.cleanMessage).toBe("请求未能完成，请稍后重试。");
+    expect(parsed422.prettyRaw).toContain('\n  "code": "gateway_model_group_unavailable"');
+    expect(
+      parseTurnError({
+        about: "error",
+        text: '400: {"error":{"code":"context_length_exceeded","message":"prompt is too long"}}',
+      }).category,
+    ).toBe("context");
+    expect(
+      parseTurnError({
+        about: "error",
+        text: "fetch failed: connect ECONNREFUSED 127.0.0.1:7897",
+      }).category,
+    ).toBe("network");
+    expect(
+      hasTurnErrorNote(
+        [
+          { id: "1", at: switchAt, kind: "user", text: "hi" },
+          { id: "2", at: switchAt, kind: "note", about: "error", text: "422: gateway_model_group_unavailable" },
+        ],
+        "422: gateway_model_group_unavailable",
+      ),
+    ).toBe(true);
+    expect(
+      hasTurnErrorNote(
+        [
+          { id: "1", at: switchAt, kind: "user", text: "hi" },
+          { id: "2", at: switchAt, kind: "note", about: "error", text: "old error" },
+          { id: "3", at: switchAt, kind: "user", text: "retry" },
+        ],
+        "old error",
+      ),
+    ).toBe(false);
+
+    const mkTool = (id: string, status: "running" | "done" | "failed", step: Extract<ChatItem, { kind: "tool" }>["step"]): ChatItem & { kind: "tool" } => ({
+      id,
+      at: switchAt,
+      kind: "tool",
+      title: id,
+      status,
+      step,
+    });
+    expect(runningStepsSummary([mkTool("r1", "running", { action: "read", target: "a.ts" })])?.label).toBe("Reading a.ts");
+    expect(
+      runningStepsSummary([
+        mkTool("r1", "running", { action: "read", target: "a.ts" }),
+        mkTool("r2", "running", { action: "command", target: "bun test" }),
+      ])?.label,
+    ).toBe("2 steps running");
+    expect(
+      runningStepsSummary([
+        mkTool("h1", "running", { action: "helper", target: "Art" }),
+        mkTool("h2", "running", { action: "helper", target: "Audio" }),
+      ])?.label,
+    ).toBe("2 helpers working");
+    expect(
+      runningStepsSummary([
+        mkTool("s1", "running", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "running", { action: "helper", name: "start", target: "UI" }),
+      ])?.label,
+    ).toBe("Starting 2 helpers");
+    expect(stepLine(mkTool("hf", "failed", { action: "helper", target: "Art" })).label).toBe("A helper couldn't finish: Art");
+    expect(stepLine(mkTool("hs", "failed", { action: "helper", target: "Art", helper: { mode: "tracked", outcome: "interrupted" } })).label).toBe("Helper stopped: Art");
+    expect(stepLine(mkTool("hu", "done", { action: "helper", target: "Art", helper: { mode: "tracked", outcome: "unknown" } })).label).toBe("Helper still running in background: Art");
+    expect(stepLine(mkTool("hl", "done", { action: "helper", name: "start", target: "Quick Echo" })).label).toBe("Started a helper: Quick Echo");
+    // Pure monochrome semantic icons differentiate helpers by role/assignment (`Rocket` for launch-only, `Bot` fallback).
+    expect(helperIcon({ action: "helper", target: "Explore codebase", helper: { mode: "tracked", role: "research" } })).toBe(Compass);
+    expect(helperIcon({ action: "helper", target: "Audit security", helper: { mode: "tracked", role: "reviewer" } })).toBe(ShieldCheck);
+    expect(helperIcon({ action: "helper", target: "Character sprites", helper: { mode: "tracked", role: "art" } })).toBe(Image);
+    expect(helperIcon({ action: "helper", target: "Sound effects", helper: { mode: "tracked", role: "audio" } })).toBe(Music2);
+    expect(helperIcon({ action: "helper", target: "Fix physics engine", helper: { mode: "tracked", role: "engineer" } })).toBe(Code2);
+    expect(helperIcon({ action: "helper", name: "start", target: "Quick Echo", helper: { mode: "launch" } })).toBe(Rocket);
+    expect(helperIcon({ action: "helper", target: "Misc task", helper: { mode: "tracked" } })).toBe(Bot);
+    // Live helper activity localizes structured inner steps and starting/waiting states.
+    expect(
+      helperActivityLabel({
+        ...mkTool("h-live", "running", { action: "helper", target: "Audit" }),
+        helperProgress: { state: "running", activity: { action: "read", target: "src/game.ts" }, steps: 3 },
+      }),
+    ).toBe("Reading src/game.ts");
+    expect(
+      helperActivityLabel({
+        ...mkTool("h-start", "running", { action: "helper", target: "Audit" }),
+        helperProgress: { state: "starting" },
+      }),
+    ).toBe("Starting…");
+    // Ephemeral `chat.helper` updates mutate only live subscribers (not structural subscribers) and survive running `upsert`.
+    const helperStore = new ChatItemsStoreImpl();
+    let liveTicks = 0;
+    let structTicks = 0;
+    helperStore.subscribe(() => liveTicks++);
+    helperStore.subscribeStructure(() => structTicks++);
+    helperStore.upsert(mkTool("h1", "running", { action: "helper", target: "Art", helper: { mode: "tracked" } }));
+    expect(structTicks).toBe(1);
+    helperStore.applyHelperProgress(
+      { chat: "c1", project: "/p", item: "h1", progress: { state: "running", activityTitle: "Generating sprite", steps: 2 } },
+      "c1",
+    );
+    expect(liveTicks).toBe(2);
+    expect(structTicks).toBe(1);
+    expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Generating sprite", steps: 2 });
+    helperStore.upsert(mkTool("h1", "running", { action: "helper", target: "Art", helper: { mode: "tracked" } }));
+    expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toMatchObject({ activityTitle: "Generating sprite", steps: 2 });
+    helperStore.applyHelperProgress({ chat: "c1", project: "/p", item: "h1", progress: null }, "c1");
+    expect((helperStore.getSnapshot()[0] as ChatItem & { kind: "tool" }).helperProgress).toBeUndefined();
+    expect(
+      stepsSummary([
+        mkTool("h1", "done", { action: "helper", target: "Art" }),
+        mkTool("h2", "done", { action: "helper", target: "Audio" }),
+      ]),
+    ).toBe("2 helpers finished");
+    expect(
+      stepsSummary([
+        mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "done", { action: "helper", name: "start", target: "UI" }),
+        mkTool("s3", "done", { action: "helper", name: "start", target: "Ads" }),
+      ]),
+    ).toBe("Started 3 helpers");
+    // Context compaction localizes cleanly (instead of generic "Used a tool"), and unnamed `other` steps keep meaningful titles.
+    expect(stepLine(mkTool("c1", "running", { action: "other", name: "context_compaction" }))).toMatchObject({ icon: Archive, label: "Compacting conversation context" });
+    expect(stepLine(mkTool("c1", "done", { action: "other", name: "context_compaction" }))).toMatchObject({ icon: Archive, label: "Compacted conversation context" });
+    expect(stepLine(mkTool("c1", "failed", { action: "other", name: "context_compaction" }))).toMatchObject({ icon: Archive, label: "Couldn't compact conversation context" });
+    expect(stepsSummary([mkTool("c1", "done", { action: "other", name: "context_compaction" })])).toBe("Compacted conversation context");
+    const legacyCompact: ChatItem & { kind: "tool" } = { id: "c-old", at: switchAt, kind: "tool", title: "Summarized the conversation to free up context", status: "done", step: { action: "other" } };
+    expect(stepLine(legacyCompact).label).toBe("Summarized the conversation to free up context");
+    expect(stepsSummary([legacyCompact, { ...legacyCompact, id: "c-old-2" }])).toBe("Summarized the conversation to free up context");
+    const targetedOther: ChatItem & { kind: "tool" } = { id: "o-target", at: switchAt, kind: "tool", title: "Used a tool", status: "done", step: { action: "other", target: "api.example.com" } };
+    expect(stepLine(targetedOther).label).toBe("api.example.com");
+    expect(stepsSummary([targetedOther])).toBe("Api.example.com");
+    expect(stepsSummary([legacyCompact, targetedOther])).toBe("Summarized the conversation to free up context, api.example.com");
+    const genericOther: ChatItem & { kind: "tool" } = { id: "g1", at: switchAt, kind: "tool", title: "Used a tool", status: "done", step: { action: "other" } };
+    expect(stepLine(genericOther).label).toBe("Used a tool");
+    expect(stepLine(mkTool("m-empty", "done", { action: "mcp", server: "ohmygame", name: "" })).label).toBe("Used a tool");
+    expect(stepLine(mkTool("m-srv", "done", { action: "mcp", server: "custom", name: "" })).label).toBe("Used custom");
+    expect(stepsSummary([mkTool("m-srv", "done", { action: "mcp", server: "custom", name: "" })])).toBe("Used custom");
+
+    await i18n.setLanguage("zh-CN");
+    expect(stepLine(mkTool("c1", "running", { action: "other", name: "context_compaction" })).label).toBe("正在压缩对话上下文");
+    expect(stepLine(mkTool("c1", "done", { action: "other", name: "context_compaction" })).label).toBe("压缩了对话上下文");
+    expect(stepLine(mkTool("c1", "failed", { action: "other", name: "context_compaction" })).label).toBe("未能压缩对话上下文");
+    expect(stepsSummary([mkTool("c1", "done", { action: "other", name: "context_compaction" })])).toBe("压缩了对话上下文");
+    expect(stepLine(genericOther).label).toBe("使用了工具");
+    expect(
+      runningStepsSummary([
+        mkTool("h1", "running", { action: "helper", target: "美术" }),
+        mkTool("h2", "running", { action: "helper", target: "音效" }),
+      ])?.label,
+    ).toBe("2 个助手正在处理");
+    expect(
+      runningStepsSummary([
+        mkTool("s1", "running", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "running", { action: "helper", name: "start", target: "UI" }),
+      ])?.label,
+    ).toBe("正在启动 2 个助手");
+    expect(stepLine(mkTool("hf", "failed", { action: "helper", target: "美术" })).label).toBe("助手未能完成：美术");
+    expect(stepLine(mkTool("hl", "done", { action: "helper", name: "start", target: "SDK" })).label).toBe("已启动助手：SDK");
+    expect(
+      stepsSummary([
+        mkTool("h1", "done", { action: "helper", target: "美术" }),
+        mkTool("h2", "done", { action: "helper", target: "音效" }),
+      ]),
+    ).toBe("2 个助手完成了任务");
+    expect(
+      stepsSummary([
+        mkTool("s1", "done", { action: "helper", name: "start", target: "SDK" }),
+        mkTool("s2", "done", { action: "helper", name: "start", target: "UI" }),
+      ]),
+    ).toBe("启动了 2 个助手");
+    await i18n.setLanguage("en");
+
+    // Lightweight DOM tree exercising real `instanceof HTMLElement`, `closest`, `contains`, and cross-pane focus isolation.
+    class FakeEl {
+      tagName: string;
+      classes = new Set<string>();
+      attrs = new Map<string, string>();
+      isContentEditable = false;
+      parent: FakeEl | null = null;
+      children: FakeEl[] = [];
+      isConnected = true;
+      ownerDocument: { querySelector: (sel: string) => FakeEl | null; querySelectorAll: (sel: string) => FakeEl[]; defaultView: { getComputedStyle: () => { display: string; visibility: string } } };
+      constructor(tag: string, ownerDocument: FakeEl["ownerDocument"], opts?: { classes?: string[]; attrs?: Record<string, string> }) {
+        this.tagName = tag.toUpperCase();
+        this.ownerDocument = ownerDocument;
+        for (const c of opts?.classes ?? []) this.classes.add(c);
+        for (const [k, v] of Object.entries(opts?.attrs ?? {})) this.attrs.set(k, v);
+      }
+      append(child: FakeEl) {
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      }
+      matches(selector: string): boolean {
+        return selector.split(",").some((part) => {
+          const s = part.trim();
+          if (s === "[hidden]") return this.attrs.has("hidden");
+          if (s === '[aria-hidden="true"]') return this.attrs.get("aria-hidden") === "true";
+          if (s === "a[href]") return this.tagName === "A" && this.attrs.has("href");
+          if (s.startsWith(".")) return this.classes.has(s.slice(1));
+          if (s.startsWith("[role=")) return this.attrs.get("role") === s.slice(7, -2);
+          return this.tagName === s.toUpperCase();
+        });
+      }
+      closest(selector: string): FakeEl | null {
+        return this.matches(selector) ? this : (this.parent?.closest(selector) ?? null);
+      }
+      contains(node: FakeEl | null): boolean {
+        for (let cur: FakeEl | null = node; cur; cur = cur.parent) if (cur === this) return true;
+        return false;
+      }
+    }
+    vi.stubGlobal("HTMLElement", FakeEl);
+    let modalOpen = false;
+    const cardsInDoc: FakeEl[] = [];
+    const fakeDoc: FakeEl["ownerDocument"] = {
+      querySelector: (sel) => (sel === '[aria-modal="true"]' && modalOpen ? new FakeEl("div", fakeDoc) : null),
+      querySelectorAll: (sel) => (sel === ".questionnaire-card" ? cardsInDoc : []),
+      defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) },
+    };
+    const body = new FakeEl("body", fakeDoc);
+    const mainPane = body.append(new FakeEl("section", fakeDoc, { classes: ["agent-pane"] }));
+    const mainCard = mainPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    const denyBtn = mainCard.append(new FakeEl("button", fakeDoc));
+    const composerInput = mainPane.append(new FakeEl("textarea", fakeDoc));
+    const labPane = body.append(new FakeEl("section", fakeDoc, { classes: ["agent-pane"] }));
+    const labDiv = labPane.append(new FakeEl("div", fakeDoc));
+    const hiddenWrap = body.append(new FakeEl("div", fakeDoc, { attrs: { hidden: "" } }));
+    const hiddenCard = hiddenWrap.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    cardsInDoc.push(mainCard, hiddenCard);
+
+    const makeKey = (over: Record<string, unknown> = {}) =>
+      ({
+        key: "Enter",
+        defaultPrevented: false,
+        repeat: false,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        isComposing: false,
+        keyCode: 13,
+        target: body,
+        ...over,
+      }) as unknown as KeyboardEvent;
+
+    expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: denyBtn }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ key: "y", target: denyBtn }), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: composerInput }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ keyCode: 229 }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ repeat: true }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey(), hiddenCard as unknown as HTMLElement)).toBe(false);
+    // Single visible card must still reject shortcuts originating inside another chat pane (e.g., Skill Lab).
+    expect(shouldHandleCardShortcut(makeKey({ key: "y", target: labDiv }), mainCard as unknown as HTMLElement)).toBe(false);
+    modalOpen = true;
+    expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(false);
+    modalOpen = false;
+    // With two visible cards, body-level shortcuts are ambiguous and rejected while in-pane shortcuts target only that pane.
+    const labCard = labPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
+    cardsInDoc.push(labCard);
+    expect(shouldHandleCardShortcut(makeKey({ target: body }), mainCard as unknown as HTMLElement)).toBe(false);
+    expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
+    expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
+  } finally {
+    vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
+});
+
+test("game-frame iframe policy blocks sensitive permissions on embedded frames and builds standalone URLs", async () => {
+  const { EXAMPLE_IFRAME_ALLOW, GAME_IFRAME_ALLOW, GAME_IFRAME_SANDBOX, isNativeCommunityUrl, standalonePlayUrl } = await import(
+    "../apps/web/src/game-frame.ts"
+  );
+
+  for (const policy of [GAME_IFRAME_ALLOW, EXAMPLE_IFRAME_ALLOW]) {
+    expect(policy).not.toMatch(/\b(?:camera|microphone|geolocation|display-capture|clipboard-read)\b/i);
+  }
+  expect(GAME_IFRAME_SANDBOX).toContain("allow-orientation-lock");
+  expect(GAME_IFRAME_SANDBOX).toContain("allow-scripts");
+  expect(GAME_IFRAME_SANDBOX).toContain("allow-same-origin");
+
+  expect(isNativeCommunityUrl("https://abcdefgh.ohmygame.zone/")).toBe(true);
+  expect(isNativeCommunityUrl("https://play.custom-cloud.example/game/1")).toBe(false);
+  expect(isNativeCommunityUrl("http://abcdefgh.ohmygame.zone/")).toBe(false);
+
+  expect(standalonePlayUrl("https://abcdefgh.ohmygame.zone/")).toBe("https://abcdefgh.ohmygame.zone/?__omg_mode=standalone");
+  expect(standalonePlayUrl("https://abcdefgh.ohmygame.zone/?room=42")).toBe("https://abcdefgh.ohmygame.zone/?room=42&__omg_mode=standalone");
+  expect(standalonePlayUrl("https://play.custom-cloud.example/game/1")).toBe("https://play.custom-cloud.example/game/1");
+  expect(standalonePlayUrl("http://localhost:51234/")).toBe("http://localhost:51234/");
+});
+
+test("command-search ranks multi-token and fuzzy queries, merges highlight ranges, and scopes recents", () => {
+  expect(mergeRanges([{ start: 5, end: 8 }, { start: 1, end: 3 }, { start: 3, end: 5 }])).toEqual([{ start: 1, end: 8 }]);
+
+  const exact = matchField("main.ts", "main.ts")!;
+  const prefix = matchField("main.ts", "main")!;
+  const boundary = matchField("src/main.ts", "main")!;
+  const substring = matchField("domain.ts", "main")!;
+  const fuzzy = matchField("player_controller.ts", "plct")!;
+  expect(exact.score).toBeGreaterThan(prefix.score);
+  expect(prefix.score).toBeGreaterThan(boundary.score);
+  expect(boundary.score).toBeGreaterThan(substring.score);
+  expect(substring.score).toBeGreaterThan(fuzzy.score);
+  expect(boundary.ranges).toEqual([{ start: 4, end: 8 }]);
+  expect(matchField("alpha ---------------- epsilon", "ae")).toBeUndefined();
+  expect(matchField("settings", "x")).toBeUndefined();
+
+  const commands: SearchableCommand[] = [
+    { id: "page-home", group: "Go to", label: "Home", keywords: "home 首页" },
+    { id: "project-rose", group: "Projects", label: "Rose Garden", subtitle: "rose-garden" },
+    { id: "file-player", group: "Files & Assets", label: "player.ts", subtitle: "src/entities", keywords: "src/entities/player.ts", searchOnly: true },
+    { id: "file-enemy", group: "Files & Assets", label: "enemy-player.ts", subtitle: "src/entities", keywords: "src/entities/enemy-player.ts", searchOnly: true },
+    { id: "plugin-taptap", group: "Plugins", label: "TapTap Play", subtitle: "Publish web games", keywords: "taptap-play plugin 插件", searchOnly: true },
+    { id: "action-share", group: "Actions", label: "Publish to the OhMyGame community", keywords: "share publish 分享 发布" },
+  ];
+
+  // Empty query hides searchOnly items except valid recents, and drops stale/out-of-context recent IDs.
+  const empty = rankCommands(commands, "", {
+    recentIds: ["missing-project-action", "plugin-taptap", "plugin-taptap", "page-home"],
+    recentGroup: "Recent",
+    maxRecent: 5,
+  });
+  expect(empty.map((entry) => `${entry.group}:${entry.command.id}`)).toEqual([
+    "Recent:plugin-taptap",
+    "Recent:page-home",
+    "Projects:project-rose",
+    "Actions:action-share",
+  ]);
+
+  // Multi-token AND across subtitle + label surfaces searchOnly files, with exact/prefix label match first and accurate highlight ranges.
+  const fileHits = rankCommands(commands, "entities player");
+  expect(fileHits.map((entry) => entry.command.id)).toEqual(["file-player", "file-enemy"]);
+  expect(fileHits[0]?.labelRanges).toEqual([{ start: 0, end: 6 }]);
+  expect(fileHits[0]?.subtitleRanges).toEqual([{ start: 4, end: 12 }]);
+
+  // Bilingual keyword search & subsequence fuzzy matching work across hidden searchOnly items.
+  expect(rankCommands(commands, "分享")[0]?.command.id).toBe("action-share");
+  expect(rankCommands(commands, "ttp")[0]?.command.id).toBe("plugin-taptap");
+
+  // maxResults cap is enforced globally before grouping so many weak file matches never crowd out an exact action match.
+  expect(rankCommands(commands, "e", { maxResults: 2 })).toHaveLength(2);
+  const crowded: SearchableCommand[] = [
+    { id: "file-exact", group: "Files & Assets", label: "run", searchOnly: true },
+    ...Array.from({ length: 10 }, (_, idx) => ({ id: `file-weak-${idx}`, group: "Files & Assets", label: `dir/x_run_${idx}.ts`, searchOnly: true })),
+    { id: "action-exact", group: "Actions", label: "run" },
+  ];
+  expect(rankCommands(crowded, "run", { maxResults: 3 }).map((entry) => entry.command.id)).toContain("action-exact");
+});
+
+test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, survives idle off, and preserves seenWaiting on resync", async () => {
+  const { createRunAlertTracker, sameAlertPath } = await import("../apps/web/src/run-alert-state.ts");
+  const routeOf = (root: string) => `/p/${encodeURIComponent(pathName(root))}`;
+
+  expect(sameAlertPath("/p/My%20Game/", "/p/My Game")).toBe(true);
+
+  const focused = createRunAlertTracker(routeOf);
+  const background = createRunAlertTracker(routeOf);
+  const project = "/work/My Game";
+  const route = routeOf(project);
+
+  // 1. Focused window directly observes completion -> emits readBroadcast so background window never stays stuck at 1,
+  // regardless of whether the storage broadcast arrives before or after the SSE event.
+  focused.onStatus({ chat: "c1", project, status: "working" });
+  background.onStatus({ chat: "c1", project, status: "working" });
+  const focusedDone = focused.onStatus({ chat: "c1", project, status: "idle" }, { eventId: 42, lookingAt: `${route}/` });
+  expect(focusedDone.kind).toBeUndefined();
+  expect(focusedDone.readBroadcast).toEqual({ where: route, id: 42 });
+  expect(focused.badgeCount()).toBe(0);
+
+  // Storage broadcast arrives BEFORE SSE in background window:
+  background.clearPath(focusedDone.readBroadcast!.where, focusedDone.readBroadcast!.id);
+  const bgDone = background.onStatus({ chat: "c1", project, status: "idle" }, { eventId: 42, lookingAt: "/" });
+  expect(bgDone.kind).toBeUndefined();
+  expect(background.badgeCount()).toBe(0);
+
+  // SSE arrives BEFORE storage broadcast in background window, and a delayed older eventId must not erase a newer alert:
+  background.onStatus({ chat: "c1b", project, status: "working" });
+  expect(background.onStatus({ chat: "c1b", project, status: "idle" }, { eventId: 46, lookingAt: "/" }).kind).toBe("finished");
+  expect(background.badgeCount()).toBe(1);
+  expect(background.clearPath(route, 42)).toBe(false);
+  expect(background.badgeCount()).toBe(1);
+  expect(background.clearPath(route, 46)).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+
+  // An eventId acknowledged on a different project must never suppress an alert on this project (e.g. after engine restart).
+  background.clearPath("/p/Other%20Game", 47);
+  background.onStatus({ chat: "c1c", project, status: "working" });
+  expect(background.onStatus({ chat: "c1c", project, status: "idle" }, { eventId: 47, lookingAt: "/" }).kind).toBe("finished");
+  expect(background.badgeCount()).toBe(1);
+  expect(background.clearPath(route)).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+
+  // 2. Unseen completion must survive an agent's idle-timeout `off` transition.
+  background.onStatus({ chat: "c2", project, status: "working" }, { eventId: 48 });
+  const unreadDone = background.onStatus({ chat: "c2", project, status: "idle" }, { eventId: 49, lookingAt: "/" });
+  expect(unreadDone.kind).toBe("finished");
+  expect(background.badgeCount()).toBe(1);
+  background.onStatus({ chat: "c2", project, status: "off" }, { eventId: 50, lookingAt: "/" });
+  expect(background.badgeCount()).toBe(1);
+  expect(background.unread.has("c2")).toBe(true);
+
+  // Renaming the project updates unread's target route so visiting the new route clears the badge.
+  const renamed = "/work/Space Quest";
+  expect(background.onProjectRenamed(project, renamed)).toBe(true);
+  expect(background.clearPath(routeOf(renamed))).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+
+  // 3. Viewing a waiting chat clears the badge while keeping `waiting` populated, and resync + in-flight hydration preserves seenWaiting.
+  background.onStatus({ chat: "c3", project: renamed, status: "working" }, { eventId: 51 });
+  expect(background.onStatus({ chat: "c3", project: renamed, status: "waiting" }, { eventId: 52, lookingAt: "/" }).kind).toBe("question");
+  expect(background.badgeCount()).toBe(1);
+  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.clearPath(routeOf(renamed))).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+  expect(background.waiting.has("c3")).toBe(true);
+
+  background.onResync();
+  background.hydrate(
+    [{ chat: "c3", project: renamed, status: "working" }],
+    [{ chat: "c3", project: renamed, status: "waiting" }],
+    "/",
+  );
+  expect(background.badgeCount()).toBe(0);
+  expect(background.waiting.has("c3")).toBe(true);
+
+  // A new question after resuming `working` raises the badge again, survives hydration with its eventId intact,
+  // and cannot be cleared by a delayed older acknowledgement.
+  background.onStatus({ chat: "c3", project: renamed, status: "working" }, { eventId: 53 });
+  expect(background.onStatus({ chat: "c3", project: renamed, status: "waiting" }, { eventId: 54, lookingAt: "/" }).kind).toBe("question");
+  expect(background.badgeCount()).toBe(1);
+  background.hydrate(
+    [{ chat: "c3", project: renamed, status: "working" }],
+    [{ chat: "c3", project: renamed, status: "waiting" }],
+    "/",
+  );
+  expect(background.clearPath(routeOf(renamed), 52)).toBe(false);
+  expect(background.badgeCount()).toBe(1);
+  expect(background.clearPath(routeOf(renamed), 54)).toBe(true);
+  expect(background.badgeCount()).toBe(0);
+
+  // Historical working -> waiting replay on a focused project does not resurrect a viewed badge.
+  focused.onStatus({ chat: "c4", project: renamed, status: "working" }, { historical: true, eventId: 55, lookingAt: routeOf(renamed) });
+  focused.onStatus({ chat: "c4", project: renamed, status: "waiting" }, { historical: true, eventId: 56, lookingAt: routeOf(renamed) });
+  expect(focused.badgeCount()).toBe(0);
+});
+
+test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
+  vi.stubGlobal("document", { readyState: "complete" });
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+  vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { projectClient } = await loadWeb<{ projectClient: (root: string) => unknown }>("../apps/web/src/engine.ts");
+    const { sameUser } = await loadWeb<{ sameUser: (a: Record<string, unknown> | null | undefined, b: Record<string, unknown> | null | undefined) => boolean }>("../apps/web/src/pages/account.tsx");
+    const { reconcileProjects } = await loadWeb<{ reconcileProjects: <T>(prev: T[] | undefined, next: T[]) => T[] }>("../apps/web/src/shell.tsx");
+
+    const a1 = projectClient("/tmp/proj-a");
+    const a2 = projectClient("/tmp/proj-a");
+    const b1 = projectClient("/tmp/proj-b");
+    expect(a1).toBe(a2);
+    expect(a1).not.toBe(b1);
+
+    expect(sameUser(null, null)).toBe(true);
+    expect(sameUser(null, { id: "u1" })).toBe(false);
+    expect(sameUser({ id: "u1", name: "Alice", email: "a@b.c", avatarUrl: "https://x/1.png" }, { id: "u1", name: "Alice", email: "a@b.c", avatarUrl: "https://x/1.png" })).toBe(true);
+    expect(sameUser({ id: "u1", name: "Alice" }, { id: "u1", name: "Bob" })).toBe(false);
+    expect(sameUser({ id: "u1", avatarUrl: "https://x/1.png" }, { id: "u1", avatarUrl: "https://x/2.png" })).toBe(false);
+
+    const initial = [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta" } } },
+    ];
+    // Identical fresh objects keep the exact previous array reference.
+    const unchanged = reconcileProjects(initial, [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta" } } },
+    ]);
+    expect(unchanged).toBe(initial);
+
+    // When only one project changes (including nested fields), unchanged siblings still reuse their previous object references.
+    const partial = reconcileProjects(initial, [
+      { name: "alpha", root: "/tmp/alpha", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", symbol: { icon: "star", tone: 1 } },
+      { name: "beta", root: "/tmp/beta", missing: false, addedAt: "2026-01-01", lastUsedAt: "2026-01-02", plugin: true as const, pluginInfo: { name: "beta", displayName: { en: "Beta 2" } } },
+    ]);
+    expect(partial).not.toBe(initial);
+    expect(partial[0]).toBe(initial[0]);
+    expect(partial[1]).not.toBe(initial[1]);
+  } finally {
+    vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
+});
+
+test("project refresh primitives gate reloads across turns, coalesce bursts, and scope file-change refreshes", async () => {
+  const {
+    affectedLazyDirs,
+    classifyProjectChange,
+    createCoalescedLoader,
+    createDeferredReloader,
+    fileChangeTouchesPath,
+    hasPathPrefix,
+    reconcileSelectedPath,
+    shouldReloadPluginBuilder,
+    shouldReloadSkillContent,
+    shouldReloadSkillStudio,
+  } = await import("../apps/web/src/pages/project-refresh.ts");
+
+  vi.useFakeTimers();
+  try {
+    let reloads = 0;
+    const gate = createDeferredReloader({ blocked: true, settleMs: 450, onReload: () => reloads++ });
+
+    // Unblocking with no pending changes never triggers a spurious reload.
+    gate.setBlocked(false);
+    vi.advanceTimersByTime(1000);
+    expect(reloads).toBe(0);
+
+    // Unblocked external edits reload immediately.
+    gate.notify();
+    expect(reloads).toBe(1);
+
+    // Active turn / unhydrated / recording blocks reloads, and a late watcher event right after turn end merges into one reload.
+    gate.setBlocked(true);
+    gate.notify();
+    gate.notify();
+    expect(reloads).toBe(1);
+    gate.setBlocked(false);
+    vi.advanceTimersByTime(300);
+    expect(reloads).toBe(1);
+    gate.notify(); // Late watcher event arriving 300 ms after turn end coalesces with the pending turn-end reload.
+    expect(reloads).toBe(2);
+    vi.advanceTimersByTime(500);
+    expect(reloads).toBe(2);
+
+    // If a queued follow-up turn re-blocks before settleMs expires, the pending reload stays deferred until it ends.
+    gate.setBlocked(true);
+    gate.notify();
+    gate.setBlocked(false);
+    vi.advanceTimersByTime(200);
+    gate.setBlocked(true);
+    vi.advanceTimersByTime(1000);
+    expect(reloads).toBe(2);
+    gate.setBlocked(false);
+    vi.advanceTimersByTime(450);
+    expect(reloads).toBe(3);
+
+    // Manual reload (`markReloaded`) cancels any queued auto-reload.
+    gate.setBlocked(true);
+    gate.notify();
+    gate.setBlocked(false);
+    gate.markReloaded();
+    vi.advanceTimersByTime(1000);
+    expect(reloads).toBe(3);
+    gate.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+
+  // Coalesced loader runs at most one in-flight call plus one trailing call for bursts, and cancels trailing runs on dispose.
+  let runs = 0;
+  let releaseFirst!: () => void;
+  const firstPending = new Promise<void>((resolve) => (releaseFirst = resolve));
+  const loader = createCoalescedLoader(async () => {
+    runs++;
+    if (runs === 1) await firstPending;
+  });
+  const p1 = loader.trigger();
+  void loader.trigger();
+  void loader.trigger();
+  void loader.trigger();
+  expect(runs).toBe(1);
+  releaseFirst();
+  await p1;
+  expect(runs).toBe(2);
+
+  let disposedRuns = 0;
+  const activeChecks: boolean[] = [];
+  let releaseDisposed!: () => void;
+  const secondPending = new Promise<void>((resolve) => (releaseDisposed = resolve));
+  const disposedLoader = createCoalescedLoader(async (active) => {
+    disposedRuns++;
+    activeChecks.push(active());
+    await secondPending;
+    activeChecks.push(active());
+  });
+  const p2 = disposedLoader.trigger();
+  void disposedLoader.trigger();
+  disposedLoader.dispose();
+  // Triggering after disposal is a no-op and never interferes with a fresh replacement loader.
+  await disposedLoader.trigger();
+  let replacementRuns = 0;
+  let replacementActiveAfterAwait = false;
+  const replacementLoader = createCoalescedLoader(async (active) => {
+    replacementRuns++;
+    await Promise.resolve();
+    replacementActiveAfterAwait = active();
+  });
+  await replacementLoader.trigger();
+  releaseDisposed();
+  await p2;
+  expect(disposedRuns).toBe(1);
+  expect(activeChecks).toEqual([true, false]);
+  expect(replacementRuns).toBe(1);
+  expect(replacementActiveAfterAwait).toBe(true);
+
+  // Scoped `project.changed` classification skips Assets for pure code edits, skips Files/Git for `.ohmygame/*` media,
+  // and conservatively refreshes everything on truncated or empty batches.
+  expect(classifyProjectChange({ files: ["src/game.ts", "styles/app.css"] })).toEqual({ files: true, assets: false, git: true });
+  expect(classifyProjectChange({ files: ["sprites/hero.png"] })).toEqual({ files: true, assets: true, git: true });
+  expect(classifyProjectChange({ files: ["sprites"] })).toEqual({ files: true, assets: true, git: true });
+  expect(classifyProjectChange({ files: [".ohmygame/media/shot.webp", ".ohmygame/assets.json"] })).toEqual({ files: false, assets: true, git: false });
+  expect(
+    classifyProjectChange({
+      files: Array.from({ length: 20 }, (_, index) => `.ohmygame/media/file-${index}.png`),
+      truncated: true,
+    }),
+  ).toEqual({ files: true, assets: true, git: true });
+  expect(classifyProjectChange({ files: [] })).toEqual({ files: true, assets: true, git: true });
+
+  // Lazy directories & GitDiff target only affected paths unless truncated or empty.
+  const openDirs = new Set(["dist", ".ohmygame", "src"]);
+  const lazyDirs = new Set(["dist", ".ohmygame"]);
+  expect(affectedLazyDirs(openDirs, lazyDirs, { files: ["src/game.ts"] })).toEqual([]);
+  expect(affectedLazyDirs(openDirs, lazyDirs, { files: [".ohmygame/media/a.png"] })).toEqual([".ohmygame"]);
+  expect(affectedLazyDirs(openDirs, lazyDirs, { truncated: true })).toEqual(["dist", ".ohmygame"]);
+  expect(fileChangeTouchesPath({ files: ["src/other.ts"] }, "src/game.ts")).toBe(false);
+  expect(fileChangeTouchesPath({ files: ["src/game.ts"] }, "src/game.ts")).toBe(true);
+  expect(fileChangeTouchesPath({ files: ["src"] }, "src/game.ts")).toBe(true);
+  expect(fileChangeTouchesPath({ truncated: true }, "src/game.ts")).toBe(true);
+
+  // Direct-open reconciliation detects newly created hidden roots and stale expanded hidden ancestors.
+  const visibleFiles = new Set(["src/main.ts", "index.html"]);
+  const hiddenRoots = new Set(["dist", "src/.tmp"]);
+  expect(hasPathPrefix("dist/open/README.html", hiddenRoots)).toBe(true);
+  expect(hasPathPrefix("dist2/open/README.html", hiddenRoots)).toBe(false);
+  expect(hasPathPrefix("src/.tmp/cache/a.txt", hiddenRoots)).toBe(true);
+  // Already visible in default scan -> no refresh needed.
+  expect(reconcileSelectedPath("src/main.ts", visibleFiles, hiddenRoots, new Map())).toEqual({ needsRootRefresh: false });
+  // Newly created top-level hidden folder not yet in `hiddenSet` -> trigger root scan once.
+  expect(reconcileSelectedPath("dist/open/README.html", visibleFiles, new Set(), new Map())).toEqual({ needsRootRefresh: true });
+  // Known hidden root not yet loaded -> normal lazy expansion handles it.
+  expect(reconcileSelectedPath("dist/open/README.html", visibleFiles, hiddenRoots, new Map())).toEqual({ needsRootRefresh: false });
+  // Expanded hidden root missing newly created subfolder -> reload that stale dir.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([["dist", { files: [{ path: "dist/index.html" }], folders: [] }]]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "dist" });
+  // Expanded hidden subfolder missing newly created file -> reload the deeper stale dir.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([
+        ["dist", { files: [], folders: ["dist/open"] }],
+        ["dist/open", { files: [], folders: [] }],
+      ]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "dist/open" });
+  // Expanded hidden subfolder already contains target -> no reload needed.
+  expect(
+    reconcileSelectedPath(
+      "dist/open/README.html",
+      visibleFiles,
+      hiddenRoots,
+      new Map([
+        ["dist", { files: [], folders: ["dist/open"] }],
+        ["dist/open", { files: [{ path: "dist/open/README.html" }], folders: [] }],
+      ]),
+    ),
+  ).toEqual({ needsRootRefresh: false });
+  // Nested hidden folder skips non-hidden parent (`src`) when checking loaded lazy dirs.
+  expect(
+    reconcileSelectedPath(
+      "src/.tmp/sub/file.txt",
+      visibleFiles,
+      hiddenRoots,
+      new Map([["src/.tmp", { files: [], folders: [] }]]),
+    ),
+  ).toEqual({ needsRootRefresh: false, staleDir: "src/.tmp" });
+
+  // Skill Studio and PluginBuilder filters skip unrelated changes while keeping renames, sandbox, and truncated updates.
+  expect(shouldReloadSkillStudio({ files: ["README.md"] }, "skills")).toBe(false);
+  expect(shouldReloadSkillStudio({ files: ["skills/demo/SKILL.md"] }, "skills")).toBe(true);
+  expect(shouldReloadSkillStudio({ files: ["sandbox/index.html"] }, "skills")).toBe(true);
+  expect(shouldReloadSkillStudio({ files: ["ohmygame.json"] }, "skills")).toBe(true);
+  expect(shouldReloadSkillStudio({ files: ["README.md"], truncated: true }, "skills")).toBe(true);
+
+  expect(shouldReloadSkillContent({ files: ["sandbox/index.html"] }, "skills/demo/SKILL.md")).toBe(false);
+  expect(shouldReloadSkillContent({ files: ["skills/other/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(false);
+  expect(shouldReloadSkillContent({ files: ["skills/demo/SKILL.md"] }, "skills/demo/SKILL.md")).toBe(true);
+  expect(shouldReloadSkillContent({ files: ["skills/demo"] }, "skills/demo/SKILL.md")).toBe(true);
+
+  expect(shouldReloadPluginBuilder({ startup: true, name: "demo" }, "demo", "demo", false)).toBe(false);
+  expect(shouldReloadPluginBuilder({ name: "other" }, "demo", "demo", false)).toBe(false);
+  expect(shouldReloadPluginBuilder({ name: "demo" }, "demo", "demo", false)).toBe(true);
+  expect(shouldReloadPluginBuilder({ name: "old-name" }, "demo", "old-name", false)).toBe(true);
+  expect(shouldReloadPluginBuilder({ name: "renamed", installed: true }, "demo", "demo", false)).toBe(true);
+  expect(shouldReloadPluginBuilder({ name: "other" }, undefined, undefined, true)).toBe(true);
+
+  // `isProjectBusy` stays busy while active-chat hydration is pending, working, or waiting.
+  vi.stubGlobal("document", { readyState: "complete" });
+  vi.stubGlobal("addEventListener", () => {});
+  vi.stubGlobal("removeEventListener", () => {});
+  vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { isProjectBusy } = await loadWeb<{
+      isProjectBusy: (alerts: { working: ReadonlySet<string>; waiting: ReadonlySet<string>; unread: ReadonlySet<string>; ready: boolean }, root: string) => boolean;
+    }>("../apps/web/src/run-alerts.ts");
+    const base = { working: new Set<string>(), waiting: new Set<string>(), unread: new Set<string>(), ready: false };
+    expect(isProjectBusy(base, "/p/a")).toBe(true);
+    expect(isProjectBusy({ ...base, ready: true }, "/p/a")).toBe(false);
+    expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/a"]) }, "/p/a")).toBe(true);
+    expect(isProjectBusy({ ...base, ready: true, waiting: new Set(["/p/a"]) }, "/p/a")).toBe(true);
+    expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/b"]) }, "/p/a")).toBe(false);
+  } finally {
+    vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
 });

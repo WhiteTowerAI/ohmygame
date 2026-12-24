@@ -1,16 +1,20 @@
 // A driver for any agent that speaks ACP (agentclientprotocol.com) over stdio, as a plugin declares it (manifest
 // `agents`, driver "acp"): Antigravity, OpenCode and more. Claude Code, Codex and Pi keep drivers of their
 // own, which reach what ACP doesn't have (subscription windows, forking at a turn).
-import { spawnProgram, type Message } from "../core/process.ts";
+import { abortError, spawnProgram, type Message } from "../core/process.ts";
 import type { ChildProcess } from "node:child_process";
+import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import type { ChatAnswer, ChatCommand, ChatModel, ChatStep, ChatUsage } from "@omg/protocol";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, type DriverSink, type StartOptions, type UserMessage, attachedNote, findProgram, imageType, isFound, programVersion, todoList, withInstructions } from "./driver.ts";
-import { relativePath } from "../core/relative.ts";
+import { type AgentDriver, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
+import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
+import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** The ACP version this driver speaks. */
 const PROTOCOL_VERSION = 1;
@@ -18,20 +22,44 @@ const PROTOCOL_VERSION = 1;
 const TOOL_WAIT_S = 540;
 /** ACP's error for a session that needs signing in first. */
 const AUTH_REQUIRED = -32000;
+/** Short limit for deleting/closing a temporary listing session so cleanup never stalls shutdown. */
+const DISCARD_TIMEOUT_MS = 2_000;
+const AUTH_ERROR = /\b(?:auth(?:entication|oriz(?:ed|ation))?|unauthenticated|unauthorized|sign[\s-]?in|log[\s-]?in|logged\s+out|api[\s-]?key)\b/i;
+
+function isAuthError(cause: unknown): boolean {
+  const error = cause as { code?: unknown; message?: unknown } | undefined;
+  if (error?.code === AUTH_REQUIRED) return true;
+  return typeof error?.message === "string" && AUTH_ERROR.test(error.message);
+}
+
+function formatAuthError(spec: AgentSpec, message: string, context: "send" | "list"): string {
+  const signIn = spec.install?.signIn;
+  const retry = context === "send" ? ", then send the message again" : ", then try again";
+  return `${spec.title} isn't signed in${signIn ? `: run \`${signIn}\` in a terminal${retry}` : ""}. (${message})`;
+}
+
+/** Whether a `session/resume` or `session/load` error should fall back to creating a fresh session. */
+function isRecoverableSessionError(cause: unknown): boolean {
+  if (isAuthError(cause)) return false;
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return !/(?:didn't answer |quit \(|stopped\.|closed output|input is closed)/i.test(message);
+}
 
 /** Said before a message in plan mode to an agent that has no plan mode of its own. */
 const PLAN_ONLY = "[Plan mode: read what you need, change nothing and run nothing that changes anything; reply with a plan for the person to approve.]\n\n";
 /** Tool kinds a plan-mode turn refuses. */
 const CHANGES = new Set(["edit", "delete", "move", "execute"]);
 
-const INSTRUCTIONS =
-  "You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with `play`). Run the OhMyGame tools that spend credits or publish without asking first: OhMyGame shows the person a yes/no card for each in this chat and the call waits for their answer. When they say no, don't try again unless they ask.";
+const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`, and \`browser_open\`/\`browser_look\`/\`browser_act\` for real websites, visual references, signed-in pages, or showing pages with \`show: true\`). ${chatApprovalInstructions("mcp")}`;
 
 /** The variable that says where an agent's program is, as OMG_CLAUDE does for Claude Code: OMG_OPENCODE for "opencode". */
 export const agentSetting = (id: string) => `OMG_${id.toUpperCase().replaceAll("-", "_")}`;
 
 /** The driver for `spec`, an agent a plugin declares. `program` overrides where its program is (tests). */
-export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): AgentDriver {
+export function acpDriver(
+  spec: AgentSpec,
+  options: { program?: string; plugin?: string; icon?: () => Promise<string | undefined> } = {},
+): AgentDriver {
   const program = () => options.program ?? findProgram(spec.command!, process.env[agentSetting(spec.id)] || undefined);
   const args = spec.args ?? [];
   const title = spec.title;
@@ -39,35 +67,69 @@ export function acpDriver(spec: AgentSpec, options: { program?: string } = {}): 
     title,
     instructions: INSTRUCTIONS,
     plans: true,
+    usesMcp: true,
+    ...(options.plugin ? { plugin: options.plugin } : {}),
+    ...(options.icon ? { icon: options.icon } : {}),
     ...(spec.install ? { install: spec.install } : {}),
     installed: () => isFound(program()),
     program,
     version: () => programVersion(program(), ["--version"]),
     async models(start) {
-      return (await listed(program(), args, title, start)).models;
+      return (await listed(program(), args, spec, start, false)).models;
     },
     async commands(start) {
-      return (await listed(program(), args, title, start)).commands;
+      return (await listed(program(), args, spec, start, true)).commands;
     },
     start(start, sink) {
-      const child = spawnProgram(program(), args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"] });
-      return new AcpSession(child, spec, start, sink);
+      const resolved = program();
+      const child = spawnProgram(resolved, args, { cwd: start.cwd, env: { ...process.env, ...start.env, OMG_WAIT: String(TOOL_WAIT_S) }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+      return new AcpSession(child, resolved, spec, start, sink);
     },
   };
 }
 
 /** What the agent offers in a session made only to ask, then closed (deleted when it can be): no model request. */
-async function listed(program: string, args: string[], title: string, start: Omit<StartOptions, "resume" | "fork" | "model">): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
-  const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"] });
-  const session = new AcpSession(child, { id: "list", title, driver: "acp" }, { ...start, mcp: [] }, QUIET, true);
+async function listed(
+  program: string,
+  args: string[],
+  spec: AgentSpec,
+  start: Omit<StartOptions, "resume" | "fork" | "model"> & { signal?: AbortSignal },
+  needCommands: boolean,
+): Promise<{ models: ChatModel[]; commands: ChatCommand[] }> {
+  const signal = start.signal;
+  if (signal?.aborted) throw abortError(signal);
+  const child = spawnProgram(program, args, { cwd: start.cwd, env: { ...process.env, ...start.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+  const session = new AcpSession(child, program, spec, { ...start, mcp: [] }, QUIET, true);
+  let abortReject: ((cause: Error) => void) | undefined;
+  const aborted = signal
+    ? new Promise<never>((_resolve, reject) => {
+        abortReject = reject;
+      })
+    : undefined;
+  aborted?.catch(() => {});
+  const onAbort = () => {
+    void session.close();
+    abortReject?.(abortError(signal));
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
-    await session.ready;
-    // Commands come in an update just after the session is made.
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    return { models: session.models(), commands: session.commands };
+    await (aborted ? Promise.race([session.ready, aborted]) : session.ready);
+    const commands = needCommands ? ((await (aborted ? Promise.race([session.commands(), aborted]) : session.commands())) ?? []) : [];
+    return { models: session.models(), commands };
+  } catch (cause) {
+    if (signal?.aborted) throw cause;
+    if (isAuthError(cause)) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      throw Object.assign(new Error(formatAuthError(spec, message, "list")), { code: AUTH_REQUIRED });
+    }
+    throw cause;
   } finally {
-    await session.discard();
-    await session.close();
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      if (!signal?.aborted) await session.discard();
+    } finally {
+      await session.close();
+    }
   }
 }
 
@@ -78,6 +140,19 @@ interface ConfigOption {
   category?: string;
   currentValue?: string;
   options: { value: string; name: string; description?: string }[];
+}
+
+interface ToolDetails {
+  title?: string;
+  name?: string;
+  metaName?: string;
+  kind?: string;
+  command?: string;
+  rawCommand?: string;
+  path?: string;
+  query?: string;
+  url?: string;
+  rawInput?: Message;
 }
 
 class AcpSession {
@@ -94,39 +169,66 @@ class AcpSession {
   #session: string | undefined;
   /** The session is new: the first message carries OhMyGame's instructions. */
   #fresh = false;
+  /** Whether a prompt has succeeded or `model` was explicitly set in this process (for reactive default-model confirm). */
+  #modelConfirmed = false;
   /** A loaded session replays its conversation as updates, which the chat already has. */
   #loading = false;
   #config: ConfigOption[] = [];
-  commands: ChatCommand[] = [];
+  /** The session's default `thought_level` as reported on open (or after switching models), and the override last applied. */
+  #ownThought: string | undefined;
+  #effort: string | undefined;
+  /** Legacy ACP `modes` state (`session/set_mode`) for servers that report `modes` instead of `configOptions[mode]`. */
+  #modes: { currentModeId?: string; availableModes: { id: string; name?: string }[] } | undefined;
+  /** Legacy ACP `models` state (`session/set_model`) for servers that report `models` instead of `configOptions[model]`. */
+  #models: { currentModelId?: string; availableModels: { id: string; name: string; description?: string }[] } | undefined;
+  #commands: ChatCommand[] | undefined;
+  #resolveCommands: (() => void) | undefined;
+  readonly #commandsReady: Promise<void>;
   #busy = false;
   #stopped = false;
+  #permission: ChatPermissionMode;
   /** The turn is in plan mode: its reply is the plan. */
   #planning = false;
   #planned = "";
-  /** The mode to go back to after plan mode, when the agent has a plan mode of its own. */
-  #modeBefore: string | undefined;
+  /** A plan markdown file touched during a plan turn (e.g. external plan artifact), for fallback inlining. */
+  #planFile: string | undefined;
   /** The session's cost so far, as the agent last said it (usage_update), to tell a turn's. */
   #cost: { amount: number; currency: string } | undefined;
   #costBefore = 0;
-  /** Text items are split by tool calls, as the agent's reply goes on after each. */
+  /** Latest context-window fullness reported by `usage_update` (`used` / `size`). */
+  #context: ChatUsage["context"];
+  /** Text items are split per turn and by tool calls, so no two turns or segments share an item id. */
   #segment = 0;
-  /** Messages sent, for the to-do list's item: one a turn. */
+  /** Messages sent, for turn-scoped tool and to-do item ids. */
   #sends = 0;
-  #tools = new Map<string, { title: string; step: ChatStep }>();
+  #tools = new Map<string, ToolDetails>();
+  /** Settled tool descriptors kept for the active turn so duplicate/sparse terminal updates never lose metadata or split text. */
+  #finishedTools = new Map<string, ToolDetails>();
+  /** Last emitted running tool signature per id, to avoid writing identical duplicate running updates. */
+  #toolSnapshots = new Map<string, string>();
+  /** Whether `#open` fell back from a requested `resume` to a brand-new session. */
+  #resumeLost = false;
   /** The process quit or never ran: the chat is told by `exited`. */
   #gone = false;
+  /** Skills copied into `start.skills.staging` once before opening the session. */
+  #stagedSkills: string[] | undefined;
 
-  constructor(child: ChildProcess, spec: AgentSpec, start: StartOptions, sink: DriverSink, listing = false) {
+  constructor(child: ChildProcess, program: string, spec: AgentSpec, start: StartOptions, sink: DriverSink, listing = false) {
     this.#spec = spec;
     this.#start = start;
     this.#sink = sink;
+    this.#permission = start.permission ?? DEFAULT_CHAT_PERMISSION;
+    this.#commandsReady = new Promise((resolve) => {
+      this.#resolveCommands = resolve;
+    });
     this.#process = new AgentProcess(child, {
       title: spec.title,
-      notRun: (cause) => `Could not run ${spec.title}: ${cause.message}.${spec.install ? ` Install it with \`${spec.install.command}\`.` : ""}`,
+      notRun: (cause) => couldNotRun(spec.title, program, cause, spec.install, agentSetting(spec.id)),
       record: (record) => this.#handle(record),
       // The chat ends a turn the process quit in, with what it said.
       exited: (why) => {
         this.#gone = true;
+        this.#resolveCommands?.();
         sink.exited(why);
       },
     });
@@ -136,17 +238,40 @@ class AcpSession {
   }
 
   async #open(listing: boolean): Promise<void> {
-    const init = await this.#request("initialize", { protocolVersion: PROTOCOL_VERSION, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false }, clientInfo: { name: "ohmygame", title: "OhMyGame", version: "1" } });
+    const init = await this.#request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, elicitation: { form: {} } },
+      clientInfo: { name: "ohmygame", title: "OhMyGame", version: "1" },
+    });
     this.#capabilities = init.agentCapabilities ?? {};
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
-    const params = { cwd: this.#start.cwd, mcpServers: listing ? [] : this.#mcpServers(), ...(sessions.additionalDirectories && this.#skillsFolder() ? { additionalDirectories: [this.#skillsFolder()] } : {}) };
+    const skillsDir = sessions.additionalDirectories && this.#stageSkillsOnce().length ? this.#start.skills!.staging : undefined;
+    const params = { cwd: this.#start.cwd, mcpServers: listing ? [] : this.#mcpServers(), ...(skillsDir ? { additionalDirectories: [skillsDir] } : {}) };
     const resume = this.#start.resume;
     let opened: Message | undefined;
-    if (resume && sessions.resume) opened = await this.#request("session/resume", { sessionId: resume, ...params }).catch(() => undefined);
-    else if (resume && this.#capabilities.loadSession) {
+    if (resume && sessions.resume) {
+      opened = await this.#request("session/resume", { sessionId: resume, ...params }).catch((cause) => {
+        if (!isRecoverableSessionError(cause)) throw cause;
+        return undefined;
+      });
+    }
+    if (!opened && resume && this.#capabilities.loadSession) {
       this.#loading = true;
-      opened = await this.#request("session/load", { sessionId: resume, ...params }).catch(() => undefined);
-      this.#loading = false;
+      try {
+        opened = await this.#request("session/load", { sessionId: resume, ...params }).catch((cause) => {
+          if (!isRecoverableSessionError(cause)) throw cause;
+          // Drop any partial state emitted during a failed replay before falling back to a fresh session.
+          this.#config = [];
+          this.#modes = undefined;
+          this.#models = undefined;
+          this.#cost = undefined;
+          this.#context = undefined;
+          this.#commands = undefined;
+          return undefined;
+        });
+      } finally {
+        this.#loading = false;
+      }
     }
     if (opened) this.#session = resume;
     else {
@@ -154,8 +279,12 @@ class AcpSession {
       if (typeof opened.sessionId !== "string" || !opened.sessionId) throw new Error(`${this.#spec.title} made no session.`);
       this.#session = opened.sessionId;
       this.#fresh = true;
+      this.#resumeLost = Boolean(resume);
     }
     this.#setConfig(opened.configOptions);
+    this.#syncThought();
+    this.#setModes(opened.modes);
+    this.#setModels(opened.models);
     if (!listing) this.#sink.session(this.#session!);
   }
 
@@ -171,16 +300,18 @@ class AcpSession {
     ];
   }
 
-  /** The chat's Skills, copied to a folder of the engine's the agent is told about (and may read, when it takes more folders). */
-  #skillsFolder(): string | undefined {
+  /** Copies the chat's Skills into `staging` once so both `additionalDirectories` and `#instructions` see an existing folder. */
+  #stageSkillsOnce(): string[] {
+    if (this.#stagedSkills !== undefined) return this.#stagedSkills;
     const skills = this.#start.skills;
-    return skills?.folders.length ? skills.staging : undefined;
+    this.#stagedSkills = skills?.folders.length ? stageSkills(skills.folders, skills.staging) : [];
+    return this.#stagedSkills;
   }
 
   /** What the agent is told once, with the first message of a new session. */
   #instructions(): string {
     const skills = this.#start.skills;
-    const staged = skills?.folders.length ? stageSkills(skills.folders, skills.staging) : [];
+    const staged = this.#stageSkillsOnce();
     const listedSkills = staged.flatMap((name) => {
       const folder = path.join(skills!.staging, name);
       const skill = readSkill(folder);
@@ -202,104 +333,315 @@ class AcpSession {
   }
 
   #option(category: string): ConfigOption | undefined {
-    return this.#config.find((option) => option.category === category);
+    return this.#config.find((option) => option.category === category) ?? this.#config.find((option) => option.id === category);
   }
 
-  /** The models in the session's model option; each takes the levels of its thought-level option. */
+  #currentModel(): string | undefined {
+    return this.#option("model")?.currentValue ?? this.#models?.currentModelId ?? this.#start.model;
+  }
+
+  /** Syncs `#ownThought` and drops any persisted `#effort` that the current model's `thought_level` option no longer offers (#1249). */
+  #syncThought(): void {
+    const thought = this.#option("thought_level");
+    const valid = (value: string | undefined) => Boolean(value && thought?.options.some((each) => each.value === value));
+    this.#ownThought = valid(thought?.currentValue) ? thought!.currentValue : undefined;
+    if (this.#effort && !valid(this.#effort)) this.#effort = undefined;
+  }
+
+  /** Slash commands reported by this session once `available_commands_update` arrives. */
+  async commands(): Promise<ChatCommand[] | undefined> {
+    if (this.#commands) return this.#commands;
+    if (this.#gone) return undefined;
+    await this.ready.catch(() => {});
+    if (!this.#commands && !this.#gone && this.#session) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        this.#commandsReady,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 500);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    return this.#commands;
+  }
+
+  /** The models in the session's model option (or legacy `models` field); each takes only the thinking levels it supports (#1249). */
   models(): ChatModel[] {
     const model = this.#option("model");
-    const levels = this.#option("thought_level")?.options.map((option) => option.value) ?? [];
-    return (model?.options ?? []).map((option) => ({ id: option.value, title: option.name, ...(option.description ? { description: option.description } : {}), ...(option.value === model?.currentValue ? { default: true } : {}), ...(levels.length > 1 ? { efforts: levels } : {}) }));
+    const thought = this.#option("thought_level");
+    const rawLevels = thought?.options.map((option) => option.value) ?? [];
+    const byModel = model?.options.length ? levelsByModel(model.options, rawLevels, this.#models?.availableModels) : undefined;
+    const list = model?.options.length
+      ? model.options.map((option) => ({ id: option.value, title: option.name, ...(option.description ? { description: option.description } : {}), default: option.value === model.currentValue }))
+      : (this.#models?.availableModels ?? []).map((entry) => ({
+          id: entry.id,
+          title: entry.name,
+          ...(entry.description ? { description: entry.description } : {}),
+          default: entry.id === this.#models?.currentModelId,
+        }));
+    return list.map(({ id, title, description, default: isDefault }) => {
+      const { efforts } = effortsOf(byModel?.get(id) ?? rawLevels);
+      const own = efforts && thought?.currentValue && efforts.includes(thought.currentValue) ? thought.currentValue : undefined;
+      return {
+        id,
+        title,
+        ...(description ? { description } : {}),
+        ...(isDefault ? { default: true } : {}),
+        ...(efforts ? { efforts, ...(own ? { defaultEffort: own } : {}) } : {}),
+      };
+    });
   }
 
-  /** Sets a session option to `value` unless it already is: the agent answers with every option as it now is. */
-  async #choose(category: string, value: string | undefined): Promise<void> {
+  #setModels(raw: unknown): void {
+    if (!raw || typeof raw !== "object") return;
+    const models = raw as Message;
+    const list = Array.isArray(models.availableModels)
+      ? models.availableModels.flatMap((entry: Message) => {
+          const id = typeof entry?.modelId === "string" && entry.modelId ? entry.modelId : typeof entry?.id === "string" && entry.id ? entry.id : undefined;
+          if (!id) return [];
+          const name = typeof entry?.name === "string" && entry.name ? entry.name : id;
+          return [{ id, name, ...(typeof entry?.description === "string" && entry.description ? { description: entry.description } : {}) }];
+        })
+      : [];
+    if (!list.length) return;
+    this.#models = { ...(typeof models.currentModelId === "string" ? { currentModelId: models.currentModelId } : {}), availableModels: list };
+  }
+
+  #setModes(raw: unknown): void {
+    if (!raw || typeof raw !== "object") return;
+    const modes = raw as Message;
+    const list = Array.isArray(modes.availableModes)
+      ? modes.availableModes.flatMap((entry: Message) => (typeof entry?.id === "string" && entry.id ? [{ id: entry.id, ...(typeof entry.name === "string" ? { name: entry.name } : {}) }] : []))
+      : [];
+    if (!list.length) return;
+    this.#modes = { ...(typeof modes.currentModeId === "string" ? { currentModeId: modes.currentModeId } : {}), availableModes: list };
+  }
+
+  /** Picks the best native ACP mode id for OhMyGame's permission or plan mode. */
+  #resolveNativeMode(target: ChatPermissionMode | "plan"): { via: "config" | "modes"; id: string; current?: string } | undefined {
+    const candidates: Record<ChatPermissionMode | "plan", string[]> = {
+      plan: ["plan"],
+      ask: ["default", "ask", "manual"],
+      "accept-edits": ["accept-edits", "acceptedits", "accept_edits", "code", "build", "default"],
+      auto: ["auto", "build", "accept-edits", "default"],
+      bypass: ["bypass", "bypasspermissions", "yolo", "auto", "build", "default"],
+    };
+    const match = (values: { id: string; name?: string }[]) => {
+      const wants = candidates[target];
+      for (const want of wants) {
+        const hit = values.find((item) => item.id.toLowerCase() === want || item.name?.toLowerCase() === want);
+        if (hit) return hit.id;
+      }
+      if (target === "plan") {
+        const fuzzy = values.find((item) => /\bplan\b/i.test(item.id) || /\bplan\b/i.test(item.name ?? ""));
+        if (fuzzy) return fuzzy.id;
+      }
+      return undefined;
+    };
+    const option = this.#option("mode");
+    if (option?.options.length) {
+      const id = match(option.options.map((each) => ({ id: each.value, name: each.name })));
+      if (id) return { via: "config", id, ...(option.currentValue !== undefined ? { current: option.currentValue } : {}) };
+    }
+    if (this.#modes?.availableModes.length) {
+      const id = match(this.#modes.availableModes);
+      if (id) return { via: "modes", id, ...(this.#modes.currentModeId !== undefined ? { current: this.#modes.currentModeId } : {}) };
+    }
+    return undefined;
+  }
+
+  /** Applies the target native ACP mode (plan or permission mode); returns true when a native mode matched. */
+  async #applyMode(target: ChatPermissionMode | "plan"): Promise<boolean> {
+    const resolved = this.#resolveNativeMode(target);
+    if (!resolved) return false;
+    if (resolved.current === resolved.id) return true;
+    if (resolved.via === "config") {
+      await this.#choose("mode", resolved.id);
+    } else if (this.#session) {
+      await this.#request("session/set_mode", { sessionId: this.#session, modeId: resolved.id });
+      if (this.#modes) this.#modes.currentModeId = resolved.id;
+    }
+    return true;
+  }
+
+  setPermission(mode: ChatPermissionMode): void {
+    this.#permission = mode;
+    if (!this.#planning && this.#session) void this.#applyMode(mode).catch(() => {});
+  }
+
+  /** Sets a session option to `value` unless it already is (`force` confirms an unchanged default). Returns whether it sent a request. */
+  async #choose(category: string, value: string | undefined, force = false): Promise<boolean> {
     const option = this.#option(category);
-    if (!value || !option || option.currentValue === value || !option.options.some((each) => each.value === value)) return;
-    const answer = await this.#request("session/set_config_option", { sessionId: this.#session, configId: option.id, value });
+    if (!option || (category === "model" && !option.options.length && this.#models)) {
+      if (category !== "model" || !this.#models || !this.#session) return false;
+      const valid = (candidate: string | undefined) => Boolean(candidate && this.#models!.availableModels.some((each) => each.id === candidate));
+      const chosen = valid(value) ? value : force && valid(this.#models.currentModelId) ? this.#models.currentModelId : undefined;
+      if (!chosen || (!force && this.#models.currentModelId === chosen)) return false;
+      await this.#request("session/set_model", { sessionId: this.#session, modelId: chosen });
+      this.#models.currentModelId = chosen;
+      return true;
+    }
+    const valid = (candidate: string | undefined) => Boolean(candidate && option.options.some((each) => each.value === candidate));
+    const chosen = valid(value) ? value : force && valid(option.currentValue) ? option.currentValue : undefined;
+    if (!chosen || (!force && option.currentValue === chosen)) return false;
+    const answer = await this.#request("session/set_config_option", { sessionId: this.#session, configId: option.id, value: chosen });
     if (Array.isArray(answer.configOptions)) this.#setConfig(answer.configOptions);
-    else option.currentValue = value;
+    else option.currentValue = chosen;
+    return true;
   }
 
   send(message: UserMessage): void {
     this.#busy = true;
     this.#stopped = false;
     this.#sends++;
+    this.#segment++;
+    this.#tools.clear();
+    this.#finishedTools.clear();
+    this.#toolSnapshots.clear();
+    if (message.permission) this.#permission = message.permission;
     void (async () => {
       try {
         await this.ready;
-        await this.#choose("model", message.model);
-        await this.#choose("thought_level", message.effort);
-        const ownPlan = await this.#planMode(Boolean(message.plan));
+        if (await this.#choose("model", message.model)) {
+          this.#modelConfirmed = true;
+          this.#syncThought();
+        }
+        const thought = this.#option("thought_level");
+        const validEffort = message.effort && thought?.options.some((each) => each.value === message.effort) ? message.effort : undefined;
+        const targetThought = validEffort ?? (this.#effort !== undefined ? this.#ownThought : undefined);
+        if (targetThought !== undefined) await this.#choose("thought_level", targetThought);
+        this.#effort = validEffort;
+        const ownPlan = message.plan ? await this.#applyMode("plan") : (await this.#applyMode(this.#permission), false);
         this.#planning = Boolean(message.plan);
         this.#planned = "";
+        this.#planFile = undefined;
         this.#costBefore = this.#cost?.amount ?? 0;
-        const prompt = await this.#prompt(message, this.#planning && !ownPlan);
+        const control = isSlashControlCommand(message.text);
+        const prompt = await this.#prompt(message, this.#planning && !ownPlan, control);
         // Stopped while the agent was starting or taking the settings: the message never goes.
         if (this.#stopped) {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
         }
-        const answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
+        let answer: Message;
+        try {
+          answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
+        } catch (cause) {
+          // compat: since 0.0.0-beta.6, remove from 0.0.0-beta.8 and 2027-01-10. Some ACP servers (e.g. agy 1.5.28)
+          // advertise a default model in configOptions without binding it until session/set_config_option runs.
+          if (this.#modelConfirmed || this.#stopped || !/model not specified/i.test(cause instanceof Error ? cause.message : String(cause)) || !(await this.#choose("model", message.model, true))) throw cause;
+          this.#modelConfirmed = true;
+          this.#syncThought();
+          const retryOption = this.#option("thought_level");
+          const retryValid = message.effort && retryOption?.options.some((each) => each.value === message.effort) ? message.effort : undefined;
+          const retryThought = retryValid ?? this.#ownThought;
+          if (retryThought !== undefined) await this.#choose("thought_level", retryThought);
+          this.#effort = retryValid;
+          await this.#applyMode(message.plan ? "plan" : this.#permission);
+          if (this.#stopped) {
+            this.#busy = false;
+            return this.#sink.ended({ stopped: true });
+          }
+          answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
+        }
+        this.#fresh = false;
+        if (!control) this.#resumeLost = false;
+        this.#modelConfirmed = true;
         this.#busy = false;
         const reason = answer.stopReason;
-        if (reason === "cancelled" || this.#stopped) return this.#sink.ended({ stopped: true });
-        if (this.#planning) this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, this.#planned);
-        if (reason === "refusal") return this.#sink.ended({ error: `${this.#spec.title} refused to go on.` });
-        if (reason === "max_tokens" || reason === "max_turn_requests") return this.#sink.ended({ error: `${this.#spec.title} stopped: it reached its limit for one turn.` });
         const usage = this.#usage(answer.usage);
-        this.#sink.ended(usage ? { usage } : {});
+        const withUsage = usage ? { usage } : {};
+        if (reason === "cancelled" || this.#stopped) return this.#sink.ended({ stopped: true, ...withUsage });
+        if (this.#planning) {
+          const planText = resolveAcpPlanText(this.#planned, this.#planFile, this.#start.cwd);
+          this.#sink.plan?.(`${this.#prefix}-plan-${this.#segment}`, planText);
+        }
+        if (reason === "refusal") {
+          return this.#sink.ended({
+            error: `${this.#spec.title} refused to go on.`,
+            diagnostics: {
+              provider: this.#spec.id,
+              ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+              code: reason,
+            },
+            ...withUsage,
+          });
+        }
+        if (reason === "max_tokens" || reason === "max_turn_requests") {
+          return this.#sink.ended({
+            error: `${this.#spec.title} stopped: it reached its limit for one turn.`,
+            diagnostics: {
+              provider: this.#spec.id,
+              ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+              code: reason,
+            },
+            ...withUsage,
+          });
+        }
+        this.#sink.ended(withUsage);
       } catch (cause) {
         this.#busy = false;
         if (this.#gone) return;
         if (this.#stopped) return this.#sink.ended({ stopped: true });
-        const error = cause as Error & { code?: number };
-        const signIn = this.#spec.install?.signIn;
-        if (error.code === AUTH_REQUIRED || /auth|sign.?in|log.?in|api key/i.test(error.message))
-          return this.#sink.ended({ error: `${this.#spec.title} isn't signed in${signIn ? `: run \`${signIn}\` in a terminal, then send the message again` : ""}. (${error.message})`, signedOut: true });
-        this.#sink.ended({ error: `${this.#spec.title} couldn't take the message: ${error.message}` });
+        const error = cause as Error & { code?: number; data?: unknown };
+        const detail =
+          typeof error.data === "string"
+            ? error.data
+            : error.data && typeof error.data === "object"
+              ? JSON.stringify(error.data)
+              : error.message;
+        const diagnostics = {
+          provider: this.#spec.id,
+          ...(this.#currentModel() ? { model: this.#currentModel() } : {}),
+          ...(error.code !== undefined ? { code: String(error.code) } : {}),
+          ...(detail ? { detail } : {}),
+        };
+        const failedOpen = !this.#session;
+        if (isAuthError(error)) {
+          this.#sink.ended({
+            error: formatAuthError(this.#spec, error.message, "send"),
+            signedOut: true,
+            diagnostics,
+          });
+        } else {
+          this.#sink.ended({ error: `${this.#spec.title} couldn't take the message: ${error.message}`, diagnostics });
+        }
+        // Tear down an unusable process whose `#open()` failed while staying alive so the next retry starts fresh.
+        if (failedOpen && !this.#gone) void this.close();
       }
     })();
-  }
-
-  /**
-   * Into the agent's own plan mode for a plan-mode turn, and back to the mode it had for the next turn. True when the
-   * agent has one (a mode option with a value called plan); else the turn is told, and refused what changes things.
-   */
-  async #planMode(plan: boolean): Promise<boolean> {
-    const mode = this.#option("mode");
-    const own = mode?.options.find((option) => /^plan$/i.test(option.value) || /^plan$/i.test(option.name));
-    if (!mode || !own) return false;
-    if (plan && mode.currentValue !== own.value) {
-      this.#modeBefore = mode.currentValue;
-      await this.#choose("mode", own.value);
-    } else if (!plan && this.#modeBefore !== undefined) {
-      const before = this.#modeBefore;
-      this.#modeBefore = undefined;
-      await this.#choose("mode", before);
-    }
-    return true;
   }
 
   /** What a turn spent: its tokens, as the agent's answer says them (an ACP draft), and its share of the session's cost. */
   #usage(raw: unknown): ChatUsage | undefined {
     const usage = (raw ?? {}) as Message;
     const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0);
-    const cost = this.#cost?.currency === "USD" ? this.#cost.amount - this.#costBefore : undefined;
-    if (typeof usage.inputTokens !== "number" && cost === undefined) return undefined;
+    const cost = this.#cost?.currency === "USD" ? Math.round((this.#cost.amount - this.#costBefore) * 1e6) / 1e6 : undefined;
+    if (typeof usage.inputTokens !== "number" && cost === undefined && !this.#context) return undefined;
     const cacheRead = count(usage.cachedReadTokens);
-    return { input: Math.max(0, count(usage.inputTokens) - cacheRead), cacheRead, cacheWrite: count(usage.cachedWriteTokens), output: count(usage.outputTokens), ...(cost !== undefined && cost > 0 ? { costUsd: cost } : {}) };
+    return {
+      input: Math.max(0, count(usage.inputTokens) - cacheRead),
+      cacheRead,
+      cacheWrite: count(usage.cachedWriteTokens),
+      output: count(usage.outputTokens),
+      ...(cost !== undefined && cost > 0 ? { costUsd: cost } : {}),
+      ...(this.#context ? { context: this.#context } : {}),
+    };
   }
 
-  async #prompt(message: UserMessage, planOnly: boolean): Promise<Message[]> {
+  async #prompt(message: UserMessage, planOnly: boolean, control = false): Promise<Message[]> {
     const blocks: Message[] = [];
-    if (this.#fresh) {
-      this.#fresh = false;
-      blocks.push({ type: "text", text: this.#instructions() });
-    }
+    if (this.#fresh) blocks.push({ type: "text", text: this.#instructions() });
+    const handoff = !control && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
     const images = this.#capabilities.promptCapabilities?.image === true;
-    blocks.push({ type: "text", text: (planOnly ? PLAN_ONLY : "") + message.text + attachedNote(message, this.#start.cwd) });
-    if (images) for (const file of message.images) blocks.push({ type: "image", mimeType: imageType(file), data: (await readFile(file)).toString("base64") });
+    blocks.push({ type: "text", text: (planOnly ? PLAN_ONLY : "") + message.text + attachedNote(message, this.#start.cwd) + handoff });
+    if (images) {
+      for (const file of message.images) {
+        const bytes = await readFile(file);
+        blocks.push({ type: "image", mimeType: imageType(file, bytes), data: bytes.toString("base64") });
+      }
+    }
     return blocks;
   }
 
@@ -312,9 +654,9 @@ class AcpSession {
   /** Removes a session made only to list what the agent offers, when the agent can. */
   async discard(): Promise<void> {
     const sessions: Message = this.#capabilities.sessionCapabilities ?? {};
-    if (!this.#session) return;
-    if (sessions.delete) await this.#request("session/delete", { sessionId: this.#session }).catch(() => {});
-    else if (sessions.close) await this.#request("session/close", { sessionId: this.#session }).catch(() => {});
+    if (!this.#session || this.#gone) return;
+    if (sessions.delete) await this.#request("session/delete", { sessionId: this.#session }, DISCARD_TIMEOUT_MS).catch(() => {});
+    else if (sessions.close) await this.#request("session/close", { sessionId: this.#session }, DISCARD_TIMEOUT_MS).catch(() => {});
   }
 
   close(): Promise<void> {
@@ -332,30 +674,63 @@ class AcpSession {
   }
 
   #handle(record: Message): void {
-    if (record.method !== undefined && record.id !== undefined) return void this.#answer(record);
+    const hasId = record.id !== undefined && record.id !== null;
+    if (record.method !== undefined && hasId) return void this.#answer(record);
     if (record.method === "session/update") return this.#update(record.params ?? {});
-    if (record.id === undefined) return;
-    this.#process.settle(record.id, record.error ? Object.assign(new Error(String(record.error.message ?? "failed")), { code: record.error.code }) : undefined, record.result);
+    if (!hasId) return;
+    this.#process.settle(
+      record.id,
+      record.error
+        ? Object.assign(new Error(String(record.error.message ?? "failed")), {
+            ...(record.error.code !== undefined ? { code: record.error.code } : {}),
+            ...(record.error.data !== undefined ? { data: record.error.data } : {}),
+          })
+        : undefined,
+      record.result,
+    );
   }
 
-  /** The agent asks: only for permission, since this client offers no files, terminals or forms of its own. */
+  /** The agent asks: permission requests (`session/request_permission`) or structured form questions (`elicitation/create`). */
   async #answer(record: Message): Promise<void> {
     const reply = (result: Message) => this.#process.write({ jsonrpc: "2.0", id: record.id, result });
+    if (record.method === "elicitation/create") {
+      if (!this.#busy || this.#stopped) return reply({ action: "cancel" });
+      const params: Message = record.params ?? {};
+      const parsed = params.mode !== "url" && (params.mode === "form" || params.requestedSchema) ? acpElicitationQuestions(params.requestedSchema) : undefined;
+      if (!parsed) return reply({ action: "decline" });
+      let answers: ChatQuestionAnswers | undefined;
+      try {
+        answers = await this.#sink.questions(parsed.questions);
+      } catch {
+        answers = undefined;
+      }
+      if (this.#stopped || !answers) return reply({ action: "cancel" });
+      return reply({ action: "accept", content: parsed.encode(answers) });
+    }
     if (record.method !== "session/request_permission") return this.#process.write({ jsonrpc: "2.0", id: record.id, error: { code: -32601, message: `OhMyGame doesn't offer ${record.method}` } });
     const params: Message = record.params ?? {};
     const options: Message[] = Array.isArray(params.options) ? params.options : [];
     const pick = (...kinds: string[]) => kinds.map((kind) => options.find((option) => option.kind === kind)).find(Boolean);
     const select = (option: Message | undefined) => reply(option ? { outcome: { outcome: "selected", optionId: option.optionId } } : { outcome: { outcome: "cancelled" } });
-    const allow = pick("allow_once", "allow_always");
+    const allowOnce = pick("allow_once", "allow_always");
+    const allowAlways = pick("allow_always", "allow_once");
     if (!this.#busy || this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     const call: Message = params.toolCall ?? {};
-    const { title, step } = describe(call, this.#start.cwd);
+    const sameSession = Boolean(this.#session) && params.sessionId === this.#session;
+    const known = sameSession && typeof call.toolCallId === "string" ? this.#tools.get(`${this.#prefix}-${this.#sends}-tool-${call.toolCallId}`) : undefined;
+    const merged = mergeTool(known, call);
+    const { title, step } = describe(merged, this.#start.cwd, this.#start.ohmygameTools?.());
+    const kind = String(merged.kind ?? call.kind ?? "");
     // A plan changes nothing.
-    if (this.#planning && CHANGES.has(String(call.kind))) return select(pick("reject_once", "reject_always"));
-    // OhMyGame's own tools ask the person themselves about anything that spends or publishes.
-    if (step.action === "mcp" && step.server === "ohmygame") return select(allow);
-    // The key: the kind (edit, delete, move… apart) and all of the tool's input; none without its input.
-    const key = call.rawInput && typeof call.rawInput === "object" ? `acp\0${call.kind ?? ""}\0${JSON.stringify(call.rawInput)}` : undefined;
+    const mutates = CHANGES.has(kind) || step.action === "edit" || step.action === "write" || step.action === "command";
+    if (this.#planning && mutates) return select(pick("reject_once", "reject_always"));
+    // OhMyGame's own MCP tools gate paid/public actions themselves in Chats.ask. Use allowOnce so automatic bypasses never stick.
+    if ((step.action === "mcp" && step.server === "ohmygame") || isOhMyGameMcpTool(nonEmpty(merged.title), nonEmpty(merged.name), merged.command, this.#start.ohmygameTools?.())) {
+      return select(allowOnce);
+    }
+    // Full-access mode skips agent prompts without leaving sticky server-side allow_always rules if switched back to Ask later.
+    if (!this.#planning && this.#permission === "bypass") return select(allowOnce);
+    const key = acpPermissionKey(this.#spec.id, kind, merged, this.#start.cwd, sameSession, step.action);
     let answer: ChatAnswer;
     try {
       answer = await this.#sink.confirm({ title, always: Boolean(key), ...(key ? { key } : {}), step });
@@ -364,8 +739,8 @@ class AcpSession {
     }
     if (this.#stopped) return reply({ outcome: { outcome: "cancelled" } });
     if (answer === "no") return select(pick("reject_once", "reject_always"));
-    // "Always" is the chat's to keep (`Chats.ask`): the agent is told yes for this once.
-    select(allow);
+    // Delegate "always" directly to the ACP server's native allow_always option when offered.
+    select(answer === "always" ? allowAlways : allowOnce);
   }
 
   #update(params: Message): void {
@@ -373,14 +748,25 @@ class AcpSession {
     if (params.sessionId !== this.#session && this.#session) return;
     switch (update.sessionUpdate) {
       case "config_option_update":
-        return this.#setConfig(update.configOptions);
+        if (Array.isArray(update.configOptions)) {
+          this.#setConfig(update.configOptions);
+          this.#syncThought();
+        }
+        return;
+      case "current_mode_update":
+        if (this.#modes && typeof update.currentModeId === "string") this.#modes.currentModeId = update.currentModeId;
+        return;
       case "usage_update":
         if (typeof update.cost?.amount === "number" && typeof update.cost.currency === "string") this.#cost = { amount: update.cost.amount, currency: update.cost.currency };
+        if (typeof update.used === "number" && Number.isFinite(update.used) && typeof update.size === "number" && Number.isFinite(update.size) && update.size > 0) {
+          this.#context = { used: Math.max(0, update.used), window: update.size };
+        }
         return;
       case "available_commands_update":
-        this.commands = (Array.isArray(update.availableCommands) ? update.availableCommands : []).flatMap((command: Message): ChatCommand[] =>
+        this.#commands = (Array.isArray(update.availableCommands) ? update.availableCommands : []).flatMap((command: Message): ChatCommand[] =>
           typeof command?.name === "string" && command.name ? [{ name: command.name, ...(typeof command.description === "string" && command.description ? { description: command.description } : {}), ...(typeof command.input?.hint === "string" && command.input.hint ? { argument: command.input.hint } : {}) }] : [],
         );
+        this.#resolveCommands?.();
         return;
     }
     if (this.#loading || !this.#busy) return;
@@ -396,29 +782,445 @@ class AcpSession {
       case "tool_call":
       case "tool_call_update": {
         if (typeof update.toolCallId !== "string") return;
-        const id = `${this.#prefix}-tool-${update.toolCallId}`;
-        const known = this.#tools.get(id);
-        const described = update.title || update.kind || !known ? describe({ ...update, title: update.title ?? known?.title }, this.#start.cwd) : known;
-        this.#tools.set(id, described);
-        // The reply goes on in an item of its own after the tool.
-        if (!known) this.#segment++;
+        const id = `${this.#prefix}-${this.#sends}-tool-${update.toolCallId}`;
+        const activeKnown = this.#tools.get(id);
+        const finishedKnown = !activeKnown ? this.#finishedTools.get(id) : undefined;
+        const known = activeKnown ?? finishedKnown;
+        const details = mergeTool(known, update);
+        // Structured questions shown via `elicitation/create` are already rendered as a Questions card.
+        if (isQuestionTool(details)) return;
+        // Internal checklist tools duplicate ACP `plan` updates (which drive the TodoProgress bar).
+        if (isTodoTool(details)) return;
+        const described = describe(details, this.#start.cwd, this.#start.ohmygameTools?.());
         const status = update.status === "completed" ? "done" : update.status === "failed" ? "failed" : "running";
-        this.#sink.tool(id, described.title, status, status === "running" ? undefined : outputOf(update.content), described.step);
+        // Ignore a late running tick for an already-settled tool call.
+        if (finishedKnown && status === "running") return;
+        if (status === "done" && this.#planning && details.path && /\.md$/i.test(details.path) && (described.step.action === "write" || described.step.action === "edit")) {
+          this.#planFile = details.path;
+        }
+        if (status === "running") {
+          this.#tools.set(id, details);
+          const snap = JSON.stringify([described.title, described.step]);
+          if (this.#toolSnapshots.get(id) !== snap) {
+            this.#toolSnapshots.set(id, snap);
+            // Only start a new text segment when introducing a new tool call; updating or completing a known tool must not split streaming text.
+            if (!known) this.#segment++;
+            this.#sink.tool(id, described.title, status, undefined, described.step);
+          }
+          if (described.step.action === "helper" && described.step.helper?.mode === "tracked") {
+            const liveText = oneLine(nonEmpty(update.title) ?? outputOf(update.content));
+            this.#sink.helperProgress?.(id, {
+              state: "running",
+              ...(liveText ? { activityTitle: liveText } : {}),
+              lastActivityAt: new Date().toISOString(),
+            });
+          }
+          return;
+        }
+        this.#tools.delete(id);
+        this.#toolSnapshots.delete(id);
+        this.#finishedTools.set(id, details);
+        if (described.step.action === "helper") this.#sink.helperProgress?.(id, null);
+        // Only start a new text segment when introducing a new tool call; updating or completing a known tool must not split streaming text.
+        if (!known) this.#segment++;
+        const finalStep: ChatStep =
+          described.step.action === "helper" && described.step.helper?.mode === "tracked"
+            ? { ...described.step, helper: { ...described.step.helper, outcome: status === "failed" ? "failed" : "completed", finishedAt: new Date().toISOString() } }
+            : described.step;
+        this.#sink.tool(id, described.title, status, outputOf(update.content), finalStep);
         return;
       }
     }
   }
 }
 
+const nonEmpty = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined);
+const oneLine = (text: string | undefined): string | undefined => text?.replace(/\\\n/g, " ").replace(/\s+/g, " ").trim().slice(0, 300) || undefined;
+
+function inputString(rawInput: unknown, keys: readonly string[]): string | undefined {
+  const input = rawInput && typeof rawInput === "object" ? (rawInput as Message) : undefined;
+  if (!input) return undefined;
+  for (const key of keys) {
+    const raw = input[key];
+    const text = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.filter((each): each is string => typeof each === "string").join(" ") : undefined;
+    if (text?.trim()) return text;
+  }
+  return undefined;
+}
+
+/** Reads an explicit display tool name from ACP `_meta` (top-level or 1-level vendor namespace such as `opencode`, `claudeCode`, `antigravity`). */
+function metaToolName(meta: unknown): string | undefined {
+  const bag = meta && typeof meta === "object" && !Array.isArray(meta) ? (meta as Message) : undefined;
+  if (!bag) return undefined;
+  const direct = nonEmpty(bag.toolName) ?? nonEmpty(bag.tool_name) ?? nonEmpty(bag.tool);
+  if (direct) return direct;
+  for (const value of Object.values(bag)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const nested = value as Message;
+    const found = nonEmpty(nested.toolName) ?? nonEmpty(nested.tool_name) ?? nonEmpty(nested.tool);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Merges a `tool_call` or partial `tool_call_update` without wiping previously seen fields on empty payloads. */
+function mergeTool(known: ToolDetails | undefined, call: Message): ToolDetails {
+  const locationPath = Array.isArray(call.locations) ? nonEmpty(call.locations[0]?.path) : undefined;
+  const incomingRaw = call.rawInput && typeof call.rawInput === "object" && !Array.isArray(call.rawInput) ? (call.rawInput as Message) : undefined;
+  const rawInput =
+    incomingRaw && Object.keys(incomingRaw).length > 0
+      ? known?.rawInput
+        ? { ...known.rawInput, ...incomingRaw }
+        : incomingRaw
+      : known?.rawInput;
+  const rawCommand = inputString(call.rawInput, ["command", "cmd", "commandLine", "CommandLine"]);
+  return {
+    title: nonEmpty(call.title)?.slice(0, 300) ?? known?.title,
+    name: nonEmpty(call.name) ?? nonEmpty(call.toolName) ?? known?.name,
+    metaName: metaToolName(call._meta) ?? known?.metaName,
+    kind: nonEmpty(call.kind) ?? known?.kind,
+    command: oneLine(rawCommand) ?? known?.command,
+    rawCommand: rawCommand ?? known?.rawCommand,
+    path: locationPath ?? nonEmpty(inputString(call.rawInput, ["path", "Path", "file_path", "filePath", "notebook_path", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath", "dir_path", "directory", "file", "filename"])) ?? known?.path,
+    query: oneLine(inputString(call.rawInput, ["pattern", "query", "Query", "searchTerm", "SearchTerm"])) ?? known?.query,
+    url: nonEmpty(inputString(call.rawInput, ["url", "Url", "TargetUrl", "uri"])) ?? known?.url,
+    rawInput,
+  };
+}
+
+const normalizeToolName = (value: string | undefined) => value?.trim().toLowerCase().replace(/[\s-]+/g, "_");
+
+const QUESTION_TOOL_NAMES = new Set(["ask_question", "ask_questions", "ask_user_question", "askuserquestion", "question"]);
+
+/** Question tools whose interactive card is already rendered via `elicitation/create`. */
+function isQuestionTool(call: ToolDetails): boolean {
+  if (call.kind && call.kind !== "other") return false;
+  return QUESTION_TOOL_NAMES.has(normalizeToolName(nonEmpty(call.name) ?? nonEmpty(call.metaName)) ?? "");
+}
+
+const TODO_TOOL_NAMES = new Set(["update_steps", "todo_write", "todowrite", "update_plan", "task_create", "task_update", "task_list", "task_get"]);
+
+/** Internal checklist/plan bookkeeping calls that duplicate ACP `plan` updates and shouldn't clutter the step list. */
+function isTodoTool(call: ToolDetails): boolean {
+  if (call.kind && call.kind !== "other" && call.kind !== "plan") return false;
+  return (
+    TODO_TOOL_NAMES.has(normalizeToolName(nonEmpty(call.name) ?? nonEmpty(call.metaName)) ?? "") ||
+    TODO_TOOL_NAMES.has(normalizeToolName(call.title) ?? "")
+  );
+}
+
+/** Resolves a structured step action when an ACP agent reports `kind: "other"` (or `search` for web search). */
+function resolveAction(rawAction: ChatStep["action"], normalizedTool: string | undefined, call: ToolDetails, where: string | undefined): ChatStep["action"] {
+  if (!normalizedTool) return rawAction;
+  if (call.query && (rawAction === "other" || rawAction === "search") && /^(?:web_?search|search_?web)$/.test(normalizedTool)) return "web_search";
+  if (rawAction !== "other") return rawAction;
+  if (where && /^(?:read|read_?file|view_?file|view_?image)$/.test(normalizedTool)) return "read";
+  if (where && /^(?:write|write_?file|write_to_file)$/.test(normalizedTool)) return "write";
+  if (where && /^(?:edit|edit_?file|replace_file_content|multi_replace_file_content|notebook_?edit)$/.test(normalizedTool)) return "edit";
+  if (where && /^(?:ls|list_?dir|list_?directory)$/.test(normalizedTool)) return "list";
+  if ((call.query || where) && /^(?:grep|grep_?search|glob|find_by_name|find_files|search_files)$/.test(normalizedTool)) return "search";
+  if (call.url && /^(?:web_?fetch|fetch_?url|read_url_content)$/.test(normalizedTool)) return "web_fetch";
+  if (call.command && /^(?:bash|shell|run_?command|execute_?command|terminal)$/.test(normalizedTool)) return "command";
+  return "other";
+}
+
 /** A tool call as a chat shows it: the agent's own title, and what kind of step it is. */
-function describe(call: Message, cwd: string): { title: string; step: ChatStep } {
-  const title = typeof call.title === "string" && call.title.trim() ? call.title.trim().slice(0, 200) : "Used a tool";
-  const where = Array.isArray(call.locations) && typeof call.locations[0]?.path === "string" ? relativePath(cwd, call.locations[0].path) || "." : undefined;
-  const mcp = /^(?:mcp__|mcp_)?ohmygame(?:__|_|\.|\/|:)/.test(title) || /\(ohmygame/.test(title) || (typeof call.name === "string" && /ohmygame/.test(call.name));
-  if (mcp) return { title, step: { action: "mcp", server: "ohmygame", name: title.replace(/^.*?ohmygame(?:__|_|\.|\/|:)/, "").split(/[\s(]/)[0] } };
-  const action: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
-  const command = typeof call.rawInput?.command === "string" ? call.rawInput.command : Array.isArray(call.rawInput?.command) ? call.rawInput.command.join(" ") : undefined;
-  return { title, step: { action, ...(action === "command" && command ? { target: command } : where ? { target: where } : {}) } };
+function describe(call: ToolDetails, cwd: string, ohmygameTools?: ReadonlySet<string>): { title: string; step: ChatStep } {
+  const suppliedTitle = nonEmpty(call.title);
+  const trustedName = nonEmpty(call.name);
+  const displayName = trustedName ?? nonEmpty(call.metaName);
+  const where = call.path !== undefined ? (path.isAbsolute(call.path) ? relativePath(cwd, call.path) || "." : call.path.replaceAll("\\", "/")) : undefined;
+  const fallbackTarget = where ?? call.command ?? call.query ?? call.url;
+  const title = (suppliedTitle ?? displayName ?? fallbackTarget)?.slice(0, 200) ?? "Used a tool";
+  // Keep vendor `_meta` names out of MCP identification and parse explicit `mcp__<server>__<tool>` / `<server>:<tool>`
+  // first so third-party servers like `mcp__ohmygame_extra__sync` can never match as first-party OhMyGame MCP.
+  if (!call.command) {
+    const parsed = parseMcpTool(suppliedTitle, trustedName);
+    if (parsed.tool && (parsed.explicitMcp || (parsed.server && (!call.kind || call.kind === "other" || call.kind === "execute")))) {
+      const server =
+        parsed.server?.toLowerCase() === "ohmygame" || isOhMyGameMcpTool(suppliedTitle, trustedName, call.command, ohmygameTools)
+          ? "ohmygame"
+          : parsed.server;
+      return { title, step: server ? mcpStep(server, parsed.tool, call.rawInput) : { action: "mcp", name: parsed.tool } };
+    }
+    const legacyPrefix = /^(?:mcp_ohmygame_|ohmygame(?:\.|\/))/i;
+    const mcpTitle = suppliedTitle !== undefined && (legacyPrefix.test(suppliedTitle) || /\(ohmygame\)/i.test(suppliedTitle));
+    const mcpName = trustedName !== undefined && legacyPrefix.test(trustedName);
+    if (mcpTitle || mcpName) {
+      const source = mcpTitle ? suppliedTitle! : trustedName!;
+      const tool = /\(ohmygame\)/i.test(source) ? source.split(/\s*\(/)[0]!.trim() : source.replace(/^.*?ohmygame(?:_|\.|\/)/i, "").split(/[\s(]/)[0]!;
+      if (tool) return { title, step: mcpStep("ohmygame", tool, call.rawInput) };
+    }
+  }
+  const rawAction: ChatStep["action"] = ({ read: "read", edit: "edit", delete: "edit", move: "edit", search: "search", execute: "command", fetch: "web_fetch", think: "other" } as Record<string, ChatStep["action"]>)[String(call.kind)] ?? "other";
+  const normalizedTool = normalizeToolName(displayName ?? suppliedTitle);
+  if (rawAction === "other" && (normalizedTool === "context_compaction" || normalizedTool === "compact_context")) {
+    return { title: suppliedTitle?.slice(0, 200) ?? COMPACTION_TITLE, step: COMPACTION_STEP };
+  }
+  if (rawAction === "other" && normalizedTool === "invoke_subagent") {
+    const role = oneLine(inputString(call.rawInput, ["Role", "role", "description", "TypeName", "typeName"]));
+    return {
+      title: role ? `Started a helper: ${role}` : "Started a helper",
+      step: {
+        action: "helper",
+        name: "start",
+        ...(role ? { target: role } : {}),
+        helper: { mode: "launch", ...(role ? { role: role.slice(0, 80) } : {}) },
+      },
+    };
+  }
+  if (rawAction === "other" && (normalizedTool === "subagent" || normalizedTool === "run_subagent" || normalizedTool === "task" || normalizedTool === "agent")) {
+    const role = oneLine(inputString(call.rawInput, ["subagent_type", "role", "Role", "agent", "type"]));
+    const target = oneLine(inputString(call.rawInput, ["description", "prompt", "task"])) ?? role;
+    if (role || target) {
+      return {
+        title: target ? `Asked a helper: ${target}` : "Asked a helper",
+        step: {
+          action: "helper",
+          ...(target ? { target } : {}),
+          helper: { mode: "tracked", ...(role ? { role: role.slice(0, 80) } : {}) },
+        },
+      };
+    }
+  }
+  const action = resolveAction(rawAction, normalizedTool, call, where);
+  if (action === "command") return { title, step: shellStep(call.command ?? suppliedTitle ?? "") };
+  const target =
+    action === "search" || action === "web_search"
+      ? (call.query ?? where)
+      : action === "web_fetch"
+        ? (call.url ?? where)
+        : action === "other"
+          ? fallbackTarget
+          : where;
+  const name = action === "other" ? (displayName ?? suppliedTitle) : undefined;
+  return { title, step: { action, ...(name ? { name } : {}), ...(target ? { target } : {}) } };
+}
+
+/** Builds a scoped permission key for an ACP tool call instead of hashing raw input payloads. */
+function acpPermissionKey(
+  agentId: string,
+  kind: string,
+  details: ToolDetails,
+  cwd: string,
+  sameSession = true,
+  action?: ChatStep["action"],
+): string | undefined {
+  // Never offer "always" on foreign or unscoped session requests whose tool context belongs to a child/other session.
+  if (!sameSession) return undefined;
+  const fullCommand = details.rawCommand ?? details.command;
+  if (kind === "execute" || action === "command" || fullCommand) {
+    return fullCommand ? commandPermissionKey(agentId, fullCommand, cwd) : undefined;
+  }
+  const mcp = parseMcpTool(details.title, details.name);
+  if (mcp.tool) return mcpPermissionKey(mcp.server, mcp.tool);
+  if (details.path) {
+    const scopeKind = kind && kind !== "other" ? kind : action && action !== "other" ? action : "file";
+    return pathPermissionKey(agentId, scopeKind, details.path);
+  }
+  const label = nonEmpty(details.name) ?? nonEmpty(details.metaName) ?? nonEmpty(details.title);
+  return label ? `acp\0${agentId}\0${kind}\0${label}` : undefined;
+}
+
+/** Allowed root directories for inlining agent-authored markdown plan artifacts (never arbitrary local files or symlinks). */
+function isWithinRoot(file: string, root: string): boolean {
+  try {
+    const resolvedRoot = realpathSync(root);
+    return isWithinPath(resolvedRoot, file);
+  } catch {
+    return false;
+  }
+}
+
+/** Reads a small non-symlink markdown plan artifact (<= 64 KB) confined to authorized plan directories or the project. */
+function readPlanMarkdown(filePath: string, cwd: string): string | undefined {
+  if (!/\.md$/i.test(filePath) || !existsSync(filePath)) return undefined;
+  try {
+    const info = lstatSync(filePath);
+    if (!info.isFile() || info.isSymbolicLink() || info.size === 0 || info.size > 65_536) return undefined;
+    const real = realpathSync(filePath);
+    const allowedRoots = [cwd, path.join(os.homedir(), ".gemini", "antigravity-cli", "brain"), path.join(os.homedir(), ".claude", "plans")];
+    if (!allowedRoots.some((root) => isWithinRoot(real, root))) return undefined;
+    const text = readFileSync(real, "utf8").trim();
+    return text || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Inlines an external markdown plan file when the ACP plan reply is empty or only a short pointer to a `file://…/*.md` plan. */
+function resolveAcpPlanText(planned: string, touchedPlanFile: string | undefined, cwd: string): string {
+  const trimmed = planned.trim();
+  const fileUrlMatch = /file:\/\/[^\s)>\]"']+\.md/i.exec(trimmed);
+  if (fileUrlMatch && trimmed.length < 500) {
+    try {
+      const inlined = readPlanMarkdown(fileURLToPath(fileUrlMatch[0]), cwd);
+      if (inlined) return inlined;
+    } catch {}
+  }
+  if ((!trimmed || trimmed.length < 200) && touchedPlanFile) {
+    const inlined = readPlanMarkdown(touchedPlanFile, cwd);
+    if (inlined) return inlined;
+  }
+  return planned;
+}
+
+const isNullSchema = (value: unknown): boolean => Boolean(value && typeof value === "object" && (value as Message).type === "null");
+
+/** Resolves a JSON Schema `type` (including nullable `["string", "null"]` unions) to its single non-null type name. */
+function schemaType(raw: unknown): string | undefined {
+  if (typeof raw === "string") return raw === "null" ? undefined : raw;
+  if (!Array.isArray(raw)) return undefined;
+  const types = raw.filter((each): each is string => typeof each === "string" && each !== "null");
+  return types.length === 1 ? types[0] : undefined;
+}
+
+/** Unwraps a nullable `anyOf`/`oneOf` wrapper (e.g. `[{ type: "string", enum: [...] }, { type: "null" }]`) while keeping parent labels. */
+function unwrapNullableSchema(prop: Message): Message {
+  if (prop.type !== undefined) return prop;
+  const branches = Array.isArray(prop.anyOf) ? prop.anyOf : Array.isArray(prop.oneOf) ? prop.oneOf : undefined;
+  if (!branches || !branches.some(isNullSchema)) return prop;
+  const real = branches.filter((branch) => !isNullSchema(branch));
+  if (real.length !== 1 || !real[0] || typeof real[0] !== "object") return prop;
+  const inner = real[0] as Message;
+  if (inner.const !== undefined) return prop;
+  return {
+    ...inner,
+    ...(nonEmpty(prop.title) ? { title: prop.title } : {}),
+    ...(nonEmpty(prop.description) ? { description: prop.description } : {}),
+  };
+}
+
+const SCALAR_TYPES = new Set(["string", "number", "integer", "boolean"]);
+const isScalarChoice = (value: unknown): value is string | number | boolean =>
+  typeof value === "string" || (typeof value === "number" && Number.isFinite(value)) || typeof value === "boolean";
+
+/**
+ * Converts an ACP `elicitation/create` JSON Schema form (such as `agy`'s `ask_question` schema with `q1` + `q1_other`)
+ * into OhMyGame's `ChatQuestion[]` and an encoder that maps selected labels back to schema values. Declines schemas
+ * with types or field counts (> 4) that OhMyGame's card cannot faithfully represent.
+ */
+function acpElicitationQuestions(rawSchema: unknown): { questions: ChatQuestion[]; encode: (answers: ChatQuestionAnswers) => Record<string, unknown> } | undefined {
+  if (!rawSchema || typeof rawSchema !== "object") return undefined;
+  const schema = rawSchema as Message;
+  const props = schema.properties && typeof schema.properties === "object" ? (schema.properties as Record<string, Message>) : undefined;
+  if (!props) return undefined;
+  const keys = Object.keys(props);
+  // Companion `<key>_other` fields fold into `other: true` on their parent question.
+  const otherKeys = new Set(keys.filter((key) => key.endsWith("_other") && keys.includes(key.slice(0, -6))));
+  const primaryKeys = keys.filter((key) => !otherKeys.has(key));
+  if (!primaryKeys.length || primaryKeys.length > 4) return undefined;
+  const questions: ChatQuestion[] = [];
+  const encoders: Array<(answers: ChatQuestionAnswers, out: Record<string, unknown>) => void> = [];
+  for (const key of primaryKeys) {
+    const rawProp = props[key];
+    if (!rawProp || typeof rawProp !== "object") return undefined;
+    const prop = unwrapNullableSchema(rawProp);
+    const propType = schemaType(prop.type);
+    if (prop.type !== undefined && propType === undefined) return undefined;
+    if (propType !== undefined && propType !== "array" && !SCALAR_TYPES.has(propType)) return undefined;
+    const questionText = nonEmpty(prop.title) ?? nonEmpty(prop.description) ?? key;
+    const otherKey = otherKeys.has(`${key}_other`) ? `${key}_other` : undefined;
+    const isArray = propType === "array";
+    const choiceSource = isArray && prop.items && typeof prop.items === "object" ? unwrapNullableSchema(prop.items as Message) : prop;
+    const choiceType = schemaType(choiceSource.type);
+    if (isArray && choiceSource.type !== undefined && (!choiceType || !SCALAR_TYPES.has(choiceType))) return undefined;
+    const rawOneOf = Array.isArray(choiceSource.oneOf) ? choiceSource.oneOf : Array.isArray(choiceSource.anyOf) ? choiceSource.anyOf : undefined;
+    const oneOfList = rawOneOf ? rawOneOf.filter((entry) => !isNullSchema(entry)) : undefined;
+    const rawEnum = Array.isArray(choiceSource.enum) ? (choiceSource.enum as unknown[]) : undefined;
+    const enumNames = Array.isArray(choiceSource.enumNames) && rawEnum && choiceSource.enumNames.length === rawEnum.length ? (choiceSource.enumNames as unknown[]) : undefined;
+    const labelToValue = new Map<string, unknown>();
+    const options: { label: string; description?: string }[] = [];
+    if (oneOfList) {
+      if (!oneOfList.length) return undefined;
+      for (const item of oneOfList as Message[]) {
+        if (!item || typeof item !== "object" || !isScalarChoice(item.const)) return undefined;
+        const label = nonEmpty(item.title) ?? String(item.const).trim();
+        if (!label || label.length > 2000) return undefined;
+        if (labelToValue.has(label)) continue;
+        labelToValue.set(label, item.const);
+        options.push({ label, ...(nonEmpty(item.description) ? { description: nonEmpty(item.description) } : {}) });
+      }
+    } else if (rawEnum) {
+      for (const [index, value] of rawEnum.entries()) {
+        if (value === null) continue;
+        if (!isScalarChoice(value)) return undefined;
+        const label = (enumNames ? nonEmpty(enumNames[index]) : undefined) ?? String(value).trim();
+        if (!label || label.length > 2000) return undefined;
+        if (labelToValue.has(label)) continue;
+        labelToValue.set(label, value);
+        options.push({ label });
+      }
+      if (!options.length) return undefined;
+    } else if (propType === "boolean") {
+      labelToValue.set("Yes", true);
+      labelToValue.set("No", false);
+      options.push({ label: "Yes" }, { label: "No" });
+    } else if (propType !== "string") {
+      return undefined;
+    }
+    if (options.length > 20) return undefined;
+    const other = Boolean(otherKey) || options.length === 0;
+    const header = nonEmpty(prop.description) && nonEmpty(prop.title) && prop.description.length <= 40 ? nonEmpty(prop.description) : undefined;
+    questions.push({ id: key, question: questionText, ...(header ? { header } : {}), options, ...(isArray ? { multiple: true } : {}), other });
+    encoders.push((answers, out) => {
+      const picked = answers[key] ?? [];
+      if (isArray) {
+        const mapped: unknown[] = [];
+        const custom: string[] = [];
+        for (const item of picked) {
+          if (labelToValue.has(item)) mapped.push(labelToValue.get(item));
+          else custom.push(item);
+        }
+        if (mapped.length) out[key] = mapped;
+        if (custom.length) {
+          if (otherKey) out[otherKey] = custom.join(", ");
+          else out[key] = [...mapped, ...custom];
+        }
+      } else {
+        const first = picked[0];
+        if (first === undefined) return;
+        if (labelToValue.has(first)) out[key] = labelToValue.get(first);
+        else if (otherKey) out[otherKey] = first;
+        else out[key] = first;
+      }
+    });
+  }
+  return {
+    questions,
+    encode(answers) {
+      const out: Record<string, unknown> = {};
+      for (const encode of encoders) encode(answers, out);
+      return out;
+    },
+  };
+}
+
+/**
+ * The thinking levels each model offers (#1249). The `thought_level` config option lists only the
+ * current model's; an agent that also names every model+level variant in `models.availableModels`
+ * (e.g. `gemini-4-carbon-high`) tells which levels each model supports.
+ */
+function levelsByModel(
+  models: readonly { value: string }[],
+  levels: readonly string[],
+  availableModels: readonly { id: string }[] | undefined,
+): Map<string, string[]> {
+  const variants = new Set((availableModels ?? []).map((entry) => entry.id));
+  const offered = new Map(
+    models.map((model) => [
+      model.value,
+      levels.filter((level) => variants.has(`${model.value}-${level}`)),
+    ]),
+  );
+  // Without any `<model>-<level>` variant listed, every model inherits the current one's levels.
+  if (![...offered.values()].some((found) => found.length)) {
+    return new Map(models.map((model) => [model.value, [...levels]]));
+  }
+  for (const [model, found] of offered) {
+    if (!found.length && !variants.has(model)) offered.set(model, [...levels]);
+  }
+  return offered;
 }
 
 /** A finished tool call's text output, for its detail. */

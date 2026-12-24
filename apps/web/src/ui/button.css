@@ -6,6 +6,7 @@
   border: 0;
   border-radius: var(--radius-md);
   font-weight: var(--weight-medium);
+  text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -15,7 +16,7 @@
     transform var(--duration-fast) var(--ease-pk);
 }
 
-/* A little squish while held. */
+/* A little squish while held, as OhMyGame's. */
 .ui-button:not(:disabled):active,
 .ui-icon-button:not(:disabled):active {
   transform: scale(0.97);
@@ -46,16 +47,26 @@
 }
 
 .ui-button-primary:not(:disabled):hover {
-  opacity: 0.88;
+  background: color-mix(in srgb, var(--color-ink) 88%, transparent);
+}
+
+.ui-button-primary:not(:disabled):active {
+  background: color-mix(in srgb, var(--color-ink) 80%, transparent);
 }
 
 /* Filled, no outline: a step up from the surface it sits on. */
 .ui-button-secondary {
   background: var(--color-hover);
+  color: var(--color-text);
 }
 
 .ui-button-secondary:not(:disabled):hover {
   background: var(--color-selected);
+}
+
+.ui-button-secondary:not(:disabled):active {
+  background: var(--color-selected);
+  opacity: 0.85;
 }
 
 /* As in menus: danger text on the secondary fill. */
@@ -68,6 +79,11 @@
   background: var(--color-selected);
 }
 
+.ui-button-danger:not(:disabled):active {
+  background: var(--color-selected);
+  opacity: 0.85;
+}
+
 .ui-button-ghost {
   background: transparent;
   color: var(--color-text-secondary);
@@ -75,6 +91,11 @@
 
 .ui-button-ghost:not(:disabled):hover {
   background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.ui-button-ghost:not(:disabled):active {
+  background: var(--color-selected);
   color: var(--color-text);
 }
 
@@ -86,6 +107,7 @@
   display: inline-grid;
   place-items: center;
   flex: none;
+  padding: 0;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -110,6 +132,11 @@
 
 .ui-icon-button:not(:disabled):hover {
   background: var(--color-hover);
+  color: var(--color-text);
+}
+
+.ui-icon-button:not(:disabled):active {
+  background: var(--color-selected);
   color: var(--color-text);
 }
 

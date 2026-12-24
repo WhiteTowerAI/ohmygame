@@ -12,7 +12,7 @@
 
 <p><a href="https://trendshift.io/repositories/291307?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-291307" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/291307" alt="WhiteTowerAI%2Fohmygame | Trendshift" width="250" height="55"/></a></p>
 
-<p><b>English</b> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a></p>
+<p><b>English</b> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a></p>
 
 <p>
   <a href="https://ohmygame.ai">Website</a> ·
@@ -35,17 +35,19 @@ instead of across five different apps.
 
 ## Download
 
-| Platform              | Download                                                   |
-| --------------------- | ---------------------------------------------------------- |
-| macOS (Apple silicon) | [OhMyGame for Mac](https://ohmygame.ai/download/mac)       |
-| Windows (x64)         | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
+| Platform                         | Download                                                   |
+| -------------------------------- | ---------------------------------------------------------- |
+| macOS (Apple silicon and Intel)  | [OhMyGame for Mac](https://ohmygame.ai/download/mac)       |
+| Windows (x64)                    | [OhMyGame for Windows](https://ohmygame.ai/download/windows) |
 
 Older builds and release notes are on [Releases](https://github.com/WhiteTowerAI/ohmygame/releases).
 The Windows build isn't code-signed yet, so SmartScreen may warn on first install.
 
-On an Intel Mac or Linux, or for the `omg` command line on its own, install
-from a terminal. On a Mac this also puts the app in `~/Applications`; Linux
-opens OhMyGame in the browser with `omg open`:
+On macOS, open the DMG and drag OhMyGame to Applications or a writable APFS
+external drive (choose **OhMyGame → Install omg Command…** to link `omg` and
+`ohmygame` for your terminal). On Linux—or from a terminal on macOS—you can also
+install with the script below (on macOS this puts the app in `~/Applications`;
+Linux opens OhMyGame in the browser with `omg open`):
 
 ```bash
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
@@ -53,9 +55,9 @@ curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/ins
 
 On Windows, in PowerShell:
 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`.
-Coming from an earlier OhMyGame? Its last update brings your projects and
-settings over and leaves its own data as it was; chats stay there, and each can
-be copied as text into a new chat.
+Coming from an earlier OhMyGame? Its last update installs this one and brings
+your projects, canvas, chats, shared games, keys and settings over; on Windows
+it then uninstalls itself. Its own data folder stays as it was.
 
 OhMyGame ships without a model. On first launch, connect a provider or a
 coding agent you already use: [first run](https://ohmygame.ai/docs/first-run/).
@@ -134,9 +136,8 @@ Guides for using OhMyGame are at **[ohmygame.ai/docs](https://ohmygame.ai/docs/)
 
 Technical references live in this repo under [`docs/`](docs/), such as
 [the engine](docs/engine.md) (running, packaging, agents, the protocol),
-[decisions](docs/decisions.md), the [game SDK](sdk/README.md), and, in
-Chinese, the [plugin contract](docs/plugins.zh-CN.md) and
-[Skills](docs/skills.zh-CN.md).
+[decisions](docs/decisions.md), the [game SDK](sdk/README.md), the
+[plugin contract](docs/plugins.md), and [Skills](docs/skills.md).
 
 ## Build from source
 

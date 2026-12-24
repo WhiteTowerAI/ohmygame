@@ -12,13 +12,13 @@
 
 <p><a href="https://trendshift.io/repositories/291307?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-291307" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/291307" alt="WhiteTowerAI%2Fohmygame | Trendshift" width="250" height="55"/></a></p>
 
-<p><a href="README.md">English</a> | <b>简体中文</b> | <a href="README.ja.md">日本語</a></p>
+<p><a href="README.md">English</a> | <b>简体中文</b> | <a href="README.ja.md">日本語</a> | <a href="README.ko.md">한국어</a></p>
 
 <p>
   <a href="https://ohmygame.ai/zh/">官网</a> ·
   <a href="https://ohmygame.ai/docs/">文档</a> ·
   <a href="https://ohmygame.ai/zh/community/">社区游戏</a> ·
-  <a href="CHANGELOG.md">更新日志</a>
+  <a href="CHANGELOG.zh-CN.md">更新日志</a>
 </p>
 
 <p><a href="https://ohmygame.ai/zh/"><img src="docs/assets/screenshot-zh.webp" alt="OhMyGame：左侧和 Agent 对话，右侧运行它做好的游戏" width="100%" /></a></p>
@@ -32,20 +32,20 @@
 
 ## 下载
 
-| 平台                  | 下载                                                    |
-| --------------------- | ------------------------------------------------------- |
-| macOS（Apple 芯片）   | [下载 Mac 版](https://ohmygame.ai/download/mac)         |
-| Windows（x64）        | [下载 Windows 版](https://ohmygame.ai/download/windows) |
+| 平台                      | 下载                                                    |
+| ------------------------- | ------------------------------------------------------- |
+| macOS（Apple 芯片和 Intel） | [下载 Mac 版](https://ohmygame.ai/download/mac)         |
+| Windows（x64）            | [下载 Windows 版](https://ohmygame.ai/download/windows) |
 
 历史版本和更新说明见 [Releases](https://github.com/WhiteTowerAI/ohmygame/releases)。Windows 版暂未做代码签名，首次安装时可能会弹出 SmartScreen 警告。
 
-Intel Mac、Linux，或者只要 `omg` 命令行，在终端里安装（Mac 上会同时把应用放进 `~/Applications`；Linux 上用 `omg open` 在浏览器里打开 OhMyGame）：
+Mac 用户可直接打开 DMG 将 OhMyGame 拖进「应用程序」或可写 APFS 外置盘（在菜单选择 **OhMyGame → 安装 omg 命令…** 即可在终端使用 `omg` 和 `ohmygame`）。Linux 用户或习惯终端安装的 Mac 用户也可以运行（Mac 上同样会把应用装进 `~/Applications`；Linux 上用 `omg open` 在浏览器里打开 OhMyGame）：
 
 ```bash
 curl -fsSL https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.sh | sh
 ```
 
-Windows 上在 PowerShell 里运行 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`。用过旧版 OhMyGame？它的最后一次更新会把项目和设置搬过来，旧版的数据原样不动；对话留在旧版，每段都能复制成文字，贴进新的对话。
+Windows 上在 PowerShell 里运行 `irm https://github.com/WhiteTowerAI/ohmygame/releases/latest/download/install.ps1 | iex`。用过旧版 OhMyGame？它的最后一次更新会装好新版，把项目、画布、对话、已发布的游戏、密钥和设置都搬过来；在 Windows 上搬完会卸载旧版。旧版的数据文件夹原样保留。
 
 OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或者选择你已经在用的编程 Agent：见[首次运行](https://ohmygame.ai/docs/first-run/)。
 
@@ -90,7 +90,7 @@ OhMyGame 不内置模型。首次启动时，连接一个模型服务商，或�
 
 使用指南在 **[ohmygame.ai/docs](https://ohmygame.ai/docs/)**：[安装](https://ohmygame.ai/docs/install/)、[首次运行](https://ohmygame.ai/docs/first-run/)、[模型](https://ohmygame.ai/docs/models/)、[技能](https://ohmygame.ai/docs/skills/)和[插件](https://ohmygame.ai/docs/plugins/)。
 
-技术文档在本仓库的 [`docs/`](docs/) 下，比如[引擎](docs/engine.md)（运行、打包、Agent、协议，英文）、[决策记录](docs/decisions.md)、[游戏 SDK](sdk/README.md)（英文）、[插件规范](docs/plugins.zh-CN.md)和[技能](docs/skills.zh-CN.md)。
+技术文档（英文）在本仓库的 [`docs/`](docs/) 下，比如[引擎](docs/engine.md)（运行、打包、Agent、协议）、[决策记录](docs/decisions.md)、[游戏 SDK](sdk/README.md)、[插件规范](docs/plugins.md)和[技能](docs/skills.md)。
 
 ## 从源码构建
 
@@ -104,7 +104,7 @@ bun run dev            # 编译命令行、启动引擎、打开热更新的应�
 bun run check          # 类型检查、lint 和测试
 ```
 
-打包、桌面应用和发版见[引擎](docs/engine.md)；在这个仓库里怎么做事见[贡献指引](docs/contributing.zh-CN.md)。
+打包、桌面应用和发版见[引擎](docs/engine.md)；在这个仓库里怎么做事见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 隐私
 
@@ -112,7 +112,7 @@ bun run check          # 类型检查、lint 和测试
 
 ## 参与贡献
 
-欢迎提 Issue 和 PR。从 `dev` 拉分支，PR 也提到 `dev`；`main` 只用于发版。先读[贡献指引](docs/contributing.zh-CN.md)，可以从 [`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue) 或 [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) 的 Issue 入手。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
+欢迎提 Issue 和 PR。从 `dev` 拉分支，PR 也提到 `dev`；`main` 只用于发版。先读 [CONTRIBUTING.md](CONTRIBUTING.md)，可以从 [`good first issue`](https://github.com/WhiteTowerAI/ohmygame/labels/good%20first%20issue) 或 [`help wanted`](https://github.com/WhiteTowerAI/ohmygame/labels/help%20wanted) 的 Issue 入手。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告。
 
 ## 社区
 

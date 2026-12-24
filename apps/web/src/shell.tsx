@@ -2,15 +2,18 @@
 // the sidebar with the brand, the sections, the projects and the account, then one sheet holding the page.
 // Narrow windows (a phone) always get the collapsed column, as there.
 import { framelessWindow, macWindow, shellInvoke, windowsWindow } from "./appearance.ts";
-import { type CSSProperties, type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type ReactNode, type RefObject, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "./app.tsx";
+import { copyText } from "./clipboard.ts";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
-import { projectSymbol, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
-import { fileUrl, isLocal, listProjects, onEvents, type Project } from "./engine.ts";
+import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
+import { fileUrl, isGameProject, isLocal, listProjects, onNewEvents, onResync, type Project, projectDisplayName, projectKind } from "./engine.ts";
+import { PluginTile } from "./plugin-tile.tsx";
+import { Skill as SkillMark } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { pathName } from "./paths.ts";
+import { pathName, samePath, within } from "./paths.ts";
 import {
   Balloon,
   Book,
@@ -45,9 +48,12 @@ import {
   Umbrella,
 } from "./icons.ts";
 import { AccountMenu } from "./pages/account.tsx";
+import { ProjectNavList, renameProjectChoices } from "./project-list.tsx";
 import { UpdatePill } from "./update.tsx";
-import { DropdownMenu, IconButton, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
-import { keepChoice } from "./choices.ts";
+import { ErrorBoundary } from "./error-boundary.tsx";
+import { DropdownMenu, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "./ui/index.ts";
+import { keepChoice, useChoice } from "./choices.ts";
+import { keepLocal, keptLocal } from "./kept.ts";
 
 const NARROW = "(max-width: 720px)";
 const COLLAPSED_KEY = "ohmygame:sidebar-collapsed";
@@ -61,58 +67,49 @@ const MIN_WIDTH = 200;
 const MAX_WIDTH = 360;
 const DEFAULT_WIDTH = 232;
 const clampWidth = (width: number) => Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(width)));
-// While dragging, the width changes here only; it is kept when the drag ends.
-let dragged: number | undefined;
-const preferenceListeners = new Set<() => void>();
-
-function subscribeLayout(changed: () => void): () => void {
+function subscribeNarrow(changed: () => void): () => void {
   const query = matchMedia(NARROW);
   query.addEventListener("change", changed);
-  preferenceListeners.add(changed);
-  // Changed in another window or tab, or by the engine (choices.ts).
-  addEventListener("storage", changed);
-  return () => {
-    query.removeEventListener("change", changed);
-    preferenceListeners.delete(changed);
-    removeEventListener("storage", changed);
-  };
+  return () => query.removeEventListener("change", changed);
 }
 
 /** Collapsed by choice, or because the window is narrow; expanded, as wide as it was dragged (as OhMyGame's). */
 export function useSidebarLayout(): { collapsed: boolean; narrow: boolean; width: number } {
-  const narrow = useSyncExternalStore(subscribeLayout, () => matchMedia(NARROW).matches);
-  const chosen = useSyncExternalStore(subscribeLayout, () => localStorage.getItem(COLLAPSED_KEY) === "1");
-  const width = useSyncExternalStore(subscribeLayout, () => dragged ?? clampWidth(Number(localStorage.getItem(WIDTH_KEY)) || DEFAULT_WIDTH));
+  const narrow = useSyncExternalStore(subscribeNarrow, () => matchMedia(NARROW).matches);
+  const chosen = useChoice(COLLAPSED_KEY) === "1";
+  const width = clampWidth(Number(useChoice(WIDTH_KEY)) || DEFAULT_WIDTH);
   return { collapsed: chosen || narrow, narrow, width };
 }
 
 /** Whether Quick access is folded, and how many projects it lists (0: all). */
 function useQuickAccess(): { folded: boolean; count: number } {
-  const folded = useSyncExternalStore(subscribeLayout, () => localStorage.getItem(QUICK_FOLDED_KEY) === "1");
-  const count = useSyncExternalStore(subscribeLayout, () => {
-    const kept = Number(localStorage.getItem(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
-    return kept === 0 || QUICK_COUNTS.includes(kept as (typeof QUICK_COUNTS)[number]) ? kept : DEFAULT_QUICK_COUNT;
-  });
+  const folded = useChoice(QUICK_FOLDED_KEY) === "1";
+  const kept = Number(useChoice(QUICK_COUNT_KEY) ?? DEFAULT_QUICK_COUNT);
+  const count = kept === 0 || QUICK_COUNTS.includes(kept as (typeof QUICK_COUNTS)[number]) ? kept : DEFAULT_QUICK_COUNT;
   return { folded, count };
 }
 
-function keepQuickAccess(key: string, value: string): void {
-  keepChoice(key, value);
-  for (const listener of preferenceListeners) listener();
-}
-
-function setWidth(width: number, keep = true): void {
-  dragged = keep ? undefined : clampWidth(width);
-  if (keep) keepChoice(WIDTH_KEY, String(clampWidth(width)));
-  for (const listener of preferenceListeners) listener();
+function setWidth(width: number): void {
+  keepChoice(WIDTH_KEY, String(clampWidth(width)));
 }
 
 /** The expanded sidebar's right edge, as OhMyGame's: drag or use the arrow keys to resize, double-click to go back. */
-function SidebarResizer({ width }: { width: number }) {
+function SidebarResizer({ width, frame }: { width: number; frame: RefObject<HTMLDivElement | null> }) {
+  const resizing = useRef<{ left: number; width: number } | null>(null);
+  useEffect(
+    () => () => {
+      document.documentElement.classList.remove("is-resizing-sidebar");
+      frame.current?.style.removeProperty("--drag-sidebar-width");
+    },
+    [frame],
+  );
   const stop = () => {
-    if (!document.documentElement.classList.contains("is-resizing-sidebar")) return;
+    const drag = resizing.current;
+    if (!drag) return;
+    resizing.current = null;
     document.documentElement.classList.remove("is-resizing-sidebar");
-    if (dragged !== undefined) setWidth(dragged);
+    frame.current?.style.removeProperty("--drag-sidebar-width");
+    if (drag.width !== width) setWidth(drag.width);
   };
   return (
     <div
@@ -124,18 +121,21 @@ function SidebarResizer({ width }: { width: number }) {
       aria-valuenow={width}
       aria-valuemin={MIN_WIDTH}
       aria-valuemax={MAX_WIDTH}
-      title={t("sidebar.resizeHint")}
       onPointerDown={(event) => {
-        if (!event.isPrimary || event.button !== 0) return;
+        if (!event.isPrimary || event.button !== 0 || !frame.current) return;
         event.preventDefault();
+        resizing.current = { left: frame.current.getBoundingClientRect().left, width };
         event.currentTarget.setPointerCapture(event.pointerId);
         document.documentElement.classList.add("is-resizing-sidebar");
       }}
       onPointerMove={(event) => {
-        if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
-        setWidth(event.clientX - event.currentTarget.parentElement!.getBoundingClientRect().left, false);
+        const drag = resizing.current;
+        if (!drag || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+        drag.width = clampWidth(event.clientX - drag.left);
+        frame.current?.style.setProperty("--drag-sidebar-width", `${drag.width}px`);
       }}
       onPointerUp={stop}
+      onPointerCancel={stop}
       onLostPointerCapture={stop}
       onDoubleClick={() => setWidth(DEFAULT_WIDTH)}
       onKeyDown={(event) => {
@@ -150,49 +150,168 @@ function SidebarResizer({ width }: { width: number }) {
 
 function setCollapsed(collapsed: boolean): void {
   keepChoice(COLLAPSED_KEY, collapsed ? "1" : null);
-  for (const listener of preferenceListeners) listener();
 }
 
 // The projects, shared by the sidebar and the page that lists them, so one request serves both.
+const PROJECTS_STALE_MS = 20_000;
 let projects: Project[] | undefined;
-const projectListeners = new Set<(projects: Project[]) => void>();
+let projectsError: string | undefined;
+let projectsFetchedAt = 0;
+const projectListeners = new Set<(state: { projects: Project[] | undefined; error: string | undefined }) => void>();
 
-export function publishProjects(list: Project[]): void {
-  projects = list;
-  for (const listener of projectListeners) listener(list);
+function notifyProjects(): void {
+  const snapshot = { projects, error: projectsError };
+  for (const listener of projectListeners) listener(snapshot);
+}
+
+const parseProjectCount = (raw: unknown): number | undefined => (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined);
+
+/** Last known count of live non-plugin projects, so Home and Projects reserve matching skeletons on cold reload. */
+export const cachedProjectCount = (): number | undefined => keptLocal("project-count", parseProjectCount);
+
+function sameRecord(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => sameRecord(item, b[index]));
+  }
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  return keysA.length === keysB.length && keysA.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameRecord((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+}
+
+/** Reuses unchanged project object references (and the list itself when nothing changed) so passive focus refreshes don't re-render trees. */
+export function reconcileProjects(previous: Project[] | undefined, next: Project[]): Project[] {
+  if (!previous) return next;
+  const byRoot = new Map(previous.map((item) => [item.root, item]));
+  let unchanged = previous.length === next.length;
+  const merged = next.map((item, index) => {
+    const kept = byRoot.get(item.root);
+    const chosen = kept && sameRecord(kept, item) ? kept : item;
+    if (unchanged && previous[index] !== chosen) unchanged = false;
+    return chosen;
+  });
+  return unchanged ? previous : merged;
+}
+
+function publishProjects(list: Project[]): void {
+  const hadError = projectsError !== undefined;
+  const next = reconcileProjects(projects, list);
+  projectsError = undefined;
+  projectsFetchedAt = Date.now();
+  keepLocal("project-count", next.filter((project) => !project.missing && isGameProject(project)).length);
+  if (next === projects && !hadError) return;
+  projects = next;
+  notifyProjects();
+}
+
+function publishProjectsError(cause: unknown): void {
+  if (projects !== undefined) return;
+  projectsError = cause instanceof Error ? cause.message : String(cause);
+  notifyProjects();
 }
 
 let followingRenames = false;
+let projectsSeq = 0;
+let loadingProjects: Promise<Project[]> | undefined;
 
-/** A renamed project (its first message named it, or `omg project rename`): the list updates, and its page follows. */
+function fetchProjects(): Promise<Project[]> {
+  const seq = ++projectsSeq;
+  if (projects === undefined && projectsError !== undefined) {
+    projectsError = undefined;
+    notifyProjects();
+  }
+  return listProjects().then(
+    (list) => {
+      if (seq === projectsSeq) publishProjects(list);
+      return list;
+    },
+    (cause) => {
+      if (seq === projectsSeq) publishProjectsError(cause);
+      throw cause;
+    },
+  );
+}
+
+/** Forces a fresh project list read and publishes it unless superseded by a newer refresh. */
+export function refreshProjects(): Promise<Project[] | undefined> {
+  loadingProjects = undefined;
+  return fetchProjects().catch(() => undefined);
+}
+
+/** Ensures the shared project list is loaded and kept in sync with live events. */
+export function ensureProjects(): Promise<Project[]> {
+  followRenames();
+  return projects ? Promise.resolve(projects) : loadProjectsOnce();
+}
+
+/** Human-facing display label for a project root from the cached project list, falling back to its folder basename. */
+export function projectLabelForRoot(root: string): string {
+  const known = projects?.find((item) => item.root === root);
+  return known ? projectDisplayName(known) : pathName(root);
+}
+
+function loadProjectsOnce(): Promise<Project[]> {
+  if (projects !== undefined && Date.now() - projectsFetchedAt < PROJECTS_STALE_MS) return Promise.resolve(projects);
+  if (!loadingProjects) {
+    const run = fetchProjects().finally(() => {
+      if (loadingProjects === run) loadingProjects = undefined;
+    });
+    loadingProjects = run;
+  }
+  return loadingProjects;
+}
+
+/** Keeps the project list in sync on folder renames (`project.renamed`), `ohmygame.json` or icon/cover edits, and engine resyncs. */
 function followRenames(): void {
   if (followingRenames) return;
   followingRenames = true;
-  // Renames from before this page opened are history: the page already shows the names they gave.
-  let replaying = true;
-  onEvents((event) => {
-    if (replaying || event.type !== "project.renamed") return;
+  onResync(() => void refreshProjects());
+  onNewEvents((event) => {
+    if (event.type === "project.changed") {
+      const { project: root, files } = event.data as ProjectChangedEvent;
+      if (!files.includes("ohmygame.json")) {
+        const known = projects?.find((item) => samePath(item.root, root));
+        const pictureHit =
+          known &&
+          [known.icon, known.cover].some((file) => {
+            const relative = file ? within(root, file) : undefined;
+            return Boolean(relative && files.includes(relative));
+          });
+        if (!pictureHit) return;
+      }
+      void refreshProjects();
+      return;
+    }
+    if (event.type !== "project.renamed") return;
     const { from, to } = event.data as ProjectRenamedEvent;
+    renameProjectChoices(from, to);
+    const seq = ++projectsSeq;
+    loadingProjects = undefined;
     void listProjects().then((list) => {
+      if (seq !== projectsSeq) return;
       publishProjects(list);
       if (decodeURIComponent(location.pathname) !== `/p/${pathName(from)}`) return;
       history.replaceState(null, "", projectPath({ name: pathName(to) }));
       dispatchEvent(new PopStateEvent("popstate"));
     }, () => {});
   });
-  replaying = false;
+}
+
+export function useProjectsState(): { projects: Project[] | undefined; error: string | undefined; retry: () => void } {
+  const [state, setState] = useState(() => ({ projects, error: projectsError }));
+  useEffect(() => {
+    followRenames();
+    projectListeners.add(setState);
+    setState((current) => (current.projects === projects && current.error === projectsError ? current : { projects, error: projectsError }));
+    void loadProjectsOnce().catch(() => {});
+    return () => void projectListeners.delete(setState);
+  }, []);
+  return { projects: state.projects, error: state.error, retry: () => void refreshProjects() };
 }
 
 export function useProjects(): Project[] | undefined {
-  const [list, setList] = useState(projects);
-  useEffect(() => {
-    followRenames();
-    projectListeners.add(setList);
-    // A failed load leaves the list as it was; the next page tries again. Aborted loads (navigating away) fail too.
-    void listProjects().then(publishProjects, () => {});
-    return () => void projectListeners.delete(setList);
-  }, []);
-  return list;
+  return useProjectsState().projects;
 }
 
 export function projectPath(project: { name: string }): string {
@@ -203,30 +322,60 @@ export function projectPath(project: { name: string }): string {
 export function follow(event: React.MouseEvent, to: string): void {
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
   event.preventDefault();
+  if (location.pathname + location.search + location.hash === to) return;
   navigate(to);
 }
 
+export type PageFrameActive = "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`;
+
 /** `bare`: the page brings its own scrolling area, as Home does. */
 /** `active`: the sidebar's item for this page; a plugin's page is `plugin:<name>:<page>`. */
-export function PageFrame({ active, bare = false, children }: { active: "home" | "projects" | "community" | "skills" | "plugins" | "settings" | `plugin:${string}`; bare?: boolean; children: ReactNode }) {
+export function PageFrame({
+  active,
+  bare = false,
+  scrollKey,
+  boundaryKey,
+  children,
+}: {
+  active: PageFrameActive;
+  bare?: boolean;
+  /** Resets the non-bare sheet's scroll position when navigating between distinct pages while keeping the sidebar mounted. */
+  scrollKey?: string;
+  /** Isolates route render errors and lazy-load suspensions inside `.page-sheet` so the sidebar stays mounted. */
+  boundaryKey?: string;
+  children: ReactNode;
+}) {
   const { collapsed, narrow, width } = useSidebarLayout();
+  const frame = useRef<HTMLDivElement>(null);
+  const pageScroll = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (bare || scrollKey === undefined) return;
+    if (pageScroll.current) pageScroll.current.scrollTop = 0;
+  }, [bare, scrollKey]);
   const list = useProjects();
-  // Plugin projects are listed in Plugins › Mine.
-  const quick = list?.filter((project) => !project.missing && !project.plugin) ?? [];
+  // Plugin and Skill Studios live in Plugins › Mine and Skills › Mine.
+  const quick = list?.filter((project) => !project.missing && isGameProject(project)) ?? [];
   const mac = macWindow();
   const { folded, count } = useQuickAccess();
-  const fold = () => keepQuickAccess(QUICK_FOLDED_KEY, folded ? "0" : "1");
+  const fold = () => keepChoice(QUICK_FOLDED_KEY, folded ? "0" : "1");
   const countMenu: MenuEntry[] = [
     { heading: t("sidebar.quickAccessShown") },
     ...[...QUICK_COUNTS, 0].map((each): MenuEntry => ({
       label: each ? t("sidebar.quickAccessCount", { count: each }) : t("sidebar.quickAccessAll", { count: quick.length }),
       checked: count === each,
       radio: true,
-      onSelect: () => keepQuickAccess(QUICK_COUNT_KEY, String(each)),
+      onSelect: () => keepChoice(QUICK_COUNT_KEY, String(each)),
     })),
   ];
+  const sheetContent = bare ? (
+    children
+  ) : (
+    <main ref={pageScroll} className="sidebar-page scroll-on-hover">
+      <div className="sidebar-page-inner">{children}</div>
+    </main>
+  );
   return (
-    <div className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `${width}px` } as CSSProperties)}>
+    <div ref={frame} className={`page-frame${collapsed ? " is-sidebar-collapsed" : ""}`} style={collapsed ? undefined : ({ "--sidebar-width": `var(--drag-sidebar-width, ${width}px)` } as CSSProperties)}>
       <nav className="sidebar" aria-label={t("sidebar.mainNavigation")}>
         {/* On macOS the top row is the title bar, as OhMyGame's: the window's controls, then the sidebar toggle at its
             right end; collapsed, it spans the window. It drags the window, except at the toggle. */}
@@ -241,9 +390,9 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
         ) : null}
         {/* On Windows the brand row is the sidebar's part of the title bar. */}
         <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
-          <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} onClick={(event) => follow(event, "/")}>
+          <a href="/" className="sidebar-brand" aria-label={t("sidebar.brandHome")} title={collapsed ? t("sidebar.brandHome") : undefined} onClick={(event) => follow(event, "/")}>
             {/* Collapsed, the logo stands alone above the project icons, at their size. */}
-            <BrandLogo size={collapsed ? 32 : 22} />
+            <BrandLogo seasonal size={collapsed ? 32 : 22} />
             <span>OhMyGame</span>
           </a>
           {/* Expanded, search is an icon at the brand row's end; collapsed, it heads the icons. */}
@@ -291,41 +440,27 @@ export function PageFrame({ active, bare = false, children }: { active: "home" |
                 />
               </div>
             )}
-            {folded ? null : (
-              <div className="sidebar-project-list">
-                {quick
-                  .slice(0, count || undefined)
-                  .map((project) =>
-                    collapsed ? (
-                      <a key={project.root} href={projectPath(project)} className="sidebar-app" aria-label={project.name} title={project.name} onClick={(event) => follow(event, projectPath(project))}>
-                        <ProjectCover project={project} className="sidebar-app-cover" iconSize={18} mark />
-                      </a>
-                    ) : (
-                      <SidebarItem key={project.root} icon={<ProjectCover project={project} className="sidebar-cover" iconSize={12} mark />} label={project.name} href={projectPath(project)} />
-                    ),
-                  )}
-              </div>
-            )}
+            {folded ? null : <ProjectNavList items={quick} variant={collapsed ? "rail" : "sidebar"} limit={count} />}
           </div>
         ) : null}
         <span className="sidebar-spacer" />
         <div className="sidebar-group">
           <div className="sidebar-account-row">
-            <AccountMenu avatarSize={collapsed ? 28 : 24} />
+            <AccountMenu avatarSize={collapsed ? 28 : 24} iconOnly={collapsed} />
             <UpdatePill />
           </div>
         </div>
       </nav>
-      {collapsed ? null : <SidebarResizer width={width} />}
+      {collapsed ? null : <SidebarResizer width={width} frame={frame} />}
       <div className="page-sheet">
         {/* In the desktop shell, the page's top edge drags the window. */}
         {framelessWindow() ? <div className="window-drag-region" aria-hidden="true" data-tauri-drag-region /> : null}
-        {bare ? (
-          children
+        {boundaryKey !== undefined ? (
+          <ErrorBoundary resetKey={boundaryKey}>
+            <Suspense fallback={<Loading />}>{sheetContent}</Suspense>
+          </ErrorBoundary>
         ) : (
-          <main className="sidebar-page scroll-on-hover">
-            <div className="sidebar-page-inner">{children}</div>
-          </main>
+          sheetContent
         )}
       </div>
     </div>
@@ -457,13 +592,42 @@ export function SymbolTile({ symbol, iconSize }: { symbol: { icon: ProjectSymbol
  * as OhMyGame's placeholder. `mark` is for the sidebar: the project's own icon comes first there, as OhMyGame's logo,
  * then a library icon it chose.
  */
-export function ProjectCover({ project, className, iconSize, mark = false }: { project: Project; className: string; iconSize: number; mark?: boolean }) {
+export function ProjectCover({ project, className, iconSize, mark = false, lazy = false, priority = false }: { project: Project; className: string; iconSize: number; mark?: boolean; lazy?: boolean; priority?: boolean }) {
   const [failed, setFailed] = useState<string>();
-  const picture = mark ? project.icon || (project.symbol ? undefined : project.cover) : project.cover;
+  if (projectKind(project) === "plugin") {
+    return (
+      <PluginTile
+        size={iconSize >= 32 ? "lg" : iconSize >= 18 ? "rail" : "xs"}
+        slug={project.pluginInfo?.name ?? project.name}
+        name={projectDisplayName(project)}
+        icon={project.pluginInfo?.icon}
+      />
+    );
+  }
+  if (projectKind(project) === "skill") {
+    const tileClass = iconSize >= 32 ? "plugin-tile plugin-tile-large skill-icon" : iconSize >= 18 ? "plugin-tile plugin-tile-rail skill-icon" : "plugin-tile plugin-tile-xs skill-icon";
+    return (
+      <span className={tileClass} aria-hidden="true">
+        <SkillMark size={iconSize >= 32 ? "lg" : iconSize >= 18 ? "md" : "xs"} />
+      </span>
+    );
+  }
+  const usingIcon = mark && Boolean(project.icon);
+  const picture = usingIcon ? project.icon : mark && project.symbol ? undefined : project.cover;
+  const version = usingIcon ? project.iconVersion : project.coverVersion;
+  const src = picture ? fileUrl(project.root, picture, version) : undefined;
   return (
     <span className={className} aria-hidden="true">
-      {picture && failed !== picture ? (
-        <img src={fileUrl(project.root, picture)} alt="" draggable={false} onError={() => setFailed(picture)} />
+      {src && failed !== src ? (
+        <img
+          src={src}
+          alt=""
+          loading={lazy ? "lazy" : undefined}
+          fetchPriority={priority ? "high" : undefined}
+          decoding={lazy ? "async" : undefined}
+          draggable={false}
+          onError={() => setFailed(src)}
+        />
       ) : (
         <SymbolTile symbol={projectSymbol(project.name, project.symbol)} iconSize={iconSize} />
       )}
@@ -471,21 +635,55 @@ export function ProjectCover({ project, className, iconSize, mark = false }: { p
   );
 }
 
+/** Surfaces a danger toast with a Copy link action whenever the desktop shell or browser fails to open an external URL. */
+export function OpenExternalFailureListener(): null {
+  const toast = useToast();
+  useEffect(() => {
+    const onFailed = (event: Event) => {
+      const detail = (event as CustomEvent<{ url?: unknown; error?: unknown }>).detail;
+      const url = typeof detail?.url === "string" ? detail.url.trim() : "";
+      if (!url) return;
+      const error = typeof detail?.error === "string" && detail.error.trim() ? detail.error.trim() : undefined;
+      toast({
+        title: t("shell.openExternalFailed"),
+        description: error ? `${url} — ${error}` : url,
+        tone: "danger",
+        action: {
+          label: t("common.copyLink"),
+          onClick: () => {
+            void copyText(url).then((copied) => {
+              toast({
+                title: t(copied ? "common.copied" : "common.copyFailed"),
+                ...(copied ? {} : { tone: "danger" as const }),
+              });
+            });
+          },
+        },
+      });
+    };
+    addEventListener("omg-open-external-failed", onFailed);
+    return () => removeEventListener("omg-open-external-failed", onFailed);
+  }, [toast]);
+  return null;
+}
+
 /**
  * The window's controls on Windows, as OhMyGame's: over the page's top right corner, taking no space, so each page's
  * top row reaches the window's edge (the shell's window has no title bar there). Closing the main window hides it.
  */
 export function WindowControls() {
+  return windowsWindow() ? <WindowsWindowControls /> : null;
+}
+
+function WindowsWindowControls() {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
-    if (!windowsWindow()) return;
     // Maximizing or restoring resizes the page, by the buttons, the title bar or Windows' own keys.
     const read = () => void shellInvoke("plugin:window|is_maximized", {}, true).then((value) => setMaximized(value === true), () => undefined);
     read();
     addEventListener("resize", read);
     return () => removeEventListener("resize", read);
   }, []);
-  if (!windowsWindow()) return null;
   const run = (command: string) => () => void shellInvoke(`plugin:window|${command}`, {}, true).catch(() => undefined);
   const resize = maximized ? t("windowControls.restore") : t("windowControls.maximize");
   return (

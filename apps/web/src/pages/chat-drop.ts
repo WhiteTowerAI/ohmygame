@@ -1,9 +1,7 @@
 // Drag-and-drop, chat attachment, and clipboard helpers shared between plugin panels, the Assets panel, and the chat
-// composer. Sandboxed plugin iframes have an opaque origin, so they can't attach File objects to dataTransfer or write
-// images to the clipboard directly: the host page tracks the active drag payload and handles clipboard writes on their
-// behalf after validating the payload.
-
-import { copyText } from "../clipboard.ts";
+// composer. Both sandboxed plugin iframes (via postMessage) and same-origin surfaces (such as the Assets panel) use
+// pointer-event drags so they never conflict with Tauri's native OS file-drop handler.
+import { copyText, imageBlobToPng, writePngClipboard } from "../clipboard.ts";
 
 export interface ChatDropItem {
   /** Filename or display name, e.g. "red-dragon-42@4x.png" or "Low Poly Tree". */
@@ -14,6 +12,13 @@ export interface ChatDropItem {
   fileUrl?: string;
   /** Optional text inserted into the chat box (e.g. a model reference or project path). */
   text?: string;
+}
+
+export interface DropTarget {
+  project: string;
+  element: HTMLElement;
+  onHover: (hovering: boolean) => void;
+  onDrop: (item: ChatDropItem) => void;
 }
 
 const IMAGE_DATA_URL = /^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=]+)$/;
@@ -27,31 +32,167 @@ interface ActiveDrag {
   owner: unknown;
 }
 
-let activeDrag: ActiveDrag | undefined;
+interface PointerDrag extends ActiveDrag {
+  ghost: HTMLElement;
+  hovered?: DropTarget;
+}
+
+let pointerDrag: PointerDrag | undefined;
+const dropTargets = new Set<DropTarget>();
 let listening = false;
 
-function ensureDragEndCleanup() {
+function ensureCleanupListeners() {
   if (listening || typeof window === "undefined") return;
   listening = true;
-  window.addEventListener("dragend", () => {
-    activeDrag = undefined;
+  window.addEventListener("blur", () => endPointerDrag(undefined, undefined, undefined, true));
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && pointerDrag) endPointerDrag(undefined, undefined, undefined, true);
   });
 }
 
-export function setActiveDrag(item: ChatDropItem | undefined, project: string | undefined, owner: unknown): void {
-  ensureDragEndCleanup();
-  activeDrag = item ? { item, ...(project ? { project } : {}), owner } : undefined;
+export function registerDropTarget(target: DropTarget): () => void {
+  dropTargets.add(target);
+  return () => {
+    if (pointerDrag?.hovered === target) {
+      target.onHover(false);
+      pointerDrag.hovered = undefined;
+    }
+    dropTargets.delete(target);
+  };
 }
 
-export function clearActiveDrag(owner?: unknown): void {
-  if (!activeDrag) return;
-  if (owner === undefined || activeDrag.owner === owner) activeDrag = undefined;
+/** Starts a pointer-driven drag after a 6 px move threshold (so clicks still open the tile normally). */
+export function beginPointerDrag(down: { button: number; clientX: number; clientY: number }, item: ChatDropItem, project: string | undefined, owner: unknown): void {
+  if (down.button !== 0) return;
+  const startX = down.clientX;
+  const startY = down.clientY;
+  let started = false;
+  const onMove = (event: PointerEvent) => {
+    if (!started) {
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) < 6) return;
+      started = true;
+      startPointerDrag(item, project, owner, event.clientX, event.clientY);
+      return;
+    }
+    movePointerDrag(owner, event.clientX, event.clientY);
+  };
+  const cleanup = () => {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onCancel);
+    window.removeEventListener("blur", onCancel);
+    window.removeEventListener("keydown", onKey);
+  };
+  const suppressClick = (event: MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  const onUp = (event: PointerEvent) => {
+    cleanup();
+    if (!started) return;
+    endPointerDrag(owner, event.clientX, event.clientY);
+    window.addEventListener("click", suppressClick, { capture: true, once: true });
+    requestAnimationFrame(() => window.removeEventListener("click", suppressClick, { capture: true }));
+  };
+  const onCancel = () => {
+    cleanup();
+    if (started) endPointerDrag(owner, undefined, undefined, true);
+  };
+  const onKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape") onCancel();
+  };
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onCancel);
+  window.addEventListener("blur", onCancel);
+  window.addEventListener("keydown", onKey);
 }
 
-export function getActiveDrag(project?: string): ChatDropItem | undefined {
-  if (!activeDrag) return undefined;
-  if (activeDrag.project && project && activeDrag.project !== project) return undefined;
-  return activeDrag.item;
+function hitTarget(x: number, y: number, project?: string): DropTarget | undefined {
+  const top = document.elementFromPoint(x, y);
+  for (const target of dropTargets) {
+    if (project && target.project !== project) continue;
+    if (!target.element.isConnected) continue;
+    const rect = target.element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) continue;
+    if (top && (top === target.element || target.element.contains(top))) return target;
+  }
+  return undefined;
+}
+
+function makeGhost(item: ChatDropItem): HTMLElement {
+  const ghost = document.createElement("div");
+  Object.assign(ghost.style, {
+    position: "fixed",
+    left: "0",
+    top: "0",
+    zIndex: "9999",
+    pointerEvents: "none",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "8px",
+    maxWidth: "220px",
+    padding: "6px 10px",
+    borderRadius: "10px",
+    background: "var(--color-surface-raised)",
+    color: "var(--color-text)",
+    boxShadow: "var(--shadow-float)",
+    fontSize: "var(--text-sm, 12px)",
+    fontFamily: "var(--font-sans, system-ui)",
+    opacity: "0.94",
+    willChange: "transform",
+  });
+  if (item.imageUrl) {
+    const img = document.createElement("img");
+    img.src = item.imageUrl;
+    img.alt = "";
+    Object.assign(img.style, { width: "28px", height: "28px", flex: "none", borderRadius: "4px", objectFit: "contain", imageRendering: "pixelated" });
+    ghost.append(img);
+  }
+  const label = document.createElement("span");
+  label.textContent = item.name;
+  Object.assign(label.style, { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+  ghost.append(label);
+  return ghost;
+}
+
+function positionPointerDrag(drag: PointerDrag, x: number, y: number) {
+  drag.ghost.style.transform = `translate3d(${Math.round(x + 12)}px, ${Math.round(y + 12)}px, 0)`;
+  const next = hitTarget(x, y, drag.project);
+  if (next !== drag.hovered) {
+    drag.hovered?.onHover(false);
+    next?.onHover(true);
+    drag.hovered = next;
+  }
+}
+
+export function startPointerDrag(item: ChatDropItem, project: string | undefined, owner: unknown, x: number, y: number): void {
+  ensureCleanupListeners();
+  endPointerDrag(undefined, undefined, undefined, true);
+  const ghost = makeGhost(item);
+  document.body.append(ghost);
+  document.body.style.cursor = "grabbing";
+  pointerDrag = { item, ...(project ? { project } : {}), owner, ghost };
+  positionPointerDrag(pointerDrag, x, y);
+}
+
+export function movePointerDrag(owner: unknown, x: number, y: number): void {
+  if (!pointerDrag || pointerDrag.owner !== owner) return;
+  positionPointerDrag(pointerDrag, x, y);
+}
+
+export function endPointerDrag(owner?: unknown, x?: number, y?: number, cancelled = false): void {
+  if (!pointerDrag) return;
+  if (owner !== undefined && pointerDrag.owner !== owner) return;
+  const finished = pointerDrag;
+  pointerDrag = undefined;
+  finished.ghost.remove();
+  document.body.style.cursor = "";
+  finished.hovered?.onHover(false);
+  if (!cancelled && typeof x === "number" && typeof y === "number") {
+    hitTarget(x, y, finished.project)?.onDrop(finished.item);
+  }
 }
 
 function safeFileName(name: string, fallbackExt?: string): string {
@@ -130,19 +271,8 @@ export async function copyFromPlugin(raw: unknown): Promise<void> {
   if (typeof record.imageUrl === "string") {
     const decoded = decodeImageDataUrl(record.imageUrl);
     if (!decoded) throw new Error("Only PNG, JPEG, WebP, or GIF images can be copied");
-    if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) throw new Error("Copying images isn't supported in this browser");
-    let blob: Blob = new Blob([decoded.bytes], { type: decoded.mime });
     // ClipboardItem reliably accepts image/png across WebKit and Chromium.
-    if (decoded.mime !== "image/png") {
-      const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-      bitmap.close();
-      blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((out) => (out ? resolve(out) : reject(new Error("Couldn't encode PNG"))), "image/png"));
-    }
-    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    await writePngClipboard(imageBlobToPng(new Blob([decoded.bytes], { type: decoded.mime })));
     return;
   }
   if (typeof record.text === "string" && record.text.length <= MAX_COPY_TEXT_LENGTH) {

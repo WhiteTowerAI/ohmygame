@@ -1,44 +1,58 @@
 // Plugins: folders with an omg-plugin.json whose entries join the catalog under the plugin's name
 // (`omg elevenlabs speak`). `omg plugin add` installs from a folder or a GitHub release into <home>/plugins/;
 // <home>/plugins.json lists what is installed. Keys live with the sign-in (keychain or a private file) and only
-// the engine uses them. See docs/plugins.zh-CN.md.
-import { existsSync, type FSWatcher, watch } from "node:fs";
-import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+// the engine uses them. See docs/plugins.md.
+import { existsSync, watch } from "node:fs";
+import { copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, rmdir, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Type } from "typebox";
-import { type CallContext, defineEntry, type Entry } from "../core/entry.ts";
+import type { PluginEventData } from "@omg/protocol";
+import { type CallContext, defineEntry, requireLocal, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import type { Check, EngineModule } from "../core/module.ts";
-import { chosenPlugin, findProject, projectRoot } from "../project/paths.ts";
-import { pluginTemplates, templatesOf } from "../project/templates.ts";
+import { changeSettings, chosenPlugin, claimStudioFolder, findProject, PROJECT_FILE, projectFileText, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
+import { ProjectRegistry } from "../project/registry.ts";
+import { DEFAULT_GITIGNORE, pluginTemplates, templatesOf } from "../project/templates.ts";
 import { skillsOf } from "../skills/library.ts";
-import { PROVIDERS, providerKeys, sharedProvider } from "../providers/module.ts";
+import { providerKeys } from "../providers/module.ts";
+import { isOfficialSource, officialMarketSource, officialSharedProvider, PROVIDERS, sharedProvider } from "../providers/specs.ts";
 import { Secret } from "../core/secrets.ts";
-import { parseStored, readText, refuseUnreadable, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
-import { BUNDLED_NAME, bundledPlugins } from "./bundled.ts";
-import { checkEntry, entryPrefix, iconOf, type Manifest, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
+import { keyedLock, parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
+import { ENGINE_VERSION } from "../core/version.ts";
+import { BUNDLED_NAME, bundledFolder, bundledPlugins } from "./bundled.ts";
+import { checkEntry, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
 import { DATA } from "./programs.ts";
-import { pluginProgram, setProgram } from "../chat/agents.ts";
+import { ManagedProcesses } from "./processes.ts";
+import { agentPrograms, invalidatePluginAgents, pluginAgents, pluginProgram, setProgram } from "../chat/agents.ts";
 import { PluginProcesses } from "./runner.ts";
 import { newer } from "../update/module.ts";
-import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex } from "./market.ts";
-import { scaffold } from "./scaffold.ts";
+import { downloadPlugin, indexUrl, keptIndex, type MarketPlugin, readIndex, refreshIntervalMs } from "./market.ts";
+import { PLUGIN_PROJECT_NOTES, PLUGIN_SKILL_DIR, pluginSkillFiles, syncPluginSkill } from "./plugin-skill.ts";
+import { pluginFiles, scaffold } from "./scaffold.ts";
 import { pluginHost, withDefaults } from "./host.ts";
-import { download, hashFolder, unpack } from "./archive.ts";
+import { download, fetchReleaseMeta, hashFolder, parseGitHubSource, unpack } from "./archive.ts";
 import { folderProblems } from "./check.ts";
 import { publishPlugin } from "./publish.ts";
 import { pluginPages } from "./pages.ts";
 import { pluginEvents } from "./events.ts";
 import { GitHubAccount } from "../github/account.ts";
-import { relativePath } from "../core/relative.ts";
+import { REPOSITORY_NAME_PATTERN } from "../github/commit.ts";
+import { expandTilde, isWithinPath, relativePath, shellPath } from "../core/relative.ts";
 import { editedSince } from "../core/watch.ts";
-import { openFolder } from "../core/process.ts";
+import { openFolder, refreshUserPath, userPathRead } from "../core/process.ts";
+import { redactSecrets } from "../core/redact.ts";
+import { formatBytes } from "../share/pack.ts";
 
-const GITHUB = /^([A-Za-z0-9-]+)\/([A-Za-z0-9._-]+)(?:@(.+))?$/;
-/** What a plugin's keys are and where each goes, for lists and previews. */
-const keyFacts = (manifest: Manifest | undefined) => ({
+/** What a plugin's keys are and where each goes, for lists and previews; an older bundled copy inherits secret titles from the shipped copy. */
+const keyFacts = (manifest: Manifest | undefined, shipped?: Manifest) => ({
   keyNotes: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { about }]) => [key, about])),
+  keyTitles: Object.fromEntries(
+    Object.entries(manifest?.secrets ?? {}).flatMap(([key, { title }]) => {
+      const resolved = title ?? shipped?.secrets[key]?.title;
+      return resolved ? [[key, resolved]] : [];
+    }),
+  ),
   keyHosts: Object.fromEntries(Object.entries(manifest?.secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
 });
 
@@ -49,6 +63,8 @@ interface Installed {
   installedAt: string;
   /** Linked from `source` by `omg plugin dev`: its files are used where they are and load again when they change. */
   dev?: boolean;
+  /** Studio-only dev link: active only inside this Plugin Studio root (hidden from global Installed, sidebar, game projects, and boot autoload). */
+  studio?: string;
   /** Temporarily turned off (`omg plugin enable <name> --no-enabled`), keeping its files, data, and keys. */
   disabled?: boolean;
 }
@@ -60,6 +76,16 @@ interface PluginLogEntry {
 }
 
 const MAX_PLUGIN_LOGS = 200;
+const SPEC_CACHE_VERSION = 1;
+const SHA256 = /^[0-9a-f]{64}$/;
+const BUILT_IN_AGENTS = new Set(["pi", "claude", "codex"]);
+
+interface CachedPluginSpecs {
+  version: string;
+  sha256: string;
+  release: string;
+  specs: EntrySpec[];
+}
 
 interface State {
   version: 1;
@@ -83,19 +109,50 @@ interface Loaded {
  */
 const comesInstalled = (manifest: Manifest) => Boolean(manifest.agents?.length) || PROVIDERS.some((provider) => provider.plugin?.name === manifest.name);
 
+const TOOL_CATEGORIES = new Set(["engine", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "theme", "learning"]);
+
+/** Whether a plugin is a project tool, panel, or engine (rather than a global coding agent or AI model service). */
+function isProjectTool(manifest: Manifest | undefined, provides: readonly string[] = []): boolean {
+  if (!manifest) return true;
+  if (manifest.pages?.some((page) => page.place === "project") || manifest.skills || manifest.templates || manifest.web) return true;
+  const categories = manifest.categories ?? [];
+  if (categories.includes("engine")) return true;
+  if (manifest.agents?.length || categories.includes("agent")) return false;
+  if (provides.length || categories.includes("gateway")) return false;
+  if (Object.keys(manifest.secrets).length && !categories.some((category) => TOOL_CATEGORIES.has(category))) return false;
+  return true;
+}
+
 /** A plugin's pages as the web UI places them, without their files. */
 const pagesOf = (manifest: Manifest) => (manifest.pages ?? []).map(({ file: _file, ...page }) => page);
 
 export function pluginsModule(): EngineModule {
-  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, files, pageCalls }) => {
+  return ({ home, release, catalog, config, log, loading, check, ask, publish, subscribe, activity, files, pageCalls, onRelease }) => {
     const folder = path.join(home, "plugins");
     const stateFile = path.join(home, "plugins.json");
+    const githubCacheFile = path.join(home, "plugins-github.json");
+    const specCacheFile = path.join(home, "plugins-spec-cache.json");
+    const cacheRelease = release ?? ENGINE_VERSION;
+    const withSpecCache = keyedLock();
+    const inFlightRunners = new Set<PluginProcesses>();
     const keys = new Secret(home, "plugin-keys.json", "plugin keys");
     const loaded = new Map<string, Loaded>();
+    config.onChange((key) => {
+      if (key !== "network.proxy" && key !== "network.bypass") return;
+      for (const current of loaded.values()) current.process?.servers.recycle();
+    });
     /** Per-plugin runtime logs kept in memory (ring buffer), with stored keys redacted on write. */
     const pluginLogs = new Map<string, PluginLogEntry[]>();
-    /** Plugins linked with `omg plugin dev`: what watches their folders. */
-    const watchers = new Map<string, FSWatcher>();
+    /** Plugins linked with `omg plugin dev`: stops watching their folders and clears any pending reload timer. */
+    const watchers = new Map<string, () => void>();
+    let closing = false;
+    const beginClosing = () => {
+      if (closing) return;
+      closing = true;
+      for (const close of watchers.values()) close();
+      watchers.clear();
+      for (const runner of inFlightRunners) runner.stop();
+    };
     // Loading, installing and removing take turns, so a load at start can't land after an install replaced it.
     let busy: Promise<unknown> = Promise.resolve();
     const exclusive = <T>(work: () => Promise<T>): Promise<T> => {
@@ -114,7 +171,7 @@ export function pluginsModule(): EngineModule {
     };
     const shared = providerKeys(home);
     /** Each plugin's own keys, as stored: what writes start from. */
-    const loadKeys = (): Stored<Record<string, Record<string, string>>> => parseStored(keys.read(), {}, stringMapsOf);
+    const loadKeys = (strict = false): Stored<Record<string, Record<string, string>>> => parseStored(keys.read({ strict }), {}, stringMapsOf);
     const ownKeys = () => loadKeys().value;
     let cachedSecrets: string[] | undefined;
     const collectSecrets = (): string[] => [
@@ -124,28 +181,44 @@ export function pluginsModule(): EngineModule {
     const secretCache = () => (cachedSecrets ??= collectSecrets());
     /** Keeps each plugin's own keys; refuses over ones it can't read. */
     const writeKeys = (all: Record<string, Record<string, string>>) => {
-      refuseUnreadable(loadKeys(), `The plugin keys (in ${keys.keptIn})`);
+      refuseUnreadable(loadKeys(true), `The plugin keys (in ${keys.keptIn})`);
       for (const name of Object.keys(all)) if (!Object.keys(all[name]!).length) delete all[name];
       if (Object.keys(all).length) keys.write(JSON.stringify(all));
       else keys.delete();
       cachedSecrets = undefined;
     };
-    /** The keys plugins use: their own, with a provider's shared key in place of the secret it is (OpenAI's apiKey). */
+    /** Approved hosts for a shared official provider key: test overrides via OMG_PLUGINS_DIR may use local hosts; production uses PROVIDERS. */
+    const approvedSharedHosts = (name: string, secret: string): readonly string[] | undefined => {
+      if (!process.env.OMG_PLUGINS_DIR) return undefined;
+      const root = bundledFolder();
+      if (!root) return undefined;
+      const manifestPath = path.join(root, name, MANIFEST);
+      if (!existsSync(manifestPath)) return undefined;
+      try {
+        const raw = parseJson(readText(manifestPath) ?? "") as { secrets?: Record<string, { hosts?: unknown }> };
+        const hosts = raw.secrets?.[secret]?.hosts;
+        return Array.isArray(hosts) && hosts.every((host): host is string => typeof host === "string") ? hosts : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    /** The keys plugins use: their own, with a provider's shared key only for its official plugin and approved hosts. */
     const readKeys = (): Record<string, Record<string, string>> => {
+      const state = loadState().value.plugins;
       const all = ownKeys();
       const providers = shared.read();
-      for (const [name, manifest] of [...loaded].map(([name, current]) => [name, current.manifest] as const))
-        for (const secret of Object.keys(manifest.secrets)) {
-          const provider = sharedProvider(name, secret);
+      for (const [name, current] of loaded) {
+        const source = state[name]?.source;
+        for (const [secret, spec] of Object.entries(current.manifest.secrets)) {
+          const provider = officialSharedProvider(name, secret, source, spec.hosts, approvedSharedHosts(name, secret));
           if (provider && providers[provider.id]) (all[name] ??= {})[secret] = providers[provider.id]!;
         }
+      }
       return all;
     };
     // Redact the full text BEFORE truncating so a secret crossing the length boundary never leaves a visible prefix.
     const redactLog = (text: string, secrets = secretCache()): string => {
-      let clean = text.trim();
-      for (const secret of secrets) clean = clean.split(secret).join("[redacted]");
-      clean = clean.replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[redacted]").replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]");
+      const clean = redactSecrets(text.trim(), { known: secrets, replacement: "[redacted]", minKnownLength: 1 });
       return clean.length > 1000 ? `${clean.slice(0, 1000)}…` : clean;
     };
     const recordLog = (name: string, level: "info" | "error", text: string) => {
@@ -161,7 +234,8 @@ export function pluginsModule(): EngineModule {
     const reconcileRetained = (state: State, name: string, source: string) => {
       const keptSource = state.retained?.[name];
       if (!keptSource) return;
-      if (keptSource !== source) {
+      const sameOwner = keptSource === source || (isOfficialSource(name, keptSource) && isOfficialSource(name, source));
+      if (!sameOwner) {
         const all = ownKeys();
         if (all[name]) {
           delete all[name];
@@ -187,7 +261,26 @@ export function pluginsModule(): EngineModule {
       if (!state.ai.length) delete state.ai;
       await writeState(state);
     };
-    const { dataOf, programAt, toEntries, pageCall } = pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries: (name) => loaded.get(name)?.entries ?? [] });
+    const processes = new ManagedProcesses({
+      redact: (text) => redactLog(text),
+      onLog: recordLog,
+      onChange: (event) => {
+        activity();
+        publish("plugin.event", {
+          event: "process.changed",
+          plugin: event.plugin,
+          ...(event.project ? { project: event.project } : {}),
+          data: {
+            id: event.id,
+            program: event.program,
+            status: event.status,
+            ...(event.pid !== undefined ? { pid: event.pid } : {}),
+            ...(event.status === "exited" ? { exitCode: event.exitCode ?? null, signal: event.signal ?? null, ...(event.stopped ? { stopped: true } : {}) } : {}),
+          },
+        } satisfies PluginEventData);
+      },
+    });
+    const { dataOf, programAt, toEntries, pageCall } = pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries: (name) => loaded.get(name)?.entries ?? [], processes });
 
     /** The entries a plugin calls, with their commands where this engine has them. */
     const usesOf = (manifest: { uses?: string[] } | undefined) =>
@@ -205,33 +298,234 @@ export function pluginsModule(): EngineModule {
       return problems;
     };
 
-    const load = async (name: string): Promise<Loaded> => {
-      loaded.get(name)?.process?.stop();
+    const readSpecCache = (): Stored<Record<string, CachedPluginSpecs>> => {
+      let text: string | undefined;
+      try {
+        text = readText(specCacheFile);
+      } catch {
+        return { value: {}, unreadable: true };
+      }
+      return parseStored(text, {} as Record<string, CachedPluginSpecs>, (value) =>
+        value.version === SPEC_CACHE_VERSION && value.plugins && typeof value.plugins === "object" && !Array.isArray(value.plugins)
+          ? (value.plugins as Record<string, CachedPluginSpecs>)
+          : undefined,
+      );
+    };
+
+    const mutateSpecCache = (mutate: (plugins: Record<string, CachedPluginSpecs>) => boolean): Promise<void> =>
+      withSpecCache("spec-cache", async () => {
+        if (closing) return;
+        const stored = readSpecCache();
+        if (stored.unreadable) return;
+        const plugins = { ...stored.value };
+        if (!mutate(plugins)) return;
+        try {
+          if (Object.keys(plugins).length) await writeStoredAsync(specCacheFile, { version: SPEC_CACHE_VERSION, plugins });
+          else await rm(specCacheFile, { force: true });
+        } catch (cause) {
+          log(`plugin spec cache: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+      });
+
+    const setSpecCache = (name: string, entry: CachedPluginSpecs): Promise<void> =>
+      mutateSpecCache((plugins) => {
+        const existing = plugins[name];
+        if (existing && JSON.stringify(existing) === JSON.stringify(entry)) return false;
+        plugins[name] = entry;
+        return true;
+      });
+
+    const deleteSpecCache = (name: string): Promise<void> =>
+      mutateSpecCache((plugins) => {
+        if (!(name in plugins)) return false;
+        delete plugins[name];
+        return true;
+      });
+
+    const readValidCachedSpecs = (name: string, version: string, sha256: string): EntrySpec[] | undefined => {
+      const entry = readSpecCache().value[name];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+      if (entry.version !== version || entry.sha256 !== sha256 || entry.release !== cacheRelease || !Array.isArray(entry.specs)) return undefined;
+      const validated: EntrySpec[] = [];
+      for (const raw of entry.specs) {
+        if (!raw || typeof raw !== "object" || (raw as { run?: unknown }).run === "missing") return undefined;
+        const spec = checkEntry(raw);
+        if (typeof spec === "string") return undefined;
+        validated.push(spec);
+      }
+      return validated;
+    };
+
+    /**
+     * Keeps installed bundled plugins (`source === name`, non-dev) synced with the version shipped in this OhMyGame
+     * build on startup so app upgrades automatically refresh their code and manifests without losing keys or data.
+     */
+    const syncBundled = async () => {
+      if (closing) return;
+      const stored = loadState();
+      if (stored.unreadable) return;
+      const state = stored.value;
+      const candidates = Object.entries(state.plugins).filter(
+        ([name, installed]) => !installed.dev && installed.source === name && BUNDLED_NAME.test(name),
+      );
+      if (!candidates.length) return;
+      const bundled = new Map((await bundledPlugins()).map((plugin) => [plugin.manifest.name, plugin]));
+      let dirty = false;
+      for (const [name, installed] of candidates) {
+        if (closing) break;
+        const shipped = bundled.get(name);
+        if (!shipped || tooNew(shipped.manifest, release)) continue;
+        // Never silently downgrade a newer installed copy when an older app version starts.
+        if (newer(installed.version, shipped.manifest.version)) continue;
+        try {
+          const shippedSha = await hashFolder(shipped.folder);
+          const target = path.join(folder, name);
+          const missing =
+            !existsSync(path.join(target, MANIFEST)) ||
+            Boolean(shipped.manifest.entries && !existsSync(path.join(target, shipped.manifest.entries)));
+          if (installed.version === shipped.manifest.version && installed.sha256 === shippedSha && !missing) continue;
+          if (closing) break;
+          const stageParent = await mkdtemp(path.join(home, ".plugin-sync-"));
+          const next = path.join(stageParent, "next");
+          const prev = path.join(stageParent, "prev");
+          let movedPrev = false;
+          let swapped = false;
+          try {
+            await cp(shipped.folder, next, { recursive: true });
+            if (!closing) {
+              await mkdir(folder, { recursive: true });
+              const hadTarget = Boolean(await lstat(target).catch(() => undefined));
+              if (hadTarget) {
+                await replaceFile(target, prev);
+                movedPrev = true;
+              }
+              try {
+                await replaceFile(next, target);
+                swapped = true;
+              } catch (cause) {
+                if (movedPrev) await replaceFile(prev, target).catch(() => {});
+                throw cause;
+              }
+            }
+          } finally {
+            await rm(stageParent, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
+          }
+          if (!swapped) break;
+          state.plugins[name] = { ...installed, version: shipped.manifest.version, sha256: shippedSha };
+          dirty = true;
+          await deleteSpecCache(name);
+          log(
+            installed.version === shipped.manifest.version
+              ? `plugin ${name}: synced bundled ${shipped.manifest.version}`
+              : `plugin ${name}: synced bundled ${installed.version} → ${shipped.manifest.version}`,
+          );
+        } catch (cause) {
+          if (!closing) log(`plugin ${name}: failed to sync bundled copy: ${cause instanceof Error ? cause.message : String(cause)}`);
+        }
+      }
+      if (dirty) await writeState(state);
+    };
+
+    const load = async (name: string, options: { useCache?: boolean } = {}): Promise<Loaded | undefined> => {
+      if (closing) return undefined;
       const pluginFolder = await realpath(path.join(folder, name));
+      if (closing) return undefined;
       const manifest = await readManifest(pluginFolder);
+      if (closing) return undefined;
+      const previous = loaded.get(name);
+      previous?.process?.stop();
+      if (previous) {
+        const changedPrograms = new Set<string>();
+        for (const [programName, prevSpec] of Object.entries(previous.manifest.programs)) {
+          const nextSpec = manifest.programs[programName];
+          if (!nextSpec || JSON.stringify(prevSpec.find) !== JSON.stringify(nextSpec.find)) changedPrograms.add(programName);
+        }
+        await processes.stopPrograms(name, changedPrograms);
+        if (closing) return undefined;
+      }
       let state: Loaded = { manifest, entries: [], problems: [] };
+      if (closing) return undefined;
       // Installed by a newer OhMyGame than this one (it went back a version): its entries may need what this one lacks.
       const old = tooNew(manifest, release);
       if (old) {
+        await processes.stopPlugin(name);
+        if (closing) return undefined;
+        await deleteSpecCache(name);
         catalog.replaceGroup(`plugin:${name}`, []);
         state = { ...state, problems: [`${old}, so its entries are off`] };
-      }
-      else if (manifest.entries) {
+      } else if (manifest.entries) {
         const data = dataOf(name);
         await mkdir(data, { recursive: true });
-        const runner = new PluginProcesses(name, pluginFolder, path.join(pluginFolder, manifest.entries), await realpath(data), (level, text) => recordLog(name, level, text));
+        const realData = await realpath(data);
+        if (closing) return undefined;
+        const entriesFile = path.join(pluginFolder, manifest.entries);
+        // PluginProcesses spawns no child process until `entries()` or `for(project).run()` is called.
+        const runner = new PluginProcesses(name, pluginFolder, entriesFile, realData, (level, text) => recordLog(name, level, text));
         state = { ...state, process: runner };
         try {
-          const { entries, problems } = toEntries(name, manifest, runner, await runner.entries());
+          const installed = loadState().value.plugins[name];
+          const canCache = Boolean(installed && !installed.dev && manifest.version === installed.version);
+          const digest = canCache ? (SHA256.test(installed!.sha256) ? installed!.sha256 : await hashFolder(pluginFolder).catch(() => undefined)) : undefined;
+          if (closing) {
+            runner.stop();
+            return undefined;
+          }
+          const cached = options.useCache && canCache && digest && existsSync(entriesFile) ? readValidCachedSpecs(name, manifest.version, digest) : undefined;
+          let made: { entries: Entry[]; specs: EntrySpec[]; problems: string[] };
+          if (cached) {
+            const onRunFailure = (cause: unknown, entryName: string) => {
+              if (!(cause instanceof EngineError) || cause.code !== "failed") return;
+              const loadFailed = cause.message.startsWith(`Plugin ${name} couldn't load:`) || cause.message.startsWith(`Plugin ${name} didn't load `);
+              if (loadFailed || cause.message === `No entry ${entryName}`) return deleteSpecCache(name);
+            };
+            made = toEntries(name, manifest, runner, cached, { onRunFailure });
+          } else {
+            let rawEntries: unknown[];
+            inFlightRunners.add(runner);
+            try {
+              if (closing) {
+                runner.stop();
+                return undefined;
+              }
+              rawEntries = await runner.entries();
+            } finally {
+              inFlightRunners.delete(runner);
+            }
+            if (closing) {
+              runner.stop();
+              return undefined;
+            }
+            made = toEntries(name, manifest, runner, rawEntries);
+            if (canCache && digest && !made.problems.length) {
+              await setSpecCache(name, { version: manifest.version, sha256: digest, release: cacheRelease, specs: made.specs });
+            } else {
+              await deleteSpecCache(name);
+            }
+          }
+          if (closing) {
+            runner.stop();
+            return undefined;
+          }
+          const { entries, problems } = made;
           // Loaded before the catalog says it changed, so what reads the plugin then finds it.
           loaded.set(name, { ...state, entries: entries.map((entry) => entry.descriptor.name), problems: [...problems] });
           problems.push(...catalog.replaceGroup(`plugin:${name}`, entries));
-          state = { ...state, entries: entries.map((entry) => entry.descriptor.name).filter((entry) => catalog.get(entry)), problems };
+          state = { ...state, entries: entries.filter((entry) => catalog.get(entry.descriptor.name) === entry).map((entry) => entry.descriptor.name), problems };
           problems.push(...wiringProblems(manifest, entries.filter((entry) => state.entries.includes(entry.descriptor.name))));
         } catch (cause) {
+          runner.stop();
+          if (closing) return undefined;
+          await deleteSpecCache(name);
           catalog.replaceGroup(`plugin:${name}`, []);
-          state = { ...state, problems: [cause instanceof Error ? cause.message : String(cause)] };
+          state = { manifest, entries: [], problems: [cause instanceof Error ? cause.message : String(cause)] };
         }
+      } else {
+        await deleteSpecCache(name);
+        catalog.replaceGroup(`plugin:${name}`, []);
+      }
+      if (closing) {
+        state.process?.stop();
+        return undefined;
       }
       for (const problem of state.problems) {
         recordLog(name, "error", problem);
@@ -241,12 +535,37 @@ export function pluginsModule(): EngineModule {
       return state;
     };
 
-    const unload = (name: string) => {
-      watchers.get(name)?.close();
+    const unload = async (name: string) => {
+      watchers.get(name)?.();
       watchers.delete(name);
       loaded.get(name)?.process?.stop();
+      await processes.stopPlugin(name);
+      await deleteSpecCache(name);
       loaded.delete(name);
+      pageFiles.clearPlugin(name);
       catalog.replaceGroup(`plugin:${name}`, []);
+    };
+
+    /** Wakes a dormant Studio-only dev plugin lazily when its Studio or preview is accessed. */
+    const ensureStudioLoaded = async (name: string): Promise<Loaded | undefined> => {
+      const existing = loaded.get(name);
+      if (existing) return existing;
+      const installed = (await readState()).plugins[name];
+      if (!installed?.dev || !installed.studio || installed.disabled || !existsSync(installed.source)) return undefined;
+      return exclusive(async () => {
+        const again = loaded.get(name);
+        if (again) return again;
+        const fresh = (await readState()).plugins[name];
+        if (!fresh?.dev || !fresh.studio || fresh.disabled || !existsSync(fresh.source)) return undefined;
+        await mkdir(folder, { recursive: true });
+        const target = path.join(folder, name);
+        if (!existsSync(target)) {
+          await rm(target, { recursive: true, force: true, maxRetries: 10 });
+          await symlink(fresh.source, target, process.platform === "win32" ? "junction" : "dir");
+        }
+        watchDev(name, fresh.source);
+        return await load(name);
+      });
     };
 
     /** Refuses a plugin made for a newer OhMyGame than this one. */
@@ -255,44 +574,58 @@ export function pluginsModule(): EngineModule {
       if (reason) throw new EngineError("conflict", `${reason}. Update OhMyGame first.`, { next: "omg update" });
     };
 
+    /** A folder named on the command line, from the caller's folder. */
+    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), expandTilde(given));
+
     /** Fetches or copies a source into a new folder and reads its manifest; nothing in it runs. */
-    const stage = async (source: string, cwd: string | undefined, index = true): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
+    const stage = async (
+      source: string,
+      cwd: string | undefined,
+      index = true,
+      downloadUrl?: string,
+    ): Promise<{ dir: string; root: string; manifest: Manifest; source: string; cleanup(): Promise<void> }> => {
       const dir = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-"));
       const cleanup = () => rm(dir, { recursive: true, force: true });
       try {
-        const local = path.resolve(cwd ?? process.cwd(), source.replace(/^~(?=$|\/)/, os.homedir()));
+        const trimmed = source.trim();
+        const local = folderOf(trimmed, cwd);
         let root: string;
         let recorded: string;
         // A bundled plugin's name wins over a folder of that name here, and so does OhMyGame's own in the index
         // (`godot` is ohmygame/godot); `./fal` is the folder.
-        const bundled = BUNDLED_NAME.test(source) ? (await bundledPlugins()).find((plugin) => plugin.manifest.name === source) : undefined;
-        const official = BUNDLED_NAME.test(source) && !bundled && index ? await fromIndex(`ohmygame/${source}`, false) : undefined;
+        const bundled = BUNDLED_NAME.test(trimmed) ? (await bundledPlugins()).find((plugin) => plugin.manifest.name === trimmed) : undefined;
+        const official = BUNDLED_NAME.test(trimmed) && !bundled && index ? await fromIndex(`ohmygame/${trimmed}`, false) : undefined;
         if (bundled) {
           root = path.join(dir, "plugin");
           await cp(bundled.folder, root, { recursive: true });
-          recorded = source;
+          recorded = trimmed;
         } else if (official) {
           root = await unpack(await downloadPlugin(official, config.get("plugins.download").value), dir, official.id);
           recorded = `market:${official.id}`;
-        } else if (existsSync(local) || source.startsWith(".") || source.startsWith("/")) {
+        } else if (existsSync(local) || trimmed.startsWith(".") || path.isAbsolute(trimmed)) {
           if (!existsSync(local)) throw new EngineError("not_found", `No folder ${local}`);
           root = path.join(dir, "plugin");
           await cp(local, root, { recursive: true, filter: (from) => !from.split(path.sep).includes(".git") });
           recorded = local;
         } else {
-          if (BUNDLED_NAME.test(source))
-            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${source} in the plugin index`, { next: "omg plugin list --all" });
-          const match = GITHUB.exec(source.replace(/^market:/, ""));
-          if (!match)
-            throw new EngineError("invalid_input", `${source} is neither a plugin that comes with OhMyGame, a folder, a plugin in the index nor a GitHub owner/repo[@tag]`, { next: "omg plugin list --all" });
+          if (BUNDLED_NAME.test(trimmed))
+            throw new EngineError("invalid_input", `${trimmed} is neither a plugin that comes with OhMyGame, a folder, nor ohmygame/${trimmed} in the plugin index`, { next: "omg plugin list --all" });
+          const isMarket = trimmed.startsWith("market:");
+          const ref = parseGitHubSource(isMarket ? trimmed.slice("market:".length) : trimmed);
+          if (!ref || (isMarket && ref.tag))
+            throw new EngineError("invalid_input", `${trimmed} is neither a plugin that comes with OhMyGame, a folder, a plugin in the index nor a GitHub repository (owner/repo[@tag] or https://github.com/owner/repo)`, { next: "omg plugin list --all" });
           // owner/name from the index when it has it: signed, from its mirror or GitHub; else a GitHub release.
-          const listed = match[3] || !index ? undefined : await fromIndex(`${match[1]}/${match[2]}`, source.startsWith("market:"));
+          const listed = ref.tag || (!isMarket && !index) ? undefined : await fromIndex(`${ref.owner}/${ref.repo}`, isMarket);
           if (listed) {
             root = await unpack(await downloadPlugin(listed, config.get("plugins.download").value), dir, listed.id);
             recorded = `market:${listed.id}`;
           } else {
-            root = await download(match[1]!, match[2]!, match[3], dir);
-            recorded = source;
+            const token = GitHubAccount.for(home).token();
+            root = await download(ref.owner, ref.repo, ref.tag, dir, {
+              ...(token ? { token } : {}),
+              ...(downloadUrl ? { url: downloadUrl } : {}),
+            });
+            recorded = ref.tag ? `${ref.owner}/${ref.repo}@${ref.tag}` : `${ref.owner}/${ref.repo}`;
           }
         }
         const manifest = await readManifest(root);
@@ -320,11 +653,12 @@ export function pluginsModule(): EngineModule {
 
     /**
      * A plugin's keys and settings belong to where it came from: one from the index doesn't take the place of one of
-     * the same name from elsewhere, nor the other way round, until that one is removed.
+     * the same name from elsewhere, nor the other way round, until that one is removed. Official seeded plugins and
+     * their signed `market:ohmygame/<name>` releases share the same provenance.
      */
     const replaceable = async (name: string, source: string) => {
       const earlier = (await readState()).plugins[name];
-      if (earlier?.source === name && source === `market:ohmygame/${name}`) return; // came with OhMyGame, now OhMyGame's in the index
+      if (earlier && isOfficialSource(name, earlier.source) && isOfficialSource(name, source)) return;
       if (earlier && earlier.source !== source && (earlier.source.startsWith("market:") || source.startsWith("market:")))
         throw new EngineError("conflict", `${name} is installed from ${earlier.source}; remove it first, with its keys (omg plugin remove ${name}), to install ${name} from ${source}`, { next: `omg plugin remove ${name}` });
     };
@@ -336,8 +670,19 @@ export function pluginsModule(): EngineModule {
         `Keys: ${Object.entries(manifest.secrets).map(([key, { about, hosts }]) => `${key} (${wordsIn(about)}; sent only to ${hosts.join(", ")})`).join("; ") || "none"}`,
         ...(manifest.uses?.length ? [`Calls: ${usesOf(manifest).map((each) => (each.command ? `omg ${each.command}` : `${each.name} (not in this engine)`)).join(", ")}`] : []),
         ...(Object.keys(manifest.programs).length ? [`Runs: ${Object.entries(manifest.programs).map(([program, { about }]) => `${program} (${wordsIn(about)})`).join("; ")}, in the project's folder`] : []),
-        manifest.entries ? "Its code runs on this computer, uses the internet and can read only its own folder and the project it runs in. Install plugins you trust." : "It has no code.",
+        ...(manifest.agents?.length ? [`Agents: ${manifest.agents.map((agent) => `${agent.title} (${agent.id}, runs ${[agent.command, ...(agent.args ?? [])].join(" ")})`).join("; ")}`] : []),
+        manifest.entries
+          ? "Its code runs on this computer, uses the internet and can read only its own folder and the project it runs in. Install plugins you trust."
+          : manifest.agents?.length
+            ? "It adds coding agents to chats; OhMyGame starts their programs when you chat with them."
+            : "It has no code.",
       ].join("\n");
+    const previewAgents = (manifest: Manifest) =>
+      manifest.agents?.length ? { agents: manifest.agents.map(({ id, title, command, args }) => ({ id, title, command, ...(args?.length ? { args } : {}) })) } : {};
+    const installedSummary = (manifest: Manifest, entryCount: number) =>
+      entryCount === 0 && manifest.agents?.length
+        ? `${manifest.agents.length} agent${manifest.agents.length === 1 ? "" : "s"} (${manifest.agents.map((agent) => agent.id).join(", ")}; omg chat agents)`
+        : `${entryCount} entr${entryCount === 1 ? "y" : "ies"} (omg ${manifest.name} --help)`;
 
     type Staged = Awaited<ReturnType<typeof stage>>;
     interface UpdatePlan {
@@ -347,11 +692,80 @@ export function pluginsModule(): EngineModule {
       source: string;
       /** Set when there's a newer version to put in place. */
       staged?: Staged;
-      /** New keys, keys sent to more hosts than before (key → the new hosts), and new programs. */
-      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[]; uses: string[] };
+      /** New keys, keys sent to more hosts than before (key → the new hosts), new programs, and added/changed agents. */
+      changes: { secrets: string[]; keyHosts: Record<string, string[]>; programs: string[]; uses: string[]; agents: string[] };
       /** Why there's nothing to do, when there isn't. */
       note: string;
     }
+
+    interface GitHubCachedRelease {
+      at: number;
+      etag?: string;
+      tag?: string;
+      version?: string;
+    }
+
+    const readGitHubCache = (): Record<string, GitHubCachedRelease> =>
+      parseStored(readText(githubCacheFile), { version: 1, repos: {} as Record<string, GitHubCachedRelease> }, (value) =>
+        value.version === 1 && value.repos && typeof value.repos === "object" && !Array.isArray(value.repos)
+          ? (value as unknown as { version: 1; repos: Record<string, GitHubCachedRelease> })
+          : undefined,
+      ).value.repos;
+
+    const writeGitHubCache = async (repos: Record<string, GitHubCachedRelease>) => {
+      if (Object.keys(repos).length) await writeStoredAsync(githubCacheFile, { version: 1, repos });
+      else await rm(githubCacheFile, { force: true });
+    };
+
+    const githubRepoOf = (name: string, installed: Installed): { key: string; owner: string; repo: string } | undefined => {
+      if (installed.dev || installed.source === name || installed.source.startsWith("market:") || path.isAbsolute(installed.source)) return undefined;
+      const ref = parseGitHubSource(installed.source);
+      return ref ? { key: `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}`, owner: ref.owner, repo: ref.repo } : undefined;
+    };
+
+    const githubOfferedVersion = (name: string, installed: Installed): string | undefined => {
+      const repo = githubRepoOf(name, installed);
+      return repo ? readGitHubCache()[repo.key]?.version : undefined;
+    };
+
+    /** Checks latest GitHub releases for directly-installed GitHub plugins using ETag conditional requests. */
+    const refreshGitHubUpdates = async (state: State, force: boolean): Promise<void> => {
+      const targets = new Map<string, { owner: string; repo: string }>();
+      for (const [name, installed] of Object.entries(state.plugins)) {
+        const repo = githubRepoOf(name, installed);
+        if (repo) targets.set(repo.key, { owner: repo.owner, repo: repo.repo });
+      }
+      const prev = readGitHubCache();
+      if (!targets.size) {
+        if (Object.keys(prev).length) await writeGitHubCache({});
+        return;
+      }
+      const freshMs = refreshIntervalMs(config.get("plugins.refresh").value);
+      const token = GitHubAccount.for(home).token();
+      const next: Record<string, GitHubCachedRelease> = {};
+      let dirty = Object.keys(prev).some((key) => !targets.has(key));
+      await Promise.all(
+        [...targets.entries()].map(async ([key, { owner, repo }]) => {
+          const existing = prev[key];
+          if (existing && !force && Date.now() - existing.at < freshMs) {
+            next[key] = existing;
+            return;
+          }
+          try {
+            const meta = await fetchReleaseMeta(owner, repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+            dirty = true;
+            if (meta.status === 304 && existing) {
+              next[key] = { ...existing, at: Date.now() };
+            } else if (meta.status === 200) {
+              next[key] = { at: Date.now(), ...(meta.etag ? { etag: meta.etag } : {}), ...(meta.tag ? { tag: meta.tag } : {}), ...(meta.version ? { version: meta.version } : {}) };
+            }
+          } catch {
+            if (existing) next[key] = existing;
+          }
+        }),
+      );
+      if (dirty) await writeGitHubCache(next);
+    };
 
     /** The newest version of `market:<id>` in the index as last read, without the network. */
     const indexedVersion = (source: string): string | undefined => {
@@ -360,25 +774,48 @@ export function pluginsModule(): EngineModule {
       return url ? keptIndex(home, url, release)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
     };
 
-    /** Where a plugin's newer version comes from: what comes with OhMyGame, its GitHub repository; a folder can't say. */
+    /** Picks the highest compatible update for an official seeded or official market plugin (preferring local seed on tie). */
+    const bestOfficialUpdate = (
+      name: string,
+      installedVersion: string,
+      shipped: Map<string, Manifest>,
+      marketVersion?: string,
+    ): { version: string; source: string } | undefined => {
+      const shippedManifest = shipped.get(name);
+      const shippedVer = shippedManifest && !tooNew(shippedManifest, release) ? shippedManifest.version : undefined;
+      const marketVer = marketVersion ?? indexedVersion(officialMarketSource(name));
+      let best: { version: string; source: string } | undefined;
+      if (shippedVer && newer(shippedVer, installedVersion)) {
+        best = { version: shippedVer, source: name };
+      }
+      if (marketVer && newer(marketVer, installedVersion) && (!best || newer(marketVer, best.version))) {
+        best = { version: marketVer, source: officialMarketSource(name) };
+      }
+      return best;
+    };
+
+    /** Where a plugin's newer version comes from: what comes with OhMyGame, the index, or its GitHub repository; a folder can't say. */
     const updateSource = (name: string, installed: Installed): string | undefined => {
       if (installed.source === name || installed.source.startsWith("market:")) return installed.source;
-      const github = path.isAbsolute(installed.source) ? undefined : GITHUB.exec(installed.source);
-      return github ? `${github[1]}/${github[2]}` : undefined;
+      const ref = path.isAbsolute(installed.source) ? undefined : parseGitHubSource(installed.source);
+      return ref ? `${ref.owner}/${ref.repo}` : undefined;
     };
 
     const updates = async (only: string | undefined, cwd: string | undefined): Promise<UpdatePlan[]> => {
       const state = await readState();
       if (only && !state.plugins[only]) throw new EngineError("not_found", `${only} isn't installed`, { next: "omg plugin list" });
       const bundled = new Map((await bundledPlugins()).map((plugin) => [plugin.manifest.name, plugin.manifest]));
+      const githubCache = readGitHubCache();
+      let githubCacheDirty = false;
       const plans: UpdatePlan[] = [];
       try {
         for (const [name, installed] of Object.entries(state.plugins)) {
-          if (only ? name !== only : installed.source !== name && !installed.source.startsWith("market:")) continue;
+          const githubRepo = githubRepoOf(name, installed);
+          if (only ? name !== only : installed.source !== name && !installed.source.startsWith("market:") && !githubRepo) continue;
+          const official = isOfficialSource(name, installed.source);
           let source = updateSource(name, installed);
-          // One that came with OhMyGame and no longer does is OhMyGame's in the index now (plugins/market.json).
-          if (source === name && !bundled.has(name)) source = `market:ohmygame/${name}`;
-          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [], uses: [] } };
+          const unchanged = { name, from: installed.version, to: installed.version, source: installed.source, changes: { secrets: [], keyHosts: {}, programs: [], uses: [], agents: [] } };
+          if (installed.studio && !only) continue;
           if (installed.dev) {
             plans.push({ ...unchanged, note: `${name} is linked from ${installed.source} (omg plugin dev): it loads again as its files change.` });
             continue;
@@ -387,46 +824,96 @@ export function pluginsModule(): EngineModule {
             plans.push({ ...unchanged, note: `${name} came from ${installed.source}: add that folder again to update it (omg plugin add ${JSON.stringify(installed.source)}).` });
             continue;
           }
-          // What comes with OhMyGame is known without fetching anything.
-          if (source === name && !newer(bundled.get(name)?.version ?? "0", installed.version)) {
-            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest that comes with this OhMyGame.` });
-            continue;
+          if (official) {
+            const liveMarket = only ? (await fromIndex(`ohmygame/${name}`, false))?.version : undefined;
+            const best = bestOfficialUpdate(name, installed.version, bundled, liveMarket);
+            if (!best) {
+              const hasShipped = bundled.has(name);
+              const note =
+                installed.source === name && hasShipped && !indexedVersion(officialMarketSource(name)) && !liveMarket
+                  ? `${name} ${installed.version} is the newest that comes with this OhMyGame.`
+                  : !only && !hasShipped
+                    ? `${name} ${installed.version} is the newest in the plugin index as last read (omg plugin market --refresh reads it again).`
+                    : `${name} ${installed.version} is the newest available.`;
+              plans.push({ ...unchanged, note });
+              continue;
+            }
+            source = best.source;
+          } else {
+            // Without a name, a non-official index plugin updates when the index as last read has a newer version.
+            if (!only && source.startsWith("market:") && !newer(indexedVersion(source) ?? "0", installed.version)) {
+              plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest in the plugin index as last read (omg plugin market --refresh reads it again).` });
+              continue;
+            }
+            // Without a name, a GitHub plugin only updates when the cached release check saw a newer version.
+            if (!only && githubRepo && !newer(githubCache[githubRepo.key]?.version ?? "0", installed.version)) {
+              continue;
+            }
           }
-          // Without a name, one from the index updates when the index as last read has a newer version.
-          if (!only && source.startsWith("market:") && !newer(indexedVersion(source) ?? "0", installed.version)) {
-            plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest in the plugin index as last read (omg plugin market --refresh reads it again).` });
-            continue;
+          try {
+            let preflightUrl: string | undefined;
+            if (githubRepo) {
+              const existing = githubCache[githubRepo.key];
+              const token = GitHubAccount.for(home).token();
+              const meta = await fetchReleaseMeta(githubRepo.owner, githubRepo.repo, { ...(existing?.etag ? { etag: existing.etag } : {}), ...(token ? { token } : {}) });
+              if (meta.status === 304 && existing) {
+                githubCache[githubRepo.key] = { ...existing, at: Date.now() };
+                githubCacheDirty = true;
+                if (existing.version && !newer(existing.version, installed.version)) {
+                  plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest release of ${source}.` });
+                  continue;
+                }
+              } else if (meta.status === 200) {
+                githubCache[githubRepo.key] = { at: Date.now(), ...(meta.etag ? { etag: meta.etag } : {}), ...(meta.tag ? { tag: meta.tag } : {}), ...(meta.version ? { version: meta.version } : {}) };
+                githubCacheDirty = true;
+                if (meta.version && !newer(meta.version, installed.version)) {
+                  plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest release of ${source}.` });
+                  continue;
+                }
+                preflightUrl = meta.url;
+              }
+            }
+            // A GitHub one stays a GitHub one, even when the index has it too.
+            const staged = await stage(source, cwd, source === name || source.startsWith("market:"), preflightUrl);
+            const next = staged.manifest;
+            if (next.name !== name || !newer(next.version, installed.version)) {
+              await staged.cleanup();
+              plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
+              continue;
+            }
+            const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
+            const had = (list: string[] | undefined) => new Set(list ?? []);
+            plans.push({
+              name,
+              from: installed.version,
+              to: next.version,
+              source: staged.source,
+              staged,
+              changes: {
+                secrets: Object.keys(next.secrets).filter((key) => !earlier?.secrets[key]),
+                keyHosts: Object.fromEntries(
+                  Object.entries(next.secrets)
+                    .filter(([key]) => earlier?.secrets[key])
+                    .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
+                    .filter(([, added]) => added.length),
+                ),
+                programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
+                uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
+                agents: (next.agents ?? [])
+                  .filter((agent) => {
+                    const prev = earlier?.agents?.find((each) => each.id === agent.id);
+                    return !prev || prev.command !== agent.command || JSON.stringify(prev.args ?? []) !== JSON.stringify(agent.args ?? []);
+                  })
+                  .map((agent) => `${agent.title} (${agent.id}, runs ${[agent.command, ...(agent.args ?? [])].join(" ")})`),
+              },
+              note: "",
+            });
+          } catch (cause) {
+            if (only) throw cause;
+            plans.push({ ...unchanged, note: `${name}: ${cause instanceof Error ? cause.message : String(cause)}` });
           }
-          // A GitHub one stays a GitHub one, even when the index has it too.
-          const staged = await stage(source, cwd, source === name || source.startsWith("market:"));
-          const next = staged.manifest;
-          if (next.name !== name || !newer(next.version, installed.version)) {
-            await staged.cleanup();
-            plans.push({ ...unchanged, note: next.name !== name ? `${source}'s latest release is the plugin ${next.name}, not ${name}; left as it is.` : `${name} ${installed.version} is the newest${source === name ? " that comes with this OhMyGame" : source.startsWith("market:") ? " in the plugin index" : ` release of ${source}`}.` });
-            continue;
-          }
-          const earlier = loaded.get(name)?.manifest ?? (await readManifest(path.join(folder, name)).catch(() => undefined));
-          const had = (list: string[] | undefined) => new Set(list ?? []);
-          plans.push({
-            name,
-            from: installed.version,
-            to: next.version,
-            source: staged.source,
-            staged,
-            changes: {
-              secrets: Object.keys(next.secrets).filter((key) => !earlier?.secrets[key]),
-              keyHosts: Object.fromEntries(
-                Object.entries(next.secrets)
-                  .filter(([key]) => earlier?.secrets[key])
-                  .map(([key, { hosts }]) => [key, hosts.filter((host) => !earlier!.secrets[key]!.hosts.includes(host))] as const)
-                  .filter(([, added]) => added.length),
-              ),
-              programs: Object.keys(next.programs).filter((program) => !had(Object.keys(earlier?.programs ?? {})).has(program)),
-              uses: (next.uses ?? []).filter((wanted) => !had(earlier?.uses).has(wanted)),
-            },
-            note: "",
-          });
         }
+        if (githubCacheDirty) await writeGitHubCache(githubCache);
       } catch (cause) {
         await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
         throw cause;
@@ -436,13 +923,14 @@ export function pluginsModule(): EngineModule {
 
     const describeUpdate = (plan: UpdatePlan) => {
       if (!plan.staged) return plan.note;
-      const { secrets, keyHosts, programs, uses } = plan.changes;
+      const { secrets, keyHosts, programs, uses, agents } = plan.changes;
       const keys = plan.staged.manifest.secrets;
       return [
         `Update ${plan.name} ${plan.from} → ${plan.to}${plan.source === plan.name ? ", which comes with OhMyGame" : ` from ${plan.source}`}: ${wordsIn(plan.staged.manifest.description)}`,
         ...(secrets.length ? [`New keys: ${secrets.map((key) => `${key} (${wordsIn(keys[key]!.about)}; sent only to ${keys[key]!.hosts.join(", ")})`).join("; ")}`] : []),
         ...Object.entries(keyHosts).map(([key, hosts]) => `${key} is now also sent to ${hosts.join(", ")}`),
         ...(programs.length ? [`Now runs: ${programs.join(", ")}`] : []),
+        ...(agents.length ? [`Now adds agents: ${agents.join("; ")}`] : []),
         ...(uses.length ? [`Now calls: ${uses.map((wanted) => { const entry = catalog.get(wanted)?.descriptor; return entry ? `omg ${entry.command.join(" ")}` : wanted; }).join(", ")}`] : []),
         "Its keys and settings stay.",
       ].join("\n");
@@ -459,12 +947,70 @@ export function pluginsModule(): EngineModule {
      * node_modules), and its pages are told to show it anew.
      */
     const watchDev = (name: string, root: string) => {
-      watchers.get(name)?.close();
+      watchers.get(name)?.();
+      watchers.delete(name);
+      if (closing) return;
       let timer: NodeJS.Timeout | undefined;
+      let stopped = false;
+      const stopWatch = () => {
+        if (stopped) return;
+        stopped = true;
+        clearTimeout(timer);
+        watcher.close();
+      };
       const reload = () =>
         exclusive(async () => {
-          if (!watchers.has(name)) return;
+          if (stopped || closing || !watchers.has(name)) return;
+          const nextManifest = await readManifest(root).catch(() => undefined);
+          if (stopped || closing) return;
+          if (nextManifest && nextManifest.name !== name) {
+            const state = await readState();
+            const installed = state.plugins[name];
+            if (installed?.dev && !installed.disabled) {
+              const taken = nameTaken(nextManifest.name);
+              if (taken || Object.hasOwn(state.plugins, nextManifest.name)) {
+                const reason = taken ?? `Another plugin named "${nextManifest.name}" is already installed`;
+                log(`plugin ${name}: ${reason}`);
+                const current = loaded.get(name);
+                if (current) current.problems = [reason];
+                publish("plugin.changed", { name, version: nextManifest.version, problems: [reason] });
+                return;
+              }
+              const oldPrograms = Object.keys(loaded.get(name)?.manifest.programs ?? {});
+              await unload(name);
+              pluginLogs.delete(name);
+              await rm(path.join(folder, name), { recursive: true, force: true, maxRetries: 10 });
+              await symlink(root, path.join(folder, nextManifest.name), process.platform === "win32" ? "junction" : "dir");
+              delete state.plugins[name];
+              state.plugins[nextManifest.name] = { ...installed, version: nextManifest.version };
+              if (state.ai?.includes(name)) state.ai = [...new Set(state.ai.map((item) => (item === name ? nextManifest.name : item)))];
+              await writeState(state);
+              const allKeys = ownKeys();
+              if (allKeys[name]) {
+                allKeys[nextManifest.name] = { ...allKeys[name], ...allKeys[nextManifest.name] };
+                delete allKeys[name];
+                writeKeys(allKeys);
+              }
+              if (existsSync(dataOf(name)) && !existsSync(dataOf(nextManifest.name))) {
+                await replaceFile(dataOf(name), dataOf(nextManifest.name)).catch(() => {});
+              }
+              for (const program of oldPrograms) {
+                const customPath = pluginProgram(home, name, program);
+                if (customPath) {
+                  setProgram(home, `${name}/${program}`, undefined);
+                  if (program in nextManifest.programs) setProgram(home, `${nextManifest.name}/${program}`, customPath);
+                }
+              }
+              watchDev(nextManifest.name, root);
+              const result = await load(nextManifest.name);
+              if (!result || closing) return;
+              publish("plugin.changed", { name, removed: true });
+              publish("plugin.changed", { name: nextManifest.name, version: result.manifest.version, problems: result.problems, installed: true });
+              return;
+            }
+          }
           const result = await load(name);
+          if (!result || closing) return;
           const state = await readState();
           const installed = state.plugins[name];
           if (installed && installed.version !== result.manifest.version) {
@@ -473,25 +1019,29 @@ export function pluginsModule(): EngineModule {
           }
           publish("plugin.changed", { name, version: result.manifest.version, problems: result.problems });
         }).catch((cause: unknown) => {
+          if (closing) return;
           const problem = cause instanceof Error ? cause.message : String(cause);
           log(`plugin ${name}: ${problem}`);
           publish("plugin.changed", { name, version: loaded.get(name)?.manifest.version ?? "", problems: [problem] });
         });
       const edited = editedSince(root);
       const watcher = watch(root, { recursive: true }, (event, file) => {
+        if (stopped) return;
         if (file) {
           const parts = file.split(/[\\/]/);
           if (parts.some((part) => part.startsWith(".") || part === "node_modules") || !edited(event, file)) return;
         }
         clearTimeout(timer);
         timer = setTimeout(() => void reload(), 200);
+        timer.unref();
       });
-      watcher.on("error", (cause) => log(`plugin ${name}: watching ${root} stopped: ${cause.message}`));
-      watchers.set(name, watcher);
+      watcher.on("error", (cause) => {
+        log(`plugin ${name}: watching ${root} stopped: ${cause.message}`);
+        stopWatch();
+        if (watchers.get(name) === stopWatch) watchers.delete(name);
+      });
+      watchers.set(name, stopWatch);
     };
-
-    /** A folder named on the command line, from the caller's folder. */
-    const folderOf = (given: string, cwd: string | undefined) => path.resolve(cwd ?? process.cwd(), given.replace(/^~(?=$|\/)/, os.homedir()));
 
     interface ExampleRun {
       entry: string;
@@ -510,20 +1060,57 @@ export function pluginsModule(): EngineModule {
     const checkFolder = async (root: string, context: CallContext) => {
       const examples: ExampleRun[] = [];
       const manifest = await readManifest(root);
-      const { problems, files, bytes } = await folderProblems(root, manifest);
+      const { problems, files, bytes, templates, skills } = await folderProblems(root, manifest);
       const taken = nameTaken(manifest.name);
       if (taken) problems.unshift(taken);
+      for (const agent of manifest.agents ?? []) {
+        if (agent.driver !== "acp") problems.push(`Agent "${agent.id}" must use driver "acp" (got "${agent.driver}")`);
+        if (BUILT_IN_AGENTS.has(agent.id)) problems.push(`Agent "${agent.id}" belongs to OhMyGame and can't be overridden by a plugin`);
+      }
       const missing = (file: string) => !existsSync(path.join(root, file));
       let entries: Entry[] = [];
       if (manifest.entries && !missing(manifest.entries)) {
         const data = await mkdtemp(path.join(os.tmpdir(), "omg-plugin-check-"));
-        const runner = new PluginProcesses(manifest.name, await realpath(root), path.join(root, manifest.entries), await realpath(data));
+        const resolved = await realpath(root);
+        // Stage published files without node_modules/ when present so dev-only types pass while unbundled runtime dependencies fail here before publish.
+        const hasNodeModules = existsSync(path.join(resolved, "node_modules"));
+        const stageDir = hasNodeModules ? await mkdtemp(path.join(os.tmpdir(), "omg-plugin-stage-")) : undefined;
+        if (stageDir) {
+          for (const file of files) {
+            await mkdir(path.dirname(path.join(stageDir, file)), { recursive: true });
+            await cp(path.join(resolved, file), path.join(stageDir, file));
+          }
+        }
+        const runRoot = stageDir ? await realpath(stageDir) : resolved;
+        const realData = await realpath(data);
+        const runner = new PluginProcesses(manifest.name, runRoot, path.join(runRoot, manifest.entries), realData);
+        const checkProcesses = new ManagedProcesses({ redact: (text) => redactLog(text) });
+        // Only an already-installed/dev-linked copy at this exact path may use saved secrets or run local programs during check.
+        const installed = (await readState()).plugins[manifest.name];
+        const installedPath = installed
+          ? await realpath(installed.dev ? installed.source : path.join(folder, manifest.name)).catch(() => undefined)
+          : undefined;
+        const trusted = Boolean(installed && !installed.disabled && installedPath === resolved);
         try {
-          const specs = await runner.entries().catch((cause: unknown) => {
-            problems.push(`Its entries module didn't load: ${cause instanceof Error ? cause.message : String(cause)}`);
-            return [] as unknown[];
+          let specs: unknown[];
+          inFlightRunners.add(runner);
+          try {
+            if (closing) throw new EngineError("cancelled", "OhMyGame is stopping.");
+            specs = await runner.entries().catch((cause: unknown) => {
+              if (closing) throw new EngineError("cancelled", "OhMyGame is stopping.");
+              const message = cause instanceof Error ? cause.message : String(cause);
+              const note = hasNodeModules && /ERR_MODULE_NOT_FOUND|Cannot find package/i.test(message) ? " (node_modules/ is excluded when publishing; bundle runtime dependencies into the plugin folder)" : "";
+              problems.push(`Its entries module didn't load: ${message}${note}`);
+              return [] as unknown[];
+            });
+          } finally {
+            inFlightRunners.delete(runner);
+          }
+          const made = toEntries(manifest.name, manifest, runner, specs, {
+            data: realData,
+            processes: checkProcesses,
+            untrusted: !trusted,
           });
-          const made = toEntries(manifest.name, manifest, runner, specs);
           problems.push(...made.problems);
           entries = made.entries;
           const seen = new Set<string>();
@@ -573,12 +1160,14 @@ export function pluginsModule(): EngineModule {
           }
         } finally {
           runner.stop();
+          await checkProcesses.stopAll();
           await rm(data, { recursive: true, force: true, maxRetries: 10 });
+          if (stageDir) await rm(stageDir, { recursive: true, force: true, maxRetries: 10 });
         }
       }
       const own = entries.map((entry) => entry.descriptor.name);
       for (const wanted of manifest.uses ?? []) if (!own.includes(wanted) && !catalog.get(wanted)) problems.push(`"uses" lists ${wanted}, which this engine doesn't have`);
-      return { manifest, problems, examples, entries: own, files, bytes };
+      return { manifest, problems, examples, entries: own, files, bytes, templates, skills };
     };
 
     /** A plugin's folder, checked: what `checkFolder` found, or an error listing every problem. */
@@ -588,42 +1177,173 @@ export function pluginsModule(): EngineModule {
       const found = await checkFolder(root, context);
       const { manifest, problems, examples, files, bytes } = found;
       const tried = examples.map((run) => `  ${run.ok === true ? "ok" : run.ok === false ? "failed" : "skipped"}  ${run.entry} ${JSON.stringify(run.input)}${run.text ? `: ${run.text.split("\n")[0]}` : ""}`);
-      const size = `${files.length} file${files.length === 1 ? "" : "s"}, ${bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`}`;
+      const size = `${files.length} file${files.length === 1 ? "" : "s"}, ${formatBytes(bytes)}`;
       if (problems.length)
-        throw new EngineError("invalid_input", [`${manifest.name} ${manifest.version} has ${problems.length} problem${problems.length === 1 ? "" : "s"}:`, ...problems.map((problem) => `- ${problem}`), ...(tried.length ? ["Examples:", ...tried] : [])].join("\n"), { next: `omg plugin check ${given}` });
+        throw new EngineError("invalid_input", [`${manifest.name} ${manifest.version} has ${problems.length} problem${problems.length === 1 ? "" : "s"}:`, ...problems.map((problem) => `- ${problem}`), ...(tried.length ? ["Examples:", ...tried] : [])].join("\n"), { next: `omg plugin check ${shellPath(given)}` });
       return { ...found, root, tried, size };
     };
 
-    /** Puts a staged plugin in place of any with its name and loads it (unless preserving a disabled state on update). */
-    const install = async (staged: { root: string; manifest: Manifest; source: string }, options: { preserveDisabled?: boolean } = {}) => {
+    /** Puts a staged plugin in place of any with its name and loads it; updates swap atomically and roll back on failure. */
+    const install = async (
+      staged: { root: string; manifest: Manifest; source: string },
+      options: { preserveDisabled?: boolean; rollbackOnProblem?: boolean } = {},
+    ) => {
       const { manifest } = staged;
       const taken = nameTaken(manifest.name);
       if (taken) throw new EngineError("conflict", taken);
+      if (options.rollbackOnProblem && (loaded.get(manifest.name)?.process?.activeRuns() ?? 0) > 0) {
+        throw new EngineError("conflict", `${manifest.name} has an active run in progress; wait for it to finish before updating.`);
+      }
       await mkdir(folder, { recursive: true });
       const target = path.join(folder, manifest.name);
       const sha256 = await hashFolder(staged.root);
-      unload(manifest.name);
-      await rm(target, { recursive: true, force: true, maxRetries: 10 });
-      await cp(staged.root, target, { recursive: true });
-      const state = await readState();
-      const keepDisabled = Boolean(options.preserveDisabled && state.plugins[manifest.name]?.disabled);
-      reconcileRetained(state, manifest.name, staged.source);
-      state.plugins[manifest.name] = { source: staged.source, version: manifest.version, sha256, installedAt: new Date().toISOString(), ...(keepDisabled ? { disabled: true } : {}) };
-      await writeState(state);
-      const result = keepDisabled ? { entries: [] as string[], problems: [] as string[] } : await load(manifest.name);
-      const missing = Object.keys(manifest.secrets).filter((key) => !readKeys()[manifest.name]?.[key]);
-      const lines = [
-        keepDisabled
-          ? `Installed ${manifest.name} ${manifest.version} (remains disabled)`
-          : `Installed ${manifest.name} ${manifest.version}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help)`,
-      ];
-      for (const problem of result.problems) lines.push(`Problem: ${problem}`);
-      for (const key of missing) lines.push(`Needs ${key}: omg plugin config ${manifest.name} ${key} <value>`);
-      return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, entries: result.entries, problems: result.problems, missingKeys: missing } };
+      const stateBefore = await readState();
+      const previous = stateBefore.plugins[manifest.name] ? { ...stateBefore.plugins[manifest.name]! } : undefined;
+      const previousRetained = stateBefore.retained ? { ...stateBefore.retained } : undefined;
+      const existed = Boolean(previous);
+      const keepDisabled = Boolean(options.preserveDisabled && previous?.disabled);
+      const stageParent = await mkdtemp(path.join(home, ".plugin-install-"));
+      const next = path.join(stageParent, "next");
+      const prev = path.join(stageParent, "prev");
+      let movedPrev = false;
+      let swapped = false;
+      try {
+        await cp(staged.root, next, { recursive: true });
+        await unload(manifest.name);
+        const hadTarget = Boolean(await lstat(target).catch(() => undefined));
+        if (hadTarget) {
+          if (previous?.dev) {
+            await rm(target, { recursive: true, force: true, maxRetries: 10 });
+          } else {
+            await replaceFile(target, prev);
+            movedPrev = true;
+          }
+        }
+        await replaceFile(next, target);
+        swapped = true;
+        const state = await readState();
+        reconcileRetained(state, manifest.name, staged.source);
+        state.plugins[manifest.name] = { source: staged.source, version: manifest.version, sha256, installedAt: new Date().toISOString(), ...(keepDisabled ? { disabled: true } : {}) };
+        await writeState(state);
+        const result = keepDisabled ? { entries: [] as string[], problems: [] as string[] } : await load(manifest.name);
+        if (!result) throw new EngineError("cancelled", "OhMyGame is stopping.");
+        const failedLoad = Boolean(manifest.entries && !result.entries.length && result.problems.length);
+        if (options.rollbackOnProblem && failedLoad) {
+          throw new EngineError("failed", `Update to ${manifest.name} ${manifest.version} failed and was rolled back: ${result.problems.join("; ")}`);
+        }
+        publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems, ...(!existed ? { installed: true } : {}) });
+        const missing = Object.keys(manifest.secrets).filter((key) => !readKeys()[manifest.name]?.[key]);
+        const lines = [
+          keepDisabled
+            ? `Installed ${manifest.name} ${manifest.version} (remains disabled)`
+            : `Installed ${manifest.name} ${manifest.version}: ${installedSummary(manifest, result.entries.length)}`,
+        ];
+        for (const problem of result.problems) lines.push(`Problem: ${problem}`);
+        for (const key of missing) lines.push(`Needs ${key}: omg plugin config ${manifest.name} ${key} <value>`);
+        return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, entries: result.entries, problems: result.problems, missingKeys: missing } };
+      } catch (cause) {
+        if (swapped && previous && !closing) {
+          await unload(manifest.name).catch(() => {});
+          await rm(target, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
+          if (movedPrev) {
+            await replaceFile(prev, target).catch(() => {});
+          } else if (previous.dev && existsSync(previous.source)) {
+            await symlink(previous.source, target, process.platform === "win32" ? "junction" : "dir").catch(() => {});
+          }
+          const restored = await readState();
+          restored.plugins[manifest.name] = previous;
+          if (previousRetained) restored.retained = previousRetained;
+          else delete restored.retained;
+          await writeState(restored).catch(() => {});
+          if (!previous.disabled) {
+            if (previous.dev && existsSync(previous.source)) watchDev(manifest.name, previous.source);
+            await load(manifest.name).catch(() => {});
+          }
+        }
+        throw cause;
+      } finally {
+        await rm(stageParent, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
+      }
     };
 
-    const pageFiles = pluginPages({ plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files });
+    const pageFiles = pluginPages({ home, plugin: (name) => { const current = loaded.get(name); return current && { manifest: current.manifest, folder: path.join(folder, name) }; }, dataOf, files, publish });
     catalog.register(...pageFiles.entries);
+    const matchesRoot = (candidate: string, roots: readonly string[]) =>
+      roots.some((root) => isWithinPath(root, candidate));
+    onRelease(
+      async (project, options) => {
+        const realProject = await realpath(project).catch(() => project);
+        const roots = realProject === project ? [project] : [project, realProject];
+        for (const each of loaded.values()) {
+          for (const root of roots) each.process?.release(root);
+        }
+        for (const root of roots) await processes.stopFor(root);
+        for (const root of roots) pageFiles.clearProject(root);
+        if (options?.moving) {
+          for (const [pluginName, installed] of Object.entries(loadState().value.plugins)) {
+            if (installed.dev && matchesRoot(installed.source, roots)) {
+              watchers.get(pluginName)?.();
+              watchers.delete(pluginName);
+              loaded.get(pluginName)?.process?.stop();
+              await processes.stopPlugin(pluginName);
+            }
+          }
+        } else {
+          // Forgetting or closing a Plugin Studio unloads its Studio-only dev plugin cleanly (global dev plugins stay active).
+          for (const [pluginName, installed] of Object.entries(loadState().value.plugins)) {
+            if (installed.dev && installed.studio && matchesRoot(installed.studio, roots)) {
+              await unload(pluginName);
+            }
+          }
+        }
+        return undefined;
+      },
+      {
+        moved: (from, to) =>
+          exclusive(async () => {
+            if (!from || !to || from === to) return;
+            const realFromParent = await realpath(path.dirname(from)).catch(() => path.dirname(from));
+            const realFrom = path.join(realFromParent, path.basename(from));
+            const fromRoots = realFrom === from ? [from] : [from, realFrom];
+            const realTo = await realpath(to).catch(() => to);
+            const state = await readState();
+            const moved: { name: string; wasLoaded: boolean }[] = [];
+            for (const [pluginName, installed] of Object.entries(state.plugins)) {
+              if (!installed.dev) continue;
+              const matched = fromRoots.find((root) => isWithinPath(root, installed.source));
+              if (!matched) continue;
+              const nextSource = path.join(to, path.relative(matched, installed.source));
+              if (!existsSync(nextSource)) continue;
+              const wasLoaded = loaded.has(pluginName);
+              installed.source = await realpath(nextSource);
+              if (installed.studio && fromRoots.some((root) => isWithinPath(root, installed.studio!))) {
+                installed.studio = realTo;
+              }
+              moved.push({ name: pluginName, wasLoaded });
+            }
+            if (!moved.length) return;
+            await writeState(state);
+            await mkdir(folder, { recursive: true });
+            for (const { name: pluginName, wasLoaded } of moved) {
+              if (closing) return;
+              const current = state.plugins[pluginName]!;
+              watchers.get(pluginName)?.();
+              watchers.delete(pluginName);
+              loaded.get(pluginName)?.process?.stop();
+              const target = path.join(folder, pluginName);
+              await rm(target, { recursive: true, force: true, maxRetries: 10 });
+              await symlink(current.source, target, process.platform === "win32" ? "junction" : "dir");
+              if (current.disabled || closing || (current.studio && !wasLoaded)) continue;
+              watchDev(pluginName, current.source);
+              const result = await load(pluginName);
+              if (!result || closing) return;
+              publish("plugin.changed", { name: pluginName, version: result.manifest.version, problems: result.problems });
+            }
+          }),
+      },
+    );
+    const liveManifest = async (name: string, fallback: Manifest) =>
+      (await readState()).plugins[name]?.dev ? await readManifest(path.join(folder, name)).catch(() => fallback) : fallback;
     subscribe(pluginEvents({ catalog, publish }));
     // A page's calls: what its plugin may call (host.ts), and its chats its own.
     pageCalls(async (page, entry, input) => {
@@ -639,10 +1359,18 @@ export function pluginsModule(): EngineModule {
       return { input: given, confirm: { text, data: { plugin: name, why, command } }, ...(why === "ai" ? { confirmed: () => exclusive(() => letUseAi(name, true)) } : {}) };
     });
 
+    const noPluginUpdates = async (lines: string[]) => {
+      const none = Object.keys((await readState()).plugins).length
+        ? "None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>)."
+        : "No plugins installed.";
+      return { text: lines.join("\n") || none, data: { updated: [] as { name: string; from: string; to: string }[] } };
+    };
+
     catalog.register(
       defineEntry({
         name: "plugin_add",
         command: ["plugin", "add"],
+        localOnly: true,
         summary: "Install a plugin that comes with OhMyGame (by name), from a folder, from the plugin index (owner/name) or from a GitHub release (owner/repo[@tag])",
         description: "Shows the keys the plugin keeps and where each goes, and installs it with --yes. owner/name comes from the plugin index when it has it (checked and signed; omg plugin market lists it), else from GitHub. Installing one with the same name replaces it, except that one from the index and one from elsewhere don't replace each other: remove the other first. omg plugin list --all lists the ones that come with OhMyGame.",
         risk: "write",
@@ -661,7 +1389,7 @@ export function pluginsModule(): EngineModule {
               text: [
                 describe(manifest, staged.source, earlier),
                 ...(templates.length ? [`Templates: ${templates.map((template) => template.name).join(", ")} (omg new <folder> --template <name>)`] : []),
-                ...(skills.length ? [`Skills every chat's agent gets: ${skills.join(", ")}`] : []),
+                ...(skills.length ? [`Skills for projects using it: ${skills.join(", ")}`] : []),
               ].join("\n"),
               data: {
                 name: manifest.name,
@@ -671,6 +1399,7 @@ export function pluginsModule(): EngineModule {
                 source: staged.source,
                 ...(earlier ? { replaces: earlier.version } : {}),
                 programs: Object.keys(manifest.programs),
+                ...previewAgents(manifest),
                 secrets: Object.keys(manifest.secrets),
                 ...keyFacts(manifest),
                 uses: usesOf(manifest),
@@ -697,6 +1426,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_update",
         command: ["plugin", "update"],
+        localOnly: true,
         summary: "Update plugins: the ones that come with OhMyGame to the version this OhMyGame has, a GitHub one to its latest release",
         description:
           "Without a name, updates every plugin that comes with OhMyGame and has a newer version here (after `omg update`, say); with one, also a plugin from GitHub, to its latest release. A plugin installed from a folder is updated by adding the folder again. Shows what changes (version, new keys or hosts a key goes to, programs) and updates with --yes; its keys and settings stay.",
@@ -707,10 +1437,14 @@ export function pluginsModule(): EngineModule {
         preview: async (input, context) => {
           const plans = await updates(input.name, context.cwd);
           try {
-            if (!plans.some((plan) => plan.staged)) return undefined;
+            if (!plans.some((plan) => plan.staged)) return { unchanged: await noPluginUpdates(plans.map((plan) => plan.note)) };
             return {
               text: plans.map(describeUpdate).join("\n\n"),
-              data: { updates: plans.filter((plan) => plan.staged).map(({ name, from, to, source, changes }) => ({ name, from, to, source, ...changes })) },
+              data: {
+                updates: plans
+                  .filter((plan) => plan.staged)
+                  .map(({ name, from, to, source, changes: { agents, ...rest } }) => ({ name, from, to, source, ...rest, ...(agents.length ? { agents } : {}) })),
+              },
             };
           } finally {
             await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
@@ -726,12 +1460,11 @@ export function pluginsModule(): EngineModule {
                 lines.push(plan.note);
                 continue;
               }
-              const result = await exclusive(() => install(plan.staged!, { preserveDisabled: true }));
+              const result = await exclusive(() => install(plan.staged!, { preserveDisabled: true, rollbackOnProblem: true }));
               updated.push({ name: plan.name, from: plan.from, to: plan.to });
               lines.push(result.text.replace(`Installed ${plan.name} `, `Updated ${plan.name} ${plan.from} → `));
             }
-            const none = Object.keys((await readState()).plugins).length ? "None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>)." : "No plugins installed.";
-            return { text: lines.join("\n") || none, data: { updated } };
+            return updated.length ? { text: lines.join("\n"), data: { updated } } : await noPluginUpdates(lines);
           } finally {
             await Promise.all(plans.map((plan) => plan.staged?.cleanup()));
           }
@@ -740,9 +1473,10 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_new",
         command: ["plugin", "new"],
+        localOnly: true,
         summary: "Make a new plugin to work on: a folder with its manifest and one entry, and a page or a Skill when asked",
         description:
-          "The folder must not exist yet, or be empty; its name is the plugin's unless --name says otherwise (lowercase words joined by -). It gets omg-plugin.json, entries.mjs with one entry that only reads and an example, a README.md, and with --page a project panel built from OhMyGame's page components, with --skill a Skill. Then: omg plugin check <folder>, and omg plugin dev <folder> to use it while working on it. docs/plugins.zh-CN.md has the rest.",
+          "The folder must not exist yet, or be empty; its name is the plugin's unless --name says otherwise (lowercase words joined by -). It gets omg-plugin.json, entries.mjs with one entry that only reads and an example, a README.md, and with --page a project panel built from OhMyGame's page components, with --skill a Skill. Then: omg plugin check <folder>, and omg plugin dev <folder> to use it while working on it. Use omg new --kind plugin (or omg plugin studio) for a standalone Plugin Studio with the ohmygame-plugin authoring Skill.",
         risk: "write",
         scope: "global",
         positional: ["folder"],
@@ -755,9 +1489,9 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const target = folderOf(input.folder, context.cwd);
           const name = input.name ?? path.basename(target);
-          if (!PLUGIN_NAME.test(name) || name.length > 40) throw new EngineError("invalid_input", `"${name}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`, { next: `omg plugin new ${input.folder} --name <name>` });
+          if (!PLUGIN_NAME.test(name) || name.length > 40) throw new EngineError("invalid_input", `"${name}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`, { next: `omg plugin new ${shellPath(input.folder)} --name <name>` });
           const taken = nameTaken(name);
-          if (taken) throw new EngineError("conflict", taken, { next: `omg plugin new ${input.folder} --name <name>` });
+          if (taken) throw new EngineError("conflict", taken, { next: `omg plugin new ${shellPath(input.folder)} --name <name>` });
           if (existsSync(target) && (await readdir(target)).length) throw new EngineError("conflict", `${target} isn't empty`);
           const files = scaffold(name, { page: input.page === true, skill: input.skill === true });
           for (const [file, text] of Object.entries(files)) {
@@ -765,15 +1499,252 @@ export function pluginsModule(): EngineModule {
             await writeFile(path.join(target, file), text);
           }
           return {
-            text: [`Made the plugin ${name} in ${target}: ${Object.keys(files).join(", ")}`, `Next: omg plugin check ${input.folder}, then omg plugin dev ${input.folder} to use it while working on it.`].join("\n"),
+            text: [`Made the plugin ${name} in ${target}: ${Object.keys(files).join(", ")}`, `Next: omg plugin check ${shellPath(input.folder)}, then omg plugin dev ${shellPath(input.folder)} to use it while working on it.`].join("\n"),
             data: { name, folder: target, files: Object.keys(files) },
             files: Object.keys(files).map((file) => path.join(target, file)),
           };
         },
       }),
       defineEntry({
+        name: "plugin_fork",
+        command: ["plugin", "fork"],
+        localOnly: true,
+        summary: "Copy an installed or built-in plugin into a local folder to customize it",
+        description:
+          "Copies an installed or built-in plugin's files (skipping hidden files, symlinks, and node_modules) into a new or empty folder so you can edit it and link it with `omg plugin dev <folder>`. Pass --name to fork under a new name (recommended when keeping a plugin-index copy installed; pages referencing the old command prefix need their names updated).",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "folder"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1, description: "The installed or built-in plugin to copy" }),
+          folder: Type.Optional(Type.String({ minLength: 1, description: "Destination folder (relative to here, or ~/...); defaults to ./<name>" })),
+          name: Type.Optional(Type.String({ minLength: 1, description: "Optional new plugin name in omg-plugin.json (lowercase words joined by -)" })),
+        }),
+        run: async (input, context) => {
+          const state = await readState();
+          const installed = Object.hasOwn(state.plugins, input.plugin) ? state.plugins[input.plugin] : undefined;
+          const sourceFolder = installed
+            ? installed.dev
+              ? installed.source
+              : path.join(folder, input.plugin)
+            : (await bundledPlugins()).find((each) => each.manifest.name === input.plugin)?.folder;
+          if (!sourceFolder || !existsSync(sourceFolder)) {
+            throw new EngineError("not_found", `No installed or built-in plugin ${input.plugin}.`, { next: "omg plugin list --all" });
+          }
+          const sourceRoot = await realpath(sourceFolder);
+          const finalName = input.name ?? input.plugin;
+          if (input.name && input.name !== input.plugin) {
+            if (!PLUGIN_NAME.test(input.name) || input.name.length > 40) {
+              throw new EngineError("invalid_input", `"${input.name}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`);
+            }
+            const taken = nameTaken(input.name);
+            if (taken) throw new EngineError("conflict", taken);
+          }
+          const targetArg = input.folder ?? finalName;
+          const target = folderOf(targetArg, context.cwd);
+          const existing = await lstat(target).catch(() => undefined);
+          if (existing) {
+            if (!existing.isDirectory()) throw new EngineError("conflict", `${target} exists and isn't a folder.`);
+            if ((await readdir(target)).length) throw new EngineError("conflict", `${target} isn't empty.`);
+          }
+          // Walk up to the nearest existing ancestor to catch symlinks and prevent copying a plugin inside itself.
+          let ancestor = target;
+          while (!existsSync(ancestor)) {
+            const parent = path.dirname(ancestor);
+            if (parent === ancestor) break;
+            ancestor = parent;
+          }
+          const realAncestor = existsSync(ancestor) ? await realpath(ancestor) : ancestor;
+          const resolvedTarget = path.join(realAncestor, path.relative(ancestor, target));
+          if (isWithinPath(sourceRoot, resolvedTarget)) {
+            throw new EngineError("invalid_input", `Destination ${target} cannot be inside the source plugin folder.`);
+          }
+          const { files } = await pluginFiles(sourceRoot);
+          const parent = path.dirname(target);
+          await mkdir(parent, { recursive: true });
+          const staged = await mkdtemp(path.join(parent, ".omg-fork-"));
+          let stagedManifest: Manifest;
+          try {
+            for (const file of files) {
+              const dest = path.join(staged, file);
+              await mkdir(path.dirname(dest), { recursive: true });
+              await copyFile(path.join(sourceRoot, file), dest);
+            }
+            const manifestPath = path.join(staged, "omg-plugin.json");
+            if (input.name && input.name !== input.plugin && existsSync(manifestPath)) {
+              const raw = parseJson(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+              raw.name = input.name;
+              await writeFile(manifestPath, `${JSON.stringify(raw, null, 2)}\n`);
+            }
+            stagedManifest = await readManifest(staged);
+            const { problems } = await folderProblems(staged, stagedManifest);
+            if (problems.length) {
+              throw new EngineError("invalid_input", `Couldn't fork ${input.plugin} cleanly (hidden files and symlinks are skipped): ${problems.join("; ")}`);
+            }
+            try {
+              if (existing) await rmdir(target);
+              await replaceFile(staged, target);
+            } catch (cause) {
+              const code = (cause as NodeJS.ErrnoException).code;
+              if (code === "EEXIST" || code === "ENOTEMPTY" || code === "ENOTDIR" || code === "EPERM") {
+                throw new EngineError("conflict", `${target} isn't empty.`);
+              }
+              throw cause;
+            }
+          } catch (cause) {
+            await rm(staged, { recursive: true, force: true }).catch(() => {});
+            throw cause;
+          }
+          const sameMarket = Boolean(installed?.source.startsWith("market:") && finalName === input.plugin);
+          const next = sameMarket
+            ? `Next: omg plugin check ${shellPath(targetArg)}, then omg plugin remove ${input.plugin} and omg plugin dev ${shellPath(targetArg)} (or fork with --name to keep both).`
+            : `Next: omg plugin check ${shellPath(targetArg)}, then omg plugin dev ${shellPath(targetArg)} to use your copy while editing it.`;
+          const notes = finalName !== input.plugin && stagedManifest.pages?.length
+            ? [`Note: update any ${input.plugin}_* command names in this plugin's pages to ${finalName}_*.`]
+            : [];
+          return {
+            text: [
+              `Forked ${input.plugin}${finalName !== input.plugin ? ` as ${finalName}` : ""} into ${target} (${files.length} file${files.length === 1 ? "" : "s"}).`,
+              ...notes,
+              next,
+            ].join("\n"),
+            data: { source: input.plugin, name: finalName, folder: target, files },
+            files: files.map((file) => path.join(target, file)),
+          };
+        },
+      }),
+      defineEntry({
+        name: "plugin_studio",
+        command: ["plugin", "studio"],
+        localOnly: true,
+        summary: "Fork an installed/bundled plugin or adopt an external local plugin into a standalone OhMyGame Plugin Studio",
+        description:
+          "Creates a dedicated plugin project under `<home>/plugin-projects/` with `AGENTS.md`, the `ohmygame-plugin` Skill, and the plugin inside `plugin/`. With `--action fork`, copies an installed or built-in plugin under a collision-free name (or `--name`) to customize with AI; with `--action adopt`, brings an external dev-linked plugin or local plugin folder into `<home>/plugin-projects/` (or returns its existing Plugin Studio if already one).",
+        risk: "write",
+        scope: "global",
+        positional: ["source"],
+        input: Type.Object({
+          source: Type.String({ minLength: 1, description: "Installed/built-in plugin name, or a local folder containing omg-plugin.json" }),
+          action: Type.Optional(Type.Union([Type.Literal("fork"), Type.Literal("adopt")], { description: "fork: copy under a new name to customize; adopt: bring a local/dev plugin into a Plugin Studio" })),
+          name: Type.Optional(Type.String({ minLength: 1, description: "Optional new plugin slug in omg-plugin.json" })),
+        }),
+        run: async (input, context) => {
+          const state = await readState();
+          const registry = ProjectRegistry.for(home);
+          const allProjects = await registry.list();
+          const installed = Object.hasOwn(state.plugins, input.source) ? state.plugins[input.source] : undefined;
+          const localCandidate = folderOf(input.source, context.cwd);
+          const isLocalDir = !installed && existsSync(path.join(localCandidate, "omg-plugin.json"));
+          const action = input.action ?? (installed?.dev || isLocalDir ? "adopt" : "fork");
+
+          if (action === "adopt" && installed?.dev && !input.name) {
+            const existing = allProjects.find((each) => !each.missing && each.kind === "plugin" && isWithinPath(each.root, installed.source));
+            if (existing) {
+              return {
+                text: `${input.source} is already in Plugin Studio ${existing.name} (${existing.root}).`,
+                data: { root: existing.root, projectName: existing.name, name: input.source, linked: true, existing: true },
+              };
+            }
+          }
+
+          const sourceFolder = isLocalDir
+            ? localCandidate
+            : installed
+              ? installed.dev
+                ? installed.source
+                : path.join(folder, input.source)
+              : (await bundledPlugins()).find((each) => each.manifest.name === input.source)?.folder;
+          if (!sourceFolder || !existsSync(sourceFolder)) {
+            throw new EngineError("not_found", `No installed, built-in, or local plugin ${input.source}.`, { next: "omg plugin list --all" });
+          }
+          const sourceRoot = await realpath(sourceFolder);
+          const sourceManifest = await readManifest(sourceRoot);
+          const baseName = sourceManifest.name;
+
+          let finalName: string;
+          if (input.name?.trim()) {
+            finalName = input.name.trim();
+            if (!PLUGIN_NAME.test(finalName) || finalName.length > 40) {
+              throw new EngineError("invalid_input", `"${finalName}" can't be a plugin's name: lowercase letters and digits, words joined by "-"`);
+            }
+            const taken = nameTaken(finalName);
+            if (taken) throw new EngineError("conflict", taken);
+          } else if (action === "adopt") {
+            finalName = baseName;
+          } else {
+            const stem = `${baseName.slice(0, 30)}-custom`;
+            let candidate = stem;
+            for (let n = 2; nameTaken(candidate) || Object.hasOwn(state.plugins, candidate); n++) {
+              candidate = `${baseName.slice(0, 27)}-custom-${n}`;
+            }
+            finalName = candidate;
+          }
+
+          const studioRoot = await claimStudioFolder(path.join(home, "plugin-projects"), finalName);
+
+          try {
+            const targetPluginDir = path.join(studioRoot, "plugin");
+            const { files } = await pluginFiles(sourceRoot);
+            await mkdir(targetPluginDir, { recursive: true });
+            for (const file of files) {
+              const dest = path.join(targetPluginDir, file);
+              await mkdir(path.dirname(dest), { recursive: true });
+              await copyFile(path.join(sourceRoot, file), dest);
+            }
+            const manifestPath = path.join(targetPluginDir, "omg-plugin.json");
+            if (finalName !== baseName && existsSync(manifestPath)) {
+              const raw = parseJson(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+              raw.name = finalName;
+              await writeFile(manifestPath, `${JSON.stringify(raw, null, 2)}\n`);
+            }
+            const studioManifest = await readManifest(targetPluginDir);
+            const { problems } = await folderProblems(targetPluginDir, studioManifest);
+            if (problems.length) {
+              throw new EngineError("invalid_input", `Couldn't prepare ${baseName} in a Plugin Studio: ${problems.join("; ")}`);
+            }
+            await writeFile(path.join(studioRoot, PROJECT_FILE), projectFileText({ plugin: "plugin" }));
+            await writeFile(path.join(studioRoot, ".gitignore"), DEFAULT_GITIGNORE);
+            await writeFile(path.join(studioRoot, "AGENTS.md"), `# This project\n\n${PLUGIN_PROJECT_NOTES}\n`);
+            for (const [relative, text] of Object.entries(pluginSkillFiles())) {
+              const dest = path.join(studioRoot, PLUGIN_SKILL_DIR, relative);
+              await mkdir(path.dirname(dest), { recursive: true });
+              await writeFile(dest, text);
+            }
+            await registry.record(studioRoot, { force: true });
+
+            // Adopting an already globally dev-linked plugin keeps it global so active games keep working;
+            // newly forked or unlinked local plugins with zero secrets/programs/external uses link in Studio-only mode.
+            let linked = false;
+            const keepGlobal = action === "adopt" && Boolean(installed?.dev && !installed.studio) && finalName === baseName;
+            const autoSafe =
+              keepGlobal ||
+              (!Object.keys(studioManifest.secrets).length && !Object.keys(studioManifest.programs).length && !(studioManifest.uses?.length));
+            if (autoSafe) {
+              const dev = catalog.get("plugin_dev");
+              if (dev) {
+                await dev.run({ folder: targetPluginDir, ...(keepGlobal ? {} : { studio: true }) }, { ...context, cwd: studioRoot }).then(
+                  () => {
+                    linked = true;
+                  },
+                  () => {},
+                );
+              }
+            }
+            const projectName = path.basename(studioRoot);
+            return {
+              text: `${action === "adopt" ? "Adopted" : "Forked"} ${baseName} into Plugin Studio ${projectName} (${studioRoot}).`,
+              data: { root: studioRoot, projectName, name: finalName, from: baseName, action, linked, ...(linked ? { scope: keepGlobal ? "global" : "studio" } : {}) },
+            };
+          } catch (cause) {
+            await rm(studioRoot, { recursive: true, force: true }).catch(() => {});
+            throw cause;
+          }
+        },
+      }),
+      defineEntry({
         name: "plugin_check",
         command: ["plugin", "check"],
+        localOnly: true,
         summary: "Check a plugin's folder as installing would, and run its entries' examples",
         description:
           "Checks omg-plugin.json, the files it names (entries module, pages, icon, templates, Skills), the entries the module exports, that what it \"uses\" is in this engine, and its size (at most 50 MB, hidden files and node_modules aside). Then each entry's \"examples\" are checked against its input, and those of entries that only read are run: in the project you're in for a project entry. Its code runs as an installed plugin's does, with the plugin's own keys if it is installed. Fails, listing every problem, when there are any. Installs nothing.",
@@ -782,16 +1753,48 @@ export function pluginsModule(): EngineModule {
         positional: ["folder"],
         input: Type.Object({ folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }) }),
         run: async (input, context) => {
-          const { manifest, examples, entries, files, bytes, tried, size } = await checked(input.folder, context);
+          const { root, manifest, examples, entries, files, bytes, tried, size, templates, skills } = await checked(input.folder, context);
+          const pages = manifest.pages?.length ?? 0;
+          const notes: string[] = [];
+          if (pages) {
+            for (const file of files) {
+              if (file === manifest.entries || !/\.(?:html?|m?js|tsx?)$/i.test(file)) continue;
+              const source = (await readFile(path.join(root, file), "utf8").catch(() => "")).replace(/<!--[\s\S]*?-->/g, "");
+              if (/<select(?=[\s>/])|\bcreateElement\(\s*["'`]select["'`]\s*\)/i.test(source)) {
+                notes.push("A page uses native <select>; prefer <omg-select> so macOS WebKit opens OhMyGame's dropdown instead of an OS-native menu.");
+                break;
+              }
+            }
+          }
+          const agents = manifest.agents?.length ?? 0;
+          const parts = [
+            `${entries.length} entr${entries.length === 1 ? "y" : "ies"}`,
+            `${pages} page${pages === 1 ? "" : "s"}`,
+            ...(agents ? [`${agents} agent${agents === 1 ? "" : "s"}`] : []),
+            ...(templates ? [`${templates} template${templates === 1 ? "" : "s"}`] : []),
+            ...(skills ? [`${skills} Skill${skills === 1 ? "" : "s"}`] : []),
+            size,
+          ];
+          const exampleLines = tried.length
+            ? ["Examples:", ...tried]
+            : entries.length
+              ? ["No entry has examples; add some for check to run."]
+              : [];
           return {
-            text: [`${manifest.name} ${manifest.version} is ready: ${entries.length} entr${entries.length === 1 ? "y" : "ies"}, ${manifest.pages?.length ?? 0} page${manifest.pages?.length === 1 ? "" : "s"}, ${size}.`, ...(tried.length ? ["Examples:", ...tried] : ["No entry has examples; add some for check to run."]), `Next: omg plugin dev ${input.folder} to use it as you work on it.`].join("\n"),
-            data: { name: manifest.name, version: manifest.version, entries, examples, files: files.length, bytes },
+            text: [
+              `${manifest.name} ${manifest.version} is ready: ${parts.join(", ")}.`,
+              ...exampleLines,
+              ...notes.map((note) => `Note: ${note}`),
+              `Next: omg plugin dev ${shellPath(input.folder)} to use it as you work on it.`,
+            ].join("\n"),
+            data: { name: manifest.name, version: manifest.version, entries, examples, pages, ...(agents ? { agents: manifest.agents!.map((agent) => agent.id) } : {}), templates, skills, files: files.length, bytes, ...(notes.length ? { notes } : {}) },
           };
         },
       }),
       defineEntry({
         name: "plugin_publish",
         command: ["plugin", "publish"],
+        localOnly: true,
         summary: "Publish a plugin's folder to GitHub from your account, as a release OhMyGame's plugin index can list",
         description:
           "Checks the folder as omg plugin check does (and stops at any problem), then puts its files (hidden ones and node_modules aside) in the public repository <your GitHub login>/<name> (--repository for another name), adds the ohmygame-plugin topic, and makes the release v<version> with the plugin packed as <name>-<version>.tar.gz. omg plugin add <login>/<repository> installs it from there; OhMyGame's plugin index lists it as <login>/<name>. A version is published once: raise \"version\" to publish again. A repository of that name that isn't this plugin is left alone. Needs omg github login.",
@@ -800,7 +1803,7 @@ export function pluginsModule(): EngineModule {
         positional: ["folder"],
         input: Type.Object({
           folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }),
-          repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: "^(?!\\.\\.?$)[A-Za-z0-9._-]+$", description: "The repository's name; the plugin's by default" })),
+          repository: Type.Optional(Type.String({ minLength: 1, maxLength: 100, pattern: REPOSITORY_NAME_PATTERN, description: "The repository's name; the plugin's by default" })),
         }),
         preview: async (input, context) => {
           const login = GitHubAccount.for(home).view().login;
@@ -827,9 +1830,11 @@ export function pluginsModule(): EngineModule {
         scope: "project",
         input: Type.Object({}),
         run: async (_input, context) => {
+          await busy;
           const root = await projectRoot(context.cwd!);
           const found = await chosenPlugin(root);
           if (!found) return { text: 'This project doesn\'t make a plugin: its ohmygame.json names no "plugin" folder.', data: { plugin: null } };
+          await syncPluginSkill(root);
           const relative = relativePath(root, found);
           let manifest: Manifest;
           try {
@@ -838,10 +1843,19 @@ export function pluginsModule(): EngineModule {
             const problem = cause instanceof Error ? cause.message : String(cause);
             return { text: `${relative}/ isn't a plugin yet: ${problem}`, data: { plugin: { folder: found, relative, problem } } };
           }
-          const installed = (await readState()).plugins[manifest.name];
-          const linked = Boolean(installed?.dev && installed.source === (await realpath(found)));
-          const current = linked ? loaded.get(manifest.name) : undefined;
+          const realFound = await realpath(found);
+          const storedState = await readState();
+          const installed = storedState.plugins[manifest.name];
+          const linked = Boolean(installed?.dev && installed.source === realFound);
+          const scope = linked ? (installed?.studio ? ("studio" as const) : ("global" as const)) : undefined;
+          const previousName = !linked ? Object.entries(storedState.plugins).find(([, each]) => each.dev && each.source === realFound)?.[0] : undefined;
+          const current = linked
+            ? (loaded.get(manifest.name) ?? (installed?.studio ? await ensureStudioLoaded(manifest.name) : undefined))
+            : previousName
+              ? loaded.get(previousName)
+              : undefined;
           const icon = await iconOf(found, manifest);
+          const setKeys = readKeys()[manifest.name] ?? {};
           const plugin = {
             folder: found,
             relative,
@@ -850,30 +1864,41 @@ export function pluginsModule(): EngineModule {
             version: manifest.version,
             description: manifest.description,
             ...(icon ? { icon } : {}),
+            keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(setKeys[key])])),
             ...keyFacts(manifest),
             uses: usesOf(manifest),
             programs: Object.keys(manifest.programs),
             pages: pagesOf(manifest),
             linked,
+            ...(scope ? { scope } : {}),
+            ...(linked && allowsAi(manifest.name) ? { ai: true } : {}),
             ...(installed && !linked ? { installedFrom: installed.source } : {}),
             entries: current?.entries ?? [],
             problems: current?.problems ?? [],
             errorCount: errorCountOf(manifest.name),
           };
-          const state = linked ? `linked (omg plugin dev ${relative}): ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.problems.length ? `, problems: ${plugin.problems.join("; ")}` : ""}` : installed ? `not linked; a ${manifest.name} from ${installed.source} is installed` : `not linked: omg plugin dev ${relative}`;
+          const state = linked
+            ? `linked${scope === "studio" ? " (Studio only)" : ""} (omg plugin dev ${relative}): ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.problems.length ? `, problems: ${plugin.problems.join("; ")}` : ""}`
+            : installed
+              ? `not linked; a ${manifest.name} from ${installed.source} is installed`
+              : `not linked: omg plugin dev ${relative}`;
           return { text: `${manifest.name} ${manifest.version} in ${relative}/, ${state}`, data: { plugin } };
         },
       }),
       defineEntry({
         name: "plugin_dev",
         command: ["plugin", "dev"],
+        localOnly: true,
         summary: "Install a plugin's folder as it is, to work on it: saving a file loads it again",
         description:
           "Links the folder into the installed plugins instead of copying it, and loads the plugin again a moment after any of its files change (hidden ones and node_modules aside): its entries, pages and Skills follow the folder. Shows the keys it keeps and where each goes first, as omg plugin add does, and links with --yes. Replaces an installed plugin of the same name. omg plugin remove <name> unlinks it, keeping the folder.",
         risk: "write",
         scope: "global",
         positional: ["folder"],
-        input: Type.Object({ folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }) }),
+        input: Type.Object({
+          folder: Type.String({ minLength: 1, description: "The plugin's folder, the one with omg-plugin.json" }),
+          studio: Type.Optional(Type.Boolean({ description: "Link only inside this Plugin Studio (hidden from global Installed, sidebar, and game projects)" })),
+        }),
         preview: async (input, context) => {
           const root = await realpath(folderOf(input.folder, context.cwd)).catch(() => {
             throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
@@ -885,15 +1910,22 @@ export function pluginsModule(): EngineModule {
           const templates = (await templatesOf(root, manifest)).map(({ name, title }) => ({ name, title }));
           const skills = skillsOf(root, manifest.skills);
           return {
-            text: [describe(manifest, root, earlier), "Linked, not copied: saving a file in the folder loads the plugin again."].join("\n"),
+            text: [
+              describe(manifest, root, earlier),
+              input.studio
+                ? "Linked in Studio-only mode (hidden from global Installed, sidebar, and game projects): saving a file loads it again."
+                : "Linked, not copied: saving a file in the folder loads the plugin again.",
+            ].join("\n"),
             data: {
               name: manifest.name,
               ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
               version: manifest.version,
               description: manifest.description,
               source: root,
+              scope: input.studio ? "studio" : "global",
               ...(earlier ? { replaces: earlier.version } : {}),
               programs: Object.keys(manifest.programs),
+              ...previewAgents(manifest),
               secrets: Object.keys(manifest.secrets),
               ...keyFacts(manifest),
               uses: usesOf(manifest),
@@ -908,6 +1940,15 @@ export function pluginsModule(): EngineModule {
           const root = await realpath(folderOf(input.folder, context.cwd)).catch(() => {
             throw new EngineError("not_found", `No folder ${folderOf(input.folder, context.cwd)}`);
           });
+          let studioRoot: string | undefined;
+          if (input.studio) {
+            const candidate = await findProject(root);
+            const studioPlugin = candidate ? await chosenPlugin(candidate) : undefined;
+            if (!candidate || !studioPlugin || !isWithinPath(candidate, root)) {
+              throw new EngineError("invalid_input", "--studio requires the plugin folder to live inside a Plugin Studio project.");
+            }
+            studioRoot = await realpath(candidate);
+          }
           return exclusive(async () => {
             const manifest = await readManifest(root);
             runnable(manifest);
@@ -916,19 +1957,32 @@ export function pluginsModule(): EngineModule {
             if (taken) throw new EngineError("conflict", taken);
             await mkdir(folder, { recursive: true });
             const target = path.join(folder, manifest.name);
-            unload(manifest.name);
+            await unload(manifest.name);
             await rm(target, { recursive: true, force: true, maxRetries: 10 });
             await symlink(root, target, process.platform === "win32" ? "junction" : "dir");
             const state = await readState();
+            const existed = Boolean(state.plugins[manifest.name]);
             reconcileRetained(state, manifest.name, root);
-            state.plugins[manifest.name] = { source: root, version: manifest.version, sha256: "", installedAt: new Date().toISOString(), dev: true };
+            state.plugins[manifest.name] = {
+              source: root,
+              version: manifest.version,
+              sha256: "",
+              installedAt: new Date().toISOString(),
+              dev: true,
+              ...(studioRoot ? { studio: studioRoot } : {}),
+            };
             await writeState(state);
-            const result = await load(manifest.name);
             watchDev(manifest.name, root);
-            publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems });
-            const lines = [`Linked ${manifest.name} ${manifest.version} from ${root}: ${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"} (omg ${manifest.name} --help). Saving a file loads it again; omg plugin remove ${manifest.name} unlinks it and keeps the folder.`];
+            const result = await load(manifest.name);
+            if (!result) throw new EngineError("cancelled", "OhMyGame is stopping.");
+            publish("plugin.changed", { name: manifest.name, version: manifest.version, problems: result.problems, ...(!existed ? { installed: true } : {}) });
+            const scopeNote = studioRoot ? " in Studio-only mode (hidden from global Installed, sidebar, and game projects)" : "";
+            const lines = [`Linked ${manifest.name} ${manifest.version} from ${root}${scopeNote}: ${installedSummary(manifest, result.entries.length)}. Saving a file loads it again; omg plugin remove ${manifest.name} unlinks it and keeps the folder.`];
             for (const problem of result.problems) lines.push(`Problem: ${problem}`);
-            return { text: lines.join("\n"), data: { name: manifest.name, version: manifest.version, folder: root, entries: result.entries, problems: result.problems } };
+            return {
+              text: lines.join("\n"),
+              data: { name: manifest.name, version: manifest.version, folder: root, scope: studioRoot ? "studio" : "global", entries: result.entries, problems: result.problems },
+            };
           });
         },
       }),
@@ -939,19 +1993,24 @@ export function pluginsModule(): EngineModule {
         risk: "read",
         scope: "global",
         input: Type.Object({ all: Type.Optional(Type.Boolean({ description: "Also list the plugins that come with OhMyGame: the agents and model services, part of it, as installed (builtIn), the others as available" })) }),
-        run: async (input) => {
+        run: async (input, context) => {
+          await busy;
+          await userPathRead();
+          const project = context.cwd ? await findProject(context.cwd) : undefined;
+          const starred = project ? projectPlugins(project) : [];
+          const starredSet = new Set(starred);
           const state = await readState();
           const setKeys = readKeys();
           const templates = await pluginTemplates(home);
           // A newer version that comes with this version of OhMyGame (after `omg update`); GitHub releases aren't asked here.
           const bundled = await bundledPlugins();
-          const shipped = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest.version]));
           // A plugin from before names and categories takes the ones the copy that comes with OhMyGame has.
           const shippedManifests = new Map(bundled.map((plugin) => [plugin.manifest.name, plugin.manifest]));
+          const globalEntries = Object.entries(state.plugins).filter(([, installed]) => !installed.studio);
           // Icons as data: URLs; one installed before it had an icon takes the one its copy that comes with OhMyGame has.
           const manifests = new Map(
             await Promise.all(
-              Object.entries(state.plugins).map(async ([name, installed]) => {
+              globalEntries.map(async ([name, installed]) => {
                 const current = loaded.get(name)?.manifest;
                 if (current) return [name, current] as const;
                 if (installed.disabled) return [name, await readManifest(path.join(folder, name)).catch(() => undefined)] as const;
@@ -961,9 +2020,9 @@ export function pluginsModule(): EngineModule {
           );
           const icons = new Map(
             await Promise.all(
-              Object.entries(state.plugins).map(async ([name, installed]) => {
+              globalEntries.map(async ([name, installed]) => {
                 const manifest = manifests.get(name);
-                const shippedOne = installed.source === name ? bundled.find((plugin) => plugin.manifest.name === name) : undefined;
+                const shippedOne = isOfficialSource(name, installed.source) ? bundled.find((plugin) => plugin.manifest.name === name) : undefined;
                 const icon = (manifest && (await iconOf(path.join(folder, name), manifest))) ?? (shippedOne && (await iconOf(shippedOne.folder, shippedOne.manifest)));
                 return [name, icon] as const;
               }),
@@ -972,46 +2031,74 @@ export function pluginsModule(): EngineModule {
           // What it makes for `omg gen`, from the entries it loaded.
           const madeBy = (entries: string[]) => [...new Set(entries.flatMap((entry) => { const made = catalog.get(entry)?.descriptor.provides; return made ? [made] : []; }))];
           const agentsOf = (manifest: Manifest | undefined) => (manifest?.agents?.length ? { agents: manifest.agents.map((agent) => agent.id) } : {});
-          const installedRows = Object.entries(state.plugins).map(([name, installed]) => {
+          const providerSet = shared.read();
+          const updateFromShippedSet = new Set<string>();
+          const installedRows = globalEntries.map(([name, installed]) => {
             const current = loaded.get(name);
             const manifest = manifests.get(name);
             const provides = madeBy(current?.entries ?? []);
+            const hasCommands = (current?.entries ?? []).some((entryName) => {
+              const descriptor = catalog.get(entryName)?.descriptor;
+              return Boolean(descriptor && !descriptor.provides && descriptor.agents !== false && descriptor.risk !== "secret");
+            });
             const icon = icons.get(name);
-            // A newer version that comes with this version of OhMyGame, or in the plugin index as last read.
-            const offered = installed.source === name ? (shipped.get(name) ?? indexedVersion(`market:ohmygame/${name}`)) : installed.source.startsWith("market:") ? indexedVersion(installed.source) : undefined;
+            // A newer version that comes with this version of OhMyGame, in the plugin index as last read, or in cached GitHub release checks.
+            const officialUpdate = isOfficialSource(name, installed.source) ? bestOfficialUpdate(name, installed.version, shippedManifests) : undefined;
+            const offered = officialUpdate
+              ? officialUpdate.version
+              : installed.source.startsWith("market:")
+                ? indexedVersion(installed.source)
+                : githubOfferedVersion(name, installed);
             const update = offered && newer(offered, installed.version) ? offered : undefined;
+            if (update && officialUpdate?.source === name) updateFromShippedSet.add(name);
             const secrets = manifest ? Object.keys(manifest.secrets) : [];
             const errorCount = errorCountOf(name);
+            const runningProcesses = processes.runningCount(name);
+            const shippedOne = isOfficialSource(name, installed.source) ? shippedManifests.get(name) : undefined;
+            const effectiveManifest = manifest ?? shippedOne;
             return {
               name,
               version: installed.version,
               source: installed.source,
               ...(installed.dev ? { dev: true } : {}),
               ...(installed.disabled ? { disabled: true } : {}),
+              ...(starredSet.has(name) ? { starred: true } : {}),
+              ...(isProjectTool(effectiveManifest, provides) ? { projectTool: true } : {}),
+              hasCommands,
               ...(update ? { update } : {}),
               ...(manifest ? { description: manifest.description, programs: Object.keys(manifest.programs), ...(!installed.disabled && manifest.pages ? { pages: pagesOf(manifest) } : {}) } : {}),
-              ...((own, shippedOne) => ({
-                ...((own?.displayName ?? shippedOne?.displayName) ? { displayName: own?.displayName ?? shippedOne?.displayName } : {}),
-                ...((own?.categories ?? shippedOne?.categories) ? { categories: own?.categories ?? shippedOne?.categories } : {}),
-                ...((own?.try ?? shippedOne?.try) ? { try: own?.try ?? shippedOne?.try } : {}),
-              }))(manifest, installed.source === name ? shippedManifests.get(name) : undefined),
+              ...((own, shipped) => ({
+                ...((own?.displayName ?? shipped?.displayName) ? { displayName: own?.displayName ?? shipped?.displayName } : {}),
+                ...((own?.about ?? shipped?.about) ? { about: own?.about ?? shipped?.about } : {}),
+                ...((own?.homepage ?? shipped?.homepage) ? { homepage: own?.homepage ?? shipped?.homepage } : {}),
+                ...((own?.categories ?? shipped?.categories) ? { categories: own?.categories ?? shipped?.categories } : {}),
+                ...((own?.try ?? shipped?.try) ? { try: own?.try ?? shipped?.try } : {}),
+              }))(manifest, shippedOne),
               ...(icon ? { icon } : {}),
               entries: current?.entries ?? [],
               ...(provides.length ? { provides } : {}),
               ...agentsOf(manifest),
               templates: templates.filter((template) => template.plugin === name).map(({ name, title }) => ({ name, title })),
               skills: installed.disabled ? [] : skillsOf(path.join(folder, name), manifest?.skills),
-              keys: Object.fromEntries(secrets.map((key) => [key, Boolean(setKeys[name]?.[key])])),
-              ...keyFacts(manifest),
+              keys: Object.fromEntries(
+                secrets.map((key) => [
+                  key,
+                  Boolean(
+                    setKeys[name]?.[key] ||
+                      (installed.disabled && providerSet[officialSharedProvider(name, key, installed.source, manifest?.secrets[key]?.hosts, approvedSharedHosts(name, key))?.id ?? ""]),
+                  ),
+                ]),
+              ),
+              ...keyFacts(manifest, shippedOne),
               uses: usesOf(manifest),
               ...(allowsAi(name) ? { ai: true } : {}),
               ...(errorCount ? { errorCount } : {}),
+              ...(runningProcesses ? { runningProcesses } : {}),
               problems: installed.disabled ? [] : (current?.problems ?? ["Not loaded"]),
             };
           });
           // The agents and model services that come with OhMyGame, as installed: an agent works without adding it, and
           // a model service's plugin is installed with its key (Settings › Providers), so it loads nothing before.
-          const providerSet = shared.read();
           const builtIns = await Promise.all(
             (input.all ? bundled : [])
               .filter(({ manifest }) => !state.plugins[manifest.name] && comesInstalled(manifest))
@@ -1024,6 +2111,8 @@ export function pluginsModule(): EngineModule {
                 source: manifest.name,
                 builtIn: true as const,
                 description: manifest.description,
+                ...(manifest.about ? { about: manifest.about } : {}),
+                ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
                 programs: Object.keys(manifest.programs),
                 ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                 ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
@@ -1031,6 +2120,7 @@ export function pluginsModule(): EngineModule {
                 ...(manifest.try ? { try: manifest.try } : {}),
                 ...(icon ? { icon } : {}),
                 entries: [],
+                hasCommands: false,
                 ...(made.length ? { provides: made } : {}),
                 ...agentsOf(manifest),
                 templates: (await templatesOf(shippedFolder, manifest)).map(({ name, title }) => ({ name, title })),
@@ -1053,19 +2143,30 @@ export function pluginsModule(): EngineModule {
                   ...(manifest.displayName ? { displayName: manifest.displayName } : {}),
                   version: manifest.version,
                   description: manifest.description,
+                  ...(manifest.about ? { about: manifest.about } : {}),
+                  ...(manifest.homepage ? { homepage: manifest.homepage } : {}),
                   ...keyFacts(manifest),
                   uses: usesOf(manifest),
                   programs: Object.entries(manifest.programs).map(([program, about]) => ({ name: program, about: about.about, found: Boolean(programAt(manifest.name, program, about)) })),
                   templates: (await templatesOf(folder, manifest)).map(({ name, title }) => ({ name, title })),
                   skills: skillsOf(folder, manifest.skills),
+                  ...agentsOf(manifest),
                   ...(manifest.pages ? { pages: pagesOf(manifest) } : {}),
                   ...(manifest.categories ? { categories: manifest.categories } : {}),
                   ...(manifest.try ? { try: manifest.try } : {}),
+                  ...(starredSet.has(manifest.name) ? { starred: true } : {}),
+                  ...(isProjectTool(manifest) ? { projectTool: true } : {}),
                   ...(await iconOf(folder, manifest).then((icon) => (icon ? { icon } : {}))),
                 })),
             )
             : undefined;
-          const extra = available ? { available } : {};
+          const extra = { ...(available ? { available } : {}), ...(project ? { project, starred } : {}) };
+          const missingStarred = project ? starred.filter((name) => !state.plugins[name]) : [];
+          const disabledStarred = project ? starred.filter((name) => state.plugins[name]?.disabled) : [];
+          const starredNotes = [
+            ...(missingStarred.length ? [`Starred in ${path.basename(project!)} (not installed): ${missingStarred.join(", ")} (omg plugin add <name>)`] : []),
+            ...(disabledStarred.length ? [`Starred in ${path.basename(project!)} (disabled): ${disabledStarred.join(", ")} (omg plugin enable <name>)`] : []),
+          ];
           const offered = (available ?? []).map((plugin) => {
             const needs = [...Object.keys(plugin.keyNotes), ...plugin.programs.map((program) => `${program.name}${program.found ? "" : " (not found)"}`)];
             return `  ${plugin.name}  ${wordsIn(plugin.description)}${needs.length ? `  needs ${needs.join(", ")}` : ""}`;
@@ -1073,22 +2174,29 @@ export function pluginsModule(): EngineModule {
           const offer = offered.length ? ["", "Come with OhMyGame (omg plugin add <name>):", ...offered] : [];
           if (!plugins.length)
             return {
-              text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with OhMyGame; omg plugin add <name | folder | owner/repo> installs one.", ...offer].join("\n"),
+              text: [input.all ? "No plugins installed." : "No plugins installed. omg plugin list --all lists the ones that come with OhMyGame; omg plugin add <name | folder | owner/repo> installs one.", ...(starredNotes.length ? ["", ...starredNotes] : []), ...offer].join("\n"),
               data: { plugins, ...extra },
             };
           const unsetOf = (plugin: { keys: Record<string, boolean> }) => Object.entries(plugin.keys).filter(([, set]) => !set).map(([key]) => key);
           const lines = installedRows.map((plugin) => {
             const unset = unsetOf(plugin);
             return [
-              `${plugin.name} ${plugin.version}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
+              `${plugin.name} ${plugin.version}${plugin.disabled ? "  (disabled)" : ""}${plugin.starred ? "  ★" : ""}  ${plugin.entries.length} entr${plugin.entries.length === 1 ? "y" : "ies"}${plugin.templates.length ? `, ${plugin.templates.length} template${plugin.templates.length === 1 ? "" : "s"}` : ""}${plugin.skills.length ? `, ${plugin.skills.length} Skill${plugin.skills.length === 1 ? "" : "s"}` : ""}${plugin.pages?.length ? `, ${plugin.pages.length} page${plugin.pages.length === 1 ? "" : "s"}` : ""}${unset.length ? `  needs ${unset.join(", ")}` : ""}`,
               ...(plugin.description ? [`  ${wordsIn(plugin.description)}`] : []),
               ...(plugin.dev ? [`  linked from ${plugin.source} (omg plugin dev)`] : []),
-              ...(plugin.update ? [`  ${plugin.update} ${plugin.source.startsWith("market:") || !shipped.has(plugin.name) ? "is in the plugin index" : "comes with this OhMyGame"}: omg plugin update ${plugin.name}`] : []),
+              ...(plugin.update ? [`  ${plugin.update} ${updateFromShippedSet.has(plugin.name) ? "comes with this OhMyGame" : plugin.source.startsWith("market:") || isOfficialSource(plugin.name, plugin.source) ? "is in the plugin index" : `is on GitHub (${plugin.source})`}: omg plugin update ${plugin.name}`] : []),
               ...plugin.problems.map((problem) => `  problem: ${problem}`),
             ].join("\n");
           });
-          const ready = builtIns.map((plugin) => `  ${plugin.name} ${plugin.version}${unsetOf(plugin).length ? `  needs ${unsetOf(plugin).join(", ")} (omg provider key)` : ""}`);
-          return { text: [...lines, ...(ready.length ? [...(lines.length ? [""] : []), "Part of OhMyGame:", ...ready] : []), ...offer].join("\n"), data: { plugins, ...extra } };
+          const ready = builtIns.map((plugin) => {
+            const unset = unsetOf(plugin);
+            if (!unset.length) return `  ${plugin.name} ${plugin.version}`;
+            const viaProvider = unset.every((key) => Boolean(sharedProvider(plugin.name, key)));
+            const someProvider = viaProvider || unset.some((key) => Boolean(sharedProvider(plugin.name, key)));
+            const hint = viaProvider ? "omg provider key" : someProvider ? `omg provider key / omg plugin config ${plugin.name}` : `omg plugin config ${plugin.name}`;
+            return `  ${plugin.name} ${plugin.version}  needs ${unset.join(", ")} (${hint})`;
+          });
+          return { text: [...lines, ...(starredNotes.length ? ["", ...starredNotes] : []), ...(ready.length ? [...(lines.length ? [""] : []), "Part of OhMyGame:", ...ready] : []), ...offer].join("\n"), data: { plugins, ...extra } };
         },
       }),
       defineEntry({
@@ -1096,22 +2204,35 @@ export function pluginsModule(): EngineModule {
         command: ["plugin", "market"],
         summary: "List the plugins in the plugin index (plugins.url): checked, signed releases from GitHub, newest version of each",
         description:
-          "Off until OhMyGame's plugin index runs (plugins.url). The last index read serves for half an hour, and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
+          "Off until OhMyGame's plugin index runs (plugins.url). The last index read is cached for plugins.refresh minutes (default 5), and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
         risk: "read",
         scope: "global",
         input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the index again now" })) }),
         run: async (input) => {
-          const url = indexUrl(config.get("plugins.url").value);
-          if (!url) return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
-          const { index, saved, problem } = await readIndex(home, url, release, input.refresh === true);
           const state = await readState();
-          const installed = new Map(Object.entries(state.plugins).filter(([, each]) => each.source.startsWith("market:")).map(([name, each]) => [each.source.slice("market:".length).toLowerCase(), { name, version: each.version }]));
+          const url = indexUrl(config.get("plugins.url").value);
+          if (!url) {
+            await refreshGitHubUpdates(state, input.refresh === true);
+            return { text: "The plugin index is off: OhMyGame's index doesn't run yet (plugins.url). The plugins that come with OhMyGame: omg plugin list --all.", data: { off: true, plugins: [], featured: [] } };
+          }
+          const [{ index, saved, problem }] = await Promise.all([
+            readIndex(home, url, release, input.refresh === true, refreshIntervalMs(config.get("plugins.refresh").value)),
+            refreshGitHubUpdates(state, input.refresh === true),
+          ]);
+          const installed = new Map(
+            Object.entries(state.plugins).flatMap(([name, each]) => {
+              if (each.source.startsWith("market:")) return [[each.source.slice("market:".length).toLowerCase(), { name, version: each.version }] as const];
+              if (each.source === name) return [[`ohmygame/${name}`.toLowerCase(), { name, version: each.version }] as const];
+              return [];
+            }),
+          );
           const plugins = index.plugins.map(({ release: _release, github: _github, iconFrom: _iconFrom, secrets, uses, ...plugin }) => {
             const mine = installed.get(plugin.id.toLowerCase());
             return {
               ...plugin,
               uses: usesOf({ uses }),
               keyNotes: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { about }]) => [key, about])),
+              keyTitles: Object.fromEntries(Object.entries(secrets ?? {}).flatMap(([key, { title }]) => (title ? [[key, title]] : []))),
               keyHosts: Object.fromEntries(Object.entries(secrets ?? {}).map(([key, { hosts }]) => [key, hosts])),
               ...(mine ? { installed: mine.version } : {}),
             };
@@ -1135,7 +2256,11 @@ export function pluginsModule(): EngineModule {
         positional: ["plugin"],
         input: Type.Object({ plugin: Type.String({ minLength: 1 }), page: Type.Optional(Type.String({ minLength: 1, description: "The page's id" })) }),
         run: async (input) => {
-          const current = loaded.get(input.plugin);
+          await busy;
+          const current = loaded.get(input.plugin) ?? (await ensureStudioLoaded(input.plugin));
+          if (!current && loadState().value.plugins[input.plugin]?.disabled) {
+            throw new EngineError("not_found", `${input.plugin} is disabled`, { next: `omg plugin enable ${input.plugin}` });
+          }
           const pages = current?.manifest.pages ?? [];
           const page = input.page === undefined ? pages[0] : pages.find((each) => each.id === input.page);
           if (!page) throw new EngineError("not_found", input.page === undefined || !pages.length ? `${input.plugin} has no pages` : `${input.plugin} has no page ${input.page}; it has ${pages.map((each) => each.id).join(", ")}`, { next: "omg plugin list" });
@@ -1146,6 +2271,7 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_remove",
         command: ["plugin", "remove"],
+        localOnly: true,
         summary: "Uninstall a plugin with its downloads and keys (or keep them with --keep-data)",
         risk: "write",
         scope: "global",
@@ -1160,6 +2286,7 @@ export function pluginsModule(): EngineModule {
           const state = stored.value;
           const previous = state.plugins[input.name];
           if (!previous) throw new EngineError("not_found", `No plugin ${input.name}`, { next: "omg plugin list" });
+          const removing = loaded.get(input.name)?.manifest ?? (await readManifest(previous.dev ? previous.source : path.join(folder, input.name)).catch(() => undefined));
           delete state.plugins[input.name];
           if (input.keepData) {
             (state.retained ??= {})[input.name] = previous.source;
@@ -1172,9 +2299,17 @@ export function pluginsModule(): EngineModule {
           }
           await writeState(state);
           if (!input.keepData) {
-            for (const program of Object.keys(loaded.get(input.name)?.manifest.programs ?? {})) if (pluginProgram(home, input.name, program)) setProgram(home, `${input.name}/${program}`, undefined);
+            for (const program of Object.keys(removing?.programs ?? {})) if (pluginProgram(home, input.name, program)) setProgram(home, `${input.name}/${program}`, undefined);
+            if (removing?.agents?.length) {
+              invalidatePluginAgents(home);
+              const remainingAgents = pluginAgents(home);
+              const savedAgents = agentPrograms(home);
+              for (const agent of removing.agents) {
+                if (savedAgents[agent.id] && !BUILT_IN_AGENTS.has(agent.id) && !(agent.id in remainingAgents)) setProgram(home, agent.id, undefined);
+              }
+            }
           }
-          unload(input.name);
+          await unload(input.name);
           pluginLogs.delete(input.name);
           // Retried: on Windows a stopped plugin's process lets go of its files a moment later.
           await rm(path.join(folder, input.name), { recursive: true, force: true, maxRetries: 10 });
@@ -1185,8 +2320,17 @@ export function pluginsModule(): EngineModule {
               delete all[input.name];
               writeKeys(all);
             }
+            if (isOfficialSource(input.name, previous.source)) {
+              for (const provider of PROVIDERS) {
+                if (provider.plugin?.name === input.name && !provider.pi && shared.read()[provider.id]) {
+                  shared.set(provider.id, "");
+                  publish("providers.changed", { provider: provider.id });
+                }
+              }
+            }
           }
-          publish("plugin.changed", { name: input.name, removed: true });
+          const removedAgents = removing?.agents?.map((agent) => agent.id) ?? [];
+          publish("plugin.changed", { name: input.name, removed: true, ...(removedAgents.length ? { agents: removedAgents } : {}) });
           return { text: input.keepData ? `Removed ${input.name} (kept its keys and data)` : `Removed ${input.name} with its downloads and keys` };
         }),
       }),
@@ -1194,6 +2338,7 @@ export function pluginsModule(): EngineModule {
         name: "plugin_enable",
         command: ["plugin", "enable"],
         agents: false,
+        localOnly: true,
         summary: "Enable or disable an installed plugin while keeping its files, data, and keys",
         risk: "write",
         scope: "global",
@@ -1212,29 +2357,85 @@ export function pluginsModule(): EngineModule {
             delete installed.disabled;
             await writeState(state);
             const result = await load(input.name);
+            if (!result) throw new EngineError("cancelled", "OhMyGame is stopping.");
             if (installed.dev && existsSync(installed.source)) watchDev(input.name, installed.source);
             publish("plugin.changed", { name: input.name, enabled: true, problems: result.problems });
-            return { text: `Enabled ${input.name} (${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"}).`, data: { name: input.name, enabled: true, entries: result.entries, problems: result.problems } };
+            return { text: `Enabled ${input.name} (${result.entries.length === 0 && result.manifest.agents?.length ? installedSummary(result.manifest, 0) : `${result.entries.length} entr${result.entries.length === 1 ? "y" : "ies"}`}).`, data: { name: input.name, enabled: true, entries: result.entries, problems: result.problems } };
           }
+          const disabledAgents = loaded.get(input.name)?.manifest.agents?.map((agent) => agent.id) ?? [];
           installed.disabled = true;
           await writeState(state);
-          unload(input.name);
-          publish("plugin.changed", { name: input.name, enabled: false });
+          await unload(input.name);
+          publish("plugin.changed", { name: input.name, enabled: false, ...(disabledAgents.length ? { agents: disabledAgents } : {}) });
           return { text: `Disabled ${input.name}. Its files, data, and keys were kept.`, data: { name: input.name, enabled: false } };
         }),
+      }),
+      defineEntry({
+        name: "plugin_star",
+        command: ["plugin", "star"],
+        agents: false,
+        summary: "Star or unstar a plugin for this project in ohmygame.json",
+        description: "Starred plugins show at the top of this project's + panel menu and @ mentions, activate their bundled Skills and agent context here, and prompt to install when the project opens on another computer.",
+        risk: "write",
+        scope: "project",
+        positional: ["name"],
+        input: Type.Object({
+          name: Type.String({ minLength: 1 }),
+          starred: Type.Boolean({ default: true, description: "Use --no-starred to remove the star from this project" }),
+        }),
+        run: async (input, context) => {
+          const root = context.cwd ? await findProject(context.cwd) : undefined;
+          if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder" });
+          if (!PLUGIN_NAME.test(input.name) || input.name.length > 40) throw new EngineError("invalid_input", `Invalid plugin name: ${input.name}`);
+          if (input.starred) {
+            const current = loaded.get(input.name);
+            const manifest = current?.manifest ?? (await readManifest(path.join(folder, input.name)).catch(() => undefined)) ?? (await bundledPlugins()).find((each) => each.manifest.name === input.name)?.manifest;
+            const provides = (current?.entries ?? []).flatMap((entry) => {
+              const made = catalog.get(entry)?.descriptor.provides;
+              return made ? [made] : [];
+            });
+            if (manifest && (!isProjectTool(manifest, provides) || comesInstalled(manifest))) {
+              const isAgent = Boolean(manifest.agents?.length || manifest.categories?.includes("agent"));
+              throw new EngineError(
+                "invalid_input",
+                isAgent
+                  ? `${input.name} is a coding agent plugin available across all projects; pick it in chat or with omg chat start --agent.`
+                  : `${input.name} is an AI model plugin available across all projects; choose project models with omg project models instead.`,
+              );
+            }
+          }
+          let next: string[] = [];
+          await changeSettings(root, (settings) => {
+            if (settings.plugins !== undefined && !Array.isArray(settings.plugins)) {
+              throw new EngineError("conflict", `"plugins" in ${PROJECT_FILE} isn't one this version reads, so it was left as it is.`);
+            }
+            const existing = projectPluginsFrom(settings);
+            next = input.starred ? (existing.includes(input.name) ? existing : [...existing, input.name]) : existing.filter((name) => name !== input.name);
+            if (next.length) settings.plugins = next;
+            else delete settings.plugins;
+          });
+          publish("project.plugins", { project: root, plugins: next });
+          return {
+            text: input.starred ? `Starred ${input.name} in ${path.basename(root)}.` : `Unstarred ${input.name} in ${path.basename(root)}.`,
+            data: { name: input.name, starred: input.starred, plugins: next, root },
+          };
+        },
       }),
       defineEntry({
         name: "plugin_logs",
         command: ["plugin", "logs"],
         agents: false,
         localOnly: true,
-        summary: "Show or clear a plugin's runtime logs (with saved keys redacted)",
+        summary: "Show, record, or clear a plugin's runtime logs (with saved keys redacted)",
         risk: "read",
         scope: "global",
         positional: ["name"],
         input: Type.Object({
           name: Type.String({ minLength: 1 }),
           clear: Type.Boolean({ default: false, description: "Clear the plugin's kept log entries" }),
+          message: Type.Optional(Type.String({ minLength: 1, maxLength: 4000, description: "Record a runtime log entry (e.g. a page script error) into the plugin's ring buffer" })),
+          level: Type.Optional(Type.Union([Type.Literal("info"), Type.Literal("error")], { description: "Severity for the recorded log entry (default error)" })),
+          page: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Plugin page id that emitted the log entry" })),
         }),
         run: async (input) => {
           const state = await readState();
@@ -1243,12 +2444,77 @@ export function pluginsModule(): EngineModule {
             pluginLogs.delete(input.name);
             return { text: `Cleared ${input.name}'s logs.`, data: { name: input.name, logs: [], errorCount: 0 } };
           }
+          if (input.message !== undefined) {
+            const prefix = input.page ? `[page:${input.page}] ` : "";
+            recordLog(input.name, input.level ?? "error", `${prefix}${input.message}`);
+            const errorCount = errorCountOf(input.name);
+            return { text: `Recorded log entry for ${input.name}.`, data: { name: input.name, errorCount } };
+          }
           // Refresh secrets once on read and re-redact defensively in case a shared provider key changed since capture.
           cachedSecrets = collectSecrets();
           const logs = (pluginLogs.get(input.name) ?? []).map((entry) => ({ ...entry, text: redactLog(entry.text, cachedSecrets) }));
           const errorCount = logs.filter((entry) => entry.level === "error").length;
           const text = logs.length ? logs.map((entry) => `[${entry.at}] ${entry.level}: ${entry.text}`).join("\n") : `No logs recorded for ${input.name} since OhMyGame started.`;
           return { text, data: { name: input.name, logs, errorCount } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_processes",
+        command: ["plugin", "processes"],
+        agents: false,
+        localOnly: true,
+        summary: "List running and recent background processes started by plugins",
+        risk: "read",
+        scope: "global",
+        positional: ["plugin"],
+        input: Type.Object({
+          plugin: Type.Optional(Type.String({ minLength: 1, description: "Filter to one installed plugin" })),
+        }),
+        run: async (input) => {
+          if (input.plugin) {
+            const state = await readState();
+            if (!state.plugins[input.plugin]) throw new EngineError("not_found", `No installed plugin ${input.plugin}`, { next: "omg plugin list" });
+          }
+          cachedSecrets = collectSecrets();
+          const list = processes.listAll(input.plugin);
+          const text = list.length
+            ? list
+                .map((each) => {
+                  const detail = each.status === "running" ? `running  pid ${each.pid ?? "?"}` : each.stopped ? "stopped" : `exited (${each.signal ?? each.exitCode ?? 0})`;
+                  return `${each.plugin}  ${each.id}  ${each.program}  ${detail}${each.project ? `  ${each.project}` : ""}`;
+                })
+                .join("\n")
+            : input.plugin
+              ? `No background processes for ${input.plugin}.`
+              : "No plugin background processes.";
+          return { text, data: { processes: list } };
+        },
+      }),
+      defineEntry({
+        name: "plugin_process_stop",
+        command: ["plugin", "process", "stop"],
+        agents: false,
+        localOnly: true,
+        summary: "Stop a running background process started by a plugin",
+        risk: "write",
+        scope: "global",
+        positional: ["plugin", "id"],
+        input: Type.Object({
+          plugin: Type.String({ minLength: 1 }),
+          id: Type.String({ minLength: 1 }),
+          project: Type.Optional(Type.String({ minLength: 1, description: "Project folder, when the same id runs in multiple projects" })),
+          global: Type.Optional(Type.Boolean({ description: "Stop the global-scoped process when a project process shares the same id" })),
+        }),
+        run: async (input) => {
+          const state = await readState();
+          if (!state.plugins[input.plugin]) throw new EngineError("not_found", `No installed plugin ${input.plugin}`, { next: "omg plugin list" });
+          if (input.project && input.global) throw new EngineError("invalid_input", "Pass either --project or --global, not both.");
+          const scope = input.project ? await realpath(input.project).catch(() => input.project) : undefined;
+          const result = await processes.stopById(input.plugin, input.id, input.global ? { global: true } : scope ? { project: scope } : {});
+          return {
+            text: result.stopped ? `Stopped ${input.plugin}/${result.id}.` : `${input.plugin}/${result.id} is not running.`,
+            data: { plugin: input.plugin, id: result.id, stopped: result.stopped, ...(result.project ? { project: result.project } : {}) },
+          };
         },
       }),
       defineEntry({
@@ -1281,17 +2547,20 @@ export function pluginsModule(): EngineModule {
         scope: "global",
         positional: ["plugin"],
         input: Type.Object({ plugin: Type.String({ minLength: 1 }), allow: Type.Optional(Type.Boolean({ description: "true lets it, false stops it" })) }),
-        run: (input) => exclusive(async () => {
-          const current = loaded.get(input.plugin);
-          if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
-          const title = current.manifest.displayName ? wordsIn(current.manifest.displayName) : input.plugin;
-          if (input.allow === undefined) {
-            const allowed = allowsAi(input.plugin);
-            return { text: allowed ? `${title} may use your AI.` : `${title} asks before it uses your AI.`, data: { plugin: input.plugin, allowed } };
-          }
-          await letUseAi(input.plugin, input.allow);
-          return { text: input.allow ? `${title} may use your AI now.` : `${title} asks again before it uses your AI.`, data: { plugin: input.plugin, allowed: input.allow } };
-        }),
+        run: (input, context) => {
+          if (input.allow !== undefined) requireLocal(context);
+          return exclusive(async () => {
+            const current = loaded.get(input.plugin);
+            if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+            const title = current.manifest.displayName ? wordsIn(current.manifest.displayName) : input.plugin;
+            if (input.allow === undefined) {
+              const allowed = allowsAi(input.plugin);
+              return { text: allowed ? `${title} may use your AI.` : `${title} asks before it uses your AI.`, data: { plugin: input.plugin, allowed } };
+            }
+            await letUseAi(input.plugin, input.allow);
+            return { text: input.allow ? `${title} may use your AI now.` : `${title} asks again before it uses your AI.`, data: { plugin: input.plugin, allowed: input.allow } };
+          });
+        },
       }),
       defineEntry({
         name: "plugin_program",
@@ -1307,17 +2576,21 @@ export function pluginsModule(): EngineModule {
           program: Type.Optional(Type.String({ minLength: 1 })),
           path: Type.Optional(Type.String({ minLength: 1, description: "The program's absolute path (~ for home)" })),
         }),
-        run: async (input) => {
+        run: async (input, context) => {
+          if (input.program !== undefined) requireLocal(context);
+          await busy;
           const current = loaded.get(input.plugin);
           if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
-          const where = (name: string) => programAt(input.plugin, name, current.manifest.programs[name]!);
+          await userPathRead();
+          const manifest = await liveManifest(input.plugin, current.manifest);
+          const where = (name: string) => programAt(input.plugin, name, manifest.programs[name]!);
           const set = (name: string) => pluginProgram(home, input.plugin, name);
           if (input.program === undefined) {
-            const programs = Object.entries(current.manifest.programs).map(([name, spec]) => ({ name, about: spec.about, found: where(name) ?? null, set: set(name) ?? null }));
+            const programs = Object.entries(manifest.programs).map(([name, spec]) => ({ name, about: spec.about, found: where(name) ?? null, set: set(name) ?? null }));
             const text = programs.map((each) => `${each.name}  ${each.found ?? "not found"}${each.set ? " (set by you)" : ""}`).join("\n");
             return { text: text || `${input.plugin} starts no programs.`, data: { programs } };
           }
-          if (!(input.program in current.manifest.programs)) throw new EngineError("invalid_input", `${input.plugin} starts no program ${input.program}; it has ${Object.keys(current.manifest.programs).join(", ") || "none"}`);
+          if (!(input.program in manifest.programs)) throw new EngineError("invalid_input", `${input.plugin} starts no program ${input.program}; it has ${Object.keys(manifest.programs).join(", ") || "none"}`);
           const typed = setProgram(home, `${input.plugin}/${input.program}`, input.path);
           const found = where(input.program);
           return { text: typed ? `${input.plugin} runs ${input.program} at ${typed}.` : `${input.program} is looked for again: ${found ?? "not found"}.`, data: { program: input.program, found: found ?? null, set: typed ?? null } };
@@ -1336,29 +2609,68 @@ export function pluginsModule(): EngineModule {
           key: Type.Optional(Type.String({ minLength: 1 })),
           value: Type.Optional(Type.String({ description: "The key's value; an empty one clears it" })),
         }),
-        run: async (input) => {
-          const current = loaded.get(input.plugin);
-          if (!current) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
-          const mine = readKeys()[input.plugin] ?? {};
-          const listed = () => Object.entries(current.manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${wordsIn(about)}`);
+        run: async (input, context) => {
+          if (input.value !== undefined) requireLocal(context);
+          await busy;
+          let current = loaded.get(input.plugin);
+          const installedState = (await readState()).plugins[input.plugin];
+          const shipped = !current && !installedState
+            ? (await bundledPlugins()).find((each) => each.manifest.name === input.plugin && comesInstalled(each.manifest))
+            : undefined;
+          if (!current && !installedState && !shipped) throw new EngineError("not_found", `No plugin ${input.plugin}`, { next: "omg plugin list" });
+          const manifest = current
+            ? await liveManifest(input.plugin, current.manifest)
+            : installedState
+              ? await readManifest(path.join(folder, input.plugin))
+              : shipped!.manifest;
+          const effectiveSource = installedState?.source ?? (shipped ? input.plugin : undefined);
+          const savedOwn = readKeys()[input.plugin] ?? {};
+          const mine: Record<string, string> = { ...savedOwn };
+          if (!current) {
+            const providerSet = shared.read();
+            for (const [key, spec] of Object.entries(manifest.secrets)) {
+              const sharedOne = officialSharedProvider(input.plugin, key, effectiveSource, spec.hosts, approvedSharedHosts(input.plugin, key));
+              if (sharedOne && providerSet[sharedOne.id]) mine[key] = providerSet[sharedOne.id]!;
+            }
+          }
+          const listed = () => Object.entries(manifest.secrets).map(([key, { about }]) => `${key}  ${mine[key] ? "set" : "not set"}  ${wordsIn(about)}`);
           if (input.key === undefined)
-            return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(current.manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
-          if (!(input.key in current.manifest.secrets))
-            throw new EngineError("invalid_input", `${input.plugin} has no key ${input.key}; it has ${Object.keys(current.manifest.secrets).join(", ") || "none"}`);
+            return { text: listed().join("\n") || `${input.plugin} keeps no keys`, data: { keys: Object.fromEntries(Object.keys(manifest.secrets).map((key) => [key, Boolean(mine[key])])) } };
+          if (!(input.key in manifest.secrets))
+            throw new EngineError("invalid_input", `${input.plugin} has no key ${input.key}; it has ${Object.keys(manifest.secrets).join(", ") || "none"}`);
           if (input.value === undefined) return { text: `${input.key} is ${mine[input.key] ? "set" : "not set"}`, data: { set: Boolean(mine[input.key]) } };
-          // A provider's key is kept once, for Pi and the plugin alike.
-          const provider = sharedProvider(input.plugin, input.key);
+          const value = input.value;
+          // Auto-install a bundled model-service plugin directly from the shipped seed on its first saved key (never cwd).
+          let installedBundled = false;
+          if (value && !current && !installedState && shipped) {
+            await exclusive(async () => {
+              if (loaded.get(input.plugin) || (await readState()).plugins[input.plugin]) return;
+              runnable(shipped.manifest);
+              const outcome = await install({ root: shipped.folder, manifest: shipped.manifest, source: shipped.manifest.name });
+              if (shipped.manifest.entries && !outcome.data.entries.length && outcome.data.problems.length) {
+                throw new EngineError("failed", `Couldn't start ${input.plugin}: ${outcome.data.problems.join("; ")}`);
+              }
+              installedBundled = true;
+            });
+            current = loaded.get(input.plugin);
+          }
+          const finalSource = (await readState()).plugins[input.plugin]?.source ?? effectiveSource;
+          const secretHosts = manifest.secrets[input.key]?.hosts;
+          // A provider's key is shared only with its official plugin and engine-approved hosts.
+          const provider = officialSharedProvider(input.plugin, input.key, finalSource, secretHosts, approvedSharedHosts(input.plugin, input.key));
           if (provider) {
-            shared.set(provider.id, input.value);
-            return { text: `${input.value ? "Set" : "Cleared"} ${input.plugin} ${input.key}, ${provider.title}'s key for every use (kept in ${shared.keptIn})`, data: { set: Boolean(input.value), keptIn: shared.keptIn, provider: provider.id } };
+            shared.set(provider.id, value);
+            publish("providers.changed", { provider: provider.id });
+            return { text: `${value ? "Set" : "Cleared"} ${input.plugin} ${input.key}, ${provider.title}'s key for every use (kept in ${shared.keptIn})`, data: { set: Boolean(value), keptIn: shared.keptIn, provider: provider.id, ...(installedBundled ? { installed: input.plugin } : {}) } };
           }
           const all = ownKeys();
           const own = all[input.plugin] ?? {};
-          if (input.value) own[input.key] = input.value;
+          if (value) own[input.key] = value;
           else delete own[input.key];
           all[input.plugin] = own;
           writeKeys(all);
-          return { text: `${input.value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(input.value), keptIn: keys.keptIn } };
+          if (current?.entries.some((entryName) => catalog.get(entryName)?.descriptor.provides) || installedBundled) publish("providers.changed", { provider: input.plugin });
+          return { text: `${value ? "Set" : "Cleared"} ${input.plugin} ${input.key} (kept in ${keys.keptIn})`, data: { set: Boolean(value), keptIn: keys.keptIn, ...(installedBundled ? { installed: input.plugin } : {}) } };
         },
       }),
     );
@@ -1367,8 +2679,9 @@ export function pluginsModule(): EngineModule {
     check(async () => {
       await busy;
       const state = await readState();
-      const names = Object.keys(state.plugins).sort();
+      const names = Object.keys(state.plugins).filter((name) => !state.plugins[name]?.studio).sort();
       if (!names.length) return [{ name: "Plugins", status: "ok", detail: "none installed", code: "plugins.none" }];
+      await refreshUserPath();
       return names.map((name): Check => {
         const installed = state.plugins[name]!;
         const version = installed.version;
@@ -1393,18 +2706,52 @@ export function pluginsModule(): EngineModule {
 
     loading(
       exclusive(async () => {
+        if (closing) return;
+        await syncBundled();
+        if (closing) return;
         const state = await readState();
-        const enabled = Object.entries(state.plugins).filter(([, installed]) => !installed.disabled);
-        await Promise.all(enabled.map(([name]) => load(name).catch((cause: unknown) => log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`))));
+        if (closing) return;
+        // Studio-only dev plugins stay dormant until their Plugin Studio or preview is opened.
+        const enabled = Object.entries(state.plugins).filter(([, installed]) => !installed.disabled && !installed.studio);
+        const activeNonDev = new Set(enabled.filter(([, installed]) => !installed.dev).map(([name]) => name));
+        await mutateSpecCache((plugins) => {
+          let changed = false;
+          for (const key of Object.keys(plugins)) {
+            if (!activeNonDev.has(key)) {
+              delete plugins[key];
+              changed = true;
+            }
+          }
+          return changed;
+        });
         for (const [name, installed] of enabled)
           if (installed.dev && existsSync(installed.source)) watchDev(name, installed.source);
+        await Promise.all(
+          enabled.map(([name]) =>
+            load(name, { useCache: true }).catch((cause: unknown) => {
+              if (!closing) log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
+            }),
+          ),
+        );
+        if (enabled.length && !closing) publish("plugin.changed", { startup: true });
       }),
     );
 
     return {
+      activeProcesses: () => processes.runningCount(),
+      closing: beginClosing,
       async stop() {
-        for (const watcher of watchers.values()) watcher.close();
+        beginClosing();
+        await busy.catch(() => {});
+        for (const close of watchers.values()) close();
+        watchers.clear();
+        for (const runner of inFlightRunners) runner.stop();
+        inFlightRunners.clear();
         for (const current of loaded.values()) current.process?.stop();
+        loaded.clear();
+        await withSpecCache("spec-cache", async () => {});
+        await processes.stopAll();
+        pageFiles.stop();
       },
     };
   };

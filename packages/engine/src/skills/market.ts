@@ -4,18 +4,20 @@
 // <sha256>`. The index itself isn't signed, so only Skills whose signature checks are listed, and archives come only
 // from the index's own host, without following redirects. The last index is kept for when the network is down.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
-import { SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
+import { fetchWithRetry, readResponseBytes } from "../core/network.ts";
+import { writeStoredAsync } from "../core/stored.ts";
+import { LOCALE_TAG, MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
 export const MAX_SKILL_BYTES = 50 * 1024 * 1024;
 const MAX_INDEX_BYTES = 20 * 1024 * 1024;
-/** Read again after this long; until then the kept one serves. */
-const FRESH_MS = 30 * 60_000;
+/** Read again after this long; until then the kept one serves (revalidated via ETag/digest). */
+const FRESH_MS = 5 * 60_000;
 const TIMEOUT_MS = 15_000;
+const ARCHIVE_TIMEOUT_MS = 120_000;
 
 /** The market's key (public, Ed25519). `OMG_SKILLS_KEYS` (`{"<id>": "<base64 SPKI>"}`) replaces it, for tests. */
 const KEYS: Record<string, string> = { "ohmygame-skills-1": "MCowBQYDK2VwAyEAUpEcRV7qtO5SMuLibqxMY/c/qpEzswqXmmk75EJhKDs=" };
@@ -35,9 +37,13 @@ export interface MarketSkill {
   /** `publisher/name`. */
   id: string;
   name: string;
+  /** Optional localized title for UI (`name` stays the slug for installs and commands). */
+  displayName?: Record<string, string>;
   publisher: string;
   repository?: string;
   description: string;
+  /** Optional localized short summary for UI (`description` stays the canonical Skill description). */
+  summary?: Record<string, string>;
   categories: string[];
   /** The collection it comes in, by id. */
   collection?: string;
@@ -54,7 +60,17 @@ export interface MarketSkill {
 export interface MarketIndex {
   categories: { id: string; name: Record<string, string> }[];
   publishers: Record<string, { avatar?: string }>;
-  collections: { id: string; publisher: string; repository?: string; title: string; description: string; cover?: string; skills: string[] }[];
+  collections: {
+    id: string;
+    publisher: string;
+    repository?: string;
+    title: string;
+    displayName?: Record<string, string>;
+    description: string;
+    summary?: Record<string, string>;
+    cover?: string;
+    skills: string[];
+  }[];
   skills: MarketSkill[];
 }
 
@@ -64,12 +80,14 @@ export function marketUrl(setting: string | undefined): string | undefined {
   return url === "off" ? undefined : url;
 }
 
-async function read(url: string, maxBytes: number, redirect: "follow" | "error" = "follow"): Promise<Buffer> {
-  const response = await netFetch(url, { redirect, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  if (!response.ok) throw new Error(`${response.status} from ${url}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (bytes.length > maxBytes) throw new Error(`${url} is larger than expected`);
-  return bytes;
+async function read(url: string, maxBytes: number, redirect: "follow" | "error" = "follow", timeoutMs = TIMEOUT_MS): Promise<Buffer> {
+  const response = await fetchWithRetry(url, { redirect }, { timeoutMs });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(`${response.status} from ${url}`);
+  }
+  const bytes = await readResponseBytes(response, maxBytes, url);
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 }
 
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -83,6 +101,27 @@ export function signed(release: MarketRelease): boolean {
   } catch {
     return false;
   }
+}
+
+/** Keeps only bounded locale → text entries from an untrusted market index object. */
+function localeMap(raw: unknown, maxLength: number): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [locale, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!LOCALE_TAG.test(locale) || typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    out[locale] = trimmed.slice(0, maxLength);
+    if (Object.keys(out).length >= 20) break;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function withLocalized<T extends { displayName?: Record<string, string>; summary?: Record<string, string> }>(item: T): T {
+  const displayName = localeMap(item.displayName, MAX_DISPLAY_NAME);
+  const summary = localeMap(item.summary, MAX_SUMMARY);
+  const { displayName: _dn, summary: _sum, ...base } = item;
+  return { ...base, ...(displayName ? { displayName } : {}), ...(summary ? { summary } : {}) } as T;
 }
 
 /** The index without what can't be trusted: Skills whose signature, id or archive address doesn't check. */
@@ -106,8 +145,14 @@ function trusted(raw: unknown, url: string): MarketIndex {
   return {
     categories: Array.isArray(index.categories) ? index.categories : [],
     publishers: index.publishers && typeof index.publishers === "object" ? index.publishers : {},
-    collections: (Array.isArray(index.collections) ? index.collections : []).map((collection) => ({ ...collection, skills: (collection.skills ?? []).filter((id) => ids.has(id)) })).filter((collection) => collection.skills.length),
-    skills: skills.map((skill) => ({ ...skill, categories: Array.isArray(skill.categories) ? skill.categories : [], links: (skill.links ?? []).filter((id) => ids.has(id)) })),
+    collections: (Array.isArray(index.collections) ? index.collections : [])
+      .map((collection) => ({ ...withLocalized(collection), skills: (collection.skills ?? []).filter((id) => ids.has(id)) }))
+      .filter((collection) => collection.skills.length),
+    skills: skills.map((skill) => ({
+      ...withLocalized(skill),
+      categories: Array.isArray(skill.categories) ? skill.categories : [],
+      links: (skill.links ?? []).filter((id) => ids.has(id)),
+    })),
   };
 }
 
@@ -116,6 +161,8 @@ interface Kept {
   at: number;
   /** The index's own address, against which its pictures are read. */
   from: string;
+  etag?: string;
+  sha256?: string;
   index: MarketIndex;
 }
 
@@ -145,13 +192,36 @@ export async function readMarket(home: string, url: string, refresh = false): Pr
   }
   if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
   try {
-    const pointer = JSON.parse((await read(url, 64 * 1024)).toString("utf8")) as { latest?: string; sha256?: string };
-    if (typeof pointer.latest !== "string" || typeof pointer.sha256 !== "string") throw new Error("the market's address doesn't name an index");
-    const from = new URL(pointer.latest, url).href;
+    const pointerResponse = await fetchWithRetry(url, kept?.etag ? { headers: { "if-none-match": kept.etag } } : undefined, { timeoutMs: TIMEOUT_MS });
+    if (pointerResponse.status === 304) {
+      await pointerResponse.body?.cancel().catch(() => {});
+      if (kept) {
+        await writeStoredAsync(file, { ...kept, at: Date.now() } satisfies Kept);
+        return { index: kept.index, from: kept.from };
+      }
+      throw new Error("the market's index answered 304 without a cached copy");
+    }
+    if (!pointerResponse.ok) {
+      await pointerResponse.body?.cancel().catch(() => {});
+      throw new Error(`${pointerResponse.status} from ${url}`);
+    }
+    const rawPointer = await readResponseBytes(pointerResponse, 64 * 1024, url);
+    const pointerBytes = Buffer.from(rawPointer.buffer, rawPointer.byteOffset, rawPointer.byteLength);
+    const nextEtag = pointerResponse.headers.get("etag") ?? undefined;
+    const pointer = JSON.parse(pointerBytes.toString("utf8")) as { latest?: unknown; sha256?: unknown };
+    if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))
+      throw new Error("the market's address doesn't name an index");
+    const resolved = new URL(pointer.latest, url);
+    if (resolved.origin !== new URL(url).origin) throw new Error("the market's address points to another host");
+    const from = resolved.href;
+    if (kept && kept.sha256 === pointer.sha256 && kept.from === from) {
+      await writeStoredAsync(file, { ...kept, at: Date.now(), ...(nextEtag ? { etag: nextEtag } : {}) } satisfies Kept);
+      return { index: kept.index, from: kept.from };
+    }
     const bytes = await read(from, MAX_INDEX_BYTES);
     if (sha256(bytes) !== pointer.sha256) throw new Error("the market's index isn't the one its address names");
     const index = trusted(JSON.parse(bytes.toString("utf8")), url);
-    writeFileSync(file, JSON.stringify({ url, at: Date.now(), from, index } satisfies Kept));
+    await writeStoredAsync(file, { url, at: Date.now(), from, ...(nextEtag ? { etag: nextEtag } : {}), sha256: pointer.sha256, index } satisfies Kept);
     return { index, from };
   } catch (cause) {
     const problem = cause instanceof Error ? cause.message : String(cause);
@@ -164,7 +234,7 @@ export async function readMarket(home: string, url: string, refresh = false): Pr
 export async function downloadSkill(skill: MarketSkill): Promise<Buffer> {
   let bytes: Buffer;
   try {
-    bytes = await read(skill.release.url, MAX_SKILL_BYTES, "error");
+    bytes = await read(skill.release.url, MAX_SKILL_BYTES, "error", ARCHIVE_TIMEOUT_MS);
   } catch (cause) {
     throw new EngineError("unavailable", `${skill.id} couldn't be downloaded: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: true });
   }

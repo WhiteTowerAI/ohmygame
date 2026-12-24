@@ -8,13 +8,16 @@ import os from "node:os";
 import path from "node:path";
 import qrcode from "qrcode-generator";
 import { Type } from "typebox";
+import type { DevicesChangedEvent } from "@omg/protocol";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { listenHttp, rememberedHttpPort } from "../core/listen.ts";
 import { readStored, replaceFile } from "../core/stored.ts";
-import { browserMayAsk, readCookie } from "../core/web.ts";
+import { browserMayAsk, formatCookie, homeCookie, readCookie } from "../core/web.ts";
 
 export const DEVICE_COOKIE = "omg_device";
+// 400 days, the most browsers keep a cookie.
+const DEVICE_COOKIE_MAX_AGE = 34_560_000;
 const FILE = "devices.json";
 const CODE_TTL_MS = 5 * 60_000;
 /** Wrong codes in a row before every open code is dropped. */
@@ -40,13 +43,19 @@ const hash = (token: string) => createHash("sha256").update(token).digest("hex")
 /** The paired devices, in <home>/devices.json, and the port phones know the engine by. */
 export class Devices {
   readonly #file: string;
+  readonly cookieName: string;
+  readonly #temporary: boolean;
   #records: DeviceRecord[] = [];
   #port: number | undefined;
   /** There, but not a version this engine reads: never written over. */
   readonly unreadable: boolean = false;
   #writing: Promise<void> = Promise.resolve();
+  readonly #revokeListeners = new Set<() => void>();
 
   constructor(home: string) {
+    const cookie = homeCookie(DEVICE_COOKIE, home);
+    this.cookieName = cookie.name;
+    this.#temporary = cookie.temporary;
     this.#file = path.join(home, FILE);
     const stored = readStored(this.#file, undefined as { port?: number; devices: DeviceRecord[] } | undefined, (document) =>
       document.version === 1 && Array.isArray(document.devices) ? (document as { port?: number; devices: DeviceRecord[] }) : undefined);
@@ -84,6 +93,11 @@ export class Devices {
     return { device, token };
   }
 
+  /** Formats this home's Set-Cookie header for a paired device. */
+  cookie(token: string): string {
+    return formatCookie(this.cookieName, token, this.#temporary ? undefined : DEVICE_COOKIE_MAX_AGE);
+  }
+
   /** The device this cookie belongs to; notes that it was seen. */
   find(token: string): Device | undefined {
     const tokenHash = hash(token);
@@ -103,8 +117,15 @@ export class Devices {
     if (index < 0) return undefined;
     const [record] = this.#records.splice(index, 1);
     void this.#save();
+    for (const listener of this.#revokeListeners) listener();
     const { tokenHash: _hash, ...device } = record!;
     return device;
+  }
+
+  /** Called whenever a paired device is revoked, so live streams can drop it immediately. */
+  onRevoke(listener: () => void): () => void {
+    this.#revokeListeners.add(listener);
+    return () => this.#revokeListeners.delete(listener);
   }
 
   /** Resolves when what was changed is on disk. */
@@ -140,13 +161,32 @@ function deviceName(userAgent = ""): string {
 /** Short one-time codes; a few wrong guesses in a row drop them all. */
 export class PairCodes {
   readonly #codes = new Map<string, number>();
+  readonly #ttlMs: number;
   #wrong = 0;
 
+  constructor(ttlMs = CODE_TTL_MS) {
+    this.#ttlMs = ttlMs;
+  }
+
+  prune(now = Date.now()): void {
+    for (const [known, expires] of this.#codes) if (expires < now) this.#codes.delete(known);
+  }
+
+  /** Timestamp when the last open code expires, or undefined when none are active. */
+  nextExpiry(now = Date.now()): number | undefined {
+    this.prune(now);
+    let latest: number | undefined;
+    for (const expires of this.#codes.values()) if (latest === undefined || expires > latest) latest = expires;
+    return latest;
+  }
+
   create(): { code: string; expiresAt: string } {
+    const now = Date.now();
+    this.prune(now);
     const bytes = randomBytes(8);
     const raw = [...bytes].map((byte) => ALPHABET[byte % ALPHABET.length]).join("");
     const code = `${raw.slice(0, 4)}-${raw.slice(4)}`;
-    const expires = Date.now() + CODE_TTL_MS;
+    const expires = now + this.#ttlMs;
     this.#codes.set(code, expires);
     return { code, expiresAt: new Date(expires).toISOString() };
   }
@@ -168,16 +208,30 @@ export class PairCodes {
   }
 }
 
+/** Formats an IPv4 or IPv6 address with a port for Host headers and HTTP URLs. */
+export function formatHost(address: string, port: number): string {
+  const bare = address.replace(/^\[|\]$/g, "");
+  return bare.includes(":") ? `[${bare}]:${port}` : `${bare}:${port}`;
+}
+
 /** This computer's address on the local network: OMG_LAN_ADDRESS, else a private IPv4 of Wi-Fi or Ethernet first. */
 export function lanAddress(): string | undefined {
-  if (process.env.OMG_LAN_ADDRESS) return process.env.OMG_LAN_ADDRESS;
-  const found = Object.entries(os.networkInterfaces()).flatMap(([name, addresses]) =>
-    (addresses ?? []).filter((address) => address.family === "IPv4" && !address.internal && isPrivate(address.address)).map((address) => ({ name, address: address.address })),
-  );
-  // Not VPN tunnels, bridges or virtual machines' networks, when there is a choice.
-  const physical = (name: string) => (/^(en|eth|wlan|wl)/.test(name) ? 0 : 1);
-  found.sort((a, b) => physical(a.name) - physical(b.name));
-  return found[0]?.address;
+  return process.env.OMG_LAN_ADDRESS || pickLanAddress(os.networkInterfaces());
+}
+
+// Check virtual names first: vEthernet and VirtualBox Host-Only Ethernet also match Ethernet.
+function adapterRank(name: string): number {
+  if (/vethernet|vmware|vmnet|virtualbox|vbox|hyper-v|wsl|docker|loopback|tailscale|zerotier|^(utun|tun|tap|virbr|br-)/i.test(name)) return 2;
+  return /^(en|eth|wl)|wi-?fi|ethernet|以太网/i.test(name) ? 0 : 1;
+}
+
+/** Prefer Wi-Fi and Ethernet, then unknown adapters, preserving OS order within each group. */
+export function pickLanAddress(interfaces: NodeJS.Dict<Pick<os.NetworkInterfaceInfo, "family" | "internal" | "address">[]>): string | undefined {
+  for (const name of Object.keys(interfaces).sort((a, b) => adapterRank(a) - adapterRank(b))) {
+    const found = interfaces[name]?.find(({ family, internal, address }) => family === "IPv4" && !internal && isPrivate(address));
+    if (found) return found.address;
+  }
+  return undefined;
 }
 
 function isPrivate(address: string): boolean {
@@ -198,18 +252,28 @@ export interface LanAccess {
 /** The engine on the local network: listening only while devices are paired. */
 export class Lan implements LanAccess {
   readonly devices: Devices;
-  readonly codes = new PairCodes();
+  readonly codes: PairCodes;
   readonly #makeServer: () => Server;
   readonly #findAddress: () => string | undefined;
+  readonly #onDevicesChanged: ((event: DevicesChangedEvent) => void) | undefined;
   readonly #listeners: (() => void)[] = [];
   #server: Server | undefined;
   #address: string | undefined;
   #port = 0;
+  #expiryTimer: NodeJS.Timeout | undefined;
+  #transition: Promise<void> = Promise.resolve();
 
-  constructor(options: { devices: Devices; makeServer: () => Server; address?: () => string | undefined }) {
+  constructor(options: { devices: Devices; makeServer: () => Server; address?: () => string | undefined; codeTtlMs?: number; onDevicesChanged?: (event: DevicesChangedEvent) => void }) {
     this.devices = options.devices;
+    this.codes = new PairCodes(options.codeTtlMs);
     this.#makeServer = options.makeServer;
     this.#findAddress = options.address ?? lanAddress;
+    this.#onDevicesChanged = options.onDevicesChanged;
+  }
+
+  /** Publishes the current paired device count and LAN listener state to subscribers. */
+  notifyDevices(): void {
+    this.#onDevicesChanged?.({ count: this.devices.list().length, listening: this.listening });
   }
 
   get url(): string | undefined {
@@ -218,7 +282,7 @@ export class Lan implements LanAccess {
 
   /** What a browser sends as Host: anything else is refused, against DNS rebinding. */
   get host(): string | undefined {
-    return this.#server ? `${this.#address}:${this.#port}` : undefined;
+    return this.#server && this.#address ? formatHost(this.#address, this.#port) : undefined;
   }
 
   address(): string | undefined {
@@ -226,7 +290,7 @@ export class Lan implements LanAccess {
   }
 
   allows(request: IncomingMessage): boolean {
-    const token = readCookie(request, DEVICE_COOKIE);
+    const token = readCookie(request, this.devices.cookieName);
     return !!token && !!this.devices.find(token);
   }
 
@@ -239,9 +303,54 @@ export class Lan implements LanAccess {
     this.#listeners.push(listener);
   }
 
-  async start(): Promise<string> {
-    if (this.#server) return this.url!;
-    const address = this.#findAddress();
+  /** Stops the LAN listener once all open pairing codes expire or are dropped and no device is paired. */
+  reconcileIdle(): void {
+    clearTimeout(this.#expiryTimer);
+    this.#expiryTimer = undefined;
+    if (!this.#server || this.devices.list().length > 0) return;
+    const until = this.codes.nextExpiry();
+    if (until === undefined) {
+      void this.stop().catch(() => {});
+      return;
+    }
+    this.#expiryTimer = setTimeout(() => this.reconcileIdle(), Math.max(0, until - Date.now()) + 10);
+    this.#expiryTimer.unref();
+  }
+
+  #serialize<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.#transition.then(work, work);
+    this.#transition = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  async #stopUnlocked(): Promise<void> {
+    clearTimeout(this.#expiryTimer);
+    this.#expiryTimer = undefined;
+    await this.devices.flush();
+    const server = this.#server;
+    if (!server) return;
+    this.#server = undefined;
+    this.#address = undefined;
+    this.#port = 0;
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const listener of this.#listeners) listener();
+    this.notifyDevices();
+  }
+
+  async #startUnlocked(): Promise<string> {
+    const address = this.#findAddress()?.replace(/^\[|\]$/g, "");
+    if (this.#server) {
+      if (!address) {
+        await this.#stopUnlocked();
+        throw new EngineError("unavailable", "This computer isn't on a local network (no private IPv4 address). Join the same Wi-Fi as the phone.");
+      }
+      if (this.#address === address) return this.url!;
+      await this.#stopUnlocked();
+    }
     if (!address) throw new EngineError("unavailable", "This computer isn't on a local network (no private IPv4 address). Join the same Wi-Fi as the phone.");
     let server = this.#makeServer();
     let port: number;
@@ -258,27 +367,40 @@ export class Lan implements LanAccess {
     this.#port = port;
     this.devices.port = this.#port;
     for (const listener of this.#listeners) listener();
+    this.notifyDevices();
+    if (this.codes.nextExpiry() !== undefined) this.reconcileIdle();
     return this.url!;
   }
 
-  async stop(): Promise<void> {
-    await this.devices.flush();
-    const server = this.#server;
-    if (!server) return;
-    this.#server = undefined;
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    for (const listener of this.#listeners) listener();
+  start(): Promise<string> {
+    return this.#serialize(() => this.#startUnlocked());
+  }
+
+  /** Rebinds the listener if the computer switched Wi-Fi/networks or came back online with paired devices. */
+  refresh(): Promise<void> {
+    return this.#serialize(async () => {
+      if (!this.#server && this.devices.list().length === 0) return;
+      if (this.devices.list().length === 0 && this.codes.nextExpiry() === undefined) {
+        if (this.#server) await this.#stopUnlocked();
+        return;
+      }
+      const address = this.#findAddress()?.replace(/^\[|\]$/g, "");
+      if (!address) {
+        if (this.#server) await this.#stopUnlocked();
+        return;
+      }
+      if (this.#server && this.#address === address) return;
+      await this.#startUnlocked();
+    });
+  }
+
+  stop(): Promise<void> {
+    return this.#serialize(() => this.#stopUnlocked());
   }
 
   get listening(): boolean {
     return !!this.#server;
   }
-}
-
-export function deviceCookie(token: string): string {
-  // 400 days, the most browsers keep a cookie.
-  return `${DEVICE_COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000`;
 }
 
 /** The QR code as text, two rows to a line. Light modules are blocks, so it reads on a dark terminal. */
@@ -320,6 +442,7 @@ export function lanEntries(lan: Lan): Entry[] {
       name: "pair",
       command: ["device", "pair"],
       agents: false,
+      localOnly: true,
       summary: "Pair a phone on the same Wi-Fi to use OhMyGame from it",
       description:
         "Shows a QR code (and a code to type) that signs a phone in. The engine then listens on the local network while any device is paired, and stays running for them; `omg device list` lists them and `omg device remove` removes one. Traffic on the network is not encrypted: pair on networks you trust.",
@@ -330,6 +453,7 @@ export function lanEntries(lan: Lan): Entry[] {
         if (lan.devices.unreadable) throw new EngineError("conflict", "devices.json is from another version of OhMyGame; pairing here would lose it.");
         const url = await lan.start();
         const { code, expiresAt } = lan.codes.create();
+        lan.reconcileIdle();
         const link = `${url}/pair#${code}`;
         const text = [
           qrText(link),
@@ -349,8 +473,9 @@ export function lanEntries(lan: Lan): Entry[] {
       risk: "read",
       scope: "global",
       input: Type.Object({}),
-      async run() {
+      async run(_input, context) {
         const devices = lan.devices.list();
+        if (devices.length && !context.lan) await lan.refresh().catch(() => {});
         const lines = devices.map((device) => `${device.name}  paired ${since(device.pairedAt)}, last used ${since(device.lastSeenAt)}  (${device.id})`);
         const where = lan.url ? `Listening on ${lan.url}.` : devices.length ? "Not listening: no local network." : "";
         const text = devices.length ? [...lines, where].join("\n") : "No paired devices. `omg device pair` pairs a phone.";
@@ -361,6 +486,7 @@ export function lanEntries(lan: Lan): Entry[] {
       name: "device_unpair",
       command: ["device", "remove"],
       agents: false,
+      localOnly: true,
       summary: "Remove a paired device",
       description: "The device is signed out at once. With no devices left, the engine stops listening on the local network.",
       risk: "write",
@@ -370,8 +496,10 @@ export function lanEntries(lan: Lan): Entry[] {
       async run(input) {
         const device = lan.devices.revoke(input.device);
         if (!device) throw new EngineError("not_found", `No paired device called ${input.device}.`, { next: "omg device list" });
+        await lan.devices.flush();
         const last = lan.devices.list().length === 0;
         if (last) await lan.stop();
+        else lan.notifyDevices();
         return {
           text: `Unpaired ${device.name}.${last ? " No devices are paired, so the engine stopped listening on the local network." : ""}`,
           data: { device, listening: lan.listening },

@@ -1,23 +1,30 @@
 // The chat's composer: the message box with pictures and files, picks from the game and canvas, the / menu,
 // messages queued or sent later, and the model picker (chat.tsx holds the chat's state).
 import { isComposing } from "../keys.ts";
-import { sendsMessage } from "../preferences.ts";
+import { sendNowShortcut, sendsMessage, sendsNow } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
-import type { ChatCommand, ChatItem, ChatLater, ChatQueued, ChatTodo } from "@omg/protocol";
-import { type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { ChatCommand, ChatItem, ChatLater, ChatPermissionMode, ChatQueued, ChatTodo } from "@omg/protocol";
+import { type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { handlePasteFiles } from "../clipboard.ts";
+import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { fileUrl, upload } from "../engine.ts";
+import { freshId } from "../fresh-id.ts";
+import { filesInEntry } from "../pick.ts";
+import { zipFiles } from "../zip.ts";
 import { language, t } from "../i18n.ts";
-import { ArrowUp, Bolt, Check, ChevronDown, ChevronUp, Circle, CircleDot, ClipboardList, Clock, CornerDownRight, FileText, Layers3, Skill as SkillMark, MousePointer2, Pencil, Plus, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRight, FileText, Folder, Hand, InfoCircle, Layers3, Minimize, Skill as SkillMark, MousePointer2, Pencil, Plus, ShieldCheck, ShieldWarning, Spinner, Stop, Trash2, Upload, WandSparkles, X } from "../icons.ts";
+import { PluginTile } from "../plugin-tile.tsx";
 import { DropdownMenu, Kbd } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
 import type { Mention } from "./chat.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
-import { size } from "./file-history.tsx";
+import { formatBytes } from "../format.ts";
 import { AgentUsageInline } from "./agent-usage.tsx";
 import { ModelPicker } from "./model-picker.tsx";
-import { type PickedElement, type ChatState, pickLabel } from "./chat.tsx";
-import { type ChatDropItem, clearActiveDrag, dropItemToComposer, getActiveDrag } from "./chat-drop.ts";
+import { type PickedElement, type ChatState, pickLabel, useChatStructuralItems } from "./chat.tsx";
+import { chatDraftKey, clearChatDraftText, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
+import { type ChatDropItem, dropItemToComposer, registerDropTarget } from "./chat-drop.ts";
 
 /** OhMyGame's prompt box: the text, then the agent in the model selector's place, then send or stop. */
 const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -46,17 +53,14 @@ async function pictureOf(item: Picked | File): Promise<File> {
   return new File([await response.blob()], name, { type: PICTURE_TYPE[name.slice(name.lastIndexOf(".") + 1).toLowerCase()] ?? "" });
 }
 
-interface Picture {
-  id: string;
-  file: File;
-  url: string;
-}
+type Picture = { id: string; url: string; name: string; file: File } | { id: string; url: string; name: string; path: string };
 
-/** A file to send that isn't shown as a picture: uploaded when the message goes. */
-interface Attached {
-  id: string;
-  file: File;
-}
+const revokePicture = (url: string) => {
+  if (url.startsWith("blob:")) URL.revokeObjectURL(url);
+};
+
+/** A file to send that isn't shown as a picture: uploaded on web, or kept at its local path in the desktop shell (same for a folder). */
+type Attached = { id: string; file: File } | { id: string; localFile: { path: string; name: string; size: number } } | { id: string; folder: string };
 
 const dataUrl = (file: File) =>
   new Promise<string>((resolve, reject) => {
@@ -73,8 +77,8 @@ export const focusLabel = (name: string, selected: number) => `${name}${selected
 /** Elements picked in the game, which go with the next message and leave with it. */
 /** What other panels put on the next message: the Design panel's document and quotes, the canvas's style Skill. */
 export interface Asks {
-  /** A canvas document the message carries whole. */
-  document?: { id: string; title: string };
+  /** A project document file the message carries whole. */
+  document?: { path: string; title: string };
   dropDocument: () => void;
   /** Text picked in a document, quoted into the box; a new `at` quotes again. */
   quote?: { text: string; at: number };
@@ -94,34 +98,83 @@ export interface Picks {
   sent: (sent: PickedElement[]) => void;
 }
 
-/** What each project's box says, unsent: it stays when the page is drawn again (a resync after the engine restarted). */
-const unsent = new Map<string, string>();
-
-export function Composer({ state, busy, blocked, placeholder, focus, picks, asks }: { state: ChatState; busy: boolean; blocked?: boolean; placeholder?: string; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
+export function Composer({ state, busy, waiting = false, blocked, autoFocus = false, focus, picks, asks }: { state: ChatState; busy: boolean; waiting?: boolean; blocked?: boolean; autoFocus?: boolean; focus?: CanvasFocus; picks?: Picks; asks?: Asks }) {
   // As OhMyGame's: the open board goes with each message until taken off. Only the focus taken off stays off: the canvas
   // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
   const [dismissed, setDismissed] = useState<CanvasFocus>();
   const carried = focus && focus !== dismissed ? focus : undefined;
-  const [text, setText] = useState(() => unsent.get(state.root) ?? "");
-  useEffect(() => {
-    if (text) unsent.set(state.root, text);
-    else unsent.delete(state.root);
-  }, [state.root, text]);
+  const draftKey = chatDraftKey(state.root, state.current);
+  const [text, setText] = useState(() => readChatDraft(draftKey).text);
+  const textRef = useRef(text);
+  textRef.current = text;
   const [pictures, setPictures] = useState<Picture[]>([]);
   const [attached, setAttached] = useState<Attached[]>([]);
   const [notice, setNotice] = useState<string>();
   const [dropping, setDropping] = useState(false);
   const [sending, setSending] = useState(false);
-  // "Save as Skill" picked from the / menu: the next message asks for it.
+  const [todoDismissedFor, setTodoDismissedFor] = useState<string>();
   // "Save as Skill" picked from the / menu, or "Save style as Skill" from the canvas's pictures: the next message asks for it.
   // "make": Skills › Add › Make with AI opened this new chat; the message says what the Skill is for.
   const [savingSkill, setSavingSkill] = useState<false | "skill" | "style" | "make">(() => (asks?.skill ? "make" : false));
+  const draftKeyRef = useRef(draftKey);
+  draftKeyRef.current = draftKey;
+  const sendingKeyRef = useRef<string | undefined>(undefined);
+  const historyRef = useRef<{ index: number; draft: string } | null>(null);
+  const [recallingHistory, setRecallingHistory] = useState(false);
+  const updateText = useCallback((next: string | ((prev: string) => string)) => {
+    historyRef.current = null;
+    setRecallingHistory(false);
+    setText(next);
+  }, []);
+  const items = useChatStructuralItems(state);
+  const sentHistory = useMemo(
+    () => items.filter((item): item is ChatItem & { kind: "user" } => item.kind === "user" && Boolean(item.text.trim())).map((item) => item.text),
+    [items],
+  );
+  const prevDraft = useRef({ root: state.root, chat: state.current, key: draftKey });
+  useEffect(() => {
+    const prev = prevDraft.current;
+    if (prev.key !== draftKey) {
+      prevDraft.current = { root: state.root, chat: state.current, key: draftKey };
+      if (sendingKeyRef.current === prev.key && prev.root === state.root && prev.chat === undefined && state.current !== undefined) {
+        sendingKeyRef.current = draftKey;
+        writeChatDraft(prev.key, { text: "" });
+        if (text) writeChatDraft(draftKey, { text });
+        return;
+      }
+      updateText(readChatDraft(draftKey).text);
+      setPictures((list) => {
+        list.forEach((picture) => revokePicture(picture.url));
+        return [];
+      });
+      setAttached([]);
+      setSavingSkill(false);
+      setNotice(undefined);
+      return;
+    }
+    writeChatDraft(draftKey, { text });
+  }, [draftKey, state.root, state.current, text, updateText]);
   const field = useRef<HTMLTextAreaElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const [picking, setPicking] = useState(false);
   const depth = useRef(0);
   // Where the caret is, for the @ menu.
   const [caret, setCaret] = useState(0);
+  const focusField = useCallback(() => {
+    const frame = requestAnimationFrame(() => {
+      const el = field.current;
+      if (!el || el.offsetParent === null || document.querySelector('[aria-modal="true"]')) return;
+      el.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const lastFocusRequest = useRef(state.focusRequest);
+  useEffect(() => {
+    if (state.focusRequest === lastFocusRequest.current) return;
+    lastFocusRequest.current = state.focusRequest;
+    return focusField();
+  }, [state.focusRequest, focusField]);
   // As OhMyGame's: the canvas asks for a style Skill; picked text from the Design panel is quoted into the box.
   const styleAsked = asks?.style ?? 0;
   useEffect(() => {
@@ -132,18 +185,29 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   const drafted = asks?.draft;
   useEffect(() => {
     if (!drafted) return;
-    setText(typeof drafted === "string" ? drafted : drafted.text);
-    field.current?.focus();
-  }, [drafted]);
+    const next = typeof drafted === "string" ? drafted : drafted.text;
+    updateText(next);
+    // Focus after layout settles (e.g. when Chat was just unhidden) and move the caret to the end.
+    const frame = requestAnimationFrame(() => {
+      const el = field.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(next.length, next.length);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [drafted, updateText]);
   // Text picked in the Design panel or in the chat, quoted into the box.
-  const quoteIn = (quoted: { text: string } | undefined) => {
-    if (!quoted) return;
-    const block = `${quoted.text.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
-    setText((written) => (written.trim() ? `${written.trimEnd()}\n\n${block}` : block));
-    field.current?.focus();
-  };
-  useEffect(() => quoteIn(asks?.quote), [asks?.quote]);
-  useEffect(() => quoteIn(state.quote), [state.quote]);
+  const quoteIn = useCallback(
+    (quoted: { text: string } | undefined) => {
+      if (!quoted) return;
+      const block = `${quoted.text.split("\n").map((line) => `> ${line}`).join("\n")}\n\n`;
+      updateText((written) => (written.trim() ? `${written.trimEnd()}\n\n${block}` : block));
+      field.current?.focus();
+    },
+    [updateText],
+  );
+  useEffect(() => quoteIn(asks?.quote), [asks?.quote, quoteIn]);
+  useEffect(() => quoteIn(state.quote), [state.quote, quoteIn]);
   // Grows with what is written; the editor's own max-height caps it. Text put in before the box is on the page (it
   // waits in a detached holder until the chat panel takes it) is measured again once the box has its width.
   const fit = useCallback(() => {
@@ -168,27 +232,58 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
   // The previews' object URLs go with the composer.
   const shown = useRef(pictures);
   shown.current = pictures;
-  useEffect(() => () => shown.current.forEach((picture) => URL.revokeObjectURL(picture.url)), []);
+  useEffect(() => () => shown.current.forEach((picture) => revokePicture(picture.url)), []);
 
   // Any file, as OhMyGame's: the agent sees a small picture, while there is room for one; it gets the rest's paths.
+  const attachedBytes = (list: Attached[]) => list.reduce((sum, each) => sum + ("file" in each ? each.file.size : "localFile" in each ? each.localFile.size : 0), 0);
   const add = (files: File[]) => {
     const shownPictures: File[] = [];
     const others: File[] = [];
     for (const file of files) (PICTURE_TYPES.includes(file.type) && file.size <= MAX_PICTURE_BYTES && pictures.length + shownPictures.length < MAX_PICTURES ? shownPictures : others).push(file);
     if (others.some((file) => file.size > MAX_FILE_BYTES)) return setNotice(t("chat.fileTooLarge"));
     if (attached.length + others.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
-    if ([...attached.map((each) => each.file), ...others].reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
+    if (attachedBytes(attached) + others.reduce((sum, file) => sum + file.size, 0) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
     setNotice(undefined);
-    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }))]);
-    setAttached((list) => [...list, ...others.map((file) => ({ id: crypto.randomUUID(), file }))]);
+    setPictures((list) => [...list, ...shownPictures.map((file) => ({ id: freshId(), file, name: file.name, url: URL.createObjectURL(file) }))]);
+    setAttached((list) => [...list, ...others.map((file) => ({ id: freshId(), file }))]);
   };
+  const addNative = (entries: DroppedEntry[]) => {
+    const nextPictures: Extract<Picture, { path: string }>[] = [];
+    const nextAttached: Attached[] = [];
+    for (const entry of entries) {
+      if (entry.dir) {
+        if (attached.some((each) => "folder" in each && each.folder === entry.path) || nextAttached.some((each) => "folder" in each && each.folder === entry.path)) continue;
+        nextAttached.push({ id: freshId(), folder: entry.path });
+        continue;
+      }
+      if (entry.preview && entry.size <= MAX_PICTURE_BYTES && pictures.length + nextPictures.length < MAX_PICTURES) {
+        nextPictures.push({ id: freshId(), path: entry.path, name: entry.name, url: entry.preview });
+        continue;
+      }
+      if (entry.size > MAX_FILE_BYTES) return setNotice(t("chat.fileTooLarge"));
+      if (attached.some((each) => "localFile" in each && each.localFile.path === entry.path) || nextAttached.some((each) => "localFile" in each && each.localFile.path === entry.path)) continue;
+      nextAttached.push({ id: freshId(), localFile: { path: entry.path, name: entry.name, size: entry.size } });
+    }
+    if (attached.length + nextAttached.length > MAX_FILES) return setNotice(t("chat.tooManyFiles"));
+    if (attachedBytes(attached) + attachedBytes(nextAttached) > MAX_FILES_BYTES) return setNotice(t("chat.filesTooLarge"));
+    if (!nextPictures.length && !nextAttached.length) return;
+    setNotice(undefined);
+    if (nextPictures.length) setPictures((list) => [...list, ...nextPictures]);
+    if (nextAttached.length) setAttached((list) => [...list, ...nextAttached]);
+    field.current?.focus();
+  };
+  useFileDrop(formRef, {
+    disabled: blocked,
+    onHover: setDropping,
+    onDrop: addNative,
+  });
   const attachItem = async (item: ChatDropItem) => {
     try {
       const converted = await dropItemToComposer(item);
       if (converted.files.length) add(converted.files);
       if (converted.text) {
         const snippet = converted.text;
-        setText((written) => (written.trim() ? `${written.trimEnd()}\n${snippet}` : snippet));
+        updateText((written) => (written.trim() ? `${written.trimEnd()}\n${snippet}` : snippet));
       }
       field.current?.focus();
     } catch (cause) {
@@ -202,87 +297,232 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
     if (!attachedAsk) return;
     void attachRef.current(attachedAsk.item);
   }, [attachedAsk]);
+  useEffect(() => {
+    const element = formRef.current;
+    if (!element) return;
+    return registerDropTarget({
+      project: state.root,
+      element,
+      onHover: setDropping,
+      onDrop: (item) => void attachRef.current(item),
+    });
+  }, [state.root]);
   const remove = (id: string) =>
     setPictures((list) => {
       const gone = list.find((picture) => picture.id === id);
-      if (gone) URL.revokeObjectURL(gone.url);
+      if (gone) revokePicture(gone.url);
       return list.filter((picture) => picture.id !== id);
     });
 
-  const submit = async (event?: FormEvent) => {
+  const submit = async (event?: FormEvent, options?: { now?: boolean }) => {
     event?.preventDefault();
     // Asking for a Skill needs no words of its own; what's written adds to it.
     const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill && savingSkill !== "make" ? SAVE_SKILL_TEXT : "");
-    // While the agent works the message waits in the chat's queue, above the box.
+    // While the agent works the message waits in the chat's queue, above the box (or goes now with ⌥/Alt+Enter).
     if (!message || sending || blocked) return;
+    const hadFocus = Boolean(formRef.current?.contains(document.activeElement) || document.activeElement === document.body);
+    const refocusIfKept = () => {
+      if (hadFocus && (formRef.current?.contains(document.activeElement) || document.activeElement === document.body)) focusField();
+    };
+    const submittedKey = draftKey;
+    const submittedText = text;
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
     const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
     if (later) {
       if (!later[1]) return setNotice(t("chat.laterInvalid"));
       if (pictures.length || attached.length || carried || picks?.list.length || savingSkill || asks?.document) return setNotice(t("chat.laterTextOnly"));
+      sendingKeyRef.current = submittedKey;
       setSending(true);
       try {
         await state.schedule(later[1], later[2]?.trim() || undefined);
-        setText("");
-        setNotice(undefined);
+        const targetKey = sendingKeyRef.current;
+        clearChatDraftText(submittedKey, submittedText);
+        if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
+        if (draftKeyRef.current === targetKey) {
+          if (textRef.current === submittedText) updateText("");
+          setNotice(undefined);
+          refocusIfKept();
+        }
       } catch (cause) {
-        setNotice(cause instanceof EngineCallError && cause.body.code === "invalid_input" ? t(later[1].toLowerCase() === "limit" ? "chat.laterNoLimit" : "chat.laterInvalid") : cause instanceof Error ? cause.message : String(cause));
+        if (draftKeyRef.current === sendingKeyRef.current) {
+          setNotice(cause instanceof EngineCallError && cause.body.code === "invalid_input" ? t(later[1].toLowerCase() === "limit" ? "chat.laterNoLimit" : "chat.laterInvalid") : cause instanceof Error ? cause.message : String(cause));
+        }
+      } finally {
+        sendingKeyRef.current = undefined;
+        setSending(false);
       }
-      setSending(false);
+      return;
+    }
+    // `/plan [prompt]`: toggles plan mode when bare, or sends the prompt as a plan-mode turn.
+    const planCommand = state.plans ? /^\/plan(?:\s+([\s\S]*))?$/i.exec(message) : null;
+    if (planCommand && !planCommand[1]?.trim()) {
+      state.setPlanning(!state.planning);
+      updateText("");
+      setNotice(undefined);
+      refocusIfKept();
       return;
     }
     // A style is read from the pictures selected on the open canvas.
     if (savingSkill === "style" && !carried?.nodes.length) return setNotice(t("chat.stylePictures"));
+    // `/save-skill [notes]`: works even if typed directly after dismissing the / menu.
+    const saveSkillCommand = !savingSkill && !planCommand ? /^\/save-skill(?:\s+([\s\S]*))?$/i.exec(message) : null;
+    const outgoing = planCommand ? planCommand[1]!.trim() : saveSkillCommand ? saveSkillCommand[1]?.trim() || SAVE_SKILL_TEXT : message;
+    const sendPlan = state.planning || Boolean(planCommand);
+    const submittedPictures = new Set(pictures.map((picture) => picture.id));
+    const submittedAttached = new Set(attached.map((each) => each.id));
+    sendingKeyRef.current = submittedKey;
     setSending(true);
     try {
       const elements = picks?.list ?? [];
-      // Files go up first (PUT /v1/uploads); the message takes them from there.
-      const files = await Promise.all(attached.map(async (each) => ({ path: await upload(each.file, each.file.name), name: each.file.name })));
-      await state.send(message, await Promise.all(pictures.map((picture) => dataUrl(picture.file))), carried, elements, Boolean(savingSkill), state.planning, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.id } : {}) });
+      // Browser files go up first (PUT /v1/uploads); desktop files and folders pass their local paths directly.
+      const files = await Promise.all(
+        attached.map(async (each) =>
+          "file" in each
+            ? { path: await upload(each.file, each.file.name), name: each.file.name }
+            : { path: "localFile" in each ? each.localFile.path : each.folder, name: "" },
+        ),
+      );
+      await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}), ...(options?.now ? { now: true } : {}) });
+      const targetKey = sendingKeyRef.current;
+      clearChatDraftText(submittedKey, submittedText);
+      if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
-      setSavingSkill(false);
-      setText("");
-      pictures.forEach((picture) => URL.revokeObjectURL(picture.url));
-      setPictures([]);
-      setAttached([]);
-      setNotice(undefined);
+      if (draftKeyRef.current === targetKey) {
+        setSavingSkill(false);
+        // Only clear the draft if the user hasn't started typing a follow-up while uploads/send ran (#119).
+        if (textRef.current === submittedText) updateText("");
+        setPictures((list) => {
+          const kept: Picture[] = [];
+          for (const picture of list) {
+            if (submittedPictures.has(picture.id)) revokePicture(picture.url);
+            else kept.push(picture);
+          }
+          return kept;
+        });
+        setAttached((list) => list.filter((each) => !submittedAttached.has(each.id)));
+        setNotice(undefined);
+        refocusIfKept();
+      }
     } catch (cause) {
       // A message that went wrong is said in the timeline; an upload that did, here. The text and files stay to try again.
-      if (!(cause instanceof EngineCallError)) setNotice(cause instanceof Error ? cause.message : String(cause));
+      if (!(cause instanceof EngineCallError) && draftKeyRef.current === sendingKeyRef.current) setNotice(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      sendingKeyRef.current = undefined;
+      setSending(false);
     }
-    setSending(false);
   };
   const pick = (item: MenuCommand) => {
     if (item.builtin === "skill") {
       setSavingSkill("skill");
-      setText("");
-    } else if (item.builtin === "later") setText("/later ");
+      updateText("");
+    } else if (item.builtin === "later") updateText("/later ");
     else if (item.builtin === "plan") {
       state.setPlanning(!state.planning);
-      setText("");
+      updateText("");
     }
-    else setText(`/${item.name} `);
+    else updateText(`/${item.name} `);
     field.current?.focus();
   };
   // `@name ` in place of the `@` and the word typed after it.
   const mention = (name: string, from: number) => {
     const written = `@${name} `;
-    setText((before) => before.slice(0, from) + written + before.slice(caret));
+    updateText((before) => before.slice(0, from) + written + before.slice(caret));
     const end = from + written.length;
     setCaret(end);
     requestAnimationFrame(() => field.current?.setSelectionRange(end, end));
     field.current?.focus();
   };
-  const menu = useComposerMenu(text, caret, state, { command: pick, mention });
+  const menu = useComposerMenu(text, caret, state, { command: pick, mention }, recallingHistory);
+  const applyHistory = (value: string, pos: number, recalling: boolean) => {
+    setRecallingHistory(recalling);
+    setText(value);
+    setCaret(pos);
+    requestAnimationFrame(() => field.current?.setSelectionRange(pos, pos));
+  };
+  // Clear stuck drop overlay if an internal/external drag ends outside the composer.
+  useEffect(() => {
+    const clearDrop = () => {
+      depth.current = 0;
+      setDropping(false);
+    };
+    addEventListener("dragend", clearDrop);
+    addEventListener("drop", clearDrop);
+    return () => {
+      removeEventListener("dragend", clearDrop);
+      removeEventListener("drop", clearDrop);
+    };
+  }, []);
+  const hasDraft = Boolean(text.trim() || (savingSkill && savingSkill !== "make"));
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (menu.onKeyDown(event)) return;
+    // ⌥+Enter / Alt+Enter while busy: send the current draft immediately (steer / stop & send), or send the first queued message now when empty.
+    if (busy && sendsNow(event)) {
+      event.preventDefault();
+      if (hasDraft) void submit(undefined, { now: true });
+      else if (state.queued.length && !blocked) state.sendNow(state.queued[0]!.id);
+      return;
+    }
+    // ArrowUp on an empty box recalls the latest queued message for quick editing (never falling through to older sent history while messages are queued).
+    if (event.key === "ArrowUp" && !text && !isComposing(event) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && state.queued.length) {
+      const latest = state.queued.at(-1);
+      event.preventDefault();
+      if (latest && !latest.images?.length && !latest.files?.length && !latest.folders?.length) {
+        void state.unqueue(latest.id).then((ok) => {
+          if (!ok) return;
+          updateText(latest.text);
+          field.current?.focus();
+        });
+      }
+      return;
+    }
+    // ArrowUp / ArrowDown cycle through sent prompts in this chat once the queue is empty, preserving any unsent draft.
+    if ((event.key === "ArrowUp" || event.key === "ArrowDown") && !isComposing(event) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const el = event.currentTarget;
+      const collapsed = el.selectionStart === el.selectionEnd;
+      if (event.key === "ArrowUp" && collapsed && sentHistory.length && !text.slice(0, el.selectionStart).includes("\n")) {
+        if (historyRef.current === null && el.selectionStart === 0) {
+          event.preventDefault();
+          const index = sentHistory.length - 1;
+          const recalled = sentHistory[index]!;
+          historyRef.current = { index, draft: text };
+          applyHistory(recalled, recalled.includes("\n") ? 0 : recalled.length, true);
+          return;
+        }
+        if (historyRef.current !== null) {
+          event.preventDefault();
+          const currentIndex = Math.min(historyRef.current.index, sentHistory.length - 1);
+          const nextIndex = Math.max(0, currentIndex - 1);
+          if (nextIndex !== historyRef.current.index) {
+            const recalled = sentHistory[nextIndex]!;
+            historyRef.current = { ...historyRef.current, index: nextIndex };
+            applyHistory(recalled, recalled.includes("\n") ? 0 : recalled.length, true);
+          }
+          return;
+        }
+      }
+      if (event.key === "ArrowDown" && collapsed && historyRef.current !== null && !text.slice(el.selectionEnd).includes("\n")) {
+        event.preventDefault();
+        const currentIndex = Math.min(historyRef.current.index, sentHistory.length - 1);
+        const nextIndex = currentIndex + 1;
+        if (nextIndex >= sentHistory.length) {
+          const saved = historyRef.current.draft;
+          historyRef.current = null;
+          applyHistory(saved, saved.length, false);
+        } else {
+          const recalled = sentHistory[nextIndex]!;
+          historyRef.current = { ...historyRef.current, index: nextIndex };
+          applyHistory(recalled, recalled.length, true);
+        }
+        return;
+      }
+    }
     if (sendsMessage(event)) {
       event.preventDefault();
       void submit();
     }
   };
-  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files") || Boolean(getActiveDrag(state.root));
+  const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes("Files");
   const drop = {
     onDragEnter: (event: DragEvent) => {
       if (!carriesFiles(event)) return;
@@ -305,30 +545,55 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
       event.preventDefault();
       depth.current = 0;
       setDropping(false);
-      if (event.dataTransfer.files.length) {
-        add([...event.dataTransfer.files]);
+      // In a browser/phone without the desktop shell, folders are packed as a ZIP of their files. Its entries are
+      // taken synchronously while the drop's data is there.
+      const dropped = [...event.dataTransfer.items].map((item) => ({ entry: item.webkitGetAsEntry?.(), file: item.getAsFile() }));
+      if (dropped.some(({ entry }) => entry?.isDirectory)) {
+        void Promise.all(
+          dropped.map(async ({ entry, file }) =>
+            entry?.isDirectory ? new File([await zipFiles(await filesInEntry(entry as FileSystemDirectoryEntry))], `${entry.name}.zip`, { type: "application/zip" }) : file,
+          ),
+        ).then(
+          (files) => add(files.filter((file): file is File => file !== null)),
+          () => setNotice(t("chat.folderTooLarge")),
+        );
         return;
       }
-      const active = getActiveDrag(state.root);
-      if (active) {
-        clearActiveDrag();
-        void attachItem(active);
+      if (event.dataTransfer.files.length) {
+        add([...event.dataTransfer.files]);
       }
     },
     onPaste: (event: ClipboardEvent<HTMLElement>) => {
-      handlePasteFiles(event, add, setNotice);
+      handlePasteFiles(event, { onFiles: add, onNative: addNative, onError: setNotice });
     },
   };
 
+  const turnTodo = turnTodos(items);
+  const showTodos = Boolean(turnTodo?.todos.length) && (busy || todoDismissedFor !== turnTodo?.id);
+  const steers = Boolean(state.agents.find((candidate) => candidate.name === state.agent)?.steers);
+  const nowKey = sendNowShortcut();
+  const stopTitle = t("chat.stopTitle");
+  const sendTitle = busy ? t(steers ? "chat.sendQueuedSteerHint" : "chat.sendQueuedNowHint", { key: nowKey }) : t("chat.send");
+  const showCompact = state.canCompact && items.some((item) => item.kind === "user");
+  const contextPercent = showCompact ? lastContextPercent(items) : undefined;
+
   return (
     <div className="composer">
-      {busy ? <TodoProgress todos={turnTodos(state.items)} /> : <ContextFull items={state.items} onCompact={() => void state.send("/compact").catch(() => {})} />}
+      {showTodos ? (
+        <TodoProgress
+          key={state.current ?? "new"}
+          todos={turnTodo!.todos}
+          busy={busy}
+          onDismiss={busy ? undefined : () => setTodoDismissedFor(turnTodo!.id)}
+        />
+      ) : null}
       <ScheduledMessages
         items={state.later}
         onEdit={(item) => {
           // Back into the box as the command that sets it again (a missed one as plain text), as OhMyGame's.
-          void state.unschedule(item.id).then(() => {
-            setText(item.missed ? item.text : `/later ${Math.max(1, Math.ceil((Date.parse(item.at) - Date.now()) / 60_000))}m ${item.text}`);
+          void state.unschedule(item.id).then((ok) => {
+            if (!ok) return;
+            updateText(item.missed ? item.text : `/later ${Math.max(1, Math.ceil((Date.parse(item.at) - Date.now()) / 60_000))}m ${item.text}`);
             field.current?.focus();
           });
         }}
@@ -336,18 +601,23 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
       />
       <MessageQueue
         items={state.queued}
-        steers={Boolean(state.agents.find((candidate) => candidate.name === state.agent)?.steers)}
+        steers={steers}
+        shortcut={nowKey}
         onEdit={(item) => {
           // Back into the box to change and send again; the old text there is kept below it.
-          void state.unqueue(item.id).then(() => {
-            setText((written) => (written.trim() ? `${item.text}\n\n${written}` : item.text));
+          void state.unqueue(item.id).then((ok) => {
+            if (!ok) return;
+            updateText((written) => (written.trim() ? `${item.text}\n\n${written}` : item.text));
             field.current?.focus();
           });
         }}
-        onSendNow={state.sendNow}
+        onSendNow={(id) => {
+          state.sendNow(id);
+          field.current?.focus();
+        }}
         onRemove={(id) => void state.unqueue(id)}
       />
-      <form className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
+      <form ref={formRef} className={`prompt-box prompt-box-project${dropping ? " prompt-box-drop-active" : ""}`} onSubmit={submit} {...drop}>
         {dropping ? <div className="prompt-box-drop-overlay">{t("chat.dropFiles")}</div> : null}
         {carried || picks?.list.length || savingSkill || asks?.document ? (
           <div className="composer-contexts" aria-label={t("chat.contexts")}>
@@ -392,10 +662,10 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
         {pictures.length ? (
           <div className="composer-images" aria-label={t("chat.pictures")}>
             {pictures.map((picture, number) => (
-              <div key={picture.id} className="composer-image" title={picture.file.name}>
+              <div key={picture.id} className="composer-image" title={picture.name}>
                 <img src={picture.url} alt={t("chat.picture", { number: number + 1 })} />
                 <button type="button" onClick={() => remove(picture.id)} title={t("chat.removePicture")} aria-label={t("chat.removePicture")}>
-                  <X size="xs" />
+                  <X size={10} />
                 </button>
               </div>
             ))}
@@ -403,42 +673,52 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
         ) : null}
         {attached.length ? (
           <div className="composer-attachments" aria-label={t("chat.files")}>
-            {attached.map((each) => (
-              <div key={each.id} className="composer-attachment" title={`${each.file.name} · ${size(each.file.size)}`}>
-                <FileText size="sm" />
-                <span>{each.file.name}</span>
-                <button type="button" onClick={() => setAttached((list) => list.filter((other) => other.id !== each.id))} title={t("chat.removeFile", { name: each.file.name })} aria-label={t("chat.removeFile", { name: each.file.name })}>
-                  <X size="xs" />
-                </button>
-              </div>
-            ))}
+            {attached.map((each) => {
+              const name = "file" in each ? each.file.name : "localFile" in each ? each.localFile.name : each.folder.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1) || each.folder;
+              const tip = "file" in each ? `${name} · ${formatBytes(each.file.size)}` : "localFile" in each ? `${each.localFile.path} · ${formatBytes(each.localFile.size)}` : each.folder;
+              return (
+                <div key={each.id} className="composer-attachment" title={tip}>
+                  {"folder" in each ? <Folder size="sm" /> : <FileText size="sm" />}
+                  <span>{name}</span>
+                  <button type="button" onClick={() => setAttached((list) => list.filter((other) => other.id !== each.id))} title={t("chat.removeFile", { name })} aria-label={t("chat.removeFile", { name })}>
+                    <X size="xs" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
         ) : null}
-        {menu.open ? <ComposerMenu {...menu} /> : null}
+        {menu.open ? <ComposerMenu {...menu} anchor={formRef} onDismiss={menu.dismiss} /> : null}
         <div className="prompt-box-input">
           <div className="prompt-box-editor">
+            <PromptMentionMirror text={text} mentions={state.mentions} textarea={field} />
             <textarea
               ref={field}
               rows={1}
               value={text}
               className="prompt-editor"
-              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : (placeholder ?? t(busy ? "chat.followUp" : "chat.change"))}
-              autoFocus={placeholder !== undefined}
+              placeholder={savingSkill ? t(savingSkill === "make" ? "chat.makeSkillPlaceholder" : "chat.saveSkillPlaceholder") : t(waiting ? "chat.waitingFollowUp" : busy ? "chat.followUp" : items.length ? "chat.change" : "chat.start")}
+              autoFocus={autoFocus}
               aria-label={t("chat.message")}
               {...(menu.open ? { role: "combobox", "aria-expanded": true, "aria-controls": "chat-commands", "aria-autocomplete": "list" as const, ...(menu.rows[menu.selected] ? { "aria-activedescendant": `chat-command-${menu.selected}` } : {}) } : {})}
               onChange={(event) => {
-                setText(event.target.value);
+                updateText(event.target.value);
                 setCaret(event.target.selectionStart);
               }}
+              onFocus={() => menu.reopen()}
               onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
               onKeyDown={onKeyDown}
             />
           </div>
         </div>
         {notice && (
-          <p className="composer-notice" role="alert">
-            {notice}
-          </p>
+          <div className="composer-notice" role="alert">
+            <InfoCircle size="sm" aria-hidden="true" />
+            <span>{notice}</span>
+            <button type="button" className="composer-notice-dismiss" aria-label={t("chat.dismissNotice")} onClick={() => setNotice(undefined)}>
+              <X size="xs" />
+            </button>
+          </div>
         )}
         <div className="prompt-box-toolbar">
           <div className="prompt-box-leading">
@@ -447,34 +727,36 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
               items={[
                 { label: t("mediaPicker.fromAssets"), icon: <Layers3 size="sm" />, disabled: pictures.length >= MAX_PICTURES, onSelect: () => setPicking(true) },
                 { label: t("mediaPicker.fromComputer"), icon: <Upload size="sm" />, onSelect: () => picker.current?.click() },
-                ...(state.plans || state.chat ? (["separator"] as const) : []),
-                ...(state.plans ? ([{ label: t("planMode.mode"), icon: <ClipboardList size="sm" />, checked: state.planning, onSelect: () => state.setPlanning(!state.planning) }] as const) : []),
-                ...(state.chat ? ([{ label: t("autoMode.mode"), icon: <Bolt size="sm" />, checked: state.auto, onSelect: () => state.setAuto(!state.auto) }] as const) : []),
+                ...(showCompact
+                  ? ([
+                      "separator",
+                      {
+                        label: t("chat.compact"),
+                        description: contextPercent !== undefined ? t("chat.contextFull", { percent: contextPercent }) : t("chat.compactHint"),
+                        icon: <Minimize size="sm" />,
+                        disabled: busy,
+                        onSelect: () => void state.send("/compact").catch(() => {}),
+                      },
+                    ] as const)
+                  : []),
               ]}
               trigger={(props) => (
-                <button {...props} className="icon-button composer-attach-button" type="button" aria-label={t("chat.addFiles")} title={t("chat.addFiles")}>
+                <button
+                  {...props}
+                  onClick={() => {
+                    if (!props["aria-expanded"] && !state.canCompact) state.loadCommands();
+                    props.onClick();
+                  }}
+                  className="icon-button composer-attach-button"
+                  type="button"
+                  aria-label={t("chat.addFiles")}
+                  title={t("chat.addFiles")}
+                >
                   <Plus size="md" />
                 </button>
               )}
             />
-            {state.planning ? (
-              <span className="composer-plan-mode" aria-label={t("planMode.active")} title={t("planMode.active")}>
-                <ClipboardList size="sm" aria-hidden="true" />
-                <span className="composer-plan-mode-label">{t("planMode.mode")}</span>
-                <button type="button" onClick={() => state.setPlanning(false)} title={t("planMode.exit")} aria-label={t("planMode.exit")}>
-                  <X size="xs" aria-hidden="true" />
-                </button>
-              </span>
-            ) : null}
-            {state.auto ? (
-              <span className="composer-plan-mode" aria-label={t("autoMode.active")} title={t("autoMode.active")}>
-                <Bolt size="sm" aria-hidden="true" />
-                <span className="composer-plan-mode-label">{t("autoMode.mode")}</span>
-                <button type="button" onClick={() => state.setAuto(false)} title={t("autoMode.exit")} aria-label={t("autoMode.exit")}>
-                  <X size="xs" aria-hidden="true" />
-                </button>
-              </span>
-            ) : null}
+            <ModeSelector state={state} />
             {picking && (
               <MediaPicker
                 title={t("chat.addPictures")}
@@ -507,19 +789,87 @@ export function Composer({ state, busy, blocked, placeholder, focus, picks, asks
           </div>
           <div className="prompt-box-actions">
             <ModelSelector state={state} />
-            {busy && !text.trim() ? (
-              <button className="icon-button stop-button" type="button" onClick={state.stop} title={t("chat.stop")} aria-label={t("chat.stop")}>
-                <Stop size="sm" />
+            {busy && !hasDraft ? (
+              <button
+                className="icon-button stop-button"
+                type="button"
+                disabled={state.stopping}
+                onClick={() => {
+                  state.stop();
+                  field.current?.focus();
+                }}
+                title={stopTitle}
+                aria-label={t("chat.stop")}
+                aria-keyshortcuts="Escape"
+              >
+                {state.stopping ? <Spinner size="sm" /> : <Stop size="sm" />}
               </button>
             ) : (
-              <button className="icon-button send-button" type="submit" disabled={!text.trim() || sending || blocked} title={t(busy ? "chat.sendQueued" : "chat.send")} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
-                {sending ? <Spinner size="sm" /> : <ArrowUp size="sm" />}
+              <button className="icon-button send-button" type="submit" disabled={!hasDraft || sending || blocked} title={sendTitle} aria-label={t(busy ? "chat.sendQueued" : "chat.send")}>
+                {sending ? <Spinner size="sm" /> : busy ? <CornerDownRight size="sm" /> : <ArrowUp size="sm" />}
               </button>
             )}
           </div>
         </div>
       </form>
     </div>
+  );
+}
+
+const PERMISSION_META: Record<ChatPermissionMode, { icon: (size: "sm" | "md") => ReactNode; label: string; description: string }> = {
+  ask: { icon: (size) => <Hand size={size} aria-hidden="true" />, label: "permissionMode.ask", description: "permissionMode.askDescription" },
+  "accept-edits": { icon: (size) => <Pencil size={size} aria-hidden="true" />, label: "permissionMode.acceptEdits", description: "permissionMode.acceptEditsDescription" },
+  auto: { icon: (size) => <ShieldCheck size={size} aria-hidden="true" />, label: "permissionMode.auto", description: "permissionMode.autoDescription" },
+  bypass: { icon: (size) => <ShieldWarning size={size} aria-hidden="true" />, label: "permissionMode.bypass", description: "permissionMode.bypassDescription" },
+};
+
+/** Compact icon-only composer Mode button: Plan mode + the 4 unified native permission modes. */
+function ModeSelector({ state }: { state: ChatState }) {
+  const activeMode = state.planning ? "plan" : state.permission;
+  const active = state.planning
+    ? { icon: <ClipboardList size="md" aria-hidden="true" />, label: t("permissionMode.plan"), title: t("permissionMode.planDescription") }
+    : { icon: PERMISSION_META[state.permission].icon("md"), label: t(PERMISSION_META[state.permission].label), title: t(PERMISSION_META[state.permission].description) };
+  const items = [
+    ...(state.plans
+      ? ([
+          {
+            label: t("permissionMode.plan"),
+            description: t("permissionMode.planDescription"),
+            icon: <ClipboardList size="sm" />,
+            radio: true,
+            checked: state.planning,
+            onSelect: () => state.setPlanning(!state.planning),
+          },
+          "separator",
+        ] as const)
+      : []),
+    ...(["ask", "accept-edits", "auto", "bypass"] as const).map((mode) => ({
+      label: t(PERMISSION_META[mode].label),
+      description: t(PERMISSION_META[mode].description),
+      icon: PERMISSION_META[mode].icon("sm"),
+      radio: true,
+      checked: !state.planning && state.permission === mode,
+      ...(mode === "bypass" ? { danger: true } : {}),
+      onSelect: () => state.setPermission(mode),
+    })),
+  ];
+  return (
+    <DropdownMenu
+      placement="top-start"
+      items={items}
+      trigger={(props) => (
+        <button
+          {...props}
+          type="button"
+          className="icon-button composer-mode-button"
+          data-mode={activeMode}
+          aria-label={`${t("permissionMode.label")}: ${active.label}`}
+          title={`${active.label} — ${active.title}`}
+        >
+          {active.icon}
+        </button>
+      )}
+    />
   );
 }
 
@@ -551,17 +901,106 @@ export interface MenuRow {
   pick: () => void;
 }
 
+/** Same rule as the engine's `mentionContext`: skips fenced code, inline code and quote lines. */
+const MENTION_TOKEN = /(```[\s\S]*?(?:```|$)|`[^`\n]*`|^[ \t]*>.*$)|(^|\s)(@([a-z0-9][a-z0-9_-]*))/gim;
+
+/** Renders `text` with recognized `@plugin` and `@skill` mentions highlighted. */
+export function renderMentions(text: string, mentions: Mention[] | "loading" | "failed" | undefined, as: "mirror" | "message"): ReactNode {
+  if (!Array.isArray(mentions) || !mentions.length || !text.includes("@")) {
+    return as === "mirror" && text.endsWith("\n") ? `${text}\u200b` : text;
+  }
+  const byName = new Map<string, Mention>();
+  for (const each of mentions) byName.set(each.name.toLowerCase(), each);
+  const parts: ReactNode[] = [];
+  let last = 0;
+  MENTION_TOKEN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = MENTION_TOKEN.exec(text))) {
+    const [whole, skip, lead, token, rawName] = match;
+    if (skip || !token || !rawName) continue;
+    const hit = byName.get(rawName.toLowerCase());
+    if (!hit) continue;
+    const start = match.index + (lead?.length ?? 0);
+    if (start > last) parts.push(text.slice(last, start));
+    parts.push(
+      as === "mirror" ? (
+        <mark key={start} className="prompt-mention">
+          {token}
+        </mark>
+      ) : (
+        <span key={start} className="prompt-mention" title={hit.title && hit.title !== hit.name ? hit.title : undefined}>
+          {token}
+        </span>
+      ),
+    );
+    last = match.index + whole.length;
+  }
+  if (!parts.length) return as === "mirror" && text.endsWith("\n") ? `${text}\u200b` : text;
+  if (last < text.length) parts.push(text.slice(last));
+  if (as === "mirror" && text.endsWith("\n")) parts.push("\u200b");
+  return parts;
+}
+
+/** Synchronized backdrop under a `.prompt-editor` textarea that paints soft pills behind recognized `@mentions`. */
+export function PromptMentionMirror({ text, mentions, textarea }: { text: string; mentions: Mention[] | "loading" | "failed" | undefined; textarea: RefObject<HTMLTextAreaElement | null> }) {
+  const mirror = useRef<HTMLDivElement>(null);
+  const shown = Array.isArray(mentions) && mentions.length > 0 && text.includes("@");
+  const sync = useCallback(() => {
+    const box = textarea.current;
+    const layer = mirror.current;
+    if (!box || !layer) return;
+    layer.style.width = `${box.clientWidth}px`;
+    layer.scrollTop = box.scrollTop;
+    layer.scrollLeft = box.scrollLeft;
+  }, [textarea]);
+  useLayoutEffect(() => {
+    const box = textarea.current;
+    if (!shown || !box) return;
+    sync();
+    box.addEventListener("scroll", sync, { passive: true });
+    const observer = new ResizeObserver(sync);
+    observer.observe(box);
+    return () => {
+      box.removeEventListener("scroll", sync);
+      observer.disconnect();
+    };
+  }, [shown, textarea, sync]);
+  useEffect(() => {
+    if (shown) sync();
+  }, [shown, text, sync]);
+  if (!shown) return null;
+  return (
+    <div ref={mirror} className="prompt-editor prompt-editor-mirror" aria-hidden="true">
+      {renderMentions(text, mentions, "mirror")}
+    </div>
+  );
+}
+
 /** Matches `query` (prefix matches first) and builds the `@` menu rows for plugins and Skills. */
 export function mentionMenuRows(mentions: Mention[], query: string, onPick: (name: string) => void): MenuRow[] {
   const lowered = query.toLowerCase();
+  const startsWith = (mention: Mention) => mention.name.toLowerCase().startsWith(lowered) || (mention.title?.toLowerCase().startsWith(lowered) ?? false);
   const sort = (list: Mention[]) =>
     list
       .filter((each) => `${each.name} ${each.title ?? ""}`.toLowerCase().includes(lowered))
-      .sort((a, b) => Number(!`${a.name} ${a.title ?? ""}`.toLowerCase().startsWith(lowered)) - Number(!`${b.name} ${b.title ?? ""}`.toLowerCase().startsWith(lowered)));
+      .sort((a, b) => {
+        if (lowered) {
+          const prefixDiff = Number(!startsWith(a)) - Number(!startsWith(b));
+          if (prefixDiff !== 0) return prefixDiff;
+        }
+        return Number(Boolean(b.starred)) - Number(Boolean(a.starred));
+      });
   const row = (mention: Mention): MenuRow => ({
     key: `${mention.kind}:${mention.name}`,
     section: t(mention.kind === "plugin" ? "chat.mentionPlugins" : "chat.mentionSkills"),
-    icon: mention.icon ? <img src={mention.icon} alt="" /> : mention.kind === "plugin" ? <Bolt size="sm" /> : <SkillMark size="sm" />,
+    icon:
+      mention.kind === "plugin" ? (
+        <PluginTile size="xs" slug={mention.name} name={mention.title ?? mention.name} icon={mention.icon} />
+      ) : mention.icon ? (
+        <img src={mention.icon} alt="" />
+      ) : (
+        <SkillMark size="sm" />
+      ),
     label: mention.title ?? mention.name,
     ...(mention.description ? { description: mention.description } : {}),
     pick: () => onPick(mention.name),
@@ -574,7 +1013,7 @@ export function mentionMenuRows(mentions: Mention[], query: string, onPick: (nam
  * the caret is for the project's plugins and Skills, which the engine tells the agent about. Those that hold the word
  * come, ones starting with it first; arrows, Enter or Tab, Esc.
  */
-function useComposerMenu(text: string, caret: number, state: ChatState, picks: { command: (command: MenuCommand) => void; mention: (name: string, from: number) => void }) {
+function useComposerMenu(text: string, caret: number, state: ChatState, picks: { command: (command: MenuCommand) => void; mention: (name: string, from: number) => void }, suppress = false) {
   const slash = /^\/(\S*)$/.exec(text);
   const at = slash ? undefined : /(?:^|\s)@([\w-]*)$/.exec(text.slice(0, caret));
   const [closedFor, setClosedFor] = useState<string>();
@@ -583,9 +1022,10 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   useEffect(() => {
     if (slash) loadCommands();
   }, [Boolean(slash), loadCommands]);
+  const hasAt = text.includes("@");
   useEffect(() => {
-    if (at) loadMentions();
-  }, [Boolean(at), loadMentions]);
+    if (hasAt) loadMentions();
+  }, [hasAt, loadMentions]);
   const query = (slash?.[1] ?? at?.[1] ?? "").toLowerCase();
   useEffect(() => setSelected(0), [query, Boolean(slash), Boolean(at)]);
   const first = <T,>(list: T[], name: (each: T) => string) => list.filter((each) => name(each).toLowerCase().includes(query)).sort((a, b) => Number(!name(a).toLowerCase().startsWith(query)) - Number(!name(b).toLowerCase().startsWith(query)));
@@ -593,7 +1033,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   if (slash) {
     // OhMyGame's own first, found by their names in either language.
     const own: MenuCommand[] = [
-      { name: t("chat.saveSkill"), description: t("chat.saveSkillHint"), builtin: "skill" as const, words: "save skill" },
+      { name: "save-skill", description: t("chat.saveSkillHint"), builtin: "skill" as const, words: `save skill ${t("chat.saveSkill")}` },
       { name: "later", description: t("chat.laterCommand"), builtin: "later" as const, words: "later schedule" },
       ...(state.plans ? [{ name: "plan", description: t(state.planning ? "planMode.turnOff" : "planMode.turnOn"), builtin: "plan" as const, words: "plan" }] : []),
     ]
@@ -604,8 +1044,8 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
       key: `/${command.name}`,
       section: t("chat.commands"),
       icon: command.builtin === "skill" ? <SkillMark size="sm" /> : command.builtin === "later" ? <Clock size="sm" /> : command.builtin === "plan" ? <ClipboardList size="sm" /> : <WandSparkles size="sm" />,
-      label: command.builtin === "skill" ? command.name : `/${command.name}`,
-      code: command.builtin !== "skill",
+      label: `/${command.name}`,
+      code: true,
       ...(command.description ? { description: command.description } : {}),
       pick: () => picks.command(command),
     }));
@@ -613,7 +1053,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
     const from = caret - at[1]!.length - 1;
     rows = mentionMenuRows(Array.isArray(state.mentions) ? state.mentions : [], query, (name) => picks.mention(name, from));
   }
-  const open = Boolean(slash || at) && closedFor !== text;
+  const open = !suppress && Boolean(slash || at) && closedFor !== text;
   const index = Math.min(selected, Math.max(0, rows.length - 1));
   /** Handles the menu's keys; true when the key was its. */
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): boolean => {
@@ -638,37 +1078,118 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
     return false;
   };
   const loading = slash ? state.commands === "loading" : state.mentions === "loading";
-  return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown };
+  const dismiss = useCallback(() => setClosedFor(text), [text]);
+  const reopen = useCallback(() => setClosedFor(undefined), []);
+  return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown, dismiss, reopen };
 }
 
-export function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuRow[]; loading: boolean; selected: number; onHover: (index: number) => void }) {
+export function ComposerMenu({
+  rows,
+  loading,
+  selected,
+  onHover,
+  anchor,
+  placement = "top",
+  onDismiss,
+}: {
+  rows: MenuRow[];
+  loading: boolean;
+  selected: number;
+  onHover: (index: number) => void;
+  anchor: RefObject<HTMLElement | null>;
+  placement?: "top" | "bottom";
+  onDismiss?: () => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const [style, setStyle] = useState<CSSProperties>({ opacity: 0 });
+  useEffect(() => {
+    if (!onDismiss) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target || root.current?.contains(target) || anchor.current?.contains(target)) return;
+      onDismiss();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [anchor, onDismiss]);
+  // Portal into document.body anchored to the prompt box so overflow-clipping ancestors (like Dialog bodies) never
+  // cut off the menu, flipping to whichever side has room without ever overlapping the box being typed in.
+  useLayoutEffect(() => {
+    const target = anchor.current;
+    if (!target) return;
+    const place = (event?: Event) => {
+      if (event?.target instanceof Node && root.current?.contains(event.target)) return;
+      const rect = target.getBoundingClientRect();
+      const gap = 6;
+      const margin = 8;
+      const above = Math.max(0, rect.top - gap - margin);
+      const below = Math.max(0, innerHeight - rect.bottom - gap - margin);
+      const openBelow = placement === "bottom" ? below >= 180 || below >= above : above < 180 && below > above;
+      const width = Math.min(rect.width, innerWidth - margin * 2);
+      const left = Math.min(Math.max(margin, rect.left), innerWidth - width - margin);
+      const maxHeight = Math.min(400, openBelow ? below : above);
+      const next: CSSProperties = openBelow ? { top: rect.bottom + gap, left, width, maxHeight } : { bottom: innerHeight - rect.top + gap, left, width, maxHeight };
+      setStyle((prev) => (prev.top === next.top && prev.bottom === next.bottom && prev.left === next.left && prev.width === next.width && prev.maxHeight === next.maxHeight ? prev : next));
+    };
+    const onResize = () => place();
+    place();
+    addEventListener("resize", onResize);
+    addEventListener("scroll", place, true);
+    const observer = new ResizeObserver(onResize);
+    observer.observe(target);
+    return () => {
+      removeEventListener("resize", onResize);
+      removeEventListener("scroll", place, true);
+      observer.disconnect();
+    };
+  }, [anchor, placement]);
   // The chosen row stays in view as the arrow keys move through a long list.
   useEffect(() => {
     list.current?.querySelector<HTMLElement>(`#chat-command-${selected}`)?.scrollIntoView({ block: "nearest" });
   }, [selected]);
-  return (
-    <div ref={list} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={rows[0]?.section ?? t("chat.commands")} onMouseDown={(event) => event.preventDefault()}>
-      {rows.length ? (
-        rows.map((row, index) => (
-          <Fragment key={row.key}>
-            {row.section !== rows[index - 1]?.section ? (
-              <div className="composer-context-menu-section" role="presentation">
-                {row.section}
-              </div>
-            ) : null}
-            <button id={`chat-command-${index}`} type="button" tabIndex={-1} role="option" aria-selected={selected === index} className={selected === index ? "is-selected" : undefined} onMouseEnter={() => onHover(index)} onClick={row.pick}>
-              <span className="composer-context-menu-icon">{row.icon}</span>
-              <span className={row.code ? "composer-context-menu-command" : undefined}>{row.label}</span>
-              <small>{row.description}</small>
-            </button>
-          </Fragment>
-        ))
-      ) : (
-        <div className="composer-context-menu-empty" role="status">
-          {loading ? <Spinner size="sm" /> : t("chat.commandsNoMatch")}
-        </div>
-      )}
+  // Prevent wheel/trackpad scrolling over the popup from chaining into the chat pane behind it (needed in WebKit when
+  // the list doesn't overflow or hits its boundary inside a sticky ancestor).
+  useEffect(() => {
+    const menu = root.current;
+    if (!menu) return;
+    const onWheel = (event: WheelEvent) => {
+      const scroller = list.current;
+      if (!scroller || !scroller.contains(event.target as Node | null) || scroller.scrollHeight <= scroller.clientHeight) {
+        event.preventDefault();
+        return;
+      }
+      const atTop = scroller.scrollTop <= 0 && event.deltaY < 0;
+      const atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1 && event.deltaY > 0;
+      if (atTop || atBottom) event.preventDefault();
+    };
+    menu.addEventListener("wheel", onWheel, { passive: false });
+    return () => menu.removeEventListener("wheel", onWheel);
+  }, []);
+  return createPortal(
+    <div ref={root} id="chat-commands" className="composer-command-menu composer-context-menu" role="listbox" aria-label={rows[0]?.section ?? t("chat.commands")} style={style} onMouseDown={(event) => event.preventDefault()}>
+      <div ref={list} className="composer-context-menu-list" role="presentation">
+        {rows.length ? (
+          rows.map((row, index) => (
+            <Fragment key={row.key}>
+              {row.section !== rows[index - 1]?.section ? (
+                <div className="composer-context-menu-section" role="presentation">
+                  {row.section}
+                </div>
+              ) : null}
+              <button id={`chat-command-${index}`} type="button" tabIndex={-1} role="option" aria-selected={selected === index} className={selected === index ? "is-selected" : undefined} onMouseEnter={() => onHover(index)} onClick={row.pick}>
+                <span className="composer-context-menu-icon">{row.icon}</span>
+                <span className={row.code ? "composer-context-menu-command" : undefined}>{row.label}</span>
+                <small title={row.description}>{row.description}</small>
+              </button>
+            </Fragment>
+          ))
+        ) : (
+          <div className="composer-context-menu-empty" role="status">
+            {loading ? <Spinner size="sm" /> : t("chat.commandsNoMatch")}
+          </div>
+        )}
+      </div>
       <div className="composer-context-menu-foot" aria-hidden="true">
         <Kbd>↑↓</Kbd>
         {t("chat.commandKeys.select")}
@@ -677,58 +1198,56 @@ export function ComposerMenu({ rows, loading, selected, onHover }: { rows: MenuR
         <Kbd>Esc</Kbd>
         {t("chat.commandKeys.close")}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
-/** The running turn's to-do list: the last one since the person's last message (one sent into the turn is in it). */
-function turnTodos(items: ChatItem[]): ChatTodo[] | undefined {
+/** The latest turn's to-do list: the last one since the person's last message (one sent into the turn is in it). */
+function turnTodos(items: ChatItem[]): { id: string; todos: ChatTodo[] } | undefined {
   const last = items.findLast((item) => item.kind === "todos" || (item.kind === "user" && !item.steered));
-  return last?.kind === "todos" ? last.todos : undefined;
+  return last?.kind === "todos" ? { id: last.id, todos: last.todos } : undefined;
 }
 
-/** How full the context is past which the box offers to compact it: agents compact by themselves later, mid-task. */
-const CONTEXT_FULL = 0.8;
-
-/** Only once the last turn left the context nearly full: how full, and Compact, at a moment the person picks. */
-function ContextFull({ items, onCompact }: { items: ChatItem[]; onCompact: () => void }) {
+/** Latest reported context fullness (0–100) for the current conversation, if the agent reports it. */
+function lastContextPercent(items: ChatItem[]): number | undefined {
   const last = items.findLast((item) => item.kind === "usage" || item.kind === "user");
   const context = last?.kind === "usage" ? last.usage.context : undefined;
-  if (!context || context.used / context.window < CONTEXT_FULL) return null;
-  return (
-    <div className="message-queue">
-      <div className="message-queue-row">
-        <Layers3 className="message-queue-marker" size="xs" aria-hidden="true" />
-        <span className="message-queue-text">{t("chat.contextFull", { percent: Math.min(100, Math.round((context.used / context.window) * 100)) })}</span>
-        <div className="message-queue-actions is-shown">
-          <button type="button" onClick={onCompact} title={t("chat.compactHint")}>
-            <span>{t("chat.compact")}</span>
-          </button>
-        </div>
-      </div>
-    </div>
-  );
+  return context && context.window > 0 ? Math.min(100, Math.round((context.used / context.window) * 100)) : undefined;
 }
 
 /** The agent's progress through its to-do list, above the box while it works: one line, the whole list when opened. */
-function TodoProgress({ todos }: { todos: ChatTodo[] | undefined }) {
+function TodoProgress({ todos, busy, onDismiss }: { todos: ChatTodo[] | undefined; busy: boolean; onDismiss?: () => void }) {
   const [open, setOpen] = useState(false);
   if (!todos?.length) return null;
   const done = todos.filter((todo) => todo.status === "done").length;
-  const current = todos.find((todo) => todo.status === "running") ?? todos.find((todo) => todo.status === "pending");
+  const pct = Math.round((done / todos.length) * 100);
+  const current = todos.find((todo) => todo.status === "running") ?? todos.find((todo) => todo.status === "pending") ?? todos.at(-1);
   return (
-    <div className={`todo-progress${open ? " is-open" : ""}`}>
-      <button type="button" className="message-queue-row todo-progress-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <ClipboardList className="message-queue-marker" size="xs" aria-hidden="true" />
-        <span className="todo-progress-count">{t("chat.todoCount", { done, count: todos.length })}</span>
-        <span className="message-queue-text">{open ? "" : current?.text}</span>
-        {open ? <ChevronUp size="xs" aria-hidden="true" /> : <ChevronDown size="xs" aria-hidden="true" />}
-      </button>
+    <div className={`todo-progress${open ? " is-open" : ""}${done === todos.length ? " is-complete" : ""}`}>
+      <div className="todo-progress-row">
+        <button type="button" className="message-queue-row todo-progress-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <ClipboardList className="message-queue-marker" size="xs" aria-hidden="true" />
+          <span className="todo-progress-count">{t("chat.todoCount", { done, count: todos.length })}</span>
+          <span className="message-queue-text" title={current?.text}>
+            {open ? "" : current?.text}
+          </span>
+          <ChevronDown className={`todo-progress-chevron${open ? " is-open" : ""}`} size="xs" aria-hidden="true" />
+        </button>
+        {!busy && onDismiss ? (
+          <button type="button" className="todo-progress-dismiss" aria-label={t("chat.dismissTodo")} title={t("chat.dismissTodo")} onClick={onDismiss}>
+            <X size="xs" />
+          </button>
+        ) : null}
+      </div>
+      <div className="todo-progress-track" aria-hidden="true">
+        <div className="todo-progress-fill" style={{ transform: `scaleX(${Math.min(1, Math.max(0, pct / 100))})` }} />
+      </div>
       {open ? (
         <ol className="todo-progress-list">
           {todos.map((todo, index) => (
             <li key={index} className={`is-${todo.status}`}>
-              {todo.status === "done" ? <Check size="xs" aria-hidden="true" /> : todo.status === "running" ? <CircleDot size="xs" aria-hidden="true" /> : <Circle size="xs" aria-hidden="true" />}
+              {todo.status === "done" ? <Check size="xs" aria-hidden="true" /> : todo.status === "running" ? <Spinner size="xs" aria-hidden="true" /> : <Circle size="xs" aria-hidden="true" />}
               <span>{todo.text}</span>
             </li>
           ))}
@@ -771,29 +1290,43 @@ function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; on
  * Messages sent while the agent works, as OhMyGame's queue above the prompt box: edit, send now (into the turn when
  * the agent `steers`, else stopping it) or remove.
  */
-function MessageQueue({ items, steers, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
+function MessageQueue({ items, steers, shortcut, onEdit, onSendNow, onRemove }: { items: ChatQueued[]; steers: boolean; shortcut: string; onEdit: (item: ChatQueued) => void; onSendNow: (id: string) => void; onRemove: (id: string) => void }) {
   if (!items.length) return null;
   return (
-    <div className="message-queue" aria-label={t("chat.queue")}>
-      {items.map((item) => (
-        <div key={item.id} className="message-queue-row">
-          <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />
-          <span className="message-queue-text">{item.text}</span>
-          <div className="message-queue-actions">
-            {/* Files can't go back into the box, so one with files is removed and sent again instead. */}
-            <button type="button" disabled={Boolean(item.images?.length || item.files?.length)} onClick={() => onEdit(item)} title={item.images?.length || item.files?.length ? t("chat.queueEditPictures") : undefined} aria-label={t("chat.queueEdit")}>
-              <Pencil size="xs" />
-            </button>
-            <button type="button" onClick={() => onSendNow(item.id)} title={t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle")}>
-              <CornerDownRight size="xs" />
-              <span>{t("chat.queueSendNow")}</span>
-            </button>
-            <button type="button" onClick={() => onRemove(item.id)} aria-label={t("chat.queueRemove")}>
-              <Trash2 size="xs" />
-            </button>
+    <div className="message-queue message-queue-tray" aria-label={t("chat.queue")}>
+      {items.map((item, index) => {
+        const attachmentCount = (item.images?.length ?? 0) + (item.files?.length ?? 0) + (item.folders?.length ?? 0);
+        const sendNowBase = t(steers ? "chat.queueSendNowSteerTitle" : "chat.queueSendNowTitle");
+        return (
+          <div key={item.id} className="message-queue-row">
+            <CornerDownRight className="message-queue-marker" size="xs" aria-hidden="true" />
+            <span className="message-queue-text" title={item.text}>
+              {item.text}
+            </span>
+            {attachmentCount > 0 ? <span className="message-queue-badge">{t("chat.queueAttachments", { count: attachmentCount })}</span> : null}
+            <div className="message-queue-controls">
+              <div className="message-queue-actions">
+                {/* Files can't go back into the box, so one with files is removed and sent again instead. */}
+                <button type="button" disabled={attachmentCount > 0} onClick={() => onEdit(item)} title={attachmentCount > 0 ? t("chat.queueEditPictures") : t("chat.queueEdit")} aria-label={t("chat.queueEdit")}>
+                  <Pencil size="xs" />
+                </button>
+                <button type="button" onClick={() => onRemove(item.id)} title={t("chat.queueRemove")} aria-label={t("chat.queueRemove")}>
+                  <Trash2 size="xs" />
+                </button>
+              </div>
+              <button
+                type="button"
+                className="message-queue-send-now"
+                onClick={() => onSendNow(item.id)}
+                title={index === 0 ? `${sendNowBase} (${shortcut})` : sendNowBase}
+              >
+                <CornerDownRight size="xs" />
+                <span>{t(steers ? "chat.queueSteer" : "chat.queueStopAndSend")}</span>
+              </button>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -811,10 +1344,12 @@ function ModelSelector({ state }: { state: ChatState }) {
       failed={picker.failed}
       value={picker.value}
       effort={state.effort}
+      speed={state.speed}
       onOpen={state.loadModels}
       onPick={state.pick}
       // The model's own level is its default, so the agent goes on choosing it.
       onEffort={(level) => state.chooseEffort(level === picker.value?.defaultEffort ? "default" : level)}
+      onSpeed={state.chooseSpeed}
       // The subscription's windows, as OhMyGame's composer shows them: what's left before the agent stops.
       extra={state.limits.length && state.agent ? <AgentUsageInline limits={state.limits} agent={state.agent} compact /> : undefined}
     />
