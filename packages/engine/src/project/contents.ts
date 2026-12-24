@@ -16,7 +16,7 @@ export const SKIP = new Set([".git", "node_modules", ".ohmygame", ".DS_Store", "
 export const SKIP_AT_ROOT = new Set(["dist"]);
 /** Web build output folders recognized at the project root across preview, build, share, and export. */
 export const BUILD_FOLDERS = ["dist", "build", "out"] as const;
-const BUILD_FOLDER_SET = new Set<string>(BUILD_FOLDERS);
+export const BUILD_FOLDER_SET = new Set<string>(BUILD_FOLDERS);
 const DOC_EXTENSIONS = /\.(?:md|markdown)$/i;
 const ROOT_NOTE_EXTENSIONS = /\.(?:md|markdown|txt)$/i;
 const TEMP_OR_LOG_FILE = /(?:\.(?:tmp|swp|swo|bak|pid|log)|~)$/i;
