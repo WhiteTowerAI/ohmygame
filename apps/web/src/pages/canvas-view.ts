@@ -293,6 +293,11 @@ export function canvasDownloadName(title: string | undefined, filePath: string):
   return `${truncated.replace(/[.\s]+$/g, "") || "asset"}${extension}`;
 }
 
+/** Where a document made from the canvas goes: named by the last part of what was typed, or the default name. */
+export function newDocumentPath(typed: string, first: boolean): string {
+  return `docs/${canvasDownloadName(pathName(typed.trim()), first ? "design.md" : "untitled.md")}`;
+}
+
 export type CanvasViewsRecord = Record<string, [number, number, number]>;
 
 /** Parses a stored JSON map of per-board `[x, y, zoom]` entries, discarding corrupt or out-of-range values. */
