@@ -132,7 +132,10 @@ const seen = new Set(store.get("seen", []));
 const endings = new Set(store.get("endings", []));
 let seenDirty = false;
 setInterval(() => {
-  if (seenDirty) store.set("seen", [...seen]), (seenDirty = false);
+  if (seenDirty) {
+    store.set("seen", [...seen]);
+    seenDirty = false;
+  }
 }, 2000);
 
 // Paths: an id without an extension gets the folder's usual one.
@@ -1037,7 +1040,10 @@ function stopVoices() {
     a.talkUntil = 0;
     a.speech.stop();
   }
-  if (loneVoice) loneVoice.pause(), (loneVoice = null);
+  if (loneVoice) {
+    loneVoice.pause();
+    loneVoice = null;
+  }
   waitingVoice = false;
   setBgmDuck(false);
 }
@@ -1133,7 +1139,7 @@ async function command(step, token) {
       a?.player?.setToggles?.({ [slot]: on });
       if (state.stage.chars[args[0]]) {
         state.stage.chars[args[0]].toggles = {
-          ...(state.stage.chars[args[0]].toggles ?? {}),
+          ...state.stage.chars[args[0]].toggles,
           ...(a?.player?.toggles ?? { [slot]: on }),
         };
       }
@@ -1697,7 +1703,7 @@ function openConfig() {
       config[key] = Number(input.value);
       value.textContent = String(format(config[key]));
       store.set("config", config);
-      for (const [ch, audio] of Object.entries(channels)) if (audio) audio.volume = clamp(Number(audio.dataset.level) * config.bgm, 0, 1);
+      for (const audio of Object.values(channels)) if (audio) audio.volume = clamp(Number(audio.dataset.level) * config.bgm, 0, 1);
     });
     return $("label", { class: "gal-config-row" }, $("span", {}, label), input, value);
   };
@@ -1915,7 +1921,11 @@ addEventListener("keydown", (e) => {
   }
   if (overlay.childElementCount || state.mode === "title") return;
   if (e.key === "Control" && !e.repeat) setSkip(true);
-  else if (e.key === " " || e.key === "Enter") (e.preventDefault(), state.hidden ? setHidden(false) : next());
+  else if (e.key === " " || e.key === "Enter") {
+    e.preventDefault();
+    if (state.hidden) setHidden(false);
+    else next();
+  }
   else if (e.key === "a" || e.key === "A") setAuto(!state.auto);
   else if (e.key === "h" || e.key === "H") setHidden(!state.hidden);
   else if (e.key === "l" || e.key === "L" || e.key === "ArrowUp") openLog();

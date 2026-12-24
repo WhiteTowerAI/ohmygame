@@ -740,7 +740,7 @@ const SPRITE_KEY_PATTERNS = [
 function sanitizeExprKey(raw) {
   return String(raw || "")
     .trim()
-    .replace(/[\s:\[\]@#?"=,;{}()]+/g, "_")
+    .replace(/[\s:[\]@#?"=,;{}()]+/g, "_")
     .replace(/^_+|_+$/g, "")
     .slice(0, 24);
 }
@@ -1198,7 +1198,8 @@ const voiceListeners = new Set();
 function refreshSystemVoices() {
   if (!speechApi) return [];
   cachedSystemVoices = speechApi.getVoices() ?? [];
-  for (const fn of [...voiceListeners]) fn();
+  const listeners = Array.from(voiceListeners);
+  for (const fn of listeners) fn();
   return cachedSystemVoices;
 }
 if (speechApi) {
@@ -1398,7 +1399,7 @@ function applyCharacterFraming(c) {
 }
 
 function baseTuningForExtra(extra = loaded.extra) {
-  const out = { ...DEFAULT_TUNING, ...DEFAULT_EFFECTS, ...(extra?.defaultTuning ?? {}) };
+  const out = { ...DEFAULT_TUNING, ...DEFAULT_EFFECTS, ...extra?.defaultTuning };
   if (extra?.legacyFaceCutout) {
     for (const k of LEGACY_FACE_SHADER_KEYS) out[k] = 0;
   }
@@ -1407,7 +1408,7 @@ function baseTuningForExtra(extra = loaded.extra) {
 }
 
 function sanitizeTuningForExtra(tuning, extra = loaded.extra) {
-  const out = { ...baseTuningForExtra(extra), ...(tuning ?? {}) };
+  const out = { ...baseTuningForExtra(extra), ...tuning };
   if (extra?.legacyFaceCutout) {
     for (const k of LEGACY_FACE_SHADER_KEYS) out[k] = 0;
   }
@@ -3927,7 +3928,10 @@ function buildEditorCards(c, info, savedNote, stage) {
     namePreview.textContent = name;
     syncDialogueName(name);
     const item = app.querySelector(".cast-item.selected .cast-name");
-    if (item) (item.textContent = name), item.setAttribute("title", name);
+    if (item) {
+      item.textContent = name;
+      item.setAttribute("title", name);
+    }
   });
 
   // Preset swatches + custom native color input
@@ -4822,7 +4826,10 @@ host.on("files", async ({ paths } = {}) => {
   const beforeTheme = state.themeCss;
   await read();
   const models = paths?.filter((p) => p.startsWith("characters/")) ?? [];
-  for (const p of models) (avatars.delete(p), spriteUrls.delete(p));
+  for (const p of models) {
+    avatars.delete(p);
+    spriteUrls.delete(p);
+  }
   const voices = paths?.filter((p) => p.startsWith("assets/voice/")) ?? [];
   for (const p of voices) voiceUrls.delete(p);
   const bgs = paths?.filter((p) => p.startsWith("assets/bg/")) ?? [];

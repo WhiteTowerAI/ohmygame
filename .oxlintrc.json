@@ -1,6 +1,7 @@
 {
   "rules": {},
   "ignorePatterns": [
-    "sdk/**"
+    "sdk/**",
+    "plugins/**/vendor/**"
   ]
 }

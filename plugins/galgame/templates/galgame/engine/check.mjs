@@ -42,6 +42,7 @@ function asset(folder, id, ext) {
 
 /** The expressions and toggle slots a .livliv package or single-file HTML Live2D player has. */
 const HTML_LIVE2D_EXPRESSIONS = ["normal", "smile", "happy", "shy", "surprised", "sad", "angry", "wink", "closed", "talk"];
+const MAX_MODEL_JSON_BYTES = 4 * 1024 * 1024;
 function modelMetaOf(file) {
   const full = path.join(root, file);
   if (/\.html?$/i.test(file)) {
@@ -50,30 +51,50 @@ function modelMetaOf(file) {
     return { expressions: [...HTML_LIVE2D_EXPRESSIONS], toggles: [] };
   }
   const buf = fs.readFileSync(full);
+  const minEnd = Math.max(0, buf.length - 22 - 0xffff);
   let end = buf.length - 22;
-  while (end >= 0 && buf.readUInt32LE(end) !== 0x06054b50) end--;
-  if (end < 0) throw new Error("isn't a .livliv package (no ZIP directory)");
+  while (end >= minEnd && buf.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < minEnd || end < 0) throw new Error("isn't a .livliv package (no ZIP directory)");
   let p = buf.readUInt32LE(end + 16);
   const count = buf.readUInt16LE(end + 10);
   for (let i = 0; i < count; i++) {
+    if (p < 0 || p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) {
+      throw new Error("has a corrupted ZIP central directory");
+    }
     const method = buf.readUInt16LE(p + 10);
-    const size = buf.readUInt32LE(p + 20);
+    const compressedSize = buf.readUInt32LE(p + 20);
+    const uncompressedSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const local = buf.readUInt32LE(p + 42);
+    const entryEnd = p + 46 + nameLen + extraLen + commentLen;
+    if (entryEnd > buf.length) throw new Error("has a truncated ZIP central directory entry");
     const name = buf.subarray(p + 46, p + 46 + nameLen).toString();
     if (name === "model.json" || name.endsWith("/model.json")) {
+      if (method !== 0 && method !== 8) {
+        throw new Error(`uses unsupported ZIP compression method ${method} for model.json`);
+      }
+      if (uncompressedSize > MAX_MODEL_JSON_BYTES || (method === 0 && compressedSize > MAX_MODEL_JSON_BYTES)) {
+        throw new Error("model.json exceeds 4 MiB limit");
+      }
+      if (local < 0 || local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) {
+        throw new Error("has a corrupted ZIP local header for model.json");
+      }
       const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
-      const data = buf.subarray(start, start + size);
-      const json = JSON.parse((method === 8 ? zlib.inflateRawSync(data) : data).toString());
+      if (start < 0 || start + compressedSize > buf.length) {
+        throw new Error("has truncated model.json data");
+      }
+      const data = buf.subarray(start, start + compressedSize);
+      const rawBytes = method === 8 ? zlib.inflateRawSync(data, { maxOutputLength: MAX_MODEL_JSON_BYTES }) : data;
+      const json = JSON.parse(rawBytes.toString("utf8"));
       const rawExpr = json.expressions ?? (Array.isArray(json.layers) && json.layers.some((l) => l.id === "expr_smile") ? [{ id: "smile" }] : []);
       const expressions = (Array.isArray(rawExpr) ? rawExpr.map((e) => e.id ?? e.name) : Object.keys(rawExpr)).filter(Boolean);
       const rawToggles = json.toggles ?? [];
       const toggles = (Array.isArray(rawToggles) ? rawToggles.map((t) => t.id ?? t.name) : Object.keys(rawToggles)).filter(Boolean);
       return { expressions, toggles };
     }
-    p += 46 + nameLen + extraLen + commentLen;
+    p = entryEnd;
   }
   throw new Error("has no model.json");
 }
@@ -214,7 +235,10 @@ for (const id of story.order) {
         if (!cast[who]) error(s.file, s.line, `"${who}" isn't in characters.json`);
         else if (!cast[who].hasVisual) error(s.file, s.line, `"${who}" has no model or sprites in characters.json, so it can't be on stage`);
       }
-      if (s.name === "show") (shown.add(who), checkExpr(s, who, s.opts.expr));
+      if (s.name === "show") {
+        shown.add(who);
+        checkExpr(s, who, s.opts.expr);
+      }
       if (s.name === "expr") checkExpr(s, who, s.args[1]);
       if (s.name === "show" && s.opts.fit && !FITS.includes(s.opts.fit)) error(s.file, s.line, `there's no framing "${s.opts.fit}" (${FITS.join(", ")})`);
       if (s.name === "look" && s.args[1] && !LOOKS.includes(s.args[1]) && !cast[s.args[1]]) error(s.file, s.line, `@look can't point at "${s.args[1]}" (${LOOKS.join(", ")}, or a character's name)`);

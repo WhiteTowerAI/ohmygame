@@ -3,7 +3,7 @@
 // write and clean up project files inside OhMyGame's v3 sandboxed iframe model.
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { copyFile, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
 import {
@@ -40,8 +40,65 @@ function inProject(file, what, { allowWrite = false } = {}) {
   return clean;
 }
 
+const ALLOWED_PANEL_WRITE_FILES = new Set(["characters.json", "game.json", "theme.css"]);
+const ALLOWED_PANEL_WRITE_DIRS = ["characters/", "assets/", "story/"];
+
+function isAllowedPanelWritePath(clean) {
+  return (
+    ALLOWED_PANEL_WRITE_FILES.has(clean) ||
+    ALLOWED_PANEL_WRITE_DIRS.some((prefix) => clean.startsWith(prefix)) ||
+    clean.endsWith(".gal")
+  );
+}
+
+async function assertRealpathInsideProject(projectRoot, clean) {
+  const rootReal = await realpath(projectRoot);
+  const targetPath = path.join(rootReal, clean);
+  let probe = path.dirname(targetPath);
+  while (probe !== rootReal && !fs.existsSync(probe)) {
+    const parent = path.dirname(probe);
+    if (parent === probe) break;
+    probe = parent;
+  }
+  const probeReal = await realpath(probe);
+  if (probeReal !== rootReal && !probeReal.startsWith(`${rootReal}${path.sep}`)) {
+    throw new Error(`path resolves outside project root: ${clean}`);
+  }
+  if (fs.existsSync(targetPath)) {
+    const targetReal = await realpath(targetPath);
+    if (!targetReal.startsWith(`${rootReal}${path.sep}`)) {
+      throw new Error(`path resolves outside project root: ${clean}`);
+    }
+  }
+}
+
+function sanitizeMediaFilename(raw) {
+  const base = path.posix.basename(String(raw ?? "").replace(/\\/g, "/"));
+  let cleaned = "";
+  for (const ch of base) {
+    const code = ch.codePointAt(0) ?? 0;
+    cleaned += code <= 0x1f || '<>:"/\\|?*'.includes(ch) ? "_" : ch;
+  }
+  return cleaned.replace(/_+/g, "_").replace(/^\.+/, "") || "snapshot.png";
+}
+
+let userLibraryQueue = Promise.resolve();
+function withUserLibraryLock(fn) {
+  const next = userLibraryQueue.then(fn, fn);
+  userLibraryQueue = next.catch(() => {});
+  return next;
+}
+
+async function writeJsonAtomic(filePath, value) {
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  await writeFile(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  await rename(tmpPath, filePath);
+}
+
 /** Reads expressions and toggle slots declared inside a .livliv ZIP archive's model.json or HTML Live2D player. */
 const HTML_LIVE2D_EXPRESSIONS = ["normal", "smile", "happy", "shy", "surprised", "sad", "angry", "wink", "closed", "talk"];
+const MAX_MODEL_JSON_BYTES = 4 * 1024 * 1024;
 function modelMetaOf(fullPath) {
   if (/\.html?$/i.test(fullPath)) {
     const html = fs.readFileSync(fullPath, "utf8");
@@ -49,30 +106,50 @@ function modelMetaOf(fullPath) {
     return { expressions: [...HTML_LIVE2D_EXPRESSIONS], toggles: [] };
   }
   const buf = fs.readFileSync(fullPath);
+  const minEnd = Math.max(0, buf.length - 22 - 0xffff);
   let end = buf.length - 22;
-  while (end >= 0 && buf.readUInt32LE(end) !== 0x06054b50) end--;
-  if (end < 0) throw new Error("isn't a .livliv package (no ZIP directory)");
+  while (end >= minEnd && buf.readUInt32LE(end) !== 0x06054b50) end--;
+  if (end < minEnd || end < 0) throw new Error("isn't a .livliv package (no ZIP directory)");
   let p = buf.readUInt32LE(end + 16);
   const count = buf.readUInt16LE(end + 10);
   for (let i = 0; i < count; i++) {
+    if (p < 0 || p + 46 > buf.length || buf.readUInt32LE(p) !== 0x02014b50) {
+      throw new Error("has a corrupted ZIP central directory");
+    }
     const method = buf.readUInt16LE(p + 10);
-    const size = buf.readUInt32LE(p + 20);
+    const compressedSize = buf.readUInt32LE(p + 20);
+    const uncompressedSize = buf.readUInt32LE(p + 24);
     const nameLen = buf.readUInt16LE(p + 28);
     const extraLen = buf.readUInt16LE(p + 30);
     const commentLen = buf.readUInt16LE(p + 32);
     const local = buf.readUInt32LE(p + 42);
+    const entryEnd = p + 46 + nameLen + extraLen + commentLen;
+    if (entryEnd > buf.length) throw new Error("has a truncated ZIP central directory entry");
     const name = buf.subarray(p + 46, p + 46 + nameLen).toString();
     if (name === "model.json" || name.endsWith("/model.json")) {
+      if (method !== 0 && method !== 8) {
+        throw new Error(`uses unsupported ZIP compression method ${method} for model.json`);
+      }
+      if (uncompressedSize > MAX_MODEL_JSON_BYTES || (method === 0 && compressedSize > MAX_MODEL_JSON_BYTES)) {
+        throw new Error("model.json exceeds 4 MiB limit");
+      }
+      if (local < 0 || local + 30 > buf.length || buf.readUInt32LE(local) !== 0x04034b50) {
+        throw new Error("has a corrupted ZIP local header for model.json");
+      }
       const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
-      const data = buf.subarray(start, start + size);
-      const json = JSON.parse((method === 8 ? zlib.inflateRawSync(data) : data).toString());
+      if (start < 0 || start + compressedSize > buf.length) {
+        throw new Error("has truncated model.json data");
+      }
+      const data = buf.subarray(start, start + compressedSize);
+      const rawBytes = method === 8 ? zlib.inflateRawSync(data, { maxOutputLength: MAX_MODEL_JSON_BYTES }) : data;
+      const json = JSON.parse(rawBytes.toString("utf8"));
       const rawExpr = json.expressions ?? (Array.isArray(json.layers) && json.layers.some((l) => l.id === "expr_smile") ? [{ id: "smile" }] : []);
       const expressions = (Array.isArray(rawExpr) ? rawExpr.map((e) => e.id ?? e.name) : Object.keys(rawExpr)).filter(Boolean);
       const rawToggles = json.toggles ?? [];
       const toggles = (Array.isArray(rawToggles) ? rawToggles.map((t) => t.id ?? t.name) : Object.keys(rawToggles)).filter(Boolean);
       return { expressions, toggles };
     }
-    p += 46 + nameLen + extraLen + commentLen;
+    p = entryEnd;
   }
   throw new Error("has no model.json");
 }
@@ -250,7 +327,10 @@ function checkGalgameProject(root) {
           if (!cast[who]) error(s.file, s.line, `"${who}" isn't in characters.json`);
           else if (!cast[who].hasVisual) error(s.file, s.line, `"${who}" has no model or sprites in characters.json, so it can't be on stage`);
         }
-        if (s.name === "show") (shown.add(who), checkExpr(s, who, s.opts.expr));
+        if (s.name === "show") {
+          shown.add(who);
+          checkExpr(s, who, s.opts.expr);
+        }
         if (s.name === "expr") checkExpr(s, who, s.args[1]);
         if (s.name === "show" && s.opts.fit && !FITS.includes(s.opts.fit)) error(s.file, s.line, `there's no framing "${s.opts.fit}" (${FITS.join(", ")})`);
         if (s.name === "look" && s.args[1] && !LOOKS.includes(s.args[1]) && !cast[s.args[1]]) {
@@ -439,13 +519,17 @@ export default [
         throw new Error("panel_write requires either text or base64.");
       }
       if (input.saveMedia) {
-        const rawBase = path.posix.basename(String(input.path ?? "").replace(/\\/g, "/"));
-        const safeName = rawBase.replace(/[\x00-\x1f<>:"/\\|?*]+/g, "_").replace(/^\.+/, "") || "snapshot.png";
+        const safeName = sanitizeMediaFilename(input.path);
         const saved = await host.save(safeName, bytes);
         const savedPath = host.project ? path.relative(host.project, saved).split(path.sep).join("/") : saved;
         return { text: `Saved ${savedPath}`, data: { savedPath }, files: [saved] };
       }
+      if (!host.project) throw new Error("Not in a project.");
       const clean = inProject(input.path, "path", { allowWrite: true });
+      if (!isAllowedPanelWritePath(clean)) {
+        throw new Error(`panel_write only modifies Galgame project files; got ${clean}.`);
+      }
+      await assertRealpathInsideProject(host.project, clean);
       const written = await host.write(clean, bytes);
       return { text: `Saved ${clean}`, files: [written] };
     },
@@ -612,13 +696,15 @@ export default [
       };
 
       const indexPath = path.join(libDir, "index.json");
-      let list = [];
-      try {
-        const parsed = JSON.parse(await readFile(indexPath, "utf8"));
-        if (Array.isArray(parsed?.characters)) list = parsed.characters;
-      } catch {}
-      list.unshift(entry);
-      await writeFile(indexPath, `${JSON.stringify({ characters: list }, null, 2)}\n`, "utf8");
+      await withUserLibraryLock(async () => {
+        let list = [];
+        try {
+          const parsed = JSON.parse(await readFile(indexPath, "utf8"));
+          if (Array.isArray(parsed?.characters)) list = parsed.characters;
+        } catch {}
+        list.unshift(entry);
+        await writeJsonAtomic(indexPath, { characters: list });
+      });
       return { text: `Saved ${name} to personal character library`, data: { character: entry } };
     },
   },
@@ -698,15 +784,19 @@ export default [
       const id = String(input.id ?? "").replace(/[^a-zA-Z0-9_-]/g, "");
       const libDir = path.join(host.data, "user-characters");
       const indexPath = path.join(libDir, "index.json");
-      let list = [];
-      try {
-        const parsed = JSON.parse(await readFile(indexPath, "utf8"));
-        if (Array.isArray(parsed?.characters)) list = parsed.characters;
-      } catch {
-        return { text: "User library empty." };
-      }
-      const next = list.filter((x) => x.id !== id);
-      await writeFile(indexPath, `${JSON.stringify({ characters: next }, null, 2)}\n`, "utf8");
+      const updated = await withUserLibraryLock(async () => {
+        let list = [];
+        try {
+          const parsed = JSON.parse(await readFile(indexPath, "utf8"));
+          if (Array.isArray(parsed?.characters)) list = parsed.characters;
+        } catch {
+          return false;
+        }
+        const next = list.filter((x) => x.id !== id);
+        await writeJsonAtomic(indexPath, { characters: next });
+        return true;
+      });
+      if (!updated) return { text: "User library empty." };
       await rm(path.join(libDir, "files", id), { recursive: true, force: true });
       return { text: `Removed ${id} from personal character library` };
     },

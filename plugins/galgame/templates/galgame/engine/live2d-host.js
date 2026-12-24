@@ -554,7 +554,7 @@ export function createHtmlLive2DActor(id, info, { charsLayer, W, H, state, clamp
           try {
             L.setExpression?.(l2d.defaultExpr || "normal");
           } catch {}
-          const lp = { ...(l2d.lockParams ?? {}) };
+          const lp = { ...l2d.lockParams };
           if (l2d.breathLock !== undefined && l2d.breathLock !== null) {
             const old = hasOldWholeBodyBreath(win);
             if (l2d.breathLock === true || (l2d.breathLock === "auto" && old)) lp.breath = 0.5;

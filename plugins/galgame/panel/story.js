@@ -219,7 +219,10 @@ function layout(model) {
     for (const r of roots) visit(r);
     for (const id of topo) if (!depth.has(id)) depth.set(id, base);
     for (const id of topo) for (const to of targets(id)) if (!back.has(`${id}>${to}`) && !placed.has(to) && done.has(to)) depth.set(to, Math.max(depth.get(to), depth.get(id) + 1));
-    for (const [id, d] of depth) (placed.add(id), rowOf.set(id, d));
+    for (const [id, d] of depth) {
+      placed.add(id);
+      rowOf.set(id, d);
+    }
   };
   const rowOf = new Map();
   const placed = new Set();
@@ -433,7 +436,11 @@ function graph(model) {
         d += `${i ? ` L${x1} ${y1}` : `M${x1} ${y1}`} C${x1} ${y1 + k}, ${x2} ${y2 - k}, ${x2} ${y2}`;
         // The label reads to the right of the line where it comes straight
         // down into the next row, just above the arrow.
-        if (i === 0) (mid = [x2 + 6, y2 - 22]), (side = true), (room = roomRight(q) - 6);
+        if (i === 0) {
+          mid = [x2 + 6, y2 - 22];
+          side = true;
+          room = roomRight(q) - 6;
+        }
       }
     } else if (to.row === from.row) {
       // Along the row: side to side, with the label above the line.
