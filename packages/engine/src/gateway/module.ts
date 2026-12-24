@@ -14,10 +14,10 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { Type } from "typebox";
 import { type AccountAccess, fetchWithTokenRetry, withAbort } from "../account/module.ts";
-import type { Config } from "../core/config.ts";
+import { serviceUrlProblem, type Config } from "../core/config.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { netFetch } from "../core/network.ts";
+import { fetchErrorReason, netFetch } from "../core/network.ts";
 import { Secret } from "../core/secrets.ts";
 import { readStored, writeStored } from "../core/stored.ts";
 import { mayOpenBrowser } from "../core/web.ts";
@@ -319,7 +319,7 @@ function fetchFailure(cause: unknown, signal: AbortSignal | undefined, target: s
     if (isTimeoutError(signal.reason) || isTimeoutError(cause)) return new EngineError("unavailable", `${target} took too long to answer.`, { retryable: true });
     return new EngineError("cancelled", "Cancelled.");
   }
-  return new EngineError("unavailable", `Couldn't reach ${target} (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+  return new EngineError("unavailable", `Couldn't reach ${target} (${fetchErrorReason(cause)}).`, { retryable: true });
 }
 
 /** What a refusal from the relay says to people: subscription required, model unavailable, quota exhausted, rate limited, or the relay's own words. */
@@ -431,9 +431,10 @@ export class Gateway {
     return this.#home;
   }
 
-  /** Configured cloud origin without trailing slash, if set. */
+  /** Configured cloud origin without trailing slash, if set and valid. */
   cloudUrl(): string | undefined {
-    return this.#config.get("cloud.url").value?.replace(/\/+$/, "") || undefined;
+    const url = this.#config.get("cloud.url").value?.replace(/\/+$/, "") || undefined;
+    return url && !serviceUrlProblem("cloud.url", url) ? url : undefined;
   }
 
   /** Whether the current signed-in account has non-empty synced relay models (in memory, on disk, or in Pi). */
@@ -459,6 +460,8 @@ export class Gateway {
   #cloud(): string {
     const url = this.#config.get("cloud.url").value?.replace(/\/+$/, "");
     if (!url) throw new EngineError("unavailable", "OhMyGame's cloud isn't set up on this engine.", { next: "omg config set cloud.url <url>", retryable: false });
+    const problem = serviceUrlProblem("cloud.url", url);
+    if (problem) throw new EngineError("invalid_input", `Invalid cloud.url (${problem}).`, { next: "omg config set cloud.url <url>", retryable: false });
     return url;
   }
 
@@ -524,7 +527,7 @@ export class Gateway {
       response = await fetchWithTokenRetry(this.#account, send);
     } catch (cause) {
       if (cause instanceof EngineError) throw cause;
-      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${cause instanceof Error ? cause.message : String(cause)}).`, { retryable: true });
+      throw new EngineError("unavailable", `Couldn't reach OhMyGame's cloud (${fetchErrorReason(cause)}).`, { retryable: true });
     }
     const body = (await response.json().catch(() => undefined)) as { data?: { base_url?: unknown; api_key?: unknown; dashboard_url?: unknown }; error?: { message?: string } | string; message?: string } | undefined;
     if (response.status === 401) throw new EngineError("auth_required", "OhMyGame's cloud didn't take the sign-in.", { next: "omg account login" });
@@ -549,7 +552,7 @@ export class Gateway {
 
   /** Whether there is an account to use OhMyGame's models with. */
   signedIn(): boolean {
-    return Boolean(this.#account.user() && this.#config.get("cloud.url").value);
+    return Boolean(this.#account.user() && this.cloudUrl());
   }
 
   /** Signed-in user's ID, if any. */
