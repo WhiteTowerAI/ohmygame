@@ -79,7 +79,8 @@ interface AccountCloud3DJobRecord {
 interface CreateCloudJobRequest {
   provider: string;
   modelId: string;
-  images: { mediaType: "image/png" | "image/jpeg"; data: string }[];
+  prompt?: string;
+  images?: { mediaType: "image/png" | "image/jpeg"; data: string }[];
   targetPolycount?: number;
   texture?: boolean;
   pbr?: boolean;
@@ -89,7 +90,7 @@ interface Cloud3DJobSummary {
   id: string;
   provider: string;
   modelId: string;
-  status: "queued" | "running" | "succeeded" | "failed" | "submission_unknown";
+  status: "queued" | "running" | "succeeded" | "failed" | "canceled" | "cancelled" | "submission_unknown";
   pollAfterMs?: number;
   message?: string;
 }
@@ -199,7 +200,7 @@ function mapCloudError(response: Response, body: CloudErrorEnvelope | undefined,
       next: "omg account login",
     });
   }
-  if (response.status === 403) {
+  if (response.status === 402 || response.status === 403) {
     return new EngineError("failed", message ?? fallback, {
       ...(code ? { reason: code } : {}),
       retryable: false,
@@ -221,6 +222,12 @@ function mapCloudError(response: Response, body: CloudErrorEnvelope | undefined,
     return new EngineError("invalid_input", message ?? fallback, {
       ...(code ? { reason: code } : {}),
       retryable: Boolean(code && RETRYABLE_BILLING_REASONS.has(code)),
+    });
+  }
+  if (response.status === 429 && code === "personal_exhausted") {
+    return new EngineError("failed", "Your daily 3D credits have run out. Wait for the daily reset or use another provider.", {
+      reason: code,
+      retryable: false,
     });
   }
   if (response.status === 429) {
@@ -517,7 +524,7 @@ export class CloudClient {
     return this.#parseData<AccountUsagePayload>(response, "OhMyGame's cloud couldn't read usage");
   }
 
-  /** `POST /api/v1/cloud/jobs` (Hyper3D Rodin free 3D jobs). The key matches `/^[A-Za-z0-9_-]{16,100}$/`. */
+  /** `POST /api/v1/cloud/jobs` (Cloud 3D jobs). The key matches `/^[A-Za-z0-9_-]{16,100}$/`. */
   async createCloudJob(
     payload: CreateCloudJobRequest,
     options: { idempotencyKey: string; signal?: AbortSignal },

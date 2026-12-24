@@ -38,7 +38,7 @@ export class AccountState {
   #pollSessionId = 0;
   #pollDeadline = 0;
   #pollAttempt = 0;
-  #pollGeneration = -1;
+  #pollKey: string | undefined;
 
   constructor(options: AccountStateOptions) {
     this.#cloud = options.cloud;
@@ -94,21 +94,20 @@ export class AccountState {
     if (data.catalog_revision) {
       this.#lastCatalogRevision = data.catalog_revision;
     }
-    if ((entitlementChanged || revisionDrifted) && options.notifyCatalogStale !== false) {
-      this.#onCatalogStale?.();
-    }
-    if (data.state === "activating" || data.fulfillment?.state === "pending") {
-      this.startActivationPolling();
-    } else if (
-      data.account_status === "suspended" ||
-      data.state === "active" ||
-      data.state === "trialing" ||
-      data.state === "past_due" ||
-      data.state === "unpaid" ||
-      data.state === "paused" ||
-      data.state === "incomplete"
-    ) {
+    const failed = data.fulfillment?.state === "failed" || data.account_status === "suspended";
+    const pending = data.state === "activating" || data.fulfillment?.state === "pending";
+    const activated = this.#pollKey === key && !failed && !pending && (data.state === "active" || data.state === "trialing");
+    if (failed || ["past_due", "unpaid", "paused", "incomplete"].includes(data.state)) {
       this.stopActivationPolling();
+    } else if (pending) {
+      this.startActivationPolling();
+    } else if (activated) {
+      // The committing read can be the first one after checkout, or race the timer.
+      this.stopActivationPolling();
+      void this.getQuotas({ fresh: true }).catch(() => {});
+    }
+    if ((activated || entitlementChanged || revisionDrifted) && options.notifyCatalogStale !== false) {
+      this.#onCatalogStale?.();
     }
     return data;
   }
@@ -191,7 +190,14 @@ export class AccountState {
 
   /** Creates a Stripe Checkout link and starts bounded post-checkout activation polling. */
   async checkout(planKey: string, signal?: AbortSignal): Promise<string> {
+    const generation = this.#generation;
     const url = await this.#cloud.checkout(planKey, signal);
+    if (generation !== this.#generation) throw new EngineError("auth_required", "Your OhMyGame account session changed. Sign in again.");
+    // A read started before checkout cannot settle this checkout.
+    this.#billingCommitSeq = ++this.#billingReqSeq;
+    this.#quotasCommitSeq = ++this.#quotasReqSeq;
+    this.#readingBilling = undefined;
+    this.#readingQuotas = undefined;
     this.#billing = undefined;
     this.#quotas = undefined;
     this.startActivationPolling();
@@ -227,10 +233,10 @@ export class AccountState {
     const key = this.#scopeKey();
     if (!key) return;
     const now = Date.now();
-    if (this.#pollTimer && this.#pollGeneration === this.#generation && now < this.#pollDeadline) return;
+    // The timer is absent while the request is in flight. That is still the same session.
+    if (this.#pollKey === key) return;
     this.stopActivationPolling();
-    this.#pollSessionId += 1;
-    this.#pollGeneration = this.#generation;
+    this.#pollKey = key;
     this.#pollDeadline = now + ACTIVATION_MAX_MS;
     this.#pollAttempt = 0;
     this.#scheduleNextPoll(key, this.#generation, this.#pollSessionId);
@@ -255,30 +261,8 @@ export class AccountState {
       }
       this.#pollAttempt += 1;
       void this.getBilling({ fresh: true })
-        .then((billing) => {
-          if (sessionId !== this.#pollSessionId || generation !== this.#generation || this.#scopeKey() !== key) return;
-          if ((billing.state === "active" || billing.state === "trialing") && billing.fulfillment?.state !== "pending") {
-            void this.getQuotas({ fresh: true }).catch(() => {});
-            this.stopActivationPolling();
-            return;
-          }
-          if (
-            billing.account_status === "suspended" ||
-            billing.state === "past_due" ||
-            billing.state === "unpaid" ||
-            billing.state === "paused" ||
-            billing.state === "incomplete"
-          ) {
-            this.stopActivationPolling();
-            return;
-          }
-          this.#scheduleNextPoll(key, generation, sessionId);
-        })
-        .catch(() => {
-          if (sessionId === this.#pollSessionId && generation === this.#generation) {
-            this.#scheduleNextPoll(key, generation, sessionId);
-          }
-        });
+        .catch(() => {})
+        .then(() => this.#scheduleNextPoll(key, generation, sessionId));
     }, delayMs);
     this.#pollTimer.unref();
   }
@@ -287,6 +271,7 @@ export class AccountState {
     this.#pollSessionId += 1;
     clearTimeout(this.#pollTimer);
     this.#pollTimer = undefined;
+    this.#pollKey = undefined;
     this.#pollDeadline = 0;
   }
 

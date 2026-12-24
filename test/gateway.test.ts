@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import os from "node:os";
 import path from "node:path";
 import type { EventType, RelayModel } from "../packages/protocol/src/index.ts";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { CloudClient } from "../packages/engine/src/account/cloud-client.ts";
 import { fetchWithTokenRetry } from "../packages/engine/src/account/module.ts";
@@ -29,7 +29,7 @@ import { piWireApiForModel, projectModelsForAgent, projectPiProvider, resolveRel
 import { readStoredRelayCatalog } from "../packages/engine/src/relay-catalog/store.ts";
 import { claudeDriver } from "../packages/engine/src/chat/claude.ts";
 import { codexDriver } from "../packages/engine/src/chat/codex.ts";
-import { fakeCloud, FAKE_USER, linkIfAllowed, RELAY_MODELS, type FakeCloud } from "./fakes.ts";
+import { fakeCloud, FAKE_USER, linkIfAllowed, RELAY_MODELS, VOXA_MODEL, type FakeCloud } from "./fakes.ts";
 
 let home: string;
 let engine: RunningEngine | undefined;
@@ -58,6 +58,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await engine?.close();
   await cloud.close();
   rmSync(home, { recursive: true, force: true, maxRetries: 20 });
@@ -324,6 +325,46 @@ describe("the gateway to OhMyGame's models", () => {
     expect((await ask("/models")).status).toBe(401);
   });
 
+  test("large requests keep model attribution and a suspension refreshes billing and catalog", async () => {
+    signIn();
+    engine = await startEngine({ home, modules: [] });
+    await client().run("gateway_status", { refresh: true });
+    const before = cloud.relay.catalogReads;
+    cloud.relay.deny = "account_suspended";
+    const response = await ask("/chat/completions", {
+      body: { messages: [{ model: "nested", content: "x".repeat(1024 * 1024) }], model: "large-request" },
+    });
+    expect(response.status).toBe(403);
+    expect(recentRelayErrors(home).match("large-request")).toMatchObject({ code: "account_suspended" });
+    expect(recentRelayErrors(home).match("nested")).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(cloud.billingReads).toBe(1);
+      expect(cloud.relay.catalogReads).toBeGreaterThan(before);
+    });
+  });
+
+  test("a relay refusal arriving after sign-out cannot populate diagnostics or refresh state", async () => {
+    signIn();
+    let sent!: () => void;
+    let reply!: (response: Response) => void;
+    const started = new Promise<void>((resolve) => { sent = resolve; });
+    const upstream = new Promise<Response>((resolve) => { reply = resolve; });
+    engine = await startEngine({ home, modules: [], fetch: async (input, init) => {
+      if (String(input).endsWith("/relay/v1/messages")) {
+        sent();
+        return upstream;
+      }
+      return fetch(input, init);
+    } });
+    const pending = ask("/messages", { body: { model: "old-account" } });
+    await started;
+    await client().run("account_logout", {});
+    reply(Response.json({ error: { code: "account_suspended" } }, { status: 403 }));
+    expect((await pending).status).toBe(401);
+    expect(recentRelayErrors(home).match("old-account")).toBeUndefined();
+    expect(cloud.billingReads).toBe(0);
+  });
+
   test("projects mixed Pi wire APIs accurately and excludes non-chat models from chat pickers", async () => {
     const mixed: RelayModel[] = [
       ...RELAY_MODELS,
@@ -566,6 +607,95 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     expect(engine!.catalog.get("ohmygame_image")).toBeUndefined();
   }, 30_000);
 
+  test("3D catalog validates each model's inputs and polygon limits before submitting", async () => {
+    const hyper = (tier: string): RelayModel => ({
+      ...VOXA_MODEL, id: `cloud-hyper3d/${tier}`, modalities: { input: ["image"], output: ["3d"] }, capabilities: { max_reference_images: 5 },
+    });
+    cloud.relay.models = [VOXA_MODEL, hyper("Sketch"), hyper("Gen-2.5-High"), hyper("Gen-2")];
+    signIn();
+    await start();
+    await settled("ohmygame_3d", true);
+    const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: game() });
+    const run = (model: string, input: object) => inGame.run("ohmygame_3d", { model, ...input }, { yes: true });
+    const images = ["ship.png"];
+    const sketch = "cloud-hyper3d/Sketch";
+    const high = "cloud-hyper3d/Gen-2.5-High";
+    for (const [model, input] of [
+      [VOXA_MODEL.id, {}], [VOXA_MODEL.id, { prompt: "   " }], [VOXA_MODEL.id, { images: [...images, ...images] }],
+      [VOXA_MODEL.id, { prompt: "cat", targetPolycount: 500 }],
+      [sketch, { prompt: "cube" }], [sketch, { images, targetPolycount: 499 }], [sketch, { images, targetPolycount: 200_001 }],
+      [high, { images, targetPolycount: 2_000_001 }], ["cloud-hyper3d/Gen-2", { images, targetPolycount: 1_000_001 }],
+    ] as const) {
+      await expect(run(model, input)).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+    expect(cloud.cloudJobs.created).toHaveLength(0);
+    await run(VOXA_MODEL.id, { images });
+    await run(sketch, { images, targetPolycount: 500 });
+    await run(high, { images: Array(5).fill("ship.png"), targetPolycount: 2_000_000 });
+    expect(cloud.cloudJobs.created.map((job) => job.images.length)).toEqual([1, 1, 5]);
+  });
+
+  test("Cloud 3D keeps the submission key through a conflict and the job ID through a not-ready result", async () => {
+    cloud.relay.models = [VOXA_MODEL];
+    signIn();
+    const keys: string[] = [];
+    let notReady = true;
+    engine = await startEngine({ home, modules: [projectModule()], fetch: async (input, init) => {
+      if (String(input).endsWith("/cloud/jobs")) {
+        keys.push(new Headers(init?.headers).get("idempotency-key")!);
+        if (keys.length === 1) return Response.json({ error: "idempotency_conflict" }, { status: 409 });
+      }
+      if (String(input).endsWith("/cjob_1/result") && notReady) {
+        notReady = false;
+        return Response.json({ error: "not_ready" }, { status: 409 });
+      }
+      return fetch(input, init);
+    } });
+    await settled("ohmygame_3d", true);
+    const inGame = new EngineClient({ url: engine.url, token: engine.token, cwd: game() });
+    const run = (prompt: string) => inGame.run("ohmygame_3d", { model: VOXA_MODEL.id, prompt }, { yes: true });
+    await expect(run("fox")).rejects.toMatchObject({ body: { reason: "idempotency_conflict" } });
+    await expect(run("fox")).rejects.toMatchObject({ body: { reason: "not_ready" } });
+    await run("owl");
+    await run("fox");
+    expect(keys).toEqual([keys[0], keys[0], expect.any(String)]);
+    expect(cloud.cloudJobs.created.map((job) => job.prompt)).toEqual(["fox", "owl"]);
+  });
+
+  test("video resumes after a CDN outage, a poll refusal and a local save failure without another submission", async () => {
+    cloud.relay.models = [{ ...VOXA_MODEL, id: "video", modalities: { input: ["text"], output: ["video"] }, endpoints: ["openai-video"] }];
+    signIn();
+    const root = game();
+    const original = globalThis.fetch;
+    let status = 502;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).endsWith("/videos/vid_test_1")) {
+        if (status === 401) return Response.json({ error: { code: "authentication_required" } }, { status });
+        return Response.json({ status: "completed", url: "https://cdn.invalid/clip" });
+      }
+      if (String(input) === "https://cdn.invalid/clip") return new Response("clip", { status });
+      return original(input, init);
+    });
+    await start();
+    await settled("ohmygame_video", true);
+    const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
+    const run = () => inGame.run("ohmygame_video", { model: "video", prompt: "waves" }, { yes: true });
+    for (status of [502, 429, 503]) await expect(run()).rejects.toMatchObject({ body: { retryable: true } });
+    status = 401;
+    await expect(run()).rejects.toMatchObject({ body: { code: "auth_required" } });
+    status = 200;
+    const media = path.join(root, ".ohmygame", "media");
+    mkdirSync(path.dirname(media), { recursive: true });
+    writeFileSync(media, "blocked");
+    await expect(run()).rejects.toThrow();
+    rmSync(media);
+    await run();
+    const submissions = () => cloud.relay.seen.filter((s) => s.method === "POST" && s.path === "/videos");
+    expect(submissions()).toHaveLength(1);
+    await run();
+    expect(submissions()).toHaveLength(2);
+  });
+
   test("Cloud Hyper3D Rodin (`ohmygame_3d`) splits provider/modelId, sends Idempotency-Key + PNG/JPEG images, handles failed & submission_unknown", async () => {
     cloud.relay.models = [
       ...RELAY_MODELS,
@@ -628,15 +758,30 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
       },
     });
 
+    // A Cloud reservation can outlive a day. Its receipt must still resume after a restart.
+    await engine!.close();
+    const file = path.join(home, "ohmygame-receipts.json");
+    const receipts = JSON.parse(readFileSync(file, "utf8"));
+    const [pending] = Object.values(receipts.receipts) as { createdAt: number }[];
+    expect(pending).toMatchObject({ remoteJobId: "cjob_3", idempotencyKey: cloud.cloudJobs.created[2]!.idempotencyKey });
+    pending!.createdAt -= 25 * 60 * 60_000;
+    writeFileSync(file, JSON.stringify(receipts));
+    cloud.cloudJobs.statusById.set("cjob_3", "succeeded");
+    await start();
+    const resumed = new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
+    await resumed.run("gen_3d", { images: ["ship.png"], options: { texture: false } }, { yes: true });
+    expect(cloud.cloudJobs.created).toHaveLength(3);
+
     // `failed` surfaces `job.message`.
     cloud.cloudJobs.nextStatus = "failed";
     cloud.cloudJobs.nextMessage = "Reference image was blank.";
-    await expect(inGame.run("gen_3d", { images: ["ship.png"], options: { texture: true } }, { yes: true })).rejects.toMatchObject({
+    await expect(resumed.run("gen_3d", { images: ["ship.png"], options: { texture: true } }, { yes: true })).rejects.toMatchObject({
       body: {
         code: "failed",
         message: "Reference image was blank.",
       },
     });
+    expect(JSON.parse(readFileSync(file, "utf8")).receipts).toEqual({});
     cloud.cloudJobs.nextStatus = undefined;
     cloud.cloudJobs.nextMessage = undefined;
   }, 30_000);

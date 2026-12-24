@@ -2,11 +2,9 @@
 // Stored in `<OMG_HOME>/ohmygame-receipts.json` via `core/stored.ts` so a retry or restart after submission
 // polls the existing remote job instead of re-submitting and double-charging credits.
 import path from "node:path";
-import { readStored, writeStored } from "../../core/stored.ts";
+import { readStored, refuseUnreadable, writeStored } from "../../core/stored.ts";
 
 const RECEIPTS_FILE = "ohmygame-receipts.json";
-const MAX_RECEIPTS = 128;
-const RECEIPT_TTL_MS = 24 * 60 * 60_000;
 
 interface GenerationReceipt {
   key: string;
@@ -23,44 +21,28 @@ interface StoredReceipts {
   receipts: Record<string, GenerationReceipt>;
 }
 
-const EMPTY: StoredReceipts = { version: 1, receipts: {} };
-
+// Only unresolved jobs live here. Age or a busy project cannot prove that a
+// reservation was released, so never evict another job to make room.
 function readReceipts(home: string): StoredReceipts {
-  return readStored<StoredReceipts>(path.join(home, RECEIPTS_FILE), EMPTY, (doc) => {
-    if (doc.version !== 1 || !doc.receipts || typeof doc.receipts !== "object" || Array.isArray(doc.receipts)) {
-      return undefined;
-    }
-    const now = Date.now();
-    const cleaned: Record<string, GenerationReceipt> = {};
-    for (const [key, raw] of Object.entries(doc.receipts as Record<string, unknown>)) {
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+  const stored = readStored<StoredReceipts>(path.join(home, RECEIPTS_FILE), { version: 1, receipts: {} }, (doc) => {
+    if (doc.version !== 1 || !doc.receipts || typeof doc.receipts !== "object" || Array.isArray(doc.receipts)) return undefined;
+    for (const [key, raw] of Object.entries(doc.receipts)) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
       const value = raw as Partial<GenerationReceipt>;
       if (
-        (typeof value.remoteJobId === "string" || typeof value.idempotencyKey === "string") &&
-        typeof value.model === "string" &&
-        typeof value.createdAt === "number" &&
-        (value.kind === "3d" || value.kind === "video") &&
-        now - value.createdAt < RECEIPT_TTL_MS
-      ) {
-        cleaned[key] = {
-          key,
-          kind: value.kind,
-          ...(typeof value.remoteJobId === "string" ? { remoteJobId: value.remoteJobId } : {}),
-          ...(typeof value.idempotencyKey === "string" ? { idempotencyKey: value.idempotencyKey } : {}),
-          model: value.model,
-          createdAt: value.createdAt,
-        };
-      }
+        value.key !== key ||
+        (value.remoteJobId !== undefined && (typeof value.remoteJobId !== "string" || !value.remoteJobId)) ||
+        (value.idempotencyKey !== undefined && (typeof value.idempotencyKey !== "string" || !value.idempotencyKey)) ||
+        (!value.remoteJobId && (value.kind !== "3d" || !value.idempotencyKey)) ||
+        typeof value.model !== "string" ||
+        typeof value.createdAt !== "number" ||
+        (value.kind !== "3d" && value.kind !== "video")
+      ) return undefined;
     }
-    return { version: 1, receipts: cleaned };
-  }).value;
-}
-
-function writeReceipts(home: string, state: StoredReceipts): void {
-  const entries = Object.entries(state.receipts)
-    .sort(([, a], [, b]) => b.createdAt - a.createdAt)
-    .slice(0, MAX_RECEIPTS);
-  writeStored(path.join(home, RECEIPTS_FILE), { version: 1, receipts: Object.fromEntries(entries) }, 0o600);
+    return { ...doc, version: 1, receipts: doc.receipts as StoredReceipts["receipts"] };
+  });
+  refuseUnreadable(stored, RECEIPTS_FILE);
+  return stored.value;
 }
 
 export function findReceipt(home: string, key: string): GenerationReceipt | undefined {
@@ -70,12 +52,12 @@ export function findReceipt(home: string, key: string): GenerationReceipt | unde
 export function saveReceipt(home: string, receipt: GenerationReceipt): void {
   const state = readReceipts(home);
   state.receipts[receipt.key] = receipt;
-  writeReceipts(home, state);
+  writeStored(path.join(home, RECEIPTS_FILE), state, 0o600);
 }
 
-export function deleteReceipt(home: string, key: string): void {
+export function deleteReceipt(home: string, key: string, remoteJobId: string): void {
   const state = readReceipts(home);
-  if (!(key in state.receipts)) return;
+  if (state.receipts[key]?.remoteJobId !== remoteJobId) return;
   delete state.receipts[key];
-  writeReceipts(home, state);
+  writeStored(path.join(home, RECEIPTS_FILE), state, 0o600);
 }

@@ -286,15 +286,14 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     activeTelemetry.setAccount(account.user()?.id ?? null);
     account.onChange.push(({ user, previous, switched }) => {
       activeTelemetry.setAccount(user?.id ?? null);
-      events.publish("account.changed", { signedIn: Boolean(user), ...(user ? { user } : {}) });
-      if (!switched) return;
-      // Signed out or switched away from another account: forget the previous account's credentials, state, and catalog.
-      if (!user || previous) {
+      // Publish the old account's resets before clients start reading for the new identity.
+      if (switched && (!user || previous)) {
         accountState.forget();
         gateway.forget();
         relayCatalog.forget();
       }
-      if (user) {
+      events.publish("account.changed", { signedIn: Boolean(user), ...(user ? { user } : {}) });
+      if (switched && user) {
         void relayCatalog.refresh({ force: true }).catch(() => {});
       }
     });

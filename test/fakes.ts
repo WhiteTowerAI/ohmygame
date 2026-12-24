@@ -214,6 +214,7 @@ export interface FakeCloud {
       provider: string;
       modelId: string;
       idempotencyKey: string;
+      prompt?: string;
       images: { mediaType: string; data: string }[];
       targetPolycount?: number;
       texture?: boolean;
@@ -231,6 +232,22 @@ export interface FakeCloud {
   usage: { logs: { model: string; in: number; out: number; amount: number; at: string; keyName?: string }[] };
   close(): Promise<void>;
 }
+
+export const VOXA_MODEL: RelayModel = {
+  id: "cloud-voxa3d/textured",
+  name: "Voxa3D Textured",
+  vendor: "Voxa3D",
+  tags: ["3d", "free-daily"],
+  modalities: { input: ["text", "image"], output: ["3d"] },
+  endpoints: ["cloud_3d"],
+  capabilities: { max_reference_images: 1 },
+  billing_type: "free_daily_credits",
+  routable: true,
+  health: "operational",
+  entitled: true,
+  active_multiplier: 0,
+  upgrade_plans: [],
+};
 
 /** The default relay models matching the pinned `/api/v1/me/catalog` contract. */
 export const RELAY_MODELS: RelayModel[] = [
@@ -800,17 +817,15 @@ export async function fakeCloud(): Promise<FakeCloud> {
         pbr?: boolean;
         prompt?: unknown;
       };
-      if (parsed.prompt !== undefined) {
-        return json(400, { error: "validation_failed", message: "prompt is not accepted on /api/v1/cloud/jobs" });
-      }
+      const voxa = parsed.provider === "cloud-voxa3d";
       if (
-        !parsed.provider ||
-        !parsed.modelId ||
-        !Array.isArray(parsed.images) ||
-        !parsed.images.length ||
-        parsed.images.some((img) => img.mediaType !== "image/png" && img.mediaType !== "image/jpeg")
+        !parsed.provider || !parsed.modelId ||
+        (parsed.prompt !== undefined && (!voxa || typeof parsed.prompt !== "string" || !parsed.prompt.trim())) ||
+        (!parsed.prompt && !parsed.images?.length) ||
+        (parsed.images !== undefined && (!Array.isArray(parsed.images) || !parsed.images.length || parsed.images.length > (voxa ? 1 : 5) ||
+          parsed.images.some((img) => img.mediaType !== "image/png" && img.mediaType !== "image/jpeg")))
       ) {
-        return json(400, { error: "validation_failed", message: "provider, modelId, and PNG/JPEG images are required" });
+        return json(400, { error: "validation_failed", message: "Invalid 3D model input" });
       }
       const known = fake.cloudJobs.created.find((job) => job.idempotencyKey === idem);
       if (known) return json(200, { data: { id: known.id, provider: known.provider, modelId: known.modelId, status: "queued", pollAfterMs: 50 } });
@@ -820,7 +835,8 @@ export async function fakeCloud(): Promise<FakeCloud> {
         provider: parsed.provider,
         modelId: parsed.modelId,
         idempotencyKey: idem,
-        images: parsed.images,
+        images: parsed.images ?? [],
+        ...(typeof parsed.prompt === "string" ? { prompt: parsed.prompt } : {}),
         ...(parsed.targetPolycount !== undefined ? { targetPolycount: parsed.targetPolycount } : {}),
         ...(parsed.texture !== undefined ? { texture: parsed.texture } : {}),
         ...(parsed.pbr !== undefined ? { pbr: parsed.pbr } : {}),

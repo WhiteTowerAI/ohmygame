@@ -123,7 +123,28 @@ function extractRequestedModel(pathname: string, body: Buffer | undefined): stri
       return geminiMatch[1];
     }
   }
-  if (!body || !body.length || body.length > 1024 * 1024) return undefined;
+  if (!body?.length) return undefined;
+  if (body.length > 1024 * 1024) {
+    // Large multimodal requests can put the model after the attachments. Walk the
+    // buffered JSON once, skipping strings and nested keys without decoding the media.
+    let depth = 0;
+    let quoted = false;
+    for (let i = 0; i < body.length; i++) {
+      const char = String.fromCharCode(body[i]!);
+      if (quoted) {
+        if (char === "\\") i++;
+        else if (char === '"') quoted = false;
+      } else if (char === '"') {
+        if (depth === 1 && body.toString("utf8", i, i + 7) === '"model"') {
+          const match = /^"model"\s*:\s*"([^"\\]+)"/.exec(body.toString("utf8", i, i + 512));
+          if (match) return match[1]!.trim() || undefined;
+        }
+        quoted = true;
+      } else if (char === "{" || char === "[") depth++;
+      else if (char === "}" || char === "]") depth--;
+    }
+    return undefined;
+  }
   try {
     const parsed = JSON.parse(body.toString("utf8")) as { model?: unknown };
     return typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : undefined;
@@ -266,7 +287,15 @@ export class Gateway {
         message: "The request is too large.",
       });
     }
-    const requestedModel = extractRequestedModel(url.pathname, body);
+    const sessionChanged = () => sendGatewayError(response, 401, {
+      type: "authentication_error",
+      code: "authentication_required",
+      message: "Your OhMyGame account session changed. Retry the request.",
+    });
+    const refreshSuspension = () => {
+      this.#onReactiveCatalogRefresh?.();
+      void this.#accountState?.getBilling({ fresh: true, notifyCatalogStale: false }).catch(() => {});
+    };
     const aborted = new AbortController();
     response.on("close", () => response.writableFinished || aborted.abort());
 
@@ -298,41 +327,33 @@ export class Gateway {
     };
 
     let upstream: Response;
+    let requestedModel: string | undefined;
     try {
-      if (!isCurrent()) {
-        return sendGatewayError(response, 401, {
-          type: "authentication_error",
-          code: "authentication_required",
-          message: "Your OhMyGame account session changed. Retry the request.",
-        });
-      }
+      if (!isCurrent()) return sessionChanged();
       const first = await this.#credentials.get(aborted.signal);
-      if (!isCurrent()) {
-        return sendGatewayError(response, 401, {
-          type: "authentication_error",
-          code: "authentication_required",
-          message: "Your OhMyGame account session changed. Retry the request.",
-        });
-      }
+      if (!isCurrent()) return sessionChanged();
       upstream = await send(first, body);
       // Only rotate on 401 if the account identity and generation haven't changed mid-flight.
       if (upstream.status === 401 && isCurrent()) {
         await upstream.body?.cancel().catch(() => {});
+        if (!isCurrent()) return sessionChanged();
         const rotated = await this.#credentials.get(aborted.signal, first.apiKey);
-        if (!isCurrent()) {
-          return sendGatewayError(response, 401, {
-            type: "authentication_error",
-            code: "authentication_required",
-            message: "Your OhMyGame account session changed. Retry the request.",
-          });
-        }
+        if (!isCurrent()) return sessionChanged();
         upstream = await send(rotated, body);
       }
+      if (!isCurrent()) {
+        await upstream.body?.cancel().catch(() => {});
+        return sessionChanged();
+      }
+      if (!upstream.ok) requestedModel = extractRequestedModel(url.pathname, body);
     } catch (cause) {
       if (aborted.signal.aborted) return;
+      if (!isCurrent()) return sessionChanged();
+      requestedModel = extractRequestedModel(url.pathname, body);
       if (cause instanceof EngineError) {
         const status = cause.code === "auth_required" ? 401 : cause.reason === "account_suspended" ? 403 : cause.reason === "rate_limited" ? 429 : 503;
         const code = cause.reason ?? (cause.code === "auth_required" ? "authentication_required" : "model_temporarily_unavailable");
+        if (code === "account_suspended") refreshSuspension();
         recentRelayErrors(this.#home).record({ status, code, model: requestedModel, message: cause.message });
         return sendGatewayError(response, status, {
           type: status === 401 ? "authentication_error" : status === 403 ? "permission_error" : status === 429 ? "rate_limit_error" : "api_error",
@@ -354,6 +375,7 @@ export class Gateway {
     const trace = correlationHeaders(upstream.headers);
     if (upstream.status === 401) {
       const text = await upstream.text().catch(() => "");
+      if (!isCurrent()) return sessionChanged();
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
@@ -375,6 +397,7 @@ export class Gateway {
 
     if (upstream.status === 402 || upstream.status === 403 || upstream.status === 404 || upstream.status === 429 || upstream.status === 503) {
       const text = await upstream.text().catch(() => "");
+      if (!isCurrent()) return sessionChanged();
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
@@ -387,6 +410,7 @@ export class Gateway {
       const code = mapped.reason ?? fields.code;
 
       // Trigger reactive state refreshes for actionable relay rejections.
+      if (code === "account_suspended") refreshSuspension();
       if (
         code === "subscription_model_unavailable" ||
         code === "subscription_required" ||

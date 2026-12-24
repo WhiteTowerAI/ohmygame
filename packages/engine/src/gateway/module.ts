@@ -29,6 +29,9 @@ function describeBilling(billing: AccountBilling, quotas: AccountQuotas | undefi
     ...(promotionalUsd > 0 ? [`${money(promotionalUsd)} promotional credit`] : []),
     ...(creditUsd > 0 ? [`${money(creditUsd)} credit`] : []),
   ];
+  if (billing.fulfillment?.state === "failed") {
+    return "Subscription sync failed. Check payment with `omg account reconcile` before trying another checkout.";
+  }
   if (current) {
     const parts = [current.plan_name];
     if (included) parts.push(`${money(included.remainingUsd)} of ${money(included.totalUsd)} left`);
@@ -268,11 +271,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
         });
         await relayCatalog.refresh({ force: true, signal: context.signal }).catch(() => {});
         const quotas = await accountState.getQuotas({ fresh: true, signal: context.signal }).catch(() => accountState.cachedQuotas());
-        const dashboardUrl = cloud.accountUrl();
-        return {
-          text: describeBilling(billing, quotas, dashboardUrl),
-          data: { billing, ...(quotas ? { quotas } : {}), dashboardUrl },
-        };
+        return subscriptionPayload(billing, quotas);
       },
     }),
 
@@ -287,11 +286,7 @@ export function gatewayEntries(options: GatewayEntriesOptions): Entry[] {
       async run(_input, context) {
         const billing = await accountState.cancelChange(context.signal);
         const quotas = accountState.cachedQuotas();
-        const dashboardUrl = cloud.accountUrl();
-        return {
-          text: describeBilling(billing, quotas, dashboardUrl),
-          data: { billing, ...(quotas ? { quotas } : {}), dashboardUrl },
-        };
+        return subscriptionPayload(billing, quotas);
       },
     }),
 
