@@ -694,7 +694,7 @@ describe("projects", () => {
       writeFileSync(path.join(localRepo, "web-game/local-out/build/index.html"), "<h1>local-build-folder</h1>");
       process.env.OMG_EXAMPLES_URL = localRepo;
 
-      expect((await client(home).run("project_examples", {})).text).toBe("local-chess  Local Chess  Glass board\nlocal-out    Local Out    Custom build dir");
+      expect((await client(home).run("project_examples", {})).text).toBe("local-chess  Local Chess  Glass board\nlocal-out    Local Out  Custom build dir");
       const coverRes = await fetch(`${engine.url}/v1/example-cover?id=local-chess`, { headers: { authorization: `Bearer ${engine.token}` } });
       expect([coverRes.status, await coverRes.text()]).toEqual([200, "RIFFwebp"]);
       const playedLocal = (await client(home).run("example_play", { id: "local-chess" })).data as { url: string };
