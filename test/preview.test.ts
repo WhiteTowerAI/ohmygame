@@ -2155,8 +2155,15 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.evaluate(`window.__stopLate = window.startLateAudio()`);
-      // A machine's first recording with sound can take over 450 ms to start taking any: stop once its MP4 data lists a sound track.
-      await vi.waitFor(async () => expect(await page.evaluate(`new Blob(window.__chunks).text().then((data) => data.includes("soun"))`)).toBe(true), 15_000);
+      // A machine's first recording with sound can take over 450 ms before encoded audio reaches the muxer: wait until
+      // the recorded chunks decode with audible signal (container-agnostic across MP4 and WebM fallbacks).
+      await vi.waitFor(
+        async () => {
+          expect(await page.evaluate<number>("window.__chunks.length")).toBeGreaterThan(0);
+          expect(await decodeRecordedPeak()).toBeGreaterThan(0.1);
+        },
+        { timeout: 15_000, interval: 100 },
+      );
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
       await page.evaluate(`window.__stopLate && window.__stopLate()`);
