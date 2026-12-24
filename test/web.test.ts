@@ -3116,6 +3116,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const { matchesPluginQuery } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
     }>("../apps/web/src/pages/plugins.tsx");
+    const { classifyPluginIcon } = await loadTsx<{
+      classifyPluginIcon: (icon: string | undefined) => "full" | "inset" | "mark";
+    }>("../apps/web/src/plugin-tile.tsx");
 
     // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
     const full = new TextEncoder().encode("你好世界🎮");
@@ -3203,6 +3206,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Plugin icon framing distinguishes full-bleed tiles, inset rounded tiles, and transparent marks.
+    const svgUri = (body: string) => `data:image/svg+xml;base64,${Buffer.from(body).toString("base64")}`;
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#000"/></svg>'))).toBe("full");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="#5b6cff"/></svg>'))).toBe("inset");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><path d="M0 0h24v24z" fill="#478CBF"/></svg>'))).toBe("mark");
+    expect(classifyPluginIcon(undefined)).toBe("mark");
 
     // Assets panel pure helpers: sort parsing & persisted choices, stable tie-breakers, source classification, and time-range filtering.
     type AssetLike = { path: string; size: number; modifiedAt: string; origin?: "generated" | "uploaded" | "source" };
