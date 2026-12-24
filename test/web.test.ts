@@ -29,7 +29,7 @@ import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
@@ -2754,6 +2754,15 @@ test("canvas media sizing, prompt shortcuts, pinch zoom, download names, and LRU
   map = putCanvasView(map, "p\0b1", { x: 11, y: 20, zoom: 1 }, 2)!;
   map = putCanvasView(map, "p\0b3", { x: 50, y: 60, zoom: 1.5 }, 2)!;
   expect(Object.keys(map)).toEqual(["p\0b1", "p\0b3"]);
+});
+
+test("newDocumentPath names a canvas document as typed, and keeps the default names when nothing was typed", () => {
+  expect(newDocumentPath("战斗设计", false)).toBe("docs/战斗设计.md");
+  expect(newDocumentPath(" Combat Design.md ", false)).toBe("docs/Combat Design.md");
+  expect(newDocumentPath("docs/combat", false)).toBe("docs/combat.md");
+  expect(newDocumentPath("../..", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("  ", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("", true)).toBe("docs/design.md");
 });
 
 test("canvas remembered generation settings keep per-kind choices and filter incompatible models/params (#51)", () => {
