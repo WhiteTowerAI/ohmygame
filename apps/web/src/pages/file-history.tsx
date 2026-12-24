@@ -111,9 +111,9 @@ export function FileHistoryDialog({ project, onClose }: { project: Project; onCl
         </p>
         <div className="project-file-history-period">
           <span className="project-file-history-label">{t("fileHistory.period")}</span>
-          <SegmentedControl<Period> size="sm" label={t("fileHistory.period")} value={period} onChange={setPeriod} options={PERIODS.map((value) => ({ value, label: value === "custom" ? t("fileHistory.periodCustom") : periodLabel(value) }))} />
+          <SegmentedControl<Period> size="sm" label={t("fileHistory.period")} value={period} onChange={setPeriod} disabled={busy} options={PERIODS.map((value) => ({ value, label: value === "custom" ? t("fileHistory.periodCustom") : periodLabel(value) }))} />
         </div>
-        {period === "custom" ? <Input size="sm" type="date" aria-label={t("fileHistory.customDate")} value={date} max={localDate(Date.now())} onChange={(event) => event.target.value && setDate(event.target.value)} /> : null}
+        {period === "custom" ? <Input size="sm" type="date" aria-label={t("fileHistory.customDate")} value={date} max={localDate(Date.now())} disabled={busy} onChange={(event) => event.target.value && setDate(event.target.value)} /> : null}
         <div className={`project-file-history-summary${!shown ? " is-loading" : ""}${nothing ? " is-empty" : ""}`} aria-live="polite" aria-busy={!shown}>
           <div className="project-file-history-stats">
             <div className="project-file-history-stat">

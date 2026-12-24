@@ -318,12 +318,12 @@ function McpDialog({ server, onClose, onSaved }: { server?: McpServer; onClose: 
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
       size="md"
       title={server ? t("settings.mcp.editTitle", { name: server.name }) : t("settings.mcp.add")}
       footer={
         <>
-          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button disabled={busy} onClick={onClose}>{t("common.cancel")}</Button>
           <Button variant="primary" type="submit" form="mcp-server" disabled={busy}>
             {t("common.save")}
           </Button>
@@ -343,6 +343,7 @@ function McpDialog({ server, onClose, onSaved }: { server?: McpServer; onClose: 
           label={t("settings.mcp.way")}
           value={way}
           onChange={setWay}
+          disabled={busy}
           options={[
             { value: "url", label: t("settings.mcp.byUrl") },
             { value: "command", label: t("settings.mcp.byCommand") },
@@ -351,32 +352,32 @@ function McpDialog({ server, onClose, onSaved }: { server?: McpServer; onClose: 
         />
         {way !== "paste" && !server ? (
           <Field label={t("settings.mcp.name")} hint={t("settings.mcp.nameHint")}>
-            {(props) => <Input {...props} value={name} onChange={(event) => setName(event.target.value)} placeholder="files" spellCheck={false} />}
+            {(props) => <Input {...props} value={name} onChange={(event) => setName(event.target.value)} placeholder="files" spellCheck={false} disabled={busy} />}
           </Field>
         ) : null}
         {way === "url" ? (
           <>
             <Field label={t("settings.mcp.url")}>
-              {(props) => <Input {...props} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com/mcp" spellCheck={false} />}
+              {(props) => <Input {...props} value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com/mcp" spellCheck={false} disabled={busy} />}
             </Field>
             <Field label={t("settings.mcp.headers")} hint={server ? t("settings.mcp.keepHint") : t("settings.mcp.secretHint")}>
-              {(props) => <Textarea {...props} value={headers} onChange={(event) => setHeaders(event.target.value)} placeholder="Authorization: Bearer …" rows={3} spellCheck={false} />}
+              {(props) => <Textarea {...props} value={headers} onChange={(event) => setHeaders(event.target.value)} placeholder="Authorization: Bearer …" rows={3} spellCheck={false} disabled={busy} />}
             </Field>
           </>
         ) : null}
         {way === "command" ? (
           <>
             <Field label={t("settings.mcp.command")}>
-              {(props) => <Input {...props} value={command} onChange={(event) => setCommand(event.target.value)} placeholder="npx -y @modelcontextprotocol/server-filesystem ." spellCheck={false} />}
+              {(props) => <Input {...props} value={command} onChange={(event) => setCommand(event.target.value)} placeholder="npx -y @modelcontextprotocol/server-filesystem ." spellCheck={false} disabled={busy} />}
             </Field>
             <Field label={t("settings.mcp.env")} hint={server ? t("settings.mcp.keepHint") : t("settings.mcp.secretHint")}>
-              {(props) => <Textarea {...props} value={env} onChange={(event) => setEnv(event.target.value)} placeholder="API_KEY=…" rows={3} spellCheck={false} />}
+              {(props) => <Textarea {...props} value={env} onChange={(event) => setEnv(event.target.value)} placeholder="API_KEY=…" rows={3} spellCheck={false} disabled={busy} />}
             </Field>
           </>
         ) : null}
         {way === "paste" ? (
           <Field label={t("settings.mcp.json")} hint={t("settings.mcp.pasteHint")}>
-            {(props) => <Textarea {...props} value={pasted} onChange={(event) => setPasted(event.target.value)} placeholder={'{ "mcpServers": { "files": { "command": "npx", "args": ["-y", "…"] } } }'} rows={8} spellCheck={false} />}
+            {(props) => <Textarea {...props} value={pasted} onChange={(event) => setPasted(event.target.value)} placeholder={'{ "mcpServers": { "files": { "command": "npx", "args": ["-y", "…"] } } }'} rows={8} spellCheck={false} disabled={busy} />}
           </Field>
         ) : null}
       </form>
