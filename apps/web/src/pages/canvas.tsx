@@ -2512,6 +2512,10 @@ function CanvasDocumentPicker({ paths, main, onClose, onPick, onCreate }: { path
   const [query, setQuery] = useState("");
   const term = query.trim().toLocaleLowerCase();
   const shown = term ? paths.filter((item) => item.toLocaleLowerCase().includes(term)) : paths;
+  const targetName = term ? newDocumentPath(query, false).slice("docs/".length) : undefined;
+  const createLabel = targetName && targetName !== "untitled.md"
+    ? t("designDoc.newNamedDocument", { name: targetName.length > 28 ? `${targetName.slice(0, 25)}…` : targetName })
+    : t("designDoc.newDocument");
   return (
     <Dialog
       open
@@ -2522,7 +2526,7 @@ function CanvasDocumentPicker({ paths, main, onClose, onPick, onCreate }: { path
         <>
           <Button onClick={onClose}>{t("common.cancel")}</Button>
           <Button variant="primary" icon={<Plus size="sm" />} onClick={() => onCreate(query)}>
-            {t("designDoc.newDocument")}
+            {createLabel}
           </Button>
         </>
       }

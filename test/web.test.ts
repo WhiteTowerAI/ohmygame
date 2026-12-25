@@ -2760,6 +2760,13 @@ test("newDocumentPath names a canvas document as typed, and keeps the default na
   expect(newDocumentPath("战斗设计", false)).toBe("docs/战斗设计.md");
   expect(newDocumentPath(" Combat Design.md ", false)).toBe("docs/Combat Design.md");
   expect(newDocumentPath("docs/combat", false)).toBe("docs/combat.md");
+  expect(newDocumentPath("docs\\Combat.md", false)).toBe("docs/Combat.md");
+  expect(newDocumentPath("combat.markdown", false)).toBe("docs/combat.md");
+  expect(newDocumentPath(".markdown", false)).toBe("docs/untitled.md");
+  expect(newDocumentPath("COM0", false)).toBe("docs/_COM0.md");
+  expect(newDocumentPath("LPT0", false)).toBe("docs/_LPT0.md");
+  expect(newDocumentPath("CONIN$", false)).toBe("docs/_CONIN$.md");
+  expect(newDocumentPath("CONOUT$", false)).toBe("docs/_CONOUT$.md");
   expect(newDocumentPath("../..", false)).toBe("docs/untitled.md");
   expect(newDocumentPath("  ", false)).toBe("docs/untitled.md");
   expect(newDocumentPath("", true)).toBe("docs/design.md");
