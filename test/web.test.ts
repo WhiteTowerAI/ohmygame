@@ -1793,8 +1793,16 @@ import { createElement as h, useRef } from ${JSON.stringify(reactPath)};
 import { createRoot } from ${JSON.stringify(reactDomClientPath)};
 import { PublishDialog } from ${JSON.stringify(sharePath)};
 import { useUser } from ${JSON.stringify(accountPath)};
-import { projectClient } from ${JSON.stringify(enginePath)};
+import { engine, projectClient } from ${JSON.stringify(enginePath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+// A focus during an in-flight account refresh shares the same request.
+const run = engine.run.bind(engine);
+engine.run = (entry, ...args) => {
+  const result = run(entry, ...args);
+  if (entry === "account_whoami") window.whoami = result;
+  return result;
+};
 
 function Harness() {
   const user = useUser();
@@ -1916,10 +1924,12 @@ void initLanguage().then(() => {
       // Edit both fields, then trigger repeated window focus events (previously wiped both fields back to share.json).
       await nameInput.fill("Fly v2");
       await descInput.fill("Brand new description");
-      const whoamiBeforeFocus = whoamiCalls;
-      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-      await page.waitForFunction(() => true);
-      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeFocus);
+      const refocus = async () => {
+        const before = whoamiCalls;
+        await page.evaluate('window.dispatchEvent(new Event("focus")); window.whoami');
+        expect(whoamiCalls).toBeGreaterThan(before);
+      };
+      await refocus();
       // Unchanged account_whoami payload must not churn the user object reference or re-run share preview.
       expect(await page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("1");
       expect(previewCalls).toBe(1);
@@ -1928,9 +1938,7 @@ void initLanguage().then(() => {
 
       // Even a genuine user profile change (display name updated) must still keep the user's draft intact.
       currentUserName = "Alice Renamed";
-      const whoamiBeforeRenameFocus = whoamiCalls;
-      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeRenameFocus);
+      await refocus();
       await expect.poll(() => page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("2");
       expect(previewCalls).toBe(1);
       expect(await nameInput.inputValue()).toBe("Fly v2");
@@ -2167,14 +2175,22 @@ import { ToastProvider } from ${JSON.stringify(uiPath)};
 import { projectClient } from ${JSON.stringify(enginePath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
 
+const pluginClient = projectClient("/tmp/strict-plugin");
+window.modelSignals = [];
+const modelClient = {
+  run(name, input, options) {
+    window.modelSignals.push(options.signal);
+    return pluginClient.run(name, input, options);
+  },
+};
+
 function StrictProbe() {
   const [mountCount, setMountCount] = useState(0);
   const [skillActive, setSkillActive] = useState(true);
-  const pluginClient = projectClient("/tmp/strict-plugin");
   const skillClient = projectClient("/tmp/strict-skill");
   const pluginState = useProjectPlugin(pluginClient, "/tmp/strict-plugin", "demo-plugin");
   const skillState = useProjectSkill(skillClient, "/tmp/strict-skill", skillActive);
-  const { models, load } = useAgentModels(pluginClient);
+  const { models, load } = useAgentModels(modelClient);
 
   useEffect(() => {
     setMountCount((n) => n + 1);
@@ -2264,7 +2280,6 @@ void initLanguage().then(() => {
     let pluginCalls = 0;
     let skillCalls = 0;
     let deviceCalls = 0;
-    let chatModelsCalls = 0;
     let releaseFirstFiles!: () => void;
     const firstFilesGate = new Promise<void>((resolve) => (releaseFirstFiles = resolve));
     let releaseSlowSkill!: () => void;
@@ -2374,7 +2389,6 @@ void initLanguage().then(() => {
           });
         }
         if (entryName === "chat_models") {
-          chatModelsCalls++;
           return ok({ models: [{ id: "gpt-5", title: "GPT-5", default: true }] });
         }
         if (entryName === "playtest_list") return ok({ playtests: [] });
@@ -2446,8 +2460,9 @@ void initLanguage().then(() => {
       await page.waitForTimeout(50);
       expect(await page.getByTestId("probe-skill").textContent()).toBe("null");
 
-      // `useAgentModels` recovers cleanly when StrictMode cleanup aborts the initial request on mount.
-      await expect.poll(() => chatModelsCalls).toBeGreaterThanOrEqual(2);
+      // StrictMode aborts the first load before it necessarily reaches Playwright's route.
+      // Observe both attempts at the client and verify that the replay renders its response.
+      expect(await page.evaluate("modelSignals.map(signal => signal.aborted)")).toEqual([true, false]);
       await expect.poll(() => page.getByTestId("probe-models").textContent()).toBe("gpt-5");
       expect(pageErrors).toEqual([]);
     } finally {
