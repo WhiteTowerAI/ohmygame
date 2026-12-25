@@ -23,6 +23,7 @@ import { latestShot, ProjectRegistry } from "../packages/engine/src/project/regi
 import { CanvasWatch } from "../packages/engine/src/canvas/module.ts";
 import { ProjectWatch, RootWatchRegistry } from "../packages/engine/src/project/watch.ts";
 import { gitChanges, gitDiff } from "../packages/engine/src/project/git.ts";
+import { GAME_IFRAME_SANDBOX } from "../apps/web/src/game-frame.ts";
 import { fakeExamples, linkIfAllowed } from "./fakes.ts";
 
 let home: string;
@@ -2482,6 +2483,78 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
         body: { code: "invalid_input", message: expect.stringContaining(".ohmygame/playtest") },
       });
       expect(readdirSync(outsidePlaytest)).toEqual([]);
+    }
+  }, 60_000);
+
+  test("preview bridge transfers focus from a parent textarea into the game iframe even when mousedown calls preventDefault (#2079)", async () => {
+    const focusGame = path.join(home, "focus-game");
+    mkdirSync(focusGame, { recursive: true });
+    writeFileSync(path.join(focusGame, "ohmygame.json"), "{}");
+    writeFileSync(
+      path.join(focusGame, "index.html"),
+      `<!doctype html><html><head><title>Focus</title></head><body style="margin:0">
+        <canvas id="c" width="300" height="200" style="display:block;background:#222"></canvas>
+        <input id="in" type="text" />
+        <script>
+          window.__keys = [];
+          window.addEventListener("keydown", (e) => window.__keys.push(e.key));
+          document.addEventListener("mousedown", (e) => {
+            if (e.target instanceof Element && e.target.closest("input, textarea, button")) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }, true);
+        </script>
+      </body></html>`,
+    );
+    const previewUrl = (await client(focusGame).run("preview", {})).text;
+    const hostServer = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html><html><body>
+        <textarea id="chat"></textarea>
+        <iframe id="game" src="${previewUrl}" width="320" height="260" sandbox="${GAME_IFRAME_SANDBOX}" referrerPolicy="origin"></iframe>
+        <script>
+          window.__picked = [];
+          window.addEventListener("message", (e) => {
+            if (e.data && e.data.ohmygame === "picked") window.__picked.push(e.data.pick);
+          });
+        </script>
+      </body></html>`);
+    });
+    await new Promise<void>((resolve) => hostServer.listen(0, "127.0.0.1", () => resolve()));
+    const hostPort = (hostServer.address() as { port: number }).port;
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${hostPort}/`);
+      const frame = page.frameLocator("#game");
+      await frame.locator("#c").waitFor();
+
+      // Typing in the host chat textarea works; clicking the game canvas transfers focus despite mousedown.preventDefault().
+      await page.locator("#chat").click();
+      await page.keyboard.type("a");
+      await frame.locator("#c").click();
+      await page.keyboard.type("wasd ");
+      expect(await page.locator("#chat").inputValue()).toBe("a");
+      expect(await page.frames()[1]!.evaluate("window.__keys")).toEqual(["w", "a", "s", "d", " "]);
+      expect(await page.frames()[1]!.evaluate("document.hasFocus()")).toBe(true);
+
+      // Clicking back to chat and clicking an in-game <input> both work normally.
+      await page.locator("#chat").click();
+      await page.keyboard.type("b");
+      expect(await page.locator("#chat").inputValue()).toBe("ab");
+      await frame.locator("#in").click();
+      await page.keyboard.type("hi");
+      expect(await frame.locator("#in").inputValue()).toBe("hi");
+
+      // Element picking mode must not steal focus away from the host page.
+      await page.locator("#chat").click();
+      await page.evaluate(`document.getElementById("game").contentWindow.postMessage({ ohmygame: "pick", active: true }, ${JSON.stringify(new URL(previewUrl).origin)})`);
+      await frame.locator("#c").click();
+      await page.waitForFunction("window.__picked.length === 1");
+      expect(await page.evaluate("document.activeElement?.id")).toBe("chat");
+    } finally {
+      await closeBrowser(browser);
+      await new Promise<void>((resolve) => hostServer.close(() => resolve()));
     }
   }, 60_000);
 });
