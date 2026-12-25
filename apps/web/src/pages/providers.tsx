@@ -928,6 +928,7 @@ interface PluginRow {
   update?: string;
   icon?: string;
   builtIn?: true;
+  disabled?: true;
   keys: Record<string, boolean>;
   keyNotes: Record<string, Words>;
   keyTitles?: Record<string, Words>;
@@ -1529,38 +1530,71 @@ function ProviderDetail({ id }: { id: string }) {
       </Group>
       {from ? (
         <Group title={t("settings.providerPlugin")}>
-          <Row
-            icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
-            title={pluginTitle(from)}
-            description={[`v${from.version}`, ...(isOfficialPluginRow(from) ? [t("settings.providerBuiltIn")] : [])].join(" · ")}
-            onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
-          >
-            {local && from.update && !from.builtIn ? (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={updatingPlugin}
-                icon={updatingPlugin ? <Spinner size={12} /> : undefined}
-                onClick={async (event) => {
-                  event.stopPropagation();
-                  setUpdatingPlugin(true);
-                  setFailed(undefined);
-                  try {
-                    if ((await runPluginUpdate(from, confirm)) === "updated") await load();
-                  } catch (cause) {
-                    setFailed(failure(cause));
-                  } finally {
-                    setUpdatingPlugin(false);
-                  }
-                }}
+          {(() => {
+            const pluginHasKey = Object.values(from.keys).some(Boolean);
+            const pluginInactive = Boolean(from.disabled || (from.builtIn && pluginHasKey));
+            return (
+              <Row
+                icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
+                title={pluginTitle(from)}
+                description={[
+                  `v${from.version}`,
+                  ...(isOfficialPluginRow(from) ? [t("settings.providerBuiltIn")] : []),
+                  ...(pluginInactive ? [t("plugins.disabled")] : []),
+                ].join(" · ")}
+                onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}
               >
-                {t("plugins.updateTo", { version: from.update })}
-              </Button>
-            ) : null}
-            <IconButton size="sm" tooltip={false} label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
-              <ChevronRight size="md" />
-            </IconButton>
-          </Row>
+                {local && pluginInactive ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={updatingPlugin}
+                    icon={updatingPlugin ? <Spinner size={12} /> : undefined}
+                    onClick={async (event) => {
+                      event.stopPropagation();
+                      setUpdatingPlugin(true);
+                      setFailed(undefined);
+                      try {
+                        await engine.run("provider_enable", { provider: provider.id, enabled: true });
+                        await load();
+                      } catch (cause) {
+                        setFailed(failure(cause));
+                      } finally {
+                        setUpdatingPlugin(false);
+                      }
+                    }}
+                  >
+                    {t("plugins.reEnable")}
+                  </Button>
+                ) : null}
+                {local && from.update && !from.builtIn ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={updatingPlugin}
+                    icon={updatingPlugin ? <Spinner size={12} /> : undefined}
+                    onClick={async (event) => {
+                      event.stopPropagation();
+                      setUpdatingPlugin(true);
+                      setFailed(undefined);
+                      try {
+                        if ((await runPluginUpdate(from, confirm)) === "updated") await load();
+                      } catch (cause) {
+                        setFailed(failure(cause));
+                      } finally {
+                        setUpdatingPlugin(false);
+                      }
+                    }}
+                  >
+                    {t("plugins.updateTo", { version: from.update })}
+                  </Button>
+                ) : null}
+                <IconButton size="sm" tooltip={false} label={t("settings.providerOpenPlugin")} onClick={() => navigate(`/plugins/${encodeURIComponent(from.name)}`)}>
+                  <ChevronRight size="md" />
+                </IconButton>
+              </Row>
+            );
+          })()}
         </Group>
       ) : null}
       {provider.custom && local ? (

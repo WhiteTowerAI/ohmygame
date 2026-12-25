@@ -112,6 +112,20 @@ interface Installed {
   runningProcesses?: number;
   /** Part of OhMyGame (an agent, a company's models): installed from the start, and nothing removes it. */
   builtIn?: true;
+  /** Shipped as an offline seed with this build of OhMyGame (remains true even after materialized on disk). */
+  seeded?: boolean;
+  /** Materialized on disk in `<home>/plugins/<name>` (false for dormant built-in seeds). */
+  materialized?: boolean;
+  /** Official OhMyGame plugin provenance (seed or `market:ohmygame/*`). */
+  official?: boolean;
+  /** Whether the plugin is currently enabled (orthogonal to materialized/seeded). */
+  enabled?: boolean;
+  /** Whether this plugin's `minAppVersion` is compatible with this OhMyGame release. */
+  compatible?: boolean;
+  /** Human-readable reason when `compatible` is false. */
+  incompatibilityReason?: string;
+  /** Whether this plugin declares executable code (`entries`), even when currently disabled or dormant. */
+  code?: boolean;
   /** What it makes for `omg gen`: a model service. */
   provides?: string[];
   /** The agents it adds to chats. */
@@ -202,11 +216,13 @@ interface Preview {
   source: string;
   replaces?: string;
   programs?: string[];
+  agents?: { id: string; title: string; command: string; args?: string[] }[];
   keyNotes: Record<string, Words>;
   keyHosts: Record<string, string[]>;
   uses?: Used[];
   code: boolean;
   templates?: { name: string; title: Words }[];
+  reviewId?: string;
 }
 
 /** One item on Discover: installed or not. */
@@ -215,10 +231,13 @@ type Listed = Facts & { name: string; title: string; icon?: string; description:
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const titleOf = pluginTitle;
 const needsKey = (plugin: Installed) => Object.values(plugin.keys).some((set) => !set);
+/** Whether a plugin belongs to the Built-in models & agents section (stays stable when configured/materialized). */
+const isBuiltInGroup = (plugin: Pick<Installed, "seeded" | "builtIn">) => Boolean(plugin.seeded ?? plugin.builtIn);
 /** Built-in providers stay quiet until the user configures them; non-built-in plugins surface missing keys proactively. */
-const needsSetup = (plugin: Installed) => !plugin.builtIn && needsKey(plugin);
+const needsSetup = (plugin: Installed) => !isBuiltInGroup(plugin) && needsKey(plugin);
 /** Built-in, bundled, or official OhMyGame market plugins don't need red third-party code warnings. */
-const isOfficial = (source: string | undefined, name: string, builtIn?: boolean) => Boolean(builtIn || !source || source === name || source.replace(/^market:/, "").startsWith("ohmygame/"));
+const isOfficial = (source: string | undefined, name: string, builtIn?: boolean, official?: boolean) =>
+  official !== undefined ? official : Boolean(builtIn || !source || source === name || source.replace(/^market:/, "").startsWith("ohmygame/"));
 
 /**
  * Creator-first Discover taxonomy: creative tools and engines lead ahead of publishing platforms, built-in AI models,
@@ -490,6 +509,10 @@ export function Plugins({ selected }: { selected?: string }) {
   const [updatingAll, setUpdatingAll] = useState(false);
   const [resizingDir, setResizingDir] = useState(false);
   const splitRef = useRef<HTMLDivElement>(null);
+  const listSeq = useRef(0);
+  const marketSeq = useRef(0);
+  const latestListRef = useRef<{ plugins: Installed[]; available?: Available[] } | undefined>(undefined);
+  const latestMarketRef = useRef<Indexed[]>(kept<Indexed[]>("plugins:market:items") ?? []);
   const narrow = useSyncExternalStore(subscribeSplitNarrow, () => typeof matchMedia === "function" && matchMedia(SPLIT_NARROW).matches);
   const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
@@ -530,24 +553,19 @@ export function Plugins({ selected }: { selected?: string }) {
   };
 
   const load = useCallback(async (refreshMarket = false) => {
-    try {
-      const fetchMarket = () =>
-        engine
-          .run("plugin_market", refreshMarket ? { refresh: true } : {})
-          .then((result) => ({ ok: true as const, data: result.data as { plugins?: Indexed[]; featured?: string[]; saved?: boolean } }))
-          .catch((cause: unknown) => ({ ok: false as const, error: failure(cause) }));
-      const [listed, catalog, marketResult] = refreshMarket
-        ? await (async () => {
-            const fresh = await fetchMarket();
-            const [list, cat] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog()]);
-            return [list, cat, fresh] as const;
-          })()
-        : await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog(), fetchMarket()]);
-      setEntries(keep("plugins:entries", new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry]))));
-      const data = listed.data as { plugins: Installed[]; available?: Available[] };
+    const myListSeq = ++listSeq.current;
+    const myMarketSeq = refreshMarket ? ++marketSeq.current : marketSeq.current;
+    const applyCombined = (data: { plugins: Installed[]; available?: Available[] }, marketPlugins: Indexed[]) => {
       const names = new Set(data.plugins.map((plugin) => plugin.name));
-      const marketPlugins = marketResult.ok ? (marketResult.data.plugins ?? []) : [];
       const indexed = marketPlugins.filter((plugin) => !names.has(plugin.name)).map(fromIndex);
+      setPlugins(keep("plugins", withOfficialAlternatives(data.plugins, marketPlugins)));
+      setAvailable(keep("plugins:available", [...(data.available ?? []), ...indexed]));
+    };
+    const applyMarketResult = (
+      marketResult: { ok: true; data: { plugins?: Indexed[]; featured?: string[]; saved?: boolean } } | { ok: false; error: string },
+    ) => {
+      const marketPlugins = marketResult.ok ? (marketResult.data.plugins ?? []) : [];
+      latestMarketRef.current = keep("plugins:market:items", marketPlugins);
       const stars: Record<string, number> = {};
       const repos: Record<string, string> = {};
       for (const item of marketPlugins) {
@@ -569,11 +587,43 @@ export function Plugins({ selected }: { selected?: string }) {
           repos,
         }),
       );
-      setPlugins(keep("plugins", withOfficialAlternatives(data.plugins, marketPlugins)));
-      setAvailable(keep("plugins:available", [...(data.available ?? []), ...indexed]));
-      setFailed(undefined);
+      if (latestListRef.current) applyCombined(latestListRef.current, marketPlugins);
+    };
+
+    try {
+      const fetchMarket = () =>
+        engine
+          .run("plugin_market", refreshMarket ? { refresh: true } : {})
+          .then((result) => ({ ok: true as const, data: result.data as { plugins?: Indexed[]; featured?: string[]; saved?: boolean } }))
+          .catch((cause: unknown) => ({ ok: false as const, error: failure(cause) }));
+      if (refreshMarket) {
+        const fresh = await fetchMarket();
+        if (marketSeq.current !== myMarketSeq) return;
+        const [listed, catalog] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog()]);
+        const data = listed.data as { plugins: Installed[]; available?: Available[] };
+        if (listSeq.current <= myListSeq) {
+          latestListRef.current = data;
+          setEntries(keep("plugins:entries", new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry]))));
+        }
+        applyMarketResult(fresh);
+        setFailed(undefined);
+      } else {
+        const passiveMarketSeq = ++marketSeq.current;
+        const marketPromise = fetchMarket();
+        const [listed, catalog] = await Promise.all([engine.run("plugin_list", { all: true }), engine.catalog()]);
+        if (listSeq.current !== myListSeq) return;
+        const data = listed.data as { plugins: Installed[]; available?: Available[] };
+        latestListRef.current = data;
+        setEntries(keep("plugins:entries", new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry]))));
+        // Paint local installed + seed plugins immediately without blocking on remote market network I/O.
+        applyCombined(data, latestMarketRef.current);
+        setFailed(undefined);
+        void marketPromise.then((marketResult) => {
+          if (marketSeq.current === passiveMarketSeq) applyMarketResult(marketResult);
+        });
+      }
     } catch (cause) {
-      setFailed(failure(cause));
+      if (listSeq.current === myListSeq) setFailed(failure(cause));
     }
   }, []);
 
@@ -590,10 +640,27 @@ export function Plugins({ selected }: { selected?: string }) {
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "plugin.changed") void load();
-        else if (event.type === "plugin.event" && (event.data as { event?: string })?.event === "process.changed") void load();
+        if (event.type === "plugin.changed" || (event.type === "plugin.event" && (event.data as { event?: string })?.event === "process.changed")) {
+          const seq = ++listSeq.current;
+          void Promise.all([engine.run("plugin_list", { all: true }), engine.catalog()])
+            .then(([listed, catalog]) => {
+              if (listSeq.current !== seq) return;
+              const data = listed.data as { plugins: Installed[]; available?: Available[] };
+              latestListRef.current = data;
+              setEntries(keep("plugins:entries", new Map((catalog.entries as Entry[]).map((entry) => [entry.name, entry]))));
+              const names = new Set(data.plugins.map((plugin) => plugin.name));
+              const marketPlugins = latestMarketRef.current;
+              const indexed = marketPlugins.filter((plugin) => !names.has(plugin.name)).map(fromIndex);
+              setPlugins(keep("plugins", withOfficialAlternatives(data.plugins, marketPlugins)));
+              setAvailable(keep("plugins:available", [...(data.available ?? []), ...indexed]));
+              setFailed(undefined);
+            })
+            .catch((cause) => {
+              if (listSeq.current === seq) setFailed(failure(cause));
+            });
+        }
       }),
-    [load],
+    [],
   );
 
   // Deep link `/plugins/<name>` selects the plugin directly inside Installed's 2-pane split.
@@ -643,8 +710,8 @@ export function Plugins({ selected }: { selected?: string }) {
   ]).sort((left, right) => {
     const leftStars = left.available?.stars ?? market.stars[left.name] ?? 0;
     const rightStars = right.available?.stars ?? market.stars[right.name] ?? 0;
-    const leftOfficial = isOfficial(left.available?.source ?? left.installed?.source, left.name, left.installed?.builtIn) ? 0 : 1;
-    const rightOfficial = isOfficial(right.available?.source ?? right.installed?.source, right.name, right.installed?.builtIn) ? 0 : 1;
+    const leftOfficial = isOfficial(left.available?.source ?? left.installed?.source, left.name, left.installed?.builtIn, left.installed?.official) ? 0 : 1;
+    const rightOfficial = isOfficial(right.available?.source ?? right.installed?.source, right.name, right.installed?.builtIn, right.installed?.official) ? 0 : 1;
     if (leftOfficial !== rightOfficial) return leftOfficial - rightOfficial;
     if (leftStars !== rightStars) return rightStars - leftStars;
     return left.title.localeCompare(right.title);
@@ -799,8 +866,8 @@ export function Plugins({ selected }: { selected?: string }) {
       .filter((plugin) => matches(plugin) || Boolean(plugin.officialAlternative && matches(plugin.officialAlternative)))
       .sort((left, right) => titleOf(left).localeCompare(titleOf(right)));
     const updateList = shown.filter((plugin) => plugin.update);
-    const addedList = shown.filter((plugin) => !plugin.update && !plugin.builtIn);
-    const builtInList = shown.filter((plugin) => !plugin.update && plugin.builtIn);
+    const addedList = shown.filter((plugin) => !plugin.update && !isBuiltInGroup(plugin));
+    const builtInList = shown.filter((plugin) => !plugin.update && isBuiltInGroup(plugin));
     const order = [...updateList, ...addedList, ...builtInList];
     return { shown, updateList, addedList, builtInList, order };
   })();
@@ -854,7 +921,7 @@ export function Plugins({ selected }: { selected?: string }) {
         return <span className="plugins-row-meta">{t("plugins.folderAndMarket", { local: inst.version, official: inst.officialAlternative.version })}</span>;
       }
       const source = plugin.available?.source ?? inst?.source ?? plugin.name;
-      const external = !isOfficial(source, plugin.name, inst?.builtIn);
+      const external = !isOfficial(source, plugin.name, inst?.builtIn, inst?.official);
       if (!external) return null;
       const owner = plugin.available?.repository?.split("/")[0] ?? (source.replace(/^market:/, "").includes("/") ? source.replace(/^market:/, "").split("/")[0] : undefined);
       const stars = plugin.available?.stars ?? market.stars[source.replace(/^market:/, "")] ?? market.stars[plugin.name];
@@ -1015,7 +1082,8 @@ export function Plugins({ selected }: { selected?: string }) {
     if (!shown.length) return <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />;
 
     const open = (selected ? shown.find((plugin) => plugin.name === selected) : undefined) ?? (narrow ? undefined : order[0]);
-    const showBuiltIns = Boolean(words) || (builtInExpanded ?? (addedList.length === 0 && updateList.length === 0));
+    const openInBuiltIn = Boolean(open && builtInList.some((plugin) => plugin.name === open.name));
+    const showBuiltIns = Boolean(words) || (builtInExpanded ?? (openInBuiltIn || (addedList.length === 0 && updateList.length === 0)));
 
     const renderInstalledRow = (plugin: Installed) => {
       const busy = updatingPlugin === plugin.name || (updatingAll && Boolean(plugin.update));
@@ -1071,7 +1139,7 @@ export function Plugins({ selected }: { selected?: string }) {
       );
     };
 
-    const openHasRowSwitch = Boolean(open && local && !open.builtIn && !open.update);
+    const openHasRowSwitch = Boolean(open && local && !open.builtIn && !open.update && (!openInBuiltIn || showBuiltIns));
 
     return (
       <div
@@ -1792,12 +1860,13 @@ export function PluginProcessesSection({ plugin, local }: { plugin: string; loca
 export const keyNote = (plugin: { keyNotes: Record<string, Words>; keyHosts?: Record<string, string[]> }, key: string) =>
   [plugin.keyNotes[key] ? wordsIn(plugin.keyNotes[key]) : "", plugin.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: plugin.keyHosts[key].join(", ") }) : ""].filter(Boolean).join(" · ");
 
-/** What a plugin asks for: code, AI, local programs, catalog calls, and network. */
-export function AsksList({ code, programs, uses, ai = false, official = false, compact = false }: { code: boolean; programs: string[]; uses: string[]; ai?: boolean; official?: boolean; compact?: boolean }) {
+/** What a plugin asks for: code, AI, local programs, agents, catalog calls, and network. */
+export function AsksList({ code, programs, agents = [], uses, ai = false, official = false, compact = false }: { code: boolean; programs: string[]; agents?: string[]; uses: string[]; ai?: boolean; official?: boolean; compact?: boolean }) {
   const rows = [
     ...(code ? [{ key: "native", icon: official ? <Code size={14} /> : <TriangleAlert size={14} />, label: t("plugins.capNative"), danger: !official }] : []),
     ...(ai ? [{ key: "ai", icon: <Sparkles size={14} />, label: t("plugins.capAi") }] : []),
     ...(programs.length ? [{ key: "processes", icon: <Terminal size={14} />, label: t("plugins.capProcesses"), items: programs }] : []),
+    ...(agents.length ? [{ key: "agents", icon: <Terminal size={14} />, label: t("plugins.capAgents"), items: agents }] : []),
     ...(uses.length ? [{ key: "uses", icon: <Code size={14} />, label: t("plugins.capUses"), items: uses }] : []),
     ...(code ? [{ key: "network", icon: <Globe2 size={14} />, label: t("plugins.capNetwork") }] : []),
   ];
@@ -2040,7 +2109,21 @@ function PluginPage({
   ) : null;
 
   const [updating, setUpdating] = useState(false);
+  const [activating, setActivating] = useState(false);
   const [notice, setNotice] = useState<string>();
+  const dormantWithKey = Boolean(plugin.builtIn && !plugin.agents?.length && Object.values(plugin.keys).some(Boolean));
+  const activateDormant = async () => {
+    setActivating(true);
+    setFailed(undefined);
+    try {
+      await engine.run("plugin_add", { source: plugin.name }, { yes: true });
+      await onChanged();
+    } catch (cause) {
+      setFailed(failure(cause));
+    } finally {
+      setActivating(false);
+    }
+  };
   useEffect(() => {
     setNotice(undefined);
   }, [plugin.name, plugin.version]);
@@ -2092,7 +2175,7 @@ function PluginPage({
         confirmLabel: t("plugins.update"),
       });
       if (!ok) return;
-      await engine.run("plugin_add", { source: plugin.source }, { yes: true });
+      await engine.run("plugin_add", { source: plugin.source, ...(next.reviewId ? { reviewId: next.reviewId } : {}) }, { yes: true });
       await onChanged();
     } catch (cause) {
       setFailed(failure(cause));
@@ -2143,7 +2226,7 @@ function PluginPage({
             {t("plugins.openFolder")}
           </Button>
           <Button size="sm" variant="ghost" className="plugin-rail-danger" icon={<Trash2 size="sm" />} onClick={() => setRemoving(true)}>
-            {t("plugins.remove")}
+            {t(plugin.seeded ? "plugins.resetToBuiltIn" : "plugins.remove")}
           </Button>
         </>
       ) : null}
@@ -2187,6 +2270,19 @@ function PluginPage({
           action={
             local && !plugin.builtIn ? (
               <Button size="sm" variant="secondary" disabled={toggling} onClick={() => void onToggle(true)}>
+                {t("plugins.reEnable")}
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
+      {dormantWithKey ? (
+        <Alert
+          tone="info"
+          title={t("plugins.disabledNotice")}
+          action={
+            local ? (
+              <Button size="sm" variant="secondary" disabled={activating} icon={activating ? <Spinner size={12} /> : undefined} onClick={() => void activateDormant()}>
                 {t("plugins.reEnable")}
               </Button>
             ) : undefined
@@ -2258,7 +2354,17 @@ function PluginPage({
               facts={{ ...plugin, keys: keys.length }}
               version={plugin.version}
               stars={stars}
-              asks={<AsksList compact code={plugin.entries.length > 0} programs={plugin.programs ?? []} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} official={isOfficial(plugin.source, plugin.name, plugin.builtIn)} />}
+              asks={
+                <AsksList
+                  compact
+                  code={plugin.code ?? plugin.entries.length > 0}
+                  programs={plugin.programs ?? []}
+                  agents={plugin.agents ?? []}
+                  uses={usedCommands(plugin.uses)}
+                  ai={usesAi(plugin.uses)}
+                  official={isOfficial(plugin.source, plugin.name, plugin.builtIn, plugin.official)}
+                />
+              }
               actions={railActions}
             />
           </div>
@@ -2284,6 +2390,7 @@ function PluginPage({
       {removing ? (
         <UninstallPluginDialog
           plugin={{ name: plugin.name, title: titleOf(plugin) }}
+          seeded={Boolean(plugin.seeded)}
           onClose={() => setRemoving(false)}
           onRemoved={async () => {
             setRemoving(false);
@@ -2444,6 +2551,8 @@ function previewMatchesAvailable(preview: Preview | undefined, shown: Available)
   if (preview.code && shown.code === false) return false;
   const shownPrograms = new Set(shown.programs.map((program) => program.name));
   if ((preview.programs ?? []).some((program) => !shownPrograms.has(program))) return false;
+  const shownAgents = new Set(shown.agents ?? []);
+  if ((preview.agents ?? []).some((agent) => !shownAgents.has(agent.id))) return false;
   const shownUses = new Set((shown.uses ?? []).map((used) => used.name));
   if ((preview.uses ?? []).some((used) => !shownUses.has(used.name))) return false;
   for (const [key, hosts] of Object.entries(preview.keyHosts ?? {})) {
@@ -2498,7 +2607,7 @@ function AvailableDialog({
           setBusy(false);
           return;
         }
-        await engine.run("plugin_add", { source }, { yes: true });
+        await engine.run("plugin_add", { source, ...(preview?.reviewId ? { reviewId: preview.reviewId } : {}) }, { yes: true });
       }
       await onAdded(plugin.name);
     } catch (cause) {
@@ -2568,7 +2677,17 @@ function AvailableDialog({
             facts={{ categories: plugin.categories, keys: Object.keys(plugin.keyNotes).length, agents: plugin.agents }}
             version={plugin.version}
             stars={plugin.stars}
-            asks={<AsksList compact code={plugin.code ?? true} programs={plugin.programs.map((program) => program.name)} uses={usedCommands(plugin.uses)} ai={usesAi(plugin.uses)} official={isOfficial(plugin.source, plugin.name)} />}
+            asks={
+              <AsksList
+                compact
+                code={plugin.code ?? true}
+                programs={plugin.programs.map((program) => program.name)}
+                agents={plugin.agents ?? []}
+                uses={usedCommands(plugin.uses)}
+                ai={usesAi(plugin.uses)}
+                official={isOfficial(plugin.source, plugin.name)}
+              />
+            }
           />
         </div>
         {related.length && onOpenRelated ? <RelatedPlugins items={related} onOpen={onOpenRelated} /> : null}
@@ -2612,6 +2731,7 @@ function InstallReviewDialog({
   const sourceLabel = resolvedSource === plugin.name ? t("plugins.bundled") : resolvedSource.replace(/^market:/, "");
   const code = preview ? preview.code : (plugin.code ?? true);
   const programs = preview?.programs ?? plugin.programs.map((program) => program.name);
+  const agents = preview?.agents?.map((agent) => `${agent.title} (${agent.command})`) ?? plugin.agents ?? [];
   const uses = preview?.uses ?? plugin.uses;
   const keyNotes = preview?.keyNotes ?? plugin.keyNotes;
   const keyHosts = preview?.keyHosts ?? plugin.keyHosts;
@@ -2621,7 +2741,7 @@ function InstallReviewDialog({
     setBusy(true);
     setFailed(undefined);
     try {
-      await engine.run("plugin_add", { source }, { yes: true });
+      await engine.run("plugin_add", { source, ...(preview?.reviewId ? { reviewId: preview.reviewId } : {}) }, { yes: true });
       await onInstalled();
     } catch (cause) {
       setFailed(failure(cause));
@@ -2662,8 +2782,8 @@ function InstallReviewDialog({
     >
       <div className="plugin-install-review">
         <div className="plugin-install-review-box">
-          {code || programs.length || uses?.length ? (
-            <AsksList compact code={code} programs={programs} uses={usedCommands(uses)} ai={usesAi(uses)} official={official} />
+          {code || programs.length || agents.length || uses?.length ? (
+            <AsksList compact code={code} programs={programs} agents={agents} uses={usedCommands(uses)} ai={usesAi(uses)} official={official} />
           ) : (
             <p className="plugins-note">{t("plugins.noCode")}</p>
           )}
@@ -2890,7 +3010,11 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
     setBusy(chosen.source);
     setFailed(undefined);
     try {
-      const added = (await (chosen.dev ? engine.run("plugin_dev", { folder: chosen.source }, { yes: true }) : engine.run("plugin_add", { source: chosen.source }, { yes: true }))).data as { name: string };
+      const added = (
+        await (chosen.dev
+          ? engine.run("plugin_dev", { folder: chosen.source }, { yes: true })
+          : engine.run("plugin_add", { source: chosen.source, ...(preview?.reviewId ? { reviewId: preview.reviewId } : {}) }, { yes: true }))
+      ).data as { name: string };
       await onAdded(added.name);
     } catch (cause) {
       setFailed(failure(cause));
@@ -2933,6 +3057,12 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
               <>
                 <dt>{t("plugins.runs")}</dt>
                 <dd>{preview.programs.join(", ")}</dd>
+              </>
+            ) : null}
+            {preview.agents?.length ? (
+              <>
+                <dt>{t("plugins.addsAgent")}</dt>
+                <dd>{preview.agents.map((agent) => `${agent.title} (${agent.command})`).join(", ")}</dd>
               </>
             ) : null}
             {preview.uses?.length ? (

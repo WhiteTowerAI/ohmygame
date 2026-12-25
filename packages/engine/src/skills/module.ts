@@ -154,7 +154,7 @@ export async function initSkillStudioBase(root: string): Promise<void> {
 }
 
 export function skillsModule(): EngineModule {
-  return ({ home, catalog, config, log, publish: emit, onRelease }) => {
+  return ({ home, catalog, config, log, publish: emit, onRelease, plugins }) => {
     const notifyChanged = (project?: string) => emit("skills.changed", project ? { project } : {});
     const watchers = new Map<string, () => void>();
     const unwatchDev = (name: string) => {
@@ -359,13 +359,13 @@ export function skillsModule(): EngineModule {
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
           const versions = cachedVersions();
-          const skills = listSkills(home, project).map(withRecords(project, versions));
+          const skills = listSkills(home, project, plugins.snapshot()).map(withRecords(project, versions));
           // The Skills page: every known game project's own Skills, beside the ones for all of them.
           // Plugin and Skill Studio workspaces hold internal meta-skills (`ohmygame-plugin`, `ohmygame-skill`) that aren't game skills.
           const projects = input.everywhere
             ? (await ProjectRegistry.for(home).list()).flatMap(({ name, title, root, missing, kind }) => {
                 if (missing || kind !== "game") return [];
-                const own = listSkills(home, root).filter((skill) => skill.scope === "project").map(withRecords(root, versions));
+                const own = listSkills(home, root, plugins.snapshot()).filter((skill) => skill.scope === "project").map(withRecords(root, versions));
                 return own.length ? [{ name, ...(title ? { title } : {}), root, skills: own }] : [];
               })
             : undefined;
@@ -601,7 +601,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const named = listSkills(home, project, plugins.snapshot()).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const files = filesOf(skill.folder);
@@ -751,7 +751,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const named = listSkills(home, project, plugins.snapshot()).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           await openFolder(skill.folder);
@@ -773,7 +773,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           if (input.global) {
-            const global = listSkills(home).find((skill) => skill.scope === "global" && skill.name === input.name);
+            const global = listSkills(home, undefined, plugins.snapshot()).find((skill) => skill.scope === "global" && skill.name === input.name);
             if (!global) throw new EngineError("not_found", `No global Skill ${input.name}`, { next: "omg skill list" });
             setGlobalEnabled(home, input.name, input.enabled);
             notifyChanged();
@@ -784,7 +784,7 @@ export function skillsModule(): EngineModule {
           }
           const root = context.cwd ? await findProject(context.cwd) : undefined;
           if (!root) throw new EngineError("not_found", "Not inside a project.", { next: "cd into a project folder, or add --global for every project" });
-          const skills = listSkills(home, root);
+          const skills = listSkills(home, root, plugins.snapshot());
           const own = skills.find((skill) => skill.name === input.name && skill.scope === "project");
           const shared =
             skills.find((skill) => skill.name === input.name && skill.scope !== "project" && skill.off !== "shadowed") ??
@@ -854,7 +854,7 @@ export function skillsModule(): EngineModule {
           mode: Type.Union([Type.Literal("always"), Type.Literal("on-demand")], { description: "always: active in every project; on-demand: 0 tokens until enabled in a project or @-mentioned" }),
         }),
         run: async (input) => {
-          const found = listSkills(home).find((skill) => skill.scope === "global" && skill.name === input.name);
+          const found = listSkills(home, undefined, plugins.snapshot()).find((skill) => skill.scope === "global" && skill.name === input.name);
           if (!found) throw new EngineError("not_found", `No global Skill ${input.name}`, { next: "omg skill list" });
           setGlobalMode(home, input.name, input.mode);
           notifyChanged();
@@ -986,7 +986,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const named = listSkills(home, project, plugins.snapshot()).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const finalName = input.newName?.trim() || skill.name;
@@ -1022,7 +1022,7 @@ export function skillsModule(): EngineModule {
         }),
         run: async (input, context) => {
           const project = context.cwd ? await findProject(context.cwd) : undefined;
-          const named = listSkills(home, project).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
+          const named = listSkills(home, project, plugins.snapshot()).filter((skill) => skill.name === input.name && (!input.scope || skill.scope === input.scope) && (!input.plugin || skill.plugin === input.plugin));
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const registry = ProjectRegistry.for(home);

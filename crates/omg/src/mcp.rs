@@ -6,12 +6,12 @@
 use crate::client::{Client, Reply};
 use crate::engine;
 use crate::output::display_path;
-use crate::protocol::{risk_note, Catalog, Entry};
+use crate::protocol::{risk_note, Catalog, Entry, CATALOG_FILE};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Below Codex's 60 s tool timeout. A client with a longer one (the chat sets Codex's) says so in
 /// `OMG_WAIT`, in seconds: a generation then answers in one call, without the agent asking again.
@@ -37,7 +37,7 @@ Tools marked as costing money spend the person's credits: make each call count.
 
 struct State {
     home: PathBuf,
-    /// `omg mcp --all`: every command as a tool, also what only a person does.
+    /// `omg mcp --all`: every command as a tool (including human-only commands; media model entries stay behind `gen_*`).
     all: bool,
     /// Whether this MCP server runs for an agent inside an OhMyGame chat (`OMG_CHAT`).
     in_chat: bool,
@@ -45,15 +45,27 @@ struct State {
     /// The name the client gave in `initialize`, sent with each call so Settings › MCP Server can list it.
     client: Mutex<Option<String>>,
     catalog: Mutex<Option<Catalog>>,
-    /// The tool names last sent in `tools/list`, so `job_wait` can tell if a slow plugin install changed them.
-    last_tools: Mutex<Option<Vec<String>>>,
+    /// Observed `catalog.json` mtime when `catalog` was last fetched, so external Web UI/CLI plugin edits trigger refresh.
+    catalog_mtime: Mutex<Option<SystemTime>>,
+    /// Canonical JSON fingerprint of the last exposed tool list (names, descriptions, schemas) for deduplicated `list_changed`.
+    last_tools_fingerprint: Mutex<Option<String>>,
     out: Mutex<std::io::Stdout>,
 }
 
 pub fn serve(home: &Path, all: bool) -> i32 {
     let wait = crate::env_wait(WAIT);
     let in_chat = crate::client::chat_id().is_some();
-    let state = Arc::new(State { home: home.to_owned(), all, in_chat, wait, client: Mutex::new(None), catalog: Mutex::new(None), last_tools: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
+    let state = Arc::new(State {
+        home: home.to_owned(),
+        all,
+        in_chat,
+        wait,
+        client: Mutex::new(None),
+        catalog: Mutex::new(None),
+        catalog_mtime: Mutex::new(None),
+        last_tools_fingerprint: Mutex::new(None),
+        out: Mutex::new(std::io::stdout()),
+    });
     let stdin = std::io::stdin();
     let mut workers = Vec::new();
     for line in stdin.lock().lines() {
@@ -109,17 +121,28 @@ fn handle(state: &State, message: &Value) {
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             let (value, succeeded) = call(state, name, params.get("arguments").cloned().unwrap_or(json!({})));
-            if succeeded && matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable") {
-                *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-                tools_changed = true;
-            } else if succeeded && name == "job_wait" {
-                if let Ok(fresh) = catalog(state, true) {
-                    let now = tool_names(&fresh, state.all);
-                    let mut last = state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if last.as_ref().is_some_and(|prev| prev != &now) {
-                        *last = Some(now);
+            let plugin_mutation = succeeded && matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable");
+            let external_change = catalog_file_changed(state);
+            let inspected = if plugin_mutation || (succeeded && name == "job_wait") || external_change {
+                match catalog(state, true) {
+                    Ok(fresh) => Some(fresh),
+                    Err(_) if plugin_mutation => {
+                        *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                         tools_changed = true;
+                        None
                     }
+                    Err(_) => None,
+                }
+            } else {
+                // `call()` itself may have refreshed a stale catalog and updated `catalog_mtime`; still compare against the last advertised tools.
+                state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+            };
+            if let Some(current) = inspected {
+                let fingerprint = tools_fingerprint(&render_tools(&current, state.all, state.in_chat, state.wait));
+                let mut last = state.last_tools_fingerprint.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if last.as_ref().is_some_and(|prev| prev != &fingerprint) || (plugin_mutation && last.is_none()) {
+                    *last = Some(fingerprint);
+                    tools_changed = true;
                 }
             }
             Ok(value)
@@ -145,34 +168,44 @@ fn tool_name(entry: &Entry) -> String {
     entry.command.join("_").replace('-', "_")
 }
 
-fn tool_names(catalog: &Catalog, all: bool) -> Vec<String> {
-    catalog.commands().into_iter().filter(|entry| all || entry.for_agents()).map(tool_name).collect()
+fn catalog_mtime(home: &Path) -> Option<SystemTime> {
+    std::fs::metadata(home.join(CATALOG_FILE)).and_then(|meta| meta.modified()).ok()
+}
+
+fn catalog_file_changed(state: &State) -> bool {
+    let observed = *state.catalog_mtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let current = catalog_mtime(&state.home);
+    observed.is_some() && current != observed
+}
+
+fn tools_fingerprint(tools: &[Value]) -> String {
+    serde_json::to_string(tools).unwrap_or_default()
 }
 
 fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
-    if !refresh {
+    let stale = !refresh && catalog_file_changed(state);
+    if !refresh && !stale {
         if let Some(cached) = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
             return Ok(cached);
         }
     }
     // Fetch outside the mutex so slow engine startup/settle never blocks concurrent MCP requests or `ping`.
     let fresh = crate::catalog_for(true, &state.home, |_| false).map_err(|error| error.message)?;
+    *state.catalog_mtime.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = catalog_mtime(&state.home);
     *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh.clone());
     Ok(fresh)
 }
 
-fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
-    let catalog = catalog(state, true).map_err(|message| (-32603, message))?;
-    *state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(tool_names(&catalog, state.all));
+fn render_tools(catalog: &Catalog, all: bool, in_chat: bool, wait: Duration) -> Vec<Value> {
     let mut tools: Vec<Value> = catalog
         .commands()
         .into_iter()
-        .filter(|entry| state.all || entry.for_agents())
+        .filter(|entry| all || entry.for_agents())
         .map(|entry| {
             let mut schema = entry.input.clone();
             if entry.previews() {
                 if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
-                    let yes_description = if state.in_chat {
+                    let yes_description = if in_chat {
                         "Request execution (this chat's approval rules still apply); omit or pass false to preview only"
                     } else {
                         "Do it; omit or pass false to preview only"
@@ -201,7 +234,7 @@ fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
     };
     tools.push(json!({
         "name": "job_wait",
-        "description": format!("Wait up to {} seconds for one or more jobs to finish and return their results; pass job_id for one job or job_ids for several parallel jobs in one call.", state.wait.as_secs()),
+        "description": format!("Wait up to {} seconds for one or more jobs to finish and return their results; pass job_id for one job or job_ids for several parallel jobs in one call.", wait.as_secs()),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -213,7 +246,14 @@ fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
     }));
     tools.push(job("job_get", "Report a job's status, with its result once finished, without waiting."));
     tools.push(job("job_cancel", "Cancel a running job. A provider may still charge for work it already started."));
-    Ok(tools)
+    tools
+}
+
+fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
+    let catalog = catalog(state, true).map_err(|message| (-32603, message))?;
+    let rendered = render_tools(&catalog, state.all, state.in_chat, state.wait);
+    *state.last_tools_fingerprint.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(tools_fingerprint(&rendered));
+    Ok(rendered)
 }
 
 fn parse_job_ids(action: &str, arguments: &Value) -> Result<(Vec<String>, bool), String> {
@@ -496,7 +536,8 @@ mod tests {
             wait: WAIT,
             client: Mutex::new(None),
             catalog: Mutex::new(None),
-            last_tools: Mutex::new(None),
+            catalog_mtime: Mutex::new(None),
+            last_tools_fingerprint: Mutex::new(None),
             out: Mutex::new(std::io::stdout()),
         };
         let reply = || Reply::Answer(428, json!({ "ok": false, "confirm": { "text": "Shares game.", "data": { "files": [{ "path": "index.html", "bytes": 12 }] } } }));
@@ -519,7 +560,8 @@ mod tests {
             wait: WAIT,
             client: Mutex::new(None),
             catalog: Mutex::new(None),
-            last_tools: Mutex::new(None),
+            catalog_mtime: Mutex::new(None),
+            last_tools_fingerprint: Mutex::new(None),
             out: Mutex::new(std::io::stdout()),
         };
         let reply = Reply::Answer(
@@ -546,5 +588,34 @@ mod tests {
         let oversized_paid = answer(Reply::TooLarge("response exceeded 64 MiB limit".into()), "paid", &state);
         assert_eq!(oversized_paid["isError"], true);
         assert!(oversized_paid["content"][0]["text"].as_str().unwrap().contains("check with the jobs tool before calling it again"));
+    }
+
+    #[test]
+    fn tools_fingerprint_detects_description_and_schema_changes() {
+        let make_catalog = |summary: &str, prop: &str| Catalog {
+            protocol_version: crate::protocol::PROTOCOL_VERSION,
+            engine_version: crate::VERSION.to_owned(),
+            entries: vec![Entry {
+                name: "demo_echo".to_owned(),
+                command: vec!["demo".to_owned(), "echo".to_owned()],
+                summary: summary.to_owned(),
+                description: None,
+                risk: "read".to_owned(),
+                scope: "global".to_owned(),
+                positional: vec![],
+                input: json!({ "type": "object", "properties": { prop: { "type": "string" } } }),
+                experimental: false,
+                agents: true,
+                provides: None,
+                preview: false,
+            }],
+        };
+        let a = tools_fingerprint(&render_tools(&make_catalog("Say hi", "text"), false, false, WAIT));
+        let a_same = tools_fingerprint(&render_tools(&make_catalog("Say hi", "text"), false, false, WAIT));
+        let b_desc = tools_fingerprint(&render_tools(&make_catalog("Say hello", "text"), false, false, WAIT));
+        let c_schema = tools_fingerprint(&render_tools(&make_catalog("Say hi", "message"), false, false, WAIT));
+        assert_eq!(a, a_same);
+        assert_ne!(a, b_desc);
+        assert_ne!(a, c_schema);
     }
 }

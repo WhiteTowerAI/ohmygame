@@ -198,10 +198,47 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
       await load();
     } catch (cause) {
       if (cause instanceof ConfirmRequired) {
-        const ok = await confirm({ title: label, description: cause.confirm.text, confirmLabel: t("projectPlugins.install") });
+        const preview = cause.confirm.data as {
+          version?: string;
+          source?: string;
+          replaces?: string;
+          code?: boolean;
+          programs?: string[];
+          agents?: { id: string; title: string; command: string; args?: string[] }[];
+          uses?: { name: string; command?: string }[];
+          secrets?: string[];
+          keyNotes?: Record<string, Words>;
+          keyHosts?: Record<string, string[]>;
+          reviewId?: string;
+        };
+        const secretLines = (preview?.secrets ?? []).map((key) => {
+          const note = preview?.keyNotes?.[key] ? wordsIn(preview.keyNotes[key]) : "";
+          const hosts = preview?.keyHosts?.[key]?.length ? t("plugins.keyHosts", { hosts: preview.keyHosts[key]!.join(", ") }) : "";
+          return `${key}${note || hosts ? ` (${[note, hosts].filter(Boolean).join(" · ")})` : ""}`;
+        });
+        const agentLines = (preview?.agents ?? []).map((agent) => `${agent.title} (${[agent.command, ...(agent.args ?? [])].join(" ")})`);
+        const lines = [
+          preview?.version
+            ? `${label} v${preview.version}${preview.source ? ` (${preview.source.replace(/^market:/, "")})` : ""}${preview.replaces ? ` · ${t("plugins.replace", { version: preview.replaces })}` : ""}`
+            : label,
+          ...(preview?.code ? [t("plugins.capNative")] : [t("plugins.noCode")]),
+          ...(preview?.programs?.length ? [`${t("plugins.capProcesses")}: ${preview.programs.join(", ")}`] : []),
+          ...(agentLines.length ? [`${t("plugins.capAgents")}: ${agentLines.join(", ")}`] : []),
+          ...(preview?.uses?.length ? [`${t("plugins.capUses")}: ${preview.uses.map((each) => (each.command ? `omg ${each.command}` : each.name)).join(", ")}`] : []),
+          ...(secretLines.length ? [`${t("plugins.keys")}: ${secretLines.join("; ")}`] : []),
+        ];
+        const ok = await confirm({
+          title: label,
+          description: lines.map((line, index) => (
+            <span key={`${index}:${line}`} className="plugin-update-line">
+              {line}
+            </span>
+          )),
+          confirmLabel: preview?.replaces ? t("plugins.replace", { version: preview.replaces }) : t("projectPlugins.install"),
+        });
         if (ok) {
           try {
-            await engine.run("plugin_add", { source }, { yes: true });
+            await engine.run("plugin_add", { source, ...(preview?.reviewId ? { reviewId: preview.reviewId } : {}) }, { yes: true });
             await load();
           } catch (inner) {
             setFailed(failure(inner));
@@ -243,7 +280,7 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
         const bundled = availableByName.get(name);
         if (bundled) return [{ kind: "missing" as const, name, title: titleOf(bundled), icon: bundled.icon, source: bundled.source ?? bundled.name }];
         const indexed = marketByName.get(name);
-        if (indexed) return [{ kind: "missing" as const, name, title: titleOf(indexed), icon: indexed.icon, source: indexed.id }];
+        if (indexed) return [{ kind: "missing" as const, name, title: titleOf(indexed), icon: indexed.icon, source: `market:${indexed.id}` }];
         return [{ kind: "missing" as const, name, title: name }];
       })
     : [];
@@ -341,7 +378,15 @@ export function useProjectPluginsPanel(project: Project, onClose: () => void, ac
                   <PluginTile slug={item.name} name={item.title} icon={item.icon} />
                   <span className="project-skill-text">
                     <strong>{item.title}</strong>
-                    <small>{t(item.kind === "disabled" ? "projectPlugins.disabledMeta" : "projectPlugins.missingMeta")}</small>
+                    <small>
+                      {t(
+                        item.kind === "disabled"
+                          ? "projectPlugins.disabledMeta"
+                          : !item.source && !marketLoading
+                            ? "projectPlugins.missingNoSource"
+                            : "projectPlugins.missingMeta",
+                      )}
+                    </small>
                   </span>
                 </div>
                 <div className="project-plugin-actions">

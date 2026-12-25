@@ -24,6 +24,10 @@ export interface CallContext {
   noBrowser?: boolean;
   /** Paid-entry cost approved in chat before running, used to prevent model/billing drift before dispatch. */
   approved?: Cost;
+  /** Preview review token approved in chat before running, binding execution to the exact previewed candidate. */
+  approvedReviewId?: string;
+  /** Internal flag set by `provider_key` / `provider_enable` so `plugin_config` never writes a vendor key into an unofficial plugin. */
+  officialSeedOnly?: boolean;
   /** Internal recursion depth across nested plugin `host.call` invocations; preserved across context copies. */
   callDepth?: number;
 }

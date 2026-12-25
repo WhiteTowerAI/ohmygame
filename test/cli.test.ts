@@ -26,10 +26,11 @@ const claudeInstall = process.platform === "win32" ? "irm https://claude.ai/inst
 /** The agents bundled plugins add, as not on this computer whatever it has. */
 const NO_PLUGIN_AGENTS = noPluginAgents("/nonexistent/agent");
 
-function run(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]) {
+function run(options: { home: string; cwd?: string; env?: Record<string, string>; input?: string }, args: string[]) {
   const result = spawnSync(binary, args, {
     cwd: options.cwd ?? options.home,
     encoding: "utf8",
+    ...(options.input !== undefined ? { input: options.input } : {}),
     env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
     timeout: 30_000,
   });
@@ -1044,10 +1045,10 @@ describe("with the engine", () => {
   });
 
   test("plugins that come with OhMyGame: the agents and model services count as installed (omg plugin list --all), omg plugin add <name>; a plugin that makes media is a provider", () => {
-    type Row = { name: string; builtIn?: true; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
+    type Row = { name: string; builtIn?: true; seeded?: boolean; materialized?: boolean; official?: boolean; enabled?: boolean; compatible?: boolean; code?: boolean; description: unknown; categories?: string[]; try?: unknown[]; keys: Record<string, boolean>; keyNotes: Record<string, unknown>; provides?: string[]; agents?: string[] };
     const listed = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[]; available: { name: string }[] } } }).result.data;
     expect(listed.plugins.map((plugin) => plugin.name)).toEqual(["antigravity-cli", "elevenlabs", "fal", "fish-audio", "gemini", "hyper3d", "meshy", "minimax", "openai", "opencode", "openrouter", "tripo", "volcengine", "voxa3d"]);
-    expect(listed.plugins.every((plugin) => plugin.builtIn)).toBe(true);
+    expect(listed.plugins.every((plugin) => plugin.builtIn && plugin.seeded && plugin.materialized === false && plugin.official && plugin.enabled && plugin.compatible)).toBe(true);
     expect(listed.available).toEqual([]);
     const both = { en: expect.any(String), "zh-CN": expect.any(String) };
     // What it makes, before its key installs it, and what it adds to chats: the plugins page groups them by these.
@@ -1071,9 +1072,25 @@ describe("with the engine", () => {
     // Up to date: it says so without asking for --yes.
     expect(omg("plugin", "update")).toMatchObject({ code: 0, stdout: "openrouter 0.1.3 is the newest that comes with this OhMyGame." });
     const after = (JSON.parse(omg("plugin", "list", "--all", "--json").stdout) as { result: { data: { plugins: Row[] } } }).result.data.plugins;
-    // Installed, what it makes comes from the entries it loaded.
-    expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", categories: ["gateway"], provides: ["image", "video"] })]);
+    // Installed, what it makes comes from the entries it loaded, and orthogonal `seeded`/`materialized` stay accurate.
+    expect(after.filter((plugin) => plugin.name === "openrouter")).toEqual([expect.objectContaining({ displayName: "OpenRouter", source: "openrouter", seeded: true, materialized: true, official: true, enabled: true, compatible: true, code: true, categories: ["gateway"], provides: ["image", "video"] })]);
     expect(after.find((plugin) => plugin.name === "openrouter")).not.toHaveProperty("builtIn");
+    // Exact group help (`omg plugin --help`) works cleanly from cached catalog.json without clobbering it.
+    expect(omg("plugin", "--help")).toMatchObject({ code: 0, stdout: expect.stringContaining("plugin list") });
+    // v0.0.0-beta.5.15 migration CLI contract replay (idempotent across repeated runs, including `--json --input - --yes`).
+    for (let pass = 0; pass < 2; pass++) {
+      const replayAdd = omg("plugin", "add", "openrouter", "--json", "--yes");
+      expect(replayAdd.code).toBe(0);
+      expect(JSON.parse(replayAdd.stdout).ok).toBe(true);
+      const replayKey = run(
+        { home, input: JSON.stringify({ provider: "openrouter", value: "sk-or-migrator-replay" }) },
+        ["provider", "key", "--json", "--input", "-", "--yes"],
+      );
+      expect(replayKey.code).toBe(0);
+      expect(JSON.parse(replayKey.stdout).ok).toBe(true);
+      expect(omg("plugin", "config", "openrouter", "--json")).toMatchObject({ code: 0, stdout: expect.stringContaining('"apiKey":true') });
+    }
+    expect(omg("provider", "key", "openrouter", "").code).toBe(0);
     // A plugin plugins/market.json names doesn't come with OhMyGame: its name is ohmygame/<name> in the index (off here).
     expect(omg("plugin", "add", "godot")).toMatchObject({ code: 2, stderr: expect.stringContaining("nor ohmygame/godot in the plugin index") });
     expect(omg("plugin", "add", "nothing-like-it")).toMatchObject({ code: 2, stderr: expect.stringContaining("omg plugin list --all") });

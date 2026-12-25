@@ -68,6 +68,26 @@ drives Pi over its RPC, so run the chat tests on a Pi update.
 Dependabot does not open security updates for Bun. Run `bun audit` and raise
 the package by hand.
 
+## Official plugins and offline seeds
+
+Official plugins publish independently through `WhiteTowerAI/ohmygame-plugins`
+into the signed v3 plugin index (`ohmygame/<name>`). Packaged OhMyGame builds
+ship only the curated offline seeds (the built-in model providers and
+recommended ACP agents) under `lib/omg/engine/plugins/` with a `seeds.json`
+runtime whitelist.
+
+- **Refreshing locked seeds**: run `bun run seeds:sync` to fetch the latest
+  signed v3 releases for the curated seeds, verify their Ed25519 signatures and
+  SHA-256 digests, write immutable archives under `plugins/seeds/<sha256>.tar.gz`,
+  and update `plugins/seeds.lock.json`. Commit both so offline packaging stays
+  100% reproducible without build-time network fetches.
+- **Packaging behavior**: when `plugins/seeds.lock.json` is present,
+  `scripts/package.ts` verifies every locked archive against the target app
+  version before unpacking it and writing `<engine>/plugins/seeds.json`. Until
+  the `WhiteTowerAI/ohmygame-plugins` source cutover completes, `scripts/package.ts`
+  falls back to copying non-excluded `plugins/` folders and emitting the same
+  `seeds.json` runtime whitelist.
+
 ## Release preparation
 
 1. In a `chore/<short-name>` PR into `dev`, set the version in

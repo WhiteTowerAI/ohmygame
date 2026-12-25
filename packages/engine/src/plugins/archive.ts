@@ -2,7 +2,7 @@
 // installed plugin's files.
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
@@ -176,22 +176,31 @@ export async function unpack(bytes: Buffer, dir: string, label: string): Promise
 /** One hash for a folder's files and their names, so an install can be checked later. */
 export async function hashFolder(root: string): Promise<string> {
   const hash = createHash("sha256");
-  const walk = async (dir: string): Promise<{ rel: string; full: string }[]> => {
+  const walk = async (dir: string): Promise<{ rel: string; full: string; kind: "file" | "link" }[]> => {
     const items = await readdir(dir, { withFileTypes: true });
-    const files: { rel: string; full: string }[] = [];
+    const files: { rel: string; full: string; kind: "file" | "link" }[] = [];
     for (const item of items) {
       if (isOsMetadata(item.name)) continue;
       const full = path.join(dir, item.name);
       if (item.isDirectory()) files.push(...(await walk(full)));
-      else if (item.isFile()) files.push({ rel: relativePath(root, full), full });
+      else if (item.isFile()) files.push({ rel: relativePath(root, full), full, kind: "file" });
+      else if (item.isSymbolicLink()) files.push({ rel: relativePath(root, full), full, kind: "link" });
     }
     return files;
   };
   for (const file of (await walk(root)).sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))) {
-    hash.update(file.rel);
-    hash.update("\0");
-    hash.update(await readFile(file.full));
-    hash.update("\0");
+    if (file.kind === "link") {
+      hash.update("L\0");
+      hash.update(file.rel);
+      hash.update("\0");
+      hash.update(await readlink(file.full));
+      hash.update("\0");
+    } else {
+      hash.update(file.rel);
+      hash.update("\0");
+      hash.update(await readFile(file.full));
+      hash.update("\0");
+    }
   }
   return hash.digest("hex");
 }

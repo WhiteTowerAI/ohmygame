@@ -325,10 +325,12 @@ export function PluginSkillDialog({ plugin, skill, onClose }: { plugin: string; 
 /** Uninstall confirmation dialog with an opt-in checkbox to preserve saved keys and plugin data (`--keep-data`). */
 export function UninstallPluginDialog({
   plugin,
+  seeded = false,
   onClose,
   onRemoved,
 }: {
   plugin: { name: string; title: string };
+  seeded?: boolean;
   onClose: () => void;
   onRemoved: () => Promise<void>;
 }) {
@@ -352,8 +354,8 @@ export function UninstallPluginDialog({
     <Dialog
       open
       size="sm"
-      title={t("plugins.removeTitle", { name: plugin.title })}
-      description={t("plugins.removeDescription")}
+      title={t(seeded ? "plugins.resetTitle" : "plugins.removeTitle", { name: plugin.title })}
+      description={t(seeded ? "plugins.resetDescription" : "plugins.removeDescription")}
       onClose={() => !busy && onClose()}
       footer={
         <>
@@ -361,7 +363,7 @@ export function UninstallPluginDialog({
             {t("common.cancel")}
           </Button>
           <Button variant="danger" disabled={busy} icon={busy ? <Spinner size="sm" /> : undefined} onClick={() => void remove()}>
-            {t("plugins.remove")}
+            {t(seeded ? "plugins.resetToBuiltIn" : "plugins.remove")}
           </Button>
         </>
       }
@@ -384,6 +386,7 @@ export interface PluginUpdatePreview {
   keyHosts: Record<string, string[]>;
   programs: string[];
   uses: string[];
+  agents?: string[];
 }
 
 type UpdateTarget = { name: string; displayName?: Words };
@@ -394,6 +397,7 @@ function updatePermissionLines(changes: PluginUpdatePreview): string[] {
     ...(changes.secrets.length ? [t("plugins.updateKeys", { keys: changes.secrets.join(", ") })] : []),
     ...Object.entries(changes.keyHosts).map(([key, hosts]) => t("plugins.updateKeyHosts", { key, hosts: hosts.join(", ") })),
     ...(changes.programs.length ? [t("plugins.updateRuns", { programs: changes.programs.join(", ") })] : []),
+    ...(changes.agents?.length ? [t("plugins.updateAgents", { agents: changes.agents.join(", ") })] : []),
     ...(changes.uses.length ? [t("plugins.updateUses", { entries: changes.uses.join(", ") })] : []),
   ];
 }
@@ -403,11 +407,14 @@ export async function runPluginUpdate(target: UpdateTarget | UpdateTarget[], con
   const all = Array.isArray(target);
   const input = all ? {} : { name: target.name };
   let pending: PluginUpdatePreview[] | undefined;
+  let reviewId: string | undefined;
   try {
     await engine.run("plugin_update", input);
   } catch (cause) {
     if (!(cause instanceof ConfirmRequired)) throw cause;
-    pending = (cause.confirm.data as { updates?: PluginUpdatePreview[] }).updates;
+    const data = cause.confirm.data as { updates?: PluginUpdatePreview[]; reviewId?: string };
+    pending = data.updates;
+    reviewId = data.reviewId;
   }
   if (!pending?.length) return "up-to-date";
   const labelOf = (name: string) => {
@@ -433,6 +440,6 @@ export async function runPluginUpdate(target: UpdateTarget | UpdateTarget[], con
     </span>
   ));
   if (!(await confirm({ title, description, confirmLabel: single ? t("plugins.update") : t("plugins.updateAll") }))) return "cancelled";
-  await engine.run("plugin_update", input, { yes: true });
+  await engine.run("plugin_update", { ...input, ...(reviewId ? { reviewId } : {}) }, { yes: true });
   return "updated";
 }

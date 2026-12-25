@@ -35,10 +35,94 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { createTarGz, tarFailure } from "../packages/engine/src/core/process.ts";
 import { ENGINE_VERSION } from "../packages/engine/src/core/version.ts";
-import { excludedFromBundle, MARKET_LIST } from "../packages/engine/src/plugins/bundled.ts";
+import { unpack } from "../packages/engine/src/plugins/archive.ts";
+import { MANIFEST, readManifestSync, tooNew } from "../packages/engine/src/plugins/manifest.ts";
+import { excludedFromBundle, MARKET_LIST, providerMediaKinds, readSeedsLock, SEEDS_LOCK, SEEDS_MANIFEST, type SeedRuntimeManifest, verifyLockedSeedArchive } from "../packages/engine/src/plugins/seeds.ts";
 import { verifyMinisignFile } from "../packages/engine/src/update/minisign.ts";
 import { writeRepoReleaseNotes } from "./release-notes.ts";
 import { macBundleVersion, signMac } from "./sign.ts";
+
+/**
+ * Populates `<engine>/plugins` and writes its runtime `seeds.json` whitelist. When `plugins/seeds.lock.json` is
+ * present, every locked archive in `plugins/seeds/<sha256>.tar.gz` is cryptographically verified against the target
+ * release version and safely unpacked; otherwise pre-cutover source plugins (excluding `market.json` entries outside
+ * seeded providers) are copied and recorded into `seeds.json`.
+ */
+export async function stageBundledPlugins(repoPluginsDir: string, targetPluginsDir: string, targetVersion: string): Promise<SeedRuntimeManifest> {
+  mkdirSync(targetPluginsDir, { recursive: true });
+  const lock = readSeedsLock(repoPluginsDir);
+  if (lock) {
+    const seeds: SeedRuntimeManifest["seeds"] = [];
+    for (const seed of lock.seeds) {
+      const archive = path.join(repoPluginsDir, "seeds", `${seed.sha256}.tar.gz`);
+      const archiveBytes = readFileSync(archive);
+      verifyLockedSeedArchive(seed, archiveBytes, targetVersion);
+      const staging = mkdtempSync(path.join(os.tmpdir(), "omg-seed-unpack-"));
+      try {
+        const unpacked = await unpack(archiveBytes, staging, seed.id);
+        const manifest = readManifestSync(unpacked);
+        if (manifest.name !== seed.name || manifest.version !== seed.version) {
+          throw new Error(`Locked seed ${seed.id} unpacked as ${manifest.name}@${manifest.version}, expected ${seed.name}@${seed.version}`);
+        }
+        const incompatible = tooNew(manifest, targetVersion);
+        if (incompatible) throw new Error(`Locked seed ${seed.id}@${seed.version} is incompatible with ${targetVersion}: ${incompatible}`);
+        cpSync(unpacked, path.join(targetPluginsDir, seed.name), { recursive: true, filter: noSourceMaps });
+      } finally {
+        rmSync(staging, { recursive: true, force: true });
+      }
+      seeds.push({
+        id: seed.id,
+        name: seed.name,
+        version: seed.version,
+        archiveSha256: seed.sha256,
+        ...(seed.provides?.length ? { provides: seed.provides } : {}),
+      });
+    }
+    const runtime: SeedRuntimeManifest = { version: 1, seeds };
+    writeFileSync(path.join(targetPluginsDir, SEEDS_MANIFEST), `${JSON.stringify(runtime, null, 2)}\n`);
+    return runtime;
+  }
+
+  const excluded = excludedFromBundle(repoPluginsDir);
+  cpSync(repoPluginsDir, targetPluginsDir, {
+    recursive: true,
+    filter: (from) => {
+      if (!noSourceMaps(from)) return false;
+      const rel = path.relative(repoPluginsDir, from);
+      if (!rel) return true;
+      const parts = rel.split(path.sep);
+      const top = parts[0]!;
+      return (
+        top !== MARKET_LIST &&
+        top !== SEEDS_LOCK &&
+        top !== SEEDS_MANIFEST &&
+        top !== "seeds" &&
+        !excluded.has(top) &&
+        !top.startsWith(".") &&
+        parts.at(-1) !== ".DS_Store"
+      );
+    },
+  });
+  const seeds: SeedRuntimeManifest["seeds"] = [];
+  for (const entry of readdirSync(targetPluginsDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const folder = path.join(targetPluginsDir, entry.name);
+    if (!existsSync(path.join(folder, MANIFEST))) continue;
+    const manifest = readManifestSync(folder);
+    const incompatible = tooNew(manifest, targetVersion);
+    if (incompatible) throw new Error(`Bundled plugin ${manifest.name}@${manifest.version} is incompatible with ${targetVersion}: ${incompatible}`);
+    const providerKinds = providerMediaKinds(manifest.name);
+    seeds.push({
+      id: `ohmygame/${manifest.name}`,
+      name: manifest.name,
+      version: manifest.version,
+      ...(providerKinds?.length ? { provides: providerKinds } : {}),
+    });
+  }
+  const runtime: SeedRuntimeManifest = { version: 1, seeds };
+  writeFileSync(path.join(targetPluginsDir, SEEDS_MANIFEST), `${JSON.stringify(runtime, null, 2)}\n`);
+  return runtime;
+}
 
 /** Excludes sourcemaps (`.js.map`, `.d.ts.map`, …) from packaged directories. */
 export const noSourceMaps = (from: string): boolean => !from.endsWith(".map");
@@ -157,18 +241,7 @@ async function main() {
   chmodSync(path.join(root, `lib/omg/node${exe}`), 0o755);
   cpSync(path.join(repo, "packages/engine/src/project/templates"), path.join(engine, "templates"), { recursive: true, filter: noSourceMaps });
   cpSync(path.join(repo, "packages/engine/src/project/examples"), path.join(engine, "examples"), { recursive: true, filter: noSourceMaps });
-  const excluded = excludedFromBundle(path.join(repo, "plugins"));
-  cpSync(path.join(repo, "plugins"), path.join(engine, "plugins"), {
-    recursive: true,
-    filter: (from) => {
-      if (!noSourceMaps(from)) return false;
-      const rel = path.relative(path.join(repo, "plugins"), from);
-      if (!rel) return true;
-      const parts = rel.split(path.sep);
-      const top = parts[0]!;
-      return top !== MARKET_LIST && !excluded.has(top) && !top.startsWith(".") && parts.at(-1) !== ".DS_Store";
-    },
-  });
+  await stageBundledPlugins(path.join(repo, "plugins"), path.join(engine, "plugins"), version);
   for (const template of readdirSync(path.join(engine, "templates"))) {
     const manifest = JSON.parse(readFileSync(path.join(engine, "templates", template, "template.json"), "utf8")) as { vendor?: Record<string, string> };
     for (const [target, spec] of Object.entries(manifest.vendor ?? {})) {

@@ -384,7 +384,7 @@ function stop({ servers }: Listening): Promise<void> {
 }
 
 export function previewModule(): EngineModule {
-  return ({ home, catalog, config, activity, lan, publish, check, onRelease, log }) => {
+  return ({ home, catalog, config, activity, lan, publish, check, onRelease, log, plugins }) => {
     // omg doctor: headless playtests need a Chromium; the desktop shell and web UI still work without one.
     check(() => {
       const found = findBrowser();
@@ -459,7 +459,7 @@ export function previewModule(): EngineModule {
             const stopped = await previews.close(root);
             return { text: stopped ? `Stopped the preview of ${root}.` : "No preview was running for this project.", data: { stopped, root } };
           }
-          const build = await ensurePlayable(home, catalog, root, context);
+          const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
           const servedFolder = await servedFolderOf(root, build);
           const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
           // No page to open yet (an assets project, a game not made yet): a page says so instead of showing Not found.
@@ -504,7 +504,7 @@ export function previewModule(): EngineModule {
           }
           const steps = parseSteps(input.step ?? [], input.players);
           const root = await projectRoot(context.cwd ?? process.cwd());
-          const build = await ensurePlayable(home, catalog, root, context);
+          const build = await ensurePlayable(home, catalog, root, context, { plugins: plugins.snapshot() });
           const servedFolder = await servedFolderOf(root, build);
           const preview = await previews.open(root, servedFolder, { bridge: !build?.plugin });
           const base = new URL(preview.url);

@@ -135,7 +135,7 @@ export interface ProjectModuleOptions {
 
 export function projectModule(options: ProjectModuleOptions = {}): EngineModule {
   const moveToTrash = options.trash ?? trashFolder;
-  return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, projectMoved, publish }) => {
+  return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, projectMoved, publish, plugins }) => {
     const registry = ProjectRegistry.for(home);
     const examplesSource = () => config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL;
     const watching = new ProjectWatch((data: ProjectChangedEvent) => publish("project.changed", data), log);
@@ -203,7 +203,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     });
     /** The game's files as `omg share publish` sends them (built first under the shared per-project build lock), packed at `out`. */
     const exportWeb = async (root: string, out: string, context: CallContext) => {
-      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true });
+      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true, plugins: plugins.snapshot() });
       const contents = await gameContents(root, built?.web);
       if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
       const { bytes } = await writeZip(contents.folder, contents.files, out, { maxBytes: Number.MAX_SAFE_INTEGER, purpose: "exporting", signal: context.signal });
@@ -388,7 +388,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const availableExamples = input.example ? exampleCatalog(examplesSource()).examples : [];
           const example = input.example ? availableExamples.find((candidate) => candidate.id === input.example) : undefined;
           if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${availableExamples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
-          const templates = await allTemplates(home);
+          const templates = await allTemplates(home, plugins.snapshot());
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
           if (!template && !example && !start) throw new EngineError("invalid_input", `There is no template ${name}; there are ${templates.map((candidate) => candidate.name).join(", ")}.`, { next: "omg templates" });
@@ -513,7 +513,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               await initSkillStudioBase(root);
               const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
               const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
-              const takenSkills = new Set(listSkills(home).map((each) => each.name));
+              const takenSkills = new Set(listSkills(home, undefined, plugins.snapshot()).map((each) => each.name));
               const validSkillSlug = (candidate: string) => SKILL_NAME.test(candidate) && candidate.length <= SKILL_NAME_MAX && candidate !== "ohmygame" && candidate !== "skill";
               const baseSlug = !autoPlaced && validSkillSlug(word) ? word : "my-skill";
               let skillName = baseSlug;
@@ -532,7 +532,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
                 const autoPlaced = !input.folder && Boolean(defaultStudioFolder);
                 const word = path.basename(root).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").replace(/^[0-9-]+/, "");
                 const takenCommands = new Set(catalog.document().entries.map((entry) => entry.command[0]));
-                const takenPlugins = knownPluginNames(home);
+                const takenPlugins = knownPluginNames(home, plugins.snapshot());
                 const validSlug = (candidate: string) => PLUGIN_NAME.test(candidate) && candidate.length <= 40 && candidate !== "plugin";
                 const freeSlug = (candidate: string) => validSlug(candidate) && !takenCommands.has(candidate) && !takenPlugins.has(candidate);
                 const baseSlug = !autoPlaced && validSlug(word) ? word : "my-plugin";
@@ -669,7 +669,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         scope: "global",
         input: Type.Object({}),
         async run() {
-          const templates = (await allTemplates(home)).map(({ name, title, description, plugin, icon }) => ({ name, title, description, ...(plugin ? { plugin } : {}), ...(icon ? { icon } : {}), default: name === DEFAULT_TEMPLATE }));
+          const templates = (await allTemplates(home, plugins.snapshot())).map(({ name, title, description, plugin, icon }) => ({ name, title, description, ...(plugin ? { plugin } : {}), ...(icon ? { icon } : {}), default: name === DEFAULT_TEMPLATE }));
           const width = Math.max(...templates.map((template) => template.name.length));
           return { text: templates.map((template) => `${template.name.padEnd(width)}  ${wordsIn(template.title)}${template.default ? " (default)" : ""}  ${wordsIn(template.description)}`).join("\n"), data: { templates } };
         },
