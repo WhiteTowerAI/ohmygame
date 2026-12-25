@@ -271,11 +271,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         let _ = std::env::set_current_dir(home);
     }
     let mut note = |message: &str| out.note(message);
-    let mut reply = if out.json {
-        client.call(&entry.name, &input, globals.yes, globals.wait)
-    } else {
-        client.call_stream(&entry.name, &input, globals.yes, globals.wait, &mut note)
-    };
+    let mut reply = client.call(&entry.name, &input, globals.yes, globals.wait, (!out.json).then_some(&mut note as &mut dyn FnMut(&str)));
     // One retry where it is safe: the engine restarted, or the call never left.
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
@@ -286,11 +282,7 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
     };
     if retry {
         client.set_endpoint(engine::reconnect(home, !globals.no_start)?);
-        reply = if out.json {
-            client.call(&entry.name, &input, globals.yes, globals.wait)
-        } else {
-            client.call_stream(&entry.name, &input, globals.yes, globals.wait, &mut note)
-        };
+        reply = client.call(&entry.name, &input, globals.yes, globals.wait, (!out.json).then_some(&mut note as &mut dyn FnMut(&str)));
     }
     let stopped_engine = match &reply {
         Reply::Answer(_, body) => body["result"]["data"]["stopped"].as_bool().unwrap_or(true),
@@ -348,9 +340,8 @@ fn job(out: &Output, globals: &Globals, home: &Path, rest: &[String]) -> Result<
     let mut note = |message: &str| out.note(message);
     for id in ids {
         let reply = match action {
-            "wait" if !out.json => client.job_stream(id, deadline.saturating_duration_since(Instant::now()), &mut note),
-            "wait" => client.job(id, deadline.saturating_duration_since(Instant::now())),
-            "get" => client.job(id, Duration::ZERO),
+            "wait" => client.job(id, deadline.saturating_duration_since(Instant::now()), (!out.json).then_some(&mut note as &mut dyn FnMut(&str))),
+            "get" => client.job(id, Duration::ZERO, None),
             _ => client.cancel(id),
         };
         exits.push(answer(out, reply, "read")?);

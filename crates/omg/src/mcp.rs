@@ -273,8 +273,8 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         if !batch {
             let id = &ids[0];
             let reply = match action {
-                "wait" => client.job(id, state.wait),
-                "get" => client.job(id, Duration::ZERO),
+                "wait" => client.job(id, state.wait, None),
+                "get" => client.job(id, Duration::ZERO, None),
                 "cancel" => client.cancel(id),
                 _ => unreachable!(),
             };
@@ -290,7 +290,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         let mut any_succeeded = false;
         let mut all_failed = true;
         for id in &ids {
-            let reply = client.job(id, deadline.saturating_duration_since(Instant::now()));
+            let reply = client.job(id, deadline.saturating_duration_since(Instant::now()), None);
             match reply {
                 Reply::Answer(_, body) if body.get("job").is_some() => {
                     all_failed = false;
@@ -356,7 +356,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         Ok(client) => client,
         Err(message) => return (failure(&message, None), false),
     };
-    let mut reply = client.call(&entry.name, &arguments, yes, state.wait);
+    let mut reply = client.call(&entry.name, &arguments, yes, state.wait, None);
     let retry = match &reply {
         Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
         Reply::NotSent(_) => true,
@@ -369,7 +369,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
             Ok(endpoint) => client.set_endpoint(endpoint),
             Err(error) => return (failure(&error.message, None), false),
         }
-        reply = client.call(&entry.name, &arguments, yes, state.wait);
+        reply = client.call(&entry.name, &arguments, yes, state.wait, None);
     }
     let succeeded = matches!(&reply, Reply::Answer(_, body) if body.get("result").is_some());
     (answer(reply, &entry.risk, state), succeeded)

@@ -118,31 +118,17 @@ impl Client {
         }
     }
 
-    pub fn call(&self, entry: &str, input: &Value, yes: bool, wait: Duration) -> Reply {
+    pub fn call(&self, entry: &str, input: &Value, yes: bool, wait: Duration, on_prompt: Option<&mut dyn FnMut(&str)>) -> Reply {
         let path = format!("/v1/call/{entry}?wait={}{}", wait.as_millis(), if yes { "&yes=1" } else { "" });
-        self.send(self.request("POST", &path), Some(&input.to_string()), None)
+        self.send(self.request("POST", &path), Some(&input.to_string()), on_prompt)
     }
 
-    pub fn call_stream(&self, entry: &str, input: &Value, yes: bool, wait: Duration, on_prompt: &mut dyn FnMut(&str)) -> Reply {
-        let path = format!("/v1/call/{entry}?wait={}{}", wait.as_millis(), if yes { "&yes=1" } else { "" });
-        self.send(self.request("POST", &path), Some(&input.to_string()), Some(on_prompt))
-    }
-
-    pub fn job(&self, id: &str, wait: Duration) -> Reply {
+    pub fn job(&self, id: &str, wait: Duration, on_prompt: Option<&mut dyn FnMut(&str)>) -> Reply {
         self.send(
             self.request("GET", &format!("/v1/jobs/{}?wait={}", percent_encode(id), wait.as_millis()))
                 .timeout(wait + Duration::from_secs(5)),
             None,
-            None,
-        )
-    }
-
-    pub fn job_stream(&self, id: &str, wait: Duration, on_prompt: &mut dyn FnMut(&str)) -> Reply {
-        self.send(
-            self.request("GET", &format!("/v1/jobs/{}?wait={}", percent_encode(id), wait.as_millis()))
-                .timeout(wait + Duration::from_secs(5)),
-            None,
-            Some(on_prompt),
+            on_prompt,
         )
     }
 
