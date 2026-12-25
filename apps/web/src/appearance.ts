@@ -156,11 +156,14 @@ export function setZoom(percent: number): void {
 /** Follows the system while that's the choice, and the shell once it says it's there. */
 export function followAppearance(): void {
   scheme?.addEventListener("change", apply);
-  addEventListener("omg-shell", () => {
+  const tell = () => {
     tellShell(appearanceChoice());
     applyZoomToShell(zoomChoice());
     tellShellAppIcon(appIconChoice());
-  });
+  };
+  // On Linux WebKitGTK can finish the load before this module runs: the shell has then already said so.
+  if (document.documentElement.dataset.shell) tell();
+  addEventListener("omg-shell", tell);
   // Desktop menu zoom shortcuts (Cmd+/Cmd-/Cmd+0) notify the page so the setting persists and UI stays in sync.
   addEventListener("omg-zoom", (event) => {
     const percent = (event as CustomEvent<{ percent?: number }>).detail?.percent;
