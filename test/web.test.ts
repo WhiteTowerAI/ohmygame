@@ -4815,3 +4815,65 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     vi.unstubAllGlobals();
   }
 });
+
+test("followAppearance syncs shell state synchronously via inShell() and only persists menu-initiated omg-zoom events", async () => {
+  const storage = new Map<string, string>([
+    ["omg.appearance", "dark"],
+    ["omg.zoom", "125"],
+    ["omg.appIcon", "blue"],
+  ]);
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const target = new EventTarget();
+  const root = { dataset: { appearance: "dark" } as Record<string, string>, classList: { contains: () => false } };
+  vi.stubGlobal("document", { documentElement: root, head: { append: () => {} }, createElement: () => ({ textContent: "", remove: () => {} }) });
+  vi.stubGlobal("getComputedStyle", () => ({ color: "rgb(0, 0, 0)" }));
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    cb();
+    return 0;
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    get length() {
+      return storage.size;
+    },
+  });
+  vi.stubGlobal("window", {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+      },
+    },
+  });
+  vi.stubGlobal("addEventListener", target.addEventListener.bind(target));
+  vi.stubGlobal("dispatchEvent", target.dispatchEvent.bind(target));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { followAppearance, zoomChoice } = await loadWeb<{ followAppearance: () => void; zoomChoice: () => number }>("../apps/web/src/appearance.ts");
+    followAppearance();
+    // Syncs each saved preference once synchronously without waiting for any omg-shell event.
+    expect(calls).toEqual([
+      { command: "set_appearance", args: { appearance: "dark" } },
+      { command: "set_zoom", args: { percent: 125 } },
+      { command: "set_app_icon", args: { icon: "blue" } },
+    ]);
+
+    // A delayed startup restoration echo (`persist: false`) must not overwrite the saved zoom.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 100, persist: false } }));
+    expect(zoomChoice()).toBe(125);
+    expect(storage.get("omg.zoom")).toBe("125");
+
+    // A menu-initiated zoom change (`persist: true`) updates the persisted zoom choice.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 150, persist: true } }));
+    expect(zoomChoice()).toBe(150);
+    expect(storage.get("omg.zoom")).toBe("150");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

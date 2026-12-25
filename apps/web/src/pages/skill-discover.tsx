@@ -118,6 +118,33 @@ const SKILL_SUPER_GROUPS: readonly SkillSuperGroup[] = [
   { id: "launch", labelKey: "skillDiscover.groupLaunch", categories: ["testing", "publishing"] },
 ];
 
+/** Specific style tags folded into their parent marketplace category rather than shown as standalone tabs. */
+const SKILL_CATEGORY_ALIASES: Record<string, string> = {
+  "pixel-art": "art-style",
+};
+
+/** Folds aliased style tags into their parent category without overriding a Skill's own primary categories. */
+function normalizeSkillCategories(categories: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const deferred: string[] = [];
+  for (const id of categories) {
+    const alias = SKILL_CATEGORY_ALIASES[id];
+    if (alias) deferred.push(alias);
+    else if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  for (const alias of deferred) {
+    if (!seen.has(alias)) {
+      seen.add(alias);
+      out.push(alias);
+    }
+  }
+  return out;
+}
+
 function SkillGroupIcon({ id, size = "sm" }: { id: string; size?: "xs" | "sm" | "md" | "lg" }) {
   if (id === "design") return <Pencil size={size} />;
   if (id === "art") return <ImageIcon size={size} />;
@@ -346,11 +373,13 @@ export function SkillDiscover({
     );
   if (market.off) return <Empty fill title={t("skillDiscover.off")} />;
 
-  const skills = market.skills ?? [];
+  const rawSkills = market.skills ?? [];
+  const rawCategoriesById = new Map(rawSkills.map((skill) => [skill.id, skill.categories]));
+  const skills = rawSkills.map((skill) => ({ ...skill, categories: normalizeSkillCategories(skill.categories) }));
   const installed = new Set(market.installed ?? []);
   const words = query.trim().toLowerCase();
   const used = new Set(skills.flatMap((skill) => skill.categories));
-  const marketCategories = (market.categories ?? []).filter(({ id }) => used.has(id));
+  const marketCategories = (market.categories ?? []).filter(({ id }) => !SKILL_CATEGORY_ALIASES[id] && used.has(id));
   const nameOf = (id: string) => localizedText(market.categories?.find((each) => each.id === id)?.name, id);
   const categoryWords = (id: string) => `${id} ${searchableWords(market.categories?.find((each) => each.id === id)?.name)}`;
 
@@ -371,9 +400,12 @@ export function SkillDiscover({
   const activeSub = subCategory && activeSubCategories.includes(subCategory) ? subCategory : undefined;
   const groupTitleForCat = (catId: string) => groups.find((each) => each.categories.includes(catId))?.title ?? "";
 
-  const matches = (skill: MarketSkill) =>
-    !words ||
-    `${skill.name} ${skill.publisher} ${skill.description} ${searchableWords(skill.displayName)} ${searchableWords(skill.summary)} ${skill.categories.map((id) => `${categoryWords(id)} ${groupTitleForCat(id)}`).join(" ")}`.toLowerCase().includes(words);
+  const matches = (skill: MarketSkill) => {
+    if (!words) return true;
+    const rawCats = rawCategoriesById.get(skill.id) ?? skill.categories;
+    const catText = new Set([...skill.categories, ...rawCats]);
+    return `${skill.name} ${skill.publisher} ${skill.description} ${searchableWords(skill.displayName)} ${searchableWords(skill.summary)} ${[...catText].map((id) => `${categoryWords(id)} ${groupTitleForCat(id)}`).join(" ")}`.toLowerCase().includes(words);
+  };
   const inFilter = (skill: MarketSkill) => {
     if (activeSub) return skill.categories.includes(activeSub);
     if (activeGroup) return skill.categories.some((id) => activeGroup.categories.includes(id));

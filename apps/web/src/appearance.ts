@@ -153,18 +153,15 @@ export function setZoom(percent: number): void {
   applyZoomToShell(step);
 }
 
-/** Follows the system while that's the choice, and the shell once it says it's there. */
+/** Follows the system while that's the choice, and syncs saved choices to the desktop shell. */
 export function followAppearance(): void {
   scheme?.addEventListener("change", apply);
-  addEventListener("omg-shell", () => {
-    tellShell(appearanceChoice());
-    applyZoomToShell(zoomChoice());
-    tellShellAppIcon(appIconChoice());
-  });
-  // Desktop menu zoom shortcuts (Cmd+/Cmd-/Cmd+0) notify the page so the setting persists and UI stays in sync.
+  // Desktop menu zoom shortcuts (Cmd+/Cmd-/Cmd+0) notify the page with `persist: true` so the setting persists
+  // while startup restoration echoes (`persist: false`) never overwrite a saved zoom value.
   addEventListener("omg-zoom", (event) => {
-    const percent = (event as CustomEvent<{ percent?: number }>).detail?.percent;
-    if (typeof percent === "number" && (ZOOMS as readonly number[]).includes(percent) && percent !== zoomChoice()) {
+    const detail = (event as CustomEvent<{ percent?: number; persist?: boolean }>).detail;
+    const percent = detail?.percent;
+    if (detail?.persist && typeof percent === "number" && (ZOOMS as readonly number[]).includes(percent) && percent !== zoomChoice()) {
       keepChoice(ZOOM_KEY, percent === 100 ? null : String(percent));
     }
   });
@@ -199,6 +196,9 @@ export function followAppearance(): void {
   });
   apply();
   applyChatFont();
-  if (inShell() && appIconChoice() !== "black") tellShellAppIcon(appIconChoice());
-  if (zoomChoice() !== 100) applyZoomToShell(zoomChoice());
+  if (inShell()) {
+    tellShell(appearanceChoice());
+    applyZoomToShell(zoomChoice());
+    tellShellAppIcon(appIconChoice());
+  }
 }
