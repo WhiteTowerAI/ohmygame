@@ -8,6 +8,7 @@
   border-radius: var(--radius-lg);
   background: var(--color-surface-raised);
   box-shadow: var(--shadow-float);
+  font-size: var(--text-md);
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 
@@ -207,6 +208,7 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);
+  font-size: var(--text-md);
   animation: ui-dialog-in var(--duration-base) var(--ease-out);
 }
 
@@ -226,19 +228,6 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
 }
 .ui-dialog-lg {
   max-width: 880px;
-}
-
-.ui-dialog-media {
-  flex: none;
-  height: calc(var(--space-6) * 4);
-  overflow: hidden;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-}
-
-.ui-dialog-media img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .ui-dialog-head {
@@ -319,6 +308,7 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);
+  font-size: var(--text-md);
   animation: ui-sheet-in var(--duration-base) var(--ease-out);
 }
 
@@ -496,6 +486,7 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   border-radius: var(--radius-lg);
   background: var(--color-surface);
   box-shadow: var(--shadow-overlay);
+  font-size: var(--text-md);
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 
@@ -595,8 +586,8 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
 
 .ui-command-match {
   background: transparent;
-  color: var(--color-accent);
-  font-weight: 600;
+  color: var(--color-link);
+  font-weight: var(--weight-semibold);
 }
 
 .ui-command-empty {

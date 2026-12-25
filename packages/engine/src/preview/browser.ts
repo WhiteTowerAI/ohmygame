@@ -1,13 +1,14 @@
-// Which browser `omg play` and the Browser panel drive. No browser ships with the engine (yet):
+// Which browser `omg play` drives. No browser ships with the engine (yet):
 // Chromium (default): OMG_BROWSER, then one Playwright already downloaded, then an installed one.
 // WebKit (opt-in via `omg play --engine webkit`): OMG_WEBKIT, then Playwright's downloaded WebKit.
 import { existsSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import type { Browser, BrowserContext } from "playwright-core";
+import type { Browser } from "playwright-core";
 import { EngineError } from "../core/errors.ts";
 import { bypassInUse, proxyInUse } from "../core/network.ts";
+import { installedChromiumPaths } from "../core/web.ts";
 
 export type PlayEngine = "chromium" | "webkit";
 
@@ -60,22 +61,12 @@ function downloaded(): string[] {
     });
 }
 
-function installed(): string[] {
-  if (process.platform === "darwin")
-    return ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"].map((app) => `/Applications/${app}.app/Contents/MacOS/${app}`);
-  if (process.platform === "win32") {
-    const roots = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA].filter(Boolean) as string[];
-    return roots.flatMap((root) => [path.join(root, "Google/Chrome/Application/chrome.exe"), path.join(root, "Microsoft/Edge/Application/msedge.exe")]);
-  }
-  return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium", "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"];
-}
-
 /** The browser to use and where it was found, or undefined when there is none. */
 export function findBrowser(): { path: string; from: "OMG_BROWSER" | "playwright" | "installed" } | undefined {
   if (process.env.OMG_BROWSER) return { path: process.env.OMG_BROWSER, from: "OMG_BROWSER" };
   const shell = downloaded().find((file) => existsSync(file));
   if (shell) return { path: shell, from: "playwright" };
-  const app = installed().find((file) => existsSync(file));
+  const app = installedChromiumPaths().find((file) => existsSync(file));
   return app ? { path: app, from: "installed" } : undefined;
 }
 
@@ -106,14 +97,6 @@ const HEADLESS_HYGIENE_ARGS = [
   "--no-first-run",
   ...(process.platform === "linux" ? ["--disable-dev-shm-usage"] : []),
 ];
-const PROFILE_DISK_CACHE_BYTES = 64 * 1024 * 1024;
-
-/** The browser found, or unavailable with how to get one; `what` says what it was wanted for. */
-function needBrowser(what: string): string {
-  const found = findBrowser();
-  if (!found) throw new EngineError("unavailable", `No Chromium-based browser was found for ${what}. ${BROWSER_HELP}`);
-  return found.path;
-}
 
 const couldNotStart = (where: string, next = BROWSER_HELP) => (cause: unknown) => {
   throw new EngineError("unavailable", `Could not start the browser at ${where}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { next });
@@ -200,14 +183,15 @@ function readBrowserProcess(internal: BrowserInternal): {
   return { browserProcess, proc: proc ?? browserProcess?.process };
 }
 
-/** Closes a Playwright browser or persistent context with a bounded timeout and SIGKILL fallback if the process hangs. */
-async function closeWithFallback(close: () => Promise<void>, internal: BrowserInternal | undefined, timeoutMs = 5_000): Promise<void> {
+/** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
+export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
+  const internal = browser as BrowserInternal;
   // Capture the child process handle before close() begins tearing down Playwright's connection map,
   // where `toImpl(browser)` or `browser.process()` can throw after a timeout.
-  const captured = internal ? readBrowserProcess(internal) : {};
+  const captured = readBrowserProcess(internal);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const closing = Promise.resolve()
-    .then(close)
+    .then(() => browser.close())
     .then(
       () => false,
       () => false,
@@ -221,7 +205,7 @@ async function closeWithFallback(close: () => Promise<void>, internal: BrowserIn
   ]);
   clearTimeout(timer);
   if (!hung) return;
-  const current = internal ? readBrowserProcess(internal) : {};
+  const current = readBrowserProcess(internal);
   const browserProcess = captured.browserProcess ?? current.browserProcess;
   const proc = captured.proc ?? current.proc;
   if (proc?.pid) {
@@ -248,31 +232,7 @@ async function closeWithFallback(close: () => Promise<void>, internal: BrowserIn
   }
 }
 
-/** Closes a Playwright browser with a bounded timeout and SIGKILL fallback if the process hangs. */
-export async function closeBrowser(browser: Browser, timeoutMs = 5_000): Promise<void> {
-  await closeWithFallback(() => browser.close(), browser as BrowserInternal, timeoutMs);
-}
-
-/** Closes a persistent Playwright context with a bounded timeout and SIGKILL fallback if Chrome hangs. */
-export async function closeContext(context: BrowserContext, timeoutMs = 5_000): Promise<void> {
-  const internal = (context.browser() ?? undefined) as BrowserInternal | undefined;
-  await closeWithFallback(() => context.close(), internal, timeoutMs);
-}
-
 const LINUX_SANDBOX_ERROR = /no usable sandbox|suid sandbox|zygote|user namespace|setuid_sandbox/i;
-
-/** Runs a Chromium launch with `chromiumSandbox: true`, falling back only on Linux hosts whose kernel/AppArmor forbids userns sandboxes. */
-async function launchSandboxed<T>(start: (chromiumSandbox: boolean) => Promise<T>): Promise<T> {
-  try {
-    return await start(true);
-  } catch (cause) {
-    const message = cause instanceof Error ? cause.message : String(cause);
-    if (process.platform === "linux" && LINUX_SANDBOX_ERROR.test(message)) {
-      return await start(false);
-    }
-    throw cause;
-  }
-}
 
 /** Starts the headless browser playtests use; fails as unavailable with how to get one. */
 export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Browser> {
@@ -290,28 +250,18 @@ export async function launchBrowser(engine: PlayEngine = "chromium"): Promise<Br
     const { webkit } = await loadPlaywright();
     return webkit.launch({ executablePath, headless: true, ...(proxy ? { proxy } : {}) }).catch(couldNotStart(executablePath, webkitInstall()));
   }
-  const executablePath = needBrowser("playtesting");
+  const found = findBrowser();
+  if (!found) throw new EngineError("unavailable", `No Chromium-based browser was found for playtesting. ${BROWSER_HELP}`);
+  const executablePath = found.path;
   const { chromium } = await loadPlaywright();
-  return launchSandboxed((chromiumSandbox) =>
-    chromium.launch({ executablePath, headless: true, chromiumSandbox, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...HEADLESS_HYGIENE_ARGS, ...GPU_ARGS] }),
-  ).catch(couldNotStart(executablePath));
-}
-
-/** Starts the browser the Browser panel shows and agents browse with, keeping its sign-ins and cookies in `profile`. */
-export async function launchProfile(profile: string, viewport: { width: number; height: number }, deviceScaleFactor = 2): Promise<BrowserContext> {
-  const executablePath = needBrowser("browsing");
-  const proxy = playwrightProxy();
-  const { chromium } = await loadPlaywright();
-  return launchSandboxed((chromiumSandbox) =>
-    chromium.launchPersistentContext(profile, {
-      executablePath,
-      headless: true,
-      chromiumSandbox,
-      viewport,
-      deviceScaleFactor,
-      acceptDownloads: true,
-      ...(proxy ? { proxy } : {}),
-      args: [`--force-device-scale-factor=${deviceScaleFactor}`, `--disk-cache-size=${PROFILE_DISK_CACHE_BYTES}`, ...HEADLESS_HYGIENE_ARGS, ...GPU_ARGS],
-    }),
-  ).catch(couldNotStart(executablePath));
+  const launch = (chromiumSandbox: boolean) =>
+    chromium.launch({ executablePath, headless: true, chromiumSandbox, ...(proxy ? { proxy } : {}), args: ["--autoplay-policy=no-user-gesture-required", "--mute-audio", ...HEADLESS_HYGIENE_ARGS, ...GPU_ARGS] });
+  // Prefer Chromium's OS sandbox, falling back only on Linux hosts whose kernel/AppArmor forbids userns sandboxes.
+  return launch(true)
+    .catch((cause: unknown) => {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (process.platform === "linux" && LINUX_SANDBOX_ERROR.test(message)) return launch(false);
+      throw cause;
+    })
+    .catch(couldNotStart(executablePath));
 }

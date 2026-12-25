@@ -715,14 +715,18 @@ describe("archives", () => {
     const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-check-problems-")));
     try {
       const root = path.join(base, "bad");
-      mkdirSync(path.join(root, ".hidden"), { recursive: true });
-      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "bad", version: "1.0", description: "Bad", entries: "./.hidden/entries.mjs" }));
+      mkdirSync(path.join(root, ".hidden/templates/seed"), { recursive: true });
+      mkdirSync(path.join(root, ".agents/skills/scan"), { recursive: true });
+      writeFileSync(path.join(root, "omg-plugin.json"), JSON.stringify({ name: "bad", version: "1.0", description: "Bad", entries: "./.hidden/entries.mjs", templates: ".hidden/templates", skills: ".agents/skills" }));
       writeFileSync(path.join(root, ".hidden", "entries.mjs"), "export default [];");
+      writeFileSync(path.join(root, ".hidden/templates/seed/template.json"), JSON.stringify({ title: "Seed" }));
+      writeFileSync(path.join(root, ".agents/skills/scan/SKILL.md"), "---\nname: scan\ndescription: Scan files\n---\nScan.\n");
       if (process.platform !== "win32") symlinkSync("omg-plugin.json", path.join(root, "link.json"));
       const badManifest = await readManifest(root);
       const { problems } = await folderProblems(root, badManifest);
       expect(problems.some((line) => /semantic version/i.test(line))).toBe(true);
-      expect(problems.some((line) => /isn't a publishable file/i.test(line))).toBe(true);
+      for (const file of [".hidden/entries.mjs", ".hidden/templates/seed/template.json", ".agents/skills/scan/SKILL.md"])
+        expect(problems.join("\n")).toContain(`${file} isn't a publishable file`);
       if (process.platform !== "win32") expect(problems.some((line) => /symlinks/i.test(line))).toBe(true);
     } finally {
       rmSync(base, { recursive: true, force: true });
@@ -1750,12 +1754,12 @@ describe("the plugin index", () => {
   });
 
   test("seeded provider plugins stay bundled, match provider host lists, install offline, update from signed market without downgrade, and bind shared keys strictly", async () => {
-    // 1. Repository invariants: all 11 seeded provider plugins are listed in plugins/market.json,
+    // 1. Repository invariants: all 12 seeded provider plugins are listed in plugins/market.json,
     // remain bundled (not excluded), and their manifests' primary key hosts match PROVIDERS.
     const repoPlugins = path.resolve(import.meta.dirname, "../plugins");
     const published = new Set(marketPlugins(repoPlugins));
     const excluded = excludedFromBundle(repoPlugins);
-    expect(SEEDED_PROVIDER_PLUGINS.size).toBe(11);
+    expect(SEEDED_PROVIDER_PLUGINS.size).toBe(12);
     for (const provider of PROVIDERS) {
       if (!provider.plugin) continue;
       expect(published.has(provider.plugin.name), `${provider.plugin.name} in market.json`).toBe(true);
@@ -2581,6 +2585,144 @@ describe("the Cocos Creator plugin", () => {
     utimesSync(path.join(project, "assets/scripts/Bird.ts"), later, later);
     await client(project).run("preview", {});
     expect(builds()).toBe(2);
+  });
+
+  test("routes web builds across co-installed Cocos 3.x and 4.x plugins, respects stars and disabled plugins, and reports unmatched versions", async () => {
+    await install();
+
+    // Direct cocos-creator commands refuse 4.x projects without misleading Dashboard instructions.
+    const v4 = path.join(home, "Flappy4");
+    for (const folder of ["assets/scripts", "settings/v2/packages"]) mkdirSync(path.join(v4, folder), { recursive: true });
+    writeFileSync(path.join(v4, "package.json"), JSON.stringify({ name: "flappy4", creator: { version: "4.0.0" } }));
+    writeFileSync(path.join(v4, "settings/v2/packages/project.json"), "{}");
+    writeFileSync(path.join(v4, "ohmygame.json"), "{}");
+    const st4 = await client(v4).run("cocos_creator_status", {});
+    expect(st4.text).toContain("This project uses Cocos 4.0.0 (package.json creator.version); cocos-creator is for Cocos Creator 3.x projects.");
+    expect(st4.data).toMatchObject({ needs: "4.0.0", unsupported: true });
+    await expect(client(v4).run("cocos_creator_build", {})).rejects.toMatchObject({
+      body: { message: "This project uses Cocos 4.0.0 (package.json creator.version), while the cocos-creator plugin is for Cocos Creator 3.x projects." },
+    });
+    // With only cocos-creator installed, previewing a 4.0.0 project explains the version mismatch.
+    await expect(client(v4).run("preview", {})).rejects.toMatchObject({
+      body: { code: "invalid_input", message: 'package.json\'s creator.version is "4.0.0", which doesn\'t match any installed plugin (cocos-creator expects 3.*).' },
+    });
+
+    // Install a sibling `cocos` (4.x CLI) plugin that sorts alphabetically BEFORE `cocos-creator`.
+    const cliPlugin = path.join(home, "cocos-cli-plugin");
+    writePlugin(
+      cliPlugin,
+      {
+        name: "cocos",
+        displayName: "Cocos CLI",
+        version: "0.1.0",
+        description: "Cocos 4.x CLI",
+        categories: ["engine"],
+        web: {
+          when: "settings/v2/packages/project.json",
+          match: { file: "package.json", json: "creator.version", prefix: ["4."] },
+          build: "export",
+          folder: ".ohmygame/build/web",
+        },
+        entries: "./entries.mjs",
+      },
+      `export default [{
+        name: "export",
+        summary: "Export 4.x web build",
+        risk: "write",
+        scope: "project",
+        async run(_input, host) {
+          await host.write(".ohmygame/build/web/index.html", "<!doctype html><title>Cocos 4 CLI game</title>");
+          return "Built 4.x web";
+        }
+      }];`,
+    );
+    await client().run("plugin_add", { source: cliPlugin }, { yes: true });
+
+    // Both plugins installed: 3.8.6 still previews with `cocos-creator`, while 4.0.0 previews with `cocos`.
+    const served3 = (await client(project).run("preview", {})).data as { url: string };
+    expect(await (await fetch(served3.url)).text()).toContain("<title>Cocos game</title>");
+    const served4 = (await client(v4).run("preview", {})).data as { url: string };
+    expect(await (await fetch(served4.url)).text()).toContain("<title>Cocos 4 CLI game</title>");
+
+    // Even against an older coarse `cocos-creator` manifest (without `web.match`), specific `web.match` wins on 4.x while 3.x falls back to `cocos-creator`.
+    const installedCreatorManifestPath = path.join(home, "plugins", "cocos-creator", "omg-plugin.json");
+    const savedCreatorManifest = readFileSync(installedCreatorManifestPath, "utf8");
+    const coarseCreatorManifest = JSON.parse(savedCreatorManifest);
+    delete coarseCreatorManifest.web.match;
+    writeFileSync(installedCreatorManifestPath, JSON.stringify(coarseCreatorManifest));
+    rmSync(path.join(v4, ".ohmygame/build/web"), { recursive: true, force: true });
+    rmSync(path.join(project, ".ohmygame/build/web"), { recursive: true, force: true });
+    expect(await (await fetch(((await client(v4).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Cocos 4 CLI game</title>");
+    expect(await (await fetch(((await client(project).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Cocos game</title>");
+    writeFileSync(installedCreatorManifestPath, savedCreatorManifest);
+
+    // Unmatched or missing `creator.version` fails with a message naming both plugins and expected prefixes.
+    const unmatched = path.join(home, "FlappyLegacy");
+    mkdirSync(path.join(unmatched, "settings/v2/packages"), { recursive: true });
+    writeFileSync(path.join(unmatched, "settings/v2/packages/project.json"), "{}");
+    writeFileSync(path.join(unmatched, "package.json"), JSON.stringify({ name: "legacy", creator: { version: "2.4.13" } }));
+    writeFileSync(path.join(unmatched, "ohmygame.json"), "{}");
+    await expect(client(unmatched).run("preview", {})).rejects.toMatchObject({
+      body: {
+        code: "invalid_input",
+        message: 'package.json\'s creator.version is "2.4.13", which doesn\'t match any installed plugin (cocos expects 4.*; cocos-creator expects 3.*).',
+      },
+    });
+    writeFileSync(path.join(unmatched, "package.json"), JSON.stringify({ name: "legacy" }));
+    await expect(client(unmatched).run("preview", {})).rejects.toMatchObject({
+      body: {
+        code: "invalid_input",
+        message: "package.json's creator.version is missing (cocos expects 4.*; cocos-creator expects 3.*).",
+      },
+    });
+
+    // When two plugins match at the same specificity (including plain text line-prefix `web.match`), starring in ohmygame.json wins and disabling skips.
+    for (const [slug, title] of [["alpha-eng", "Alpha Engine"], ["zeta-eng", "Zeta Engine"]] as const) {
+      const dir = path.join(home, slug);
+      writePlugin(
+        dir,
+        {
+          name: slug,
+          version: "0.1.0",
+          description: title,
+          categories: ["engine"],
+          web: { when: "engine.cfg", match: { prefix: "format=2" }, build: "export", folder: ".ohmygame/build/web" },
+          entries: "./entries.mjs",
+        },
+        `export default [{ name: "export", summary: "Export", risk: "write", scope: "project", async run(_i, host) { await host.write(".ohmygame/build/web/index.html", "<!doctype html><title>${title}</title>"); return "ok"; } }];`,
+      );
+      await client().run("plugin_add", { source: dir }, { yes: true });
+    }
+    const customProj = path.join(home, "CustomGame");
+    mkdirSync(customProj, { recursive: true });
+    writeFileSync(path.join(customProj, "ohmygame.json"), "{}");
+    writeFileSync(path.join(customProj, "engine.cfg"), "# header\nformat=2\n");
+    // Unstarred: alphabetical `alpha-eng` wins; starring `zeta-eng` switches to `zeta-eng`; disabling `zeta-eng` falls back to `alpha-eng`.
+    expect(await (await fetch(((await client(customProj).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Alpha Engine</title>");
+    await client(customProj).run("plugin_star", { name: "zeta-eng" });
+    rmSync(path.join(customProj, ".ohmygame/build/web"), { recursive: true, force: true });
+    expect(await (await fetch(((await client(customProj).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Zeta Engine</title>");
+    await client().run("plugin_enable", { name: "zeta-eng", enabled: false });
+    rmSync(path.join(customProj, ".ohmygame/build/web"), { recursive: true, force: true });
+    expect(await (await fetch(((await client(customProj).run("preview", {})).data as { url: string }).url)).text()).toContain("<title>Alpha Engine</title>");
+
+    // Invalid `web.match` declarations are rejected at manifest load time.
+    for (const badMatch of [
+      { prefix: "" },
+      { prefix: [] },
+      { file: "../outside.json", prefix: "3." },
+      { file: "package.json", json: "creator..version", prefix: "3." },
+    ]) {
+      const badDir = path.join(home, "bad-web-match");
+      writePlugin(badDir, {
+        name: "bad-web",
+        version: "0.1.0",
+        description: "Bad web match",
+        web: { when: "project.godot", match: badMatch, build: "export", folder: ".ohmygame/build/web" },
+        entries: "./entries.mjs",
+      });
+      await expect(readManifest(badDir)).rejects.toThrow('"web.match"');
+    }
   });
 });
 
@@ -3949,6 +4091,51 @@ describe("the media plugins: fal, OpenAI, Gemini, Meshy, Tripo, Hyper3D, MiniMax
     expect(bal.requests[0]!.url).toBe("https://api.hyper3d.com/api/v2/check_balance");
     expect(bal.fetchOpts[0]).toMatchObject({ method: "GET", timeoutMs: 60_000, retries: 3 });
     expect(bal.result).toEqual({ text: "Hyper3D balance: 4.5 credits", data: { balance: 4.5 } });
+  });
+
+  test("Voxa3D submits with a stable Idempotency-Key, downloads GLB without the API key, enforces size/magic guards, and handles rigging", async () => {
+    const glbBytes = new Uint8Array([0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00]);
+    const scheme = ["https", "://"].join("");
+    const voxaApi = `${scheme}${["voxa3d", "ai"].join(".")}/openapi/v1`;
+    const cdnGlb = `${scheme}${["files", "example", "com"].join(".")}/vx-1.glb`;
+    let downloadAuth: string | null = "unset";
+    let submitIdempotencyKey: string | null = null;
+    const made = await sent("voxa3d", "model", { prompt: "brass lantern", texture: false }, (url, init) => {
+      const headers = new Headers(init.headers);
+      if (url === `${voxaApi}/text-to-3d`) {
+        submitIdempotencyKey = headers.get("idempotency-key");
+        return json({ id: "vx-1" });
+      }
+      if (url === `${voxaApi}/tasks/vx-1?wait=20`) {
+        return json({ status: "SUCCEEDED", model_id: "mdl-1", model_urls: { glb: cdnGlb } });
+      }
+      downloadAuth = headers.get("authorization");
+      return new Response(glbBytes);
+    });
+    expect(made.failed).toBeUndefined();
+    expect(submitIdempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(downloadAuth).toBeNull();
+    expect(made.requests[0]).toEqual({ url: `${voxaApi}/text-to-3d`, method: "POST", body: { prompt: "brass lantern", mode: "mesh" } });
+    expect(made.saved[0]).toMatch(/^voxa3d-mesh-\d+\.glb$/);
+    expect(made.result).toEqual({ text: "Made it with Voxa3D (mesh):", data: { mode: "mesh", task: "vx-1", modelId: "mdl-1" } });
+
+    // Oversized GLB Content-Length is rejected before buffering, and rig without GLB requires model_id.
+    const huge = await sent("voxa3d", "remesh", { modelId: "mdl-1", targetFaces: 2000 }, (url) => {
+      if (url.endsWith("/remesh")) return json({ id: "vx-rm" });
+      if (url.includes("/tasks/vx-rm")) return json({ status: "SUCCEEDED", result: { model_id: "mdl-2", model_url: cdnGlb } });
+      return new Response(glbBytes, { headers: { "content-length": String(250 * 1024 * 1024) } });
+    });
+    expect(huge.failed).toContain("exceeds the 200 MB download limit");
+
+    const riggedIdOnly = await sent("voxa3d", "rig", { modelId: "mdl-1" }, (url) =>
+      url.endsWith("/rigging") ? json({ id: "vx-rig" }) : json({ status: "SUCCEEDED", result: { model_id: "mdl-rigged" } }),
+    );
+    expect(riggedIdOnly.failed).toBeUndefined();
+    expect(riggedIdOnly.result).toEqual({ text: "Rigged with Voxa3D (modelId: mdl-rigged)", data: { task: "vx-rig", modelId: "mdl-rigged" } });
+    const riggedEmpty = await sent("voxa3d", "rig", { modelId: "mdl-1" }, (url) =>
+      url.endsWith("/rigging") ? json({ id: "vx-rig2" }) : json({ status: "SUCCEEDED", result: {} }),
+    );
+    expect(riggedEmpty.failed).toContain("without a rigged model_id or GLB");
   });
 
   test("MiniMax sends the prompt and frames as content, follows the task and downloads the video", async () => {

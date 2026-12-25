@@ -14,7 +14,7 @@ import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
 import { Bolt, BoltBold, Check, ChevronDown, ChevronLeft, ChevronRight, Plug, Search, Settings } from "../icons.ts";
 import { AGGREGATOR_PROVIDERS, displayModelName, modelIconProvider, PROVIDER_ICONS, providerLabel } from "../providers/icons.ts";
-import { Button, IconButton, SegmentedControl } from "../ui/index.ts";
+import { Button, IconButton, scrollAffects, SegmentedControl } from "../ui/index.ts";
 import { keepChoice } from "../choices.ts";
 
 /** A model as the picker lists it: which agent runs it, and the group it is listed under. */
@@ -487,6 +487,12 @@ export function ModelPicker({
     }
   }
 
+  const onEscapeRef = useRef<() => void>(undefined!);
+  onEscapeRef.current = () => {
+    if (listing) backToCard();
+    else close(Boolean(popover.current?.contains(document.activeElement) || trigger.current?.contains(document.activeElement)));
+  };
+
   // Beside the button, its right edges lined up, above or below as asked and flipped when there's no room.
   useLayoutEffect(() => {
     if (!open) return;
@@ -500,14 +506,21 @@ export function ModelPicker({
       const below = anchor.bottom + 6;
       const fitsBelow = below + height <= innerHeight - 8;
       const top = placement === "above" ? (above >= 8 || !fitsBelow ? above : below) : fitsBelow || above < 8 ? below : above;
-      setPosition({ top: Math.min(Math.max(8, top), innerHeight - height - 8), left: Math.min(Math.max(8, anchor.right - width), innerWidth - width - 8) });
+      const nextTop = Math.min(Math.max(8, top), innerHeight - height - 8);
+      const nextLeft = Math.min(Math.max(8, anchor.right - width), innerWidth - width - 8);
+      setPosition((prev) => (prev && prev.top === nextTop && prev.left === nextLeft ? prev : { top: nextTop, left: nextLeft }));
+    };
+    const onScroll = (event: Event) => {
+      if (scrollAffects(event.target, trigger.current)) place();
     };
     place();
     addEventListener("resize", place);
+    addEventListener("scroll", onScroll, true);
     const resized = new ResizeObserver(place);
     if (popover.current) resized.observe(popover.current);
     return () => {
       removeEventListener("resize", place);
+      removeEventListener("scroll", onScroll, true);
       resized.disconnect();
     };
     // The card and the list have their own heights, so it anchors again.
@@ -523,20 +536,23 @@ export function ModelPicker({
 
   useEffect(() => {
     if (!open) return;
-    const shut = () => setOpen(false);
     const onPointerDown = (event: PointerEvent) => {
-      if (!trigger.current?.contains(event.target as Node) && !popover.current?.contains(event.target as Node)) shut();
+      const target = event.target as Node | null;
+      if (target && (trigger.current?.contains(target) || popover.current?.contains(target))) return;
+      if (target instanceof Element && target.classList.contains("ui-backdrop")) event.stopPropagation();
+      setOpen(false);
     };
-    const onMove = (event: Event) => {
-      if (!popover.current?.contains(event.target as Node)) shut();
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isComposing(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onEscapeRef.current();
     };
     document.addEventListener("pointerdown", onPointerDown, true);
-    addEventListener("wheel", onMove, { capture: true, passive: true });
-    addEventListener("scroll", onMove, true);
+    document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown, true);
-      removeEventListener("wheel", onMove, true);
-      removeEventListener("scroll", onMove, true);
+      document.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
 
@@ -588,12 +604,15 @@ export function ModelPicker({
       </IconButton>
     ) : null;
   const triggerDescription = [levelText ? t("modelSelector.reasoning", { level: levelText }) : "", speedText ?? ""].filter(Boolean).join(", ") || undefined;
+  const triggerTitle = value ? [value.title, value.source, levelText, speedText].filter(Boolean).join(" · ") : unavailable;
+  const stackThinking = levels.length >= 4;
   return (
     <div className="model-selector">
       <button
         ref={trigger}
         className="model-selector-trigger"
         type="button"
+        title={triggerTitle}
         aria-label={t("modelSelector.model")}
         aria-description={triggerDescription}
         aria-controls={open ? menuId : undefined}
@@ -603,7 +622,7 @@ export function ModelPicker({
         onClick={toggle}
       >
         {value ? <ProviderMark provider={value.group} model={value.id} name={value.groupName} /> : null}
-        <span className="model-selector-name" title={value?.source ? `${value.title} · ${value.source}` : value?.title}>{value?.title ?? unavailable}</span>
+        <span className="model-selector-name">{value?.title ?? unavailable}</span>
         {levelText ? <span className="model-selector-reasoning-value">{levelText}</span> : null}
         {activeSpeed ? <BoltBold className={`model-selector-fast${isUltraSpeed(activeSpeed.id) ? " is-ultra" : ""}`} aria-hidden="true" size="sm" /> : null}
         <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
@@ -618,13 +637,6 @@ export function ModelPicker({
               role="dialog"
               aria-label={t("modelSelector.model")}
               style={position ?? { top: 0, left: 0, visibility: "hidden" }}
-              onKeyDown={(event) => {
-                if (event.key !== "Escape" || isComposing(event)) return;
-                event.preventDefault();
-                event.stopPropagation();
-                if (listing) backToCard();
-                else close(true);
-              }}
             >
               <div className="model-picker-head">
                 {listing ? (
@@ -716,8 +728,8 @@ export function ModelPicker({
                 <>
                   {/* Thinking levels and optional speed tiers: single-tier fast sits cleanly with Thinking; multi-tier gets its own Speed row. */}
                   {levels.length > 1 ? (
-                    <div className={`model-picker-thinking${levels.length > 4 ? " is-stacked" : ""}`}>
-                      {levels.length > 4 ? (
+                    <div className={`model-picker-thinking${stackThinking ? " is-stacked" : ""}`}>
+                      {stackThinking ? (
                         <div className="model-picker-thinking-head">
                           <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
                           {fastButton}
@@ -726,7 +738,7 @@ export function ModelPicker({
                         <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
                       )}
                       <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? ""} onChange={selectLevel} options={levels.map((each) => ({ value: each, label: effortLabel(each) }))} />
-                      {levels.length <= 4 ? fastButton : null}
+                      {!stackThinking ? fastButton : null}
                     </div>
                   ) : fastButton ? (
                     <div className="model-picker-thinking">

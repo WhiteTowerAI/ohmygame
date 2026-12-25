@@ -234,7 +234,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
     if (untrusted && risk !== "read") throw new EngineError("invalid_input", `${how}: ${wanted} cannot run during omg plugin check for an uninstalled folder`);
     if (!own && (risk === "secret" || (risk === "write" && scope !== "project"))) throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
-    if (!own && (["chat_mode", "chat_auto", "chat_answer", "chat_permissions"].includes(wanted) || wanted.startsWith("browser_")))
+    if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions"].includes(wanted))
       throw new EngineError("unauthorized", `${how}: only the person can run omg ${entry.descriptor.command.join(" ")}, not a plugin.`);
     const canUseAi = !untrusted && allowsAi(name);
     const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !canUseAi ? "ai" : undefined;

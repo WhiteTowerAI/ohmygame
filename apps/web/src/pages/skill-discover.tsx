@@ -1,15 +1,39 @@
-// Discover on the Skills page: OhMyGame's (skill-discover.tsx) over `omg skill market`, and Add (skill-add-dialog.tsx)
-// over `omg skill add`. The market's Skills and collections are one grid of cover cards, by category; a card opens over
-// the grid with Install, for every project or one of them. A collection installs all its Skills; a Skill brings the
-// ones it links to. One of the same name there already is replaced only after asking.
-import { useRef, useState } from "react";
+// Discover on the Skills page: OhMyGame's (skill-discover.tsx) over `omg skill market`, and Add (AddSkill)
+// over `omg skill add`. Collections and standalone Skills share one peer-level 2-column borderless store list,
+// filtered by category pills. Each row opens a README-first detail modal with a borderless 264px right hairline rail
+// (holding the 3:2 cover/motion stage when present so the header never duplicates it) and Install for every project
+// or one of them. A collection installs all its Skills; a Skill brings the ones it links to.
+import { useEffect, useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isGameProject, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
-import { t, wordsIn } from "../i18n.ts";
-import { Check, ChevronDown, ChevronLeft, ChevronRight, FolderOpen, Search, Skill as SkillMark, Spinner } from "../icons.ts";
-import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, Select, Skeleton } from "../ui/index.ts";
+import { language, t, wordsIn } from "../i18n.ts";
+import {
+  Bolt,
+  Book,
+  Box,
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Code2,
+  Compass,
+  ExternalLink,
+  FolderOpen,
+  Gamepad2,
+  Image as ImageIcon,
+  LayoutGrid,
+  Music2,
+  Pencil,
+  Rocket,
+  Search,
+  ShieldCheck,
+  Skill as SkillMark,
+  Spinner,
+} from "../icons.ts";
+import { Markdown } from "../markdown.tsx";
+import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, SegmentedControl, Select, Skeleton, Tabs } from "../ui/index.ts";
 import { ModalPanel } from "./plugins.tsx";
 
 export interface MarketSkill {
@@ -25,6 +49,8 @@ export interface MarketSkill {
   links?: string[];
   cover?: string;
   motion?: string;
+  readme?: string;
+  readmes?: Record<string, string>;
   scripts: boolean;
   size: number;
 }
@@ -38,6 +64,8 @@ export interface MarketCollection {
   description: string;
   summary?: Record<string, string>;
   cover?: string;
+  readme?: string;
+  readmes?: Record<string, string>;
   skills: string[];
 }
 
@@ -76,6 +104,71 @@ export function skillRepoLink(repository: string | undefined): { href: string; l
   }
 }
 
+interface SkillSuperGroup {
+  id: string;
+  labelKey?: "skillDiscover.groupDesign" | "skillDiscover.groupArt" | "skillDiscover.groupEngineering" | "skillDiscover.groupLaunch";
+  categories: readonly string[];
+}
+
+/** Game-dev discipline super-groups aggregating the marketplace's fine-grained category tags. */
+const SKILL_SUPER_GROUPS: readonly SkillSuperGroup[] = [
+  { id: "design", labelKey: "skillDiscover.groupDesign", categories: ["genres", "levels", "story"] },
+  { id: "art", labelKey: "skillDiscover.groupArt", categories: ["art-style", "assets"] },
+  { id: "engineering", labelKey: "skillDiscover.groupEngineering", categories: ["engines", "feel"] },
+  { id: "launch", labelKey: "skillDiscover.groupLaunch", categories: ["testing", "publishing"] },
+];
+
+/** Specific style tags folded into their parent marketplace category rather than shown as standalone tabs. */
+const SKILL_CATEGORY_ALIASES: Record<string, string> = {
+  "pixel-art": "art-style",
+};
+
+/** Folds aliased style tags into their parent category without overriding a Skill's own primary categories. */
+function normalizeSkillCategories(categories: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const deferred: string[] = [];
+  for (const id of categories) {
+    const alias = SKILL_CATEGORY_ALIASES[id];
+    if (alias) deferred.push(alias);
+    else if (!seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  }
+  for (const alias of deferred) {
+    if (!seen.has(alias)) {
+      seen.add(alias);
+      out.push(alias);
+    }
+  }
+  return out;
+}
+
+function SkillGroupIcon({ id, size = "sm" }: { id: string; size?: "xs" | "sm" | "md" | "lg" }) {
+  if (id === "design") return <Pencil size={size} />;
+  if (id === "art") return <ImageIcon size={size} />;
+  if (id === "engineering") return <Code2 size={size} />;
+  if (id === "launch") return <Rocket size={size} />;
+  return <SkillCategoryIcon categories={[id]} size={size} />;
+}
+
+/** Semantic linear icon for a Skill category id so coverless Skills keep distinct visual cues. */
+export function SkillCategoryIcon({ categories, size = "md" }: { categories?: readonly string[]; size?: "xs" | "sm" | "md" | "lg" }) {
+  const first = categories?.[0]?.toLowerCase() ?? "";
+  if (first.includes("art") || first.includes("style") || first.includes("visual")) return <Pencil size={size} />;
+  if (first.includes("asset") || first.includes("ui") || first.includes("sprite")) return <ImageIcon size={size} />;
+  if (first.includes("engine") || first.includes("3d")) return <Box size={size} />;
+  if (first.includes("feel") || first.includes("juice") || first.includes("polish")) return <Bolt size={size} />;
+  if (first.includes("genre") || first.includes("gameplay") || first.includes("combat")) return <Gamepad2 size={size} />;
+  if (first.includes("level") || first.includes("world") || first.includes("map")) return <Compass size={size} />;
+  if (first.includes("story") || first.includes("narrative") || first.includes("dialog")) return <Book size={size} />;
+  if (first.includes("audio") || first.includes("music") || first.includes("sound")) return <Music2 size={size} />;
+  if (first.includes("test") || first.includes("qa") || first.includes("debug")) return <ShieldCheck size={size} />;
+  if (first.includes("publish") || first.includes("release") || first.includes("store")) return <Rocket size={size} />;
+  return <SkillMark size={size} />;
+}
+
 /** Where Install puts it: for every project, or one project's own. */
 export type Target = { scope: "global" } | { scope: "project"; root: string };
 
@@ -84,6 +177,123 @@ type Open = { collection: string; member?: string } | { skill: string };
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const conflict = (cause: unknown) => (cause as { body?: { code?: string } }).body?.code === "conflict";
 const clientFor = (target: Target): EngineClient => (target.scope === "project" ? projectClient(target.root) : engine);
+
+const marketReadmeCache = new Map<string, string | null>();
+const MAX_MARKET_README_CHARS = 120_000;
+const MAX_MARKET_README_CACHE = 200;
+
+function cacheMarketReadme(url: string, text: string | null): void {
+  if (marketReadmeCache.has(url)) marketReadmeCache.delete(url);
+  marketReadmeCache.set(url, text);
+  if (marketReadmeCache.size > MAX_MARKET_README_CACHE) {
+    const oldest = marketReadmeCache.keys().next().value;
+    if (oldest !== undefined) marketReadmeCache.delete(oldest);
+  }
+}
+
+export interface MarketReadmeTarget {
+  kind: "skill" | "collection";
+  id: string;
+  readme?: string;
+  readmes?: Record<string, string>;
+}
+
+function pickMarketReadmeUrl(target: MarketReadmeTarget | undefined, locale: string): string | undefined {
+  if (!target) return undefined;
+  const map = target.readmes;
+  if (map) {
+    const lower = locale.trim().toLowerCase();
+    const entries = Object.entries(map);
+    const exact = entries.find(([key]) => key.toLowerCase() === lower);
+    if (exact) return exact[1];
+    const base = lower.split("-")[0];
+    if (base) {
+      const neutral = entries.find(([key]) => key.toLowerCase() === base);
+      if (neutral) return neutral[1];
+      const regional = entries.find(([key]) => key.toLowerCase().startsWith(`${base}-`));
+      if (regional) return regional[1];
+    }
+  }
+  if (target.readme) return target.readme;
+  if (map) {
+    const english = Object.entries(map).find(([key]) => key.toLowerCase() === "en");
+    if (english) return english[1];
+    const first = Object.entries(map)[0];
+    if (first) return first[1];
+  }
+  return undefined;
+}
+
+/** Lazily loads a market README through the engine (`skill_readme`) so R2 CORS and proxy rules work transparently. */
+export function useMarketReadme(target: MarketReadmeTarget | undefined): { text?: string; loading: boolean } {
+  const locale = language();
+  const url = pickMarketReadmeUrl(target, locale);
+  const id = target?.id;
+  const kind = target?.kind;
+  const cached = url ? marketReadmeCache.get(url) : undefined;
+  const [loaded, setLoaded] = useState<{ url: string; text: string | null } | undefined>(() =>
+    url && cached !== undefined ? { url, text: cached } : undefined,
+  );
+  useEffect(() => {
+    if (!url || !id || !kind) return;
+    if (marketReadmeCache.has(url)) {
+      setLoaded({ url, text: marketReadmeCache.get(url) ?? null });
+      return;
+    }
+    let active = true;
+    engine
+      .run("skill_readme", { id, kind, locale })
+      .then(
+        (result): { cacheUrl?: string; text: string | null } => {
+          const data = result.data as { readme?: string; url?: string };
+          const raw = (data.readme ?? "").slice(0, MAX_MARKET_README_CHARS).trim();
+          return { cacheUrl: data.url ?? url, text: raw || null };
+        },
+        () => ({ cacheUrl: undefined as string | undefined, text: null }),
+      )
+      .then(({ cacheUrl, text }) => {
+        if (!active) return;
+        if (cacheUrl) cacheMarketReadme(cacheUrl, text);
+        setLoaded({ url, text });
+      });
+    return () => {
+      active = false;
+    };
+  }, [url, id, kind, locale]);
+  if (!url) return { loading: false };
+  if (loaded?.url === url) return { text: loaded.text ?? undefined, loading: false };
+  if (cached !== undefined) return { text: cached ?? undefined, loading: false };
+  return { loading: true };
+}
+
+/** Strips unresolved relative images and degrades relative links so market/global Skill READMEs render cleanly without a project root. */
+export function cleanSkillReadme(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  let fence: string | undefined;
+  for (const line of lines) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!fence) fence = marker[0]!.repeat(marker.length);
+      else if (marker[0] === fence[0] && marker.length >= fence.length && /^\s*$/.test(line.slice(fenceMatch[0].length))) fence = undefined;
+      out.push(line);
+      continue;
+    }
+    if (fence) {
+      out.push(line);
+      continue;
+    }
+    // Drop standalone relative image lines (e.g. `![Title](cover.webp)` already shown in the right rail).
+    if (/^\s*!\[[^\]]*\]\(\s*<?(?!(?:https?:|mailto:|data:))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)\s*$/i.test(line)) continue;
+    // Strip inline relative images and degrade relative Markdown links (`[label](path/SKILL.md)`) to their label.
+    const cleaned = line
+      .replace(/!\[[^\]]*\]\(\s*<?(?!(?:https?:|mailto:|data:))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)/gi, "")
+      .replace(/\[([^\]]+)\]\(\s*<?(?!(?:https?:|mailto:|#))[^)\s>]+>?(?:\s+["'][^)]*["'])?\s*\)/gi, "$1");
+    out.push(cleaned);
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
 
 /** Installs `sources` (market ids, a folder, a GitHub address) at `target`; returns the names installed. */
 async function install(sources: string[], target: Target, replace: boolean, names?: string[]): Promise<string[]> {
@@ -106,9 +316,40 @@ async function install(sources: string[], target: Target, replace: boolean, name
   return installed;
 }
 
-export function SkillDiscover({ market, failed, query, projects, onRetry, onInstalled }: { market?: Market; failed?: string; query: string; projects: Project[]; onRetry: () => void; onInstalled: (name: string, target: Target, collectionId?: string) => void }) {
-  const [category, setCategory] = useState<string>();
+export function SkillDiscover({
+  market,
+  failed,
+  query,
+  projects,
+  initialOpen,
+  onInitialOpenConsumed,
+  onRetry,
+  onInstalled,
+  onOpenInstalled,
+}: {
+  market?: Market;
+  failed?: string;
+  query: string;
+  projects: Project[];
+  initialOpen?: Open;
+  onInitialOpenConsumed?: () => void;
+  onRetry: () => void;
+  onInstalled: (name: string, target: Target, collectionId?: string) => Promise<void> | void;
+  onOpenInstalled: (target: { kind: "pack"; collectionId: string } | { kind: "skill"; name: string }) => void;
+}) {
+  const [group, setGroup] = useState<string>();
+  const [subCategory, setSubCategory] = useState<string>();
   const [open, setOpen] = useState<Open>();
+  useEffect(() => {
+    if (!initialOpen || !market) return;
+    const exists =
+      "collection" in initialOpen
+        ? (market.collections ?? []).some((each) => each.id === initialOpen.collection)
+        : (market.skills ?? []).some((each) => each.id === initialOpen.skill);
+    if (!exists) return;
+    setOpen(initialOpen);
+    onInitialOpenConsumed?.();
+  }, [initialOpen, market, onInitialOpenConsumed]);
   if (failed && !market)
     return (
       <Empty
@@ -117,65 +358,151 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
         title={t("skillDiscover.unavailable")}
         description={t("skillDiscover.unavailableHint")}
         details={failed}
-        action={
-          <Button onClick={onRetry}>{t("common.retry")}</Button>
-        }
+        action={<Button onClick={onRetry}>{t("common.retry")}</Button>}
       />
     );
-  // The chips and cards' shapes, the first time the market is read.
+  // Skeleton matching the category bar and 2-column store list while loading for the first time.
   if (!market)
     return (
       <div className="skills-discover" aria-busy="true" aria-label={t("common.loading")}>
         <div className="skills-chips-skeleton" aria-hidden="true">
-          {[52, 74, 86, 68, 78].map((width, index) => (
+          {[56, 78, 88, 72, 82].map((width, index) => (
             <Skeleton key={index} width={width} height={28} radius={999} />
           ))}
         </div>
-        <ul className="skills-cards">
+        <div className="skills-store-list" aria-hidden="true">
           {Array.from({ length: 8 }, (_, index) => (
-            <li key={index} className="skills-card skills-card-skeleton">
-              <Skeleton height="auto" radius={12} />
-              <span className="skills-card-skeleton-copy">
-                <Skeleton width="55%" height={16} />
-                <Skeleton width="90%" height={14} />
-                <Skeleton width="68%" height={14} />
-              </span>
-            </li>
+            <div key={index} className="skills-store-row skills-row-skeleton">
+              <Skeleton width={84} height={56} radius={10} />
+              <div className="skills-row-body">
+                <Skeleton width="48%" height={14} />
+                <Skeleton width="86%" height={13} />
+                <Skeleton width="36%" height={11} />
+              </div>
+              <Skeleton width={60} height={28} radius={999} />
+            </div>
           ))}
-        </ul>
+        </div>
       </div>
     );
   if (market.off) return <Empty fill title={t("skillDiscover.off")} />;
 
-  const skills = market.skills ?? [];
+  const rawSkills = market.skills ?? [];
+  const rawCategoriesById = new Map(rawSkills.map((skill) => [skill.id, skill.categories]));
+  const skills = rawSkills.map((skill) => ({ ...skill, categories: normalizeSkillCategories(skill.categories) }));
   const installed = new Set(market.installed ?? []);
   const words = query.trim().toLowerCase();
   const used = new Set(skills.flatMap((skill) => skill.categories));
-  const categories = (market.categories ?? []).filter(({ id }) => used.has(id));
+  const marketCategories = (market.categories ?? []).filter(({ id }) => !SKILL_CATEGORY_ALIASES[id] && used.has(id));
   const nameOf = (id: string) => localizedText(market.categories?.find((each) => each.id === id)?.name, id);
   const categoryWords = (id: string) => `${id} ${searchableWords(market.categories?.find((each) => each.id === id)?.name)}`;
-  const matches = (skill: MarketSkill) =>
-    !words ||
-    `${skill.name} ${skill.publisher} ${skill.description} ${searchableWords(skill.displayName)} ${searchableWords(skill.summary)} ${skill.categories.map(categoryWords).join(" ")}`.toLowerCase().includes(words);
-  const inCategory = (skill: MarketSkill) => !category || skill.categories.includes(category);
+
+  // Build active discipline super-groups (plus any unknown future marketplace category as a passthrough group).
+  const groupedCategoryIds = new Set(SKILL_SUPER_GROUPS.flatMap((each) => each.categories));
+  const groups = [
+    ...SKILL_SUPER_GROUPS.map((each) => ({
+      id: each.id,
+      title: each.labelKey ? t(each.labelKey) : each.id,
+      categories: each.categories.filter((catId) => used.has(catId)),
+    })).filter((each) => each.categories.length > 0),
+    ...marketCategories
+      .filter(({ id }) => !groupedCategoryIds.has(id))
+      .map((each) => ({ id: each.id, title: nameOf(each.id), categories: [each.id] })),
+  ];
+  const activeGroup = group ? groups.find((each) => each.id === group) : undefined;
+  const activeSubCategories = activeGroup && activeGroup.categories.length > 1 ? activeGroup.categories : [];
+  const activeSub = subCategory && activeSubCategories.includes(subCategory) ? subCategory : undefined;
+  const groupTitleForCat = (catId: string) => groups.find((each) => each.categories.includes(catId))?.title ?? "";
+
+  const matches = (skill: MarketSkill) => {
+    if (!words) return true;
+    const rawCats = rawCategoriesById.get(skill.id) ?? skill.categories;
+    const catText = new Set([...skill.categories, ...rawCats]);
+    return `${skill.name} ${skill.publisher} ${skill.description} ${searchableWords(skill.displayName)} ${searchableWords(skill.summary)} ${[...catText].map((id) => `${categoryWords(id)} ${groupTitleForCat(id)}`).join(" ")}`.toLowerCase().includes(words);
+  };
+  const inFilter = (skill: MarketSkill) => {
+    if (activeSub) return skill.categories.includes(activeSub);
+    if (activeGroup) return skill.categories.some((id) => activeGroup.categories.includes(id));
+    return true;
+  };
   const membersOf = (collection: { id: string; skills: string[] }) => {
     const members = collection.skills.flatMap((id) => skills.find((skill) => skill.id === id) ?? []);
     return [...members.filter((skill) => skill.id === collection.id), ...members.filter((skill) => skill.id !== collection.id)];
   };
-  // A collection shows while one of its Skills is in the category and matches, or the search names it.
+  const collectionCategories = (collection: MarketCollection) => {
+    const seen = new Set<string>();
+    for (const member of membersOf(collection)) {
+      for (const cat of member.categories) seen.add(cat);
+    }
+    return [...seen];
+  };
+  // A collection shows while one of its Skills is in the active group/subcategory and matches, or the search names it.
   const collections = (market.collections ?? []).filter(
     (each) =>
-      membersOf(each).some((skill) => inCategory(skill) && matches(skill)) ||
-      (!category && !!words && `${each.title} ${each.description} ${searchableWords(each.displayName)} ${searchableWords(each.summary)}`.toLowerCase().includes(words)),
+      membersOf(each).some((skill) => inFilter(skill) && matches(skill)) ||
+      (!activeGroup && !!words && `${each.title} ${each.description} ${each.publisher ?? ""} ${searchableWords(each.displayName)} ${searchableWords(each.summary)}`.toLowerCase().includes(words)),
   );
   const inCollections = new Set((market.collections ?? []).flatMap((each) => each.skills));
-  const loose = skills.filter((skill) => !inCollections.has(skill.id) && inCategory(skill) && matches(skill));
+  const loose = skills.filter((skill) => !inCollections.has(skill.id) && inFilter(skill) && matches(skill));
+  type DiscoverItem =
+    | { kind: "collection"; collection: MarketCollection; categories: string[] }
+    | { kind: "skill"; skill: MarketSkill; categories: string[] };
+
+  const allItems: DiscoverItem[] = [
+    ...collections.map((each): DiscoverItem => ({ kind: "collection", collection: each, categories: collectionCategories(each) })),
+    ...loose.map((skill): DiscoverItem => ({ kind: "skill", skill, categories: skill.categories })),
+  ];
+
+  // Primary super-group for an item in the All view (deduplicated so each item appears once).
+  const primaryGroupIdOf = (item: DiscoverItem) => {
+    for (const catId of item.categories) {
+      const found = groups.find((each) => each.categories.includes(catId));
+      if (found) return found.id;
+    }
+    return undefined;
+  };
+  // Primary sub-category within an active super-group (deduplicated so an item tagged art-style+assets shows once).
+  const primarySubIdInGroup = (item: DiscoverItem, allowed: readonly string[]) => item.categories.find((id) => allowed.includes(id));
+
+  // Default All view: 4 discipline sections (with clickable section links).
+  // Active super-group with multiple sub-categories (and no sub-pill/search): grouped by sub-category subsections.
+  const topSections =
+    !activeGroup && !words && groups.length > 0
+      ? (() => {
+          const sections: { id?: string; title: string; items: DiscoverItem[] }[] = [];
+          for (const each of groups) {
+            const items = allItems.filter((item) => primaryGroupIdOf(item) === each.id);
+            if (items.length) sections.push({ id: each.id, title: each.title, items });
+          }
+          const rest = allItems.filter((item) => !primaryGroupIdOf(item));
+          if (rest.length) sections.push({ title: t("skills.moreGroup"), items: rest });
+          return sections;
+        })()
+      : undefined;
+
+  const subSections =
+    activeGroup && !activeSub && !words && activeSubCategories.length > 1
+      ? (() => {
+          const sections: { id: string; title: string; items: DiscoverItem[] }[] = [];
+          for (const catId of activeSubCategories) {
+            const items = allItems.filter((item) => primarySubIdInGroup(item, activeSubCategories) === catId);
+            if (items.length) sections.push({ id: catId, title: nameOf(catId), items });
+          }
+          return sections.length > 1 ? sections : undefined;
+        })()
+      : undefined;
+
+  // Match visible Discover row order (and member order inside a collection) for ← / → stepping in ModalPanel.
+  const orderedItems = topSections
+    ? topSections.flatMap((section) => section.items)
+    : subSections
+      ? subSections.flatMap((section) => section.items)
+      : allItems;
+  const entries: Open[] = orderedItems.map((item): Open => (item.kind === "collection" ? { collection: item.collection.id } : { skill: item.skill.id }));
   const openCollection = open && "collection" in open ? market.collections?.find((each) => each.id === open.collection) : undefined;
   const openCollectionMembers = openCollection ? membersOf(openCollection) : [];
   const openMember = open && "collection" in open && open.member ? openCollectionMembers.find((skill) => skill.id === open.member) : undefined;
   const openSkill = open && "skill" in open ? skills.find((skill) => skill.id === open.skill) : undefined;
-  // Visible Discover card order (and member order inside a collection) for ← / → navigation in ModalPanel.
-  const cards: Open[] = [...collections.map((each): Open => ({ collection: each.id })), ...loose.map((skill): Open => ({ skill: skill.id }))];
   let hasNav = false;
   let onPrev: (() => void) | undefined;
   let onNext: (() => void) | undefined;
@@ -187,18 +514,89 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
       onNext = memberIdx < openCollectionMembers.length - 1 ? () => setOpen({ collection: openCollection.id, member: openCollectionMembers[memberIdx + 1]!.id }) : undefined;
     }
   } else if (openCollection || openSkill) {
-    const cardIdx = cards.findIndex((card) =>
-      "collection" in card ? Boolean(openCollection && card.collection === openCollection.id) : Boolean(openSkill && card.skill === openSkill.id),
+    const entryIdx = entries.findIndex((entry) =>
+      "collection" in entry ? Boolean(openCollection && entry.collection === openCollection.id) : Boolean(openSkill && entry.skill === openSkill.id),
     );
-    if (cards.length > 1 && cardIdx >= 0) {
+    if (entries.length > 1 && entryIdx >= 0) {
       hasNav = true;
-      onPrev = cardIdx > 0 ? () => setOpen(cards[cardIdx - 1]) : undefined;
-      onNext = cardIdx < cards.length - 1 ? () => setOpen(cards[cardIdx + 1]) : undefined;
+      onPrev = entryIdx > 0 ? () => setOpen(entries[entryIdx - 1]) : undefined;
+      onNext = entryIdx < entries.length - 1 ? () => setOpen(entries[entryIdx + 1]) : undefined;
     }
   }
-  const done = (name: string, target: Target, collectionId?: string) => {
-    setOpen(undefined);
-    onInstalled(name, target, collectionId);
+
+  const renderDiscoverItem = (item: DiscoverItem, omitCategoryMeta = false) => {
+    if (item.kind === "collection") {
+      const each = item.collection;
+      const members = membersOf(each);
+      const lead = members.find(({ id }) => id === each.id) ?? members[0];
+      const isInstalled = members.length > 0 && members.every((skill) => installed.has(skill.id));
+      const title = localizedText(each.displayName, each.title);
+      const cats = collectionCategories(each);
+      const meta = [each.publisher ? publisherHandle(each.publisher) : undefined, !omitCategoryMeta && cats[0] ? nameOf(cats[0]) : undefined].filter(Boolean).join(" · ");
+      return (
+        <MarketRow
+          key={`collection:${each.id}`}
+          title={title}
+          description={localizedText(each.summary, each.description)}
+          cover={each.cover}
+          categories={cats}
+          count={members.length}
+          meta={meta}
+          sources={members.map((skill) => skill.id)}
+          installed={isInstalled}
+          projects={projects}
+          onOpen={() => setOpen({ collection: each.id })}
+          onInstalled={(target) => lead && onInstalled(lead.name, target, each.id)}
+          onOpenInstalled={() => onOpenInstalled({ kind: "pack", collectionId: each.id })}
+        />
+      );
+    }
+    const skill = item.skill;
+    const title = localizedText(skill.displayName, skill.name);
+    const isInstalled = installed.has(skill.id);
+    const meta = [publisherHandle(skill.publisher), !omitCategoryMeta && skill.categories[0] ? nameOf(skill.categories[0]) : undefined].filter(Boolean).join(" · ");
+    return (
+      <MarketRow
+        key={skill.id}
+        title={title}
+        description={localizedText(skill.summary, skill.description)}
+        cover={skill.cover}
+        motion={skill.motion}
+        categories={skill.categories}
+        meta={meta}
+        sources={[skill.id]}
+        installed={isInstalled}
+        projects={projects}
+        onOpen={() => setOpen({ skill: skill.id })}
+        onInstalled={(target) => onInstalled(skill.name, target)}
+        onOpenInstalled={() => onOpenInstalled({ kind: "skill", name: skill.name })}
+      />
+    );
+  };
+
+  const openModalHeader = () => {
+    if (openCollection && openMember) {
+      return (
+        <div className="discover-dialog-crumb">
+          <button type="button" className="discover-dialog-back" onClick={() => setOpen({ collection: openCollection.id })}>
+            <ChevronLeft size="xs" />
+            <span>{localizedText(openCollection.displayName, openCollection.title)}</span>
+          </button>
+        </div>
+      );
+    }
+    if (openCollection) {
+      return (
+        <span className="discover-dialog-crumb">
+          {t("skillDiscover.collectionCrumb", { count: openCollectionMembers.length })}
+        </span>
+      );
+    }
+    if (openSkill) {
+      const cats = openSkill.categories.slice(0, 2).map(nameOf).filter(Boolean).join(" · ");
+      return <span className="discover-dialog-crumb">{cats || t("skills.title")}</span>;
+    }
+    return undefined;
   };
 
   return (
@@ -214,50 +612,113 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
           }
         />
       ) : null}
-      {categories.length ? (
-        <div className="skills-chips" role="group" aria-label={t("skillDiscover.categories")}>
-          <button type="button" className="skills-chip" aria-pressed={!category} onClick={() => setCategory(undefined)}>
-            {t("skillDiscover.all")}
+      {groups.length ? (
+        <div className="skills-cats" role="group" aria-label={t("skillDiscover.categories")}>
+          <button
+            type="button"
+            className={`skills-cat-pill${!activeGroup ? " is-active" : ""}`}
+            aria-pressed={!activeGroup}
+            onClick={() => {
+              setGroup(undefined);
+              setSubCategory(undefined);
+            }}
+          >
+            <LayoutGrid size="sm" aria-hidden="true" />
+            <span>{t("skillDiscover.all")}</span>
           </button>
-          {categories.map((each) => (
-            <button key={each.id} type="button" className="skills-chip" aria-pressed={category === each.id} onClick={() => setCategory(category === each.id ? undefined : each.id)}>
-              {nameOf(each.id)}
+          {groups.map((each) => (
+            <button
+              key={each.id}
+              type="button"
+              className={`skills-cat-pill${activeGroup?.id === each.id ? " is-active" : ""}`}
+              aria-pressed={activeGroup?.id === each.id}
+              onClick={() => {
+                const next = activeGroup?.id === each.id ? undefined : each.id;
+                setGroup(next);
+                setSubCategory(undefined);
+              }}
+            >
+              <SkillGroupIcon id={each.id} size="sm" />
+              <span>{each.title}</span>
             </button>
           ))}
         </div>
       ) : null}
-      {collections.length || loose.length ? (
-        <ul className="skills-cards">
-          {collections.map((each) => (
-            <MarketCard
-              key={`collection:${each.id}`}
-              title={localizedText(each.displayName, each.title)}
-              description={localizedText(each.summary, each.description)}
-              cover={each.cover}
-              count={membersOf(each).length}
-              installed={membersOf(each).every((skill) => installed.has(skill.id))}
-              onOpen={() => setOpen({ collection: each.id })}
-            />
-          ))}
-          {loose.map((skill) => (
-            <MarketCard
-              key={skill.id}
-              title={localizedText(skill.displayName, skill.name)}
-              description={localizedText(skill.summary, skill.description)}
-              cover={skill.cover}
-              motion={skill.motion}
-              meta={skill.categories.slice(0, 1).map(nameOf).join("")}
-              installed={installed.has(skill.id)}
-              onOpen={() => setOpen({ skill: skill.id })}
-            />
-          ))}
-        </ul>
+      {allItems.length ? (
+        topSections ? (
+          <div className="skills-sections-stack">
+            {topSections.map((section) => (
+              <section key={section.id ?? "more"} className="skills-section" aria-label={section.title}>
+                {section.id ? (
+                  <button
+                    type="button"
+                    className="skills-section-link"
+                    onClick={() => {
+                      setGroup(section.id);
+                      setSubCategory(undefined);
+                    }}
+                  >
+                    <span>{section.title}</span>
+                    <ChevronRight size="sm" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <h2 className="skills-section-title">{section.title}</h2>
+                )}
+                <div className="skills-store-list" role="list">
+                  {section.items.map((item) => renderDiscoverItem(item, false))}
+                </div>
+              </section>
+            ))}
+          </div>
+        ) : activeGroup && !words ? (
+          <div className="skills-group-view">
+            <div className="skills-group-bar">
+              <h2 className="skills-section-title">{activeGroup.title}</h2>
+              {activeSubCategories.length ? (
+                <SegmentedControl
+                  size="sm"
+                  label={activeGroup.title}
+                  value={activeSub ?? ""}
+                  onChange={(next) => setSubCategory(next || undefined)}
+                  options={[
+                    { value: "", label: t("skillDiscover.all") },
+                    ...activeSubCategories.map((catId) => ({
+                      value: catId,
+                      label: nameOf(catId),
+                    })),
+                  ]}
+                />
+              ) : null}
+            </div>
+            {subSections ? (
+              <div className="skills-sections-stack">
+                {subSections.map((section) => (
+                  <section key={section.id} className="skills-section" aria-label={section.title}>
+                    <h3 className="skills-subsection-title">{section.title}</h3>
+                    <div className="skills-store-list" role="list">
+                      {section.items.map((item) => renderDiscoverItem(item, true))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <div className="skills-store-list" role="list">
+                {allItems.map((item) => renderDiscoverItem(item, Boolean(activeSub)))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="skills-store-list" role="list">
+            {allItems.map((item) => renderDiscoverItem(item, Boolean(activeSub)))}
+          </div>
+        )
       ) : (
         <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} />
       )}
       {openCollection ? (
         <ModalPanel
           label={openMember ? localizedText(openMember.displayName, openMember.name) : localizedText(openCollection.displayName, openCollection.title)}
+          headerLeft={openModalHeader()}
           hasNav={hasNav}
           onPrev={onPrev}
           onNext={onNext}
@@ -271,13 +732,25 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
             installed={installed}
             projects={projects}
             nameOf={nameOf}
+            categories={collectionCategories(openCollection)}
             onOpenMember={(id) => setOpen({ collection: openCollection.id, ...(id ? { member: id } : {}) })}
             onOpenSkill={(id) => setOpen({ skill: id })}
-            onInstalled={done}
+            onInstalled={onInstalled}
+            onOpenInstalled={(target) => {
+              setOpen(undefined);
+              onOpenInstalled(target);
+            }}
           />
         </ModalPanel>
       ) : openSkill ? (
-        <ModalPanel label={localizedText(openSkill.displayName, openSkill.name)} hasNav={hasNav} onPrev={onPrev} onNext={onNext} onClose={() => setOpen(undefined)}>
+        <ModalPanel
+          label={localizedText(openSkill.displayName, openSkill.name)}
+          headerLeft={openModalHeader()}
+          hasNav={hasNav}
+          onPrev={onPrev}
+          onNext={onNext}
+          onClose={() => setOpen(undefined)}
+        >
           <SkillView
             skill={openSkill}
             all={skills}
@@ -287,7 +760,11 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
             partOf={market.collections?.find((each) => each.skills.includes(openSkill.id))}
             onOpenCollection={(id) => setOpen({ collection: id })}
             onOpenSkill={(id) => setOpen({ skill: id })}
-            onInstalled={(target) => done(openSkill.name, target)}
+            onInstalled={(target) => onInstalled(openSkill.name, target)}
+            onOpenInstalled={() => {
+              setOpen(undefined);
+              onOpenInstalled({ kind: "skill", name: openSkill.name });
+            }}
           />
         </ModalPanel>
       ) : null}
@@ -295,7 +772,77 @@ export function SkillDiscover({ market, failed, query, projects, onRetry, onInst
   );
 }
 
-/** A collection, opened: its cover, what it is, Install for all of it, and its Skills, each opening in place. */
+/** A peer-level Discover row (Collection or standalone Skill): 84×56 3:2 media/icon, copy, and monochrome action pill. */
+function MarketRow({
+  title,
+  description,
+  cover,
+  motion,
+  categories,
+  count,
+  meta,
+  sources,
+  installed,
+  projects,
+  onOpen,
+  onInstalled,
+  onOpenInstalled,
+}: {
+  title: string;
+  description: string;
+  cover?: string;
+  motion?: string;
+  categories?: readonly string[];
+  count?: number;
+  meta?: string;
+  sources: string[];
+  installed: boolean;
+  projects: Project[];
+  onOpen: () => void;
+  onInstalled: (target: Target) => Promise<void> | void;
+  onOpenInstalled: () => void;
+}) {
+  const [playing, setPlaying] = useState(false);
+  return (
+    <div
+      className="skills-store-row"
+      role="listitem"
+      onPointerEnter={() => motion && setPlaying(true)}
+      onPointerLeave={() => motion && setPlaying(false)}
+    >
+      <button type="button" className="skills-row-main" onClick={onOpen} onFocus={() => motion && setPlaying(true)} onBlur={() => motion && setPlaying(false)}>
+        <SkillThumb cover={cover} motion={playing ? motion : undefined} categories={categories} variant="wide" />
+        <span className="skills-row-body">
+          <span className="skills-row-title-line">
+            <strong className="skills-row-name">{title}</strong>
+            {count !== undefined ? <span className="skills-pack-pill">{t("skillDiscover.count", { count })}</span> : null}
+          </span>
+          <span className="skills-row-desc">{description}</span>
+          {meta ? <span className="skills-row-meta">{meta}</span> : null}
+        </span>
+      </button>
+      <div className="skills-row-action">
+        {installed ? (
+          <button type="button" className="skills-action-pill is-open" onClick={onOpenInstalled}>
+            {t("skills.open")}
+          </button>
+        ) : (
+          <InstallMenu
+            sources={sources}
+            label={t("skillDiscover.install")}
+            title={title}
+            installed={false}
+            projects={projects}
+            compact
+            onInstalled={onInstalled}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** A collection opened in MD3: README first (tabbed with Skills in it when README exists), cover in right hairline rail. */
 function CollectionView({
   collection,
   members,
@@ -304,9 +851,11 @@ function CollectionView({
   installed,
   projects,
   nameOf,
+  categories,
   onOpenMember,
   onOpenSkill,
   onInstalled,
+  onOpenInstalled,
 }: {
   collection: MarketCollection;
   members: MarketSkill[];
@@ -315,12 +864,18 @@ function CollectionView({
   installed: Set<string>;
   projects: Project[];
   nameOf: (id: string) => string;
+  categories: string[];
   onOpenMember: (id?: string) => void;
   onOpenSkill: (id: string) => void;
-  onInstalled: (name: string, target: Target, collectionId?: string) => void;
+  onInstalled: (name: string, target: Target, collectionId?: string) => Promise<void> | void;
+  onOpenInstalled: (target: { kind: "pack"; collectionId: string } | { kind: "skill"; name: string }) => void;
 }) {
-  const title = localizedText(collection.displayName, collection.title);
-  const description = localizedText(collection.summary, collection.description);
+  const [section, setSection] = useState<"about" | "skills">("about");
+  const readme = useMarketReadme({ kind: "collection", id: collection.id, readme: collection.readme, readmes: collection.readmes });
+  useEffect(() => {
+    setSection("about");
+  }, [collection.id]);
+
   if (member) {
     return (
       <SkillView
@@ -330,87 +885,217 @@ function CollectionView({
         projects={projects}
         nameOf={nameOf}
         partOf={collection}
-        back={{ label: title, onBack: () => onOpenMember(undefined) }}
+        inCollection
         onOpenSkill={(id) => (members.some((each) => each.id === id) ? onOpenMember(id) : onOpenSkill(id))}
         onInstalled={(target) => onInstalled(member.name, target)}
+        onOpenInstalled={() => onOpenInstalled({ kind: "skill", name: member.name })}
       />
     );
   }
-  const lead = members.find(({ id }) => id === collection.id) ?? members[0];
-  const subtitle = [collection.publisher ? publisherHandle(collection.publisher) : undefined, t("skillDiscover.count", { count: members.length })].filter(Boolean).join(" · ");
-  const repo = skillRepoLink(collection.repository);
-  return (
-    <article className="skills-open">
-      <div className="skills-open-main">
-        <MarketCover cover={collection.cover} large />
-        <header className="skills-open-title">
-          <h1>{title}</h1>
-          <p>{subtitle}</p>
-        </header>
-        <InstallMenu sources={members.map((each) => each.id)} label={t("skillDiscover.installCollection")} title={title} installed={members.every((each) => installed.has(each.id))} projects={projects} onInstalled={(target) => lead && onInstalled(lead.name, target, collection.id)} />
-        <p className="skills-open-text">{description}</p>
-        {repo ? (
-          <p className="skills-open-text">
-            <a href={repo.href} title={repo.href} target="_blank" rel="noreferrer">
-              {repo.label}
-            </a>
-          </p>
-        ) : null}
-      </div>
-      <div className="skills-open-side">
-        <section className="skills-open-section" aria-label={t("skillDiscover.collectionSkills")}>
-          <h2>{t("skillDiscover.collectionSkills")}</h2>
-          <SkillRows skills={members} lead={lead?.id} installed={installed} onOpen={(id) => onOpenMember(id)} />
-        </section>
-      </div>
-    </article>
-  );
-}
 
-/** A market Skill, opened: what it is, Install, and the Skills it brings with it. */
-function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOpenCollection, onOpenSkill, onInstalled }: { skill: MarketSkill; all: MarketSkill[]; installed: Set<string>; projects: Project[]; nameOf: (id: string) => string; partOf?: MarketCollection; back?: { label: string; onBack: () => void }; onOpenCollection?: (id: string) => void; onOpenSkill: (id: string) => void; onInstalled: (target: Target) => void }) {
-  const links = (skill.links ?? []).flatMap((id) => all.find((each) => each.id === id) ?? []);
-  const title = localizedText(skill.displayName, skill.name);
-  const description = localizedText(skill.summary, skill.description);
-  const subtitle = [...(title !== skill.name ? [skill.name] : []), ...skill.categories.map(nameOf)].join(" · ");
-  const repo = skillRepoLink(skill.repository ?? partOf?.repository);
+  const title = localizedText(collection.displayName, collection.title);
+  const description = localizedText(collection.summary, collection.description);
+  const lead = members.find(({ id }) => id === collection.id) ?? members[0];
+  const isInstalled = members.length > 0 && members.every((each) => installed.has(each.id));
+  const repo = skillRepoLink(collection.repository);
+  const hasCover = Boolean(collection.cover);
+
   return (
-    <article className="skills-open">
-      <div className="skills-open-main">
-        {back ? (
-          <button type="button" className="skills-open-back" onClick={back.onBack}>
-            <ChevronLeft size="sm" />
-            {back.label}
-          </button>
-        ) : null}
-        {!back && skill.cover ? (
-          <MarketCover cover={skill.cover} motion={skill.motion} large />
-        ) : (
-          <span className="skills-open-mark" aria-hidden="true">
-            <SkillMark size="lg" />
-          </span>
-        )}
-        <header className="skills-open-title">
-          <h1>{title}</h1>
-          <p>{subtitle}</p>
+    <article className="skills-m2-layout">
+      <div className="skills-m2-main">
+        <header className="skills-m2-head">
+          {!hasCover ? <SkillThumb categories={categories} variant="square" /> : null}
+          <div className="skills-m2-head-copy">
+            <h1>{title}</h1>
+            <p>{description}</p>
+          </div>
+          <div className="skills-m2-head-actions">
+            {isInstalled ? (
+              <Button variant="secondary" onClick={() => onOpenInstalled({ kind: "pack", collectionId: collection.id })}>
+                {t("skills.open")}
+              </Button>
+            ) : null}
+            <InstallMenu
+              sources={members.map((each) => each.id)}
+              label={t("skillDiscover.installCollection")}
+              title={title}
+              installed={isInstalled}
+              projects={projects}
+              onInstalled={(target) => lead && onInstalled(lead.name, target, collection.id)}
+            />
+          </div>
         </header>
-        <InstallMenu sources={[skill.id]} label={t("skillDiscover.install")} title={title} installed={installed.has(skill.id)} projects={projects} onInstalled={onInstalled} />
-        <p className="skills-open-text">{description}</p>
+
+        {readme.text ? (
+          <>
+            <div className="skills-m2-tabs">
+              <Tabs<"about" | "skills">
+                variant="underline"
+                label={title}
+                value={section}
+                onChange={setSection}
+                tabs={[
+                  { value: "about", label: t("skills.about") },
+                  { value: "skills", label: t("skillDiscover.collectionSkills"), count: members.length },
+                ]}
+              />
+            </div>
+            {section === "about" ? (
+              <div className="skill-markdown skills-m2-markdown">
+                <Markdown text={cleanSkillReadme(readme.text)} levels />
+              </div>
+            ) : (
+              <SkillRows skills={members} lead={lead?.id} installed={installed} onOpen={(id) => onOpenMember(id)} />
+            )}
+          </>
+        ) : readme.loading ? (
+          <div className="skills-m2-readme-skeleton" aria-hidden="true">
+            <Skeleton width="42%" height={18} />
+            <Skeleton width="100%" height={14} />
+            <Skeleton width="92%" height={14} />
+            <Skeleton width="76%" height={14} />
+          </div>
+        ) : (
+          <section className="skills-open-section" aria-label={t("skillDiscover.collectionSkills")}>
+            <h2>{t("skillDiscover.collectionSkills")}</h2>
+            <SkillRows skills={members} lead={lead?.id} installed={installed} onOpen={(id) => onOpenMember(id)} />
+          </section>
+        )}
       </div>
-      <div className="skills-open-side">
-        <section className="skills-open-section" aria-label={t("skills.information")}>
-          <h2>{t("skills.information")}</h2>
-          <dl className="plugin-props skills-open-props">
-            <dt>{t("skillDiscover.publisher")}</dt>
-            <dd>{publisherHandle(skill.publisher)}</dd>
+
+      <aside className="skills-m2-rail" aria-label={t("skills.information")}>
+        {hasCover ? <MarketCover cover={collection.cover} large /> : null}
+        <section className="skills-rail-section">
+          <h3>{t("skills.information")}</h3>
+          <dl className="plugin-props">
+            {collection.publisher ? (
+              <>
+                <dt>{t("skillDiscover.publisher")}</dt>
+                <dd>{publisherHandle(collection.publisher)}</dd>
+              </>
+            ) : null}
+            <dt>{t("skills.title")}</dt>
+            <dd>{t("skillDiscover.count", { count: members.length })}</dd>
             {repo ? (
               <>
                 <dt>{t("skills.source")}</dt>
                 <dd>
-                  <a href={repo.href} title={repo.href} target="_blank" rel="noreferrer">
-                    {repo.label}
+                  <a href={repo.href} title={repo.href} target="_blank" rel="noreferrer" className="skills-rail-link">
+                    <span>{repo.label}</span>
+                    <ExternalLink size="xs" aria-hidden="true" />
                   </a>
                 </dd>
+              </>
+            ) : null}
+          </dl>
+        </section>
+      </aside>
+    </article>
+  );
+}
+
+/** A market Skill opened in MD3: README first, cover/motion stage in right hairline rail, Installs with below. */
+function SkillView({
+  skill,
+  all,
+  installed,
+  projects,
+  nameOf,
+  partOf,
+  inCollection = false,
+  onOpenCollection,
+  onOpenSkill,
+  onInstalled,
+  onOpenInstalled,
+}: {
+  skill: MarketSkill;
+  all: MarketSkill[];
+  installed: Set<string>;
+  projects: Project[];
+  nameOf: (id: string) => string;
+  partOf?: MarketCollection;
+  inCollection?: boolean;
+  onOpenCollection?: (id: string) => void;
+  onOpenSkill: (id: string) => void;
+  onInstalled: (target: Target) => Promise<void> | void;
+  onOpenInstalled: () => void;
+}) {
+  const readme = useMarketReadme({ kind: "skill", id: skill.id, readme: skill.readme, readmes: skill.readmes });
+  const links = (skill.links ?? []).flatMap((id) => all.find((each) => each.id === id) ?? []);
+  const title = localizedText(skill.displayName, skill.name);
+  const description = localizedText(skill.summary, skill.description);
+  const isInstalled = installed.has(skill.id);
+  const repo = skillRepoLink(skill.repository ?? partOf?.repository);
+  const hasCover = Boolean(skill.cover || skill.motion);
+  // When a Skill has a README or linked Skills, the cover moves into the right rail so the main column
+  // stays dedicated to documentation. Otherwise place the cover in the main column so there is no empty void.
+  const hasRichBody = Boolean(readme.text || readme.loading || links.length);
+  const coverInMain = hasCover && !hasRichBody;
+  const coverInRail = hasCover && hasRichBody;
+
+  return (
+    <article className={`skills-m2-layout${!coverInRail ? " is-slim-rail" : ""}`}>
+      <div className="skills-m2-main">
+        <header className="skills-m2-head">
+          {!hasCover ? <SkillThumb categories={skill.categories} variant="square" /> : null}
+          <div className="skills-m2-head-copy">
+            <h1>
+              <span>{title}</span>
+              {title !== skill.name ? <span className="skill-slug">{skill.name}</span> : null}
+            </h1>
+            <p>{description}</p>
+          </div>
+          <div className="skills-m2-head-actions">
+            {isInstalled ? (
+              <Button variant="secondary" onClick={onOpenInstalled}>
+                {t("skills.open")}
+              </Button>
+            ) : null}
+            <InstallMenu
+              sources={[skill.id]}
+              label={t("skillDiscover.install")}
+              title={title}
+              installed={isInstalled}
+              projects={projects}
+              onInstalled={onInstalled}
+            />
+          </div>
+        </header>
+
+        {coverInMain ? <MarketCover cover={skill.cover} motion={skill.motion} large /> : null}
+
+        {readme.text ? (
+          <div className="skill-markdown skills-m2-markdown">
+            <Markdown text={cleanSkillReadme(readme.text)} levels />
+          </div>
+        ) : readme.loading ? (
+          <div className="skills-m2-readme-skeleton" aria-hidden="true">
+            <Skeleton width="42%" height={18} />
+            <Skeleton width="100%" height={14} />
+            <Skeleton width="92%" height={14} />
+            <Skeleton width="76%" height={14} />
+          </div>
+        ) : null}
+
+        {links.length ? (
+          <section className="skills-open-section" aria-label={t("skillDiscover.installsWith")}>
+            <h2>{t("skillDiscover.installsWith")}</h2>
+            <SkillRows skills={links} installed={installed} onOpen={onOpenSkill} />
+          </section>
+        ) : null}
+      </div>
+
+      <aside className="skills-m2-rail" aria-label={t("skills.information")}>
+        {coverInRail ? <MarketCover cover={skill.cover} motion={skill.motion} large /> : null}
+        <section className="skills-rail-section">
+          <h3>{t("skills.information")}</h3>
+          <dl className="plugin-props">
+            <dt>{t("skillDiscover.publisher")}</dt>
+            <dd>{publisherHandle(skill.publisher)}</dd>
+            {skill.categories.length ? (
+              <>
+                <dt>{t("skillDiscover.categories")}</dt>
+                <dd>{skill.categories.map(nameOf).join(" · ")}</dd>
               </>
             ) : null}
             <dt>{t("skillDiscover.size")}</dt>
@@ -421,7 +1106,7 @@ function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOp
                 <dd>{t("skillDiscover.scriptsHint")}</dd>
               </>
             ) : null}
-            {partOf && !back && onOpenCollection ? (
+            {partOf && !inCollection && onOpenCollection ? (
               <>
                 <dt>{t("skillDiscover.partOf")}</dt>
                 <dd>
@@ -431,15 +1116,20 @@ function SkillView({ skill, all, installed, projects, nameOf, partOf, back, onOp
                 </dd>
               </>
             ) : null}
+            {repo ? (
+              <>
+                <dt>{t("skills.source")}</dt>
+                <dd>
+                  <a href={repo.href} title={repo.href} target="_blank" rel="noreferrer" className="skills-rail-link">
+                    <span>{repo.label}</span>
+                    <ExternalLink size="xs" aria-hidden="true" />
+                  </a>
+                </dd>
+              </>
+            ) : null}
           </dl>
         </section>
-        {links.length ? (
-          <section className="skills-open-section" aria-label={t("skillDiscover.installsWith")}>
-            <h2>{t("skillDiscover.installsWith")}</h2>
-            <SkillRows skills={links} installed={installed} onOpen={onOpenSkill} />
-          </section>
-        ) : null}
-      </div>
+      </aside>
     </article>
   );
 }
@@ -452,7 +1142,7 @@ function SkillRows({ skills, lead, installed, onOpen }: { skills: MarketSkill[];
         <li key={each.id}>
           <button type="button" className="skills-open-row" onClick={() => onOpen(each.id)}>
             <span className="skills-open-row-mark" aria-hidden="true">
-              <SkillMark size="md" />
+              <SkillCategoryIcon categories={each.categories} size="sm" />
             </span>
             <span className="skills-open-row-text">
               <strong>
@@ -475,7 +1165,23 @@ function SkillRows({ skills, lead, installed, onOpen }: { skills: MarketSkill[];
 }
 
 /** Install, for every project or one project; installed already, it says so and still installs somewhere else. */
-function InstallMenu({ sources, label, title, installed, projects, onInstalled }: { sources: string[]; label: string; title: string; installed: boolean; projects: Project[]; onInstalled: (target: Target) => void }) {
+function InstallMenu({
+  sources,
+  label,
+  title,
+  installed,
+  projects,
+  compact = false,
+  onInstalled,
+}: {
+  sources: string[];
+  label: string;
+  title: string;
+  installed: boolean;
+  projects: Project[];
+  compact?: boolean;
+  onInstalled: (target: Target) => Promise<void> | void;
+}) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string>();
   const [taken, setTaken] = useState<{ target: Target; message: string }>();
@@ -485,8 +1191,8 @@ function InstallMenu({ sources, label, title, installed, projects, onInstalled }
     setTaken(undefined);
     try {
       await install(sources, target, replace);
+      await onInstalled(target);
       setBusy(false);
-      onInstalled(target);
     } catch (cause) {
       if (conflict(cause)) setTaken({ target, message: failure(cause) });
       else setFailed(failure(cause));
@@ -498,16 +1204,22 @@ function InstallMenu({ sources, label, title, installed, projects, onInstalled }
     ...(projects.length ? ["separator" as const, ...projects.map((project) => ({ label: projectDisplayName(project), onSelect: () => void run({ scope: "project", root: project.root }) }))] : []),
   ];
   return (
-    <div className="skills-open-install">
+    <div className={`skills-open-install${compact ? " is-compact" : ""}`}>
       <DropdownMenu
         placement="bottom-end"
         items={where}
-        trigger={(props) => (
-          <Button {...props} variant={installed ? "secondary" : "primary"} disabled={busy} icon={busy ? <Spinner size="sm" /> : installed ? <Check size="sm" /> : undefined}>
-            {installed ? t("skillDiscover.installed") : label}
-            <ChevronDown size="sm" aria-hidden="true" />
-          </Button>
-        )}
+        trigger={(props) =>
+          compact ? (
+            <button {...props} type="button" className="skills-action-pill is-get" disabled={busy}>
+              {busy ? <Spinner size="xs" /> : label}
+            </button>
+          ) : (
+            <Button {...props} variant={installed ? "secondary" : "primary"} disabled={busy} icon={busy ? <Spinner size="sm" /> : installed ? <Check size="sm" /> : undefined}>
+              {installed ? t("skillDiscover.installed") : label}
+              <ChevronDown size="sm" aria-hidden="true" />
+            </Button>
+          )
+        }
       />
       {failed ? (
         <p className="skills-open-error" role="alert">
@@ -535,43 +1247,38 @@ function InstallMenu({ sources, label, title, installed, projects, onInstalled }
   );
 }
 
-/** A collection or a Skill on Discover: its cover, then its title row (with count / installed mark) and description. */
-function MarketCard({ title, description, cover, motion, count, meta, installed, onOpen }: { title: string; description: string; cover?: string; motion?: string; count?: number; meta?: string; installed: boolean; onOpen: () => void }) {
-  const [playing, setPlaying] = useState(false);
+/** 84×56 3:2 thumbnail (Discover/Mine) or 48×48 square tile (modal fallback); renders cover/motion or semantic icon. */
+export function SkillThumb({
+  cover,
+  motion,
+  categories,
+  variant = "wide",
+}: {
+  cover?: string;
+  motion?: string;
+  categories?: readonly string[];
+  variant?: "wide" | "square";
+}) {
+  const [brokenUrl, setBrokenUrl] = useState<string>();
+  const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
+  const showMedia = Boolean(motion || (cover && brokenUrl !== cover));
   return (
-    <li className="skills-card">
-      <button type="button" className="skills-card-open" onClick={onOpen} onPointerEnter={() => setPlaying(true)} onPointerLeave={() => setPlaying(false)} onFocus={() => setPlaying(true)} onBlur={() => setPlaying(false)}>
-        <MarketCover cover={cover} motion={playing ? motion : undefined} />
-        <span className="skills-card-text">
-          <span className="skills-card-head">
-            <strong className="skills-card-title">{title}</strong>
-            {installed || count !== undefined || meta ? (
-              <span className="skills-card-badges">
-                {installed ? (
-                  <span className="skills-card-installed" title={t("skillDiscover.installed")} aria-label={t("skillDiscover.installed")}>
-                    <Check size="xs" aria-hidden="true" />
-                  </span>
-                ) : null}
-                {count !== undefined ? (
-                  <span className="skills-card-count" title={t("skillDiscover.count", { count })} aria-label={t("skillDiscover.count", { count })}>
-                    <SkillMark size="xs" aria-hidden="true" />
-                    {count}
-                  </span>
-                ) : meta ? (
-                  <span className="skills-card-meta-inline">{meta}</span>
-                ) : null}
-              </span>
-            ) : null}
-          </span>
-          <span className="skills-card-description">{description}</span>
-        </span>
-      </button>
-    </li>
+    <span className={`skills-thumb is-${variant}${showMedia ? " has-media" : ""}`} aria-hidden="true">
+      {motion && video ? (
+        <video src={motion} muted loop autoPlay playsInline />
+      ) : motion ? (
+        <img src={motion} alt="" />
+      ) : cover && brokenUrl !== cover ? (
+        <img src={cover} alt="" onError={() => setBrokenUrl(cover)} />
+      ) : (
+        <SkillCategoryIcon categories={categories} size={variant === "wide" ? "md" : "lg"} />
+      )}
+    </span>
   );
 }
 
-/** A market cover, and its moving preview while `motion` is given; without a picture, the Skill mark. */
-function MarketCover({ cover, motion, large = false }: { cover?: string; motion?: string; large?: boolean }) {
+/** A 3:2 market cover/motion preview used in the MD3 right rail and Installed reader when a Skill has media. */
+export function MarketCover({ cover, motion, large = false }: { cover?: string; motion?: string; large?: boolean }) {
   const [brokenUrl, setBrokenUrl] = useState<string>();
   const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
   return (

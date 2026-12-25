@@ -6,6 +6,7 @@ import { type CSSProperties, type ReactNode, type RefObject, Suspense, useEffect
 import { navigate } from "./app.tsx";
 import { copyText } from "./clipboard.ts";
 import { openCommandMenu, shortcut } from "./command-menu.tsx";
+import { useFaultyGamesCount } from "./community-faults.tsx";
 import { useSidebarEntries } from "./sidebar-entries.tsx";
 import { BrandLogo } from "./brand/brand-logo.tsx";
 import { projectSymbol, type ProjectChangedEvent, type ProjectRenamedEvent, type ProjectSymbol } from "@omg/protocol";
@@ -166,7 +167,7 @@ function notifyProjects(): void {
 
 const parseProjectCount = (raw: unknown): number | undefined => (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined);
 
-/** Last known count of live non-plugin projects, so Home and Projects reserve matching skeletons on cold reload. */
+/** Last known count of live non-plugin projects, so Projects reserves matching skeletons on cold reload. */
 export const cachedProjectCount = (): number | undefined => keptLocal("project-count", parseProjectCount);
 
 function sameRecord(a: unknown, b: unknown): boolean {
@@ -470,6 +471,7 @@ export function PageFrame({
 /** The pages' entries, as kept in Settings › Appearance; right-click one to hide it or to arrange them all. */
 function SidebarEntries({ active }: { active: string }) {
   const { entries, save } = useSidebarEntries();
+  const faultyGamesCount = useFaultyGamesCount();
   const [menu, setMenu] = useState<{ id: string; x: number; y: number }>();
   const toast = useToast();
   const items: MenuEntry[] = [
@@ -506,22 +508,55 @@ function SidebarEntries({ active }: { active: string }) {
       {entries
         .filter((entry) => !entry.hidden)
         .map((entry) => (
-          <SidebarItem key={entry.id} entry={entry.id} icon={entry.icon(active === entry.id)} label={entry.label} active={active === entry.id} href={entry.href} />
+          <SidebarItem
+            key={entry.id}
+            entry={entry.id}
+            icon={entry.icon(active === entry.id)}
+            label={entry.label}
+            active={active === entry.id}
+            href={entry.href}
+            alertDot={entry.id === "community" && faultyGamesCount > 0}
+            alertLabel={entry.id === "community" && faultyGamesCount > 0 ? t("community.faultDotLabel") : undefined}
+          />
         ))}
       <MenuAtPoint point={menu} items={items} onClose={() => setMenu(undefined)} />
     </div>
   );
 }
 
-function SidebarItem({ icon, label, active = false, href, onClick, entry }: { icon: ReactNode; label: string; active?: boolean; href?: string; onClick?: () => void; entry?: string }) {
+function SidebarItem({
+  icon,
+  label,
+  active = false,
+  href,
+  onClick,
+  entry,
+  alertDot = false,
+  alertLabel,
+}: {
+  icon: ReactNode;
+  label: string;
+  active?: boolean;
+  href?: string;
+  onClick?: () => void;
+  entry?: string;
+  alertDot?: boolean;
+  alertLabel?: string;
+}) {
   // Collapsed, the label is hidden, so it shows on hover; expanded, a tip would repeat it.
-  const title = useSidebarLayout().collapsed ? label : undefined;
+  const { collapsed } = useSidebarLayout();
+  const title = collapsed ? label : undefined;
   const content = (
     <>
       <span className="sidebar-item-icon" aria-hidden="true">
         {icon}
+        {alertDot && collapsed ? <span className="sidebar-item-dot is-collapsed" /> : null}
       </span>
-      <span className="sidebar-item-label">{label}</span>
+      <span className="sidebar-item-label">
+        <span className="sidebar-item-label-text">{label}</span>
+        {alertDot && !collapsed ? <span className="sidebar-item-dot" aria-hidden="true" /> : null}
+      </span>
+      {alertDot && alertLabel ? <span className="visually-hidden"> ({alertLabel})</span> : null}
     </>
   );
   const className = `sidebar-item${active ? " is-active" : ""}`;

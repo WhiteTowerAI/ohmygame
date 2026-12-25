@@ -4,11 +4,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createServer, request as httpRequest, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasChangedEvent, EngineEvent, PreviewChangedEvent, ProjectChangedEvent } from "../packages/protocol/src/index.ts";
 import { EntryCatalog, EventLog, findWebKit, Jobs, previewModule, projectModule, startEngine, writeZip, type RunningEngine } from "../packages/engine/src/index.ts";
-import { browserModule } from "../packages/engine/src/browser/module.ts";
 import { isClientDisconnect, serveFile, streamFile } from "../packages/engine/src/core/files.ts";
 import { createEngineServer, UPLOADS } from "../packages/engine/src/core/server.ts";
 import { UiChoices } from "../packages/engine/src/core/ui.ts";
@@ -634,7 +633,7 @@ describe("projects", () => {
     );
     process.env.OMG_EXAMPLES_URL = examples.url;
     try {
-      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/);
+      expect((await client(home).run("project_examples", {})).text).toMatch(/^operation-ironhold +Operation Ironhold +Clear ten hostiles/m);
       const made = await client(home).run("project_new", { folder: "lanes", example: "toy-lanes" });
       expect(made.text).toBe("Made lanes from the example Toy Lanes: game.js, index.html, ohmygame.json.\nNext: cd lanes, then omg play");
       expect(await (await fetch(new URL("game.js", (await client(path.join(home, "lanes")).run("preview", {})).text))).text()).toBe("roads()");
@@ -660,6 +659,60 @@ describe("projects", () => {
       const later = new Date(Date.now() + 5000);
       utimesSync(path.join(circuit, "src/main.ts"), later, later);
       expect(await (await fetch((await client(circuit).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>rebuilt</h1>');
+
+      // Local ohmygame-examples checkout: reads catalog, covers, play builds (dist/ or build/) and remix files straight from disk without node_modules.
+      const localRepo = path.join(home, "local-examples");
+      mkdirSync(path.join(localRepo, "covers"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/node_modules/pkg"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/dist/ohmygame"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/ohmygame"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-chess/src"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-out/build"), { recursive: true });
+      mkdirSync(path.join(localRepo, "web-game/local-out/src"), { recursive: true });
+      writeFileSync(
+        path.join(localRepo, "catalog.json"),
+        JSON.stringify({
+          version: 1,
+          examples: [
+            { id: "local-chess", type: "web-game", name: "Local Chess", description: "Glass board", path: "web-game/local-chess", cover: "covers/local-chess.webp" },
+            { id: "local-out", type: "web-game", name: "Local Out", description: "Custom build dir", path: "web-game/local-out" },
+          ],
+        }),
+      );
+      writeFileSync(path.join(localRepo, "covers/local-chess.webp"), "RIFFwebp");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/package.json"), JSON.stringify({ scripts: { build: "node -e 0" } }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/src/main.ts"), "board()");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/manifest.json"), JSON.stringify({ name: "Local Chess" }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/ohmygame/client.js"), "export {}");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/index.html"), "<h1>local-chess-dist</h1>");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/manifest.json"), JSON.stringify({ name: "Local Chess" }));
+      writeFileSync(path.join(localRepo, "web-game/local-chess/dist/ohmygame/client.js"), "export {}");
+      writeFileSync(path.join(localRepo, "web-game/local-chess/node_modules/pkg/index.js"), "skip()");
+      writeFileSync(path.join(localRepo, "web-game/local-out/package.json"), JSON.stringify({ scripts: { build: "node -e 'process.exit(1)'" } }));
+      writeFileSync(path.join(localRepo, "web-game/local-out/src/main.ts"), "custom()");
+      writeFileSync(path.join(localRepo, "web-game/local-out/build/index.html"), "<h1>local-build-folder</h1>");
+      process.env.OMG_EXAMPLES_URL = localRepo;
+
+      expect((await client(home).run("project_examples", {})).text).toBe("local-chess  Local Chess  Glass board\nlocal-out    Local Out  Custom build dir");
+      const coverRes = await fetch(`${engine.url}/v1/example-cover?id=local-chess`, { headers: { authorization: `Bearer ${engine.token}` } });
+      expect([coverRes.status, await coverRes.text()]).toEqual([200, "RIFFwebp"]);
+      const playedLocal = (await client(home).run("example_play", { id: "local-chess" })).data as { url: string };
+      expect(await (await fetch(playedLocal.url)).text()).toBe("<h1>local-chess-dist</h1>");
+      // Static example_play never rewrites manifest.json to the local game service.
+      expect(await (await fetch(new URL("/manifest.json", playedLocal.url))).json()).toEqual({ name: "Local Chess" });
+      const remixed = path.join(home, "remixed-chess");
+      await client(home).run("project_new", { folder: remixed, example: "local-chess" });
+      expect(existsSync(path.join(remixed, "node_modules"))).toBe(false);
+      expect(readFileSync(path.join(remixed, "dist/index.html"), "utf8")).toBe("<h1>local-chess-dist</h1>");
+      const remixedPreviewUrl = (await client(remixed).run("preview", {})).text;
+      expect(await (await fetch(remixedPreviewUrl)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-chess-dist</h1>');
+      expect(await (await fetch(new URL("/manifest.json", remixedPreviewUrl))).json()).toMatchObject({ name: "Local Chess", cloud: { gameId: expect.stringMatching(/^local-/) } });
+
+      // Non-dist build folder (build/) is copied and marked fresh on remix without triggering a rebuild.
+      const remixedOut = path.join(home, "remixed-out");
+      await client(home).run("project_new", { folder: remixedOut, example: "local-out" });
+      expect(readFileSync(path.join(remixedOut, "build/index.html"), "utf8")).toBe("<h1>local-build-folder</h1>");
+      expect(await (await fetch((await client(remixedOut).run("preview", {})).text)).text()).toBe('<script src="/__ohmygame/bridge.js"></script><h1>local-build-folder</h1>');
     } finally {
       delete process.env.OMG_EXAMPLES_URL;
       await examples.close();
@@ -1827,7 +1880,7 @@ test("chunked /v1/uploads streams chunks directly to disk, integrates with file_
   }
 });
 
-describe("preview, playtest, recording, and browser hardening", () => {
+describe("preview, playtest, and recording hardening", () => {
   test("playwrightProxy forwards credentials and bypasses loopback, and closeBrowser force-kills hung browsers", async () => {
     expect(playwrightProxy(undefined, [])).toBeUndefined();
     expect(playwrightProxy("not a url", [])).toBeUndefined();
@@ -2178,6 +2231,13 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
         window.__messages = [];
         window.__chunks = [];
         window.__nextAudioContextMode = null;
+        // Keeps the recorder the bridge makes, so the test can ask it for the data it has so far.
+        window.MediaRecorder = class extends window.MediaRecorder {
+          constructor(...args) {
+            super(...args);
+            window.__recorder = this;
+          }
+        };
         const NativeAudioContext = window.AudioContext;
         if (NativeAudioContext) {
           window.AudioContext = class extends NativeAudioContext {
@@ -2234,7 +2294,8 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await page.evaluate(`window.__nextAudioContextMode = "blocked"`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
-      await page.waitForTimeout(300);
+      // A browser's first recorder can take over a second to give data: ask it until it does, or the recording is empty.
+      await page.waitForFunction(`(window.__recorder.requestData(), window.__messages.some((m) => m.type === "record-data" && m.size > 0))`);
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
       const videoOnly = await page.evaluate<{ type: string; size: number }[]>(`window.__messages`);
@@ -2247,7 +2308,15 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "start" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-started")`);
       await page.evaluate(`window.__stopLate = window.startLateAudio()`);
-      await page.waitForTimeout(450);
+      // A machine's first recording with sound can take over 450 ms before encoded audio reaches the muxer: wait until
+      // the recorded chunks decode with audible signal (container-agnostic across MP4 and WebM fallbacks).
+      await vi.waitFor(
+        async () => {
+          expect(await page.evaluate<number>("window.__chunks.length")).toBeGreaterThan(0);
+          expect(await decodeRecordedPeak()).toBeGreaterThan(0.1);
+        },
+        { timeout: 15_000, interval: 100 },
+      );
       await page.evaluate(`dispatchEvent(new CustomEvent("omg-host", { detail: { ohmygame: "record", action: "stop" } }))`);
       await page.waitForFunction(`window.__messages.some((m) => m.type === "record-stopped")`);
       await page.evaluate(`window.__stopLate && window.__stopLate()`);
@@ -2283,77 +2352,7 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     }
   }, 60_000);
 
-  test("browser adopts target=_blank noopener pages into the active project tab and closes them on back", async () => {
-    const site = createServer((req, res) => {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      if (req.url === "/popup") res.end("<title>Popup</title><p>Opened in new tab</p>");
-      else res.end('<title>Start</title><a href="/popup" target="_blank" rel="noopener">Open Popup</a>');
-    });
-    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", () => resolve()));
-    const { port } = site.address() as { port: number };
-    const siteUrl = `http://127.0.0.1:${port}/`;
-    const browserEngine = await startEngine({ home: path.join(home, "browser-home"), modules: [projectModule(), browserModule()] });
-    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
-    try {
-      const opened = await browserClient.run("browser_open", { url: siteUrl });
-      const refMatch = /link "Open Popup" \[ref=(e\d+)\]/.exec(opened.text);
-      expect(refMatch).toBeTruthy();
-      await browserClient.run("browser_act", { action: "click", ref: refMatch![1] });
-      let state = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string; canGoBack?: boolean };
-      for (let tries = 0; tries < 30 && state.url !== `${siteUrl}popup`; tries++) {
-        await delay(100);
-        state = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string; canGoBack?: boolean };
-      }
-      expect(state).toMatchObject({ open: true, url: `${siteUrl}popup`, title: "Popup", canGoBack: true });
-      await browserClient.run("browser_input", { type: "back" });
-      const afterBack = (await browserClient.run("browser_state", {})).data as { open: boolean; url?: string; title?: string };
-      expect(afterBack).toMatchObject({ open: true, url: siteUrl, title: "Start" });
-    } finally {
-      await browserEngine.close();
-      site.close();
-    }
-  }, 60_000);
-
-  test("browser addressOf, dialog auto-dismiss, ifPage guard, failed nav note, input batch, and play expect assertions", async () => {
-    const { addressOf } = await import("../packages/engine/src/browser/module.ts");
-    expect(addressOf("3d.example.org")).toBe("https://3d.example.org");
-    expect(addressOf("LOCALHOST:8000")).toBe("http://LOCALHOST:8000");
-    expect(addressOf("example.org?q=sample")).toBe("https://example.org?q=sample");
-    expect(addressOf("[::1]:8080/app")).toBe("http://[::1]:8080/app");
-    expect(() => addressOf("   ")).toThrow();
-
-    const site = createServer((req, res) => {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      res.end(
-        '<title>Dialog Test</title><button id="go" onclick="alert(\'hello\'); document.getElementById(\'msg\').textContent=\'Clicked\'">Go</button><p id="msg">Ready</p>',
-      );
-    });
-    await new Promise<void>((resolve) => site.listen(0, "127.0.0.1", () => resolve()));
-    const { port } = site.address() as { port: number };
-    const siteUrl = `http://127.0.0.1:${port}/`;
-    const browserEngine = await startEngine({ home: path.join(home, "browser-hardening-home"), modules: [projectModule(), browserModule()] });
-    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
-    try {
-      const opened = await browserClient.run("browser_open", { url: siteUrl });
-      const data = opened.data as { pageId: string; url: string };
-      expect(data.pageId).toMatch(/^p\d+$/);
-      // Clicking a button that triggers window.alert() auto-dismisses the dialog instead of hanging.
-      const refMatch = /button "Go" \[ref=(e\d+)\]/.exec(opened.text);
-      expect(refMatch).toBeTruthy();
-      const acted = await browserClient.run("browser_act", { action: "click", ref: refMatch![1], ifPage: data.pageId });
-      expect(acted.text).toContain("Clicked");
-      expect(acted.text).toContain("Dialogs dismissed: alert: hello");
-      // Stale ifPage fails cleanly with conflict.
-      await expect(browserClient.run("browser_look", { ifPage: "p999" })).rejects.toThrow(/Expected page p999/);
-      // Coalesced batch browser_input succeeds and does not evict normal finished jobs from Jobs.
-      const batched = await browserClient.run("browser_input", { batch: [{ type: "move", x: 10, y: 10 }, { type: "move", x: 20, y: 20 }] });
-      expect(batched.text).toBe("Done.");
-    } finally {
-      await browserEngine.close();
-      site.close();
-    }
-
-    // `omg play` expect assertions and relative-path origin guard.
+  test("omg play verifies expect assertions and rejects external preview URLs", async () => {
     const qaGame = path.join(home, "qa-assert-game");
     await client(home).run("project_new", { folder: "qa-assert-game" });
     writeFileSync(
@@ -2372,198 +2371,6 @@ writeFileSync("dist/index.html", "<h1>single</h1>");
     });
     expect((failed.data as { stoppedAt?: string }).stoppedAt).toContain('expected #status to contain "Wrong"');
     await expect(client(qaGame).run("play", { path: "https://example.com/" })).rejects.toThrow(/relative to the project preview/);
-  }, 60_000);
-
-  test("browser file chooser captures single, multiple, and directory uploads safely and rejects arbitrary paths", async () => {
-    const uploadSite = createServer((req, res) => {
-      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-      if (req.url === "/other") {
-        res.end("<title>Other</title><p>Navigated away</p>");
-        return;
-      }
-      res.end(`<!doctype html><title>Upload Test</title>
-        <input id="single" type="file" accept=".zip,.txt" />
-        <button id="btn-single" onclick="document.getElementById('single').click()">Pick Single</button>
-        <input id="multi" type="file" multiple />
-        <button id="btn-multi" onclick="document.getElementById('multi').click()">Pick Multi</button>
-        <input id="dir" type="file" webkitdirectory />
-        <button id="btn-dir" onclick="document.getElementById('dir').click()">Pick Folder</button>
-        <button id="btn-read" onclick="readLater()">Read Selected</button>
-        <p id="out">none</p>
-        <script>
-          async function report(files) {
-            const list = [];
-            for (const f of files) list.push((f.webkitRelativePath || f.name) + ':' + await f.text());
-            document.getElementById('out').textContent = list.sort().join('|');
-          }
-          document.getElementById('single').addEventListener('change', (e) => report(e.target.files));
-          document.getElementById('multi').addEventListener('change', (e) => report(e.target.files));
-          document.getElementById('dir').addEventListener('change', (e) => report(e.target.files));
-          window.readLater = () => report(document.getElementById('single').files);
-        </script>`);
-    });
-    await new Promise<void>((resolve) => uploadSite.listen(0, "127.0.0.1", () => resolve()));
-    const { port } = uploadSite.address() as { port: number };
-    const siteUrl = `http://127.0.0.1:${port}/`;
-    const browserHome = path.join(home, "browser-upload-home");
-    const browserEngine = await startEngine({ home: browserHome, modules: [projectModule(), browserModule()] });
-    const browserClient = new EngineClient({ url: browserEngine.url, token: browserEngine.token, cwd: game });
-    const stageFile = async (name: string, body: string): Promise<string> => {
-      const response = await fetch(`${browserEngine.url}/v1/uploads?${new URLSearchParams({ name })}`, {
-        method: "PUT",
-        headers: { authorization: `Bearer ${browserEngine.token}` },
-        body,
-      });
-      expect(response.status).toBe(200);
-      const data = (await response.json()) as { path: string };
-      return data.path;
-    };
-    const waitChooser = async (): Promise<{ id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string }> => {
-      for (let i = 0; i < 40; i++) {
-        const state = (await browserClient.run("browser_state", {})).data as { fileChooser?: { id: string; pageId: string; origin: string; multiple: boolean; directory: boolean; accept?: string } };
-        if (state.fileChooser) return state.fileChooser;
-        await delay(50);
-      }
-      throw new Error("Timed out waiting for fileChooser");
-    };
-    try {
-      const opened = await browserClient.run("browser_open", { url: siteUrl, screenshot: true });
-      const openData = opened.data as { pageId: string; capture?: { format: string; previewFile: string } };
-      expect(openData.capture?.format).toBe("jpeg");
-      expect(existsSync(openData.capture!.previewFile)).toBe(true);
-
-      // 1. Single-file chooser triggered by button click.
-      const singleBtn = /button "Pick Single" \[ref=(e\d+)\]/.exec(opened.text)![1]!;
-      const clickedSingle = await browserClient.run("browser_act", { action: "click", ref: singleBtn });
-      expect(clickedSingle.text).toContain("File chooser open");
-      const fc1 = await waitChooser();
-      expect(fc1).toMatchObject({ pageId: openData.pageId, origin: `http://127.0.0.1:${port}`, multiple: false, directory: false, accept: ".zip,.txt" });
-
-      // Arbitrary host path (even with a UUID-shaped filename) is rejected by uploadsRoot containment AND never deleted.
-      await stageFile("init.txt", "init");
-      const untouchedFile = path.join(browserHome, "00000000-0000-4000-8000-000000000000.txt");
-      writeFileSync(untouchedFile, "secret");
-      await expect(
-        browserClient.run("browser_input", {
-          type: "upload",
-          chooserId: fc1.id,
-          pageId: fc1.pageId,
-          uploads: [{ path: untouchedFile, name: "do-not-delete.txt" }],
-        }),
-      ).rejects.toThrow(/upload directory/i);
-      expect(existsSync(untouchedFile)).toBe(true);
-
-      // Re-open chooser (previous attempt claimed it), reject multi-file on single input without consuming chooser, then fulfill with one staged file.
-      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
-      const fc2 = await waitChooser();
-      expect(fc2.id).not.toBe(fc1.id);
-      const stagedA = await stageFile("build.txt", "hello-single");
-      const stagedB = await stageFile("extra.txt", "extra");
-      await expect(
-        browserClient.run("browser_input", {
-          type: "upload",
-          chooserId: fc2.id,
-          pageId: fc2.pageId,
-          uploads: [
-            { path: stagedA, name: "build.txt" },
-            { path: stagedB, name: "extra.txt" },
-          ],
-        }),
-      ).rejects.toThrow(/only one file/i);
-      // Fulfill legitimately; staged temp file is consumed immediately via FilePayload and delayed page reads still work.
-      const uploadedSingle = await browserClient.run("browser_input", {
-        type: "upload",
-        chooserId: fc2.id,
-        pageId: fc2.pageId,
-        uploads: [{ path: stagedA, name: "build.txt", mimeType: "text/plain" }],
-      });
-      expect(uploadedSingle.text).toContain("Selected build.txt");
-      expect(existsSync(stagedA)).toBe(false);
-      // Second submission against the same chooserId fails with conflict.
-      await expect(
-        browserClient.run("browser_input", {
-          type: "upload",
-          chooserId: fc2.id,
-          pageId: fc2.pageId,
-          uploads: [{ path: stagedB, name: "extra.txt" }],
-        }),
-      ).rejects.toThrow(/no longer active/i);
-      const afterSingle = await browserClient.run("browser_look", {});
-      expect(afterSingle.text).toContain("build.txt:hello-single");
-      // Delayed read still sees the selected file even though stagedA was unlinked.
-      const readBtn = /button "Read Selected" \[ref=(e\d+)\]/.exec(afterSingle.text)![1]!;
-      const readLater = await browserClient.run("browser_act", { action: "click", ref: readBtn });
-      expect(readLater.text).toContain("build.txt:hello-single");
-
-      // 2. Cancel chooser dismisses engine state without wiping the previously selected file.
-      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
-      const fcCancel = await waitChooser();
-      await browserClient.run("browser_input", { type: "cancelChooser", chooserId: fcCancel.id });
-      const stateAfterCancel = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
-      expect(stateAfterCancel.fileChooser).toBeUndefined();
-      const stillSelected = await browserClient.run("browser_act", { action: "click", ref: readBtn });
-      expect(stillSelected.text).toContain("build.txt:hello-single");
-
-      // 3. Multiple files upload.
-      const multiBtn = /button "Pick Multi" \[ref=(e\d+)\]/.exec(stillSelected.text)![1]!;
-      await browserClient.run("browser_act", { action: "click", ref: multiBtn });
-      const fcMulti = await waitChooser();
-      expect(fcMulti.multiple).toBe(true);
-      const m1 = await stageFile("cover.jpg", "jpg-bytes");
-      const m2 = await stageFile("icon.png", "png-bytes");
-      await browserClient.run("browser_input", {
-        type: "upload",
-        chooserId: fcMulti.id,
-        pageId: fcMulti.pageId,
-        uploads: [
-          { path: m1, name: "cover.jpg", mimeType: "image/jpeg" },
-          { path: m2, name: "icon.png", mimeType: "image/png" },
-        ],
-      });
-      const afterMulti = await browserClient.run("browser_look", {});
-      expect(afterMulti.text).toContain("cover.jpg:jpg-bytes|icon.png:png-bytes");
-
-      // 4. Directory upload (webkitdirectory) preserves nested relative paths and cleans up on navigation.
-      const dirBtn = /button "Pick Folder" \[ref=(e\d+)\]/.exec(afterMulti.text)![1]!;
-      await browserClient.run("browser_act", { action: "click", ref: dirBtn });
-      const fcDir = await waitChooser();
-      expect(fcDir.directory).toBe(true);
-      const d1 = await stageFile("index.html", "<h1>hi</h1>");
-      const d2 = await stageFile("game.js", "console.log(1)");
-      await browserClient.run("browser_input", {
-        type: "upload",
-        chooserId: fcDir.id,
-        pageId: fcDir.pageId,
-        uploads: [
-          { path: d1, name: "index.html", relativePath: "dist/index.html" },
-          { path: d2, name: "game.js", relativePath: "dist/src/game.js" },
-        ],
-      });
-      const afterDir = await browserClient.run("browser_look", {});
-      expect(afterDir.text).toContain("dist/index.html:<h1>hi</h1>|dist/src/game.js:console.log(1)");
-      const stagedDirsBeforeNav = readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"));
-      expect(stagedDirsBeforeNav.length).toBe(1);
-
-      // 5. Navigating away invalidates any pending chooser and removes staged directory.
-      await browserClient.run("browser_act", { action: "click", ref: singleBtn });
-      const fcNav = await waitChooser();
-      await browserClient.run("browser_open", { url: `${siteUrl}other` });
-      const stateAfterNav = (await browserClient.run("browser_state", {})).data as { fileChooser?: unknown };
-      expect(stateAfterNav.fileChooser).toBeUndefined();
-      for (let i = 0; i < 20 && readdirSync(path.join(browserHome, "uploads")).some((name) => name.startsWith("browser-")); i++) await delay(25);
-      expect(readdirSync(path.join(browserHome, "uploads")).filter((name) => name.startsWith("browser-"))).toEqual([]);
-      await expect(
-        browserClient.run("browser_input", {
-          type: "upload",
-          chooserId: fcNav.id,
-          pageId: fcNav.pageId,
-          uploads: [{ path: stagedB, name: "extra.txt" }],
-        }),
-      ).rejects.toThrow(/no longer active/i);
-    } finally {
-      await browserEngine.close();
-      uploadSite.close();
-    }
   }, 60_000);
 
   test("serveFile preserves custom response headers on injected HTML and rewritten manifest responses", async () => {

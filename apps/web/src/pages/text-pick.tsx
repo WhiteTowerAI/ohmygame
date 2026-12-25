@@ -1,6 +1,7 @@
 // Text picked in a document or a chat offers itself to the chat's box, as a button by the selection.
 import { type MouseEvent, type RefObject, useEffect, useRef, useState } from "react";
 import { MessageCircle } from "../icons.ts";
+import { isComposing } from "../keys.ts";
 
 /** Room the button takes beside the selection. */
 const PICK_ROOM = 40;
@@ -19,7 +20,7 @@ export function useTextPick(frame: RefObject<HTMLElement | null>, label: string,
       if (!buttonRef.current?.contains(event.target as Node)) clear();
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !isComposing(event)) {
         event.preventDefault();
         clear();
       }

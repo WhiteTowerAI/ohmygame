@@ -26,6 +26,11 @@
   color: var(--color-success);
 }
 
+.ui-badge-warning {
+  background: color-mix(in srgb, var(--color-warning) 16%, transparent);
+  color: var(--color-warning);
+}
+
 .ui-badge-danger {
   background: color-mix(in srgb, var(--color-danger) 16%, transparent);
   color: var(--color-danger);
@@ -351,6 +356,7 @@
   max-height: 240px;
   overflow: auto;
   margin: var(--space-2) 0 0;
+  font-family: var(--font-mono);
   font-size: var(--text-xs);
   line-height: 1.5;
   white-space: pre-wrap;
@@ -795,6 +801,10 @@
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: 1.6;
+}
+
+.ui-code-block pre code {
+  font: inherit;
 }
 
 .ui-code-block-bare {

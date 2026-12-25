@@ -2,9 +2,61 @@
   "version": 1,
   "source": {
     "repository": "WhiteTowerAI/ohmygame-examples",
-    "commit": "8d5cb482c1a9b5e952f212704ff3489a2f114917"
+    "commit": "2ce6cbf94e610b1bd6beb31d151b4888aabdc3bf"
   },
   "examples": [
+    {
+      "id": "storm-chasers",
+      "name": "Storm Chasers Island",
+      "description": "Pilot an all-weather 4x4 telemetry rover across a four-season 3D island: intercept roaming EF4 tornadoes, run blizzard & monsoon beacon relays, override climates, unlock 6 TSL shader coats, and compete on Dry & Storm Circuit @ohmygame/game-sdk leaderboards. Three.js WebGPU/TSL, Rapier 3D, Howler.js and Vite, in Chinese and English.",
+      "build": true
+    },
+    {
+      "id": "chess-3d",
+      "name": "Chess 3D",
+      "description": "Play 3D chess with sculpted glassmorphic, metallic, marble and wooden pieces reflected in panoramic forest HDR lighting: challenge a three-tier tactical AI, play local two-player matches, inspect post-game move accuracy graphs, solve rated tactical puzzles, step through interactive tutorials, and sync progress with @ohmygame/game-sdk cloud saves and leaderboards. React, Three.js, React Three Fiber, TypeScript and Vite.",
+      "build": true
+    },
+    {
+      "id": "evolution-of-trust",
+      "name": "The Evolution of Trust",
+      "description": "Hand-drawn interactive game theory adventure with single-player randomized NPC personalities, cumulative reputation & world events, @ohmygame/game-sdk online friend rooms (2-4 players), and sandbox mode. HTML5, PixiJS and Howler.js, in Chinese and English."
+    },
+    {
+      "id": "browser-quest",
+      "name": "BrowserQuest",
+      "description": "Explore a 2D pixel-art world, talk to NPCs, open chests, battle monsters and collect weapons and armor in a classic HTML5 Canvas action RPG adapted with a built-in single-player world server."
+    },
+    {
+      "id": "life-restart",
+      "name": "Life Restart",
+      "description": "Draft three starting talents from a ten-card pull, split twenty attribute points, and walk from childhood to old age down a lantern-lit pixel street as 1,700+ life events, crossroads choices, celebrity lives and 165 achievements unfold. WebGL2, React, TypeScript and Vite, in Chinese.",
+      "build": true
+    },
+    {
+      "id": "kuzushi",
+      "name": "KUZUSHI",
+      "description": "A sakuga-styled top-down high-speed action game with dash-cancels, precision parries, focus finishers and boss encounters. Built with PixiJS 3D, Ritmo ECS, TypeScript and Vite.",
+      "build": true
+    },
+    {
+      "id": "night-run",
+      "name": "Night Run",
+      "description": "Drift modified trucks through a rain-soaked 3D neon night circuit against AI rivals, draw and share custom loops in a 14×9 track forge with Web Worker CMA-ES AI line optimization, and sync tracks and time-trial records with @ohmygame/game-sdk cloud saves and leaderboards. PixiJS 3D, TypeScript and Vite, in Chinese and English.",
+      "build": true
+    },
+    {
+      "id": "bubbo-bubbo",
+      "name": "Bubbo Bubbo",
+      "description": "Aim and ricochet colorful space bubbles off playfield walls to trigger chain clears, bomb explosions, piercing lasers and avalanche drops. PixiJS v8, TypeScript and Vite.",
+      "build": true
+    },
+    {
+      "id": "puzzling-potions",
+      "name": "Puzzling Potions",
+      "description": "Swap enchanted ingredients in a witch's alchemy workshop to brew explosive 4-match and 5-match special potions with Spine animations and combo multipliers. PixiJS v8, Spine, TypeScript and Vite.",
+      "build": true
+    },
     {
       "id": "operation-ironhold",
       "name": "Operation Ironhold",

@@ -183,7 +183,7 @@ async function firstScreen(round: number): Promise<number> {
   const project = projects[0]!;
   // The engine's address changes when it restarts; `omg open` gives the current one, signed in.
   await page.goto(json(work, "open", "--no-browser").data.url as string);
-  await page.waitForSelector(".home-continue .project-card");
+  await page.waitForSelector(".home-page .home-dock-strip");
   const start = performance.now();
   await page.goto(new URL(`/p/${path.basename(project)}`, page.url()).href);
   await page.getByText(`You said: timing ${round}`).last().waitFor({ timeout: 30_000 });

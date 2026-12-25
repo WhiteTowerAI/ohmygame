@@ -9,6 +9,7 @@ import { keepChoice, readChoice, useChoice } from "./choices.ts";
 import { copyText } from "./clipboard.ts";
 import { ago, isGameProject, isLocal, onNewEvents, onResync, type Project, projectClient, projectDisplayName } from "./engine.ts";
 import { t } from "./i18n.ts";
+import { isComposing } from "./keys.ts";
 import { Check, Copy, FolderOpen, MessageSquarePlus, Pencil, Pin, Plus, Spinner, Terminal, Trash2 } from "./icons.ts";
 import { ForgetProjectDialog, openProjectTerminal, RenameProjectDialog } from "./pages/project-menu.tsx";
 import { useProjectAlerts } from "./run-alerts.ts";
@@ -737,7 +738,7 @@ export function ProjectNavList({
       </div>
       {variant === "rail" && hovered && hoveredProject ? (
         <ProjectHoverPopover
-          key={`${hoveredProject.root}:${hoveredIndex}`}
+          key={hoveredProject.root}
           project={hoveredProject}
           getAnchor={() => itemNodes.current.get(hoveredProject.root) ?? null}
           autoFocus={hovered.keyboard}
@@ -836,18 +837,21 @@ function ProjectHoverPopover({
     };
   }, [isCurrent, project.root]);
 
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !event.defaultPrevented && !isComposing(event)) {
+        event.preventDefault();
         event.stopPropagation();
-        onClose();
+        closeRef.current();
       }
     };
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
       if (panelRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
-      onClose();
+      closeRef.current();
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPointerDown, true);
@@ -855,7 +859,7 @@ function ProjectHoverPopover({
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [onClose]);
+  }, []);
 
   const chats = isCurrent ? chatContext.chats : fetched?.root === project.root ? fetched.chats : undefined;
   const shown = chats?.slice(0, MAX_POPOVER_CHATS);

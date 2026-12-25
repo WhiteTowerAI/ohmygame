@@ -50,6 +50,8 @@ export const TableNode = memo(function TableNode({ data: { node, table, altCopyi
   const titleInput = useRef<HTMLInputElement>(null);
   const cellInput = useRef<HTMLInputElement>(null);
   const pendingScrollRow = useRef<number | undefined>(undefined);
+  // Server table updates that arrived while a cell was open, applied when editing closes or merged on commit.
+  const pendingServerTable = useRef<CanvasTable | undefined>(undefined);
   // Each cell opened is a new turn; a cell's input closed another way (Enter, Escape, removing) doesn't save on blur.
   const turn = useRef(0);
   const tableVirtual = useVirtualRows({
@@ -61,8 +63,20 @@ export const TableNode = memo(function TableNode({ data: { node, table, altCopyi
   });
   const scrollRowTo = tableVirtual.scrollToIndex;
   useEffect(() => {
-    if (!cellInput.current) setLocal(table);
+    if (!cellInput.current) {
+      pendingServerTable.current = undefined;
+      setLocal(table);
+    } else {
+      pendingServerTable.current = table;
+    }
   }, [table]);
+  useEffect(() => {
+    if (!spot && pendingServerTable.current !== undefined) {
+      const pending = pendingServerTable.current;
+      pendingServerTable.current = undefined;
+      setLocal(pending);
+    }
+  }, [spot]);
   useEffect(() => {
     if (window.document.activeElement !== titleInput.current) setName(title);
   }, [node, title]);
@@ -86,31 +100,38 @@ export const TableNode = memo(function TableNode({ data: { node, table, altCopyi
 
   const save = (next: CanvasTable) => {
     if (!local) return;
+    pendingServerTable.current = undefined;
     setLocal(next);
     void change([{ op: "table", id: node.id, columns: next.columns, rows: next.rows }]);
   };
   const cellText = (row: CanvasTable["rows"][number], column: string) => String(row.cells[column] ?? "");
   const open = (next: Spot) => {
-    if (!local) return;
-    const rowIndex = next.row === "head" ? -1 : local.rows.findIndex((each) => each.id === next.row);
-    const row = rowIndex >= 0 ? local.rows[rowIndex] : undefined;
+    const current = pendingServerTable.current ?? local;
+    if (!current) return;
+    if (pendingServerTable.current) {
+      pendingServerTable.current = undefined;
+      setLocal(current);
+    }
+    const rowIndex = next.row === "head" ? -1 : current.rows.findIndex((each) => each.id === next.row);
+    const row = rowIndex >= 0 ? current.rows[rowIndex] : undefined;
     turn.current++;
     if (rowIndex >= 0) scrollRowTo(rowIndex);
-    setDraft(next.row === "head" ? (local.columns.find((column) => column.id === next.column)?.title ?? "") : row ? cellText(row, next.column) : "");
+    setDraft(next.row === "head" ? (current.columns.find((column) => column.id === next.column)?.title ?? "") : row ? cellText(row, next.column) : "");
     setSpot(next);
   };
-  /** Saves the cell being written, if it changed. */
+  /** Saves the cell being written, if it changed (merging onto any concurrent server update). */
   const commit = () => {
-    if (!local || !spot) return;
-    const column = local.columns.find((each) => each.id === spot.column);
+    const base = pendingServerTable.current ?? local;
+    if (!base || !spot) return;
+    const column = base.columns.find((each) => each.id === spot.column);
     if (!column) return;
     if (spot.row === "head") {
-      if (draft.trim() && draft !== column.title) save({ ...local, columns: local.columns.map((each) => (each.id === column.id ? { ...each, title: draft.trim() } : each)) });
+      if (draft.trim() && draft !== column.title) save({ ...base, columns: base.columns.map((each) => (each.id === column.id ? { ...each, title: draft.trim() } : each)) });
       return;
     }
-    const row = local.rows.find((each) => each.id === spot.row);
+    const row = base.rows.find((each) => each.id === spot.row);
     if (!row || draft === cellText(row, column.id)) return;
-    save({ ...local, rows: local.rows.map((each) => (each.id === row.id ? { ...each, cells: { ...each.cells, [column.id]: typedCell(draft, column.type) } } : each)) });
+    save({ ...base, rows: base.rows.map((each) => (each.id === row.id ? { ...each, cells: { ...each.cells, [column.id]: typedCell(draft, column.type) } } : each)) });
   };
   const close = () => {
     turn.current++;

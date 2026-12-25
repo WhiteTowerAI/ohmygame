@@ -109,7 +109,7 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
     install();
     makePackage("1.1.0");
     expect(install()).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed omg 1.1.0") });
-    expect(calls()).toContain("1.0.0 stop --no-start");
+    expect(calls()).toContain("1.0.0 stop --no-start --maintenance");
     expect(existsSync(`${data()}.old`)).toBe(false);
   });
 
@@ -120,7 +120,7 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
     writeFileSync(path.join(downloads, `${name}.tar.gz.sha256`), `${"0".repeat(64)}  ${name}.tar.gz\n`);
     expect(install()).toMatchObject({ code: 1, stderr: "omg install: The download is damaged (its SHA-256 doesn't match). Nothing was changed.\n" });
     expect(spawnSync(link(), ["--version"], { encoding: "utf8" }).stdout).toContain("1.0.0");
-    expect(calls()).not.toContain("1.0.0 stop --no-start");
+    expect(calls().some((line) => line.startsWith("1.0.0 stop "))).toBe(false);
   });
 
   test("leaves another program's omg alone", () => {
@@ -142,7 +142,7 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
     writeFileSync(path.join(home, ".ohmygame/config.json"), "{}");
     const result = install("--uninstall");
     expect(result).toMatchObject({ code: 0, stdout: "Removed omg. Your games, and its settings and sign-in in ~/.ohmygame, are still there.\n" });
-    expect(calls()).toContain("1.0.0 stop --no-start");
+    expect(calls()).toContain("1.0.0 stop --no-start --maintenance");
     expect(existsSync(data())).toBe(false);
     expect(existsSync(link()) || existsSync(link("ohmygame"))).toBe(false);
     expect(existsSync(path.join(home, ".ohmygame/config.json"))).toBe(true);
@@ -165,7 +165,7 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
 
     makeMacPackage("1.0.0");
     expect(installOn("Darwin")).toMatchObject({ code: 0, stdout: expect.stringContaining(`The desktop app is in ${apps}.`) });
-    expect(calls()).toContain("legacy stop --no-start");
+    expect(calls()).toContain("legacy stop --no-start --maintenance");
     expect(existsSync(data())).toBe(false);
     expect(existsSync(path.join(appPath, "Contents/MacOS/omg"))).toBe(true);
     for (const file of ["omg", "ohmygame"]) expect(readlinkSync(link(file))).toBe(path.join(appPath, "Contents/MacOS/omg"));
@@ -178,7 +178,7 @@ describe.skipIf(process.platform === "win32").each(shells)("install.sh in %s", (
     // Reinstalling replaces the app cleanly and --uninstall removes it while keeping ~/.ohmygame.
     makeMacPackage("1.1.0");
     expect(installOn("Darwin")).toMatchObject({ code: 0, stdout: expect.stringContaining("Installed omg 1.1.0") });
-    expect(calls()).toContain("1.0.0 stop --no-start");
+    expect(calls()).toContain("1.0.0 stop --no-start --maintenance");
     mkdirSync(path.join(home, ".ohmygame"), { recursive: true });
     writeFileSync(path.join(home, ".ohmygame/config.json"), "{}");
     expect(installOn("Darwin", "--uninstall")).toMatchObject({ code: 0, stdout: expect.stringContaining("Removed omg.") });

@@ -160,7 +160,6 @@ export const EVENT_TYPES = [
   "canvas.changed",
   "preview.changed",
   "project.changed",
-  "browser.changed",
   "project.renamed",
   "project.plugins",
   "skills.changed",
@@ -220,6 +219,17 @@ export interface UpdateActivityStatus {
   targetVersion: string;
   fraction?: number;
   waitingFor?: number;
+  /** True when triggered silently by background auto-update rather than an explicit user action. */
+  background?: boolean;
+}
+
+/** Persisted failure from a background auto-download or exit/installer update attempt. */
+export interface UpdateFailureStatus {
+  phase: "download" | "install";
+  version?: string;
+  reason: string;
+  message: string;
+  at: number;
 }
 
 /** Localized human-facing text with English as the required fallback. */
@@ -823,40 +833,6 @@ export interface ProjectChangedEvent {
   files: string[];
   /** Set when more than 20 files changed in the batch and the rest were omitted. */
   truncated?: true;
-}
-
-/** A pending `<input type="file">` chooser awaiting files selected by the person in the Browser panel. */
-export interface BrowserFileChooserState {
-  /** Monotonic identifier unique across tab recreations (e.g. `fc1`). */
-  id: string;
-  /** Page version (`pageId`) that opened this chooser; submissions must match. */
-  pageId: string;
-  /** Requesting frame's origin (or redacted URL fallback), shown so the person knows which site asks for files. */
-  origin: string;
-  /** True when the control accepts multiple files. */
-  multiple: boolean;
-  /** True when the control requests a folder (`webkitdirectory`). */
-  directory: boolean;
-  /** Raw `accept` attribute hint from the file input, when present. */
-  accept?: string;
-}
-
-/** `browser.changed`: a project's browser tab opened, went somewhere or closed (`browser_state`). */
-export interface BrowserChangedEvent {
-  /** The project's folder. */
-  project: string;
-  open: boolean;
-  url?: string;
-  title?: string;
-  canGoBack?: boolean;
-  viewport?: { width: number; height: number };
-  viewportPinned?: boolean;
-  pageId?: string;
-  pages?: number;
-  /** When true, the caller asked to bring the Browser panel to the front so the person sees the page immediately. */
-  show?: boolean;
-  /** Present while a file chooser is open and awaiting files from the Browser panel. */
-  fileChooser?: BrowserFileChooserState;
 }
 
 /**

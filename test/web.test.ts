@@ -26,7 +26,7 @@ import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, 
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
-import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
@@ -40,7 +40,8 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
-import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { findAppBrowser, homeCookie, installedChromiumPaths, isHeadlessBrowser, openAppBrowser, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { writeProgram } from "./fakes.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
 import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -177,6 +178,66 @@ describe("web UI", () => {
     for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "ms-msdt:/id", "data:text/html,hi", "mailto:test@example.com", "not a url"]) {
       expect(openBrowser(bad)).toBe(false);
     }
+  });
+
+  test("findAppBrowser and openAppBrowser validate URLs, exclude headless shells, and pass --app=<url>", async () => {
+    expect(isHeadlessBrowser("/cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell")).toBe(true);
+    expect(isHeadlessBrowser("C:\\ms-playwright\\chromium_headless_shell-1234\\chrome-headless-shell.exe")).toBe(true);
+    expect(isHeadlessBrowser("/usr/bin/chromium-headless-shell")).toBe(true);
+    expect(isHeadlessBrowser("/opt/headless_shell")).toBe(true);
+    expect(isHeadlessBrowser("/usr/bin/chromium")).toBe(false);
+
+    // Platform candidate lists respect injected HOME on macOS and mixed-case env keys on Windows.
+    const macPaths = installedChromiumPaths("darwin", { HOME: "/Users/pat" });
+    expect(macPaths).toContain("/Users/pat/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    const winPaths = installedChromiumPaths("win32", { ProgramFiles: "C:\\Program Files", LocalAppData: "C:\\Users\\Pat\\AppData\\Local" });
+    expect(winPaths).toContain(path.win32.join("C:\\Program Files", "BraveSoftware/Brave-Browser/Application/brave.exe"));
+    expect(winPaths).toContain(path.win32.join("C:\\Users\\Pat\\AppData\\Local", "Chromium/Application/chrome.exe"));
+
+    const bin = path.join(home, "app-browser-bin");
+    mkdirSync(bin, { recursive: true });
+    const told = path.join(home, "app-browser-args.json");
+    const fakeBrowser = writeProgram(
+      path.join(bin, "fake-chrome"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(told)}, JSON.stringify(process.argv.slice(2)));`,
+    );
+
+    // Explicit non-existent or directory OMG_BROWSER returns undefined instead of opening a different browser.
+    expect(findAppBrowser({ OMG_BROWSER: path.join(bin, "missing-chrome"), PATH: bin })).toBeUndefined();
+    expect(findAppBrowser({ OMG_BROWSER: bin, PATH: bin })).toBeUndefined();
+    if (process.platform !== "win32") {
+      const nonExec = path.join(bin, "not-exec-chrome");
+      writeFileSync(nonExec, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+      expect(findAppBrowser({ OMG_BROWSER: nonExec, PATH: bin })).toBeUndefined();
+    }
+
+    // Runnable OMG_BROWSER override (both full path and bare name on PATH) resolves cleanly.
+    expect(findAppBrowser({ OMG_BROWSER: fakeBrowser, PATH: "" })).toBe(fakeBrowser);
+    expect(findAppBrowser({ OMG_BROWSER: path.basename(fakeBrowser), PATH: bin })).toBe(fakeBrowser);
+
+    // Linux PATH discovery skips headless shell overrides and prefers PATH entries ahead of /usr/bin defaults.
+    if (process.platform !== "win32") {
+      const linuxChromium = writeProgram(path.join(bin, "chromium"), "process.exit(0);");
+      expect(
+        findAppBrowser({ OMG_BROWSER: "/cache/chromium_headless_shell-99/chrome-headless-shell", PATH: bin }, "linux"),
+      ).toBe(linuxChromium);
+      expect(findAppBrowser({ OMG_BROWSER: "/usr/bin/chromium-headless-shell", PATH: bin }, "linux")).toBe(linuxChromium);
+    }
+
+    // Rejects non-http(s) URLs before launching.
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "mailto:test@example.com", "not a url"]) {
+      expect(await openAppBrowser(bad, { env: { OMG_BROWSER: fakeBrowser, PATH: "" } })).toBe(false);
+    }
+    expect(existsSync(told)).toBe(false);
+
+    // Launches with exact --app=<url> preserving the login fragment.
+    const target = "http://127.0.0.1:4399/login#secret-code-123";
+    expect(await openAppBrowser(target, { env: { OMG_BROWSER: fakeBrowser, PATH: "" } })).toBe(true);
+    for (let wait = 0; !existsSync(told) && wait < 50; wait++) await new Promise((r) => setTimeout(r, 50));
+    expect(JSON.parse(readFileSync(told, "utf8"))).toEqual([`--app=${target}`]);
+
+    // Missing executable returns false cleanly instead of reporting success.
+    expect(await openAppBrowser(target, { env: { OMG_BROWSER: path.join(bin, "missing-chrome"), PATH: "" } })).toBe(false);
   });
 
   test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {
@@ -939,7 +1000,7 @@ describe("web UI", () => {
     const customGame = {
       ...defaultLayout("game"),
       center: { panels: ["files" as const, "game" as const], active: "files" as const, size: 0 },
-      right: { panels: ["browser" as const], active: "browser" as const, size: 320 },
+      right: { panels: ["design" as const], active: "design" as const, size: 320 },
     };
     expect(resolveLayout(customGame, customGame, defaultLayout("game"), true)).toEqual(defaultLayout("game"));
     expect(resolveLayout(undefined, customGame, defaultLayout("canvas"), true)).toEqual(defaultLayout("canvas"));
@@ -947,8 +1008,36 @@ describe("web UI", () => {
     // An imported game project (`made = false`) inherits a compatible game layout, but ignores an assets layout missing `game`.
     const inherited = resolveLayout(undefined, customGame, defaultLayout("game"), false);
     expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
-    expect(inherited.right.panels).toEqual(["browser"]);
+    expect(inherited.right.panels).toEqual(["design"]);
     expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+
+    // Legacy saved layouts containing the removed "browser" panel drop it cleanly and repair `active`.
+    const legacySaved = JSON.stringify({
+      version: LAYOUT_VERSION,
+      layout: {
+        left: { panels: ["chat"], active: "chat", size: 380 },
+        center: { panels: ["game", "browser"], active: "browser", size: 0 },
+        right: { panels: ["browser"], active: "browser", size: 320 },
+        bottom: { panels: [], size: 240 },
+      },
+    });
+    const parsedLegacy = parseLayout(legacySaved);
+    expect(parsedLegacy?.center).toEqual({ panels: ["game"], active: "game", size: 0 });
+    expect(parsedLegacy?.right).toEqual({ panels: [], size: 320 });
+    expect(visiblePanels(parsedLegacy!)).toEqual(["chat", "game"]);
+    expect(
+      parseLayout(
+        JSON.stringify({
+          version: LAYOUT_VERSION,
+          layout: {
+            left: { panels: [], size: 380 },
+            center: { panels: ["browser"], active: "browser", size: 0 },
+            right: { panels: [], size: 280 },
+            bottom: { panels: [], size: 240 },
+          },
+        }),
+      ),
+    ).toBeUndefined();
 
     // Sidebar project navigation keeps stable spatial order (pinned, then addedAt descending + manual order),
     // never reshuffling when an older project's lastUsedAt moves ahead.
@@ -1733,6 +1822,194 @@ void initLanguage().then(() => {
 
       await page.getByRole("button", { name: enLocale.share.again }).click();
       await expect.poll(() => publishedInput).toEqual({ title: "Fly v2", description: "Brand new description" });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test("faulty published games read once, show sidebar/button yellow dots and bottom-right notice, and style faulty cards only in My games", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "faults-entry.ts");
+    const reactPath = path.join(webRoot, "node_modules/react/index.js");
+    const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
+    const appPath = path.join(webRoot, "src/app.tsx");
+    const appCssPath = path.join(webRoot, "src/app.css");
+    const uiPath = path.join(webRoot, "src/ui/index.ts");
+    const i18nPath = path.join(webRoot, "src/i18n.ts");
+    writeFileSync(
+      entry,
+      `
+import { createElement as h } from ${JSON.stringify(reactPath)};
+import { createRoot } from ${JSON.stringify(reactDomClientPath)};
+import { App } from ${JSON.stringify(appPath)};
+import ${JSON.stringify(appCssPath)};
+import { ToastProvider } from ${JSON.stringify(uiPath)};
+import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+void initLanguage().then(() => {
+  createRoot(document.getElementById("root")!).render(h(ToastProvider, null, h(App)));
+});
+`,
+    );
+    execFileSync(
+      "bun",
+      [
+        "build",
+        entry,
+        "--target=browser",
+        "--format=esm",
+        "--define",
+        '__OMG_APP_VERSION__="0.0.0-test"',
+        "--external",
+        "virtual:changelog",
+        "--external",
+        "virtual:plugin-ui",
+        "--outdir",
+        path.join(home, "app", "assets"),
+      ],
+      { cwd: webRoot, stdio: "pipe" },
+    );
+    writeFileSync(
+      path.join(home, "app", "index.html"),
+      `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/faults-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/faults-entry.js"></script></body></html>`,
+    );
+
+    let creatorCalls = 0;
+    const unpublishedIds: string[] = [];
+    const myGames = [
+      {
+        id: "game-broken",
+        title: "Broken Orbit",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/broken-orbit",
+        playUrl: "https://play.ohmygame.ai/broken-orbit/",
+        views: 12,
+        likes: 3,
+        publishedAt: "2026-12-20T00:00:00.000Z",
+        deploymentStatus: "degraded",
+        listed: true,
+      },
+      {
+        id: "game-broken-2",
+        title: "Lost Nebula",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/lost-nebula",
+        playUrl: "https://play.ohmygame.ai/lost-nebula/",
+        views: 5,
+        likes: 1,
+        publishedAt: "2026-12-19T00:00:00.000Z",
+        deploymentStatus: "degraded",
+        listed: true,
+      },
+      {
+        id: "game-ok",
+        title: "Healthy Comet",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/healthy-comet",
+        playUrl: "https://play.ohmygame.ai/healthy-comet/",
+        views: 40,
+        likes: 9,
+        publishedAt: "2026-12-21T00:00:00.000Z",
+        deploymentStatus: "ready",
+        listed: true,
+      },
+    ];
+
+    const browser = await launchBrowser();
+    try {
+      const context = await browser.newContext({ locale: "en-US" });
+      const page = await context.newPage();
+      await page.addInitScript(() => {
+        localStorage.setItem("omg.onboarding", "done");
+        localStorage.setItem("omg.letterSeen", "beta6");
+        localStorage.setItem("omg.whatsNew.lastSeenVersion", "0.0.0-test");
+      });
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.route("**/v1/ui*", (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            choices: {
+              "omg.onboarding": "done",
+              "omg.letterSeen": "beta6",
+              "omg.whatsNew.lastSeenVersion": "0.0.0-test",
+            },
+          }),
+        }),
+      );
+      await page.route("**/v1/catalog*", (route) =>
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ entries: [] }) }),
+      );
+      await page.route("**/v1/call/**", async (route) => {
+        const url = new URL(route.request().url());
+        const call = decodeURIComponent(url.pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        if (call === "account_whoami") return ok({ user: { id: "user-1", name: "Alice" } });
+        if (call === "community_creator") {
+          creatorCalls += 1;
+          return ok({ author: { id: "user-1", name: "Alice" }, likes: 12, mine: true, games: myGames });
+        }
+        if (call === "community") return ok({ games: myGames });
+        if (call === "unshare") {
+          const payload = route.request().postDataJSON() as { game?: string } | undefined;
+          if (payload?.game) unpublishedIds.push(payload.game);
+          return ok({ gameId: payload?.game });
+        }
+        if (call === "project_list") return ok({ projects: [] });
+        if (call === "plugin_list") return ok({ plugins: [] });
+        if (call === "config_get") return ok({});
+        if (call === "status") return ok({ engineVersion: "0.0.0-test" });
+        return ok({});
+      });
+
+      await page.goto(`${engine.url}/community`);
+      await expect.poll(() => creatorCalls, { timeout: 10_000 }).toBe(1);
+
+      // Sidebar "Community" and Community header "My games" show yellow dots; bottom-right notice renders.
+      await page.waitForSelector('[data-sidebar-entry="community"] .sidebar-item-dot', { timeout: 10_000 });
+      await page.waitForSelector(".community-filters-end .community-fault-dot", { timeout: 10_000 });
+      await page.waitForSelector(".community-fault-notice", { timeout: 10_000 });
+
+      // Public Community feed never renders faulty card styling or badges.
+      await page.waitForSelector(".community-card", { timeout: 10_000 });
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(0);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(0);
+
+      // Clicking "Go to My games" dismisses the popup and reuses the single initial read without refetching.
+      await page.getByRole("button", { name: enLocale.community.goToMyGames }).click();
+      await page.waitForSelector(".community-fault-banner", { timeout: 10_000 });
+      expect(await page.locator(".community-fault-notice").count()).toBe(0);
+      expect(creatorCalls).toBe(1);
+
+      // Only the degraded games get faulty styling inside My games.
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(2);
+
+      // One-click unpublish opens a secondary confirmation dialog; Cancel leaves games untouched.
+      const unpublishAllBtn = page.locator(".community-fault-banner-action");
+      await unpublishAllBtn.click();
+      const dialog = page.getByRole("dialog");
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      expect(await dialog.textContent()).toContain("Broken Orbit");
+      expect(await dialog.textContent()).toContain("Lost Nebula");
+      await dialog.getByRole("button", { name: enLocale.common.cancel }).click();
+      expect(unpublishedIds).toEqual([]);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+
+      // Confirming unpublishes all faulty games, clears the banner and sidebar dot, and keeps healthy games.
+      await unpublishAllBtn.click();
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      await dialog.getByRole("button", { name: "Unpublish 2 games" }).click();
+      await expect.poll(() => unpublishedIds, { timeout: 10_000 }).toEqual(["game-broken", "game-broken-2"]);
+      await expect.poll(() => page.locator(".community-fault-banner").count(), { timeout: 10_000 }).toBe(0);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(0);
+      expect(await page.locator('[data-sidebar-entry="community"] .sidebar-item-dot').count()).toBe(0);
+      expect(await page.locator(".community-card").count()).toBe(1);
+      expect(await page.locator(".community-card").textContent()).toContain("Healthy Comet");
     } finally {
       await browser.close();
     }
@@ -2949,9 +3226,24 @@ test("resolveUpdateState never masks a newer available release with an older dow
   expect(resolveUpdateState({ updateDownloaded: "0.2.0" })).toEqual({ state: "ready", version: "0.2.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0" } })).toEqual({ state: "downloading", version: "0.3.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42 } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "downloading", targetVersion: "0.3.0", fraction: 0.42, background: true } })).toEqual({ state: "downloading", percent: 42, version: "0.3.0", background: true });
   expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0" } })).toEqual({ state: "verifying", version: "0.3.0" });
+  expect(resolveUpdateState({ updateActivity: { phase: "verifying", targetVersion: "0.3.0", background: true } })).toEqual({ state: "verifying", version: "0.3.0", background: true });
   expect(resolveUpdateState({ updateActivity: { phase: "waiting", targetVersion: "0.3.0", waitingFor: 2 } })).toEqual({ state: "waiting", count: 2, version: "0.3.0" });
   expect(resolveUpdateState({ updateActivity: { phase: "installing", targetVersion: "0.3.0" } })).toEqual({ state: "installing", version: "0.3.0" });
+  expect(
+    resolveUpdateState({
+      updateAvailable: "0.3.0",
+      updateFailure: { phase: "download", version: "0.3.0", reason: "disk_full", message: "Not enough disk space.", at: 1 },
+    }),
+  ).toEqual({ state: "error", message: "Not enough disk space.", download: true, reason: "disk_full", version: "0.3.0", background: true });
+  expect(
+    resolveUpdateState({
+      updateAvailable: "0.3.0",
+      updateDownloaded: "0.3.0",
+      updateFailure: { phase: "install", version: "0.3.0", reason: "install_incomplete", message: "Did not finish.", at: 1 },
+    }),
+  ).toEqual({ state: "error", message: "Did not finish.", download: false, reason: "install_incomplete", version: "0.3.0", background: true });
 });
 
 test("resolveWhatsNewPlan handles upgrades, multi-version jumps, mixed hotfixes, missing notes, downgrades, and beta.6 coexistence", () => {
@@ -3072,7 +3364,12 @@ test("chat scroll decouples auto-follow from Back to latest with hysteresis, jum
   jumping = onChatScroll(jumping, at(1240)); // gap = 20 <= 28 -> landed
   expect(jumping).toMatchObject({ following: true, jumping: false, behind: false });
 
-  // Resize sync: streaming growth reveals the button when unpinned; collapsing content hides it and re-pins; hidden tabs do nothing.
+  // Resize sync: streaming growth reveals the button when unpinned; modest upward unpin (10-25 px) must never snap back to bottom; collapsing to fit viewport re-pins; hidden tabs do nothing.
+  let nearUnpinned = onChatScroll(initialChatScrollState(1260), at(1248)); // gap = 12 > 8 -> unpinned
+  expect(nearUnpinned).toMatchObject({ following: false, behind: false });
+  nearUnpinned = onChatResize(nearUnpinned, at(1248, 2008)); // gap = 20 <= 28 -> must stay unpinned
+  expect(nearUnpinned).toMatchObject({ following: false, behind: false });
+
   let unpinned = { following: false, jumping: false, behind: false, prevScrollTop: 1200 };
   unpinned = onChatResize(unpinned, at(1200, 2200)); // gap grew from 60 to 260 >= 180
   expect(unpinned).toMatchObject({ following: false, behind: true });
@@ -3113,9 +3410,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       publisherHandle: (publisher: string) => string;
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
     }>("../apps/web/src/pages/skill-discover.tsx");
-    const { matchesPluginQuery } = await loadTsx<{
+    const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
+      withOfficialAlternatives: (installed: Record<string, unknown>[], market: Record<string, unknown>[]) => Record<string, unknown>[];
     }>("../apps/web/src/pages/plugins.tsx");
+    const { classifyPluginIcon } = await loadTsx<{
+      classifyPluginIcon: (icon: string | undefined) => "full" | "inset" | "mark";
+    }>("../apps/web/src/plugin-tile.tsx");
 
     // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
     const full = new TextEncoder().encode("你好世界🎮");
@@ -3203,6 +3504,20 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Plugin icon framing distinguishes full-bleed tiles, inset rounded tiles, and transparent marks.
+    const svgUri = (body: string) => `data:image/svg+xml;base64,${Buffer.from(body).toString("base64")}`;
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#000"/></svg>'))).toBe("full");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="#5b6cff"/></svg>'))).toBe("inset");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><path d="M0 0h24v24z" fill="#478CBF"/></svg>'))).toBe("mark");
+    expect(classifyPluginIcon(undefined)).toBe("mark");
+
+    const folder = { name: "pixel-forge", version: "0.1.0", source: "/local/pixel-forge" };
+    const official = { name: folder.name, id: "ohmygame/pixel-forge", version: "0.1.5" };
+    expect(withOfficialAlternatives([folder], [plugin, official])).toEqual([{ ...folder, officialAlternative: official }]);
+    expect(withOfficialAlternatives([folder], [plugin])).toEqual([folder]);
+    for (const other of [{ ...folder, dev: true }, { ...folder, builtIn: true }, { ...folder, source: folder.name }, { ...folder, source: plugin.source }, { ...folder, source: "alice/pixel-forge" }])
+      expect(withOfficialAlternatives([other], [official])).toEqual([other]);
 
     // Assets panel pure helpers: sort parsing & persisted choices, stable tie-breakers, source classification, and time-range filtering.
     type AssetLike = { path: string; size: number; modifiedAt: string; origin?: "generated" | "uploaded" | "source" };
@@ -3322,10 +3637,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
     expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
 
-    // @-mention filtering: New Game (`projectScoped: false`) keeps unstarred skill-only plugins through mentionMenuRows;
-    // project scope hides unstarred skill-only plugins; media-only and UI-only plugins stay excluded in both scopes.
+    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins.
     const { fetchMentions } = await loadTsx<{
-      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }, options?: { projectScoped?: boolean }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
     }>("../apps/web/src/pages/chat.tsx");
     const { mentionMenuRows } = await loadTsx<{
       mentionMenuRows: (mentions: { kind: string; name: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
@@ -3350,13 +3664,6 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const projectMentions = await fetchMentions(fakeClient);
     expect(mentionMenuRows(projectMentions, "", () => {}).map((row) => row.key)).toEqual([
       "plugin:starred-kit",
-      "plugin:cli-tool",
-      "skill:pixel",
-    ]);
-    const newGameMentions = await fetchMentions(fakeClient, { projectScoped: false });
-    expect(mentionMenuRows(newGameMentions, "", () => {}).map((row) => row.key)).toEqual([
-      "plugin:starred-kit",
-      "plugin:skill-kit",
       "plugin:cli-tool",
       "skill:pixel",
     ]);
@@ -3536,6 +3843,17 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         step: { action: "mcp", server: "ohmygame", name: "canvas_gen" },
       }).label,
     ).toBe("Canvas generation failed");
+    // Historical browser CLI steps keep safe localized titles without leaking raw command arguments.
+    const legacyBrowserLabel = stepLine({
+      id: "t-legacy-browser-cli",
+      at: "2026-12-20T00:00:00Z",
+      kind: "tool",
+      title: "Ran command",
+      status: "done",
+      step: shellStep("omg browser act type e2 --text SECRET_VALUE"),
+    }).label;
+    expect(legacyBrowserLabel).not.toContain("SECRET_VALUE");
+    expect(legacyBrowserLabel).toBe("Interacted with the browser page");
 
     // Agent-switch items sit between turns as their own divider instead of merging into the previous turn's entries
     // (which would otherwise break splitTurn and collapse the previous turn's final reply into work-activity).
@@ -3756,7 +4074,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       Rocket: unknown;
       ShieldCheck: unknown;
     }>("../apps/web/src/icons.ts");
-    const { parseTurnError, shouldHandleCardShortcut } = await loadTsx<{
+    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut } = await loadTsx<{
       parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
         category: string;
         status?: number;
@@ -3765,8 +4083,16 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         cleanMessage?: string;
         prettyRaw: string;
       };
+      sameTurnFileVersions: (
+        turn: { user?: { images?: string[] }; entries: unknown[] },
+        prev: ReadonlyMap<string, string> | undefined,
+        next: ReadonlyMap<string, string> | undefined,
+      ) => boolean;
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
     }>("../apps/web/src/pages/chat-thread.tsx");
+    const { scrollAffects } = await loadTsx<{
+      scrollAffects: (target: EventTarget | null, element: Element | null) => boolean;
+    }>("../apps/web/src/ui/overlay.tsx");
     const { hasTurnErrorNote } = await loadTsx<{
       hasTurnErrorNote: (items: readonly ChatItem[], message?: string) => boolean;
     }>("../apps/web/src/pages/chat.tsx");
@@ -3993,9 +4319,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }
     vi.stubGlobal("HTMLElement", FakeEl);
     let modalOpen = false;
+    let popoverOpen = false;
     const cardsInDoc: FakeEl[] = [];
     const fakeDoc: FakeEl["ownerDocument"] = {
-      querySelector: (sel) => (sel === '[aria-modal="true"]' && modalOpen ? new FakeEl("div", fakeDoc) : null),
+      querySelector: (sel) =>
+        (sel === '[aria-modal="true"]' && modalOpen) || (sel === ".ui-popover, .model-picker" && popoverOpen)
+          ? new FakeEl("div", fakeDoc)
+          : null,
       querySelectorAll: (sel) => (sel === ".questionnaire-card" ? cardsInDoc : []),
       defaultView: { getComputedStyle: () => ({ display: "block", visibility: "visible" }) },
     };
@@ -4036,12 +4366,45 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     modalOpen = true;
     expect(shouldHandleCardShortcut(makeKey(), mainCard as unknown as HTMLElement)).toBe(false);
     modalOpen = false;
+    // Open non-modal popovers or model picker must also block card hotkeys (y/a/n/1-9/Enter/Escape).
+    popoverOpen = true;
+    expect(shouldHandleCardShortcut(makeKey({ key: "y" }), mainCard as unknown as HTMLElement)).toBe(false);
+    popoverOpen = false;
     // With two visible cards, body-level shortcuts are ambiguous and rejected while in-pane shortcuts target only that pane.
     const labCard = labPane.append(new FakeEl("section", fakeDoc, { classes: ["questionnaire-card"] }));
     cardsInDoc.push(labCard);
     expect(shouldHandleCardShortcut(makeKey({ target: body }), mainCard as unknown as HTMLElement)).toBe(false);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
+
+    // scrollAffects only triggers for strict ancestors (or window/document), ignoring sibling transcript scrollers and self.
+    const transcriptScroller = mainPane.append(new FakeEl("div", fakeDoc, { classes: ["agent-body"] }));
+    const popoverList = body.append(new FakeEl("div", fakeDoc, { classes: ["model-picker-list"] }));
+    expect(scrollAffects(transcriptScroller as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(popoverList as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(composerInput as unknown as EventTarget, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(mainPane as unknown as EventTarget, composerInput as unknown as Element)).toBe(true);
+    expect(scrollAffects(body as unknown as EventTarget, composerInput as unknown as Element)).toBe(true);
+    expect(scrollAffects(null, composerInput as unknown as Element)).toBe(false);
+    expect(scrollAffects(mainPane as unknown as EventTarget, null)).toBe(false);
+
+    // sameTurnFileVersions keeps historical Turn memoization intact when unrelated project files change.
+    const turnWithMedia = {
+      user: { images: ["assets/ref.png"] },
+      entries: [[{ files: ["assets/out.png"], step: { action: "read", target: "assets/in.png" } }]],
+    };
+    const v1 = new Map([
+      ["assets/ref.png", "100-10"],
+      ["assets/out.png", "200-20"],
+      ["assets/in.png", "300-30"],
+      ["src/game.ts", "400-40"],
+    ]);
+    const vUnrelated = new Map(v1);
+    vUnrelated.set("src/game.ts", "401-42");
+    const vMediaChanged = new Map(v1);
+    vMediaChanged.set("assets/out.png", "201-25");
+    expect(sameTurnFileVersions(turnWithMedia, v1, vUnrelated)).toBe(true);
+    expect(sameTurnFileVersions(turnWithMedia, v1, vMediaChanged)).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
@@ -4502,6 +4865,68 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/b"]) }, "/p/a")).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
+});
+
+test("followAppearance syncs shell state synchronously via inShell() and only persists menu-initiated omg-zoom events", async () => {
+  const storage = new Map<string, string>([
+    ["omg.appearance", "dark"],
+    ["omg.zoom", "125"],
+    ["omg.appIcon", "blue"],
+  ]);
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const target = new EventTarget();
+  const root = { dataset: { appearance: "dark" } as Record<string, string>, classList: { contains: () => false } };
+  vi.stubGlobal("document", { documentElement: root, head: { append: () => {} }, createElement: () => ({ textContent: "", remove: () => {} }) });
+  vi.stubGlobal("getComputedStyle", () => ({ color: "rgb(0, 0, 0)" }));
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    cb();
+    return 0;
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    get length() {
+      return storage.size;
+    },
+  });
+  vi.stubGlobal("window", {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+      },
+    },
+  });
+  vi.stubGlobal("addEventListener", target.addEventListener.bind(target));
+  vi.stubGlobal("dispatchEvent", target.dispatchEvent.bind(target));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { followAppearance, zoomChoice } = await loadWeb<{ followAppearance: () => void; zoomChoice: () => number }>("../apps/web/src/appearance.ts");
+    followAppearance();
+    // Syncs each saved preference once synchronously without waiting for any omg-shell event.
+    expect(calls).toEqual([
+      { command: "set_appearance", args: { appearance: "dark" } },
+      { command: "set_zoom", args: { percent: 125 } },
+      { command: "set_app_icon", args: { icon: "blue" } },
+    ]);
+
+    // A delayed startup restoration echo (`persist: false`) must not overwrite the saved zoom.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 100, persist: false } }));
+    expect(zoomChoice()).toBe(125);
+    expect(storage.get("omg.zoom")).toBe("125");
+
+    // A menu-initiated zoom change (`persist: true`) updates the persisted zoom choice.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 150, persist: true } }));
+    expect(zoomChoice()).toBe(150);
+    expect(storage.get("omg.zoom")).toBe("150");
+  } finally {
     vi.unstubAllGlobals();
   }
 });

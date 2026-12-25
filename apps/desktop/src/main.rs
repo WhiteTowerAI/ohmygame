@@ -409,6 +409,35 @@ fn run_omg(args: &[&str]) -> Result<serde_json::Value, String> {
     }
 }
 
+/// Stops a conflicting or mismatched engine without triggering exit auto-update (falling back for older `omg` engines).
+pub(crate) fn stop_engine_for_maintenance() -> bool {
+    run_omg(&["stop", "--no-start", "--maintenance"]).is_ok() || run_omg(&["stop", "--no-start"]).is_ok()
+}
+
+/// Asks an idle engine to stop and apply a staged auto-update when the desktop shell exits cleanly.
+fn stop_engine_if_update_ready() {
+    if smoke() || current_engine_origin().is_none() {
+        return;
+    }
+    if std::env::var_os("OMG_DESKTOP_DEV_URL").is_some_and(|value| !value.is_empty())
+        || std::env::var_os("OMG_BIN").is_some_and(|value| !value.is_empty())
+    {
+        return;
+    }
+    let mut command = quiet(omg());
+    command
+        .args(["stop", "--no-start", "--if-update-ready"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let _ = command.spawn();
+}
+
 #[derive(Debug)]
 pub(crate) struct StartupError {
     pub message: String,
@@ -722,7 +751,7 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
         return serde_json::json!({ "status": "healthy" });
     }
     if stop_first {
-        let _ = run_omg(&["stop", "--no-start"]);
+        let _ = stop_engine_for_maintenance();
     }
     match sign_in_address() {
         Ok(new_url) => {
@@ -1231,8 +1260,9 @@ fn pick_folders_blocking(initial: Option<&Path>, multiple: bool, owner: Option<i
 
 /// Applies `percent` (snapped to the nearest allowed zoom step) to every engine page webview and notifies it.
 /// Uses `app.webviews()` rather than `webview_windows()` because a window hosting a native game child webview
-/// is absent from `webview_windows()`.
-fn apply_zoom(app: &AppHandle, percent: u32) -> u32 {
+/// is absent from `webview_windows()`. Only menu-initiated changes (`persist: true`) ask the page to persist
+/// the zoom choice so startup restoration cannot overwrite a saved zoom.
+fn apply_zoom(app: &AppHandle, percent: u32, persist: bool) -> u32 {
     let step = ZOOMS.into_iter().min_by_key(|each| each.abs_diff(percent)).unwrap_or(100);
     ZOOM.store(step, Ordering::Relaxed);
     for (label, each) in app.webviews() {
@@ -1240,8 +1270,8 @@ fn apply_zoom(app: &AppHandle, percent: u32) -> u32 {
             continue;
         }
         let _ = each.set_zoom(f64::from(step) / 100.0);
-        // The page persists the zoom and places the game's view again (native-game.ts), in the new zoom's points.
-        let _ = each.eval(format!("dispatchEvent(new CustomEvent('omg-zoom', {{ detail: {{ percent: {step} }} }}))"));
+        // The page repositions native game views (native-game.tsx) and persists menu-initiated zoom changes.
+        let _ = each.eval(format!("dispatchEvent(new CustomEvent('omg-zoom', {{ detail: {{ percent: {step}, persist: {persist} }} }}))"));
     }
     step
 }
@@ -1329,7 +1359,7 @@ fn set_app_icon(webview: tauri::Webview, app: AppHandle, icon: &str) -> Result<(
 #[tauri::command]
 fn set_zoom(webview: tauri::Webview, app: AppHandle, percent: u32) -> Result<u32, String> {
     require_page(&webview)?;
-    Ok(apply_zoom(&app, percent))
+    Ok(apply_zoom(&app, percent, false))
 }
 
 fn reveal_window(window: &tauri::Window) {
@@ -1854,7 +1884,7 @@ fn spawn_main(app: AppHandle, stop_first: bool) {
     std::thread::spawn(move || {
         let guard = ClearFlag(&SHOWING_MAIN);
         if stop_first {
-            let _ = run_omg(&["stop", "--no-start"]);
+            let _ = stop_engine_for_maintenance();
         }
         let address = sign_in_address();
         let handle = app.clone();
@@ -2152,14 +2182,10 @@ fn page_window<'a>(app: &'a AppHandle, label: &str, url: WebviewUrl, has_engine:
                 game_view::remove(window.app_handle(), &format!("{}{}", game_view::GAME, window.label()));
                 update_webview_badge(window.app_handle(), window.label(), None);
             }
-            if matches!(payload.event(), PageLoadEvent::Finished) {
-                // The page tells the shell its appearance once it knows the shell is there (appearance.ts).
-                let _ = window.eval("document.documentElement.dataset.shell = 'desktop'; dispatchEvent(new Event('omg-shell'));");
-                if window.label() == MAIN {
-                    MAIN_LOADED.store(true, Ordering::Relaxed);
-                    if let Some(route) = take_pending_navigate() {
-                        navigate_page(window.as_ref(), &route);
-                    }
+            if matches!(payload.event(), PageLoadEvent::Finished) && window.label() == MAIN {
+                MAIN_LOADED.store(true, Ordering::Relaxed);
+                if let Some(route) = take_pending_navigate() {
+                    navigate_page(window.as_ref(), &route);
                 }
             }
             if smoke() && matches!(payload.event(), PageLoadEvent::Finished) {
@@ -2579,13 +2605,13 @@ fn menu_action(app: &AppHandle, command: &str, source: Option<&str>) {
             let _ = window.set_fullscreen(!window.is_fullscreen().unwrap_or(false));
         }
         "zoom-reset" => {
-            apply_zoom(app, 100);
+            apply_zoom(app, 100, true);
         }
         "zoom-in" => {
-            apply_zoom(app, ZOOMS.into_iter().find(|step| *step > now).unwrap_or(now));
+            apply_zoom(app, ZOOMS.into_iter().find(|step| *step > now).unwrap_or(now), true);
         }
         "zoom-out" => {
-            apply_zoom(app, ZOOMS.into_iter().rev().find(|step| *step < now).unwrap_or(now));
+            apply_zoom(app, ZOOMS.into_iter().rev().find(|step| *step < now).unwrap_or(now), true);
         }
         _ => {}
     }
@@ -2821,7 +2847,12 @@ fn main() {
         if let tauri::RunEvent::Exit = event {
             window_state::flush_pending_bounds();
             #[cfg(target_os = "macos")]
-            mac_install::restart_on_exit(_app);
+            let relaunching = mac_install::restart_on_exit(_app);
+            #[cfg(not(target_os = "macos"))]
+            let relaunching = false;
+            if !relaunching {
+                stop_engine_if_update_ready();
+            }
         }
     });
 }

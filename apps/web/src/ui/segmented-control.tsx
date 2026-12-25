@@ -13,12 +13,14 @@ export function SegmentedControl<T extends string>({
   options,
   onChange,
   size = "md",
+  disabled = false,
 }: {
   label: string;
   value: T;
   options: readonly SegmentedOption<T>[];
   onChange: (value: T) => void;
   size?: "sm" | "md";
+  disabled?: boolean;
 }) {
   return (
     <div
@@ -32,7 +34,7 @@ export function SegmentedControl<T extends string>({
           type="button"
           role="radio"
           aria-checked={option.value === value}
-          disabled={option.disabled}
+          disabled={disabled || option.disabled}
           className={option.value === value ? "is-selected" : ""}
           onClick={() => onChange(option.value)}
         >

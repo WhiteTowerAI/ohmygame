@@ -19,7 +19,7 @@ import { ProjectWatch } from "./watch.ts";
 import { fileEntries, hasRenameConflict, insideProjectFile } from "./edit.ts";
 import { gitEntries, gitIgnored } from "./git.ts";
 import { UPLOADS } from "../core/server.ts";
-import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, startFrom, streamTempArchive } from "./archive.ts";
+import { createArchiveTempDir, DAY_MS, exportProject, exportProjects, forgetUploads, sanitizeExportName, SHARE_STATE_FILE, startFrom, streamTempArchive } from "./archive.ts";
 import { copyExample, coverOf, DEFAULT_EXAMPLES_URL, exampleCatalog, settleExample } from "./examples.ts";
 import { changeSettings, chosenCover, chosenDesign, chosenIcon, chosenSymbol, chosenTitle, COVER_IMAGE, findProject, MAX_PROJECT_TITLE, normalizeProjectTitle, PROJECT_FILE, PROJECT_FILE_TEXT, projectFileText, projectRoot } from "./paths.ts";
 import { PLUGIN_NAME, wordsIn } from "../plugins/manifest.ts";
@@ -137,6 +137,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
   const moveToTrash = options.trash ?? trashFolder;
   return ({ home, catalog, config, log, onCall, onRelease, route, releaseProject, projectMoved, publish }) => {
     const registry = ProjectRegistry.for(home);
+    const examplesSource = () => config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL;
     const watching = new ProjectWatch((data: ProjectChangedEvent) => publish("project.changed", data), log);
     onRelease((root) => {
       watching.forget(root);
@@ -149,14 +150,14 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
     uploadSweep.unref();
     // GET /v1/example-cover?id=<example>: the covers the new-project dialog shows.
     route("example-cover", async (url, response) => {
-      const cover = coverOf(url.searchParams.get("id") ?? "");
+      const cover = coverOf(url.searchParams.get("id") ?? "", examplesSource());
       const bytes = cover ? await readFile(cover).catch(() => undefined) : undefined;
       if (!bytes) {
         response.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
         response.end("No such example");
         return;
       }
-      response.writeHead(200, { "content-type": "image/webp", "cache-control": "max-age=86400" });
+      response.writeHead(200, { "content-type": "image/webp", "cache-control": "no-cache" });
       response.end(bytes);
     });
     // GET /v1/files?root=<project>&path=<file>[&checkpoint=<id>&side=before|after]: files of known projects, for <img>
@@ -384,8 +385,9 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         async run(input, context) {
           if ([input.example, input.template, input.from, input.kind].filter(Boolean).length > 1) throw new EngineError("invalid_input", "Start from a template, an example, --from or --kind, only one.");
           const start = input.kind ? STARTS[input.kind] : undefined;
-          const example = input.example ? exampleCatalog().examples.find((candidate) => candidate.id === input.example) : undefined;
-          if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${exampleCatalog().examples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
+          const availableExamples = input.example ? exampleCatalog(examplesSource()).examples : [];
+          const example = input.example ? availableExamples.find((candidate) => candidate.id === input.example) : undefined;
+          if (input.example && !example) throw new EngineError("invalid_input", `There is no example ${input.example}; there are ${availableExamples.map((candidate) => candidate.id).join(", ")}.`, { next: "omg examples" });
           const templates = await allTemplates(home);
           const name = input.template ?? DEFAULT_TEMPLATE;
           const template = templates.find((candidate) => candidate.name === name);
@@ -444,9 +446,13 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           const next = `Next: cd ${shellPath(shown)}, then omg play`;
           if (input.from) {
             const source = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.from));
+            const realSource = await realpath(source).catch(() => source);
+            // Keep `.ohmygame/share.json` when importing an external folder or archive so a previously published game
+            // stays linked for updates, while omitting it when duplicating a project already registered on this machine.
+            const duplicatingRegistered = await registry.has(realSource);
             let copied: string[];
             try {
-              copied = await startFrom(source, root, context.progress, home, context.signal);
+              copied = await startFrom(source, root, context.progress, home, context.signal, { includeShare: !duplicatingRegistered });
             } catch (cause) {
               // Only what this made: the folder was empty or not there.
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
@@ -454,6 +460,30 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
             } finally {
               // A page's upload (PUT /v1/uploads) is used once.
               if (samePath(path.dirname(source), path.join(home, UPLOADS))) await rm(source, { force: true });
+            }
+            if (copied.includes(SHARE_STATE_FILE)) {
+              const readShareGameId = async (dir: string): Promise<string | undefined> => {
+                const raw = await readFile(path.join(dir, ...SHARE_STATE_FILE.split("/")), "utf8").catch(() => undefined);
+                if (!raw) return undefined;
+                try {
+                  const parsed = JSON.parse(raw) as { version?: unknown; gameId?: unknown };
+                  return parsed.version === 1 && typeof parsed.gameId === "string" && parsed.gameId ? parsed.gameId : undefined;
+                } catch {
+                  return undefined;
+                }
+              };
+              const importedGameId = await readShareGameId(root);
+              if (importedGameId) {
+                const existing = await registry.list();
+                for (const project of existing) {
+                  if (project.missing) continue;
+                  if ((await readShareGameId(project.root)) === importedGameId) {
+                    await rm(path.join(root, ...SHARE_STATE_FILE.split("/")), { force: true }).catch(() => {});
+                    copied = copied.filter((file) => file !== SHARE_STATE_FILE);
+                    break;
+                  }
+                }
+              }
             }
             const made = !copied.includes(PROJECT_FILE);
             if (made) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
@@ -464,7 +494,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           }
           if (example) {
             try {
-              await copyExample(home, config.get("examples.url").value ?? DEFAULT_EXAMPLES_URL, example, root, context.progress);
+              await copyExample(home, examplesSource(), example, root, context.progress);
             } catch (cause) {
               // Only what this made: the folder was empty or not there.
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });
@@ -622,7 +652,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         scope: "global",
         input: Type.Object({}),
         async run() {
-          const examples = exampleCatalog().examples;
+          const examples = exampleCatalog(examplesSource()).examples;
           if (!examples.length) return { text: "This engine came without examples.", data: { examples } };
           const width = Math.max(...examples.map((example) => example.id.length));
           return { text: examples.map((example) => `${example.id.padEnd(width)}  ${example.name}  ${example.description}`).join("\n"), data: { examples } };

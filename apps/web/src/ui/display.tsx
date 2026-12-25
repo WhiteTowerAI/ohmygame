@@ -30,7 +30,7 @@ export function Badge({
   category,
   children,
 }: {
-  tone?: "neutral" | "success" | "danger" | "ink" | "outline";
+  tone?: "neutral" | "success" | "warning" | "danger" | "ink" | "outline";
   category?: Category;
   children: ReactNode;
 }) {

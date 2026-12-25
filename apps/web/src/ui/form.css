@@ -52,12 +52,13 @@
   border-radius: var(--radius-md);
   background: var(--color-stage);
   box-shadow: inset 0 0 0 1px var(--color-border);
+  color: var(--color-text);
   /* The lab's body is 13px; the app's isn't, so fields set their own size. */
   font-size: var(--text-md);
   transition: box-shadow var(--duration-fast);
 }
 
-.ui-input:hover {
+:where(.ui-input:hover:not(:has(input:disabled))) {
   box-shadow: inset 0 0 0 1px var(--color-border-strong);
 }
 
@@ -148,13 +149,14 @@
   outline: none;
   background: var(--color-stage);
   box-shadow: inset 0 0 0 1px var(--color-border);
+  color: var(--color-text);
   font: inherit;
   font-size: var(--text-md);
   line-height: 1.55;
   resize: vertical;
 }
 
-.ui-textarea:hover:not(:disabled) {
+:where(.ui-textarea:hover:not(:disabled)) {
   box-shadow: inset 0 0 0 1px var(--color-border-strong);
 }
 
@@ -395,7 +397,7 @@
   cursor: pointer;
 }
 
-.ui-select:hover {
+:where(.ui-select:hover:not(:disabled)) {
   box-shadow: inset 0 0 0 1px var(--color-border-strong);
 }
 
@@ -530,7 +532,7 @@
 }
 
 .ui-filter-count {
+  color: var(--color-text-tertiary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  opacity: 0.6;
 }

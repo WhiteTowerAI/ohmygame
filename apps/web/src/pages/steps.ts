@@ -311,8 +311,6 @@ export function coalesceSteps(steps: Tool[]): { step: Tool; count: number }[] {
     const prev = out.at(-1);
     const kind = step.step?.action;
     const prevKind = prev?.step.step?.action;
-    const entry = step.step ? entryOf(step.step) : undefined;
-    const prevEntry = prev?.step.step ? entryOf(prev.step.step) : undefined;
     const mergeFile =
       (kind === "edit" || kind === "write" || kind === "read") &&
       (prevKind === kind || ((prevKind === "edit" || prevKind === "write") && (kind === "edit" || kind === "write"))) &&
@@ -320,8 +318,7 @@ export function coalesceSteps(steps: Tool[]): { step: Tool; count: number }[] {
       step.step?.target === prev?.step.step?.target &&
       !step.detail &&
       !prev?.step.detail;
-    const mergeBrowserLook = entry === "browser_look" && prevEntry === "browser_look";
-    const mergeable = prev && step.status === "done" && prev.step.status === "done" && (mergeFile || mergeBrowserLook);
+    const mergeable = prev && step.status === "done" && prev.step.status === "done" && mergeFile;
     if (mergeable) {
       const files = [...new Set([...(prev.step.files ?? []), ...(step.files ?? [])])];
       prev.step = { ...step, ...(files.length ? { files } : {}) };

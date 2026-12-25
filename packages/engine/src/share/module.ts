@@ -21,7 +21,7 @@ import { Cloud, CloudError, type CloudComment, type CloudGame, type CloudProfile
 import { COVER_PATH, coverWebp, previewCoverWarning, shareCover } from "./cover.ts";
 import { formatBytes, gameContents, MAX_SHARE_BYTES, writeZip, type GameContents } from "./pack.ts";
 import { multiplayerSetup, multiplayerTest } from "./multiplayer.ts";
-import { gameSdkSetup, gameService, localMultiplayer, registerDeployment, sharedManifest } from "./sdk.ts";
+import { gameSdkSetup, gameService, localMultiplayer, PRODUCTION_CLOUD, registerDeployment, sharedManifest } from "./sdk.ts";
 import { relativePath } from "../core/relative.ts";
 
 const LISTED = 20;
@@ -50,6 +50,16 @@ interface About {
 /** The cloud's rule for a page name (its game-names contract): stored lowercase. */
 const PAGE_NAME = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;
 const PAGE_NAME_RULES = "Use 3 to 32 lowercase letters, digits and hyphens, starting and ending with a letter or digit.";
+
+// compat: since 0.0.0-beta.6.4, remove from 0.0.0-beta.8 and 2027-01-24. Normalizes trailing slashes and accepts 0.0.0-beta.5.15 move-over apex/www cloud origins in share.json.
+const PRODUCTION_CLOUD_ALIASES = new Set(["https://ohmygame.ai", "https://www.ohmygame.ai"]);
+
+function matchesCloudOrigin(saved: string | undefined, current: string): boolean {
+  if (typeof saved !== "string") return false;
+  const a = saved.trim().replace(/\/+$/, "");
+  const b = current.trim().replace(/\/+$/, "");
+  return Boolean(a) && (a === b || (b === PRODUCTION_CLOUD && PRODUCTION_CLOUD_ALIASES.has(a)));
+}
 
 const stateFile = (root: string) => path.join(root, ".ohmygame", "share.json");
 
@@ -154,12 +164,17 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     /** The earlier share, if it was to this cloud by this account. */
     const earlier = async (root: string, publisherId: string, url: string) => {
       const shared = await readShared(root);
-      if (!shared || shared.cloud !== url || shared.publisherId !== publisherId) return undefined;
-      if (!shared.name) {
-        const inferred = pageNameFromUrl(shared.url);
-        if (inferred) return backfillShare(root, shared, { id: shared.gameId, name: inferred });
+      if (!shared || !matchesCloudOrigin(shared.cloud, url) || shared.publisherId !== publisherId) return undefined;
+      let current = shared;
+      if (current.cloud !== url) {
+        current = { ...current, cloud: url };
+        await save(root, current).catch(() => {});
       }
-      return shared;
+      if (!current.name) {
+        const inferred = pageNameFromUrl(current.url);
+        if (inferred) return backfillShare(root, current, { id: current.gameId, name: inferred });
+      }
+      return current;
     };
     const existingGame = async (gameId: string, signal: AbortSignal | undefined): Promise<CloudGame> => {
       let existing: CloudGame | undefined;
@@ -519,6 +534,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
               url: game.pageUrl ?? game.playUrl,
               listed: game.listingStatus === "listed",
               updatedAt: game.updatedAt,
+              ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}),
               ...(game.coverUrl ? { coverUrl: game.coverUrl } : {}),
               ...(local.has(game.id) ? { project: local.get(game.id)!.root } : {}),
             }))
@@ -735,5 +751,6 @@ function communityGame(game: CommunityGame) {
     // The page filters by when a game was first listed and finds it by its description, as OhMyGame's does.
     ...(game.firstListedAt ? { firstListedAt: game.firstListedAt } : {}),
     ...(game.description ? { description: game.description } : {}),
+    ...(game.deploymentStatus ? { deploymentStatus: game.deploymentStatus } : {}),
   };
 }
