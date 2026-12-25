@@ -12,7 +12,7 @@ import { engine, isGameProject, isLocal, onNewEvents, pluginTitle, type Project,
 import { EXAMPLE_IFRAME_ALLOW, EXAMPLE_IFRAME_SANDBOX } from "../game-frame.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { ChevronRight, Download, Maximize, Pencil, Play, Plug, Skill as SkillMark, Sparkles, Spinner, X } from "../icons.ts";
-import { keep, kept } from "../kept.ts";
+import { keep, keepLocal, kept, keptLocal } from "../kept.ts";
 import { pathName } from "../paths.ts";
 import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
@@ -267,6 +267,14 @@ interface Example {
   description: string;
 }
 
+const parseExamples = (raw: unknown): Example[] | undefined =>
+  Array.isArray(raw)
+    ? raw.filter(
+        (each): each is Example =>
+          Boolean(each && typeof each === "object" && typeof (each as Example).id === "string" && typeof (each as Example).name === "string"),
+      )
+    : undefined;
+
 const exampleCoverUrl = (id: string) => `/v1/example-cover?${new URLSearchParams({ id })}`;
 
 /**
@@ -275,7 +283,7 @@ const exampleCoverUrl = (id: string) => `/v1/example-cover?${new URLSearchParams
  * 1-line description, and Play / Remix controls.
  */
 function Examples({ projects }: { projects: Project[] | undefined }) {
-  const [examples, setExamples] = useState(() => kept<Example[]>("examples"));
+  const [examples, setExamples] = useState(() => kept<Example[]>("examples") ?? keptLocal<Example[]>("home:examples", parseExamples));
   const [expanded, setExpanded] = useState(false);
   const [columns, gridRef] = useShelfColumns();
   const [playing, setPlaying] = useState<Example>();
@@ -285,7 +293,11 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
 
   useEffect(() => {
     engine.run("project_examples", {}).then(
-      (result) => setExamples(keep("examples", (result.data as { examples: Example[] }).examples)),
+      (result) => {
+        const list = (result.data as { examples: Example[] }).examples;
+        keep("examples", list);
+        setExamples(keepLocal("home:examples", list));
+      },
       () => setExamples((shown) => shown ?? []),
     );
   }, []);
@@ -392,11 +404,85 @@ interface HomeSkillMarket {
   installed?: string[];
 }
 
+interface HomeSkillEntry {
+  kind: "collection" | "skill";
+  id: string;
+  name?: string;
+  title: string;
+  displayName?: Record<string, string>;
+  description: string;
+  summary?: Record<string, string>;
+  cover?: string;
+  count?: number;
+  sources: string[];
+  hasScripts: boolean;
+  installed: boolean;
+}
+
 const localizedMap = (map: Record<string, string> | undefined, fallback: string) => (map ? wordsIn(map) : "") || fallback;
 
-/** Featured Skills: 4 curated market collections & flagship skills in a borderless 2-column hairline list. */
+function selectFeaturedSkills(market: HomeSkillMarket): HomeSkillEntry[] {
+  if (market.off) return [];
+  const installedSet = new Set(market.installed ?? []);
+  const skillsById = new Map((market.skills ?? []).map((each) => [each.id, each]));
+  const collections = market.collections ?? [];
+  const inCollections = new Set(collections.flatMap((each) => each.skills));
+  const standalone = (market.skills ?? []).filter((each) => !inCollections.has(each.id));
+  // Prefer official collections first, then top standalone skills with covers, capped at 4 for clean 2×2 symmetry.
+  const orderedCollections = [...collections].sort((a, b) => Number(Boolean(b.cover)) - Number(Boolean(a.cover)));
+  const orderedStandalone = [...standalone].sort((a, b) => Number(Boolean(b.cover)) - Number(Boolean(a.cover)));
+  return [
+    ...orderedCollections.map((each): HomeSkillEntry => ({
+      kind: "collection",
+      id: each.id,
+      title: each.title,
+      displayName: each.displayName,
+      description: each.description,
+      summary: each.summary,
+      cover: each.cover,
+      count: each.skills.length,
+      sources: each.skills,
+      hasScripts: each.skills.some((id) => Boolean(skillsById.get(id)?.scripts)),
+      installed: each.skills.length > 0 && each.skills.every((id) => installedSet.has(id)),
+    })),
+    ...orderedStandalone.map((each): HomeSkillEntry => ({
+      kind: "skill",
+      id: each.id,
+      name: each.name,
+      title: each.name,
+      displayName: each.displayName,
+      description: each.description,
+      summary: each.summary,
+      cover: each.cover,
+      sources: [each.id],
+      hasScripts: Boolean(each.scripts),
+      installed: installedSet.has(each.id),
+    })),
+  ].slice(0, 4);
+}
+
+const parseHomeSkills = (raw: unknown): HomeSkillEntry[] | undefined =>
+  Array.isArray(raw)
+    ? raw.filter(
+        (each): each is HomeSkillEntry =>
+          Boolean(
+            each &&
+              typeof each === "object" &&
+              ((each as HomeSkillEntry).kind === "collection" || (each as HomeSkillEntry).kind === "skill") &&
+              typeof (each as HomeSkillEntry).id === "string" &&
+              typeof (each as HomeSkillEntry).title === "string" &&
+              Array.isArray((each as HomeSkillEntry).sources),
+          ),
+      )
+    : undefined;
+
+/** Featured Skills: 4 curated market collections & flagship skills, hydrated from localStorage for instant paint. */
 function FeaturedSkills() {
-  const [market, setMarket] = useState(() => kept<HomeSkillMarket>("skills:market"));
+  const [entries, setEntries] = useState<HomeSkillEntry[] | undefined>(() => {
+    const cachedMarket = kept<HomeSkillMarket>("skills:market");
+    if (cachedMarket) return selectFeaturedSkills(cachedMarket);
+    return keptLocal<HomeSkillEntry[]>("home:featured-skills", parseHomeSkills);
+  });
   const [installingId, setInstallingId] = useState<string>();
   const [installError, setInstallError] = useState<string>();
   const [brokenCovers, setBrokenCovers] = useState<ReadonlySet<string>>(() => new Set());
@@ -405,9 +491,10 @@ function FeaturedSkills() {
   const loadMarket = useCallback(async () => {
     try {
       const data = (await engine.run("skill_market", {})).data as HomeSkillMarket;
-      setMarket(keep("skills:market", data));
+      keep("skills:market", data);
+      setEntries(keepLocal("home:featured-skills", selectFeaturedSkills(data)));
     } catch {
-      // Quietly omit Featured Skills when the marketplace is unreachable offline.
+      // Quietly keep cached Featured Skills (or omit on first offline boot) when marketplace is unreachable.
     }
   }, []);
 
@@ -418,59 +505,25 @@ function FeaturedSkills() {
     });
   }, [loadMarket]);
 
-  if (!market || market.off) return null;
+  if (!entries?.length) return null;
 
-  const installedSet = new Set(market.installed ?? []);
-  const skillsById = new Map((market.skills ?? []).map((each) => [each.id, each]));
-  const collections = market.collections ?? [];
-  const inCollections = new Set(collections.flatMap((each) => each.skills));
-  const standalone = (market.skills ?? []).filter((each) => !inCollections.has(each.id));
+  const items = entries.map((each) => ({
+    key: `${each.kind}:${each.id}`,
+    title: localizedMap(each.displayName, each.title),
+    description: localizedMap(each.summary, each.description),
+    cover: each.cover,
+    count: each.count,
+    sources: each.sources,
+    hasScripts: each.hasScripts,
+    installed: each.installed,
+    openUrl:
+      each.kind === "collection"
+        ? `/skills?${new URLSearchParams({ collection: each.id, scope: "global" })}`
+        : `/skills?${new URLSearchParams({ name: each.name ?? each.title, scope: "global" })}`,
+    discoverUrl: `/skills?${new URLSearchParams({ open: `${each.kind}:${each.id}` })}`,
+  }));
 
-  type CuratedSkill = {
-    key: string;
-    title: string;
-    description: string;
-    cover?: string;
-    count?: number;
-    sources: string[];
-    hasScripts: boolean;
-    installed: boolean;
-    openUrl: string;
-    discoverUrl: string;
-  };
-
-  // Prefer official collections first, then top standalone skills with covers, capped at 4 for clean 2×2 symmetry.
-  const orderedCollections = [...collections].sort((a, b) => Number(Boolean(b.cover)) - Number(Boolean(a.cover)));
-  const orderedStandalone = [...standalone].sort((a, b) => Number(Boolean(b.cover)) - Number(Boolean(a.cover)));
-  const items: CuratedSkill[] = [
-    ...orderedCollections.map((each): CuratedSkill => ({
-      key: `collection:${each.id}`,
-      title: localizedMap(each.displayName, each.title),
-      description: localizedMap(each.summary, each.description),
-      cover: each.cover,
-      count: each.skills.length,
-      sources: each.skills,
-      hasScripts: each.skills.some((id) => Boolean(skillsById.get(id)?.scripts)),
-      installed: each.skills.length > 0 && each.skills.every((id) => installedSet.has(id)),
-      openUrl: `/skills?${new URLSearchParams({ collection: each.id, scope: "global" })}`,
-      discoverUrl: `/skills?${new URLSearchParams({ open: `collection:${each.id}` })}`,
-    })),
-    ...orderedStandalone.map((each): CuratedSkill => ({
-      key: `skill:${each.id}`,
-      title: localizedMap(each.displayName, each.name),
-      description: localizedMap(each.summary, each.description),
-      cover: each.cover,
-      sources: [each.id],
-      hasScripts: Boolean(each.scripts),
-      installed: installedSet.has(each.id),
-      openUrl: `/skills?${new URLSearchParams({ name: each.name, scope: "global" })}`,
-      discoverUrl: `/skills?${new URLSearchParams({ open: `skill:${each.id}` })}`,
-    })),
-  ].slice(0, 4);
-
-  if (!items.length) return null;
-
-  const installItem = async (item: CuratedSkill) => {
+  const installItem = async (item: (typeof items)[number]) => {
     // Open the full Discover modal when installing remotely or when a Skill bundles runnable scripts.
     if (!local || item.hasScripts) {
       navigate(item.discoverUrl);
@@ -561,6 +614,7 @@ interface HomePluginItem {
 const FEATURED_PLUGIN_ORDER = ["godot", "tiled", "blender", "aseprite", "unity", "unreal", "cocos-creator", "sketchfab", "pixel-sprites", "dora-ssr"];
 // Aligned with KNOWN_PLUGIN_CATEGORIES in plugins.tsx (creator & engine tools, excluding model gateways and agents).
 const ENGINE_TOOL_CATEGORIES = new Set(["engine", "art", "3d", "design", "story", "templates", "publishing"]);
+const MAX_CACHED_PLUGIN_ICON_CHARS = 32_000;
 
 function isEngineOrCreativeTool(plugin: HomePluginItem): boolean {
   if (plugin.provides?.length || plugin.agents?.length) return false;
@@ -570,40 +624,83 @@ function isEngineOrCreativeTool(plugin: HomePluginItem): boolean {
   return categories.some((category) => ENGINE_TOOL_CATEGORIES.has(category));
 }
 
-/** Engines & Plugins: 4 curated game-engine & creative-tool plugins in the same borderless 2-column hairline list. */
+function selectFeaturedPlugins(
+  installed: readonly Omit<HomePluginItem, "installed">[],
+  uninstalled: readonly Omit<HomePluginItem, "installed">[],
+): HomePluginItem[] {
+  const seen = new Set<string>();
+  const combined: HomePluginItem[] = [];
+  for (const each of installed) {
+    if (seen.has(each.name)) continue;
+    // Record built-in plugins in `seen` too so seeded providers listed in `plugin_market` never leak as uninstalled.
+    seen.add(each.name);
+    if (each.builtIn) continue;
+    combined.push({ ...each, installed: true });
+  }
+  for (const each of uninstalled) {
+    if (seen.has(each.name)) continue;
+    seen.add(each.name);
+    if (each.builtIn) continue;
+    combined.push({ ...each, installed: false });
+  }
+  const rank = (name: string) => {
+    const idx = FEATURED_PLUGIN_ORDER.indexOf(name);
+    return idx >= 0 ? idx : 999;
+  };
+  return combined
+    .filter(isEngineOrCreativeTool)
+    .sort((a, b) => rank(a.name) - rank(b.name))
+    .slice(0, 4)
+    .map((each) => ({
+      name: each.name,
+      displayName: each.displayName,
+      description: each.description,
+      ...(each.icon && each.icon.length <= MAX_CACHED_PLUGIN_ICON_CHARS ? { icon: each.icon } : {}),
+      categories: each.categories,
+      installed: each.installed,
+    }));
+}
+
+const parseHomePlugins = (raw: unknown): HomePluginItem[] | undefined =>
+  Array.isArray(raw)
+    ? raw.filter(
+        (each): each is HomePluginItem =>
+          Boolean(each && typeof each === "object" && typeof (each as HomePluginItem).name === "string" && typeof (each as HomePluginItem).installed === "boolean"),
+      )
+    : undefined;
+
+/** Engines & Plugins: 4 curated game-engine & creative-tool plugins, hydrated from localStorage and updated local-first. */
 function FeaturedPlugins() {
-  const [plugins, setPlugins] = useState(() => kept<HomePluginItem[]>("home:plugins"));
+  const [featured, setFeatured] = useState(() => keptLocal<HomePluginItem[]>("home:featured-plugins", parseHomePlugins));
+  const loadSeq = useRef(0);
 
   const loadPlugins = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    const marketPromise = engine.run("plugin_market", {}).catch(() => null);
+    let data: { plugins?: Omit<HomePluginItem, "installed">[]; available?: Omit<HomePluginItem, "installed">[] };
     try {
-      const [listed, market] = await Promise.all([
-        engine.run("plugin_list", { all: true }),
-        engine.run("plugin_market", {}).catch(() => null),
-      ]);
-      const data = listed.data as {
-        plugins?: Omit<HomePluginItem, "installed">[];
-        available?: Omit<HomePluginItem, "installed">[];
-      };
-      const indexed = ((market?.data as { plugins?: Omit<HomePluginItem, "installed">[] } | undefined)?.plugins ?? []);
-      const seen = new Set<string>();
-      const combined: HomePluginItem[] = [];
-      for (const each of data.plugins ?? []) {
-        if (seen.has(each.name)) continue;
-        // Record built-in plugins in `seen` too so seeded providers listed in `plugin_market` never leak as uninstalled.
-        seen.add(each.name);
-        if (each.builtIn) continue;
-        combined.push({ ...each, installed: true });
-      }
-      for (const each of [...(data.available ?? []), ...indexed]) {
-        if (seen.has(each.name)) continue;
-        seen.add(each.name);
-        if (each.builtIn) continue;
-        combined.push({ ...each, installed: false });
-      }
-      setPlugins(keep("home:plugins", combined));
+      data = (await engine.run("plugin_list", { all: true })).data as typeof data;
     } catch {
-      // Quietly omit when plugin catalog fails to load.
+      return;
     }
+    if (seq !== loadSeq.current) return;
+    // Apply local installed/available plugins immediately without waiting on the remote plugin market,
+    // preserving previously cached market slots until the market response settles so the shelf never shrinks.
+    setFeatured((previous) => {
+      const priorUninstalled = (previous ?? []).filter((each) => !each.installed);
+      const next = selectFeaturedPlugins(data.plugins ?? [], [...(data.available ?? []), ...priorUninstalled]);
+      return next.length ? next : previous;
+    });
+
+    const market = await marketPromise;
+    if (seq !== loadSeq.current) return;
+    const indexed = (market?.data as { plugins?: Omit<HomePluginItem, "installed">[] } | undefined)?.plugins ?? [];
+    if (!indexed.length && !data.plugins?.length && !data.available?.length) return;
+    setFeatured((previous) => {
+      const fallback = indexed.length ? indexed : (previous ?? []).filter((each) => !each.installed);
+      const next = selectFeaturedPlugins(data.plugins ?? [], [...(data.available ?? []), ...fallback]);
+      return keepLocal("home:featured-plugins", next);
+    });
   }, []);
 
   useEffect(() => {
@@ -613,18 +710,7 @@ function FeaturedPlugins() {
     });
   }, [loadPlugins]);
 
-  if (!plugins?.length) return null;
-
-  const rank = (name: string) => {
-    const idx = FEATURED_PLUGIN_ORDER.indexOf(name);
-    return idx >= 0 ? idx : 999;
-  };
-  const featured = [...plugins]
-    .filter(isEngineOrCreativeTool)
-    .sort((a, b) => rank(a.name) - rank(b.name))
-    .slice(0, 4);
-
-  if (!featured.length) return null;
+  if (!featured?.length) return null;
 
   return (
     <section className="home-section" aria-labelledby="home-plugins-heading">
