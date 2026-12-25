@@ -254,6 +254,14 @@ export const BRIDGE = `(() => {
     hostOrigin = event.origin;
     asked(event.data);
   });
+  if (!host) {
+    // Games often call preventDefault() on mousedown (canvas drag, pointer lock), which cancels the browser's default
+    // focus transfer from the parent page (such as the chat composer) into this iframe. Claim focus on capture-phase
+    // pointerdown so keyboard input reaches the game without interfering with element picking or in-game inputs.
+    window.addEventListener("pointerdown", () => {
+      if (!picking && !document.hasFocus()) window.focus();
+    }, { capture: true, passive: true });
+  }
   tell({ type: "bridge" });
 })();
 `;
