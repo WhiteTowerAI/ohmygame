@@ -9,7 +9,7 @@ import { isComposing } from "../keys.ts";
 import { Columns2, Download, Plus, Trash2, Upload } from "../icons.ts";
 import { download } from "../download.ts";
 import { useVirtualRows } from "../list-window.tsx";
-import { Actions, handles, Resizer, type Shown } from "./canvas-nodes.tsx";
+import { Actions, handles, Resizer, type Shown, useIsRenaming } from "./canvas-nodes.tsx";
 
 /** Fixed height of a table row and sticky header (matches `.canvas-table-scroll :is(th, td)` in `app.css`). */
 const TABLE_ROW_HEIGHT = 32;
@@ -39,10 +39,10 @@ function csvOf(table: CanvasTable): string {
  * agent writes meanwhile shows, unless a cell is being written.
  */
 export const TableNode = memo(function TableNode({ data: { node, table, altCopying }, selected }: NodeProps<Shown>) {
-  const { change, readOnly, renamingId, startRename, finishRename } = useContext(Actions);
+  const { change, readOnly, startRename, finishRename } = useContext(Actions);
   const title = node.title || table?.title || t("canvas.kind.table");
   const editable = !readOnly && !!table;
-  const renaming = editable && renamingId === node.id;
+  const renaming = useIsRenaming(node.id) && editable;
   const [local, setLocal] = useState(table);
   const [spot, setSpot] = useState<Spot>();
   const [draft, setDraft] = useState("");

@@ -5,7 +5,7 @@ import "@xyflow/react/dist/base.css";
 import type { EngineClient } from "@omg/client";
 import type { CanvasBoardData, CanvasChangedEvent, CanvasNode, JobFinishedEvent, ProjectChangedEvent } from "@omg/protocol";
 import { Background, BackgroundVariant, BaseEdge, type Connection, type Edge, EdgeLabelRenderer, type EdgeProps, getBezierPath, NodeToolbar, type OnNodesChange, Position, ReactFlow, ReactFlowProvider, useEdgesState, useNodesState, useNodesInitialized, useReactFlow, useNodesStore, useViewportStore, type Viewport, ViewportPortal } from "@xyflow/react";
-import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { keepChoice, readChoice } from "../choices.ts";
 import { canCopyImage, copyText, fetchImageAsPng, handlePasteFiles, writePngClipboard } from "../clipboard.ts";
 import { useFileDrop } from "../file-drop.ts";
@@ -1192,8 +1192,22 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
     },
     [client, load, say],
   );
-  const [renamingId, setRenamingId] = useState<string>();
-  const startRename = useCallback((nodeId: string) => setRenamingId(nodeId), []);
+  const renamingIdRef = useRef<string | undefined>(undefined);
+  const renamingListenersRef = useRef(new Set<() => void>());
+  const setRenamingId = useCallback((next: string | undefined | ((current: string | undefined) => string | undefined)) => {
+    const resolved = typeof next === "function" ? next(renamingIdRef.current) : next;
+    if (resolved === renamingIdRef.current) return;
+    renamingIdRef.current = resolved;
+    for (const listener of renamingListenersRef.current) listener();
+  }, []);
+  const getRenamingId = useCallback(() => renamingIdRef.current, []);
+  const subscribeRenaming = useCallback((listener: () => void) => {
+    renamingListenersRef.current.add(listener);
+    return () => {
+      renamingListenersRef.current.delete(listener);
+    };
+  }, []);
+  const startRename = useCallback((nodeId: string) => setRenamingId(nodeId), [setRenamingId]);
   const finishRename = useCallback(
     (node: CanvasNode, next?: string) => {
       setRenamingId((currentId) => (currentId === node.id ? undefined : currentId));
@@ -1206,7 +1220,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
             : { op: "update", id: node.id, title: next };
       void change([editOp]);
     },
-    [change],
+    [change, setRenamingId],
   );
   const openPort = useCallback((menu: PortMenu) => setPortMenu(menu), []);
   const [pickingRefsFor, setPickingRefsFor] = useState<{ node: CanvasNode; max: number; kinds: ("image" | "video" | "audio")[] }>();
@@ -1305,7 +1319,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       mainDocument,
       setMain,
       saveDocument,
-      renamingId,
+      getRenamingId,
+      subscribeRenaming,
       startRename,
       finishRename,
       openDesign,
@@ -1316,26 +1331,35 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       togglePickOnCanvas,
       rememberGeneration,
     }),
-    [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, renamingId, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration],
+    [current, root, knownFiles, phone, multiSelected, change, run, cancelRun, models, loadModels, placeBeside, openPort, tools, applyTool, mainDocument, setMain, saveDocument, getRenamingId, subscribeRenaming, startRename, finishRename, openDesign, openProjectModels, pickReferences, removeLibraryReference, pickingOnCanvas, togglePickOnCanvas, rememberGeneration],
   );
-  // Dedicated edge hover/marker context so hovering a wire never re-renders canvas nodes.
+  // Dedicated edge hover store so hovering one wire only re-renders the 1-2 affected edges (not all edges or nodes).
   const markerPrefix = useId().replace(/:/g, "");
-  const [hoveredEdge, setHoveredEdge] = useState<{ id: string; ready: boolean }>();
   const hoveredRef = useRef<{ id: string; ready: boolean }>(undefined);
+  const hoverListenersRef = useRef(new Set<() => void>());
   const leavingEdge = useRef(false);
   const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(hoverTimer.current), []);
-  const setHover = (next?: { id: string; ready: boolean }) => {
+  const getHover = useCallback(() => hoveredRef.current, []);
+  const subscribeHover = useCallback((listener: () => void) => {
+    hoverListenersRef.current.add(listener);
+    return () => {
+      hoverListenersRef.current.delete(listener);
+    };
+  }, []);
+  const setHover = useCallback((next?: { id: string; ready: boolean }) => {
+    const prev = hoveredRef.current;
+    if (prev?.id === next?.id && prev?.ready === next?.ready) return;
     hoveredRef.current = next;
-    setHoveredEdge(next);
-  };
+    for (const listener of hoverListenersRef.current) listener();
+  }, []);
   const enterEdge = useCallback((id: string, immediate = false) => {
     clearTimeout(hoverTimer.current);
     leavingEdge.current = false;
     if (hoveredRef.current?.id === id && hoveredRef.current.ready) return;
     setHover({ id, ready: immediate });
     if (!immediate) hoverTimer.current = setTimeout(() => hoveredRef.current?.id === id && setHover({ id, ready: true }), 120);
-  }, []);
+  }, [setHover]);
   const moveEdge = useCallback(
     (id: string) => {
       if (leavingEdge.current || hoveredRef.current?.id !== id) enterEdge(id);
@@ -1349,7 +1373,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       leavingEdge.current = false;
       setHover(undefined);
     }, 250);
-  }, []);
+  }, [setHover]);
   // As OhMyGame's: right-click on the board offers what Add does and Undo; on a node, what can be done with the selected
   // ones (a picture's style saved as a Skill among them); on an edge, Disconnect.
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; at?: { x: number; y: number }; node?: Shown; edge?: EdgeRef }>();
@@ -1365,7 +1389,8 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
   );
   const edgeContext = useMemo(
     () => ({
-      hovered: hoveredEdge,
+      getHover,
+      subscribeHover,
       enter: enterEdge,
       leave: leaveEdge,
       openMenu: openEdgeMenu,
@@ -1373,7 +1398,7 @@ function Board({ client, root, phone, files, knownFiles, onFocus, onSaveStyle, o
       arrowHover: `${markerPrefix}-arrow-hover`,
       arrowSelected: `${markerPrefix}-arrow-selected`,
     }),
-    [hoveredEdge, enterEdge, leaveEdge, openEdgeMenu, markerPrefix],
+    [getHover, subscribeHover, enterEdge, leaveEdge, openEdgeMenu, markerPrefix],
   );
   // The board as its file has it, indexed by id for O(1) lookups.
   const savedById = useMemo(() => new Map((data?.board?.nodes ?? []).map((node) => [node.id, node])), [data?.board?.nodes]);
@@ -2238,7 +2263,18 @@ const CONNECTION_LINE_STYLE = { stroke: "var(--canvas-edge-color)", strokeWidth:
 
 type EdgeRef = Pick<Edge, "id" | "source" | "target">;
 
-const EdgeContext = createContext<{ hovered?: { id: string; ready: boolean }; enter(id: string, immediate?: boolean): void; leave(): void; openMenu(event: React.MouseEvent, edge: EdgeRef): void; arrow: string; arrowHover: string; arrowSelected: string }>({
+const EdgeContext = createContext<{
+  getHover(): { id: string; ready: boolean } | undefined;
+  subscribeHover(listener: () => void): () => void;
+  enter(id: string, immediate?: boolean): void;
+  leave(): void;
+  openMenu(event: React.MouseEvent, edge: EdgeRef): void;
+  arrow: string;
+  arrowHover: string;
+  arrowSelected: string;
+}>({
+  getHover: () => undefined,
+  subscribeHover: () => () => {},
   enter() {},
   leave() {},
   openMenu() {},
@@ -2250,10 +2286,14 @@ const EdgeContext = createContext<{ hovered?: { id: string; ready: boolean }; en
 /** A connection line with CSS hover/selected highlight, a generous hit area, and a midpoint disconnect button. */
 const CanvasEdge = memo(function CanvasEdge({ id, source, target, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, selected }: EdgeProps) {
   const { readOnly, change } = useContext(Actions);
-  const { hovered, enter, leave, openMenu, arrow, arrowHover, arrowSelected } = useContext(EdgeContext);
+  const { getHover, subscribeHover, enter, leave, openMenu, arrow, arrowHover, arrowSelected } = useContext(EdgeContext);
+  const hoverState = useSyncExternalStore(subscribeHover, () => {
+    const hovered = getHover();
+    return hovered?.id === id ? (hovered.ready ? 2 : 1) : 0;
+  });
   const [edgePath, labelX, labelY] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
-  const isHovered = hovered?.id === id;
-  const showDelete = !readOnly && (Boolean(selected) || (isHovered && hovered.ready));
+  const isHovered = hoverState > 0;
+  const showDelete = !readOnly && (Boolean(selected) || hoverState === 2);
   const markerEnd = selected ? `url(#${arrowSelected})` : isHovered ? `url(#${arrowHover})` : `url(#${arrow})`;
   return (
     <>

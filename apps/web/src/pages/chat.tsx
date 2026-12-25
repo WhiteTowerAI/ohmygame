@@ -1299,6 +1299,7 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
     if (!pane || !element || !slot) return;
     let lastInputHeight = -1;
     let lastGutter = -1;
+    let frame = 0;
     const sync = () => {
       const inputHeight = slot.offsetHeight;
       const nextGutter = Math.max(8, element.offsetWidth - element.clientWidth);
@@ -1312,13 +1313,21 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
       }
       syncScroll(element);
     };
+    const scheduleSync = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        sync();
+      });
+    };
     sync();
-    const sizes = new ResizeObserver(sync);
+    const sizes = new ResizeObserver(scheduleSync);
     sizes.observe(slot);
     sizes.observe(element);
     if (list) sizes.observe(list);
     element.addEventListener("scrollend", finishJump);
     return () => {
+      if (frame) cancelAnimationFrame(frame);
       sizes.disconnect();
       element.removeEventListener("scrollend", finishJump);
     };

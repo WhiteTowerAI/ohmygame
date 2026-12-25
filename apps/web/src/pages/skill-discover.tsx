@@ -34,7 +34,7 @@ import {
 } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
 import { Alert, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, Input, type MenuEntry, SegmentedControl, Select, Skeleton, Tabs } from "../ui/index.ts";
-import { ModalPanel } from "./plugins.tsx";
+import { ModalPanel } from "./plugin-shared.tsx";
 
 export interface MarketSkill {
   id: string;

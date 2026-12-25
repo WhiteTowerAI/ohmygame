@@ -7,62 +7,15 @@ import { fileUrl, isGameProject, isLocal, onNewEvents, onResync, type Project, p
 import { t } from "../i18n.ts";
 import { CircleCheck, CirclePlus, FileText, FolderOpen, MoreHorizontal, Play, Plus, RefreshCw, Skill as SkillMark, Sparkles, Spinner, Upload, X } from "../icons.ts";
 import { Markdown } from "../markdown.tsx";
-import { refreshProjects, useProjects } from "../shell.tsx";
+import { useProjects } from "../shell.tsx";
 import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Tabs, Textarea, useToast, type MenuEntry } from "../ui/index.ts";
-import { TryProject } from "./plugins.tsx";
+import { TryProject } from "./plugin-shared.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
 import type { OpenFile } from "./project.tsx";
-import { shouldReloadSkillContent, shouldReloadSkillStudio } from "./project-refresh.ts";
-import { useCoalescedLoader } from "./use-coalesced-loader.ts";
+import { shouldReloadSkillContent } from "./project-refresh.ts";
+import { type ProjectSkillState, type ProjectSkillStudio, type StudioSkill } from "./studio-hooks.ts";
 
 type Client = ReturnType<typeof projectClient>;
-
-export interface SkillLabCase {
-  id: string;
-  prompt: string;
-  mode: "natural" | "direct";
-  skill?: string;
-  note?: string;
-}
-
-export interface StudioSkill {
-  name: string;
-  folder: string;
-  relative: string;
-  description: string;
-  descriptionChars: number;
-  estimatedTokens: number;
-  bodyTokens: number;
-  files: number;
-  bytes: number;
-  scripts: boolean;
-  errors: string[];
-  warnings: string[];
-  linked: boolean;
-  mode: "always" | "on-demand";
-  installedFrom?: string;
-  filesList: string[];
-}
-
-export interface ProjectSkillStudio {
-  folder: string;
-  relative: string;
-  ok: boolean;
-  errors: string[];
-  warnings: string[];
-  skills: StudioSkill[];
-  collection?: { repository?: string; title?: string; description?: string };
-  labCases: SkillLabCase[];
-  sandbox: { files: number; hasGame: boolean };
-}
-
-export interface ProjectSkillState {
-  studio: ProjectSkillStudio | null | undefined;
-  linking: boolean;
-  failed?: string;
-  reload: () => Promise<ProjectSkillStudio | null | undefined>;
-  link: (mode?: "always" | "on-demand") => Promise<void>;
-}
 
 const STARTERS = ["artStyle", "gameFeel", "workflow", "collection"] as const;
 const PLACEHOLDER_DESC = /^What .+ does, and when agents should use it\.$/i;
@@ -71,95 +24,6 @@ const DESCRIPTION_MAX = 1024;
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
 const stripFrontmatter = (text: string) => text.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/, "");
-
-/** Live `project_skill` state shared across Skill Studio's Dock, SkillBuilder, and SkillLab. */
-export function useProjectSkill(client: Client, root: string, active: boolean): ProjectSkillState {
-  const [studio, setStudio] = useState<ProjectSkillStudio | null>();
-  const [linking, setLinking] = useState(false);
-  const [failed, setFailed] = useState<string>();
-  const loadSeq = useRef(0);
-  const lastSignature = useRef<string | undefined>(undefined);
-  const studioRef = useRef<ProjectSkillStudio | null | undefined>(undefined);
-  studioRef.current = studio;
-
-  const reload = useCallback(async () => {
-    if (!active) return null;
-    const seq = ++loadSeq.current;
-    try {
-      const found = ((await client.run("project_skill", {})).data as { studio: ProjectSkillStudio | null }).studio;
-      if (seq !== loadSeq.current) return undefined;
-      setStudio(found);
-      setFailed(undefined);
-      if (found) {
-        const signature = found.skills.map((s) => `${s.name}\0${s.description}\0${s.linked ? "1" : "0"}`).join("\n");
-        if (lastSignature.current !== undefined && lastSignature.current !== signature) {
-          void refreshProjects();
-        }
-        lastSignature.current = signature;
-      }
-      return found;
-    } catch (cause) {
-      if (seq === loadSeq.current) setFailed(failure(cause));
-      return undefined;
-    }
-  }, [active, client]);
-
-  const scheduleReload = useCoalescedLoader(reload);
-
-  useEffect(() => {
-    lastSignature.current = undefined;
-    setStudio(active ? undefined : null);
-    setFailed(undefined);
-    if (active) scheduleReload();
-    return () => {
-      loadSeq.current++;
-    };
-  }, [active, scheduleReload, root]);
-
-  useEffect(() => {
-    if (!active) return;
-    const stopEvents = onNewEvents((event) => {
-      if (event.type === "skills.changed") {
-        const data = event.data as { project?: string };
-        if (!data.project || data.project === root) scheduleReload();
-      } else if (event.type === "project.changed") {
-        const data = event.data as ProjectChangedEvent;
-        if (data.project === root && shouldReloadSkillStudio(data, studioRef.current?.relative)) scheduleReload();
-      } else if (event.type === "chat.status") {
-        const data = event.data as { project?: string; status?: string };
-        if (data.project === root && data.status === "idle") scheduleReload();
-      }
-    });
-    const stopResync = onResync(() => {
-      scheduleReload();
-    });
-    return () => {
-      stopEvents();
-      stopResync();
-    };
-  }, [active, scheduleReload, root]);
-
-  const link = useCallback(
-    async (mode: "always" | "on-demand" = "on-demand") => {
-      if (!studio || linking) return;
-      setLinking(true);
-      setFailed(undefined);
-      try {
-        await client.run("skill_dev", { folder: studio.folder, replace: true, mode }, { yes: true });
-        await reload();
-      } catch (cause) {
-        const message = failure(cause);
-        setFailed(message);
-        throw new Error(message);
-      } finally {
-        setLinking(false);
-      }
-    },
-    [client, linking, reload, studio],
-  );
-
-  return { studio, linking, failed, reload, link };
-}
 
 export function SkillBuilder({
   client,

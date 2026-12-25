@@ -148,7 +148,8 @@ function ensureChatCacheWatcher(): void {
   if (watchingChats) return;
   watchingChats = true;
   onNewEvents((event) => {
-    if (event.type !== "chat.changed" && event.type !== "chat.status" && event.type !== "chat.item") return;
+    // Only chat metadata/lifecycle changes affect the hover summary list; per-item streaming events do not.
+    if (event.type !== "chat.changed" && event.type !== "chat.status") return;
     const project = (event.data as { project?: string }).project;
     if (!project) return;
     const relevant = chatCache.has(project) || loadingChats.has(project);
@@ -199,7 +200,8 @@ function loadProjectChats(root: string): Promise<ChatSummary[]> {
           }
           return chats;
         }
-        return loadProjectChats(root);
+        // Leave uncached when invalidated mid-flight instead of recursing in a tight RPC loop; the next hover re-fetches cleanly.
+        return chats;
       })
       .finally(() => {
         if (loadingChats.get(root) === entry) loadingChats.delete(root);

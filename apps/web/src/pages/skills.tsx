@@ -34,7 +34,8 @@ import {
   useMarketReadme,
 } from "./skill-discover.tsx";
 import { SkillPublish } from "./skill-publish.tsx";
-import { TryProject } from "./plugins.tsx";
+import { TryProject } from "./plugin-shared.tsx";
+import { useCoalescedLoader } from "./use-coalesced-loader.ts";
 
 type Scope = "builtin" | "plugin" | "global" | "project";
 
@@ -255,6 +256,7 @@ export function Skills() {
       setMarketFailed(failure(cause));
     }
   }, []);
+  const scheduleLoad = useCoalescedLoader(load);
   const refreshAll = useCallback(async () => {
     setRefreshing(true);
     try {
@@ -266,15 +268,15 @@ export function Skills() {
     }
   }, [load, loadMarket]);
   useEffect(() => {
-    void load();
+    scheduleLoad();
     void loadMarket();
-  }, [load, loadMarket]);
+  }, [scheduleLoad, loadMarket]);
   useEffect(
     () =>
       onNewEvents((event) => {
-        if (event.type === "skills.changed") void load();
+        if (event.type === "skills.changed") scheduleLoad();
       }),
-    [load],
+    [scheduleLoad],
   );
   useEffect(() => {
     const requested = skillTabFromQuery();
@@ -616,6 +618,7 @@ export function Skills() {
     </section>
   );
 
+  const splitRef = useRef<HTMLDivElement>(null);
   const saveDirWidth = (next: number) => {
     const clamped = clampDirWidth(next);
     setDirWidth(clamped);
@@ -631,7 +634,8 @@ export function Skills() {
   const onResizerPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = dragStart.current;
     if (!start) return;
-    setDirWidth(clampDirWidth(start.width + (event.clientX - start.x)));
+    const next = clampDirWidth(start.width + (event.clientX - start.x));
+    splitRef.current?.style.setProperty("--skills-dir-width", `${next}px`);
   };
   const onResizerPointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
     const start = dragStart.current;
@@ -646,6 +650,7 @@ export function Skills() {
     if (!globalEntries.length && !projects.length && !bundled.length) return words ? <Empty fill icon={<Search size="md" />} title={t("skills.noMatch")} /> : <Empty fill art={<GameIcon name="book" tone="neutral" size={40} />} title={t("skills.none")} />;
     return (
       <div
+        ref={splitRef}
         className={`skills-installed-split${resizingDir ? " is-resizing" : ""}`}
         style={{ "--skills-dir-width": `${dirWidth}px` } as CSSProperties}
         data-compact={narrow || undefined}

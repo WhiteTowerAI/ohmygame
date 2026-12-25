@@ -32,7 +32,8 @@ let listed: Listed[] | undefined;
 let pages: PluginPageInfo[] | undefined;
 let refreshSeq = 0;
 let appliedSeq = 0;
-let initialRefresh: Promise<void> | undefined;
+let refreshInFlight: Promise<void> | undefined;
+let refreshPending = false;
 const listeners = new Set<(pages: PluginPageInfo[]) => void>();
 let watching = false;
 
@@ -53,19 +54,32 @@ function show(): void {
   for (const listener of listeners) listener(pages);
 }
 
-/** Lists the pages again, for every page that shows them. */
-export async function refreshPluginPages(): Promise<void> {
-  const seq = ++refreshSeq;
-  try {
-    const next = ((await engine.run("plugin_list", {})).data as { plugins: Listed[] }).plugins;
-    if (seq < appliedSeq) return;
-    appliedSeq = seq;
-    listed = next;
-  } catch {
-    if (listed !== undefined) return;
-    listed = [];
+/** Lists the pages again, coalescing bursts of `catalog.changed` / `plugin.changed` events into at most one queued trailing pass. */
+export function refreshPluginPages(): Promise<void> {
+  if (refreshInFlight) {
+    refreshPending = true;
+    return refreshInFlight;
   }
-  show();
+  const run = (async () => {
+    do {
+      refreshPending = false;
+      const seq = ++refreshSeq;
+      try {
+        const next = ((await engine.run("plugin_list", {})).data as { plugins: Listed[] }).plugins;
+        if (seq < appliedSeq) continue;
+        appliedSeq = seq;
+        listed = next;
+      } catch {
+        if (listed !== undefined) continue;
+        listed = [];
+      }
+      show();
+    } while (refreshPending);
+  })().finally(() => {
+    refreshInFlight = undefined;
+  });
+  refreshInFlight = run;
+  return run;
 }
 
 /** The installed plugins' pages for `place`; undefined until they are listed. */
@@ -73,11 +87,8 @@ export function usePluginPages(place: PagePlace): PluginPageInfo[] | undefined {
   const [all, setAll] = useState(pages);
   useEffect(() => {
     listeners.add(setAll);
-    if (!pages) {
-      initialRefresh ??= refreshPluginPages().finally(() => {
-        initialRefresh = undefined;
-      });
-    } else setAll(pages);
+    if (!pages) void refreshPluginPages();
+    else setAll(pages);
     if (!watching) {
       watching = true;
       onNewEvents((event) => {

@@ -7,7 +7,7 @@ import { fileUrl, projectClient, upload } from "./engine.ts";
 import { formatDuration } from "./format.ts";
 import { Download, MoreHorizontal, Scissors, Spinner, WandSparkles } from "./icons.ts";
 import { t } from "./i18n.ts";
-import { RevealFileButton } from "./image-viewer.tsx";
+import { RevealFileButton } from "./reveal-file-button.tsx";
 import { useForegroundVideo, useVideoLifecycle } from "./media-thumbnails.ts";
 import { type MediaTool, runTool } from "./media-tools.ts";
 import { Button, CategoryMark, Dialog, type DialogNav, DropdownMenu, IconButton, type MenuEntry } from "./ui/index.ts";

@@ -10,7 +10,7 @@ import { ArrowLeft, Check, CircleCheck, DangerCircle, Diskette, Gamepad2, Messag
 import { Alert, Button, Dialog, Field, IconButton, Input, SegmentedControl, Textarea, useToast } from "../ui/index.ts";
 import { ChatInput, ChatPane, useChat } from "./chat.tsx";
 import type { OpenFile } from "./project.tsx";
-import type { ProjectSkillStudio, SkillLabCase } from "./skill-builder.tsx";
+import type { ProjectSkillStudio, SkillLabCase } from "./studio-hooks.ts";
 
 type Client = ReturnType<typeof projectClient>;
 type LabMode = "natural" | "direct" | "baseline";

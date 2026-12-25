@@ -3,178 +3,24 @@
 // and Publish (`omg plugin publish`, from the person's GitHub). Once in use its commands can be tried with a form made
 // from their input schema, and its pages show as they will in the app. What it asks for is listed beside them.
 import type { EntryDescriptor } from "@omg/protocol";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { copyText } from "../clipboard.ts";
-import { isLocal, onNewEvents, onResync, pluginTitle, type projectClient } from "../engine.ts";
-import { t, type Words, wordsIn } from "../i18n.ts";
+import { isLocal, pluginTitle, type projectClient } from "../engine.ts";
+import { t, wordsIn } from "../i18n.ts";
 import { CircleCheck, ExternalLink, MoreHorizontal, Play, Spinner, Terminal, Upload, X } from "../icons.ts";
-import type { PagePlace } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
-import { refreshProjects } from "../shell.tsx";
 import { Alert, Avatar, Button, Checkbox, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SegmentedControl, Select, Textarea, useConfirm, type MenuEntry } from "../ui/index.ts";
 import { PluginLogsDialog } from "./plugin-dialogs.tsx";
-import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, type Used, usedCommands, usesAi } from "./plugins.tsx";
-import { shouldReloadPluginBuilder } from "./project-refresh.ts";
-import { useCoalescedLoader } from "./use-coalesced-loader.ts";
+import { AsksList, KeyField, keyNote, PluginOptions, PluginProcessesSection, TryProject, usedCommands, usesAi } from "./plugin-shared.tsx";
+import { type ProjectPluginState, type ValidProjectPlugin } from "./studio-hooks.ts";
 
 type Client = ReturnType<typeof projectClient>;
-
-export interface ValidProjectPlugin {
-  folder: string;
-  relative: string;
-  problem?: undefined;
-  name: string;
-  displayName?: Words;
-  version: string;
-  description: Words;
-  icon?: string;
-  keys?: Record<string, boolean>;
-  keyNotes: Record<string, Words>;
-  keyTitles?: Record<string, Words>;
-  keyHosts: Record<string, string[]>;
-  uses: Used[];
-  programs: string[];
-  pages: { id: string; place: PagePlace; title?: Words }[];
-  linked: boolean;
-  scope?: "studio" | "global";
-  ai?: true;
-  installedFrom?: string;
-  entries: string[];
-  problems: string[];
-  errorCount?: number;
-}
-
-/** What `project_plugin` says about the project's plugin. */
-export type ProjectPlugin = { folder: string; relative: string; problem: string } | ValidProjectPlugin;
-
-export interface ProjectPluginState {
-  plugin: ProjectPlugin | null | undefined;
-  commands: EntryDescriptor[];
-  lastKnownName?: string;
-  linking: boolean;
-  failed?: string;
-  reload: () => Promise<ProjectPlugin | null | undefined>;
-  link: (scope?: "studio" | "global") => Promise<void>;
-}
 
 const STARTERS = ["panel", "globalPanel", "command", "skill", "template"] as const;
 
 type Schema = { type?: string | string[]; enum?: unknown[]; description?: string; default?: unknown; properties?: Record<string, Schema>; required?: string[] };
 
 const failure = (cause: unknown) => (cause as { body?: { message?: string } }).body?.message ?? (cause instanceof Error ? cause.message : String(cause));
-
-/** Live `project_plugin` + own catalog commands state shared across the project workspace Dock and PluginBuilder. */
-export function useProjectPlugin(client: Client, root: string, initialName?: string): ProjectPluginState {
-  const [plugin, setPlugin] = useState<ProjectPlugin | null>();
-  const [commands, setCommands] = useState<EntryDescriptor[]>([]);
-  const [lastKnownName, setLastKnownName] = useState<string | undefined>(initialName);
-  const [linking, setLinking] = useState(false);
-  const [failed, setFailed] = useState<string>();
-  const loadSeq = useRef(0);
-  const lastSignature = useRef<string | undefined>(undefined);
-  const pluginRef = useRef<ProjectPlugin | null | undefined>(undefined);
-  pluginRef.current = plugin;
-  const lastKnownNameRef = useRef<string | undefined>(initialName);
-  lastKnownNameRef.current = lastKnownName;
-
-  const reload = useCallback(async () => {
-    const seq = ++loadSeq.current;
-    try {
-      const found = ((await client.run("project_plugin", {})).data as { plugin: ProjectPlugin | null }).plugin;
-      if (seq !== loadSeq.current) return undefined;
-      const nextCommands =
-        found && found.problem === undefined && found.linked
-          ? (await client.catalog()).entries.filter((entry) => found.entries.includes(entry.name))
-          : [];
-      if (seq !== loadSeq.current) return undefined;
-      setPlugin(found);
-      setCommands(nextCommands);
-      setFailed(undefined);
-      if (found && found.problem === undefined) {
-        setLastKnownName(found.name);
-        const signature = `${found.name}\0${JSON.stringify(found.displayName ?? "")}\0${JSON.stringify(found.description)}\0${found.icon ?? ""}`;
-        if (lastSignature.current !== undefined && lastSignature.current !== signature) {
-          void refreshProjects();
-        }
-        lastSignature.current = signature;
-      }
-      return found;
-    } catch (cause) {
-      if (seq === loadSeq.current) setFailed(failure(cause));
-      return undefined;
-    }
-  }, [client]);
-
-  const scheduleReload = useCoalescedLoader(reload);
-
-  useEffect(() => {
-    lastSignature.current = undefined;
-    setPlugin(undefined);
-    setCommands([]);
-    setLastKnownName(initialName);
-    setFailed(undefined);
-    scheduleReload();
-    return () => {
-      loadSeq.current++;
-    };
-  }, [scheduleReload, root]);
-
-  const noPlugin = plugin === null;
-  useEffect(() => {
-    if (noPlugin) return;
-    const stopEvents = onNewEvents((event) => {
-      if (event.type === "plugin.changed") {
-        const current = pluginRef.current;
-        const data = event.data as { name?: string; startup?: boolean; installed?: boolean };
-        const currentName = current && current.problem === undefined ? current.name : undefined;
-        if (shouldReloadPluginBuilder(data, currentName, lastKnownNameRef.current, !current || current.problem !== undefined)) {
-          scheduleReload();
-        }
-      } else if (event.type === "chat.status") {
-        const data = event.data as { project?: string; status?: string };
-        if (data.project === root && data.status === "idle") scheduleReload();
-      }
-    });
-    const stopResync = onResync(() => {
-      scheduleReload();
-    });
-    return () => {
-      stopEvents();
-      stopResync();
-    };
-  }, [noPlugin, scheduleReload, root]);
-
-  useEffect(() => {
-    if (!plugin || plugin.problem !== undefined) return;
-    const onLog = (event: Event) => {
-      const detail = (event as CustomEvent<{ plugin?: string }>).detail;
-      if (!detail?.plugin || detail.plugin === plugin.name) scheduleReload();
-    };
-    addEventListener("omg-plugin-logs", onLog);
-    return () => removeEventListener("omg-plugin-logs", onLog);
-  }, [plugin, scheduleReload]);
-
-  const link = useCallback(
-    async (scope: "studio" | "global" = "studio") => {
-      if (!plugin || plugin.problem !== undefined || linking) return;
-      setLinking(true);
-      setFailed(undefined);
-      try {
-        await client.run("plugin_dev", { folder: plugin.folder, ...(scope === "studio" ? { studio: true } : {}) }, { yes: true });
-        await reload();
-      } catch (cause) {
-        const message = failure(cause);
-        setFailed(message);
-        throw new Error(message);
-      } finally {
-        setLinking(false);
-      }
-    },
-    [client, linking, plugin, reload],
-  );
-
-  return { plugin, commands, lastKnownName, linking, failed, reload, link };
-}
 
 export function PluginBuilder({
   client,

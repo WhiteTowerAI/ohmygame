@@ -159,6 +159,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     prevTurnsRef.current = stabilized;
     return stabilized;
   }, [items, folded]);
+  const prevGalleryRef = useRef<{ path: string }[]>([]);
   const threadGallery = useMemo(() => {
     const seen = new Set<string>();
     const paths: { path: string }[] = [];
@@ -175,6 +176,9 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
         }
       }
     }
+    const prev = prevGalleryRef.current;
+    if (prev.length === paths.length && prev.every((entry, idx) => entry.path === paths[idx]!.path)) return prev;
+    prevGalleryRef.current = paths;
     return paths;
   }, [turns]);
   const openFileRef = useRef(onOpenFile);
@@ -202,7 +206,7 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
     scrollBeforeEarlier.current = undefined;
     saved.body.scrollTop = saved.top + (saved.body.scrollHeight - saved.height);
   }, [showing]);
-  const waiting = status === "waiting" || items.some(waitsForAnswer);
+  const waiting = useMemo(() => status === "waiting" || items.some(waitsForAnswer), [status, items]);
   // The latest message the person sent: a turn after it that ended on an error can send it again.
   const lastTurn = turns.at(-1);
   const latestUser = lastTurn?.user?.id;
@@ -220,12 +224,17 @@ export function Thread({ state, items, onOpenFile, fileVersions }: { state: Chat
         : `item:${lastEntry.id}`;
   const settled = useSettled(activityKey, 1000);
   // The chat's latest answer, below which nothing else answered: it keeps its buttons in sight.
-  const answered = turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && !turn.switched && splitTurn(turn.entries).final.length > 0);
+  const answered = useMemo(
+    () => turns.findLastIndex((turn, index) => !(busy && index === turns.length - 1) && !turn.rewound && !turn.switched && splitTurn(turn.entries).final.length > 0),
+    [turns, busy],
+  );
   const retryPending = !Array.isArray(lastEntry) && lastEntry?.kind === "note" && lastEntry.about === "retrying";
   const quiet = Boolean(running && lastEntry && !retryPending && !waiting && !running.entries.some((entry) => Array.isArray(entry) && entry.some((step) => step.status === "running")) && settled);
   // The chat's latest plan, while nothing the person said came after it.
-  const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
-  const lastPlan = latest?.kind === "plan" ? latest.id : undefined;
+  const lastPlan = useMemo(() => {
+    const latest = items.findLast((item) => item.kind === "plan" || item.kind === "user");
+    return latest?.kind === "plan" ? latest.id : undefined;
+  }, [items]);
   /** Highest non-undone, non-folded `changes` item id, so `changedAfter(userId)` is an O(1) comparison. */
   const latestChangesId = useMemo(() => {
     let max = -1;
@@ -1041,7 +1050,7 @@ function revealAboveComposer(element: Element | null | undefined) {
 }
 
 /** What a turn changed in the project's files, under its answer, with Undo and Reapply (OhMyGame's turn changes). */
-function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: Changes; root: string; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"]; onOpenFile?: (file: string) => void }) {
+const TurnChanges = memo(function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: Changes; root: string; busy: boolean; onUndo: ChatState["undo"]; onDiff: ChatState["diff"]; onOpenFile?: (file: string) => void }) {
   const [open, setOpen] = useState(false);
   const [working, setWorking] = useState(false);
   const [result, setResult] = useState<string>();
@@ -1127,7 +1136,7 @@ function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: C
       ) : null}
     </div>
   );
-}
+});
 
 const sizeOf = (bytes: number | undefined) => (bytes === undefined ? "—" : formatBytes(bytes));
 
@@ -1361,7 +1370,7 @@ function StepLabel({ label, parts, count = 1, active = false }: { label: string;
 }
 
 /** Inline subagent ("helper") cluster: single aligned 13px header icon with a borderless native tree on expand. */
-function HelperGroup({ helpers, live = false, latest = false, root, fileVersions, onOpenFile, onOpenMedia }: { helpers: Tool[]; live?: boolean; latest?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+const HelperGroup = memo(function HelperGroup({ helpers, live = false, latest = false, root, fileVersions, onOpenFile, onOpenMedia }: { helpers: Tool[]; live?: boolean; latest?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
   const allLaunch = helpers.every(isLaunchHelper);
   const running = helpers.filter((step) => step.status === "running");
   const failedCount = helpers.filter((step) => step.status === "failed").length;
@@ -1422,7 +1431,7 @@ function HelperGroup({ helpers, live = false, latest = false, root, fileVersions
       {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
     </>
   );
-}
+});
 
 /** One borderless helper row: 13px monochrome semantic icon, concise task title, quiet sub-line activity while running, and expandable details. */
 function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; onOpenFile?: (file: string) => void }) {
@@ -1513,7 +1522,7 @@ function HelperRow({ helper, root, onOpenFile }: { helper: Tool; root: string; o
 }
 
 /** Tool calls in a row, folded into one stable line (morphing smoothly with "Thinking" while live) so expanded turns stay scannable. */
-function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, fileVersions, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
+const Steps = memo(function Steps({ steps: rawSteps, live = false, latest = false, thinking = false, root, fileVersions, onOpenFile, onOpenMedia }: { steps: Tool[]; live?: boolean; latest?: boolean; thinking?: boolean; root: string; fileVersions?: ReadonlyMap<string, string>; onOpenFile?: (file: string) => void; onOpenMedia?: (file: string) => void }) {
   const steps = foldGenerationWaits(rawSteps);
   const merged = coalesceSteps(steps);
   const running = runningStepsSummary(steps);
@@ -1574,7 +1583,7 @@ function Steps({ steps: rawSteps, live = false, latest = false, thinking = false
       {live && made.length > 0 && <StepFiles files={made} root={root} fileVersions={fileVersions} stepTimes={madeTimes} onOpenFile={onOpenMedia ?? onOpenFile} />}
     </>
   );
-}
+});
 
 /** Whether `stepDetails` would render an expandable disclosure drawer for `step`. */
 function hasStepDetails(step: Tool, hasOpenFile: boolean, hasRoot: boolean): boolean {
@@ -1807,7 +1816,7 @@ function ChatUserImage({ url, name, label, onOpen }: { url: string; name: string
 }
 
 /** One generated media tile in a chat turn, using bounded image/video thumbnails and versioned 3D stills. */
-function StepFileTile({
+const StepFileTile = memo(function StepFileTile({
   file,
   root,
   version,
@@ -1907,10 +1916,10 @@ function StepFileTile({
       {isPicture ? imageMenu.menu : null}
     </div>
   );
-}
+});
 
 /** Files steps made, as square tiles of one size: a picture or video poster, a model still or sound matching Assets; each opens. */
-function StepFiles({
+const StepFiles = memo(function StepFiles({
   files,
   root,
   fileVersions,
@@ -1931,7 +1940,7 @@ function StepFiles({
       ))}
     </div>
   );
-}
+});
 
 /** Strips duplicated leading "Retrying" / "Reconnecting..." prefixes already stated by `chat.modelRetrying`. */
 function cleanRetryingDetail(text: string): string {

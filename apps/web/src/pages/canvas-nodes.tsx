@@ -1,7 +1,7 @@
 // The canvas's nodes as React Flow draws them, and the board's actions they reach through `Actions`.
 import type { CanvasBoardData, CanvasNode, CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
 import { Handle, type Node, type NodeProps, NodeResizer, Position, useNodeId } from "@xyflow/react";
-import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState } from "react";
+import { type CompositionEvent, createContext, type CSSProperties, memo, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { navigate } from "../app.tsx";
 import { useCopied } from "../clipboard.ts";
 import { fileOfUrl, isLocal, projectClient, useNow } from "../engine.ts";
@@ -134,8 +134,10 @@ export const Actions = createContext<{
   setMain(filePath: string): Promise<void>;
   /** Saves edited Markdown directly to the referenced project file (`file_write`), merging non-overlapping edits with `base`. */
   saveDocument(filePath: string, content: string, base?: string, notifyOnConflict?: boolean): Promise<SaveDocumentResult>;
-  /** Node id currently being renamed inline in its header. */
-  renamingId?: string;
+  /** Reads the node id currently being renamed inline (subscribed per-node via `useIsRenaming` so renaming one node never re-renders siblings). */
+  getRenamingId(): string | undefined;
+  /** Subscribes to inline rename state changes. */
+  subscribeRenaming(listener: () => void): () => void;
   /** Starts inline title editing on `nodeId`. */
   startRename(nodeId: string): void;
   /** Ends inline title editing; persists `next` when defined and non-empty. */
@@ -522,10 +524,17 @@ export function mediaKind(node: CanvasNode, filePath?: string): CanvasMediaKind 
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
+/** Targeted subscription so only the single node entering or leaving inline rename re-renders. */
+export function useIsRenaming(nodeId: string): boolean {
+  const { getRenamingId, subscribeRenaming } = useContext(Actions);
+  return useSyncExternalStore(subscribeRenaming, () => getRenamingId() === nodeId);
+}
+
 /** Inline editable node title: double-click (or context-menu Rename) edits in place; Enter commits, Escape cancels. */
 function InlineNodeTitle({ node, label, placeholder, title, className }: { node: CanvasNode; label: string; placeholder?: string; title?: string; className?: string }) {
-  const { readOnly, renamingId, startRename, finishRename } = useContext(Actions);
-  const editing = !readOnly && renamingId === node.id;
+  const { readOnly, startRename, finishRename } = useContext(Actions);
+  const renaming = useIsRenaming(node.id);
+  const editing = !readOnly && renaming;
   const cancelled = useRef(false);
   const committed = useRef(false);
 
@@ -818,7 +827,8 @@ function ReferenceVideoThumb({ url, label }: { url: string; label: string }) {
 
 /** Image, video, audio, 3D and media `asset` nodes: a label above the media stage, and a form under selected generation nodes. */
 export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes, fileVersion: version, dimensions, missing, run, versions, inputs, canPickOnCanvas, altCopying }, selected }: NodeProps<Shown>) {
-  const { readOnly, multiSelected, renamingId, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
+  const { readOnly, multiSelected, pickingOnCanvas, change, root, placeBeside, tools } = useContext(Actions);
+  const renaming = useIsRenaming(node.id);
   const [viewing, setViewing] = useState(false);
   const [loadedLargeFile, setLoadedLargeFile] = useState<string>();
   const [intrinsic, setIntrinsic] = useState<{ file?: string; width: number; height: number }>();
@@ -846,7 +856,6 @@ export const MediaNode = memo(function MediaNode({ data: { node, file, fileBytes
     if (dimensions || width <= 0 || height <= 0) return;
     setIntrinsic((prev) => (prev && prev.file === file && prev.width === width && prev.height === height ? prev : { file, width, height }));
   };
-  const renaming = renamingId === node.id;
   return (
     <div
       className={`canvas-node canvas-media-node${generatable ? " canvas-generation-media-node" : ""}${selected ? " is-selected" : ""}${altCopying ? " is-alt-copying" : ""}`}
@@ -1394,12 +1403,12 @@ function Form({
 
 /** A note on the board, as OhMyGame's: a selected one is written in place or in an expanded dialog; auto-saves after pauses and flushes on leave. */
 export const TextNode = memo(function TextNode({ data: { node, altCopying }, selected }: NodeProps<Shown>) {
-  const { change, readOnly, renamingId } = useContext(Actions);
+  const { change, readOnly } = useContext(Actions);
   const saved = typeof node.data.text === "string" ? node.data.text : "";
   // An agent's instruction for a text not written yet.
   const hint = typeof node.data.instruction === "string" && node.data.instruction ? node.data.instruction : t("canvas.emptyText");
   const title = node.title || t("canvas.kind.text");
-  const renaming = renamingId === node.id;
+  const renaming = useIsRenaming(node.id);
   const [expanded, setExpanded] = useState(false);
   const expandedRef = useRef(false);
   expandedRef.current = expanded;

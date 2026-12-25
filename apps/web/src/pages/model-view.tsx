@@ -3,7 +3,7 @@
 // persist in CacheStorage and share the ref-counted Object URL LRU so reloading or scrolling shows 3D tiles with zero WebGL work.
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { download } from "../download.ts";
-import { RevealFileButton } from "../image-viewer.tsx";
+import { RevealFileButton } from "../reveal-file-button.tsx";
 import { fileUrl } from "../engine.ts";
 import { t } from "../i18n.ts";
 import { Box, Download, MoreHorizontal, Pause, Play, TriangleAlert, WandSparkles } from "../icons.ts";

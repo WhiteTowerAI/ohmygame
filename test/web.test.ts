@@ -2156,8 +2156,7 @@ void initLanguage().then(() => {
     const reactPath = path.join(webRoot, "node_modules/react/index.js");
     const reactDomClientPath = path.join(webRoot, "node_modules/react-dom/client.js");
     const projectPath = path.join(webRoot, "src/pages/project.tsx");
-    const pluginBuilderPath = path.join(webRoot, "src/pages/plugin-builder.tsx");
-    const skillBuilderPath = path.join(webRoot, "src/pages/skill-builder.tsx");
+    const studioHooksPath = path.join(webRoot, "src/pages/studio-hooks.ts");
     const modelPickerPath = path.join(webRoot, "src/pages/model-picker.tsx");
     const uiPath = path.join(webRoot, "src/ui/index.ts");
     const enginePath = path.join(webRoot, "src/engine.ts");
@@ -2168,8 +2167,7 @@ void initLanguage().then(() => {
 import { StrictMode, createElement as h, useEffect, useState } from ${JSON.stringify(reactPath)};
 import { createRoot } from ${JSON.stringify(reactDomClientPath)};
 import { Project } from ${JSON.stringify(projectPath)};
-import { useProjectPlugin } from ${JSON.stringify(pluginBuilderPath)};
-import { useProjectSkill } from ${JSON.stringify(skillBuilderPath)};
+import { useProjectPlugin, useProjectSkill } from ${JSON.stringify(studioHooksPath)};
 import { useAgentModels } from ${JSON.stringify(modelPickerPath)};
 import { ToastProvider } from ${JSON.stringify(uiPath)};
 import { projectClient } from ${JSON.stringify(enginePath)};

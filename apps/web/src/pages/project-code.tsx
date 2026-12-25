@@ -1,6 +1,6 @@
 // The project page's Code panel: the file tree, a file's view and its Git changes.
 import type { ProjectChangedEvent } from "@omg/protocol";
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type CSSProperties, lazy, type ReactNode, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { HighlightedCode } from "../highlighted-code.tsx";
 import { keepChoice, useChoice } from "../choices.ts";
 import { fileUrl, fileVersion, onNewEvents, onResync, projectClient } from "../engine.ts";
@@ -30,10 +30,11 @@ import { fileProtection, type FileTarget, useFileActions } from "./code-actions.
 import { ChangeCounts, DiffHunks, type FileDiff } from "../diff-view.tsx";
 import { DropdownMenu, Empty, IconButton, Loading, MenuAtPoint, type MenuEntry, useToast } from "../ui/index.ts";
 import { ModelView, viewable } from "./model-view.tsx";
-import { VideoFileView } from "../video-trimmer.tsx";
 import { CodeMarkdownView, type DesignReference, isMarkdownFile } from "./design.tsx";
 import type { ProjectFile } from "./project.tsx";
 import { affectedLazyDirs, fileChangeTouchesPath, hasPathPrefix, reconcileSelectedPath } from "./project-refresh.ts";
+
+const VideoFileView = lazy(async () => ({ default: (await import("../video-trimmer.tsx")).VideoFileView }));
 
 export interface HiddenEntry {
   path: string;
@@ -881,7 +882,9 @@ function FileView({
         ) : media === "audio" ? (
           <audio src={url} controls />
         ) : (
-          <VideoFileView key={url} root={root} path={file.path} url={url} visible={visible} onSaved={onOpen} />
+          <Suspense fallback={<Loading />}>
+            <VideoFileView key={url} root={root} path={file.path} url={url} visible={visible} onSaved={onOpen} />
+          </Suspense>
         )}
       </div>
     );
