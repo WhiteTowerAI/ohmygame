@@ -13,6 +13,8 @@ import { type Words, wordsIn } from "../plugins/manifest.ts";
 import { Secret } from "../core/secrets.ts";
 import { parseStored, refuseUnreadable, stringsOf } from "../core/stored.ts";
 import { refreshPiCatalog } from "../chat/pi.ts";
+import { hasOhMyGameChatModels, readRelaySnapshot, relayCatalogFor } from "../relay-catalog/catalog.ts";
+import { entitledChatModels } from "../relay-catalog/project.ts";
 import {
   type BuiltInExtraModels,
   CUSTOM_APIS,
@@ -44,8 +46,6 @@ import {
   mergeModelConfigs,
   normalizeUserBaseUrl,
   OHMYGAME_PROVIDER,
-  piProvider,
-  piProviderHasModels,
   providerImageModels,
   providerKinds,
   providerLanguageModels,
@@ -180,7 +180,7 @@ export function piHasKey(home: string): boolean {
     PROVIDERS.some((provider) => provider.pi && !disabled.has(provider.id) && (keys[provider.id] || (provider.pi.env && process.env[provider.pi.env]))) ||
     Object.keys(readPiAuth(home)).some((piId) => !disabledPi.has(piId)) ||
     readCustom(home).some((provider) => providerLanguageModels(provider).length > 0 && !disabled.has(provider.id)) ||
-    (!disabled.has(OHMYGAME_PROVIDER) && piProviderHasModels(home, OHMYGAME_PROVIDER)) ||
+    hasOhMyGameChatModels(home) ||
     piHasOwnModels(home, disabled)
   );
 }
@@ -661,10 +661,17 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           const text = providers
             .map((provider) => `${provider.id.padEnd(width)}  ${!provider.enabled ? "disabled" : provider.set ? "set     " : "not set "}  ${provider.title}${provider.custom ? ` (added: ${provider.custom.url})` : provider.baseUrl ? ` (${provider.baseUrl})` : ""}: ${provider.kinds.join(", ")}`)
             .join("\n");
-          // OhMyGame's own models, paid from the account: no key, only signing in (gateway.ts keeps Pi's provider).
-          const models = piProvider(home, OHMYGAME_PROVIDER)?.models;
+          // OhMyGame's own models, paid from the account: read from RelayCatalog SSOT (never pi/models.json).
+          const liveSnapshot = relayCatalogFor(home)?.snapshot();
+          const relayModels = liveSnapshot ? liveSnapshot.models : (readRelaySnapshot(home)?.models ?? []);
+          const chatIds = entitledChatModels(relayModels).map((model) => model.id);
           const ohmygameEnabled = !state.disabled.includes(OHMYGAME_PROVIDER);
-          const ohmygame = { signedIn: Boolean(account.user()), enabled: ohmygameEnabled, models: Array.isArray(models) ? models.map((model: { id: string }) => model.id) : [] };
+          const ohmygame = {
+            signedIn: Boolean(account.user()),
+            enabled: ohmygameEnabled,
+            models: chatIds,
+            ...(liveSnapshot ? { syncedAt: liveSnapshot.syncedAt, revision: liveSnapshot.revision } : {}),
+          };
           const own = ohmygame.signedIn
             ? `OhMyGame's models from your account${ohmygameEnabled ? "" : " (disabled)"}: ${ohmygame.models.length ? ohmygame.models.join(", ") : "none yet"}`
             : "OhMyGame's models: sign in to OhMyGame to use them (omg account login), no key needed";
@@ -964,6 +971,22 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           refresh: Type.Optional(Type.Boolean({ default: false, description: "When true with --provider, refresh Pi's remote catalog (built-in) or merge newly discovered models (custom)" })),
         }),
         run: async (input, context) => {
+          if (input.provider === OHMYGAME_PROVIDER) {
+            const relayCatalog = relayCatalogFor(home);
+            if (!relayCatalog) {
+              throw new EngineError("unavailable", "OhMyGame's relay catalog is not initialized on this engine.", { retryable: true });
+            }
+            const result = await relayCatalog.refresh({ force: true, ignoreEtag: true, strict: true, signal: context.signal });
+            const summary =
+              result.added.length && result.removed.length
+                ? `Updated OhMyGame: added ${result.added.length}, removed ${result.removed.length} model${result.removed.length === 1 ? "" : "s"}.`
+                : result.added.length
+                  ? `Found ${result.added.length} new model${result.added.length === 1 ? "" : "s"} for OhMyGame.`
+                  : result.removed.length
+                    ? `Removed ${result.removed.length} unavailable model${result.removed.length === 1 ? "" : "s"} from OhMyGame.`
+                    : `OhMyGame models are up to date (${result.total}).`;
+            return { text: summary, data: result };
+          }
           const before = readProvidersState(home);
           const existing = input.provider ? before.custom.find((each) => each.id === input.provider) : undefined;
           const builtIn = !existing && input.provider ? await resolveBuiltInPi(input.provider) : undefined;
@@ -1308,7 +1331,12 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
             if (input.enabled) disabled.delete(OHMYGAME_PROVIDER);
             else disabled.add(OHMYGAME_PROVIDER);
             saveState({ ...state, disabled: [...disabled] });
-            notify(OHMYGAME_PROVIDER);
+            const relayCatalog = relayCatalogFor(home);
+            if (relayCatalog) {
+              await relayCatalog.reapplyEnableState();
+            } else {
+              notify(OHMYGAME_PROVIDER);
+            }
             return { text: `${input.enabled ? "Enabled" : "Disabled"} OhMyGame.`, data: { provider: OHMYGAME_PROVIDER, enabled: input.enabled } };
           }
           const found = (await listed(context)).find((each) => each.id === input.provider);

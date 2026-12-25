@@ -19,17 +19,36 @@ const KEEP_AWAKE: Duration = Duration::from_secs(240);
 
 pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
     let title = if agent == "claude" { "Claude Code" } else { "Codex" };
-    let usage = || CliError::usage(format!("Usage: omg {agent} [--model <OhMyGame model>] [{title}'s own arguments]"));
-    let (chosen, rest) = match args {
-        [flag, model, rest @ ..] if flag == "--model" => (Some(model.trim_start_matches(PREFIX).to_owned()), rest),
-        [flag, rest @ ..] if flag.starts_with("--model=") => (Some(flag["--model=".len()..].trim_start_matches(PREFIX).to_owned()), rest),
-        [flag] if flag == "--model" => return Err(usage()),
-        _ => (None, args),
-    };
+    let usage = || CliError::usage(format!("Usage: omg {agent} [--refresh] [--model <OhMyGame model>] [{title}'s own arguments]"));
+    let mut chosen: Option<String> = None;
+    let mut refresh = false;
+    let mut index = 0;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--refresh" {
+            refresh = true;
+            index += 1;
+        } else if arg == "--model" {
+            let Some(model) = args.get(index + 1) else {
+                return Err(usage());
+            };
+            chosen = Some(model.trim_start_matches(PREFIX).to_owned());
+            index += 2;
+        } else if let Some(model) = arg.strip_prefix("--model=") {
+            if model.is_empty() {
+                return Err(usage());
+            }
+            chosen = Some(model.trim_start_matches(PREFIX).to_owned());
+            index += 1;
+        } else {
+            break;
+        }
+    }
+    let rest = &args[index..];
     let home = engine::home();
     let endpoint = engine::connect(&home, true)?;
     let client = Client::new(endpoint.clone(), Duration::from_secs(60));
-    let status = match client.call("gateway_status", &json!({}), false, Duration::from_secs(60)) {
+    let status = match client.call("gateway_status", &json!({ "ensureFresh": true, "refresh": refresh }), false, Duration::from_secs(60)) {
         Reply::Answer(_, body) if body["ok"] == true => body["result"]["data"].clone(),
         Reply::Answer(_, body) => {
             let error = CliError::new(Exit::Failed, body["error"]["message"].as_str().unwrap_or("The engine's gateway didn't answer.").to_owned());
@@ -40,24 +59,31 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
         }
         Reply::NotSent(message) | Reply::TooLarge(message) | Reply::Lost(message) => return Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
     };
-    // Claude Code speaks Anthropic's Messages API, Codex OpenAI's Responses: prefer endpoint-typed lists when present.
-    let typed_key = if agent == "claude" { "anthropic" } else { "openai" };
-    let models: Vec<String> = if let Some(list) = status[typed_key].as_array() {
-        list.iter().filter_map(Value::as_str).map(str::to_owned).collect()
-    } else {
-        status["chat"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .filter(|id| id.to_ascii_lowercase().starts_with("claude") == (agent == "claude"))
-            .map(str::to_owned)
-            .collect()
-    };
+    // Read strictly from the endpoint-typed `agents` projection (Claude Code -> `anthropic`, Codex -> `openai-response`).
+    let agent_key = if agent == "claude" { "claude" } else { "codex" };
+    let models: Vec<String> = status["agents"][agent_key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
     let model = match chosen {
         Some(model) if models.contains(&model) => model,
-        Some(model) => return Err(CliError::usage(format!("{model} isn't one of OhMyGame's models for {title}: {}", if models.is_empty() { "none".to_owned() } else { models.join(", ") })).next("omg gateway")),
-        None => models.first().cloned().ok_or_else(|| CliError::new(Exit::Failed, format!("Your OhMyGame account has no models for {title}.")).next("omg gateway"))?,
+        Some(model) => {
+            let available = if models.is_empty() { "none".to_owned() } else { models.join(", ") };
+            return Err(CliError::usage(format!(
+                "{model} isn't one of OhMyGame's models for {title}: {available}. Run `omg gateway --refresh` or check `omg account plans`."
+            ))
+            .next("omg gateway --refresh"));
+        }
+        None => models.first().cloned().ok_or_else(|| {
+            CliError::new(
+                Exit::Failed,
+                format!("Your OhMyGame account has no entitled models for {title}. Subscribe or check plans with `omg account plans`, or refresh with `omg gateway --refresh`."),
+            )
+            .next("omg account plans")
+        })?,
     };
     let gateway = format!("{}/gateway", endpoint.url);
     let mut command = Command::new(program(agent));

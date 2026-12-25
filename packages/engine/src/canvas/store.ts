@@ -7,7 +7,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { mapConcurrent } from "../core/files.ts";
 import { keyedLock, writeStoredAsync } from "../core/stored.ts";
-import type { CanvasTable } from "@omg/protocol";
+import type { CanvasTable, ChatErrorDiagnostics } from "@omg/protocol";
 import { assetKind } from "../project/contents.ts";
 import { defaults, mergePatch, nextPlace, sourceIds, type Board, type Json } from "./edit.ts";
 import { isTable } from "./table.ts";
@@ -44,6 +44,8 @@ export interface JobRecord {
   upstream?: Record<string, string>;
   run?: { files: { assetId: string; path: string }[] };
   error?: string;
+  errorCode?: string;
+  errorMeta?: ChatErrorDiagnostics["meta"];
   by?: "agent";
 }
 
@@ -568,7 +570,15 @@ export async function startRun(
 }
 
 /** Records a pre-flight failure on a node so the board shows why it didn't run, without clobbering an active run. */
-export async function recordNodeFailure(root: string, boardId: string, node: Json, error: string, jobId?: string, by?: "agent"): Promise<void> {
+export async function recordNodeFailure(
+  root: string,
+  boardId: string,
+  node: Json,
+  error: string,
+  jobId?: string,
+  by?: "agent",
+  extra?: { errorCode?: string; errorMeta?: ChatErrorDiagnostics["meta"] },
+): Promise<void> {
   await withCanvasLock(root, async () => {
     if ((await readJobs(root)).some((job) => job.status === "running" && job.context.boardId === boardId && job.context.nodeId === node.id)) return;
     const data = (node.data ?? {}) as Json;
@@ -585,15 +595,28 @@ export async function recordNodeFailure(root: string, boardId: string, node: Jso
       ...(model ? { model } : {}),
       ...(by ? { by } : {}),
       error,
+      ...(extra?.errorCode ? { errorCode: extra.errorCode } : {}),
+      ...(extra?.errorMeta ? { errorMeta: extra.errorMeta } : {}),
     };
     await writeJob(root, job);
   });
 }
 
 /** Ends a run: the file becomes the node's current version, or the record says why there is none. */
-export async function finishRun(run: NodeRun, outcome: { file: string; prompt: string } | { error: string; cancelled?: boolean }): Promise<void> {
+export async function finishRun(
+  run: NodeRun,
+  outcome: { file: string; prompt: string } | { error: string; errorCode?: string; errorMeta?: ChatErrorDiagnostics["meta"]; cancelled?: boolean },
+): Promise<void> {
   await withCanvasLock(run.root, async () => {
-    if ("error" in outcome) return writeJob(run.root, { ...run.job, status: outcome.cancelled ? "cancelled" : "failed", error: outcome.error });
+    if ("error" in outcome) {
+      return writeJob(run.root, {
+        ...run.job,
+        status: outcome.cancelled ? "cancelled" : "failed",
+        error: outcome.error,
+        ...(outcome.errorCode ? { errorCode: outcome.errorCode } : {}),
+        ...(outcome.errorMeta ? { errorMeta: outcome.errorMeta } : {}),
+      });
+    }
     const relative = path.relative(run.root, outcome.file).split(path.sep).join("/");
     const assetId = await registerAsset(run.root, { name: path.basename(outcome.file), path: relative, origin: "generated", ...(outcome.prompt ? { prompt: outcome.prompt } : {}) });
     const board = await readBoard(run.root, run.boardId).catch(() => undefined);

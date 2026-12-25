@@ -7,6 +7,8 @@ import type { ChatAnswer, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } 
 import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
+import { type ClassifiedRelayError, classifyRelayError, money, openPlansDialog } from "../relay-store.ts";
+import { openSignIn } from "./account.tsx";
 import { projectPath, refreshProjects } from "../shell.tsx";
 import { copyImageUrl, useCopied } from "../clipboard.ts";
 import { download } from "../download.ts";
@@ -2101,6 +2103,36 @@ function ChatDiagnostics({ text, diagnostics }: { text: string; diagnostics: Cha
   );
 }
 
+/** Title and hint for a refusal from OhMyGame's relay. */
+function relayEnded(relay: ClassifiedRelayError, resets: string): [string, string] {
+  const say = (key: string, options?: Record<string, string | number>) => t(`chat.relayError.${key}`, options);
+  switch (relay.kind) {
+    case "subscription_required":
+      return [say("subscriptionRequiredTitle"), say("subscriptionRequiredHint")];
+    case "model_not_entitled":
+      return [say("modelNotEntitledTitle"), say("modelNotEntitledHint")];
+    case "quota_exhausted": {
+      const used = relay.totalUsd !== undefined && relay.usedUsd !== undefined ? t("settings.account.includedUsageUsed", { used: money(relay.usedUsd), total: money(relay.totalUsd) }) : "";
+      const next = resets ? say("quotaResetsHint", { time: resets }) : say("quotaExhaustedHint");
+      return [say("quotaExhaustedTitle"), [used, next].filter(Boolean).join(" · ")];
+    }
+    case "route_unavailable":
+      return [say("routeUnavailableTitle"), say("routeUnavailableHint")];
+    case "personal_exhausted":
+      return [say("dailyCreditsTitle"), say("dailyCreditsHint")];
+    case "rate_limited":
+      return [say("rateLimitedTitle"), relay.retryAfterSeconds ? say("rateLimitedWaitHint", { seconds: relay.retryAfterSeconds }) : say("rateLimitedHint")];
+    case "account_suspended":
+      return [say("accountSuspendedTitle"), say("accountSuspendedHint")];
+    case "auth_required":
+      return [say("authRequiredTitle"), say("authRequiredHint")];
+    case "provider_disabled":
+      return [say("providerDisabledTitle"), say("providerDisabledHint")];
+    case "model_not_found":
+      return [say("modelNotFoundTitle"), say("modelNotFoundHint")];
+  }
+}
+
 /**
  * A turn that ended on an error: borderless native timeline entry matching `.helper-group` and `.tool-row`,
  * with parsed human copy, contextual recovery actions, and a unified collapsible diagnostics drawer.
@@ -2126,19 +2158,24 @@ function TurnError({
 }) {
   const [open, setOpen] = useState(false);
   const parsed = useMemo(() => parseTurnError(item), [item]);
-  const resets = item.resets ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(item.resets)) : "";
-  const limitReset = parsed.category === "limit" && Boolean(item.resets && Date.parse(item.resets) > Date.now());
+  const relay = classifyRelayError(parsed.code, parsed.status, item.diagnostics?.meta, item.diagnostics?.model, item.diagnostics?.provider);
+  const resetsAt = relay?.kind === "quota_exhausted" ? relay.resetsAt : item.resets;
+  const resets = resetsAt ? new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(resetsAt)) : "";
+  const limitReset = !relay && parsed.category === "limit" && Boolean(item.resets && Date.parse(item.resets) > Date.now());
   const urlMatch = /https?:\/\/[^\s<>()]+/i.exec(item.text);
   const rawUrl = urlMatch?.[0].replace(/["'`}\]).,;:!?]+$/, "");
   const isSafeBillingOrigin = (url: string) => /^https:\/\/[^/]+/.test(url) || /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//.test(url);
   const billingUrl =
-    rawUrl && isSafeBillingOrigin(rawUrl) && (parsed.category === "limit" || /\/(?:billing|plans|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
+    !relay && rawUrl && isSafeBillingOrigin(rawUrl) && (parsed.category === "limit" || /\/(?:billing|plans|upgrade|pricing|subscriptions?|account)\b/i.test(rawUrl))
       ? rawUrl
       : undefined;
 
   const isOhMyGameProvider = item.diagnostics?.provider === "ohmygame" || Boolean(item.diagnostics?.model?.startsWith("ohmygame/"));
-  const recovery: { label: string; to: string } | undefined =
-    parsed.category === "signedOut"
+  const recovery: { label: string; to: string } | undefined = relay
+    ? relay.kind === "provider_disabled"
+      ? { label: t("chat.openProviders"), to: "/settings/providers/ohmygame" }
+      : undefined
+    : parsed.category === "signedOut"
       ? { label: t("chat.openAgents"), to: agent ? `/settings/agents/${encodeURIComponent(agent)}` : "/settings/agents" }
       : parsed.category === "auth"
         ? isOhMyGameProvider
@@ -2152,7 +2189,8 @@ function TurnError({
 
   let title: string;
   let description: string;
-  switch (parsed.category) {
+  if (relay) [title, description] = relayEnded(relay, resets);
+  else switch (parsed.category) {
     case "signedOut":
       title = t("chat.endedSignedOut");
       description = t("chat.endedSignedOutHint");
@@ -2189,11 +2227,16 @@ function TurnError({
 
   const showSwitchModel =
     !busy &&
-    (parsed.category === "modelUnavailable" ||
-      parsed.category === "limit" ||
-      parsed.category === "context" ||
-      parsed.category === "upstream" ||
-      parsed.category === "auth");
+    (relay
+      ? relay.kind !== "rate_limited" && relay.kind !== "auth_required" && relay.kind !== "account_suspended"
+      : parsed.category === "modelUnavailable" ||
+        parsed.category === "limit" ||
+        parsed.category === "context" ||
+        parsed.category === "upstream" ||
+        parsed.category === "auth");
+  // Sending it again only helps when the relay's refusal passes on its own.
+  const again = relay && relay.kind !== "route_unavailable" && relay.kind !== "rate_limited" ? undefined : retry;
+  const showPlans = relay?.kind === "subscription_required" || relay?.kind === "model_not_entitled" || relay?.kind === "quota_exhausted";
   const openModelPicker = (event: MouseEvent<HTMLButtonElement>) => {
     const trigger = event.currentTarget.closest(".agent-pane")?.querySelector<HTMLButtonElement>(".model-selector-trigger");
     if (trigger && !trigger.disabled) trigger.click();
@@ -2205,7 +2248,7 @@ function TurnError({
         <DangerCircle className="turn-error-icon" size="sm" aria-hidden="true" />
         <div className="turn-error-title-wrap">
           <span className="turn-error-title">{title}</span>
-          {parsed.badge ? <span className="turn-error-badge">{parsed.badge}</span> : null}
+          {parsed.badge && !relay ? <span className="turn-error-badge">{parsed.badge}</span> : null}
         </div>
         <button type="button" className="turn-error-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
           <ChevronRight size="xs" aria-hidden="true" />
@@ -2214,8 +2257,18 @@ function TurnError({
       </div>
       <div className="turn-error-body">
         <p className="turn-error-text">{description}</p>
-        {retry || (parsed.category === "context" && canCompact && onCompact) || showSwitchModel || recovery || billingUrl ? (
+        {again || showPlans || relay?.kind === "auth_required" || (parsed.category === "context" && canCompact && onCompact) || showSwitchModel || recovery || billingUrl ? (
           <div className="turn-error-actions">
+            {showPlans ? (
+              <Button size="sm" variant="secondary" onClick={() => openPlansDialog({ highlightModel: item.diagnostics?.model })}>
+                {t("settings.account.viewPlans")}
+              </Button>
+            ) : null}
+            {relay?.kind === "auth_required" ? (
+              <Button size="sm" variant="secondary" onClick={openSignIn}>
+                {t("sidebar.signIn")}
+              </Button>
+            ) : null}
             {limitReset && retry ? (
               <Button size="sm" variant="secondary" icon={<Clock size="sm" />} disabled={afterLimitScheduled} onClick={onScheduleLimit}>
                 {t(afterLimitScheduled ? "chat.continuesAtReset" : "chat.continueAtReset")}
@@ -2226,8 +2279,8 @@ function TurnError({
                 {t("chat.compactContext")}
               </Button>
             ) : null}
-            {retry ? (
-              <Button size="sm" variant={limitReset || (parsed.category === "context" && canCompact) ? "ghost" : "secondary"} icon={<RefreshCw size="sm" />} onClick={retry}>
+            {again ? (
+              <Button size="sm" variant={limitReset || (parsed.category === "context" && canCompact) ? "ghost" : "secondary"} icon={<RefreshCw size="sm" />} onClick={again}>
                 {t("common.retry")}
               </Button>
             ) : null}
@@ -2237,7 +2290,7 @@ function TurnError({
               </Button>
             ) : null}
             {recovery ? (
-              <Button size="sm" variant={retry ? "ghost" : "secondary"} icon={<SettingsMinimal size="sm" />} onClick={() => navigate(recovery.to)}>
+              <Button size="sm" variant={again ? "ghost" : "secondary"} icon={<SettingsMinimal size="sm" />} onClick={() => navigate(recovery.to)}>
                 {recovery.label}
               </Button>
             ) : null}

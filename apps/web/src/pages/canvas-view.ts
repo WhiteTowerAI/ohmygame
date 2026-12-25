@@ -20,6 +20,7 @@ export interface Setting {
   minimum?: number;
   maximum?: number;
   default?: unknown;
+  required?: boolean;
 }
 
 export interface ModelSchemaLike {
@@ -44,6 +45,18 @@ export function shapeOf(setting: Setting): { choices: { value: string | number; 
   if (setting.type === "boolean") return "switch";
   if (setting.type === "number" || setting.type === "integer") return "number";
   return undefined;
+}
+
+/** Next value when a single-select choice chip list changes; returns `null` to clear an optional setting (not required and no default), or `undefined` when unchanged. */
+export function nextChoiceSettingValue(
+  setting: Setting,
+  choices: readonly { value: string | number; label: string }[],
+  current: unknown,
+  picked: readonly string[],
+): string | number | null | undefined {
+  if (picked.length === 0) return !setting.required && setting.default === undefined && current !== undefined ? null : undefined;
+  const choice = choices.find((option) => String(option.value) === picked.at(-1));
+  return choice && choice.value !== current ? choice.value : undefined;
 }
 
 /** Filters remembered generation params strictly to keys and values supported by `settings`. */

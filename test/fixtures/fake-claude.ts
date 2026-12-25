@@ -87,7 +87,7 @@ if (pluginDir) {
   for (const name of readdirSync(path.join(pluginDir, "skills")).filter((each) => existsSync(path.join(pluginDir, "skills", each, "SKILL.md"))))
     COMMANDS.push({ name: `${plugin}:${name}`, description: /description: (.*)/.exec(readFileSync(path.join(pluginDir, "skills", name, "SKILL.md"), "utf8"))?.[1] ?? "", argumentHint: "" });
 }
-const MODELS = [
+const MODELS = process.env.FAKE_CLAUDE_MODELS ? JSON.parse(process.env.FAKE_CLAUDE_MODELS) : [
   { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)", description: "Opus 5.5 · Best for everyday, complex tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: true },
   { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5", description: "Most efficient for simpler tasks", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsFastMode: false },
 ];
