@@ -19,7 +19,7 @@ import { providerKeys } from "../providers/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway/module.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
-import { type AgentDriver, AgentProcess, agentQuestions, attachedNote, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, agentQuestions, attachedNote, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions, withPlanNote } from "./driver.ts";
 import { commandPermissionKey, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 
 /** Said before a message in plan mode on Pi: read-only planning with mutating tools blocked by OhMyGame's extension. */
@@ -799,7 +799,7 @@ class PiSession {
           return this.#sink.ended({ stopped: true });
         }
         const handoff = this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
-        const body = (this.#planning ? PLAN_ONLY : "") + message.text + handoff;
+        const body = (this.#planning ? withPlanNote(message.text, PLAN_ONLY) : message.text) + handoff;
         const prompt = promptOf({ ...message, text: body }, this.#cwd);
         const started = await this.request({ type: "prompt", ...prompt });
         this.#resumeLost = false;

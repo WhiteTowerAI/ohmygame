@@ -1614,6 +1614,10 @@ describe("Pi", () => {
     // Plan mode on Pi produces a plan item and leaves workspace files unchanged.
     const planned = (await client.run("chat_send", { text: "plan the boss", plan: true })).data as Turn;
     expect(planned.items.find((item) => item.kind === "plan")).toMatchObject({ kind: "plan", text: expect.stringContaining("plan the boss") });
+    // Plan mode on Pi keeps leading slash commands at offset 0 so Skills and custom commands still expand.
+    const plannedSkill = (await client.run("chat_send", { text: "/skill:wave", plan: true })).data as Turn;
+    expect(JSON.stringify(model.requests.at(-1)!.messages.at(-1))).toContain("Wave back.");
+    expect(plannedSkill.items.find((item) => item.kind === "plan")).toBeDefined();
   });
 
   test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {
@@ -2357,6 +2361,52 @@ describe("ACP agent", () => {
       expect(texts(retried.items).at(-1)).toContain(`(pictures: image/jpeg ${jpeg.length} B)`);
     } finally {
       delete process.env.FAKE_ACP_IMAGES;
+    }
+  });
+
+  test("fresh ACP sessions keep slash commands at offset 0 and keep control commands clean of instructions (#2077)", async () => {
+    // Pure control slash command on a fresh session: no instructions attached, and instructions survive a process restart/resume.
+    const restarted = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/usage", { chat: restarted.id })).items).at(-1)).toBe("agent:Usage: 0 tokens");
+    expect(requests("session/prompt").at(-1)!.params.prompt).toEqual([{ type: "text", text: "/usage" }]);
+    await engine.close();
+    await start();
+    expect(texts((await send("told?", { chat: restarted.id })).items).at(-1)).toBe("agent:Told.");
+    expect(texts((await send("told?", { chat: restarted.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Pure control slash command on a fresh session in the same process also defers instructions to the next substantive turn.
+    const first = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/usage", { chat: first.id })).items).at(-1)).toBe("agent:Usage: 0 tokens");
+    expect(requests("session/prompt").at(-1)!.params.prompt).toEqual([{ type: "text", text: "/usage" }]);
+    expect(texts((await send("told?", { chat: first.id })).items).at(-1)).toBe("agent:Told.");
+    expect(texts((await send("told?", { chat: first.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Substantive slash commands (`/init`) still receive first-turn instructions (after the command) and honor fallback plan mode.
+    const initChat = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    await send("/init", { chat: initChat.id });
+    const initPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+    expect(initPrompt[0]?.text).toBe("/init");
+    expect(initPrompt[1]?.text).toMatch(/^\n\n<instructions from OhMyGame>/);
+    expect(texts((await send("told?", { chat: initChat.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Prompt-carrying slash command (`/goal`) on a fresh session: user command stays at offset 0 while instructions follow cleanly.
+    const second = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/goal polish the boss fight", { chat: second.id })).items).at(-1)).toBe("agent:Goal started: polish the boss fight (told=true)");
+    const goalPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+    expect(goalPrompt[0]?.text).toBe("/goal polish the boss fight");
+    expect(goalPrompt[1]?.text).toMatch(/^\n\n<instructions from OhMyGame>/);
+    expect(texts((await send("told?", { chat: second.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Fallback plan mode (`planOnly`) also keeps leading slash commands at offset 0 instead of prepending `[Plan mode: ...]`.
+    process.env.FAKE_ACP_NO_MODES = "1";
+    try {
+      const third = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+      const planned = (await client.run("chat_send", { chat: third.id, text: "/goal design the boss", plan: true })).data as Turn;
+      expect(texts(planned.items).at(-1)).toBe("plan:Goal started: design the boss (told=true)");
+      const planPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+      expect(planPrompt[0]?.text).toMatch(/^\/goal design the boss\n\n\[Plan mode:/);
+    } finally {
+      delete process.env.FAKE_ACP_NO_MODES;
     }
   });
 
