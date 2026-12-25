@@ -1,0 +1,54 @@
+{
+  "name": "galgame",
+  "displayName": "Galgame",
+  "version": "0.1.0",
+  "minAppVersion": "0.0.0-beta.6",
+  "description": {
+    "en": "Make galgames and visual novels: live characters that breathe, blink and lip-sync, branching scripts, saves and a backlog, published as a web page",
+    "zh-CN": "制作 Galgame / 视觉小说：会呼吸、眨眼、对口型的动态角色，分支剧本，存读档和回看，做完即可发布成网页"
+  },
+  "try": [
+    {
+      "en": "Add Mameta and Haku from the preset character library and write a lively lantern-viewing scene at the shrine.",
+      "zh-CN": "从预设角色库把豆太和ハク加进来，在神社加一段大家一起看灯笼的热闹剧情。"
+    },
+    {
+      "en": "Add a close-up camera push when Koharu presents her gift in the living room at night, with a gentle bell chime.",
+      "zh-CN": "在夜晚客厅小春送出心意那段加个镜头推近特写，再配上一声清脆的铃铛音效。"
+    },
+    {
+      "en": "Play every ending and check no branch or route is unreachable.",
+      "zh-CN": "把所有结局都跑一遍，检查分支变量和路线有没有走不到的地方。"
+    }
+  ],
+  "icon": "assets/icon.svg",
+  "categories": [
+    "engine",
+    "story"
+  ],
+  "pages": [
+    {
+      "id": "characters",
+      "place": "project",
+      "area": "center",
+      "file": "panel/index.html",
+      "title": {
+        "en": "Characters",
+        "zh-CN": "角色"
+      }
+    },
+    {
+      "id": "story",
+      "place": "project",
+      "area": "center",
+      "file": "panel/story.html",
+      "title": {
+        "en": "Story",
+        "zh-CN": "剧情"
+      }
+    }
+  ],
+  "templates": "./templates",
+  "skills": "./skills",
+  "entries": "./entries.mjs"
+}

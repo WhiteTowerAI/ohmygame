@@ -4267,11 +4267,16 @@ button.project-name > svg {
   min-width: 0;
   width: 100%;
   border: 0;
+  border-radius: 0;
   background: none;
   font: inherit;
   font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
+}
+
+.todo-progress-head:focus-visible {
+  outline-offset: -2px;
 }
 
 .todo-progress-dismiss {
@@ -4492,7 +4497,7 @@ button.project-name > svg {
   color: var(--color-text-secondary);
   font: inherit;
   font-size: 12.5px;
-  font-weight: var(--weight-normal);
+  font-weight: var(--weight-regular);
   text-align: left;
   transition:
     background-color 120ms var(--ease-out),
@@ -5618,7 +5623,7 @@ a.project-row-open {
 /* Under the latest proposed plan: the button that has it carried out. */
 .proposed-plan-actions {
   display: flex;
-  margin-top: var(--space-3);
+  margin-top: var(--space-1);
 }
 
 .conversation-export {
@@ -5871,8 +5876,6 @@ a.project-row-open {
 .design-doc { display: flex; flex: 1; min-width: 0; min-height: 0; }
 /* Above the document, while the person picks which text to keep. */
 .design-doc-notice { flex: none; padding: var(--space-2) var(--space-3) 0; }
-.design-doc-notice .ui-alert { flex-wrap: wrap; }
-.design-doc-notice .ui-alert-action { display: flex; gap: var(--space-2); }
 .canvas-document-notice { padding: 8px 8px 0; }
 .canvas-document-notice .ui-alert { padding: var(--space-2); font-size: var(--text-xs); }
 .git-diff-content .turn-change-diff { font-size: var(--text-sm); line-height: 1.6; }
@@ -6061,7 +6064,7 @@ a.project-row-open {
   border-radius: var(--radius-md);
   background: var(--color-surface);
   cursor: pointer;
-  transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
 
 .app-icon-option:hover {
@@ -6586,10 +6589,38 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 
 .skills-thumb > img,
 .skills-thumb > video {
+  position: absolute;
+  inset: 0;
   display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.skills-thumb > .skills-market-motion {
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.skills-thumb > .skills-market-motion.is-ready {
+  opacity: 1;
+}
+
+.skills-media-fallback {
+  display: inline-grid;
+  place-items: center;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.skills-media-fallback.is-hidden {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skills-thumb > .skills-market-motion,
+  .skills-media-fallback {
+    transition: none;
+  }
 }
 
 .skills-row-body {
@@ -7454,17 +7485,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .conversation-status-dot.is-waiting {
   background: var(--color-warning);
 }
-.approval-card footer .ui-kbd {
+.questionnaire-card footer .ui-kbd {
   margin-left: 2px;
   color: var(--color-text-secondary);
 }
-.approval-card footer .ui-button-primary .ui-kbd {
-  border-color: color-mix(in srgb, currentColor 28%, transparent);
+.questionnaire-card footer .ui-button-primary .ui-kbd {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 32%, transparent);
   background: color-mix(in srgb, currentColor 12%, transparent);
   color: inherit;
 }
 @media (hover: none), (pointer: coarse) {
-  .approval-card footer .ui-kbd {
+  .questionnaire-card footer .ui-kbd,
+  .questionnaire-option-key {
     display: none;
   }
 }
@@ -11336,6 +11368,155 @@ textarea.skill-builder-textarea {
 
 .settings-changelog-highlights {
   margin-bottom: var(--space-3);
+}
+
+/* Subscription plans comparison matrix, plan change preview, OhMyGame provider rows, tombstone banners */
+.settings-plan-card.is-highlighted {
+  border-color: var(--color-accent);
+}
+
+.settings-plan-change-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-plan-change-facts {
+  display: grid;
+  margin: 0;
+}
+
+.settings-plan-change-facts > div {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--color-hairline);
+}
+
+.settings-plan-change-facts dt {
+  color: var(--color-text-secondary);
+}
+
+.settings-plan-change-facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-plans-matrix-wrap {
+  margin-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-3);
+}
+
+.settings-plans-matrix-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--color-text-tertiary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.settings-plans-matrix-toggle:hover {
+  color: var(--color-text);
+}
+
+.settings-plans-matrix-scroll {
+  margin-top: var(--space-3);
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.settings-plans-matrix {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-xs);
+}
+
+.settings-plans-matrix th,
+.settings-plans-matrix td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.settings-plans-matrix th {
+  color: var(--color-text-tertiary);
+  font-weight: 500;
+  background: var(--color-surface);
+}
+
+.settings-plans-matrix tr:last-child td {
+  border-bottom: 0;
+}
+
+.settings-plans-matrix tr.is-highlighted td {
+  background: color-mix(in srgb, var(--color-accent) 10%, transparent);
+}
+
+.settings-plans-matrix-name {
+  font-weight: 500;
+  color: var(--color-text);
+}
+
+.settings-plans-matrix-vendor {
+  margin-left: var(--space-2);
+  color: var(--color-text-tertiary);
+}
+
+.settings-ohmygame-model-title {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.model-picker-tombstone {
+  padding: var(--space-2) var(--space-3);
+  margin: var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.model-picker-tombstone p {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--color-text-tertiary);
+}
+
+.model-picker-tombstone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.canvas-node-error-recovery {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.canvas-node-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.onboarding-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
 }
 
 /* Faulty published games: sidebar & My Games dots, bottom-right notice card, and My Games-only card styling. */

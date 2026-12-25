@@ -15,8 +15,8 @@ import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
 import { chosenDesign, chosenTitle } from "../project/paths.ts";
-import { isOwnModel } from "../gateway/module.ts";
-import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, piProviderHasModels, readDisabledProviders } from "../providers/custom.ts";
+import { hasOhMyGameChatModels, isOwnModel, relayCatalogFor } from "../gateway/module.ts";
+import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
 import { mediaUsageRows } from "../generate/usage.ts";
 import { piHasKey } from "../providers/module.ts";
 import { checkpointDiff, type FileDiff, history } from "./checkpoints.ts";
@@ -24,14 +24,13 @@ import { unified } from "../core/line-diff.ts";
 import { agentSetting } from "./acp.ts";
 import { type AgentAuth, type AgentInstall, agentUpdateCommand, IMAGE_TYPES, isSlashControlCommand } from "./driver.ts";
 import { CONTINUE, Later, laterTime } from "./later.ts";
-import { agentPrograms, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
+import { agentPrograms, pluginFolders, programFromEnv, setProgram, useAgentPrograms } from "./agents.ts";
 import type { Board } from "../canvas/edit.ts";
 import { CANVAS_FOLDER, readBoard, readIndex, readJobs, type CanvasIndex } from "../canvas/store.ts";
 import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
-import { pluginFolders } from "./agents.ts";
 import { installedPlugins } from "../plugins/manifest.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
@@ -470,7 +469,7 @@ export function chatModule(options: ChatOptions): EngineModule {
       if (!chats.installed(name)) return undefined;
       if (chats.drivers[name]?.providerKeys) {
         const user = context.account.user();
-        if (user && !readDisabledProviders(context.home).has(OHMYGAME_PROVIDER) && piProviderHasModels(context.home, OHMYGAME_PROVIDER)) {
+        if (user && !readDisabledProviders(context.home).has(OHMYGAME_PROVIDER) && hasOhMyGameChatModels(context.home)) {
           const account = user.email || user.name;
           return { signedIn: true, ...(account ? { account } : {}), detail: "OhMyGame" };
         }
@@ -703,6 +702,9 @@ export function chatModule(options: ChatOptions): EngineModule {
         }),
         async run(input, call) {
           const agent = input.agent ?? chats.defaultAgent ?? "";
+          if (input.refresh && context.account.user()) {
+            await relayCatalogFor(context.home)?.refresh({ force: true, signal: call.signal }).catch(() => {});
+          }
           let models: ChatModel[];
           try {
             models = await chats.models(agent, input.all, input.refresh, call.signal);

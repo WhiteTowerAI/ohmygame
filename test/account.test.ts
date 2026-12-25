@@ -6,6 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { EngineClient } from "../packages/client/src/index.ts";
+import { CloudClient } from "../packages/engine/src/account/cloud-client.ts";
+import { AccountState } from "../packages/engine/src/account/state.ts";
+import { Config } from "../packages/engine/src/core/config.ts";
 import { accountEntries, fetchWithTokenRetry, type Account } from "../packages/engine/src/account/module.ts";
 import { startEngine, type AccountAccess, type RunningEngine } from "../packages/engine/src/index.ts";
 import { fakeAuth, fakeCloud, type FakeAuth } from "./fakes.ts";
@@ -189,7 +192,7 @@ describe("account", () => {
       const reading = (async () => {
         try {
           for await (const event of client().events({ signal: streamAbort.signal })) {
-            if (event.type === "account.changed") seen.push({ type: event.type, data: event.data });
+            if (event.type.startsWith("account.")) seen.push({ type: event.type, data: event.data });
           }
         } catch {}
       })();
@@ -204,10 +207,16 @@ describe("account", () => {
       expect(await second).toMatch(/^access-\d+$/);
 
       await client().run("account_rename", { name: "Captain Pat" });
+      await client().run("account_subscription", {});
       await client().run("account_logout", {});
       await new Promise((resolve) => setTimeout(resolve, 40));
       streamAbort.abort();
       await reading;
+      expect(seen.slice(-3)).toEqual([
+        { type: "account.billing.changed", data: { billing: null } },
+        { type: "account.quotas.changed", data: { quotas: null } },
+        { type: "account.changed", data: { signedIn: false } },
+      ]);
       expect(seen.map((event) => event.data)).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ signedIn: true, user: expect.objectContaining({ id: "user-1" }) }),
@@ -492,9 +501,9 @@ describe("account", () => {
     const startWithCloud = () =>
       start(async (input, init) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        if (url.includes("/api/profile")) {
+        if (new URL(url).pathname === "/api/v1/me") {
           profileHits++;
-          if (rejectProfileWith401) return new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 });
+          if (rejectProfileWith401) return new Response(JSON.stringify({ error: { code: "unauthorized", message: "unauthorized" } }), { status: 401 });
         }
         return fetch(input, init);
       });
@@ -624,7 +633,7 @@ describe("account", () => {
       await engine.close();
       engine = await start(async (input, init) => {
         const address = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-        if (address.endsWith("/api/profile")) {
+        if (address.endsWith("/api/v1/me")) {
           await new Promise<void>((resolve, reject) => {
             const timer = setTimeout(resolve, 60);
             init?.signal?.addEventListener(
@@ -637,7 +646,7 @@ describe("account", () => {
               { once: true },
             );
           });
-          return new Response(JSON.stringify({ data: { displayName: "Cloud Pat", avatarUrl: "https://example.com/pat.png" } }), {
+          return new Response(JSON.stringify({ data: { display_name: "Cloud Pat", avatar_url: "https://example.com/pat.png" } }), {
             status: 200,
             headers: { "content-type": "application/json" },
           });
@@ -679,4 +688,60 @@ describe("account", () => {
       else process.env.OMG_CLOUD_URL = prevCloud;
     }
   });
+});
+
+test("checkout refreshes quotas and the catalog on first activation, and pending polls keep their original deadline", async () => {
+  const fake = await fakeCloud();
+  vi.stubEnv("OMG_CLOUD_URL", fake.url);
+  vi.useFakeTimers();
+  const cloud = new CloudClient({ config: new Config(home), account: {
+    user: () => ({ id: "user-1", name: "Pat" }),
+    accessToken: async () => "access-1",
+  } });
+  const stale = vi.fn();
+  const state = new AccountState({ cloud, onCatalogStale: stale });
+  try {
+    vi.spyOn(cloud, "checkout").mockResolvedValue("https://checkout.stripe.com/");
+    const billing = vi.spyOn(cloud, "billing").mockResolvedValue(fake.billing);
+    const quotas = vi.spyOn(cloud, "quotas").mockResolvedValue(fake.quotas);
+    await state.checkout("plus");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(stale).toHaveBeenCalledTimes(1);
+    expect(quotas).toHaveBeenCalledExactlyOnceWith({ refresh: true });
+    expect(state.cachedQuotas()).toEqual(fake.quotas);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(billing).toHaveBeenCalledTimes(1);
+
+    billing.mockClear().mockResolvedValue({ ...fake.billing, state: "activating", fulfillment: { ...fake.billing.fulfillment!, state: "pending" } });
+    await state.checkout("plus");
+    await vi.advanceTimersByTimeAsync(180_000);
+    // 2, 6, 14, 29, 44, 59, 74, 89 seconds.
+    expect(billing).toHaveBeenCalledTimes(8);
+    billing.mockClear().mockResolvedValue({ ...fake.billing, state: "activating", fulfillment: { ...fake.billing.fulfillment!, state: "failed" } });
+    await state.checkout("plus");
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(billing).toHaveBeenCalledTimes(1);
+    expect(quotas).toHaveBeenCalledTimes(1);
+  } finally {
+    state.forget();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    await fake.close();
+  }
+});
+
+test("Cloud distinguishes declined payments and exhausted daily credits from transient rate limits", async () => {
+  const cloud = new CloudClient({
+    config: new Config(home, { "cloud.url": "https://cloud.invalid" }),
+    account: { user: () => ({ id: "pat", name: "Pat" }), accessToken: async () => "access" },
+    fetch: async () => Response.json({ error: { code: reason, message: "Declined" } }, { status }),
+  });
+  let status = 402;
+  let reason = "subscription_payment_issue";
+  await expect(cloud.applyChange("pro", { quoteToken: "quote" })).rejects.toMatchObject({ code: "failed", reason, retryable: false });
+  status = 429;
+  reason = "personal_exhausted";
+  await expect(cloud.getCloudJob("job")).rejects.toMatchObject({ reason, retryable: false, message: expect.stringMatching(/daily 3D/i) });
+  reason = "rate_limited";
+  await expect(cloud.getCloudJob("job")).rejects.toMatchObject({ code: "unavailable", reason, retryable: true });
 });

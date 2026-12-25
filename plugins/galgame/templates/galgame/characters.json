@@ -1,0 +1,41 @@
+{
+  "characters": [
+    {
+      "name": "狐狸巫女",
+      "color": "#AA343B",
+      "persona": "山脚神社的狐狸巫女，也是这栋房子里温和又可靠的大家长。",
+      "model": "characters/fox_v3_live2d.html",
+      "ttsVoice": "female",
+      "ttsPitch": 1.0,
+      "ttsRate": 0.96,
+      "live2d": {
+        "z": 2,
+        "fit": { "eye": 522, "mouth": 645 },
+        "faceScale": 1.0,
+        "eyeOffset": -25,
+        "lockParams": { "angleX": 0, "angleY": 0 },
+        "topFade": 0.03,
+        "noNodMotion": true,
+        "keepEyesOpen": true
+      }
+    },
+    {
+      "name": "小春",
+      "color": "#D9A43A",
+      "persona": "寄住在神社旁木屋里的人类女孩，细心温暖、擅长料理与手工。",
+      "model": "characters/koharu_live2d.html",
+      "ttsVoice": "female",
+      "ttsPitch": 1.12,
+      "ttsRate": 1.02,
+      "live2d": {
+        "z": 3,
+        "fit": { "eye": 472, "mouth": 600 },
+        "faceScale": 1.0,
+        "headScale": 1.07,
+        "eyeOffset": 0,
+        "lockParams": { "angleX": 0 },
+        "keepEyesOpen": true
+      }
+    }
+  ]
+}

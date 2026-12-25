@@ -9,7 +9,7 @@ import { pathName } from "../paths.ts";
 import { Empty, IconButton, Loading, SegmentedControl, Select, Stat } from "../ui/index.ts";
 import { useUser } from "./account.tsx";
 import { Group } from "./settings-shared.tsx";
-import { money } from "./settings-account.tsx";
+import { money } from "../relay-store.ts";
 import { useChoiceValue } from "../choices.ts";
 import { ColorSwatches, readUsageColor, saveUsageColor, usageColorValue, UsageShareDialog } from "./usage-card.tsx";
 

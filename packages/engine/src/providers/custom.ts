@@ -8,6 +8,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { netFetch } from "../core/network.ts";
 import { readStored, refuseUnreadable, stringsOf, type Stored, writeStored } from "../core/stored.ts";
+import type { PiBuiltinModelCompat, PiThinkingLevelMap } from "./pi-runtime.ts";
 
 /** Language model wire APIs Pi speaks for custom providers. */
 export const CUSTOM_LANGUAGE_APIS = ["openai-completions", "openai-responses", "anthropic-messages", "google-generative-ai"] as const;
@@ -423,7 +424,7 @@ export function pruneModelConfigs(
 }
 
 /** Best-effort default capabilities for well-known language model families routed through custom proxies/relays. */
-function inferModelConfig(id: string): CustomModelConfig | undefined {
+export function inferModelConfig(id: string): CustomModelConfig | undefined {
   const lower = id.toLowerCase();
   const bare = lower.includes("/") ? lower.slice(lower.lastIndexOf("/") + 1) : lower;
   if (/^claude-(?:opus|sonnet|haiku)-4/.test(bare) || bare.startsWith("claude-3-7-sonnet")) {
@@ -524,7 +525,9 @@ function namedNotForChat(id: string): boolean {
 /** Canonical models.dev providers preferred when resolving a bare model id without an explicit provider hint. */
 const MODELS_DEV_PREFERRED = ["openai", "anthropic", "google", "deepseek", "xai", "mistral", "moonshotai", "minimax", "openrouter"];
 const MODELS_DEV_TTL_MS = 6 * 60 * 60 * 1000;
-const MODELS_DEV_RETRY_MS = 5 * 60 * 1000;
+const MODELS_DEV_RETRY_MS = 60 * 1000;
+const MODELS_DEV_FOREGROUND_TIMEOUT_MS = 4_000;
+const MODELS_DEV_FETCH_TIMEOUT_MS = 10_000;
 const MODELS_DEV_DEFAULT_URL = "https://models.dev/api.json";
 
 type ModelsDevCatalog = Record<string, { models?: Record<string, Record<string, unknown>> }>;
@@ -590,7 +593,7 @@ async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | 
       try {
         const response = await netFetch(url, {
           headers: { accept: "application/json" },
-          signal: AbortSignal.timeout(4_000),
+          signal: AbortSignal.timeout(MODELS_DEV_FETCH_TIMEOUT_MS),
         });
         if (!response.ok) {
           modelsDevFailedAt.set(url, Date.now());
@@ -614,12 +617,12 @@ async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | 
     })();
     modelsDevInFlight.set(url, pending);
   }
-  if (!signal) return pending;
+  const callerSignal = signal ?? AbortSignal.timeout(MODELS_DEV_FOREGROUND_TIMEOUT_MS);
   return new Promise<ModelsDevCatalog | undefined>((resolve) => {
     const onAbort = () => resolve(cached?.data);
-    signal.addEventListener("abort", onAbort, { once: true });
+    callerSignal.addEventListener("abort", onAbort, { once: true });
     void pending.then((data) => {
-      signal.removeEventListener("abort", onAbort);
+      callerSignal.removeEventListener("abort", onAbort);
       resolve(data);
     });
   });
@@ -799,8 +802,21 @@ export function mergeModelConfigs(
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
+export interface PiModelWireExtras {
+  /** Lossless Pi `thinkingLevelMap` preserved from built-in model metadata (ignored when `reasoning` is not true). */
+  thinkingLevelMap?: PiThinkingLevelMap;
+  /** Narrowly allowlisted wire-intrinsic `compat` fields (reasoning-dependent fields stripped when `reasoning` is not true). */
+  compat?: PiBuiltinModelCompat;
+}
+
 /** Formats one custom language model entry for Pi's models.json. */
-function toPiModel(id: string, providerUrl: string, providerApi: CustomLanguageApi, config?: CustomModelConfig): Record<string, unknown> {
+export function toPiModel(
+  id: string,
+  providerUrl: string,
+  providerApi: CustomLanguageApi,
+  config?: CustomModelConfig,
+  extras?: PiModelWireExtras,
+): Record<string, unknown> {
   const entry: Record<string, unknown> = { id };
   const effectiveApi = config?.api ?? providerApi;
   if (config) {
@@ -817,30 +833,46 @@ function toPiModel(id: string, providerUrl: string, providerApi: CustomLanguageA
     }
     if (config.name) entry.name = config.name;
     if (config.reasoning !== undefined) entry.reasoning = config.reasoning;
-    if (config.reasoning && config.thinkingLevels?.length) {
-      const allowed = new Set<CustomThinkingLevel>(config.thinkingLevels);
-      const map: Record<string, string | null> = {};
-      for (const level of CUSTOM_THINKING_LEVELS) {
-        if (STANDARD_THINKING_LEVELS.has(level)) {
-          // Leave allowed standard levels unset so Pi keeps each wire API's native mapping (e.g. "none" for OpenAI Responses off).
-          if (!allowed.has(level)) map[level] = null;
-        } else if (allowed.has(level)) {
-          // Google's SDK thinking enum stops at XHIGH; map `max` to "xhigh" there so it never throws locally.
-          map[level] = level === "max" && effectiveApi === "google-generative-ai" ? "xhigh" : level;
+    if (config.reasoning) {
+      if (config.thinkingLevels?.length) {
+        const allowed = new Set<CustomThinkingLevel>(config.thinkingLevels);
+        const map: Record<string, string | null> = {};
+        for (const level of CUSTOM_THINKING_LEVELS) {
+          if (STANDARD_THINKING_LEVELS.has(level)) {
+            // Leave allowed standard levels unset so Pi keeps each wire API's native mapping (e.g. "none" for OpenAI Responses off).
+            if (!allowed.has(level)) map[level] = null;
+          } else if (allowed.has(level)) {
+            // Google's SDK thinking enum stops at XHIGH; map `max` to "xhigh" there so it never throws locally.
+            map[level] = level === "max" && effectiveApi === "google-generative-ai" ? "xhigh" : level;
+          }
         }
+        if (Object.keys(map).length) entry.thinkingLevelMap = map;
+      } else if (extras?.thinkingLevelMap && Object.keys(extras.thinkingLevelMap).length) {
+        const map: Record<string, string | null> = { ...extras.thinkingLevelMap };
+        if (effectiveApi === "google-generative-ai" && map.max === "max") map.max = "xhigh";
+        entry.thinkingLevelMap = map;
       }
-      if (Object.keys(map).length) entry.thinkingLevelMap = map;
     }
     if (config.vision !== undefined) entry.input = config.vision ? ["text", "image"] : ["text"];
     if (config.contextWindow !== undefined) entry.contextWindow = config.contextWindow;
     if (config.maxTokens !== undefined) entry.maxTokens = config.maxTokens;
   }
+  const reasoningEnabled = config?.reasoning === true;
   // Third-party OpenAI-compatible Chat Completions endpoints often reject OpenAI's `developer` role (#953).
   if (effectiveApi === "openai-completions") {
-    entry.compat = {
-      supportsDeveloperRole: false,
-      ...(config?.reasoning && config.thinkingFormat ? { thinkingFormat: config.thinkingFormat } : {}),
-    };
+    const compat: Record<string, unknown> = { supportsDeveloperRole: false };
+    if (extras?.compat?.maxTokensField) compat.maxTokensField = extras.compat.maxTokensField;
+    if (reasoningEnabled) {
+      const thinkingFormat = config?.thinkingFormat ?? extras?.compat?.thinkingFormat;
+      if (thinkingFormat) compat.thinkingFormat = thinkingFormat;
+      if (extras?.compat?.supportsReasoningEffort !== undefined) compat.supportsReasoningEffort = extras.compat.supportsReasoningEffort;
+      if (extras?.compat?.requiresReasoningContentOnAssistantMessages !== undefined) {
+        compat.requiresReasoningContentOnAssistantMessages = extras.compat.requiresReasoningContentOnAssistantMessages;
+      }
+    }
+    entry.compat = compat;
+  } else if (effectiveApi === "anthropic-messages" && reasoningEnabled && extras?.compat?.forceAdaptiveThinking === true) {
+    entry.compat = { forceAdaptiveThinking: true };
   }
   return entry;
 }
@@ -1050,12 +1082,6 @@ export function piProvider(home: string, id: string): Record<string, unknown> | 
   } catch {
     return undefined;
   }
-}
-
-/** Whether Pi's models.json has provider `id` with at least one model. */
-export function piProviderHasModels(home: string, id: string): boolean {
-  const provider = piProvider(home, id);
-  return Array.isArray(provider?.models) && provider.models.length > 0;
 }
 
 /** Puts Pi's provider `id` into models.json as `value`, or takes it out, leaving everything else as it is. */

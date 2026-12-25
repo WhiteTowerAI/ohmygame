@@ -5,7 +5,9 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { CATALOG_FILE, ENDPOINT_FILE, LOCK_FILE, PROTOCOL_VERSION, type Endpoint, type EntryDescriptor, type JobFinishedEvent } from "@omg/protocol";
 import { McpClients, mcpClientEntries } from "./mcp/clients.ts";
-import { Account, accountEntries, withAbort } from "./account/module.ts";
+import { CloudClient } from "./account/cloud-client.ts";
+import { Account, accountEntries } from "./account/module.ts";
+import { AccountState } from "./account/state.ts";
 import { EntryCatalog } from "./core/catalog.ts";
 import { builtInDefaults, Config, configEntries, type ConfigDefaults } from "./core/config.ts";
 import { coreEntries, othersRunning } from "./core/status.ts";
@@ -28,8 +30,7 @@ import { createEngineServer, type RouteHandler } from "./core/server.ts";
 import { archiveCacheDir, clearStaleArchives } from "./project/archive.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./core/web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
-import { Gateway, gatewayEntries, isRelayRefusal, readSyncedModels, type RelayModel } from "./gateway/module.ts";
-import { syncOhMyGameMedia } from "./generate/ohmygame.ts";
+import { Gateway, gatewayEntries, RelayCatalog, RelayCredentials } from "./gateway/module.ts";
 import { OHMYGAME_PROVIDER } from "./providers/custom.ts";
 import { providerKeys } from "./providers/module.ts";
 import { heldOpen, isTransientFsCode, readText, sleepSync, writeAtomicSync, writeTempFile } from "./core/stored.ts";
@@ -108,6 +109,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
   const close = (reason: ShutdownReason = "stop") => (closing ??= shutdown(reason));
 
+  const lifecycle = new AbortController();
   let idleTimer: NodeJS.Timeout | undefined;
   let relaunch: string | undefined;
   let url = "";
@@ -119,6 +121,8 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
   let ui: UiChoices | undefined;
   let profileSync: Promise<unknown> | undefined;
   const shutdownAbort = new AbortController();
+  let accountStateRef: AccountState | undefined;
+  let relayCatalogRef: RelayCatalog | undefined;
   const modules: ReturnType<EngineModule>[] = [];
   const log = (message: string) => console.error(`[${new Date().toISOString()}] ${message}`);
   try {
@@ -260,89 +264,59 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       activeTelemetry.recordEntryFinished(finished.entry, finished.status, meta);
     });
     const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls };
-    const gateway = new Gateway({ home, config, account, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
-    // Pi's OhMyGame provider and `omg gen`'s OhMyGame media entries follow the account; Pi's address follows this engine's.
-    // Chats with Pi that wait start again with them, and the pages that list models read them again.
-    const applyModels = async (outcome?: { models?: RelayModel[]; error?: unknown; beforeRelay?: string }, strict = false): Promise<boolean> => {
-      let ok = true;
-      const syncPiPromise = gateway.syncPi(home, url, outcome).then((changed) => {
-        if (!changed) return;
+    const cloud = new CloudClient({ config, account, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    const credentials = new RelayCredentials({ home, cloud });
+    const accountState = new AccountState({
+      cloud,
+      publish: (type, data) => void events.publish(type, data),
+      onCatalogStale: () => void relayCatalog.refresh().catch(() => {}),
+    });
+    accountStateRef = accountState;
+    const gateway = new Gateway({ home, cloud, credentials, accountState, token, ...(options.fetch ? { fetch: options.fetch } : {}) });
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud,
+      catalog,
+      gateway,
+      engineUrl: () => url,
+      accountState,
+      publish: (type, data) => void events.publish(type, data),
+      onTopologyChanged: (info) => {
         providerKeys(home).changed(OHMYGAME_PROVIDER);
-        events.publish("providers.changed", { provider: OHMYGAME_PROVIDER });
-      });
-      const syncMediaPromise = syncOhMyGameMedia(catalog, gateway, undefined, outcome);
-      if (strict) {
-        await Promise.all([syncPiPromise, syncMediaPromise]);
-        return true;
-      }
-      await Promise.all([
-        syncPiPromise.catch((cause: unknown) => {
-          ok = false;
-          log(`OhMyGame's models for Pi: ${cause instanceof Error ? cause.message : String(cause)}`);
-        }),
-        syncMediaPromise.catch((cause: unknown) => {
-          ok = false;
-          log(`OhMyGame's media models: ${cause instanceof Error ? cause.message : String(cause)}`);
-        }),
-      ]);
-      return ok;
-    };
-    let refreshSeq = 0;
-    const refreshModels = async (refreshOptions?: { signal?: AbortSignal; strict?: boolean }): Promise<{ synced: boolean; error?: string }> => {
-      const seq = ++refreshSeq;
-      if (!gateway.signedIn()) {
-        const applied = await applyModels(undefined, Boolean(refreshOptions?.strict));
-        return { synced: applied, ...(applied ? {} : { error: "Couldn't apply OhMyGame models." }) };
-      }
-      const generation = gateway.generation();
-      const cloudUrl = gateway.cloudUrl();
-      const modelsRev = gateway.modelsRevision();
-      const isCurrent = () =>
-        gateway.generation() === generation &&
-        gateway.cloudUrl() === cloudUrl &&
-        gateway.modelsRevision() === modelsRev &&
-        refreshSeq === seq;
-      // Capture the prior snapshot before `gateway.models()` updates `relay-models.json` on disk so image-only or
-      // capability changes still report `changed = true` and publish `providers.changed`.
-      const beforeRelay = JSON.stringify(readSyncedModels(home));
-      const pending = gateway.models();
-      let models: RelayModel[];
-      try {
-        models = await withAbort(pending, refreshOptions?.signal);
-      } catch (cause) {
-        if (refreshOptions?.signal?.aborted) {
-          // The shared relay fetch is decoupled from one caller's signal; reconcile Pi and media when it settles only
-          // if no newer refresh or account/cloud change has superseded this revision.
-          void pending.then(
-            (settled) => {
-              if (isCurrent()) void applyModels({ models: settled, beforeRelay });
-            },
-            (err) => {
-              if (isCurrent()) void applyModels({ error: err, beforeRelay });
-            },
-          );
-          if (refreshOptions.strict) throw cause;
-          return { synced: false, error: cause instanceof Error ? cause.message : String(cause) };
-        }
-        const applied = isCurrent() ? await applyModels({ error: cause, beforeRelay }) : false;
-        if (refreshOptions?.strict) throw cause;
-        return { synced: applied && isRelayRefusal(cause), error: cause instanceof Error ? cause.message : String(cause) };
-      }
-      if (!isCurrent()) return { synced: false };
-      const applied = await applyModels({ models, beforeRelay }, Boolean(refreshOptions?.strict));
-      return { synced: applied, ...(applied ? {} : { error: "Couldn't apply OhMyGame models." }) };
-    };
+        events.publish("providers.changed", { provider: OHMYGAME_PROVIDER, ...info });
+      },
+      onHealthChanged: () => {
+        providerKeys(home).changed("ohmygame-health");
+      },
+      log,
+    });
+    relayCatalogRef = relayCatalog;
+    gateway.setReactiveCatalogRefresh(() => relayCatalog.reactiveRefresh());
+
+    config.onChange((key) => {
+      if (key !== "cloud.url") return;
+      accountState.forget();
+      gateway.forget();
+      relayCatalog.forget();
+      if (cloud.signedIn()) void relayCatalog.refresh({ force: true }).catch(() => {});
+    });
+
     activeTelemetry.setAccount(account.user()?.id ?? null);
     account.onChange.push(({ user, previous, switched }) => {
       activeTelemetry.setAccount(user?.id ?? null);
+      // Publish the old account's resets before clients start reading for the new identity.
+      if (switched && (!user || previous)) {
+        accountState.forget();
+        gateway.forget();
+        relayCatalog.forget();
+      }
       events.publish("account.changed", { signedIn: Boolean(user), ...(user ? { user } : {}) });
-      if (!switched) return;
-      // Signed out or switched away from another account: forget the previous account's relay key and models.
-      if (!user || previous) gateway.forget();
-      void refreshModels();
+      if (switched && user) {
+        void relayCatalog.refresh({ force: true }).catch(() => {});
+      }
     });
     activeAccount = account;
-    catalog.register(...gatewayEntries(gateway, () => url, { openBrowser, refreshModels }));
+    catalog.register(...gatewayEntries({ cloud, accountState, relayCatalog, openBrowser }));
     ui = new UiChoices(home);
     server = createEngineServer({ ...shared, token, web, account, gateway, ui, localRoutes });
     const localLan: Lan = new Lan({
@@ -364,8 +338,9 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       if (steady.keep) web.listening(port);
     } else port = await listenHttp(server, "127.0.0.1", options.port);
     url = `http://127.0.0.1:${port}`;
-    // Track initial model sync in `loading` (bounded so an unreachable cloud never delays `catalog?settle=`).
-    loading(Promise.race([refreshModels(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
+    // Project any hydrated same-account disk snapshot immediately (0 ms) for this run's port, then run bounded SWR.
+    await relayCatalog.projectCurrent();
+    loading(Promise.race([relayCatalog.ensureFresh(), new Promise((resolve) => setTimeout(resolve, 3_000).unref())]));
     if (account.user()) profileSync = account.syncProfile(shutdownAbort.signal).catch(() => {});
     const writeCatalog = () => writeAtomicSync(path.join(home, CATALOG_FILE), JSON.stringify(catalog.document()), 0o600);
     // Before a project's folder is renamed or the project forgotten: check every blocker first, then let each module let go.
@@ -480,7 +455,10 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     } catch {
       // Best-effort cleanup on shutdown.
     }
+    lifecycle.abort();
     updates?.stop();
+    accountStateRef?.stopActivationPolling();
+    relayCatalogRef?.dispose();
     await updates?.waitCommit().catch(() => {});
     try {
       for (const module of modules) {

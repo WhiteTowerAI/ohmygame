@@ -1385,10 +1385,14 @@ describe("Pi", () => {
     // Pi's settings are the engine's: its models file names the key's variable, never the key.
     const settings = path.join(temp, "home/pi");
     mkdirSync(settings, { recursive: true });
-    // Fake Two thinks, at the levels Pi offers a model that names no others.
-    const models = [{ id: "fake-1", name: "Fake One" }, { id: "fake-2", name: "Fake Two", reasoning: true }].map((each) => ({ ...each, input: ["text", "image"] }));
+    // Fake Two and Fake Three think, at the levels Pi offers a model that names no others.
+    const models = [
+      { id: "fake-1", name: "Fake One" },
+      { id: "fake-2", name: "Fake Two", reasoning: true },
+      { id: "fake-3", name: "Fake Three", reasoning: true },
+    ].map((each) => ({ ...each, input: ["text", "image"] }));
     writeFileSync(path.join(settings, "models.json"), JSON.stringify({ providers: { fake: { baseUrl: model.url, api: "openai-completions", apiKey: "$FAKE_MODEL_KEY", models } } }));
-    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1", retry: { enabled: true, maxRetries: 2, baseDelayMs: 20 } }));
+    writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "fake", defaultModel: "fake-1", defaultThinkingLevel: "medium", retry: { enabled: true, maxRetries: 2, baseDelayMs: 20 } }));
     model.requests.length = 0;
     await start();
   });
@@ -1403,6 +1407,7 @@ describe("Pi", () => {
     expect(models).toEqual([
       { id: "fake/fake-1", title: "Fake One", description: "fake", default: true },
       { id: "fake/fake-2", title: "Fake Two", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
+      { id: "fake/fake-3", title: "Fake Three", description: "fake", efforts: ["off", "minimal", "low", "medium", "high"], defaultEffort: "medium" },
     ]);
     // The page offers to send a message into a turn and plan mode for Pi.
     expect(((await client.run("chats")).data as { agents: unknown[] }).agents).toEqual([{ name: "pi", title: "OhMyGame", installed: true, default: true, steers: true, plans: true }]);
@@ -1412,12 +1417,13 @@ describe("Pi", () => {
     // The key came from the engine's environment, not from a file.
     expect(model.requests.map((request) => request.key)).toEqual(["Bearer test-key", "Bearer test-key"]);
     expect(readFileSync(path.join(temp, "home/pi/models.json"), "utf8")).not.toContain("test-key");
-    // Its thinking level: set for the turn and kept; default puts back Pi's own (its settings', else medium).
-    const efforts = () => model.requests.slice(-3).map((request) => [request.model, request.effort]);
+    // Its thinking level: set for the turn, reapplied across a model switch even at the same explicit level (Pi's `setModel` resets to `defaultThinkingLevel: "medium"`), and default puts back Pi's own.
+    const efforts = () => model.requests.slice(-4).map((request) => [request.model, request.effort]);
     await client.run("chat_send", { text: "think hard", model: "fake/fake-2", effort: "high" });
     await send("and again");
+    await client.run("chat_send", { text: "same high on another reasoning model", model: "fake/fake-3", effort: "high" });
     await client.run("chat_send", { text: "as before", effort: "default" });
-    expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-2", "medium"]]);
+    expect(efforts()).toEqual([["fake-2", "high"], ["fake-2", "high"], ["fake-3", "high"], ["fake-3", "medium"]]);
 
     const piRetryEvents: ChatItem[] = [];
     const retryWatch = new AbortController();
@@ -1457,24 +1463,33 @@ describe("Pi", () => {
       const account = { version: 1, service: "http://auth.invalid", accessToken: "access-1", refreshToken: "refresh-1", expiresAt: Math.floor(Date.now() / 1000) + 3600, user: { id: FAKE_USER.id, name: FAKE_USER.name } };
       writeFileSync(path.join(temp, "home/account.json"), JSON.stringify(account), { mode: 0o600 });
       await start();
-      // The engine writes Pi's OhMyGame provider once it has the account's models: the chat ones, at its gateway.
+      // The engine writes Pi's OhMyGame provider once it has the account's models: accurate per-model wire APIs at its gateway.
       const provider = async () => (JSON.parse(readFileSync(path.join(settings, "models.json"), "utf8")) as { providers: Record<string, any> }).providers.ohmygame;
       for (let tries = 0; !(await provider()) && tries < 100; tries++) await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(await provider()).toEqual({ name: "OhMyGame", baseUrl: `${engine.url}/gateway/v1`, api: "openai-completions", apiKey: "$OMG_GATEWAY_KEY", models: [{ id: "gpt-5.1" }, { id: "claude-sonnet-4-5" }] });
+      expect(await provider()).toMatchObject({
+        name: "OhMyGame",
+        baseUrl: `${engine.url}/gateway/v1`,
+        api: "openai-completions",
+        apiKey: "$OMG_GATEWAY_KEY",
+        models: [
+          expect.objectContaining({ id: "gpt-5.1", api: "openai-responses", baseUrl: `${engine.url}/gateway/v1` }),
+          expect.objectContaining({ id: "claude-sonnet-4-5", api: "anthropic-messages", baseUrl: `${engine.url}/gateway` }),
+        ],
+      });
       expect((await client.run("providers", {})).data).toMatchObject({ ohmygame: { signedIn: true, models: ["gpt-5.1", "claude-sonnet-4-5"] } });
 
       const { models } = (await client.run("chat_models", { agent: "pi" })).data as { models: ChatModel[] };
       // With no other key and nothing chosen, Pi starts on the first of them.
       expect(models.map((each) => [each.id, each.default ?? false])).toEqual([["ohmygame/gpt-5.1", true], ["ohmygame/claude-sonnet-4-5", false]]);
       await client.run("chat_start", { agent: "pi", model: "ohmygame/gpt-5.1" });
-      expect(texts((await send("hello")).items)).toEqual(["user:hello", "agent:You said: hello"]);
-      // Pi sent the engine's token to the gateway; the relay got the account's key, never the token.
-      const chats = cloud.relay.seen.filter((seen) => seen.path === "/chat/completions");
+      expect(texts((await send("hello")).items)).toEqual(["user:hello", "agent:Hello from the relay."]);
+      // Pi sent the engine's token to the gateway; the relay got the account's key via Responses API, never the token.
+      const chats = cloud.relay.seen.filter((seen) => seen.path === "/responses");
       expect(chats.length).toBeGreaterThan(0);
       expect(chats.every((seen) => seen.key === "sk-relay-1" && seen.body?.model === "gpt-5.1")).toBe(true);
       expect(JSON.stringify(cloud.relay.seen)).not.toContain(engine.token);
       expect(readFileSync(path.join(settings, "models.json"), "utf8")).not.toContain(engine.token);
-      // The monthly subscription quota runs out: the chat says so, and where to manage the plan.
+      // The monthly subscription quota runs out: the chat says so, preserves diagnostics.code, and where to manage the plan.
       cloud.relay.broke = true;
       const broke = await client.run("chat_send", { text: "hello again" }).catch((cause: EngineCallError) => cause.body);
       expect(broke).toMatchObject({ code: "failed", message: expect.stringContaining("Your OhMyGame subscription quota has run out. Manage your plan at https://account.ohmygame.ai/billing.") });
@@ -1614,6 +1629,16 @@ describe("Pi", () => {
     // Plan mode on Pi produces a plan item and leaves workspace files unchanged.
     const planned = (await client.run("chat_send", { text: "plan the boss", plan: true })).data as Turn;
     expect(planned.items.find((item) => item.kind === "plan")).toMatchObject({ kind: "plan", text: expect.stringContaining("plan the boss") });
+    // Plan mode on Pi keeps leading slash commands at offset 0 so Skills and custom commands still expand.
+    const plannedSkill = (await client.run("chat_send", { text: "/skill:wave", plan: true })).data as Turn;
+    expect(JSON.stringify(model.requests.at(-1)!.messages.at(-1))).toContain("Wave back.");
+    expect(plannedSkill.items.find((item) => item.kind === "plan")).toBeDefined();
+  });
+
+  test("plan mode keeps earlier steps but drops partial text from a retried stream", async () => {
+    const result = (await client.run("chat_send", { text: "retry a partial plan", plan: true })).data as Turn;
+    expect(model.requests).toHaveLength(3);
+    expect(result.items.filter((item) => item.kind === "plan")).toEqual([expect.objectContaining({ text: "First step. Last step." })]);
   });
 
   test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {
@@ -1944,10 +1969,11 @@ describe("Pi", () => {
     writeFileSync(path.join(settings, "settings.json"), JSON.stringify({ defaultProvider: "openrouter", defaultModel: "openai/gpt-4o-mini" }));
     const attribution = { "http-referer": "https://ohmygame.ai/", "x-openrouter-title": "OhMyGame", "x-openrouter-categories": "mine" };
     await piDriver().answer!({ prompt: "credited", cwd: path.join(temp, "answers"), env: { OMG_HOME: path.join(temp, "home") }, signal: AbortSignal.timeout(30_000) });
-    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
+    expect(model.requests.at(-1)).toMatchObject({ model: "openai/gpt-4o-mini", headers: attribution });
+    model.requests.length = 0;
     await client.run("chat_start", { agent: "pi", model: "openrouter/openai/gpt-4o-mini" });
     await send("credited too");
-    expect(model.requests.at(-1)?.headers).toMatchObject(attribution);
+    expect(model.requests.at(-1)).toMatchObject({ model: "openai/gpt-4o-mini", headers: attribution });
 
     await engine.close();
     await start({ pi: piDriver({ command: [path.join(temp, "no-pi")] }) });
@@ -2357,6 +2383,52 @@ describe("ACP agent", () => {
       expect(texts(retried.items).at(-1)).toContain(`(pictures: image/jpeg ${jpeg.length} B)`);
     } finally {
       delete process.env.FAKE_ACP_IMAGES;
+    }
+  });
+
+  test("fresh ACP sessions keep slash commands at offset 0 and keep control commands clean of instructions (#2077)", async () => {
+    // Pure control slash command on a fresh session: no instructions attached, and instructions survive a process restart/resume.
+    const restarted = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/usage", { chat: restarted.id })).items).at(-1)).toBe("agent:Usage: 0 tokens");
+    expect(requests("session/prompt").at(-1)!.params.prompt).toEqual([{ type: "text", text: "/usage" }]);
+    await engine.close();
+    await start();
+    expect(texts((await send("told?", { chat: restarted.id })).items).at(-1)).toBe("agent:Told.");
+    expect(texts((await send("told?", { chat: restarted.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Pure control slash command on a fresh session in the same process also defers instructions to the next substantive turn.
+    const first = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/usage", { chat: first.id })).items).at(-1)).toBe("agent:Usage: 0 tokens");
+    expect(requests("session/prompt").at(-1)!.params.prompt).toEqual([{ type: "text", text: "/usage" }]);
+    expect(texts((await send("told?", { chat: first.id })).items).at(-1)).toBe("agent:Told.");
+    expect(texts((await send("told?", { chat: first.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Substantive slash commands (`/init`) still receive first-turn instructions (after the command) and honor fallback plan mode.
+    const initChat = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    await send("/init", { chat: initChat.id });
+    const initPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+    expect(initPrompt[0]?.text).toBe("/init");
+    expect(initPrompt[1]?.text).toMatch(/^\n\n<instructions from OhMyGame>/);
+    expect(texts((await send("told?", { chat: initChat.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Prompt-carrying slash command (`/goal`) on a fresh session: user command stays at offset 0 while instructions follow cleanly.
+    const second = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+    expect(texts((await send("/goal polish the boss fight", { chat: second.id })).items).at(-1)).toBe("agent:Goal started: polish the boss fight (told=true)");
+    const goalPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+    expect(goalPrompt[0]?.text).toBe("/goal polish the boss fight");
+    expect(goalPrompt[1]?.text).toMatch(/^\n\n<instructions from OhMyGame>/);
+    expect(texts((await send("told?", { chat: second.id })).items).at(-1)).toBe("agent:Not told.");
+
+    // Fallback plan mode (`planOnly`) also keeps leading slash commands at offset 0 instead of prepending `[Plan mode: ...]`.
+    process.env.FAKE_ACP_NO_MODES = "1";
+    try {
+      const third = (await client.run("chat_start", { agent: "fake" })).data as ChatSummary;
+      const planned = (await client.run("chat_send", { chat: third.id, text: "/goal design the boss", plan: true })).data as Turn;
+      expect(texts(planned.items).at(-1)).toBe("plan:Goal started: design the boss (told=true)");
+      const planPrompt = requests("session/prompt").at(-1)!.params.prompt as { type: string; text?: string }[];
+      expect(planPrompt[0]?.text).toMatch(/^\/goal design the boss\n\n\[Plan mode:/);
+    } finally {
+      delete process.env.FAKE_ACP_NO_MODES;
     }
   });
 

@@ -29,13 +29,14 @@ import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
 import enLocale from "../apps/web/src/locales/en.ts";
 import zhCNLocale from "../apps/web/src/locales/zh-CN.ts";
+import { fakeCloud } from "./fakes.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
@@ -1650,6 +1651,132 @@ void initLanguage().then(() => {
     }
   });
 
+  test("plans discard stale previews and billing responses, recover a decline and settle Stripe returns per user", async () => {
+    const web = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "plans.ts");
+    const cloud = await fakeCloud();
+    await cloud.close();
+    const pro = cloud.plans[1]!;
+    cloud.plans[0]!.price = 80; // Higher than Pro on the public list, but the subscriber pays $20.
+    cloud.plans.push(
+      { ...pro, key: "annual", name: "Annual", interval: "year" },
+      { ...pro, key: "quarter", name: "Quarter", interval_count: 3 },
+      { ...pro, key: "eur", name: "Euro", currency: "EUR" },
+    );
+    writeFileSync(entry, `
+import { createElement } from ${JSON.stringify(path.join(web, "node_modules/react/index.js"))};
+import { createRoot } from ${JSON.stringify(path.join(web, "node_modules/react-dom/client.js"))};
+import { PlansDialogHost } from ${JSON.stringify(path.join(web, "src/pages/plans-dialog.tsx"))};
+import { initLanguage } from ${JSON.stringify(path.join(web, "src/i18n.ts"))};
+import { engine } from ${JSON.stringify(path.join(web, "src/engine.ts"))};
+import * as store from ${JSON.stringify(path.join(web, "src/relay-store.ts"))};
+
+const billing = ${JSON.stringify(cloud.billing)};
+const plans = ${JSON.stringify(cloud.plans)};
+const calls = [];
+const held = new Map();
+function hold(entry) {
+  let resume;
+  const wait = new Promise(resolve => { resume = resolve; });
+  held.set(entry, wait);
+  return resume;
+}
+let now = Date.now();
+Date.now = () => now;
+window.returnFromStripe = () => { now += 11_000; window.dispatchEvent(new Event("focus")); };
+Object.assign(window, { store, calls, hold, billing, userId: "A", decline: true });
+engine.run = async (entry, input) => {
+  calls.push([entry, input]);
+  if (held.has(entry)) {
+    const wait = held.get(entry);
+    held.delete(entry);
+    await wait;
+  }
+  if (entry === "account_whoami") return { data: { user: { id: window.userId } } };
+  if (entry === "account_plans") return { data: { plans } };
+  if (entry === "account_plan_change_preview") return { data: {
+    kind: "upgrade", target_plan_key: "pro", target_plan_name: "Pro", quote_token: "quote",
+    immediate_charge_minor: 6000, new_quota_usd: 100, currency: "USD",
+  } };
+  if (entry === "account_plan_change" && window.decline) throw { body: { reason: "subscription_payment_issue" } };
+  if (entry === "account_billing") return { data: { opened: true } };
+  const change = entry.startsWith("account_plan_change");
+  return { data: { billing: { ...billing, catalog_revision: change ? entry : "read" }, dashboardUrl: "https://" + (change ? "new" : "old") + ".example" } };
+};
+function App() {
+  window.snapshot = store.useRelayStore();
+  return createElement(PlansDialogHost);
+}
+await initLanguage();
+createRoot(document.getElementById("root")).render(createElement(App));
+store.openPlansDialog();
+`);
+    execFileSync("bun", ["build", entry, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui", "--outdir", path.join(home, "app", "assets")], { cwd: web, stdio: "pipe" });
+    writeFileSync(path.join(home, "app", "index.html"),
+      `<!doctype html><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script><div id="root"></div><script type="module" src="/assets/plans.js"></script>`);
+    const browser = await launchBrowser();
+    try {
+      const page = await browser.newPage({ locale: "en-US" });
+      page.setDefaultTimeout(4_000);
+      const pageErrors: string[] = [];
+      page.on("pageerror", (error) => pageErrors.push(error.message));
+      await page.route("**/v1/events*", (route) => route.abort());
+      await page.goto(engine.url);
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const upgrade = button("Upgrade to Pro");
+      const confirm = button("Pay $60 and upgrade");
+      await upgrade.waitFor();
+      expect(await page.locator(".settings-plan-card.is-current .settings-plan-amount").textContent()).toBe("$20");
+      expect(await page.getByRole("button", { name: /^(Upgrade|Downgrade) to /, disabled: false }).count()).toBe(1);
+      await page.evaluate('window.resume = hold("account_plan_change_preview"); void 0');
+      await upgrade.click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("dialog").waitFor({ state: "detached" });
+      await page.evaluate("resume(); store.openPlansDialog()");
+      await upgrade.click();
+      await confirm.click();
+      await button("Manage billing").click();
+      expect(await page.evaluate('calls.some(([entry, input]) => entry === "account_subscription" && input.refresh)')).toBe(true);
+      await page.evaluate("returnFromStripe()");
+      await page.waitForFunction('calls.some(([entry]) => entry === "account_reconcile")');
+      await page.evaluate("returnFromStripe()");
+      expect(await page.evaluate('calls.filter(([entry]) => entry === "account_reconcile").length')).toBe(1);
+      await button("Back").click();
+
+      for (const [entryName, change] of [["account_plan_change", 'store.applyPlanChange("pro", "quote")'], ["account_plan_change_cancel", "store.cancelPlanChange()"]]) {
+        await page.evaluate(`(async () => {
+          window.decline = false;
+          const release = hold("account_subscription");
+          const old = store.refreshAccountBilling("A", { refresh: true });
+          await ${change};
+          release();
+          await old;
+        })()`);
+        await page.waitForFunction(`snapshot.billing.catalog_revision === "${entryName}"`);
+        expect(await page.evaluate("[snapshot.plansUrl, snapshot.billingUrl, snapshot.billingLoading]")).toEqual(["https://new.example/plans", "https://new.example/billing", false]);
+      }
+
+      await page.evaluate(`
+        store.openStripe("A", { opened: true });
+        window.releaseChange = hold("account_plan_change_cancel");
+        window.changing = store.cancelPlanChange();
+        window.resume = hold("account_plan_change_preview");
+        void 0;
+      `);
+      await upgrade.click();
+      await page.evaluate('window.userId = "B"; billing.state = "activating"; billing.fulfillment.state = "failed"; window.dispatchEvent(new Event("focus"))');
+      await page.getByText("Subscription sync failed", { exact: true }).waitFor();
+      await page.evaluate('resume(); releaseChange(); changing');
+      await page.evaluate("returnFromStripe()");
+      expect(await page.evaluate('[snapshot.userId, snapshot.billing.catalog_revision, calls.filter(([entry]) => entry === "account_reconcile").length]')).toEqual(["B", "read", 1]);
+      expect(await confirm.count()).toBe(0);
+      expect(await page.evaluate('store.classifyRelayError("personal_exhausted", 429, undefined, "ohmygame/cloud-voxa3d/mesh")')).toEqual({ kind: "personal_exhausted" });
+      expect(pageErrors).toEqual([]);
+    } finally {
+      await browser.close();
+    }
+  });
+
   test("PublishDialog preserves edited title and description across window focus, profile updates, and cover refreshes", async () => {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const entry = path.join(home, "publish-entry.ts");
@@ -1666,8 +1793,16 @@ import { createElement as h, useRef } from ${JSON.stringify(reactPath)};
 import { createRoot } from ${JSON.stringify(reactDomClientPath)};
 import { PublishDialog } from ${JSON.stringify(sharePath)};
 import { useUser } from ${JSON.stringify(accountPath)};
-import { projectClient } from ${JSON.stringify(enginePath)};
+import { engine, projectClient } from ${JSON.stringify(enginePath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
+
+// A focus during an in-flight account refresh shares the same request.
+const run = engine.run.bind(engine);
+engine.run = (entry, ...args) => {
+  const result = run(entry, ...args);
+  if (entry === "account_whoami") window.whoami = result;
+  return result;
+};
 
 function Harness() {
   const user = useUser();
@@ -1789,10 +1924,12 @@ void initLanguage().then(() => {
       // Edit both fields, then trigger repeated window focus events (previously wiped both fields back to share.json).
       await nameInput.fill("Fly v2");
       await descInput.fill("Brand new description");
-      const whoamiBeforeFocus = whoamiCalls;
-      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-      await page.waitForFunction(() => true);
-      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeFocus);
+      const refocus = async () => {
+        const before = whoamiCalls;
+        await page.evaluate('window.dispatchEvent(new Event("focus")); window.whoami');
+        expect(whoamiCalls).toBeGreaterThan(before);
+      };
+      await refocus();
       // Unchanged account_whoami payload must not churn the user object reference or re-run share preview.
       expect(await page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("1");
       expect(previewCalls).toBe(1);
@@ -1801,9 +1938,7 @@ void initLanguage().then(() => {
 
       // Even a genuine user profile change (display name updated) must still keep the user's draft intact.
       currentUserName = "Alice Renamed";
-      const whoamiBeforeRenameFocus = whoamiCalls;
-      await page.evaluate(`window.dispatchEvent(new Event("focus"))`);
-      await expect.poll(() => whoamiCalls).toBeGreaterThan(whoamiBeforeRenameFocus);
+      await refocus();
       await expect.poll(() => page.getAttribute('[data-testid="user-ref-count"]', "data-count")).toBe("2");
       expect(previewCalls).toBe(1);
       expect(await nameInput.inputValue()).toBe("Fly v2");
@@ -2040,14 +2175,22 @@ import { ToastProvider } from ${JSON.stringify(uiPath)};
 import { projectClient } from ${JSON.stringify(enginePath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
 
+const pluginClient = projectClient("/tmp/strict-plugin");
+window.modelSignals = [];
+const modelClient = {
+  run(name, input, options) {
+    window.modelSignals.push(options.signal);
+    return pluginClient.run(name, input, options);
+  },
+};
+
 function StrictProbe() {
   const [mountCount, setMountCount] = useState(0);
   const [skillActive, setSkillActive] = useState(true);
-  const pluginClient = projectClient("/tmp/strict-plugin");
   const skillClient = projectClient("/tmp/strict-skill");
   const pluginState = useProjectPlugin(pluginClient, "/tmp/strict-plugin", "demo-plugin");
   const skillState = useProjectSkill(skillClient, "/tmp/strict-skill", skillActive);
-  const { models, load } = useAgentModels(pluginClient);
+  const { models, load } = useAgentModels(modelClient);
 
   useEffect(() => {
     setMountCount((n) => n + 1);
@@ -2137,7 +2280,6 @@ void initLanguage().then(() => {
     let pluginCalls = 0;
     let skillCalls = 0;
     let deviceCalls = 0;
-    let chatModelsCalls = 0;
     let releaseFirstFiles!: () => void;
     const firstFilesGate = new Promise<void>((resolve) => (releaseFirstFiles = resolve));
     let releaseSlowSkill!: () => void;
@@ -2247,7 +2389,6 @@ void initLanguage().then(() => {
           });
         }
         if (entryName === "chat_models") {
-          chatModelsCalls++;
           return ok({ models: [{ id: "gpt-5", title: "GPT-5", default: true }] });
         }
         if (entryName === "playtest_list") return ok({ playtests: [] });
@@ -2319,8 +2460,9 @@ void initLanguage().then(() => {
       await page.waitForTimeout(50);
       expect(await page.getByTestId("probe-skill").textContent()).toBe("null");
 
-      // `useAgentModels` recovers cleanly when StrictMode cleanup aborts the initial request on mount.
-      await expect.poll(() => chatModelsCalls).toBeGreaterThanOrEqual(2);
+      // StrictMode aborts the first load before it necessarily reaches Playwright's route.
+      // Observe both attempts at the client and verify that the replay renders its response.
+      expect(await page.evaluate("modelSignals.map(signal => signal.aborted)")).toEqual([true, false]);
       await expect.poll(() => page.getByTestId("probe-models").textContent()).toBe("gpt-5");
       expect(pageErrors).toEqual([]);
     } finally {
@@ -2342,6 +2484,10 @@ test("en and zh-CN locale trees have exact key parity including errorBoundary st
     expect(enLocale.errorBoundary[key].length).toBeGreaterThan(0);
     expect(zhCNLocale.errorBoundary[key].length).toBeGreaterThan(0);
   }
+  expect(enLocale.canvas.format).toBe("Format");
+  expect(enLocale.canvas.voice).toBe("Voice");
+  expect(zhCNLocale.canvas.format).toBe("格式");
+  expect(zhCNLocale.canvas.voice).toBe("音色");
 });
 
 test("generation steps fold only waits for known jobs and keep the error and command available", () => {
@@ -2943,6 +3089,80 @@ test("canvas remembered generation settings keep per-kind choices and filter inc
       imageModels[1]!.settings,
     ),
   ).toEqual({ seed: 42.5, aspectRatio: "1:1" });
+
+  // Optional choice settings (not required and no default, e.g. optional audio voice) clear to `null` on deselection and drop from memory,
+  // while required or defaulted choice settings (e.g. required speech voice, audio format) stay selected.
+  const audioModels: ModelSchemaLike[] = [
+    {
+      provider: "ohmygame",
+      id: "seed-audio",
+      default: true,
+      settings: {
+        format: { enum: ["mp3", "wav"], default: "mp3" },
+        voice: { enum: ["Pat", "Sam"], required: false },
+      },
+    },
+    {
+      provider: "ohmygame",
+      id: "speak",
+      settings: {
+        format: { enum: ["mp3", "wav"], default: "mp3" },
+        voice: { enum: ["Pat", "Sam"], required: true },
+      },
+    },
+  ];
+  const audioSettings = audioModels[0]!.settings;
+  const speakSettings = audioModels[1]!.settings;
+  const formatShape = shapeOf(audioSettings.format!) as { choices: { value: string | number; label: string }[] };
+  const voiceShape = shapeOf(audioSettings.voice!) as { choices: { value: string | number; label: string }[] };
+
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, undefined, ["Pat"])).toBe("Pat");
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, "Pat", ["Pat", "Sam"])).toBe("Sam");
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, "Sam", [])).toBeNull();
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, ["Pat"])).toBe("Pat");
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, "Pat", ["Pat", "Sam"])).toBe("Sam");
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, "Sam", [])).toBeUndefined();
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
+  expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "mp3", [])).toBeUndefined();
+  expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "wav", [])).toBeUndefined();
+
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+    params: { format: "wav", voice: "Pat" },
+  });
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: null } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+    params: { format: "wav" },
+  });
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { voice: null } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+  });
+
+  // Optimistic edit clears `params.voice` via RFC 7396 null patch while keeping sibling params.
+  const audioBoard: CanvasBoardData = {
+    boards: [{ id: "b1", name: "Main" }],
+    board: {
+      id: "b1",
+      name: "Main",
+      nodes: [
+        { id: "sfx", type: "audio", position: { x: 0, y: 0 }, data: { prompt: "bell", model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } } },
+      ],
+      edges: [],
+    },
+    assets: {},
+    runs: {},
+    versions: {},
+    documents: {},
+    tables: {},
+    files: {},
+    issues: [],
+  };
+  const clearedAudio = applyOptimisticEdits(audioBoard, [{ op: "update", id: "sfx", data: { params: { voice: null } } }])!;
+  expect(clearedAudio.board!.nodes[0]!.data.params).toEqual({ format: "wav" });
 });
 
 test("cloneNodeForDuplicate preserves authored fields while stripping transient runtime fields and external node links (#230)", () => {
@@ -3003,6 +3223,15 @@ test("cloneNodeForDuplicate preserves authored fields while stripping transient 
   // Deep-cloned: mutating the copy never mutates the original node.
   (cloned.data.params as Record<string, unknown>).resolution = "4K";
   expect((imageNode.data.params as Record<string, unknown>).resolution).toBe("2K");
+
+  // Cleared default params (partial or empty `params` object) stay explicit on the `add` payload instead of being dropped.
+  const clearedImage: CanvasNode = {
+    id: "image-cleared",
+    type: "image",
+    position: { x: 0, y: 0 },
+    data: { prompt: "minimal", params: {} },
+  };
+  expect(cloneNodeForDuplicate(clearedImage, { x: 40, y: 40 }).data.params).toEqual({});
 
   // Multi-node remap preserves internal wires between duplicated siblings while still stripping external ones.
   const remapped = cloneNodeForDuplicate(imageNode, { x: 300, y: 400 }, {
@@ -3406,9 +3635,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }>("../apps/web/src/markdown.tsx");
     const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
     const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
-    const { publisherHandle, skillRepoLink } = await loadTsx<{
+    const { isMotionVideo, MarketCover, publisherHandle, skillRepoLink, SkillThumb } = await loadTsx<{
+      isMotionVideo: (url: string) => boolean;
+      MarketCover: (props: { cover?: string; motion?: string; large?: boolean }) => unknown;
       publisherHandle: (publisher: string) => string;
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
+      SkillThumb: (props: { cover?: string; motion?: string; categories?: readonly string[]; variant?: "wide" | "square" }) => unknown;
     }>("../apps/web/src/pages/skill-discover.tsx");
     const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
@@ -3486,6 +3718,21 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(skillRepoLink("https://github.com/octo/hit-feel/")).toEqual({ href: "https://github.com/octo/hit-feel", label: "octo/hit-feel" });
     expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
     expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
+
+    // Skill cover/motion helpers classify query-string video URLs and keep static cover mounted under motion overlay.
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.mp4?v=2")).toBe(true);
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.WEBM#t=0.5")).toBe(true);
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.gif?v=2")).toBe(false);
+    const thumbHtml = renderToStaticMarkup(
+      createElement(SkillThumb, { cover: "https://skills.ohmygame.ai/c.png", motion: "https://skills.ohmygame.ai/m.mp4?v=1", variant: "wide" }),
+    );
+    expect(thumbHtml).toContain('src="https://skills.ohmygame.ai/c.png"');
+    expect(thumbHtml).toContain('<video class="skills-market-motion" src="https://skills.ohmygame.ai/m.mp4?v=1"');
+    const coverHtml = renderToStaticMarkup(
+      createElement(MarketCover, { cover: "https://skills.ohmygame.ai/c.png", motion: "https://skills.ohmygame.ai/m.webp?v=3" }),
+    );
+    expect(coverHtml).toContain('src="https://skills.ohmygame.ai/c.png"');
+    expect(coverHtml).toContain('<img class="skills-market-motion" src="https://skills.ohmygame.ai/m.webp?v=3"');
 
     // Plugin search matches id, name, title/displayName, description, repository, source, and categories.
     const plugin = {
@@ -3902,13 +4149,16 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
 
     // 3D frame scheduler: synchronous re-entrant wake() inside onFrame (e.g. OrbitControls "change") must never
     // double-schedule rAF callbacks; delta clamps at 0.1s; pause and dispose cancel pending frames.
-    const { createFrameScheduler } = await loadTsx<{
+    const { createFrameScheduler, parseModel } = await loadTsx<{
       createFrameScheduler: (options: {
         onFrame(deltaSeconds: number): boolean;
         requestFrame?: (cb: (now: number) => void) => number;
         cancelFrame?: (id: number) => void;
         now?: () => number;
       }) => { wake(): void; setPaused(paused: boolean): void; dispose(): void };
+      parseModel: (bytes: ArrayBuffer, folder: string, resolve: (relative: string) => string) => Promise<{
+        scene: { traverse(fn: (obj: { isMesh?: boolean; geometry?: { attributes?: { position?: { count: number } }; index?: { array: ArrayLike<number> } } }) => void): void };
+      }>;
     }>("../apps/web/src/pages/model-scene.ts");
     let nextRafId = 1;
     let clockMs = 1000;
@@ -3967,6 +4217,76 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     scheduler.dispose();
     scheduler.wake();
     expect(pendingRafs.size).toBe(0);
+
+    // 3D model parser decodes EXT_meshopt_compression GLB buffers (e.g. gltfpack / Tripo Studio exports).
+    const meshoptPositions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const meshoptIndices = new Uint8Array(18); // meshopt TRIANGLES v1: 0xe1 header, 0xf0 fresh triangle [0,1,2], 16-byte tail
+    meshoptIndices[0] = 0xe1;
+    meshoptIndices[1] = 0xf0;
+    const binLen = (meshoptPositions.byteLength + meshoptIndices.byteLength + 3) & ~3;
+    const binChunk = new Uint8Array(binLen);
+    binChunk.set(new Uint8Array(meshoptPositions.buffer), 0);
+    binChunk.set(meshoptIndices, meshoptPositions.byteLength);
+    const gltfJson = Buffer.from(
+      JSON.stringify({
+        asset: { version: "2.0" },
+        extensionsUsed: ["EXT_meshopt_compression"],
+        extensionsRequired: ["EXT_meshopt_compression"],
+        scene: 0,
+        scenes: [{ nodes: [0] }],
+        nodes: [{ mesh: 0 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+        buffers: [{ byteLength: binLen }, { byteLength: 6, extensions: { EXT_meshopt_compression: { fallback: true } } }],
+        bufferViews: [
+          { buffer: 0, byteOffset: 0, byteLength: meshoptPositions.byteLength },
+          {
+            buffer: 1,
+            byteOffset: 0,
+            byteLength: 6,
+            extensions: {
+              EXT_meshopt_compression: {
+                buffer: 0,
+                byteOffset: meshoptPositions.byteLength,
+                byteLength: meshoptIndices.byteLength,
+                byteStride: 2,
+                count: 3,
+                mode: "TRIANGLES",
+              },
+            },
+          },
+        ],
+        accessors: [
+          { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [1, 1, 0] },
+          { bufferView: 1, componentType: 5123, count: 3, type: "SCALAR" },
+        ],
+      }),
+    );
+    const jsonPad = (gltfJson.byteLength + 3) & ~3;
+    const glb = new ArrayBuffer(12 + 8 + jsonPad + 8 + binLen);
+    const glbView = new DataView(glb);
+    const glbBytes = new Uint8Array(glb);
+    glbView.setUint32(0, 0x46546c67, true); // "glTF"
+    glbView.setUint32(4, 2, true);
+    glbView.setUint32(8, glb.byteLength, true);
+    glbView.setUint32(12, jsonPad, true);
+    glbView.setUint32(16, 0x4e4f534a, true); // "JSON"
+    glbBytes.set(gltfJson, 20);
+    glbBytes.fill(0x20, 20 + gltfJson.byteLength, 20 + jsonPad);
+    const binHeader = 20 + jsonPad;
+    glbView.setUint32(binHeader, binLen, true);
+    glbView.setUint32(binHeader + 4, 0x004e4942, true); // "BIN\0"
+    glbBytes.set(binChunk, binHeader + 8);
+    const parsedMeshopt = await parseModel(glb, "", (relative) => relative);
+    const decodedMeshes: { vertices: number; indices: number[] }[] = [];
+    parsedMeshopt.scene.traverse((obj) => {
+      if (obj.isMesh) {
+        decodedMeshes.push({
+          vertices: obj.geometry?.attributes?.position?.count ?? 0,
+          indices: obj.geometry?.index ? Array.from(obj.geometry.index.array) : [],
+        });
+      }
+    });
+    expect(decodedMeshes).toEqual([{ vertices: 3, indices: [0, 1, 2] }]);
 
     // 3D still cache keys are theme-independent and canonicalize ?v= across Assets, Canvas, and Chat callers.
     const { stillCacheKey } = await loadTsx<{
@@ -4074,7 +4394,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       Rocket: unknown;
       ShieldCheck: unknown;
     }>("../apps/web/src/icons.ts");
-    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut } = await loadTsx<{
+    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut, splitRecommendedLabel } = await loadTsx<{
       parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
         category: string;
         status?: number;
@@ -4089,6 +4409,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         next: ReadonlyMap<string, string> | undefined,
       ) => boolean;
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
+      splitRecommendedLabel: (raw: string) => { label: string; badge?: string };
     }>("../apps/web/src/pages/chat-thread.tsx");
     const { scrollAffects } = await loadTsx<{
       scrollAffects: (target: EventTarget | null, element: Element | null) => boolean;
@@ -4376,6 +4697,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(shouldHandleCardShortcut(makeKey({ target: body }), mainCard as unknown as HTMLElement)).toBe(false);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
+
+    // splitRecommendedLabel extracts trailing recommendation markers for badges while keeping bare markers intact.
+    expect(splitRecommendedLabel("Interactive demo (Recommended)")).toEqual({ label: "Interactive demo", badge: "Recommended" });
+    expect(splitRecommendedLabel("交互式首屏（推荐）")).toEqual({ label: "交互式首屏", badge: "推荐" });
+    expect(splitRecommendedLabel("标准模式 (推荐)")).toEqual({ label: "标准模式", badge: "推荐" });
+    expect(splitRecommendedLabel("(Recommended)")).toEqual({ label: "(Recommended)" });
+    expect(splitRecommendedLabel("Plain option")).toEqual({ label: "Plain option" });
 
     // scrollAffects only triggers for strict ancestors (or window/document), ignoring sibling transcript scrollers and self.
     const transcriptScroller = mainPane.append(new FakeEl("div", fakeDoc, { classes: ["agent-body"] }));

@@ -14,6 +14,7 @@ import { Secret } from "../core/secrets.ts";
 import { fetchErrorReason, netFetch } from "../core/network.ts";
 import { redactSecrets } from "../core/redact.ts";
 import { mayOpenBrowser } from "../core/web.ts";
+import { parseRetryAfterMs } from "../gateway/errors.ts";
 
 export const CALLBACK_PATH = "/auth/callback/";
 /** Refreshed when less than this is left, so a call never starts with a token about to lapse. */
@@ -82,7 +83,7 @@ interface Stored {
   /** Unix seconds. */
   expiresAt: number;
   user: AccountUser;
-  /** Unix milliseconds when `/api/profile` last succeeded. */
+  /** Unix milliseconds when `GET /api/v1/me` last succeeded. */
   profileSyncedAt?: number;
 }
 
@@ -112,15 +113,30 @@ export async function fetchWithTokenRetry(
   send: (token: string) => Promise<Response>,
   options?: { signal?: AbortSignal | undefined; retry?: boolean },
 ): Promise<Response> {
+  const expectedUserId = account.user()?.id;
+  if (!expectedUserId) {
+    throw new EngineError("auth_required", "Not signed in.", { next: "omg account login" });
+  }
   const token = await account.accessToken(options?.signal);
+  if (account.user()?.id !== expectedUserId) {
+    throw new EngineError("auth_required", "Your OhMyGame account session changed. Sign in again.", { next: "omg account login" });
+  }
   const response = await send(token);
   if (response.status !== 401 || options?.retry === false) return response;
+  if (account.user()?.id !== expectedUserId) {
+    await response.body?.cancel().catch(() => {});
+    throw new EngineError("auth_required", "Your OhMyGame account session changed. Sign in again.", { next: "omg account login" });
+  }
   let refreshed: string;
   try {
     refreshed = await account.accessToken(options?.signal, { refresh: true, failedToken: token });
   } catch (cause) {
     if (cause instanceof EngineError && (cause.code === "auth_required" || cause.code === "cancelled")) throw cause;
     return response;
+  }
+  if (account.user()?.id !== expectedUserId) {
+    await response.body?.cancel().catch(() => {});
+    throw new EngineError("auth_required", "Your OhMyGame account session changed. Sign in again.", { next: "omg account login" });
   }
   await response.body?.cancel().catch(() => {});
   return send(refreshed);
@@ -342,7 +358,7 @@ export class Account implements AccountAccess {
     }
   }
 
-  /** Best-effort fetch of the Cloud profile (`GET /api/profile`) so Cloud display name and avatar stay in sync. */
+  /** Best-effort fetch of the Cloud profile (`GET /api/v1/me`) so Cloud display name and avatar stay in sync. */
   async syncProfile(signal?: AbortSignal, options?: { force?: boolean }): Promise<AccountUser | undefined> {
     const current = this.#stored;
     if (!current || !this.user()) return undefined;
@@ -355,14 +371,14 @@ export class Account implements AccountAccess {
       const timeout = AbortSignal.timeout(4000);
       const response = await fetchWithTokenRetry(
         this,
-        (token) => this.#fetch(`${cloudUrl}/api/profile`, { headers: { authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }),
+        (token) => this.#fetch(`${cloudUrl}/api/v1/me`, { headers: { authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout }),
         { signal },
       );
       if (!response.ok || signal?.aborted) return this.user();
-      const body = (await response.json().catch(() => undefined)) as { data?: { displayName?: unknown; avatarUrl?: unknown } } | undefined;
+      const body = (await response.json().catch(() => undefined)) as { data?: { display_name?: unknown; avatar_url?: unknown } } | undefined;
       if (!body?.data || signal?.aborted || this.#closed) return this.user();
-      const cloudName = typeof body.data.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : undefined;
-      const cloudAvatar = safeAvatar(body.data.avatarUrl);
+      const cloudName = typeof body.data.display_name === "string" && body.data.display_name.trim() ? body.data.display_name.trim() : undefined;
+      const cloudAvatar = safeAvatar(body.data.avatar_url);
       const latest = this.#stored;
       if (!latest || latest.user.id !== current.user.id) return this.user();
       const nextUser: AccountUser = { ...latest.user, ...(cloudName ? { name: cloudName } : {}), ...(cloudAvatar ? { avatarUrl: cloudAvatar } : {}) };
@@ -401,7 +417,9 @@ export class Account implements AccountAccess {
     }
     if (!response.ok) {
       const said = [parsed.error_description, parsed.msg, parsed.message, parsed.error].find((value) => typeof value === "string") as string | undefined;
-      throw new AuthServiceError(response.status, said ?? `HTTP ${response.status}`, parseRetryAfterMs(response.headers.get("retry-after")));
+      const rawRetryAfter = parseRetryAfterMs(response.headers.get("retry-after"));
+      const retryAfterMs = rawRetryAfter !== undefined && rawRetryAfter > 0 ? Math.min(rawRetryAfter, MAX_RETRY_AFTER_MS) : undefined;
+      throw new AuthServiceError(response.status, said ?? `HTTP ${response.status}`, retryAfterMs);
     }
     return parsed as AuthSession;
   }
@@ -507,7 +525,7 @@ export class Account implements AccountAccess {
   /** Called when the signed-in account or its profile changes (sign-in, sign-out, switch, rename, profile sync). */
   readonly onChange: ((change: AccountChange) => void)[] = [];
 
-  /** Changes the account's display name on OhMyGame's cloud (`PATCH /api/profile`) and updates the local session. */
+  /** Changes the account's display name on OhMyGame's cloud (`PATCH /api/v1/me/profile`) and updates the local session. */
   async rename(rawName: string, signal?: AbortSignal): Promise<AccountUser> {
     const displayName = normalizeAccountName(rawName);
     const problem = accountNameProblem(displayName);
@@ -523,10 +541,10 @@ export class Account implements AccountAccess {
     let usedToken: string | undefined;
     const send = (token: string) => {
       usedToken = token;
-      return this.#fetch(`${cloudUrl}/api/profile`, {
+      return this.#fetch(`${cloudUrl}/api/v1/me/profile`, {
         method: "PATCH",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ displayName }),
+        body: JSON.stringify({ display_name: displayName }),
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
       });
     };
@@ -540,7 +558,7 @@ export class Account implements AccountAccess {
     }
     const ownerId = initiatingId ?? this.user()?.id;
     const body = (await response.json().catch(() => undefined)) as
-      | { data?: { displayName?: unknown; avatarUrl?: unknown }; error?: { code?: string; message?: string } | string; message?: unknown }
+      | { data?: { display_name?: unknown; avatar_url?: unknown }; error?: { code?: string; message?: string } | string; message?: unknown }
       | undefined;
     if (!response.ok) {
       const err = typeof body?.error === "string" ? { code: body.error } : body?.error;
@@ -556,8 +574,8 @@ export class Account implements AccountAccess {
     if (!current || !ownerId || current.user.id !== ownerId) {
       throw new EngineError("conflict", "The signed-in account changed before the rename finished.");
     }
-    const savedName = typeof body?.data?.displayName === "string" && body.data.displayName.trim() ? body.data.displayName.trim() : displayName;
-    const savedAvatar = safeAvatar(body?.data?.avatarUrl);
+    const savedName = typeof body?.data?.display_name === "string" && body.data.display_name.trim() ? body.data.display_name.trim() : displayName;
+    const savedAvatar = safeAvatar(body?.data?.avatar_url);
     const nextUser: AccountUser = { ...current.user, name: savedName, ...(savedAvatar ? { avatarUrl: savedAvatar } : {}) };
     this.#write({ ...current, user: nextUser, profileSyncedAt: Date.now() });
     return nextUser;
@@ -607,20 +625,6 @@ class AuthServiceError extends Error {
     this.status = status;
     this.retryAfterMs = retryAfterMs;
   }
-}
-
-function parseRetryAfterMs(header: string | null): number | undefined {
-  if (!header) return undefined;
-  const trimmed = header.trim();
-  if (!trimmed) return undefined;
-  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-    const seconds = Number(trimmed);
-    return Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.ceil(seconds * 1000), MAX_RETRY_AFTER_MS) : undefined;
-  }
-  const when = Date.parse(trimmed);
-  if (!Number.isFinite(when)) return undefined;
-  const delayMs = when - Date.now();
-  return delayMs > 0 ? Math.min(delayMs, MAX_RETRY_AFTER_MS) : undefined;
 }
 
 function toEngineError(cause: unknown): EngineError {

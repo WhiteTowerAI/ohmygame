@@ -1,0 +1,10 @@
+{
+  "title": {
+    "en": "Galgame",
+    "zh-CN": "Galgame"
+  },
+  "description": {
+    "en": "Lightweight visual novel starter with 2 Live2D characters, day/dusk/night shrine & home scenes, bilingual dialogue, branching choices and 2 endings.",
+    "zh-CN": "轻量视觉小说起始模板：内置 2 位 Live2D 动态角色、昼/夕/夜三时段场景、中日双语对白、分支选择与双结局，可随时从预设库或个人库添加更多角色。"
+  }
+}

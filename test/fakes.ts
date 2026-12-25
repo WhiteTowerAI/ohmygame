@@ -6,6 +6,7 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { AccountBilling, AccountPlan, AccountQuotas, FreeTierInfo, RelayModel } from "../packages/protocol/src/index.ts";
 import { agentSetting } from "../packages/engine/src/chat/acp.ts";
 import { writeZip } from "../packages/engine/src/share/pack.ts";
 import { TAR } from "../packages/engine/src/core/process.ts";
@@ -159,88 +160,242 @@ export interface FakeCloud {
   /** Set: listing is refused with this message, as the cloud may refuse a game. */
   refuseListing?: string;
   /**
-   * The model relay (New API) at `${url}/relay/v1`, with the key `POST /api/credential` gives out now (change it to
-   * have the relay refuse the one given before), how many keys were given, whether the account's subscription is
-   * exhausted (`broke`) or refused (`deny`), optional model list override, and every request the relay took.
+   * The model relay (New API) at `${url}/relay`, with the key `POST /api/v1/me/relay-credentials` gives out now
+   * (change it to have the relay refuse the one given before), how many keys were given, denial mode, optional
+   * model list override, and every request the relay took.
    */
   relay: {
     key: string;
     credentials: number;
     broke: boolean;
-    deny?: "subscription_required" | "subscription_model_unavailable" | "insufficient_user_quota";
-    models?: typeof RELAY_MODELS;
-    seen: { method: string; path: string; key?: string; body?: Record<string, any> }[];
+    deny?:
+      | "subscription_required"
+      | "subscription_model_unavailable"
+      | "insufficient_user_quota"
+      | "model_not_found"
+      | "model_temporarily_unavailable"
+      | "rate_limited"
+      | "account_suspended"
+      | "credential_expired";
+    audio?: { type: string; bytes: Buffer };
+    loseVideoAnswer?: boolean;
+    models?: RelayModel[];
+    catalogRevision: string;
+    healthRevision: string;
+    entitlementRevision: number;
+    catalogReads: number;
+    catalog304s: number;
+    seen: { method: string; path: string; key?: string; search?: string; headers?: IncomingHttpHeaders; body?: Record<string, any> }[];
     model?: string;
   };
-  /** The account dashboard origin returned by `/api/credential` and `/api/billing/subscription`. */
+  /** The account dashboard origin returned by `/api/v1/me/relay-credentials` and `/api/v1/me/billing`. */
   dashboardUrl: string;
-  /** Number of upstream `GET /api/billing/subscription` hits served. */
-  subscriptionReads: number;
-  /** Number of upstream `POST /api/billing/reconcile` hits served. */
+  /** Number of upstream `GET /api/v1/me/billing` hits served. */
+  billingReads: number;
+  /** Number of upstream `GET /api/v1/me/quotas` hits served. */
+  quotaReads: number;
+  /** Number of upstream `POST /api/v1/billing/reconcile` hits served. */
   reconcileCalls: number;
-  /** Optional override to simulate an older cloud without `POST /api/billing/reconcile`. */
-  reconcileUnsupported?: boolean;
-  /** Optional error returned by `POST /api/billing/checkout` (for testing structured 409/400 reasons). */
-  checkoutError?: { status: number; error: string; message: string };
-  /** Optional delay in ms on `GET /api/billing/subscription`, for testing in-flight deduplication. */
-  subscriptionDelayMs: number;
-  /** The account's subscription state as `GET /api/billing/subscription` reports it. */
-  subscription: {
-    account_status: "active" | "unavailable";
-    currency: string;
-    current: {
-      plan_key: string;
-      plan_name: string;
-      price?: number;
-      duration_unit?: string;
-      duration_value?: number;
-      status: string;
-      renews_at?: string;
-      cancel_at_period_end: boolean;
-      managed_by: "stripe" | "admin";
-    } | null;
-    payment_issue?: { status: "past_due" | "unpaid" | "incomplete"; plan_key: string; plan_name: string } | null;
-    activation?: { plan_key: string; plan_name: string; since?: string } | null;
-    quota: { total: number; used: number; resets_at?: string } | null;
+  /** Last `session_id` sent to `POST /api/v1/billing/reconcile`, if any. */
+  lastReconcileSessionId?: string;
+  /** Optional error returned by `POST /api/v1/billing/checkout` (for testing structured 409/400 reasons). */
+  checkoutError?: { status: number; code: string; message: string };
+  /** Optional delay in ms on `GET /api/v1/me/billing`, for testing in-flight deduplication. */
+  billingDelayMs: number;
+  /** Account billing state as `GET /api/v1/me/billing` reports it. */
+  billing: AccountBilling;
+  /** Account quota buckets as `GET /api/v1/me/quotas` reports them. */
+  quotas: AccountQuotas;
+  /** Available subscription plans as `GET /api/v1/plans` reports them. */
+  plans: AccountPlan[];
+  /** Free tier info as `GET /api/v1/plans` reports it. */
+  freeTier: FreeTierInfo;
+  /** Cloud 3D jobs state (`/api/v1/cloud/jobs`). */
+  cloudJobs: {
+    created: {
+      id: string;
+      provider: string;
+      modelId: string;
+      idempotencyKey: string;
+      prompt?: string;
+      images: { mediaType: string; data: string }[];
+      targetPolycount?: number;
+      texture?: boolean;
+      pbr?: boolean;
+    }[];
+    statusById: Map<string, "queued" | "running" | "succeeded" | "failed" | "submission_unknown">;
+    messageById: Map<string, string>;
+    nextStatus?: "queued" | "running" | "succeeded" | "failed" | "submission_unknown";
+    /** Drops the connection on the next submission, after the job was made. */
+    loseAnswer?: boolean;
+    nextMessage?: string;
+    glbBytes: Buffer;
   };
-  /** Available subscription plans as `GET /api/billing/plans` reports them. */
-  plans: {
-    key: string;
-    name: string;
-    description: string;
-    price: number;
-    currency: string;
-    duration_unit?: string;
-    duration_value?: number;
-    quota?: number;
-    models?: { id: string; multiplier: number }[];
-    available: boolean;
-  }[];
-  /** The account's usage as `GET /api/usage` reports it: last 30 days' requests, newest first. */
+  /** The account's usage as `GET /api/v1/me/usage` reports it: last 30 days' requests, newest first. */
   usage: { logs: { model: string; in: number; out: number; amount: number; at: string; keyName?: string }[] };
   close(): Promise<void>;
 }
 
-/** The relay's models: one for each format, and one that draws. */
-export const RELAY_MODELS: { id: string; owned_by?: string; supported_endpoint_types?: string[] }[] = [
-  { id: "gpt-5.1", owned_by: "openai", supported_endpoint_types: ["openai", "openai-response"] },
-  { id: "claude-sonnet-4-5", owned_by: "anthropic", supported_endpoint_types: ["anthropic", "openai"] },
-  { id: "gpt-image-1", owned_by: "openai", supported_endpoint_types: ["image-generation"] },
+export const VOXA_MODEL: RelayModel = {
+  id: "cloud-voxa3d/textured",
+  name: "Voxa3D Textured",
+  vendor: "Voxa3D",
+  tags: ["3d", "free-daily"],
+  modalities: { input: ["text", "image"], output: ["3d"] },
+  endpoints: ["cloud_3d"],
+  capabilities: { max_reference_images: 1 },
+  billing_type: "free_daily_credits",
+  routable: true,
+  health: "operational",
+  entitled: true,
+  active_multiplier: 0,
+  upgrade_plans: [],
+};
+
+/** The default relay models matching the pinned `/api/v1/me/catalog` contract. */
+export const RELAY_MODELS: RelayModel[] = [
+  {
+    id: "gpt-5.1",
+    name: "GPT-5.1",
+    vendor: "OpenAI",
+    tags: [],
+    modalities: { input: ["text", "image"], output: ["text"] },
+    endpoints: ["openai", "openai-response"],
+    capabilities: { context_length: 400_000, max_output_tokens: 65_536, vision: true, tools: true, reasoning: true },
+    billing_type: "plan_quota",
+    routable: true,
+    health: "operational",
+    entitled: true,
+    active_multiplier: 1,
+    upgrade_plans: [],
+  },
+  {
+    id: "claude-sonnet-4-5",
+    name: "Claude Sonnet 4.5",
+    vendor: "Anthropic",
+    tags: [],
+    modalities: { input: ["text", "image"], output: ["text"] },
+    endpoints: ["anthropic", "openai"],
+    capabilities: { context_length: 200_000, max_output_tokens: 64_000, vision: true, tools: true, reasoning: true },
+    billing_type: "plan_quota",
+    routable: true,
+    health: "operational",
+    entitled: true,
+    active_multiplier: 1.5,
+    upgrade_plans: [],
+  },
+  {
+    id: "gpt-image-1",
+    name: "GPT Image 1",
+    vendor: "OpenAI",
+    tags: [],
+    modalities: { input: ["text", "image"], output: ["image"] },
+    endpoints: ["image-generation"],
+    capabilities: { aspect_ratios: ["1:1", "3:2", "2:3"], max_reference_images: 8 },
+    billing_type: "plan_quota",
+    routable: true,
+    health: "operational",
+    entitled: true,
+    active_multiplier: 1,
+    upgrade_plans: [],
+  },
 ];
 
-/** New API's answers, in the three formats it speaks; streamed as each format streams, a few words at a time. */
+export const AUDIO_MODEL: RelayModel = {
+  ...RELAY_MODELS[0]!,
+  id: "seed-audio",
+  name: "Seed Audio",
+  modalities: { input: ["text"], output: ["audio"] },
+  endpoints: ["audio-generation"],
+  capabilities: { formats: ["wav"], voices: [], voice_required: false },
+  pricing: { billing_mode: "audio_duration", per_minute_usd: 0.1 },
+};
+
+// One silent 16-bit sample at 8 kHz.
+export const WAV = Buffer.from("524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000", "hex");
+
+/** New API's answers across `/relay/v1/*` and `/relay/v1beta/*`; streamed a few words at a time. */
 function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: ServerResponse, url: URL, sent: Record<string, any> | undefined): void {
-  const json = reply(response);
+  const json = (status: number, value: unknown, extraHeaders: Record<string, string> = {}) => {
+    response.writeHead(status, { "content-type": "application/json", ...extraHeaders });
+    response.end(JSON.stringify(value));
+  };
   const key = /^Bearer (.+)$/.exec(request.headers.authorization ?? "")?.[1];
-  const rest = url.pathname.slice("/relay/v1".length);
-  fake.relay.seen.push({ method: request.method!, path: rest, ...(key ? { key } : {}), ...(sent ? { body: sent } : {}) });
-  if (key !== fake.relay.key) return json(401, { error: { message: "Invalid token", type: "new_api_error" } });
-  if (request.method === "GET" && rest === "/models") return json(200, { object: "list", data: fake.relay.models ?? RELAY_MODELS });
+  const isV1Beta = url.pathname.startsWith("/relay/v1beta/");
+  const rest = isV1Beta ? url.pathname.slice("/relay/v1beta".length) : url.pathname.slice("/relay/v1".length);
+  fake.relay.seen.push({
+    method: request.method!,
+    path: isV1Beta ? `/v1beta${rest}` : rest,
+    ...(key ? { key } : {}),
+    ...(url.search ? { search: url.search } : {}),
+    headers: request.headers,
+    ...(sent ? { body: sent } : {}),
+  });
+  if (key !== fake.relay.key) {
+    return json(401, { error: { message: "Invalid token", type: "new_api_error", code: "authentication_required" } }, { "x-omg-error-code": "authentication_required", "x-omg-request-id": "req-auth-1" });
+  }
+  if (fake.relay.deny === "credential_expired") {
+    return json(401, { error: { message: "Relay credential expired", type: "authentication_error", code: "credential_expired" } }, { "x-omg-error-code": "credential_expired", "x-omg-request-id": "req-exp-1" });
+  }
+  if (isV1Beta && request.method === "GET" && rest === "/models") {
+    return json(200, { models: (fake.relay.models ?? RELAY_MODELS).map((m) => ({ name: `models/${m.id}` })) });
+  }
+  if (request.method === "GET" && rest === "/models") {
+    return json(200, { object: "list", data: fake.relay.models ?? RELAY_MODELS });
+  }
   const denial = fake.relay.deny ?? (fake.relay.broke ? "insufficient_user_quota" : undefined);
-  if (denial === "subscription_required") return json(403, { error: { message: "An active subscription is required for this key", type: "new_api_error", code: "subscription_required" } });
-  if (denial === "subscription_model_unavailable")
-    return json(403, { error: { message: `Model ${String(sent?.model ?? "unknown")} is not included in your subscription`, type: "new_api_error", code: "subscription_model_unavailable" } });
-  if (denial === "insufficient_user_quota") return json(403, { error: { message: "Subscription quota is insufficient", type: "insufficient_user_quota", code: "insufficient_user_quota" } });
+  if (denial === "subscription_required") {
+    return json(
+      403,
+      { error: { message: "An active subscription is required for this key", type: "permission_error", code: "subscription_required" } },
+      { "x-omg-error-code": "subscription_required", "x-omg-request-id": "req-sub-req" },
+    );
+  }
+  if (denial === "subscription_model_unavailable") {
+    return json(
+      403,
+      { error: { message: `Model ${String(sent?.model ?? "unknown")} is not included in your subscription`, type: "permission_error", code: "subscription_model_unavailable" } },
+      { "x-omg-error-code": "subscription_model_unavailable", "x-omg-request-id": "req-mod-unavail" },
+    );
+  }
+  if (denial === "insufficient_user_quota") {
+    return json(
+      402,
+      { error: { message: "Subscription quota is insufficient", type: "insufficient_user_quota", code: "insufficient_user_quota" } },
+      { "x-omg-error-code": "insufficient_user_quota", "x-omg-request-id": "req-quota-0" },
+    );
+  }
+  if (denial === "model_not_found") {
+    return json(
+      404,
+      { error: { message: `Model ${String(sent?.model ?? "unknown")} not found`, type: "not_found_error", code: "model_not_found" } },
+      { "x-omg-error-code": "model_not_found", "x-omg-request-id": "req-not-found" },
+    );
+  }
+  if (denial === "model_temporarily_unavailable") {
+    return json(
+      503,
+      { error: { message: "Upstream model channel temporarily unavailable", type: "service_unavailable_error", code: "model_temporarily_unavailable" } },
+      { "x-omg-error-code": "model_temporarily_unavailable", "x-omg-request-id": "req-503" },
+    );
+  }
+  if (denial === "rate_limited") {
+    return json(
+      429,
+      { error: { message: "Rate limit exceeded", type: "rate_limit_error", code: "rate_limited" } },
+      { "x-omg-error-code": "rate_limited", "x-omg-request-id": "req-429", "cf-ray": "a6dd1e796d6d1950-LAX", "retry-after": "5" },
+    );
+  }
+  if (denial === "account_suspended") {
+    return json(
+      403,
+      { error: { message: "Account is suspended", type: "permission_error", code: "account_suspended" } },
+      { "x-omg-error-code": "account_suspended", "x-omg-request-id": "req-susp" },
+    );
+  }
+  if (isV1Beta && request.method === "POST" && rest.startsWith("/models/")) {
+    return json(200, { candidates: [{ content: { role: "model", parts: [{ text: "Hello from Gemini relay." }] } }] });
+  }
   const model = String(sent?.model ?? "");
   const words = ["Hello ", "from ", "the ", "relay."];
   const stream = sent?.stream === true;
@@ -284,8 +439,32 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
       event({ type: "response.completed", response: { id: "resp-1", status: "completed", model, output: [item(words.join(""), "completed")], usage } }),
     ]);
   }
+  if (request.method === "POST" && rest === "/audio/speech") {
+    response.writeHead(200, { "content-type": fake.relay.audio?.type ?? "audio/wav" });
+    response.end(fake.relay.audio?.bytes ?? WAV);
+    return;
+  }
   // Pictures: a pixel, as base64.
   if (request.method === "POST" && (rest === "/images/generations" || rest === "/images/edits")) return json(200, { created: 1, data: [{ b64_json: PIXEL }] });
+  // Async videos (`/v1/videos`, `/v1/videos/:id`, `/v1/videos/:id/content`).
+  if (request.method === "POST" && rest === "/videos") {
+    if (fake.relay.loseVideoAnswer) {
+      fake.relay.loseVideoAnswer = false;
+      response.destroy();
+      return;
+    }
+    return json(200, { id: "vid_test_1", status: "queued", poll_after_ms: 50 });
+  }
+  const videoContent = /^\/videos\/([^/]+)\/content$/.exec(rest);
+  if (request.method === "GET" && videoContent) {
+    const mp4 = Buffer.from("ftypmp42testvideo");
+    response.writeHead(200, { "content-type": "video/mp4", "content-length": mp4.length });
+    return void response.end(mp4);
+  }
+  const videoStatus = /^\/videos\/([^/]+)$/.exec(rest);
+  if (request.method === "GET" && videoStatus) {
+    return json(200, { id: videoStatus[1], status: "completed" });
+  }
   if (request.method === "POST" && rest === "/messages") {
     // Whole, as real Claude Code reads them (it checks the usage, and every event of a stream).
     const usage = { input_tokens: 10, output_tokens: words.length, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
@@ -300,7 +479,7 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
       event({ type: "message_stop" }),
     ]);
   }
-  json(404, { error: { message: `Invalid URL (${request.method} ${url.pathname})`, type: "invalid_request_error" } });
+  json(404, { error: { message: `Invalid URL (${request.method} ${url.pathname})`, type: "invalid_request_error", code: "not_found" } });
 }
 
 /**
@@ -327,8 +506,8 @@ export async function fakeCloud(): Promise<FakeCloud> {
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://cloud");
     const received = await body(request);
-    // The relay and its key are the model gateway's (fake.relay); `seen` is the publish API's.
-    if (url.pathname !== "/api/credential" && url.pathname !== "/api/usage" && url.pathname !== "/api/profile" && !url.pathname.startsWith("/api/billing/") && !url.pathname.startsWith("/relay/"))
+    // The relay and `/api/v1/*` routes belong to subscription/gateway; `seen` tracks publish `/v1/*` API calls.
+    if (!url.pathname.startsWith("/api/v1/") && !url.pathname.startsWith("/relay/"))
       fake.seen.push({ method: request.method!, path: url.pathname, ...(request.headers["idempotency-key"] ? { idempotencyKey: String(request.headers["idempotency-key"]) } : {}), ...(request.headers.authorization ? { signedIn: true } : {}) });
     const json = reply(response);
     // The community: anyone may look. FAKE_USER's listed games, newest first, then the others.
@@ -405,71 +584,319 @@ export async function fakeCloud(): Promise<FakeCloud> {
       response.writeHead(200, { "content-type": "image/png", "content-length": bytes.length });
       return void response.end(bytes);
     }
-    if (url.pathname.startsWith("/relay/v1/")) {
+    if (url.pathname.startsWith("/relay/v1/") || url.pathname.startsWith("/relay/v1beta/")) {
       // The Images API's edits come as a form: its fields, and how many pictures.
       const form = (request.headers["content-type"] ?? "").startsWith("multipart/form-data");
       const sent = !received.length ? undefined : form ? { ...Object.fromEntries([...received.toString("latin1").matchAll(/name="(\w+)"\r\n\r\n([^\r]*)/g)].map((field) => [field[1], field[2]])), images: received.toString("latin1").split('name="image[]"').length - 1 } : JSON.parse(received.toString());
       return relayAnswer(fake, request, response, url, sent);
     }
-    // Public subscription plans catalog: anyone may look.
-    if (request.method === "GET" && url.pathname === "/api/billing/plans") return json(200, { data: fake.plans });
-    if (!/^Bearer access-\d+$/.test(request.headers.authorization ?? "")) return json(401, { error: { code: "unauthorized", message: "Sign in again" } });
-    if (request.method === "GET" && url.pathname === "/api/profile") {
-      return json(200, { data: { id: FAKE_USER.id, displayName: profileName } });
+    // Public `/api/v1/plans` and `/api/v1/catalog`: no auth required, ETag supported.
+    if (request.method === "GET" && url.pathname === "/api/v1/plans") {
+      const etag = `W/"${fake.relay.catalogRevision.slice(0, 16)}"`;
+      if (request.headers["if-none-match"] === etag) {
+        response.writeHead(304, { etag, "x-catalog-revision": fake.relay.catalogRevision });
+        return void response.end();
+      }
+      response.writeHead(200, { "content-type": "application/json", etag, "x-catalog-revision": fake.relay.catalogRevision });
+      return void response.end(
+        JSON.stringify({
+          data: {
+            catalog_revision: fake.relay.catalogRevision,
+            currency: "USD",
+            dashboard_url: fake.dashboardUrl,
+            free_tier: fake.freeTier,
+            plans: fake.plans,
+            catalog_warnings: [],
+          },
+        }),
+      );
     }
-    if (request.method === "PATCH" && url.pathname === "/api/profile") {
-      const parsed = JSON.parse(received.toString("utf8") || "{}") as { displayName?: string };
-      const name = (parsed.displayName ?? "").normalize("NFC").replace(/\s+/gu, " ").trim();
-      if (!name || Array.from(name).length > 24) return json(400, { error: "name_invalid", message: "Display name must be 1 to 24 characters." });
-      if (name.toLowerCase().includes("official") || name.toLowerCase().includes("ohmygame")) return json(400, { error: "name_reserved", message: "This display name is reserved." });
-      profileName = name;
-      return json(200, { data: { id: FAKE_USER.id, displayName: name } });
+    if (request.method === "GET" && url.pathname === "/api/v1/catalog") {
+      const etag = `W/"${fake.relay.catalogRevision.slice(0, 16)}-${fake.relay.healthRevision.slice(0, 16)}"`;
+      if (request.headers["if-none-match"] === etag) {
+        response.writeHead(304, { etag, "x-catalog-revision": fake.relay.catalogRevision });
+        return void response.end();
+      }
+      response.writeHead(200, { "content-type": "application/json", etag, "x-catalog-revision": fake.relay.catalogRevision });
+      return void response.end(
+        JSON.stringify({
+          data: {
+            catalog_revision: fake.relay.catalogRevision,
+            health_revision: fake.relay.healthRevision,
+            models: fake.relay.models ?? RELAY_MODELS,
+          },
+        }),
+      );
     }
-    if (request.method === "GET" && url.pathname === "/api/billing/subscription") {
-      fake.subscriptionReads += 1;
-      if (fake.subscriptionDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, fake.subscriptionDelayMs));
-      return json(200, { data: { ...fake.subscription, dashboard_url: fake.dashboardUrl } });
+    if (!/^Bearer access-\d+$/.test(request.headers.authorization ?? "")) {
+      return json(401, { error: { code: "unauthorized", message: "Sign in again" } });
     }
-    if (request.method === "POST" && url.pathname === "/api/billing/reconcile") {
-      fake.reconcileCalls += 1;
-      if (fake.reconcileUnsupported) return json(404, { error: "not_found", message: "Not found" });
-      return json(200, { data: { ...fake.subscription, dashboard_url: fake.dashboardUrl } });
-    }
-    if (request.method === "POST" && url.pathname === "/api/billing/checkout") {
-      if (fake.checkoutError) return json(fake.checkoutError.status, { error: fake.checkoutError.error, message: fake.checkoutError.message });
-      const parsed = JSON.parse(received.toString("utf8") || "{}") as { plan?: string };
-      const plan = fake.plans.find((candidate) => candidate.key === parsed.plan && candidate.available);
-      if (!plan) return json(400, { error: "plan_unavailable", message: "Unknown or unavailable billing plan" });
-      return json(200, { data: { url: `https://checkout.stripe.com/c/pay/cs_test_${plan.key}` } });
-    }
-    if (request.method === "POST" && url.pathname === "/api/billing/portal") {
-      if ((!fake.subscription.current || fake.subscription.current.managed_by === "admin") && !fake.subscription.payment_issue)
-        return json(400, { error: "invalid_request", message: "No Stripe billing account is connected." });
-      return json(200, { data: { url: "https://billing.stripe.com/p/session/bps_test_123" } });
-    }
-    // The account's 30-day usage, 20 requests a page, matching ohmygame-cloud staging (subscription-only, no wallet balance).
-    if (request.method === "GET" && url.pathname === "/api/usage") {
-      const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
-      const pages = Math.max(1, Math.ceil(fake.usage.logs.length / 20));
-      const shown = fake.usage.logs.slice((Math.min(page, pages) - 1) * 20, Math.min(page, pages) * 20);
+    if (request.method === "GET" && url.pathname === "/api/v1/me") {
       return json(200, {
         data: {
-          summary: { total_spend: fake.usage.logs.reduce((sum, log) => sum + log.amount, 0), total_requests: fake.usage.logs.length, currency: "USD", range_days: 30 },
-          logs: shown.map((log, index) => ({ id: index + 1, created_at: log.at, model: log.model, key_name: log.keyName ?? "ohmygame", prompt_tokens: log.in, completion_tokens: log.out, amount: log.amount })),
-          pagination: { page: Math.min(page, pages), total: fake.usage.logs.length, total_pages: pages },
+          id: FAKE_USER.id,
+          email: FAKE_USER.email,
+          display_name: profileName,
+          account_status: fake.billing.account_status,
+          catalog_revision: fake.relay.catalogRevision,
         },
       });
     }
-    // The account's key for the relay, as the cloud trades it (its account routes answer { data }).
-    if (request.method === "POST" && url.pathname === "/api/credential") {
+    if (request.method === "PATCH" && url.pathname === "/api/v1/me/profile") {
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as { display_name?: string };
+      const name = (parsed.display_name ?? "").normalize("NFC").replace(/\s+/gu, " ").trim();
+      if (!name || Array.from(name).length > 24) return json(400, { error: { code: "name_invalid", message: "Display name must be 1 to 24 characters." } });
+      if (name.toLowerCase().includes("official") || name.toLowerCase().includes("ohmygame")) return json(400, { error: { code: "name_reserved", message: "This display name is reserved." } });
+      profileName = name;
+      return json(200, { data: { id: FAKE_USER.id, display_name: name } });
+    }
+    if (request.method === "GET" && url.pathname === "/api/v1/me/billing") {
+      fake.billingReads += 1;
+      if (fake.billingDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, fake.billingDelayMs));
+      return json(200, { data: { ...fake.billing, catalog_revision: fake.relay.catalogRevision, dashboard_url: fake.dashboardUrl } });
+    }
+    if (request.method === "GET" && url.pathname === "/api/v1/me/quotas") {
+      fake.quotaReads += 1;
+      return json(200, { data: fake.quotas });
+    }
+    if (request.method === "GET" && url.pathname === "/api/v1/me/catalog") {
+      fake.relay.catalogReads += 1;
+      const models = fake.relay.models ?? RELAY_MODELS;
+      const digest = createHash("sha256")
+        .update(JSON.stringify({ rev: fake.relay.catalogRevision, hrev: fake.relay.healthRevision, erev: fake.relay.entitlementRevision, plan: fake.billing.current?.plan_key ?? null, models }))
+        .digest("hex")
+        .slice(0, 16);
+      const etag = `W/"${fake.relay.catalogRevision.slice(0, 16)}-${fake.relay.healthRevision.slice(0, 16)}-${fake.relay.entitlementRevision}-${digest}"`;
+      if (request.headers["if-none-match"] === etag) {
+        fake.relay.catalog304s += 1;
+        response.writeHead(304, { etag, "x-catalog-revision": fake.relay.catalogRevision });
+        return void response.end();
+      }
+      response.writeHead(200, { "content-type": "application/json", etag, "x-catalog-revision": fake.relay.catalogRevision });
+      return void response.end(
+        JSON.stringify({
+          data: {
+            catalog_revision: fake.relay.catalogRevision,
+            health_revision: fake.relay.healthRevision,
+            entitlement_revision: fake.relay.entitlementRevision,
+            current_plan_key: fake.billing.current?.plan_key ?? null,
+            models,
+          },
+        }),
+      );
+    }
+    if (request.method === "POST" && url.pathname === "/api/v1/me/relay-credentials") {
       fake.relay.credentials++;
       return json(200, {
         data: {
-          base_url: `${fake.url}/relay/v1`,
+          credential_id: `cred_${fake.relay.credentials}`,
+          relay_origin: `${fake.url}/relay`,
           api_key: fake.relay.key,
-          subscription_key: fake.relay.key,
-          wallet_key: fake.relay.key,
+          expires_at: Math.floor(Date.now() / 1000) + 3600,
+          catalog_revision: fake.relay.catalogRevision,
           dashboard_url: fake.dashboardUrl,
+        },
+      });
+    }
+    if (request.method === "POST" && url.pathname === "/api/v1/billing/reconcile") {
+      fake.reconcileCalls += 1;
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as { session_id?: string };
+      fake.lastReconcileSessionId = parsed.session_id;
+      return json(200, { data: { ...fake.billing, catalog_revision: fake.relay.catalogRevision, dashboard_url: fake.dashboardUrl } });
+    }
+    if (request.method === "POST" && url.pathname === "/api/v1/billing/checkout") {
+      if (fake.checkoutError) {
+        return json(fake.checkoutError.status, { error: { code: fake.checkoutError.code, message: fake.checkoutError.message } });
+      }
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as { plan_key?: string };
+      const plan = fake.plans.find((candidate) => candidate.key === parsed.plan_key && candidate.available);
+      if (!plan) return json(400, { error: { code: "plan_unavailable", message: "Unknown or unavailable billing plan" } });
+      return json(200, { data: { url: `https://checkout.stripe.com/c/pay/cs_test_${plan.key}` } });
+    }
+    if (request.method === "POST" && url.pathname === "/api/v1/billing/portal") {
+      if ((!fake.billing.current || fake.billing.current.managed_by === "admin") && !fake.billing.payment_issue && !fake.billing.has_billing_portal) {
+        return json(400, { error: { code: "no_billing_account", message: "No Stripe billing account is connected." } });
+      }
+      return json(200, { data: { url: "https://billing.stripe.com/p/session/bps_test_123" } });
+    }
+    if (request.method === "POST" && url.pathname === "/api/v1/billing/change-preview") {
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as { plan_key?: string };
+      const target = fake.plans.find((candidate) => candidate.key === parsed.plan_key && candidate.available);
+      if (!target || !fake.billing.current) {
+        return json(400, { error: { code: "plan_unavailable", message: "Plan change unavailable" } });
+      }
+      const isUpgrade = target.price_minor > (fake.billing.current.price_minor ?? 0);
+      return json(200, {
+        data: {
+          kind: isUpgrade ? "upgrade" : "downgrade",
+          current_plan_key: fake.billing.current.plan_key,
+          target_plan_key: target.key,
+          target_plan_name: target.name,
+          immediate_charge_minor: isUpgrade ? target.price_minor : 0,
+          currency: target.currency,
+          effective_at: isUpgrade ? new Date().toISOString() : (fake.billing.current.period.ends_at ?? new Date().toISOString()),
+          new_quota_usd: target.quota_usd,
+          resets_cycle: isUpgrade,
+          quote_token: `qt_${fake.billing.current.plan_key}_to_${target.key}`,
+        },
+      });
+    }
+    if (request.method === "PUT" && url.pathname === "/api/v1/billing/change") {
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as { plan_key?: string; quote_token?: string };
+      const target = fake.plans.find((candidate) => candidate.key === parsed.plan_key && candidate.available);
+      if (!target || !fake.billing.current) {
+        return json(400, { error: { code: "plan_unavailable", message: "Plan change unavailable" } });
+      }
+      if (!parsed.quote_token) {
+        return json(400, { error: { code: "invalid_request", message: "quote_token from change-preview is required" } });
+      }
+      if (parsed.quote_token === "qt_stale") {
+        return json(409, { error: { code: "quote_mismatch", message: "Quote expired; refresh preview." } });
+      }
+      const isUpgrade = target.price_minor > (fake.billing.current.price_minor ?? 0);
+      if (isUpgrade) {
+        fake.relay.entitlementRevision += 1;
+        fake.billing = {
+          ...fake.billing,
+          current: {
+            ...fake.billing.current,
+            plan_key: target.key,
+            plan_name: target.name,
+            price_minor: target.price_minor,
+            price: target.price,
+            pending_change: null,
+          },
+        };
+      } else {
+        fake.billing = {
+          ...fake.billing,
+          current: {
+            ...fake.billing.current,
+            pending_change: {
+              plan_key: target.key,
+              plan_name: target.name,
+              effective_at: fake.billing.current.period.ends_at ?? new Date().toISOString(),
+              kind: "downgrade",
+            },
+          },
+        };
+      }
+      return json(200, { data: { ...fake.billing, dashboard_url: fake.dashboardUrl } });
+    }
+    if (request.method === "DELETE" && url.pathname === "/api/v1/billing/change") {
+      if (fake.billing.current) {
+        fake.billing = {
+          ...fake.billing,
+          current: { ...fake.billing.current, pending_change: null },
+        };
+      }
+      return json(200, { data: { ...fake.billing, dashboard_url: fake.dashboardUrl } });
+    }
+    if (request.method === "GET" && url.pathname === "/api/v1/me/usage") {
+      const page = Math.max(1, Number(url.searchParams.get("page") ?? 1));
+      const limit = Math.max(1, Number(url.searchParams.get("limit") ?? 20));
+      const pages = Math.max(1, Math.ceil(fake.usage.logs.length / limit));
+      const shown = fake.usage.logs.slice((Math.min(page, pages) - 1) * limit, Math.min(page, pages) * limit);
+      const totalSpend = fake.usage.logs.reduce((sum, log) => sum + log.amount, 0);
+      const totalTokens = fake.usage.logs.reduce((sum, log) => sum + log.in + log.out, 0);
+      return json(200, {
+        data: {
+          summary: {
+            total_spend_usd: totalSpend,
+            total_charged_units: Math.round(totalSpend * 500_000),
+            total_tokens: totalTokens,
+            total_requests: fake.usage.logs.length,
+            range_days: 30,
+          },
+          records: shown.map((log, index) => ({
+            operation_id: `op_${index + 1}`,
+            credential_id: "cred_1",
+            key_name: log.keyName ?? "ohmygame",
+            model_id: log.model,
+            modality: "text",
+            input_tokens: log.in,
+            output_tokens: log.out,
+            charged_units: Math.round(log.amount * 500_000),
+            amount_usd: log.amount,
+            multiplier: 1,
+            status: "settled",
+            occurred_at: log.at,
+          })),
+          cloud_3d_jobs: [],
+          pagination: { page: Math.min(page, pages), limit, total: fake.usage.logs.length, total_pages: pages },
+          currency: "USD",
+        },
+      });
+    }
+    // Cloud Voxa3D jobs (`/api/v1/cloud/jobs`).
+    if (request.method === "POST" && url.pathname === "/api/v1/cloud/jobs") {
+      const idem = String(request.headers["idempotency-key"] ?? "");
+      if (!/^[A-Za-z0-9_-]{16,100}$/.test(idem)) {
+        return json(400, { error: "invalid_idempotency_key", message: "Idempotency-Key must match ^[A-Za-z0-9_-]{16,100}$" });
+      }
+      const parsed = JSON.parse(received.toString("utf8") || "{}") as {
+        provider?: string;
+        modelId?: string;
+        images?: { mediaType: string; data: string }[];
+        targetPolycount?: number;
+        texture?: boolean;
+        pbr?: boolean;
+        prompt?: unknown;
+      };
+      const voxa = parsed.provider === "cloud-voxa3d";
+      if (
+        !parsed.provider || !parsed.modelId ||
+        (parsed.prompt !== undefined && (!voxa || typeof parsed.prompt !== "string" || !parsed.prompt.trim())) ||
+        (!parsed.prompt && !parsed.images?.length) ||
+        (parsed.images !== undefined && (!Array.isArray(parsed.images) || !parsed.images.length || parsed.images.length > (voxa ? 1 : 5) ||
+          parsed.images.some((img) => img.mediaType !== "image/png" && img.mediaType !== "image/jpeg")))
+      ) {
+        return json(400, { error: "validation_failed", message: "Invalid 3D model input" });
+      }
+      const known = fake.cloudJobs.created.find((job) => job.idempotencyKey === idem);
+      if (known) return json(200, { data: { id: known.id, provider: known.provider, modelId: known.modelId, status: "queued", pollAfterMs: 50 } });
+      const id = `cjob_${fake.cloudJobs.created.length + 1}`;
+      fake.cloudJobs.created.push({
+        id,
+        provider: parsed.provider,
+        modelId: parsed.modelId,
+        idempotencyKey: idem,
+        images: parsed.images ?? [],
+        ...(typeof parsed.prompt === "string" ? { prompt: parsed.prompt } : {}),
+        ...(parsed.targetPolycount !== undefined ? { targetPolycount: parsed.targetPolycount } : {}),
+        ...(parsed.texture !== undefined ? { texture: parsed.texture } : {}),
+        ...(parsed.pbr !== undefined ? { pbr: parsed.pbr } : {}),
+      });
+      const finalStatus = fake.cloudJobs.nextStatus ?? "succeeded";
+      fake.cloudJobs.statusById.set(id, finalStatus);
+      if (fake.cloudJobs.nextMessage) fake.cloudJobs.messageById.set(id, fake.cloudJobs.nextMessage);
+      if (fake.cloudJobs.loseAnswer) {
+        fake.cloudJobs.loseAnswer = false;
+        return void request.socket.destroy();
+      }
+      return json(200, {
+        data: { id, provider: parsed.provider, modelId: parsed.modelId, status: "queued", pollAfterMs: 50 },
+      });
+    }
+    const cloudJobResult = /^\/api\/v1\/cloud\/jobs\/([^/]+)\/result$/.exec(url.pathname);
+    if (request.method === "GET" && cloudJobResult) {
+      response.writeHead(200, { "content-type": "model/gltf-binary", "content-length": fake.cloudJobs.glbBytes.length });
+      return void response.end(fake.cloudJobs.glbBytes);
+    }
+    const cloudJobGet = /^\/api\/v1\/cloud\/jobs\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && cloudJobGet) {
+      const id = cloudJobGet[1]!;
+      const created = fake.cloudJobs.created.find((j) => j.id === id);
+      const status = fake.cloudJobs.statusById.get(id) ?? "succeeded";
+      const message = fake.cloudJobs.messageById.get(id);
+      return json(200, {
+        data: {
+          id,
+          provider: created?.provider ?? "cloud-voxa3d",
+          modelId: created?.modelId ?? "Gen-2.5-Medium",
+          status,
+          pollAfterMs: 50,
+          ...(message ? { message } : {}),
         },
       });
     }
@@ -562,68 +989,152 @@ export async function fakeCloud(): Promise<FakeCloud> {
   const fake: FakeCloud = {
     url: await listen(server),
     dashboardUrl: "https://account.ohmygame.ai",
-    subscriptionReads: 0,
+    billingReads: 0,
+    quotaReads: 0,
     reconcileCalls: 0,
-    subscriptionDelayMs: 0,
+    billingDelayMs: 0,
     seen: [],
     games: new Map(),
     others: [],
     liked: new Set(),
     comments: new Map(),
     commentPage: 20,
-    relay: { key: "sk-relay-1", credentials: 0, broke: false, seen: [] },
-    subscription: {
+    relay: {
+      key: "sk-relay-1",
+      credentials: 0,
+      broke: false,
+      catalogRevision: "sha256:cat-v1",
+      healthRevision: "sha256:health-v1",
+      entitlementRevision: 1,
+      catalogReads: 0,
+      catalog304s: 0,
+      seen: [],
+    },
+    billing: {
       account_status: "active",
+      state: "active",
+      catalog_revision: "sha256:cat-v1",
       currency: "USD",
       current: {
-        plan_key: "7",
+        id: "sub_test_1",
+        plan_key: "plus",
         plan_name: "Plus",
-        price: 20,
-        duration_unit: "month",
-        duration_value: 1,
-        status: "active",
-        renews_at: "2027-01-05T00:00:00.000Z",
-        cancel_at_period_end: false,
         managed_by: "stripe",
+        price_minor: 2000,
+        price: 20,
+        interval: "month",
+        interval_count: 1,
+        status: "active",
+        cancel_at_period_end: false,
+        period: {
+          started_at: "2026-12-05T00:00:00.000Z",
+          ends_at: "2027-01-05T00:00:00.000Z",
+          renews_at: "2027-01-05T00:00:00.000Z",
+        },
+        pending_change: null,
+      },
+      fulfillment: {
+        state: "synced",
+        desired_revision: 1,
+        applied_revision: 1,
+        since: null,
       },
       payment_issue: null,
-      activation: null,
-      quota: { total: 30, used: 4.5, resets_at: "2027-01-05T00:00:00.000Z" },
+      paused: null,
+      allowed_actions: ["manage_payment", "upgrade", "downgrade", "cancel"],
+      has_billing_portal: true,
+    },
+    quotas: {
+      revision: "1",
+      as_of: "2026-12-21T06:00:00.000Z",
+      stale: false,
+      buckets: [
+        {
+          id: "inv_1",
+          kind: "included",
+          unit: "usd_quota",
+          units_per_usd: 500_000,
+          total: 15_000_000,
+          used: 2_250_000,
+          reserved: 0,
+          available: 12_750_000,
+          total_usd: 30,
+          used_usd: 4.5,
+          reserved_usd: 0,
+          remaining_usd: 25.5,
+          resets_at: "2027-01-05T00:00:00.000Z",
+          expires_at: "2027-01-05T00:00:00.000Z",
+        },
+      ],
+    },
+    freeTier: {
+      cloud_3d_daily_credits: 0,
+      models: [
+        {
+          id: "textured",
+          name: "Voxa3D Textured",
+          provider: "cloud-voxa3d",
+          capability: "3d",
+          estimated_credits: 35,
+        },
+      ],
     },
     plans: [
       {
-        key: "7",
+        key: "plus",
         name: "Plus",
         description: "For everyday building",
+        sort_order: 1,
+        price_minor: 2000,
         price: 20,
         currency: "USD",
-        duration_unit: "month",
-        duration_value: 1,
-        quota: 30,
-        models: [
-          { id: "gpt-5.1", multiplier: 1 },
-          { id: "claude-sonnet-4-5", multiplier: 1.5 },
-          { id: "gpt-image-1", multiplier: 1 },
-        ],
+        interval: "month",
+        interval_count: 1,
+        quota_usd: 30,
+        cloud_3d_daily_credits: 0,
         available: true,
+        models: RELAY_MODELS.map((m) => ({
+          id: m.id,
+          name: m.name,
+          vendor: m.vendor,
+          multiplier: m.active_multiplier ?? 1,
+          modalities: m.modalities,
+          endpoints: m.endpoints,
+          routable: m.routable,
+          health: m.health,
+        })),
       },
       {
-        key: "8",
+        key: "pro",
         name: "Pro",
         description: "For all-day building",
+        sort_order: 2,
+        price_minor: 6000,
         price: 60,
         currency: "USD",
-        duration_unit: "month",
-        duration_value: 1,
-        quota: 100,
-        models: [
-          { id: "gpt-5.1", multiplier: 1 },
-          { id: "claude-sonnet-4-5", multiplier: 1.5 },
-          { id: "gpt-image-1", multiplier: 1 },
-        ],
+        interval: "month",
+        interval_count: 1,
+        quota_usd: 100,
+        cloud_3d_daily_credits: 0,
         available: true,
+        models: RELAY_MODELS.map((m) => ({
+          id: m.id,
+          name: m.name,
+          vendor: m.vendor,
+          multiplier: m.active_multiplier ?? 1,
+          modalities: m.modalities,
+          endpoints: m.endpoints,
+          routable: m.routable,
+          health: m.health,
+        })),
       },
     ],
+    cloudJobs: {
+      created: [],
+      statusById: new Map(),
+      messageById: new Map(),
+      glbBytes: Buffer.from("glTF\x02\x00\x00\x00"),
+    },
     usage: { logs: [{ model: "gpt-5.1", in: 1200, out: 300, amount: 0.0042, at: "2026-12-05T10:30:00.000Z" }, { model: "gpt-image-1", in: 40, out: 0, amount: 0.04, at: "2026-12-04T09:00:00.000Z" }] },
     close: closing(server),
   };
@@ -741,12 +1252,19 @@ export const PIXEL = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42m
 export async function fakeModel(): Promise<FakeModel> {
   const requests: FakeModel["requests"] = [];
   let retried = 0;
+  let planAttempts = 0;
   const server = createServer(async (request, response) => {
     // As an OpenAI-compatible service: the models it lists, and an Images API that draws a pixel.
     if (request.method === "GET" && request.url?.endsWith("/models")) {
       requests.push({ model: "", messages: [], ...(request.headers.authorization ? { key: request.headers.authorization } : {}) });
       response.writeHead(200, { "content-type": "application/json" });
       return response.end(JSON.stringify({ object: "list", data: [{ id: "listed-1" }, { id: "listed-2" }] }));
+    }
+    // Pi also refreshes OpenRouter's GET /models/user in the background. An unsupported
+    // lookup must not be recorded or answered as a chat completion.
+    if (request.method !== "POST") {
+      response.writeHead(404);
+      return response.end();
     }
     if (request.url?.endsWith("/images/generations")) {
       const asked = JSON.parse((await body(request)).toString()) as { model: string; prompt: string; size?: string };
@@ -786,6 +1304,18 @@ export async function fakeModel(): Promise<FakeModel> {
       delta({ role: "assistant", content: null, tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] });
       end("tool_calls");
     };
+    if (text.includes("retry a partial plan")) {
+      if (!afterTool) {
+        planAttempts = 0;
+        delta({ role: "assistant", content: "First step. " });
+        return call("read", { path: "ohmygame.json" });
+      }
+      if (planAttempts++ === 0) {
+        delta({ role: "assistant", content: "Discard this fragment." });
+        return response.end(); // EOF before finish_reason makes Pi retry this message.
+      }
+      return say("Last step.");
+    }
     if (text.includes("which model")) return say(`Model: ${sent.model}`);
     if (text.includes("make a dodge game")) return afterTool ? say("Made it: the arrow keys move the green square.") : call("write", { path: "index.html", content: DODGE });
     if (text.includes("look at these")) return say(`You said: ${text} (pictures: ${parts.filter((part) => part.type === "image_url").length})`);
