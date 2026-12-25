@@ -1531,7 +1531,8 @@ function ProviderDetail({ id }: { id: string }) {
       {from ? (
         <Group title={t("settings.providerPlugin")}>
           {(() => {
-            const pluginInactive = Boolean(from.disabled || (from.builtIn && (configured || hasPluginKey)));
+            const pluginHasKey = Object.values(from.keys).some(Boolean);
+            const pluginInactive = Boolean(from.disabled || (from.builtIn && pluginHasKey));
             return (
               <Row
                 icon={<PluginTile slug={from.name} name={pluginTitle(from)} icon={from.icon} />}
@@ -1554,8 +1555,7 @@ function ProviderDetail({ id }: { id: string }) {
                       setUpdatingPlugin(true);
                       setFailed(undefined);
                       try {
-                        if (from.disabled) await engine.run("plugin_enable", { name: from.name, enabled: true });
-                        else await engine.run("provider_enable", { provider: provider.id, enabled: true });
+                        await engine.run("provider_enable", { provider: provider.id, enabled: true });
                         await load();
                       } catch (cause) {
                         setFailed(failure(cause));

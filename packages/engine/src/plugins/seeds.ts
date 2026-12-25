@@ -245,6 +245,8 @@ export function bundledPluginsSync(release?: string): BundledSeed[] {
     }
     return found;
   }
+  // Packaged builds must fail closed when `seeds.json` is missing or unreadable rather than scanning arbitrary folders.
+  if (PACKAGED_BUNDLE) return [];
   const excluded = excludedFromBundle(root);
   const found: BundledSeed[] = [];
   let names: string[];

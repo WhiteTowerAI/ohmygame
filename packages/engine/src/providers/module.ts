@@ -752,11 +752,26 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           }
           const snapshot = plugins.snapshot();
           let installed: string | undefined;
+          let wroteSharedViaSeed = false;
           const configEntry = catalog.get("plugin_config");
-          const installSeed = Boolean(value && provider.plugin && provider.pluginKey && configEntry && !snapshot.installed.has(provider.plugin));
-          if (installSeed) {
-            const outcome = await configEntry!.run({ plugin: provider.plugin, key: provider.pluginKey, value }, context);
-            installed = (outcome.data as { installed?: string } | undefined)?.installed;
+          const canInstallSeed = Boolean(
+            value &&
+              provider.plugin &&
+              provider.pluginKey &&
+              configEntry &&
+              !snapshot.installed.has(provider.plugin) &&
+              !snapshot.studioPlugins.has(provider.plugin),
+          );
+          if (canInstallSeed) {
+            const outcome = await configEntry!.run(
+              { plugin: provider.plugin, key: provider.pluginKey, value },
+              { ...context, officialSeedOnly: true },
+            );
+            const data = outcome.data as { installed?: string; skipped?: boolean; provider?: string } | undefined;
+            if (!data?.skipped && data?.provider === provider.id) {
+              wroteSharedViaSeed = true;
+              installed = data.installed;
+            }
           }
           const piId = provider.pi;
           const storedPiAuth = piId ? readPiAuth(home)[piId] : undefined;
@@ -770,13 +785,13 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
               if (state.urls[provider.id]) saveState(state);
             }
           }
-          if (!installSeed) keys.set(provider.id, value);
+          if (!wroteSharedViaSeed) keys.set(provider.id, value);
           if (knownSpec?.pi?.sharedEnv) syncShared();
           const lines = [`${value ? "Set" : "Cleared"} ${provider.title}'s key (kept in ${keys.keptIn})`];
           if (installed) {
             lines.push(`Installed the ${installed} plugin for ${provider.kinds.filter((kind) => kind !== "language").join(", ")}`);
           }
-          if (!installSeed || didLogout) publish("providers.changed", { provider: provider.id });
+          if (!wroteSharedViaSeed || didLogout) publish("providers.changed", { provider: provider.id });
           return { text: lines.join("\n"), data: { set: Boolean(value), keptIn: keys.keptIn, ...(installed ? { installed } : {}) } };
         },
       }),
@@ -1392,18 +1407,25 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           if (input.enabled && found.plugin) {
             const snapshot = plugins.snapshot();
             const installedPlugin = snapshot.installed.get(found.plugin);
-            if (installedPlugin && !installedPlugin.enabled) {
-              await catalog.get("plugin_enable")?.run({ name: found.plugin, enabled: true }, context);
-            } else if (!installedPlugin && snapshot.seeds.has(found.plugin)) {
-              const storedPluginKeys = parseStored(pluginKeyStore.read(), {}, stringMapsOf).value[found.plugin] ?? {};
-              const sharedKey = found.pluginKey ? keys.get(found.id) : undefined;
-              const primaryKey = found.pluginKey ? (sharedKey || storedPluginKeys[found.pluginKey]) : undefined;
-              const fallbackEntry = !primaryKey ? Object.entries(storedPluginKeys).find(([, value]) => Boolean(value)) : undefined;
-              if (primaryKey && found.pluginKey) {
-                await catalog.get("plugin_config")?.run({ plugin: found.plugin, key: found.pluginKey, value: primaryKey }, context);
-              } else if (fallbackEntry) {
-                await catalog.get("plugin_config")?.run({ plugin: found.plugin, key: fallbackEntry[0], value: fallbackEntry[1] }, context);
+            const isKnownOfficial = PROVIDERS.some((each) => each.id === found.id);
+            try {
+              if (installedPlugin && !installedPlugin.enabled) {
+                await catalog.get("plugin_enable")?.run({ name: found.plugin, enabled: true }, context);
+              } else if (!installedPlugin && !snapshot.studioPlugins.has(found.plugin) && snapshot.seeds.has(found.plugin)) {
+                const storedPluginKeys = parseStored(pluginKeyStore.read(), {}, stringMapsOf).value[found.plugin] ?? {};
+                const sharedKey = found.pluginKey ? keys.get(found.id) : undefined;
+                const primaryKey = found.pluginKey ? (sharedKey || storedPluginKeys[found.pluginKey]) : undefined;
+                const fallbackEntry = !primaryKey ? Object.entries(storedPluginKeys).find(([, value]) => Boolean(value)) : undefined;
+                const seedContext = isKnownOfficial ? { ...context, officialSeedOnly: true } : context;
+                if (primaryKey && found.pluginKey) {
+                  await catalog.get("plugin_config")?.run({ plugin: found.plugin, key: found.pluginKey, value: primaryKey }, seedContext);
+                } else if (fallbackEntry) {
+                  await catalog.get("plugin_config")?.run({ plugin: found.plugin, key: fallbackEntry[0], value: fallbackEntry[1] }, seedContext);
+                }
               }
+            } catch (cause) {
+              saveState(state);
+              throw cause;
             }
           }
           notify(found.id);

@@ -376,10 +376,18 @@ export class PluginProcess {
     const run = ++this.#nextRun;
     clearTimeout(this.#idle);
     const result = new Promise<unknown>((resolve, reject) => this.#runs.set(run, { hooks, resolve, reject }));
-    const cancel = () => child.connected && child.send({ type: "cancel", run });
+    const cancel = () => this.#send(child, { type: "cancel", run });
     hooks.signal.addEventListener("abort", cancel, { once: true });
-    child.send({ type: "run", run, entry, input, ...(hooks.project ? { project: hooks.project } : {}) });
     try {
+      const sent = this.#send(
+        child,
+        { type: "run", run, entry, input, ...(hooks.project ? { project: hooks.project } : {}) },
+        () => {
+          const pending = this.#runs.get(run);
+          if (pending) pending.reject(this.#failure("stopped"));
+        },
+      );
+      if (!sent) throw this.#failure("stopped");
       return await result;
     } finally {
       hooks.signal.removeEventListener("abort", cancel);
@@ -429,6 +437,19 @@ export class PluginProcess {
     return new EngineError("failed", `Plugin ${this.#name} ${what}${said ? `\n${said}` : ""}`);
   }
 
+  #send(child: ChildProcess, message: Parameters<ChildProcess["send"]>[0], onError?: (error: Error) => void): boolean {
+    if (!child.connected) return false;
+    try {
+      // Node's `child.send` returns `false` on IPC backpressure even when queued cleanly; only disconnected/throwing sends fail.
+      child.send(message, (error) => {
+        if (error) onError?.(error);
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   #handle(child: ChildProcess, message: Message): void {
     if (!("run" in message)) return;
     const running = this.#runs.get(message.run);
@@ -441,10 +462,10 @@ export class PluginProcess {
     if (message.type === "progress") return running.hooks.progress(String(message.message).slice(0, 300), message.fraction);
     const answer = (work: Promise<unknown>, keepCause = true) =>
       work.then(
-        (value) => child.connected && child.send({ type: "answer", id: message.id, value }),
+        (value) => this.#send(child, { type: "answer", id: message.id, value }),
         (cause: unknown) => {
           if (keepCause && cause instanceof EngineError) running.cause = cause;
-          return child.connected && child.send({ type: "answer", id: message.id, error: cause instanceof Error ? cause.message : String(cause) });
+          return this.#send(child, { type: "answer", id: message.id, error: cause instanceof Error ? cause.message : String(cause) });
         },
       );
     if (message.type === "fetch") {

@@ -147,6 +147,17 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
         let target = new URL(initialTarget.href);
         let method = initialMethod;
         let body = initialBody;
+        const needles = [...new Set([...used].flatMap((key) => {
+          const raw = secrets[key];
+          if (!raw || raw.length < 4) return [];
+          const encoded = encodeURIComponent(raw);
+          return encoded !== raw ? [raw, encoded] : [raw];
+        }))];
+        const scrub = (text: string) => {
+          let next = text;
+          for (const needle of needles) next = next.split(needle).join("[redacted]");
+          return next;
+        };
         for (let hop = 0; ; hop++) {
           lastTarget = target;
           const response = await netFetch(target, {
@@ -163,7 +174,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             try {
               next = new URL(location, target);
             } catch {
-              throw new NonRetryableFetchError(`host.fetch: invalid redirect target ${location}`);
+              throw new NonRetryableFetchError(`host.fetch: invalid redirect target ${needles.length ? scrub(location) : location}`);
             }
             if (!reachable(next)) throw new NonRetryableFetchError(`host.fetch: redirected to ${next.origin}, which isn't https`);
             if (response.status === 303 || ((response.status === 301 || response.status === 302) && method === "POST")) {
@@ -198,42 +209,31 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
           shown.hash = "";
           shown.username = "";
           shown.password = "";
+          let shownUrl = shown.href;
           const headers = Object.fromEntries(response.headers);
-          if (used.size) {
-            const needles = [...new Set([...used].flatMap((key) => {
-              const raw = secrets[key];
-              if (!raw || raw.length < 4) return [];
-              const encoded = encodeURIComponent(raw);
-              return encoded !== raw ? [raw, encoded] : [raw];
-            }))];
-            if (needles.length) {
-              const scrub = (text: string) => {
-                let next = text;
-                for (const needle of needles) next = next.split(needle).join("[redacted]");
-                return next;
-              };
-              for (const [headerKey, headerValue] of Object.entries(headers)) {
-                headers[headerKey] = scrub(headerValue);
-              }
-              const contentType = (headers["content-type"] ?? "").toLowerCase();
-              const isTextBody =
-                !contentType ||
-                contentType.startsWith("text/") ||
-                /\b(?:json|xml|javascript|ecmascript|x-www-form-urlencoded|problem\+|ld\+)/.test(contentType) ||
-                response.status >= 400;
-              if (isTextBody && bytes.length) {
-                const decoded = new TextDecoder().decode(bytes);
-                const scrubbed = scrub(decoded);
-                if (scrubbed !== decoded) {
-                  bytes = new TextEncoder().encode(scrubbed);
-                  delete headers["content-length"];
-                }
+          if (needles.length) {
+            shownUrl = scrub(shownUrl);
+            for (const [headerKey, headerValue] of Object.entries(headers)) {
+              headers[headerKey] = scrub(headerValue);
+            }
+            const contentType = (headers["content-type"] ?? "").toLowerCase();
+            const isTextBody =
+              !contentType ||
+              contentType.startsWith("text/") ||
+              /\b(?:json|xml|javascript|ecmascript|x-www-form-urlencoded|problem\+|ld\+)/.test(contentType) ||
+              response.status >= 400;
+            if (isTextBody && bytes.length) {
+              const decoded = new TextDecoder().decode(bytes);
+              const scrubbed = scrub(decoded);
+              if (scrubbed !== decoded) {
+                bytes = new TextEncoder().encode(scrubbed);
+                delete headers["content-length"];
               }
             }
           }
           return {
             status: response.status,
-            answer: { url: shown.href, status: response.status, headers, body: bytes },
+            answer: { url: shownUrl, status: response.status, headers, body: bytes },
           };
         }
       },
@@ -267,7 +267,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
     if (entry.localOnly) throw new EngineError("invalid_input", `${how}: ${wanted} can only be run directly on this computer`);
     if (untrusted && risk !== "read") throw new EngineError("invalid_input", `${how}: ${wanted} cannot run during omg plugin check for an uninstalled folder`);
     if (!own && (risk === "secret" || (risk === "write" && scope !== "project"))) throw new EngineError("invalid_input", `${how}: ${wanted} changes things outside a project; a plugin may only change the project it runs in`);
-    if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions", "panel_state"].includes(wanted))
+    if (!own && ["chat_mode", "chat_auto", "chat_answer", "chat_permissions", "panel_state", "plugin_ui"].includes(wanted))
       throw new EngineError("unauthorized", `${how}: only the person can run omg ${entry.descriptor.command.join(" ")}, not a plugin.`);
     const canUseAi = !untrusted && allowsAi(name);
     const ask = risk === "public" ? "public" : risk === "paid" && agreed(own, entry) !== "paid" ? "paid" : ai && !canUseAi ? "ai" : undefined;

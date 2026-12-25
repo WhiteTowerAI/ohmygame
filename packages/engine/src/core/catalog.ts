@@ -249,59 +249,82 @@ export class EntryCatalog {
 
   /**
    * Atomically replaces multiple entry groups against one shared validation snapshot (so cross-group entry transfers
-   * validate cleanly and strict groups roll back cleanly) and emits at most one `onChange` notification.
+   * validate cleanly and strict groups roll back cleanly without colliding with earlier groups) and emits at most one
+   * `onChange` notification.
    */
   replaceGroups(updates: { group: string; entries: Entry[]; strict?: boolean }[]): Map<string, string[]> {
     const problemsByGroup = new Map<string, string[]>();
     if (!updates.length) return problemsByGroup;
-    const shadowEntries = new Map(this.#entries);
-    const shadowCommands = new Map(this.#commands);
-    const affectedGroups = new Set(updates.map((update) => update.group));
-    for (const group of affectedGroups) {
-      for (const name of this.#groups.get(group) ?? []) {
-        const entry = shadowEntries.get(name);
-        if (entry) shadowCommands.delete(entry.descriptor.command.join(" "));
-        shadowEntries.delete(name);
-      }
-    }
-    const staged = new Map<string, Entry[]>();
+    // Deduplicate by group (last update wins) so a group never collides with itself within one batch.
+    const dedupedMap = new Map<string, { group: string; entries: Entry[]; strict?: boolean }>();
+    for (const update of updates) dedupedMap.set(update.group, update);
+    const deduped = [...dedupedMap.values()];
+    const affectedGroups = new Set(deduped.map((update) => update.group));
+    const rolledBack = new Set<string>();
+    let staged = new Map<string, Entry[]>();
     let anyChanged = false;
-    for (const update of updates) {
-      const accepted: Entry[] = [];
-      const problems: string[] = [];
-      const groupEntries = new Map(shadowEntries);
-      const groupCommands = new Map(shadowCommands);
-      for (const entry of update.entries) {
-        const problem = this.#entryProblem(entry, groupEntries, groupCommands);
-        if (problem) {
-          problems.push(problem);
-          continue;
+
+    for (;;) {
+      problemsByGroup.clear();
+      staged = new Map<string, Entry[]>();
+      anyChanged = false;
+      const shadowEntries = new Map(this.#entries);
+      const shadowCommands = new Map(this.#commands);
+      // Evict only non-rolled-back groups so any strict group pinned on an earlier pass stays protected in the shadow.
+      for (const group of affectedGroups) {
+        if (rolledBack.has(group)) continue;
+        for (const name of this.#groups.get(group) ?? []) {
+          const entry = shadowEntries.get(name);
+          if (entry) shadowCommands.delete(entry.descriptor.command.join(" "));
+          shadowEntries.delete(name);
         }
-        groupEntries.set(entry.descriptor.name, entry);
-        groupCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
-        accepted.push(entry);
       }
-      problemsByGroup.set(update.group, problems);
-      if (update.strict && problems.length) {
-        // Restore this strict group's previous entries into the shared shadow so later groups see them.
-        const kept: Entry[] = [];
-        for (const name of this.#groups.get(update.group) ?? []) {
-          const prev = this.#entries.get(name);
-          if (!prev) continue;
-          shadowEntries.set(prev.descriptor.name, prev);
-          shadowCommands.set(prev.descriptor.command.join(" "), prev.descriptor.name);
-          kept.push(prev);
+      let newlyRolledBack = false;
+      for (const update of deduped) {
+        const accepted: Entry[] = [];
+        const problems: string[] = [];
+        const groupEntries = new Map(shadowEntries);
+        const groupCommands = new Map(shadowCommands);
+        if (rolledBack.has(update.group)) {
+          // Validate against shadow without this group's own current entries just to report accurate problems.
+          for (const name of this.#groups.get(update.group) ?? []) {
+            const entry = groupEntries.get(name);
+            if (entry) groupCommands.delete(entry.descriptor.command.join(" "));
+            groupEntries.delete(name);
+          }
         }
-        staged.set(update.group, kept);
-      } else {
-        for (const entry of accepted) {
-          shadowEntries.set(entry.descriptor.name, entry);
-          shadowCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+        for (const entry of update.entries) {
+          const problem = this.#entryProblem(entry, groupEntries, groupCommands);
+          if (problem) {
+            problems.push(problem);
+            continue;
+          }
+          groupEntries.set(entry.descriptor.name, entry);
+          groupCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+          accepted.push(entry);
         }
-        staged.set(update.group, accepted);
-        if ((this.#groups.get(update.group)?.length ?? 0) > 0 || accepted.length > 0) anyChanged = true;
+        problemsByGroup.set(update.group, problems);
+        if (rolledBack.has(update.group) || (update.strict && problems.length)) {
+          if (!rolledBack.has(update.group)) {
+            rolledBack.add(update.group);
+            newlyRolledBack = true;
+          }
+          const kept = (this.#groups.get(update.group) ?? [])
+            .map((name) => this.#entries.get(name))
+            .filter((entry): entry is Entry => Boolean(entry));
+          staged.set(update.group, kept);
+        } else {
+          for (const entry of accepted) {
+            shadowEntries.set(entry.descriptor.name, entry);
+            shadowCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+          }
+          staged.set(update.group, accepted);
+          if ((this.#groups.get(update.group)?.length ?? 0) > 0 || accepted.length > 0) anyChanged = true;
+        }
       }
+      if (!newlyRolledBack) break;
     }
+
     for (const group of affectedGroups) {
       for (const name of this.#groups.get(group) ?? []) {
         const entry = this.#entries.get(name);

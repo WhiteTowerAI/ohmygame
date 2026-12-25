@@ -58,6 +58,8 @@ export interface PluginSnapshot {
   readonly release?: string;
   /** Global installed plugins from `plugins.json` (excluding Studio-only dev links). */
   readonly installed: ReadonlyMap<string, InstalledRecord>;
+  /** Studio-only dev-linked plugin slugs present in `plugins.json`. */
+  readonly studioPlugins: ReadonlySet<string>;
   /** Enabled, non-studio, version-compatible materialized plugins. */
   readonly active: readonly ActivePluginRecord[];
   /** Shipped offline seed plugins available to this build. */
@@ -114,12 +116,16 @@ export function readPluginSnapshot(home: string, release?: string, revision = 1)
   }
 
   const installed = new Map<string, InstalledRecord>();
+  const studioPlugins = new Set<string>();
   const active: ActivePluginRecord[] = [];
   const knownNames = new Set<string>(seeds.keys());
 
   for (const [name, record] of Object.entries(state.plugins).sort(([a], [b]) => a.localeCompare(b))) {
     knownNames.add(name);
-    if (record.studio) continue;
+    if (record.studio) {
+      studioPlugins.add(name);
+      continue;
+    }
     const folder = record.dev ? record.source : path.join(pluginsDir, name);
     const seed = seeds.get(name);
     let manifest: Manifest | undefined;
@@ -205,6 +211,7 @@ export function readPluginSnapshot(home: string, release?: string, revision = 1)
     revision,
     ...(release ? { release } : {}),
     installed,
+    studioPlugins,
     active,
     seeds,
     activeWithAgentSeeds,

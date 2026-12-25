@@ -48,7 +48,7 @@ export interface GitHubCachedRelease {
 
 interface PendingReview {
   id: string;
-  kind: "add" | "update";
+  kind: "add" | "update" | "dev";
   fingerprint: string;
   createdAt: number;
 }
@@ -61,7 +61,7 @@ const MAX_REVIEWS = 64;
 export class ReviewStore {
   readonly #items = new Map<string, PendingReview>();
 
-  issue(kind: "add" | "update", fingerprint: string): string {
+  issue(kind: "add" | "update" | "dev", fingerprint: string): string {
     this.#prune();
     const id = randomBytes(12).toString("hex");
     this.#items.set(id, { id, kind, fingerprint, createdAt: Date.now() });
@@ -74,7 +74,7 @@ export class ReviewStore {
   }
 
   /** Verifies and consumes a review token if present; returns error message on mismatch or expiration. */
-  verify(id: string, kind: "add" | "update", fingerprint: string): string | undefined {
+  verify(id: string, kind: "add" | "update" | "dev", fingerprint: string): string | undefined {
     this.#prune();
     const record = this.#items.get(id);
     if (!record || record.kind !== kind) return "This approval expired or was already used; review the plugin changes again.";

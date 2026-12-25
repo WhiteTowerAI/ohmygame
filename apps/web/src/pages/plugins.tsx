@@ -512,7 +512,7 @@ export function Plugins({ selected }: { selected?: string }) {
   const listSeq = useRef(0);
   const marketSeq = useRef(0);
   const latestListRef = useRef<{ plugins: Installed[]; available?: Available[] } | undefined>(undefined);
-  const latestMarketRef = useRef<Indexed[]>([]);
+  const latestMarketRef = useRef<Indexed[]>(kept<Indexed[]>("plugins:market:items") ?? []);
   const narrow = useSyncExternalStore(subscribeSplitNarrow, () => typeof matchMedia === "function" && matchMedia(SPLIT_NARROW).matches);
   const keptDirWidth = Number(useChoice(DIR_WIDTH_KEY));
   const [dirWidth, setDirWidth] = useState(() => (keptDirWidth ? clampDirWidth(keptDirWidth) : DIR_WIDTH_DEFAULT));
@@ -565,7 +565,7 @@ export function Plugins({ selected }: { selected?: string }) {
       marketResult: { ok: true; data: { plugins?: Indexed[]; featured?: string[]; saved?: boolean } } | { ok: false; error: string },
     ) => {
       const marketPlugins = marketResult.ok ? (marketResult.data.plugins ?? []) : [];
-      latestMarketRef.current = marketPlugins;
+      latestMarketRef.current = keep("plugins:market:items", marketPlugins);
       const stars: Record<string, number> = {};
       const repos: Record<string, string> = {};
       for (const item of marketPlugins) {

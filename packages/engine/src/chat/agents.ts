@@ -2,10 +2,11 @@
 // state and `minAppVersion` compatibility). An "acp" agent gets the ACP driver; the engine's own drivers (Claude Code,
 // Codex, Pi) are given by main.ts and win over any plugin's of the same id.
 import { expandTilde } from "../core/relative.ts";
-import { existsSync, statSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { iconOf } from "../plugins/manifest.ts";
+import { iconOf, MANIFEST } from "../plugins/manifest.ts";
 import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
+import { bundledFolder, SEEDS_MANIFEST } from "../plugins/seeds.ts";
 import { EngineError } from "../core/errors.ts";
 import { programAt } from "../core/process.ts";
 import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
@@ -32,33 +33,65 @@ export function pluginFolders(home: string, snapshot?: PluginSnapshot): Map<stri
   return folders;
 }
 
-const cache = new Map<string, { stamp: string; drivers: Record<string, AgentDriver> }>();
+const snapshotCache = new WeakMap<PluginSnapshot, Record<string, AgentDriver>>();
+const fallbackCache = new Map<string, { stamp: string; drivers: Record<string, AgentDriver> }>();
+
+function statStamp(file: string): string {
+  try {
+    const info = statSync(file);
+    return `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
+  } catch {
+    return "";
+  }
+}
+
+function fallbackStamp(home: string): string {
+  const parts = [statStamp(path.join(home, "plugins.json")), process.env.OMG_PLUGINS_DIR ?? ""];
+  const seedDir = bundledFolder();
+  if (seedDir) {
+    parts.push(`${seedDir}:${statStamp(seedDir)}`, statStamp(path.join(seedDir, SEEDS_MANIFEST)));
+    try {
+      for (const entry of readdirSync(seedDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+        parts.push(`${entry.name}:${statStamp(path.join(seedDir, entry.name, MANIFEST))}`);
+      }
+    } catch {
+      // Ignore transient seed folder read failures.
+    }
+  }
+  return parts.join("|");
+}
 
 /** Drops the cached plugin agent drivers for `home` (or all homes) so plugin install/remove/dev-reload takes effect immediately. */
 export function invalidatePluginAgents(home?: string): void {
-  if (home === undefined) cache.clear();
-  else cache.delete(home);
+  if (home === undefined) fallbackCache.clear();
+  else fallbackCache.delete(home);
 }
 
 /**
- * The ACP agents plugins declare, by id (the first plugin to declare an id has it). Drivers stay cached while the
- * inventory revision (or plugins.json stamp) is unchanged so listed models remain cached across calls.
+ * The ACP agents plugins declare, by id (the first plugin to declare an id has it). Snapshot-backed lookups key by
+ * immutable `PluginSnapshot` identity so engine restarts and standalone snapshots never collide on revision numbers.
  */
 export function pluginAgents(home: string, snapshot?: PluginSnapshot): Record<string, AgentDriver> {
-  let stamp: string;
   if (snapshot) {
-    stamp = `rev:${snapshot.revision}`;
-  } else {
-    const list = path.join(home, "plugins.json");
-    stamp = "";
-    if (existsSync(list)) {
-      const info = statSync(list);
-      stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
+    const cached = snapshotCache.get(snapshot);
+    if (cached) return cached;
+    const drivers: Record<string, AgentDriver> = {};
+    for (const { spec, plugin, folder, iconFile } of snapshot.agents) {
+      if (!drivers[spec.id]) {
+        drivers[spec.id] = acpDriver(spec, {
+          plugin,
+          ...(iconFile ? { icon: () => iconOf(folder, { icon: iconFile }) } : {}),
+        });
+      }
     }
+    snapshotCache.set(snapshot, drivers);
+    return drivers;
   }
-  const known = cache.get(home);
+  const stamp = fallbackStamp(home);
+  const known = fallbackCache.get(home);
   if (known?.stamp === stamp) return known.drivers;
-  const current = snapshot ?? readPluginSnapshot(home);
+  const current = readPluginSnapshot(home);
   const drivers: Record<string, AgentDriver> = {};
   for (const { spec, plugin, folder, iconFile } of current.agents) {
     if (!drivers[spec.id]) {
@@ -68,7 +101,7 @@ export function pluginAgents(home: string, snapshot?: PluginSnapshot): Record<st
       });
     }
   }
-  cache.set(home, { stamp, drivers });
+  fallbackCache.set(home, { stamp, drivers });
   return drivers;
 }
 
@@ -89,6 +122,14 @@ export const agentPrograms = (home: string): Record<string, string> => Object.fr
 
 /** Where the person said a plugin's program is. */
 export const pluginProgram = (home: string, plugin: string, program: string): string | undefined => readPrograms(home).value[`${plugin}/${program}`];
+
+/** All saved `<plugin>/<program>` overrides for `plugin`. */
+export const pluginPrograms = (home: string, plugin: string): [string, string][] => {
+  const prefix = `${plugin}/`;
+  return Object.entries(readPrograms(home).value)
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([key, value]) => [key.slice(prefix.length), value]);
+};
 
 /** Whether an agent's program comes from the environment the engine started with, which Settings can't change. */
 export const programFromEnv = (agent: string) => started.has(agentSetting(agent));
