@@ -639,7 +639,6 @@ export function Dialog({
   description,
   footer,
   size = "md",
-  media,
   nav,
   className,
   backdropClassName,
@@ -651,8 +650,6 @@ export function Dialog({
   description?: ReactNode;
   footer?: ReactNode;
   size?: "sm" | "md" | "lg";
-  /** Art across the top, above the title, such as a new game type's picture. */
-  media?: ReactNode;
   nav?: DialogNav;
   className?: string;
   /** Extra class on the backdrop, e.g. `ui-backdrop-viewer` to stack media viewers above Windows window controls. */
@@ -697,7 +694,6 @@ export function Dialog({
         aria-modal="true"
         aria-labelledby={id}
       >
-        {media ? <div className="ui-dialog-media" aria-hidden="true">{media}</div> : null}
         <div className="ui-dialog-head">
           <div>
             <h2 id={id} className="ui-dialog-title">

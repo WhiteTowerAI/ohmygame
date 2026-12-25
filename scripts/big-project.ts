@@ -217,7 +217,7 @@ try {
     return { count: all.length, longest: Math.round(Math.max(0, ...all)) };
   };
   await page.goto(json(work, "open", "--no-browser").data.url as string);
-  await page.waitForSelector(".home-continue .project-card");
+  await page.waitForSelector(".home-page .home-dock-strip");
   await longTasks();
   let start = performance.now();
   await page.goto(new URL("/p/big", page.url()).href);

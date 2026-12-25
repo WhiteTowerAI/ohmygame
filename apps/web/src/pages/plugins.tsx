@@ -417,6 +417,13 @@ export function Plugins({ selected }: { selected?: string }) {
   const [togglingPlugin, setTogglingPlugin] = useState<string>();
   const [installingPlugin, setInstallingPlugin] = useState<string>();
   const [installReview, setInstallReview] = useState<{ plugin: Available; preview?: Preview; source: string }>();
+  const [pendingAction, setPendingAction] = useState<{ kind: "open" | "install"; name: string } | undefined>(() => {
+    const params = new URLSearchParams(location.search);
+    const install = params.get("install");
+    if (install) return { kind: "install", name: install };
+    const open = params.get("open");
+    return open ? { kind: "open", name: open } : undefined;
+  });
   const [updatingPlugin, setUpdatingPlugin] = useState<string>();
   const [updatingAll, setUpdatingAll] = useState(false);
   const [resizingDir, setResizingDir] = useState(false);
@@ -639,6 +646,20 @@ export function Plugins({ selected }: { selected?: string }) {
     else if (!pushHistory) setHistoryStack([]);
     setViewing(next);
   };
+
+  // Honor `?open=<name>` / `?install=<name>` deep links (e.g. from Home's Engines & Plugins shelf) once listed data arrives.
+  useEffect(() => {
+    if (!pendingAction || !plugins) return;
+    const match = listed.find((each) => each.name === pendingAction.name);
+    if (!match) return;
+    setPendingAction(undefined);
+    if (location.search) history.replaceState(null, "", location.pathname);
+    if (pendingAction.kind === "install" && match.available && local) {
+      void quickInstall(match.available);
+    } else {
+      openDiscoverPlugin(match);
+    }
+  });
 
   const selectInstalledPlugin = (plugin: Installed, detailTab: "about" | "settings" = "about") => {
     setInstalledFocus((current) => ({
