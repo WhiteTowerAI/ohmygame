@@ -7,12 +7,14 @@ import { inShell, shellInvoke } from "../appearance.ts";
 import { type DroppedEntry, useFileDrop } from "../file-drop.ts";
 import { ago, engine, isGameProject, onNewEvents, prepareProjectExport, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
 import { formatBytes } from "../format.ts";
-import { language, t } from "../i18n.ts";
-import { Archive, Check, Download, FilePlus, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
+import { language, t, wordsIn } from "../i18n.ts";
+import { Archive, Check, Download, FolderOpen, Import, LayoutGrid, List, MoreHorizontal, Plus, Search, Spinner, Trash2, X } from "../icons.ts";
+import { PluginTile } from "../plugin-tile.tsx";
 import { cachedProjectCount, follow, PageHeader, ProjectCover, projectPath, refreshProjects, useProjectsState } from "../shell.tsx";
 import { useProjectMenu } from "./project-menu.tsx";
 import { Alert, Button, Checkbox, ContextMenu, Dialog, DropdownMenu, Empty, Field, IconButton, Input, Loading, SearchInput, SegmentedControl, Select, Skeleton, Tooltip, useToast } from "../ui/index.ts";
-import { openNewGame } from "./new-game.tsx";
+import { KINDS, kindName, startFromTemplate, startProject, usePluginTemplates } from "./new-game.tsx";
+import { failure } from "./settings-shared.tsx";
 import { filesInEntry, filesInPicked } from "../pick.ts";
 import { joinPath, pathName, pathParent, samePath, slugOf, windowsPath, within } from "../paths.ts";
 import { forgetProject } from "../preferences.ts";
@@ -70,6 +72,19 @@ export function Projects({ paid }: { paid: Set<string> }) {
   const dragDepth = useRef(0);
   const regionRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string>();
+  const [creating, setCreating] = useState(false);
+  const pluginTemplates = usePluginTemplates();
+  const launchCreate = async (run: () => Promise<void>) => {
+    if (creating) return;
+    setCreating(true);
+    setError(undefined);
+    try {
+      await run();
+    } catch (cause) {
+      setError(failure(cause));
+      setCreating(false);
+    }
+  };
   useFileDrop(regionRef, {
     disabled: Boolean(importing),
     onHover: setDropping,
@@ -152,11 +167,23 @@ export function Projects({ paid }: { paid: Set<string> }) {
               <DropdownMenu
                 placement="bottom-end"
                 items={[
-                  { label: t("sidebar.newProject"), icon: <FilePlus size="sm" />, onSelect: () => openNewGame() },
-                  { label: t("home.fromFile"), icon: <FolderOpen size="sm" />, onSelect: () => setImporting({}) },
+                  ...KINDS.map((each) => ({
+                    label: kindName(each.kind),
+                    icon: <each.icon size="sm" />,
+                    disabled: creating || !projects,
+                    onSelect: () => projects && void launchCreate(() => startProject(each.kind, projects)),
+                  })),
+                  ...pluginTemplates.map((each) => ({
+                    label: wordsIn(each.title),
+                    icon: <PluginTile size="xs" slug={each.plugin} name={wordsIn(each.title)} icon={each.icon} />,
+                    disabled: creating || !projects,
+                    onSelect: () => projects && void launchCreate(() => startFromTemplate(each.name, projects)),
+                  })),
+                  "separator" as const,
+                  { label: t("home.fromFile"), icon: <FolderOpen size="sm" />, disabled: creating, onSelect: () => setImporting({}) },
                 ]}
                 trigger={(props) => (
-                  <Button {...props} variant="primary" icon={<Plus size="sm" />}>
+                  <Button {...props} variant="primary" disabled={creating} icon={creating ? <Spinner size="sm" /> : <Plus size="sm" />}>
                     {t("sidebar.newProject")}
                   </Button>
                 )}

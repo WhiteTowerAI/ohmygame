@@ -8,7 +8,7 @@ export type WhatsNewPlan =
   | { kind: "toast"; version: string }
   | { kind: "modal"; version: string; releases: ReleaseNoteEntry[] };
 
-function hasHighlights(release: ReleaseNoteEntry): boolean {
+export function hasReleaseHighlights(release: ReleaseNoteEntry): boolean {
   return (release.highlightItems?.length ?? 0) > 0 || release.highlights.length > 0;
 }
 
@@ -26,7 +26,7 @@ export function resolveWhatsNewPlan(input: {
 
   if (forceShow) {
     const filtered = releases.filter((release) => compareVersion(release.version, currentVersion) <= 0);
-    const shown = filtered.filter(hasHighlights).slice(0, MODAL_RELEASES);
+    const shown = filtered.filter(hasReleaseHighlights).slice(0, MODAL_RELEASES);
     if (!shown.length) return { kind: "none" };
     return {
       kind: "modal",
@@ -54,7 +54,7 @@ export function resolveWhatsNewPlan(input: {
     if (!unread.length) return { kind: "none" };
   }
 
-  const shown = unread.filter(hasHighlights).slice(0, MODAL_RELEASES);
+  const shown = unread.filter(hasReleaseHighlights).slice(0, MODAL_RELEASES);
   if (shown.length) {
     return {
       kind: "modal",

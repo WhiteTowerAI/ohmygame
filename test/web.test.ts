@@ -3637,10 +3637,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(panels.matchesAssetTime("not-a-date", "week", now)).toBe(false);
     expect(panels.matchesAssetTime(Number.NaN, "month", now)).toBe(false);
 
-    // @-mention filtering: New Game (`projectScoped: false`) keeps unstarred skill-only plugins through mentionMenuRows;
-    // project scope hides unstarred skill-only plugins; media-only and UI-only plugins stay excluded in both scopes.
+    // @-mention filtering: project scope hides unstarred skill-only plugins, media-only, UI-only, and disabled plugins.
     const { fetchMentions } = await loadTsx<{
-      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }, options?: { projectScoped?: boolean }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
+      fetchMentions: (client: { run: (name: string) => Promise<{ data: unknown }> }) => Promise<{ kind: string; name: string; starred?: boolean }[]>;
     }>("../apps/web/src/pages/chat.tsx");
     const { mentionMenuRows } = await loadTsx<{
       mentionMenuRows: (mentions: { kind: string; name: string; starred?: boolean }[], query: string, onPick: (name: string) => void) => { key: string }[];
@@ -3665,13 +3664,6 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     const projectMentions = await fetchMentions(fakeClient);
     expect(mentionMenuRows(projectMentions, "", () => {}).map((row) => row.key)).toEqual([
       "plugin:starred-kit",
-      "plugin:cli-tool",
-      "skill:pixel",
-    ]);
-    const newGameMentions = await fetchMentions(fakeClient, { projectScoped: false });
-    expect(mentionMenuRows(newGameMentions, "", () => {}).map((row) => row.key)).toEqual([
-      "plugin:starred-kit",
-      "plugin:skill-kit",
       "plugin:cli-tool",
       "skill:pixel",
     ]);

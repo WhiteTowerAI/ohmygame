@@ -127,11 +127,23 @@ const skillTabFromQuery = (): SkillsTab | undefined => {
 
 const chosenSkillFromQuery = (): Chosen | undefined => {
   const asked = new URLSearchParams(location.search);
-  const name = asked.get("name");
+  const collection = asked.get("collection");
   const scope = asked.get("scope") as Scope | null;
+  if (collection && (scope === "global" || scope === "project")) {
+    return { kind: "pack", collectionId: collection, scope, ...(asked.get("root") ? { root: asked.get("root")! } : {}) };
+  }
+  const name = asked.get("name");
   return name && scope
     ? { kind: "skill", name, scope, ...(asked.get("plugin") ? { plugin: asked.get("plugin")! } : {}), ...(asked.get("root") ? { root: asked.get("root")! } : {}) }
     : undefined;
+};
+
+const discoverOpenFromQuery = (): { collection: string } | { skill: string } | undefined => {
+  const raw = new URLSearchParams(location.search).get("open");
+  if (!raw) return undefined;
+  if (raw.startsWith("collection:") && raw.length > "collection:".length) return { collection: raw.slice("collection:".length) };
+  if (raw.startsWith("skill:") && raw.length > "skill:".length) return { skill: raw.slice("skill:".length) };
+  return undefined;
 };
 
 const DIR_WIDTH_DEFAULT = 336;
@@ -196,7 +208,8 @@ export function Skills() {
   const allProjects = useProjects();
   const projectList = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && isGameProject(project)), [allProjects]);
   const skillStudios = useMemo(() => (allProjects ?? []).filter((project) => !project.missing && projectKind(project) === "skill"), [allProjects]);
-  const [tab, setTab] = useState<SkillsTab>(() => (new URLSearchParams(location.search).get("name") ? "installed" : (skillTabFromQuery() ?? "discover")));
+  const [tab, setTab] = useState<SkillsTab>(() => (chosenSkillFromQuery() ? "installed" : (skillTabFromQuery() ?? "discover")));
+  const [discoverOpen, setDiscoverOpen] = useState(discoverOpenFromQuery);
   useEffect(() => {
     const syncFromLocation = () => {
       const next = chosenSkillFromQuery();
@@ -204,9 +217,11 @@ export function Skills() {
         setQuery("");
         setTab("installed");
         setChosen(next);
+        setDiscoverOpen(undefined);
       } else {
         setChosen(undefined);
         setTab(skillTabFromQuery() ?? "discover");
+        setDiscoverOpen(discoverOpenFromQuery());
       }
     };
     addEventListener("popstate", syncFromLocation);
@@ -953,6 +968,11 @@ export function Skills() {
               failed={marketFailed}
               query={query}
               projects={projectList}
+              initialOpen={discoverOpen}
+              onInitialOpenConsumed={() => {
+                setDiscoverOpen(undefined);
+                if (new URLSearchParams(location.search).has("open")) history.replaceState(null, "", location.pathname);
+              }}
               onRetry={() => void refreshAll()}
               onInstalled={() => installedFromDiscover()}
               onOpenInstalled={openFromDiscover}

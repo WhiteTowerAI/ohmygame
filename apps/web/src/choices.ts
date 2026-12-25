@@ -35,7 +35,6 @@ const NAMES = new Set([
   "ohmygame:model-recents",
   "ohmygame:command-recents",
   "ohmygame:chat-permission",
-  "ohmygame:new-game-kind",
   "ohmygame:canvas-views",
   "omg.onboarding",
   "omg.setupBannerDismissed",
