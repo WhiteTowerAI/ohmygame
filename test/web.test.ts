@@ -191,8 +191,8 @@ describe("web UI", () => {
     const macPaths = installedChromiumPaths("darwin", { HOME: "/Users/pat" });
     expect(macPaths).toContain("/Users/pat/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
     const winPaths = installedChromiumPaths("win32", { ProgramFiles: "C:\\Program Files", LocalAppData: "C:\\Users\\Pat\\AppData\\Local" });
-    expect(winPaths).toContain(path.join("C:\\Program Files", "BraveSoftware/Brave-Browser/Application/brave.exe"));
-    expect(winPaths).toContain(path.join("C:\\Users\\Pat\\AppData\\Local", "Chromium/Application/chrome.exe"));
+    expect(winPaths).toContain(path.win32.join("C:\\Program Files", "BraveSoftware/Brave-Browser/Application/brave.exe"));
+    expect(winPaths).toContain(path.win32.join("C:\\Users\\Pat\\AppData\\Local", "Chromium/Application/chrome.exe"));
 
     const bin = path.join(home, "app-browser-bin");
     mkdirSync(bin, { recursive: true });

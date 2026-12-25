@@ -325,8 +325,8 @@ export function installedChromiumPaths(platform: NodeJS.Platform = process.platf
   if (platform === "darwin") {
     const apps = ["Google Chrome", "Chromium", "Microsoft Edge", "Brave Browser"];
     const home = env.HOME?.trim() || userHome();
-    const roots = [...new Set(["/Applications", path.join(home, "Applications")])];
-    return roots.flatMap((root) => apps.map((app) => path.join(root, `${app}.app/Contents/MacOS/${app}`)));
+    const roots = [...new Set(["/Applications", path.posix.join(home, "Applications")])];
+    return roots.flatMap((root) => apps.map((app) => path.posix.join(root, `${app}.app/Contents/MacOS/${app}`)));
   }
   if (platform === "win32") {
     const roots = [
@@ -335,10 +335,10 @@ export function installedChromiumPaths(platform: NodeJS.Platform = process.platf
       ),
     ];
     return roots.flatMap((root) => [
-      path.join(root, "Google/Chrome/Application/chrome.exe"),
-      path.join(root, "Microsoft/Edge/Application/msedge.exe"),
-      path.join(root, "BraveSoftware/Brave-Browser/Application/brave.exe"),
-      path.join(root, "Chromium/Application/chrome.exe"),
+      path.win32.join(root, "Google/Chrome/Application/chrome.exe"),
+      path.win32.join(root, "Microsoft/Edge/Application/msedge.exe"),
+      path.win32.join(root, "BraveSoftware/Brave-Browser/Application/brave.exe"),
+      path.win32.join(root, "Chromium/Application/chrome.exe"),
     ]);
   }
   return LINUX_CHROMIUM_BINARIES.flatMap((name) => (name === "chromium-browser" ? [`/usr/bin/${name}`, "/snap/bin/chromium"] : [`/usr/bin/${name}`]));
