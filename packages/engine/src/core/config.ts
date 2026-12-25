@@ -178,7 +178,7 @@ export const CONFIG_KEYS = {
   },
   "search.customName": { description: "What to call search.customUrl's server; Custom MCP when unset", localOnly: true },
   "search.customUrl": {
-    description: "A web search MCP server's address (streamable HTTP), for search.provider custom; its key is `omg search-key custom`",
+    description: "A web search MCP server's address (streamable HTTP), for search.provider custom; its key is `omg search-key custom` (cleared automatically if changed to another origin or unset)",
     check: (value: string) => (/^https?:\/\/\S+$/.test(value) ? undefined : "search.customUrl is an http(s) address"),
     localOnly: true,
   },

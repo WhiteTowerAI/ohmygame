@@ -1,9 +1,9 @@
 // The little Markdown agents write in chat replies: paragraphs, lists, headings, code blocks, `code`, **bold**
-// and links: http(s) ones open in a tab (right-click: in the project's Browser panel, or copy it), a project file's
+// and links: http(s) ones open in a tab (right-click: open in browser, or copy it), a project file's
 // (`[ship](assets/ship.png)`) opens the file, as OhMyGame's replies open workspace files, and a project picture
 // (`![hero](assets/hero.png)`) shows. Built as React elements, never as HTML, so a reply can't put markup in the page.
 // Anything else stays as the text it is. Half-written replies (streaming) render as far as they go.
-import { createContext, Fragment, memo, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { Fragment, memo, type ReactNode, useEffect, useMemo, useState } from "react";
 import { copyText, useCopied } from "./clipboard.ts";
 import { t } from "./i18n.ts";
 import { Check, Copy, ExternalLink, Globe2 } from "./icons.ts";
@@ -65,20 +65,15 @@ export function codeLanguageLabel(lang: string): string {
   return CODE_LANGUAGE_NAMES[lang.toLowerCase()] ?? lang;
 }
 
-/** In a project: opens a web address in its Browser panel. */
-export const Browse = createContext<((url: string) => void) | undefined>(undefined);
-
 function WebLink({ href, children }: { href: string; children: ReactNode }) {
-  const browse = useContext(Browse);
   const toast = useToast();
   return (
     <ContextMenu
       inline
       items={[
-        ...(browse ? [{ label: t("browser.openHere"), icon: <Globe2 size="sm" />, onSelect: () => browse(href) }] : []),
-        { label: t("browser.openOutside"), icon: <ExternalLink size="sm" />, onSelect: () => void window.open(href, "_blank", "noreferrer") },
+        { label: t("link.openOutside"), icon: <ExternalLink size="sm" />, onSelect: () => void window.open(href, "_blank", "noreferrer") },
         {
-          label: t("browser.copyAddress"),
+          label: t("link.copyAddress"),
           icon: <Copy size="sm" />,
           onSelect: () => {
             void copyText(href).then((ok) => {

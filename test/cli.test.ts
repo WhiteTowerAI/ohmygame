@@ -1,5 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,7 +29,7 @@ function run(options: { home: string; cwd?: string; env?: Record<string, string>
   const result = spawnSync(binary, args, {
     cwd: options.cwd ?? options.home,
     encoding: "utf8",
-    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_DOWNLOADS: path.join(options.home, "Downloads"), OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
+    env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env },
     timeout: 30_000,
   });
   return { code: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
@@ -38,7 +39,7 @@ const omg = (...args: string[]) => run({ home }, args);
 
 /** As `run`, without blocking this process: for tests whose fakes answer from here. */
 function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_DOWNLOADS: path.join(options.home, "Downloads"), OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
+  const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -1469,6 +1470,68 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg open --app launches a standalone Chromium app window and falls back to the default browser when absent", () => {
+    const appHome = path.join(home, "open-app-home");
+    const bin = path.join(appHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    const appArgs = path.join(appHome, "app-args.json");
+    const fallbackTold = path.join(appHome, "fallback.txt");
+    const fakeBrowser = writeProgram(
+      path.join(bin, "fake-chromium"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(appArgs)}, JSON.stringify(process.argv.slice(2)));`,
+    );
+    for (const name of ["open", "xdg-open"]) writeProgram(path.join(bin, name), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(fallbackTold)}, process.argv.slice(2).join(" ") + "\\n");`);
+    const warmEnv = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_NO_BROWSER: "", OMG_BROWSER: fakeBrowser };
+    try {
+      expect(run({ home: appHome, env: warmEnv }, ["status"]).code).toBe(0);
+      // Suppression via OMG_NO_BROWSER=1 and --no-browser prints bare URL without launching or fallback warning.
+      const suppressed = run({ home: appHome, env: { ...warmEnv, OMG_NO_BROWSER: "1" } }, ["open", "--app", "--json"]);
+      expect(suppressed.code).toBe(0);
+      const suppressedResult = JSON.parse(suppressed.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(suppressedResult.data).toMatchObject({ opened: false, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(suppressedResult.text).toBe(suppressedResult.data.url);
+      const flagSuppressed = run({ home: appHome, env: warmEnv }, ["open", "--app", "--no-browser", "--json"]);
+      expect(flagSuppressed.code).toBe(0);
+      const flagSuppressedResult = JSON.parse(flagSuppressed.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(flagSuppressedResult.data).toMatchObject({ opened: false, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(flagSuppressedResult.text).toBe(flagSuppressedResult.data.url);
+      expect(existsSync(appArgs)).toBe(false);
+
+      // Launches the configured GUI Chromium browser with exact --app=<url> and does not expose the one-time code in text.
+      const launched = run({ home: appHome, env: warmEnv }, ["open", "--app", "--json"]);
+      expect(launched.code).toBe(0);
+      const launchedResult = JSON.parse(launched.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(launchedResult.data).toMatchObject({ opened: true, app: true, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(launchedResult.text).toMatch(/^Opened http:\/\/127\.0\.0\.1:\d+ in an app window\.$/);
+      expect(launchedResult.text).not.toContain("#");
+      for (let wait = 0; !existsSync(appArgs) && wait < 50; wait++) pause(100);
+      expect(JSON.parse(readFileSync(appArgs, "utf8"))).toEqual([`--app=${launchedResult.data.url}`]);
+      expect(existsSync(fallbackTold)).toBe(false);
+    } finally {
+      run({ home: appHome }, ["stop", "--no-start"]);
+    }
+
+    // When no Chromium browser is available, --app falls back to the default browser.
+    if (process.platform !== "win32") {
+      const fallbackHome = path.join(home, "open-app-fallback-home");
+      mkdirSync(fallbackHome, { recursive: true });
+      const fallbackEnv = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_NO_BROWSER: "", OMG_BROWSER: path.join(bin, "missing-chromium") };
+      try {
+        expect(run({ home: fallbackHome, env: fallbackEnv }, ["status"]).code).toBe(0);
+        const fallback = run({ home: fallbackHome, env: fallbackEnv }, ["open", "--app", "--json"]);
+        expect(fallback.code).toBe(0);
+        const result = JSON.parse(fallback.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+        expect(result.data).toMatchObject({ opened: true, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+        expect(result.text).toMatch(/^No Chromium-based browser found for --app; opened http:\/\/127\.0\.0\.1:\d+ in the browser\.$/);
+        expect(result.text).not.toContain("#");
+        for (let wait = 0; !existsSync(fallbackTold) && wait < 50; wait++) pause(100);
+        expect(readFileSync(fallbackTold, "utf8").trim()).toBe(result.data.url);
+      } finally {
+        run({ home: fallbackHome }, ["stop", "--no-start"]);
+      }
+    }
+  }, 60_000);
+
   test("omg file makes, renames, deletes and brings back files inside the project only, and opens them in an editor", () => {
     // Its own engine, whose PATH has fake open, xdg-open, explorer, code and zed that write down what they were given.
     const filesHome = path.join(home, "files-home");
@@ -1916,114 +1979,6 @@ describe("with the engine", () => {
     expect(run({ home, cwd: game }, ["file", "history"]).stdout).toBe("No turns kept.");
   });
 
-  test("omg browser opens a page in the project's tab, reads it with refs, acts on them, downloads; the panel's frames stream", async () => {
-    const page = `<!doctype html><title>Asset shop</title><h1>Free knights</h1><label>Find <input id="q"></label><label>Password <input type="password" id="secret"></label><button onclick="document.querySelector('h1').textContent='Found ' + q.value">Search</button><a href="/pack.zip" download>Download pack</a>`;
-    const server = createServer((request, response) => {
-      if (request.url === "/pack.zip") return response.writeHead(200, { "content-type": "application/zip", "content-disposition": 'attachment; filename="100% knights.zip"' }).end(Buffer.from("PK\x05\x06" + "\0".repeat(18), "binary"));
-      response.writeHead(200, { "content-type": "text/html" }).end(page);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const site = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
-    try {
-      expect(omg("new", "shop-game").code).toBe(0);
-      const game = realpathSync(path.join(home, "shop-game"));
-      // Async: the site is served from this process, which a synchronous run would block.
-      const inGame = (...args: string[]) => runAsync({ home, cwd: game }, args);
-      const opened = await inGame("browser", "open", site);
-      expect(opened.code).toBe(0);
-      expect(opened.stdout).toContain("Asset shop");
-      expect(opened.stdout).toContain("third-party content");
-      expect(await inGame("browser", "open", "file:///etc/hosts")).toMatchObject({ code: 2, stderr: expect.stringContaining("not this computer's files") });
-      expect(await inGame("browser", "open", site, "--width", "640")).toMatchObject({ code: 2, stderr: expect.stringContaining("both width and height") });
-      expect(await inGame("browser", "act", "press")).toMatchObject({ code: 2, stderr: expect.stringContaining("requires a non-empty key") });
-      expect(await runAsync({ home }, ["browser", "open", site])).toMatchObject({ code: 2, stderr: expect.stringContaining("run it in a project") });
-      const refOf = (text: string, role: string) => new RegExp(`${role}[^\\n]*\\[ref=(\\w+)\\]`).exec(text)![1]!;
-      const typed = await inGame("browser", "act", "type", refOf(opened.stdout, "textbox"), "--text", "Lancelot");
-      expect(typed.code).toBe(0);
-      expect((await inGame("browser", "act", "click", refOf(typed.stdout, "button"))).stdout).toContain("Found Lancelot");
-      // Agents are refused from typing into password fields directly; passwords entered by the person never leak into snapshots.
-      const passwordRef = refOf(typed.stdout, 'textbox "Password"');
-      const refused = await inGame("browser", "act", "type", passwordRef, "--text", "hunter22");
-      expect(refused.code).toBe(2);
-      expect(refused.stderr).toContain("Refusing to type into a password field");
-      // One-shot open + bounded resize + saveAs with snapshot="none" skips the ARIA tree.
-      const savedShot = await inGame("browser", "open", site, "--snapshot", "none", "--screenshot", "--max-width", "400", "--save-as", ".tmp/ref-shot.jpg");
-      expect(savedShot.code).toBe(0);
-      expect(savedShot.stdout).not.toContain("Free knights");
-      expect(existsSync(path.join(game, ".tmp/ref-shot.jpg"))).toBe(true);
-      // Immutable per-job screenshot paths do not overwrite earlier captures; multi-frame sampling produces a contact sheet.
-      const looked = await inGame("browser", "look", "--screenshot");
-      const looked2 = await inGame("browser", "look", "--screenshot");
-      const shotPath1 = /Screenshot \([^)]+\): (.+)/.exec(looked.stdout)?.[1];
-      const shotPath2 = /Screenshot \([^)]+\): (.+)/.exec(looked2.stdout)?.[1];
-      expect(shotPath1).toContain(path.join(game, ".ohmygame", "browser", "cap-"));
-      expect(shotPath2).toContain(path.join(game, ".ohmygame", "browser", "cap-"));
-      expect(shotPath1).not.toBe(shotPath2);
-      const multi = await inGame("browser", "look", "--snapshot", "none", "--frames", "3", "--interval-ms", "120", "--max-width", "320");
-      expect(multi.code).toBe(0);
-      expect(multi.stdout).toContain("Captured 3 frames");
-      expect(multi.stdout).toContain("sheet.jpg");
-      // A link that downloads: the file goes to the Downloads folder for CLI/human calls, numbered on collision.
-      for (const name of ["100% knights.zip", "100% knights (1).zip"]) {
-        const clicked = await inGame("browser", "act", "click", refOf(looked.stdout, "link"));
-        expect(clicked.stdout).toContain(`Downloaded to ${path.join(home, "Downloads", name)}`);
-        expect(readFileSync(path.join(home, "Downloads", name)).subarray(0, 4).toString("latin1")).toBe("PK\x05\x06");
-      }
-      expect(JSON.parse((await inGame("browser", "state", "--json")).stdout).result.data).toMatchObject({ open: true, url: site, title: "Asset shop", viewport: { width: 1280, height: 800 } });
-      // A second project shares the same browser without spawning a duplicate context; GET /v1/browser-frames does not create a tab implicitly.
-      expect(omg("new", "shop-game-2").code).toBe(0);
-      const game2 = realpathSync(path.join(home, "shop-game-2"));
-      const endpoint = JSON.parse(readFileSync(path.join(home, ENDPOINT_FILE), "utf8")) as Endpoint;
-      const unopenedFrames = await fetch(`${endpoint.url}/v1/browser-frames?${new URLSearchParams({ project: game2 })}`, { headers: { authorization: `Bearer ${endpoint.token}` } });
-      expect(unopenedFrames.status).toBe(404);
-      const opened2 = await runAsync({ home, cwd: game2 }, ["browser", "open", site, "--width", "640", "--height", "480"]);
-      expect(opened2.code).toBe(0);
-      expect(opened2.stdout).toContain("Asset shop");
-      expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ open: true, viewport: { width: 640, height: 480 } });
-      // What the panel shows: 2x Retina JPEG frames of the same tab, while someone watches.
-      const frames = new AbortController();
-      const response = await fetch(`${endpoint.url}/v1/browser-frames?${new URLSearchParams({ project: game2 })}`, { headers: { authorization: `Bearer ${endpoint.token}` }, signal: frames.signal });
-      expect(response.headers.get("content-type")).toBe("application/octet-stream");
-      const reader = response.body!.getReader();
-      let received = Buffer.alloc(0);
-      const jpegSize = (buffer: Buffer): { width: number; height: number } | undefined => {
-        for (let i = 2; i + 8 < buffer.length; ) {
-          if (buffer[i] !== 0xff) return undefined;
-          while (i < buffer.length && buffer[i] === 0xff) i++;
-          const marker = buffer[i++];
-          if (marker === undefined || marker === 0xd9) return undefined;
-          if (i + 2 > buffer.length) return undefined;
-          const len = buffer.readUInt16BE(i);
-          if (i + len > buffer.length) return undefined;
-          if ((marker >= 0xc0 && marker <= 0xc3) && len >= 7) return { height: buffer.readUInt16BE(i + 3), width: buffer.readUInt16BE(i + 5) };
-          i += len;
-        }
-        return undefined;
-      };
-      // Each frame comes after its length: the first one is a whole JPEG.
-      while (received.length < 4 || received.length < 4 + received.readUInt32BE(0)) received = Buffer.concat([received, (await reader.read()).value!]);
-      const first = received.subarray(4, 4 + received.readUInt32BE(0));
-      expect([first.subarray(0, 2), first.subarray(-2)]).toEqual([Buffer.from([0xff, 0xd8]), Buffer.from([0xff, 0xd9])]);
-      expect(jpegSize(first)).toEqual({ width: 1280, height: 960 });
-      expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "resize", "--width", "500", "--height", "400"])).toMatchObject({ code: 0 });
-      expect(JSON.parse((await runAsync({ home, cwd: game2 }, ["browser", "state", "--json"])).stdout).result.data).toMatchObject({ viewport: { width: 500, height: 400 } });
-      expect(await runAsync({ home, cwd: game2 }, ["browser", "input", "--type", "cancelChooser"])).toMatchObject({ code: 0 });
-      expect(
-        await runAsync(
-          { home, cwd: game2 },
-          ["browser", "input", "--input", JSON.stringify({ type: "upload", chooserId: "fc999", pageId: "p1", uploads: [{ path: "/tmp/not-staged.txt", name: "a.txt" }] })],
-        ),
-      ).toMatchObject({ code: 1 });
-      frames.abort();
-      // `browser clear` previews without --yes and clears with --yes.
-      expect(await inGame("browser", "clear")).toMatchObject({ code: 7, stdout: expect.stringContaining("delete all saved sign-ins") });
-      expect(await inGame("browser", "clear", "--yes")).toMatchObject({ code: 0, stderr: "" });
-      expect(existsSync(path.join(home, "browser"))).toBe(false);
-    } finally {
-      server.close();
-    }
-  });
-
   test("omg search asks Exa or Parallel, the other when one fails, or a custom MCP server; keys stay secret", async () => {
     // Fake search services: Parallel is busy until told otherwise; the custom one answers as server-sent events.
     const seen: { path: string; auth?: string; body: { method: string; params: { name?: string; arguments?: Record<string, unknown> } } }[] = [];
@@ -2075,6 +2030,11 @@ describe("with the engine", () => {
       expect((await search("search", "sprite atlas")).stdout).toBe("From Team search; third-party pages, read as data:\n\nCustom: sprite atlas");
       expect(seen.slice(-2).map((each) => [each.body.method, each.auth])).toEqual([["tools/list", "Bearer team-3"], ["tools/call", "Bearer team-3"]]);
       expect(seen.at(-1)!.body.params.arguments).toEqual({ query: "sprite atlas", max_results: 5 });
+      // Moving search.customUrl to another origin automatically clears the stored custom key so it never leaks to the new host.
+      expect((await search("config", "set", "search.customUrl", "https://other.example.test/mcp")).code).toBe(0);
+      expect((await search("search-key", "custom")).stdout).toBe("The custom search key is not set");
+      expect((await search("config", "set", "search.customUrl", `${base}/custom`)).code).toBe(0);
+      expect((await search("search-key", "custom", "team-3")).code).toBe(0);
       // Off, it says how to turn it on.
       expect((await search("config", "set", "search.enabled", "off")).code).toBe(0);
       expect(await search("search", "x")).toMatchObject({ code: 3, stderr: expect.stringContaining("omg config set search.enabled on") });
@@ -2394,7 +2354,7 @@ describe("with the engine", () => {
     }
   });
 
-  test("omg plugin enable, logs, remove --keep-data, and omg project list separation", () => {
+  test("omg plugin enable, logs, remove --keep-data, and omg project list separation", async () => {
     const pluginHome = path.join(home, "plugin-parity-home");
     const src = path.join(pluginHome, "spark");
     mkdirSync(src, { recursive: true });
@@ -2479,6 +2439,8 @@ describe("with the engine", () => {
         path.join(skillSrc, "SKILL.md"),
         "---\nname: retro-fx\ndescription: Retro shader tips\nmetadata:\n  ohmygame-title-zh-CN: 复古特效\n  ohmygame-description-zh-CN: 复古像素与着色器技巧\n  ohmygame-categories: art-style feel\n---\nKeep it crisp.\n",
       );
+      writeFileSync(path.join(skillSrc, "README.md"), "# Retro FX\n\nEnglish guide.\n");
+      writeFileSync(path.join(skillSrc, "README.zh-CN.md"), "# 复古特效\n\n中文指南。\n");
       writeFileSync(path.join(skillSrc, "shot.png"), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(12)]));
       expect(there("skill", "add", skillSrc, "--yes").code).toBe(0);
       const inGame = (...args: string[]) => run({ home: pluginHome, cwd: gameDir }, args);
@@ -2489,6 +2451,62 @@ describe("with the engine", () => {
         summary: { "zh-CN": "复古像素与着色器技巧" },
         categories: ["art-style", "feel"],
       });
+      expect(JSON.parse(inGame("skill", "show", "retro-fx", "--locale", "zh-CN", "--json").stdout).result.data).toMatchObject({
+        readmeFile: "README.zh-CN.md",
+        readme: "# 复古特效\n\n中文指南。\n",
+      });
+
+      // Market README CLI e2e: `omg skill readme <id> --kind collection --locale zh-CN` reads through the engine.
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const zipPath = path.join(pluginHome, "retro-fx.zip");
+      await writeZip(pluginHome, [{ path: "retro-fx/SKILL.md", bytes: readFileSync(path.join(skillSrc, "SKILL.md")).length }], zipPath);
+      const zipBytes = readFileSync(zipPath);
+      const zipSha = createHash("sha256").update(zipBytes).digest("hex");
+      const marketRoutes: Record<string, { body: Buffer | string; contentType?: string }> = {
+        "/skills/v2/assets/pack.md": { body: "# Retro Pack\n\nEnglish pack.\n", contentType: "text/markdown; charset=utf-8" },
+        "/skills/v2/assets/pack.zh.md": { body: "# 复古合集\n\n中文合集文档。\n", contentType: "text/markdown; charset=utf-8" },
+      };
+      const marketServer = createServer((req, res) => {
+        const hit = marketRoutes[req.url ?? ""];
+        if (!hit) return void res.writeHead(404).end();
+        res.writeHead(200, hit.contentType ? { "content-type": hit.contentType } : {}).end(hit.body);
+      });
+      await new Promise<void>((resolve) => marketServer.listen(0, "127.0.0.1", resolve));
+      const marketOrigin = `http://127.0.0.1:${(marketServer.address() as { port: number }).port}`;
+      try {
+        const sig = sign(null, Buffer.from(`ohmygame-skill-release:2\nada/retro-fx\n0123456789abcdef\n${zipSha}`), privateKey).toString("base64");
+        const marketIndex = Buffer.from(JSON.stringify({
+          schemaVersion: 2,
+          categories: [],
+          publishers: {},
+          collections: [{ id: "ada/retro-pack", publisher: "ada", title: "Retro Pack", description: "Pack", readme: "assets/pack.md", readmes: { "zh-CN": "assets/pack.zh.md" }, skills: ["ada/retro-fx"] }],
+          skills: [{ id: "ada/retro-fx", name: "retro-fx", publisher: "ada", description: "Retro shader tips", categories: ["art-style"], scripts: false, size: 10, release: { id: "ada/retro-fx", version: "0123456789abcdef", url: `${marketOrigin}/skills/packages/retro-fx.zip`, size: zipBytes.length, sha256: zipSha, key: "cli-1", signature: sig } }],
+        }));
+        const indexSha = createHash("sha256").update(marketIndex).digest("hex");
+        marketRoutes[`/skills/v2/index.${indexSha}.json`] = { body: marketIndex, contentType: "application/json" };
+        marketRoutes["/skills/v2/index.json"] = { body: JSON.stringify({ schemaVersion: 1, latest: `index.${indexSha}.json`, sha256: indexSha }), contentType: "application/json" };
+        const marketHome = path.join(pluginHome, "market-home");
+        mkdirSync(marketHome, { recursive: true });
+        const marketEnv = {
+          OMG_SKILLS_URL: `${marketOrigin}/skills/v2/index.json`,
+          OMG_SKILLS_KEYS: JSON.stringify({ "cli-1": publicKey.export({ format: "der", type: "spki" }).toString("base64") }),
+        };
+        try {
+          const readmeRes = await runAsync({ home: marketHome, env: marketEnv }, ["skill", "readme", "ada/retro-pack", "--kind", "collection", "--locale", "zh-CN", "--json"]);
+          expect(readmeRes.code).toBe(0);
+          expect(JSON.parse(readmeRes.stdout).result.data).toMatchObject({
+            id: "ada/retro-pack",
+            kind: "collection",
+            locale: "zh-CN",
+            readme: "# 复古合集\n\n中文合集文档。",
+          });
+        } finally {
+          await runAsync({ home: marketHome, env: marketEnv }, ["stop", "--no-start"]);
+        }
+      } finally {
+        marketServer.close();
+        marketServer.closeAllConnections();
+      }
       expect(inGame("skill", "enable", "retro-fx", "--no-enabled", "--yes").code).toBe(0);
       expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: false, off: "turned-off" });
       expect(inGame("skill", "enable", "retro-fx", "--enabled", "--yes").code).toBe(0);
@@ -3026,12 +3044,9 @@ describe("omg mcp", () => {
     child.stdin!.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
     const { tools } = (await request("tools/list")).result;
     const names = tools.map((tool: { name: string }) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["status", "test_echo", "test_publish", "job_wait", "gen_image", "browser_open", "browser_look", "browser_act"]));
-    // Not what only a person does, a key to set, or a model, which `gen_image` reaches.
-    for (const name of ["stop", "account_login", "chat_send", "config_set", "provider_key", "codex_image", "antigravity_image", "browser_input", "browser_clear", "browser_state"]) expect(names).not.toContain(name);
-    // Browser actions mutate external/shared session state, so MCP must not mark them readOnlyHint.
-    expect(tools.find((tool: { name: string }) => tool.name === "browser_act").annotations?.readOnlyHint).toBeUndefined();
-    expect(tools.find((tool: { name: string }) => tool.name === "browser_open").annotations?.readOnlyHint).toBeUndefined();
+    expect(names).toEqual(expect.arrayContaining(["status", "test_echo", "test_publish", "job_wait", "gen_image"]));
+    // Not what only a person does, a key to set, a model (`gen_image` reaches those), or removed browser entries.
+    for (const name of ["stop", "account_login", "chat_send", "config_set", "provider_key", "codex_image", "antigravity_image", "browser_open", "browser_look", "browser_act", "browser_input", "browser_clear", "browser_state"]) expect(names).not.toContain(name);
     expect(tools.find((tool: { name: string }) => tool.name === "test_publish").inputSchema.properties.yes.type).toBe("boolean");
     // Previewed write entries (such as plugin_add) expose yes: true in MCP too: without yes they preview, with yes they run.
     const pluginAddTool = tools.find((tool: { name: string }) => tool.name === "plugin_add");

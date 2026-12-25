@@ -8,9 +8,6 @@ const KEEP_FINISHED_MS = 6 * 60 * 60_000;
 export const KEEP_FINISHED = 200;
 /** Aggregate finished-result memory cap across retained jobs so large reads cannot pin hundreds of megabytes. */
 export const MAX_FINISHED_RESULT_BYTES = 32 * 1024 * 1024;
-/** High-frequency UI input entries get their own tiny cap so scrolling or typing in a panel cannot evict real jobs. */
-const EPHEMERAL_ENTRIES = new Set(["browser_input"]);
-const KEEP_EPHEMERAL_FINISHED = 10;
 
 interface Job {
   generation?: { chat: string; linked: boolean };
@@ -180,17 +177,11 @@ export class Jobs {
   #prune(): void {
     const cutoff = this.now() - KEEP_FINISHED_MS;
     const finished: [string, number, Job][] = [];
-    const ephemeral: [string, number][] = [];
     for (const [id, job] of this.#jobs) {
       if (!job.state.finishedAt) continue;
       const at = Date.parse(job.state.finishedAt);
       if (at < cutoff) this.#jobs.delete(id);
-      else if (EPHEMERAL_ENTRIES.has(job.state.entry)) ephemeral.push([id, at]);
       else finished.push([id, at, job]);
-    }
-    if (ephemeral.length > KEEP_EPHEMERAL_FINISHED) {
-      ephemeral.sort((a, b) => b[1] - a[1]);
-      for (const [id] of ephemeral.slice(KEEP_EPHEMERAL_FINISHED)) this.#jobs.delete(id);
     }
     if (finished.length > KEEP_FINISHED) {
       finished.sort((a, b) => b[1] - a[1]);

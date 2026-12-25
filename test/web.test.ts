@@ -26,7 +26,7 @@ import { initialChatScrollState, interruptChatJump, onChatResize, onChatScroll, 
 import { titleIcon as icon } from "../apps/web/src/pages/step-icons.ts";
 import { Bolt, FileText, Pencil, Search, Terminal, WandSparkles } from "../apps/web/src/icons.ts";
 import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol/src/index.ts";
-import { defaultLayout, resolveLayout } from "../apps/web/src/pages/panel-layout.ts";
+import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
 import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
@@ -41,7 +41,8 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
-import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { findAppBrowser, homeCookie, installedChromiumPaths, isHeadlessBrowser, openAppBrowser, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { writeProgram } from "./fakes.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
 import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -178,6 +179,66 @@ describe("web UI", () => {
     for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "ms-msdt:/id", "data:text/html,hi", "mailto:test@example.com", "not a url"]) {
       expect(openBrowser(bad)).toBe(false);
     }
+  });
+
+  test("findAppBrowser and openAppBrowser validate URLs, exclude headless shells, and pass --app=<url>", async () => {
+    expect(isHeadlessBrowser("/cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell")).toBe(true);
+    expect(isHeadlessBrowser("C:\\ms-playwright\\chromium_headless_shell-1234\\chrome-headless-shell.exe")).toBe(true);
+    expect(isHeadlessBrowser("/usr/bin/chromium-headless-shell")).toBe(true);
+    expect(isHeadlessBrowser("/opt/headless_shell")).toBe(true);
+    expect(isHeadlessBrowser("/usr/bin/chromium")).toBe(false);
+
+    // Platform candidate lists respect injected HOME on macOS and mixed-case env keys on Windows.
+    const macPaths = installedChromiumPaths("darwin", { HOME: "/Users/pat" });
+    expect(macPaths).toContain("/Users/pat/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    const winPaths = installedChromiumPaths("win32", { ProgramFiles: "C:\\Program Files", LocalAppData: "C:\\Users\\Pat\\AppData\\Local" });
+    expect(winPaths).toContain(path.win32.join("C:\\Program Files", "BraveSoftware/Brave-Browser/Application/brave.exe"));
+    expect(winPaths).toContain(path.win32.join("C:\\Users\\Pat\\AppData\\Local", "Chromium/Application/chrome.exe"));
+
+    const bin = path.join(home, "app-browser-bin");
+    mkdirSync(bin, { recursive: true });
+    const told = path.join(home, "app-browser-args.json");
+    const fakeBrowser = writeProgram(
+      path.join(bin, "fake-chrome"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(told)}, JSON.stringify(process.argv.slice(2)));`,
+    );
+
+    // Explicit non-existent or directory OMG_BROWSER returns undefined instead of opening a different browser.
+    expect(findAppBrowser({ OMG_BROWSER: path.join(bin, "missing-chrome"), PATH: bin })).toBeUndefined();
+    expect(findAppBrowser({ OMG_BROWSER: bin, PATH: bin })).toBeUndefined();
+    if (process.platform !== "win32") {
+      const nonExec = path.join(bin, "not-exec-chrome");
+      writeFileSync(nonExec, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+      expect(findAppBrowser({ OMG_BROWSER: nonExec, PATH: bin })).toBeUndefined();
+    }
+
+    // Runnable OMG_BROWSER override (both full path and bare name on PATH) resolves cleanly.
+    expect(findAppBrowser({ OMG_BROWSER: fakeBrowser, PATH: "" })).toBe(fakeBrowser);
+    expect(findAppBrowser({ OMG_BROWSER: path.basename(fakeBrowser), PATH: bin })).toBe(fakeBrowser);
+
+    // Linux PATH discovery skips headless shell overrides and prefers PATH entries ahead of /usr/bin defaults.
+    if (process.platform !== "win32") {
+      const linuxChromium = writeProgram(path.join(bin, "chromium"), "process.exit(0);");
+      expect(
+        findAppBrowser({ OMG_BROWSER: "/cache/chromium_headless_shell-99/chrome-headless-shell", PATH: bin }, "linux"),
+      ).toBe(linuxChromium);
+      expect(findAppBrowser({ OMG_BROWSER: "/usr/bin/chromium-headless-shell", PATH: bin }, "linux")).toBe(linuxChromium);
+    }
+
+    // Rejects non-http(s) URLs before launching.
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "mailto:test@example.com", "not a url"]) {
+      expect(await openAppBrowser(bad, { env: { OMG_BROWSER: fakeBrowser, PATH: "" } })).toBe(false);
+    }
+    expect(existsSync(told)).toBe(false);
+
+    // Launches with exact --app=<url> preserving the login fragment.
+    const target = "http://127.0.0.1:4399/login#secret-code-123";
+    expect(await openAppBrowser(target, { env: { OMG_BROWSER: fakeBrowser, PATH: "" } })).toBe(true);
+    for (let wait = 0; !existsSync(told) && wait < 50; wait++) await new Promise((r) => setTimeout(r, 50));
+    expect(JSON.parse(readFileSync(told, "utf8"))).toEqual([`--app=${target}`]);
+
+    // Missing executable returns false cleanly instead of reporting success.
+    expect(await openAppBrowser(target, { env: { OMG_BROWSER: path.join(bin, "missing-chrome"), PATH: "" } })).toBe(false);
   });
 
   test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {
@@ -940,7 +1001,7 @@ describe("web UI", () => {
     const customGame = {
       ...defaultLayout("game"),
       center: { panels: ["files" as const, "game" as const], active: "files" as const, size: 0 },
-      right: { panels: ["browser" as const], active: "browser" as const, size: 320 },
+      right: { panels: ["design" as const], active: "design" as const, size: 320 },
     };
     expect(resolveLayout(customGame, customGame, defaultLayout("game"), true)).toEqual(defaultLayout("game"));
     expect(resolveLayout(undefined, customGame, defaultLayout("canvas"), true)).toEqual(defaultLayout("canvas"));
@@ -948,8 +1009,36 @@ describe("web UI", () => {
     // An imported game project (`made = false`) inherits a compatible game layout, but ignores an assets layout missing `game`.
     const inherited = resolveLayout(undefined, customGame, defaultLayout("game"), false);
     expect(inherited.center).toMatchObject({ panels: ["files", "game"], active: "game" });
-    expect(inherited.right.panels).toEqual(["browser"]);
+    expect(inherited.right.panels).toEqual(["design"]);
     expect(resolveLayout(undefined, defaultLayout("canvas"), defaultLayout("game"), false)).toEqual(defaultLayout("game"));
+
+    // Legacy saved layouts containing the removed "browser" panel drop it cleanly and repair `active`.
+    const legacySaved = JSON.stringify({
+      version: LAYOUT_VERSION,
+      layout: {
+        left: { panels: ["chat"], active: "chat", size: 380 },
+        center: { panels: ["game", "browser"], active: "browser", size: 0 },
+        right: { panels: ["browser"], active: "browser", size: 320 },
+        bottom: { panels: [], size: 240 },
+      },
+    });
+    const parsedLegacy = parseLayout(legacySaved);
+    expect(parsedLegacy?.center).toEqual({ panels: ["game"], active: "game", size: 0 });
+    expect(parsedLegacy?.right).toEqual({ panels: [], size: 320 });
+    expect(visiblePanels(parsedLegacy!)).toEqual(["chat", "game"]);
+    expect(
+      parseLayout(
+        JSON.stringify({
+          version: LAYOUT_VERSION,
+          layout: {
+            left: { panels: [], size: 380 },
+            center: { panels: ["browser"], active: "browser", size: 0 },
+            right: { panels: [], size: 280 },
+            bottom: { panels: [], size: 240 },
+          },
+        }),
+      ),
+    ).toBeUndefined();
 
     // Sidebar project navigation keeps stable spatial order (pinned, then addedAt descending + manual order),
     // never reshuffling when an older project's lastUsedAt moves ahead.
@@ -1913,6 +2002,7 @@ void initLanguage().then(() => {
     );
 
     let creatorCalls = 0;
+    const unpublishedIds: string[] = [];
     const myGames = [
       {
         id: "game-broken",
@@ -1924,6 +2014,19 @@ void initLanguage().then(() => {
         views: 12,
         likes: 3,
         publishedAt: "2026-12-20T00:00:00.000Z",
+        deploymentStatus: "degraded",
+        listed: true,
+      },
+      {
+        id: "game-broken-2",
+        title: "Lost Nebula",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/lost-nebula",
+        playUrl: "https://play.ohmygame.ai/lost-nebula/",
+        views: 5,
+        likes: 1,
+        publishedAt: "2026-12-19T00:00:00.000Z",
         deploymentStatus: "degraded",
         listed: true,
       },
@@ -1978,6 +2081,11 @@ void initLanguage().then(() => {
           return ok({ author: { id: "user-1", name: "Alice" }, likes: 12, mine: true, games: myGames });
         }
         if (call === "community") return ok({ games: myGames });
+        if (call === "unshare") {
+          const payload = route.request().postDataJSON() as { game?: string } | undefined;
+          if (payload?.game) unpublishedIds.push(payload.game);
+          return ok({ gameId: payload?.game });
+        }
         if (call === "project_list") return ok({ projects: [] });
         if (call === "plugin_list") return ok({ plugins: [] });
         if (call === "config_get") return ok({});
@@ -2004,10 +2112,31 @@ void initLanguage().then(() => {
       expect(await page.locator(".community-fault-notice").count()).toBe(0);
       expect(creatorCalls).toBe(1);
 
-      // Only the degraded game gets faulty styling inside My games.
-      expect(await page.locator(".community-card.is-faulty").count()).toBe(1);
-      expect(await page.locator(".community-card-fault-pill").count()).toBe(1);
-      expect(await page.locator(".community-card.is-faulty").textContent()).toContain("Broken Orbit");
+      // Only the degraded games get faulty styling inside My games.
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(2);
+
+      // One-click unpublish opens a secondary confirmation dialog; Cancel leaves games untouched.
+      const unpublishAllBtn = page.locator(".community-fault-banner-action");
+      await unpublishAllBtn.click();
+      const dialog = page.getByRole("dialog");
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      expect(await dialog.textContent()).toContain("Broken Orbit");
+      expect(await dialog.textContent()).toContain("Lost Nebula");
+      await dialog.getByRole("button", { name: enLocale.common.cancel }).click();
+      expect(unpublishedIds).toEqual([]);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+
+      // Confirming unpublishes all faulty games, clears the banner and sidebar dot, and keeps healthy games.
+      await unpublishAllBtn.click();
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      await dialog.getByRole("button", { name: "Unpublish 2 games" }).click();
+      await expect.poll(() => unpublishedIds, { timeout: 10_000 }).toEqual(["game-broken", "game-broken-2"]);
+      await expect.poll(() => page.locator(".community-fault-banner").count(), { timeout: 10_000 }).toBe(0);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(0);
+      expect(await page.locator('[data-sidebar-entry="community"] .sidebar-item-dot').count()).toBe(0);
+      expect(await page.locator(".community-card").count()).toBe(1);
+      expect(await page.locator(".community-card").textContent()).toContain("Healthy Comet");
     } finally {
       await browser.close();
     }
@@ -3412,6 +3541,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
       withOfficialAlternatives: (installed: Record<string, unknown>[], market: Record<string, unknown>[]) => Record<string, unknown>[];
     }>("../apps/web/src/pages/plugins.tsx");
+    const { classifyPluginIcon } = await loadTsx<{
+      classifyPluginIcon: (icon: string | undefined) => "full" | "inset" | "mark";
+    }>("../apps/web/src/plugin-tile.tsx");
 
     // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
     const full = new TextEncoder().encode("你好世界🎮");
@@ -3499,6 +3631,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Plugin icon framing distinguishes full-bleed tiles, inset rounded tiles, and transparent marks.
+    const svgUri = (body: string) => `data:image/svg+xml;base64,${Buffer.from(body).toString("base64")}`;
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#000"/></svg>'))).toBe("full");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="#5b6cff"/></svg>'))).toBe("inset");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><path d="M0 0h24v24z" fill="#478CBF"/></svg>'))).toBe("mark");
+    expect(classifyPluginIcon(undefined)).toBe("mark");
 
     const folder = { name: "pixel-forge", version: "0.1.0", source: "/local/pixel-forge" };
     const official = { name: folder.name, id: "ohmygame/pixel-forge", version: "0.1.5" };
@@ -3839,6 +3978,17 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         step: { action: "mcp", server: "ohmygame", name: "canvas_gen" },
       }).label,
     ).toBe("Canvas generation failed");
+    // Historical browser CLI steps keep safe localized titles without leaking raw command arguments.
+    const legacyBrowserLabel = stepLine({
+      id: "t-legacy-browser-cli",
+      at: "2026-12-20T00:00:00Z",
+      kind: "tool",
+      title: "Ran command",
+      status: "done",
+      step: shellStep("omg browser act type e2 --text SECRET_VALUE"),
+    }).label;
+    expect(legacyBrowserLabel).not.toContain("SECRET_VALUE");
+    expect(legacyBrowserLabel).toBe("Interacted with the browser page");
 
     // Agent-switch items sit between turns as their own divider instead of merging into the previous turn's entries
     // (which would otherwise break splitTurn and collapse the previous turn's final reply into work-activity).
@@ -4850,6 +5000,68 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/b"]) }, "/p/a")).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
+});
+
+test("followAppearance syncs shell state synchronously via inShell() and only persists menu-initiated omg-zoom events", async () => {
+  const storage = new Map<string, string>([
+    ["omg.appearance", "dark"],
+    ["omg.zoom", "125"],
+    ["omg.appIcon", "blue"],
+  ]);
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const target = new EventTarget();
+  const root = { dataset: { appearance: "dark" } as Record<string, string>, classList: { contains: () => false } };
+  vi.stubGlobal("document", { documentElement: root, head: { append: () => {} }, createElement: () => ({ textContent: "", remove: () => {} }) });
+  vi.stubGlobal("getComputedStyle", () => ({ color: "rgb(0, 0, 0)" }));
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    cb();
+    return 0;
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    get length() {
+      return storage.size;
+    },
+  });
+  vi.stubGlobal("window", {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+      },
+    },
+  });
+  vi.stubGlobal("addEventListener", target.addEventListener.bind(target));
+  vi.stubGlobal("dispatchEvent", target.dispatchEvent.bind(target));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { followAppearance, zoomChoice } = await loadWeb<{ followAppearance: () => void; zoomChoice: () => number }>("../apps/web/src/appearance.ts");
+    followAppearance();
+    // Syncs each saved preference once synchronously without waiting for any omg-shell event.
+    expect(calls).toEqual([
+      { command: "set_appearance", args: { appearance: "dark" } },
+      { command: "set_zoom", args: { percent: 125 } },
+      { command: "set_app_icon", args: { icon: "blue" } },
+    ]);
+
+    // A delayed startup restoration echo (`persist: false`) must not overwrite the saved zoom.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 100, persist: false } }));
+    expect(zoomChoice()).toBe(125);
+    expect(storage.get("omg.zoom")).toBe("125");
+
+    // A menu-initiated zoom change (`persist: true`) updates the persisted zoom choice.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 150, persist: true } }));
+    expect(zoomChoice()).toBe(150);
+    expect(storage.get("omg.zoom")).toBe("150");
+  } finally {
     vi.unstubAllGlobals();
   }
 });

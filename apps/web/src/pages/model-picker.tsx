@@ -690,12 +690,17 @@ export function ModelPicker({
       </IconButton>
     ) : null;
   const triggerDescription = [levelText ? t("modelSelector.reasoning", { level: levelText }) : "", speedText ?? ""].filter(Boolean).join(", ") || undefined;
+  const triggerTitle = value ? [value.title, value.source, levelText, speedText].filter(Boolean).join(" · ") : unavailable;
+  const effortOptions = levels.map((each) => ({ value: each, label: effortLabel(each) }));
+  if (!value?.defaultEffort) effortOptions.unshift({ value: "default", label: t("effort.default") });
+  const stackThinking = effortOptions.length >= 4;
   return (
     <div className="model-selector">
       <button
         ref={trigger}
         className="model-selector-trigger"
         type="button"
+        title={triggerTitle}
         aria-label={t("modelSelector.model")}
         aria-description={triggerDescription}
         aria-controls={open ? menuId : undefined}
@@ -705,7 +710,7 @@ export function ModelPicker({
         onClick={toggle}
       >
         {value ? <ProviderMark provider={value.group} model={value.id} name={value.groupName} /> : null}
-        <span className="model-selector-name" title={value?.source ? `${value.title} · ${value.source}` : value?.title}>{value?.title ?? unavailable}</span>
+        <span className="model-selector-name">{value?.title ?? unavailable}</span>
         {isRemovedOhMyGame || isTemporarilyUnavailable ? (
           <Badge tone="danger">{t("settings.healthUnavailable")}</Badge>
         ) : value?.health === "degraded" ? (
@@ -852,32 +857,18 @@ export function ModelPicker({
                   ) : null}
                   {/* Thinking levels and optional speed tiers: single-tier fast sits cleanly with Thinking; multi-tier gets its own Speed row. */}
                   {levels.length > 1 ? (
-                    (() => {
-                      const effortOptions = value?.defaultEffort
-                        ? levels.map((each) => ({ value: each, label: effortLabel(each) }))
-                        : [{ value: "default", label: t("effort.default") }, ...levels.map((each) => ({ value: each, label: effortLabel(each) }))];
-                      const stacked = effortOptions.length > 4;
-                      return (
-                        <div className={`model-picker-thinking${stacked ? " is-stacked" : ""}`}>
-                          {stacked ? (
-                            <div className="model-picker-thinking-head">
-                              <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
-                              {fastButton}
-                            </div>
-                          ) : (
-                            <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
-                          )}
-                          <SegmentedControl
-                            size="sm"
-                            label={t("modelSelector.thinking")}
-                            value={level ?? (value?.defaultEffort ? "" : "default")}
-                            onChange={selectLevel}
-                            options={effortOptions}
-                          />
-                          {!stacked ? fastButton : null}
+                    <div className={`model-picker-thinking${stackThinking ? " is-stacked" : ""}`}>
+                      {stackThinking ? (
+                        <div className="model-picker-thinking-head">
+                          <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                          {fastButton}
                         </div>
-                      );
-                    })()
+                      ) : (
+                        <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
+                      )}
+                      <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? (value?.defaultEffort ? "" : "default")} onChange={selectLevel} options={effortOptions} />
+                      {!stackThinking ? fastButton : null}
+                    </div>
                   ) : fastButton ? (
                     <div className="model-picker-thinking">
                       <span className="model-picker-thinking-label">{speedLabel(onlySpeed!)}</span>

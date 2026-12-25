@@ -204,6 +204,7 @@ export class CloudStorage implements GameStorage {
   private syncing?: Promise<void>;
   private readonly pending = new Map<string, PendingWrite>();
   private readonly lastSent = new Map<string, number>();
+  private readonly writeSeq = new Map<string, number>();
 
   constructor(
     private readonly config: CloudConfig | undefined,
@@ -238,14 +239,27 @@ export class CloudStorage implements GameStorage {
       });
       return mine.value as T | undefined;
     }
+    const seq = this.writeSeq.get(slot) ?? 0;
+    const currentValue = (): T | undefined => {
+      const latestPending = this.pending.get(slot);
+      if (latestPending?.latest) return latestPending.latest.value as T | undefined;
+      return this.local(owner, key)?.value as T | undefined;
+    };
     let remote: SaveRecord | undefined;
     try {
       const response = await this.request(`/saves/${key}`, {}, [404]);
       remote = response.status === 404 ? undefined : ((await response.json()) as SaveRecord);
     } catch (cause) {
-      if (unreachable(cause)) return mine?.value as T | undefined;
+      if (unreachable(cause)) {
+        if ((this.writeSeq.get(slot) ?? 0) !== seq || this.local(owner, key)?.dirty) return currentValue();
+        return mine?.value as T | undefined;
+      }
       throw cause;
     }
+    // A write that started while GET was in flight (pending, dirty, or already settled) wins over the stale read.
+    if ((this.writeSeq.get(slot) ?? 0) !== seq) return currentValue();
+    const latestLocal = this.local(owner, key);
+    if (latestLocal?.dirty) return latestLocal.value as T | undefined;
     if (remote) {
       this.keep(owner, key, { value: remote.value });
       return remote.value as T;
@@ -337,6 +351,7 @@ export class CloudStorage implements GameStorage {
     const owner = this.player!.owner();
     this.keep(owner, key, save);
     const slot = `${owner}\0${key}`;
+    this.writeSeq.set(slot, (this.writeSeq.get(slot) ?? 0) + 1);
     let entry = this.pending.get(slot);
     if (!entry) {
       entry = { owner, key, waiters: [] };
@@ -406,7 +421,8 @@ export class CloudStorage implements GameStorage {
   private async send(owner: string, key: string, save: LocalSave): Promise<void> {
     if (save.deleted) {
       await this.request(`/saves/${key}`, { method: "DELETE" });
-      this.forget(owner, key);
+      // A newer write that arrived meanwhile stays dirty.
+      if (JSON.stringify(this.local(owner, key)) === JSON.stringify(save)) this.forget(owner, key);
     } else {
       await this.request(`/saves/${key}`, {
         method: "PUT",
