@@ -21,7 +21,7 @@ import { projectPath, refreshProjects, useProjectsState, useSidebarLayout } from
 import { Alert, Button, Loading, Skeleton, useModal } from "../ui/index.ts";
 import { compactVersionLabel, HighlightList } from "../whats-new.tsx";
 import { hasReleaseHighlights, WHATS_NEW_KEY } from "../whats-new-state.ts";
-import { KINDS, kindName, openNewGame, startProject, usePluginTemplates } from "./new-game.tsx";
+import { KINDS, kindName, openNewGame, startFromTemplate, startProject, usePluginTemplates } from "./new-game.tsx";
 import { HomeChristmasPup } from "./onboarding-pup.tsx";
 import { Missing, readProjectsFolder, suggestFolder } from "./projects.tsx";
 import { failure } from "./settings-shared.tsx";
@@ -49,8 +49,8 @@ export function Home() {
   const pluginTemplates = usePluginTemplates();
   const { collapsed } = useSidebarLayout();
   const local = isLocal();
-  const [creatingStudio, setCreatingStudio] = useState<"skill" | "plugin">();
-  const [studioError, setStudioError] = useState<string>();
+  const [creatingKey, setCreatingKey] = useState<string>();
+  const [createError, setCreateError] = useState<string>();
   const [newsOpen, setNewsOpen] = useState(false);
   const [releases, setReleases] = useState(() => kept<ReleaseNotesResult>("home:releases"));
   const lastSeenVersion = useChoice(WHATS_NEW_KEY);
@@ -100,15 +100,15 @@ export function Home() {
     }
   };
 
-  const launchStudio = async (kind: "skill" | "plugin") => {
-    if (creatingStudio || !local) return;
-    setCreatingStudio(kind);
-    setStudioError(undefined);
+  const launchStart = async (key: string, run: () => Promise<void>) => {
+    if (creatingKey) return;
+    setCreatingKey(key);
+    setCreateError(undefined);
     try {
-      await startProject(kind, projects ?? []);
+      await run();
     } catch (cause) {
-      setStudioError(failure(cause));
-      setCreatingStudio(undefined);
+      setCreateError(failure(cause));
+      setCreatingKey(undefined);
     }
   };
 
@@ -127,7 +127,7 @@ export function Home() {
             }
           />
         ) : null}
-        {studioError ? <Alert tone="danger" title={studioError} /> : null}
+        {createError ? <Alert tone="danger" title={createError} /> : null}
 
         <section className="home-section home-create" aria-labelledby="home-new-heading">
           <header className="home-topbar">
@@ -154,58 +154,68 @@ export function Home() {
           </header>
 
           <div className="home-dock-strip">
-            {KINDS.map((each) => (
-              <button
-                key={each.kind}
-                type="button"
-                className="home-dock-item"
-                onClick={(event) => openNewGame({ kind: each.kind, from: event.currentTarget })}
-              >
-                <span className="home-dock-tile" aria-hidden="true">
-                  <each.icon size="lg" />
-                </span>
-                <span className="home-dock-label">{kindName(each.kind)}</span>
-              </button>
-            ))}
-            {pluginTemplates.map((each) => (
-              <button
-                key={each.name}
-                type="button"
-                className="home-dock-item"
-                onClick={(event) => openNewGame({ template: each.name, from: event.currentTarget })}
-              >
-                <span className="home-dock-tile is-logo" aria-hidden="true">
-                  {each.icon ? (
-                    <img className="home-dock-logo" src={each.icon} alt="" draggable={false} />
-                  ) : (
-                    <PluginTile size="sm" slug={each.plugin} name={wordsIn(each.title)} />
-                  )}
-                </span>
-                <span className="home-dock-label">{wordsIn(each.title)}</span>
-              </button>
-            ))}
+            {KINDS.map((each) => {
+              const key = `kind:${each.kind}`;
+              return (
+                <button
+                  key={each.kind}
+                  type="button"
+                  className="home-dock-item"
+                  disabled={creatingKey !== undefined || !projects}
+                  onClick={() => projects && void launchStart(key, () => startProject(each.kind, projects))}
+                >
+                  <span className="home-dock-tile" aria-hidden="true">
+                    {creatingKey === key ? <Spinner size="md" /> : <each.icon size="lg" />}
+                  </span>
+                  <span className="home-dock-label">{kindName(each.kind)}</span>
+                </button>
+              );
+            })}
+            {pluginTemplates.map((each) => {
+              const key = `template:${each.name}`;
+              return (
+                <button
+                  key={each.name}
+                  type="button"
+                  className="home-dock-item"
+                  disabled={creatingKey !== undefined || !projects}
+                  onClick={() => projects && void launchStart(key, () => startFromTemplate(each.name, projects))}
+                >
+                  <span className="home-dock-tile is-logo" aria-hidden="true">
+                    {creatingKey === key ? (
+                      <Spinner size="md" />
+                    ) : each.icon ? (
+                      <img className="home-dock-logo" src={each.icon} alt="" draggable={false} />
+                    ) : (
+                      <PluginTile size="sm" slug={each.plugin} name={wordsIn(each.title)} />
+                    )}
+                  </span>
+                  <span className="home-dock-label">{wordsIn(each.title)}</span>
+                </button>
+              );
+            })}
             <span className="home-dock-divider" aria-hidden="true" />
             {local ? (
               <>
                 <button
                   type="button"
                   className="home-dock-item"
-                  disabled={creatingStudio !== undefined}
-                  onClick={() => void launchStudio("skill")}
+                  disabled={creatingKey !== undefined}
+                  onClick={() => void launchStart("kind:skill", () => startProject("skill", projects ?? []))}
                 >
                   <span className="home-dock-tile" aria-hidden="true">
-                    {creatingStudio === "skill" ? <Spinner size="md" /> : <SkillMark size="lg" />}
+                    {creatingKey === "kind:skill" ? <Spinner size="md" /> : <SkillMark size="lg" />}
                   </span>
                   <span className="home-dock-label">{t("home.newSkill")}</span>
                 </button>
                 <button
                   type="button"
                   className="home-dock-item"
-                  disabled={creatingStudio !== undefined}
-                  onClick={() => void launchStudio("plugin")}
+                  disabled={creatingKey !== undefined}
+                  onClick={() => void launchStart("kind:plugin", () => startProject("plugin", projects ?? []))}
                 >
                   <span className="home-dock-tile" aria-hidden="true">
-                    {creatingStudio === "plugin" ? <Spinner size="md" /> : <Plug size="lg" />}
+                    {creatingKey === "kind:plugin" ? <Spinner size="md" /> : <Plug size="lg" />}
                   </span>
                   <span className="home-dock-label">{t("home.newPlugin")}</span>
                 </button>
@@ -214,7 +224,8 @@ export function Home() {
             <button
               type="button"
               className="home-dock-item is-dashed"
-              onClick={(event) => openNewGame({ start: "import", from: event.currentTarget })}
+              disabled={creatingKey !== undefined}
+              onClick={() => openNewGame({ start: "import" })}
             >
               <span className="home-dock-tile" aria-hidden="true">
                 <Download size="lg" />

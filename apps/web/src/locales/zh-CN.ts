@@ -211,15 +211,11 @@ const zhCN: typeof en = {
     editedDays: "{{count}} 天前",
   },
   home: {
-    placeholder: "描述你想做的游戏…",
     startFromTemplate: "从模板开始",
     remix: "改编",
     remixing: "正在复制…",
     newGame: "开始创作",
     fromFile: "导入项目",
-    startBlank: "直接创建",
-    importFolder: "选择项目",
-    randomIdea: "随机灵感",
     news: "动态",
     newsTitle: "最新动态",
     newsEmpty: "暂无动态",
@@ -232,29 +228,6 @@ const zhCN: typeof en = {
     featuredPlugins: "引擎与插件",
     allPlugins: "全部插件",
     continueProject: "继续 {{name}}",
-    ideas: {
-      web: {
-        dungeon: "做一个像素风地牢 Roguelike，回合制战斗",
-        merge: "做一个手机竖屏的休闲合成小游戏",
-        racing: "做一个双人同屏的赛车小游戏",
-      },
-      general: {
-        platformer: "做一个结尾有 Boss 的短平台跳跃游戏",
-        puzzle: "做一个 20 关的轻松解谜游戏",
-        towerDefense: "做一个塔防游戏，五种防御塔",
-        cards: "做一个带 AI 对手的卡牌对战游戏",
-      },
-      assets: {
-        knight: "画一个像素骑士，带待机、行走和攻击动画",
-        forest: "画一套森林图块：草地、小路、树木和水面",
-        effects: "画一组火、冰、雷的法术特效",
-      },
-      godot: {
-        thirdPerson: "用 Godot 做一个能自由走动的第三人称 3D 场景",
-        shooter: "用 Godot 做一个俯视角射击游戏",
-        physics: "用 Godot 做一个带物理的解谜关卡",
-      },
-    },
   },
   examples: {
     play: "试玩",
@@ -274,27 +247,6 @@ const zhCN: typeof en = {
     "asset-canvas": "在画布上做图片、视频和 3D 素材，不做游戏",
     plugin: "给 OhMyGame 加命令、面板和 Skill",
     skill: "独立打磨可复用 Agent Skill，自带干净实验沙盒",
-  },
-  newGame: {
-    placeholder: {
-      "web-game": "描述你想做的网页游戏：玩法、画风、怎么操作…",
-      "godot-game": "描述你想用 Godot 做的游戏：2D 还是 3D、怎么玩…",
-      general: "说说想做什么游戏，agent 会建议用什么做…",
-      "asset-canvas": "描述想做的图片、视频或 3D 素材…",
-      plugin: "说说插件要做什么…",
-      skill: "描述你想打磨的 Skill：它解决什么问题、何时应该触发…",
-    },
-    types: "项目类型",
-    connectModel: "先连接一个模型，就能开始做游戏。",
-    connectModelAction: "连接模型",
-    picturesTooLarge: "附带图片总大小不能超过 6 MB。",
-  },
-  projectTypeChoice: {
-    pluginsAddTypes: "插件可以添加更多游戏类型。",
-    more: "更多类型",
-  },
-  creator: {
-    create: "创建项目",
   },
   newProject: {
     fromFileTitle: "导入项目",

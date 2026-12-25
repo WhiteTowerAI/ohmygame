@@ -1752,6 +1752,101 @@ input.canvas-node-rename.canvas-group-name {
   font-size: var(--text-xs);
 }
 
+/* Minimal flat New Project type picker dialog (⌘N / ⌘K / project rail +). */
+.new-project-picker .ui-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-top: var(--space-2);
+}
+
+.new-project-picker .ui-dialog-footer {
+  justify-content: flex-start;
+}
+
+.new-project-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 -10px;
+}
+
+.new-project-picker-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--duration-fast);
+}
+
+.new-project-picker-row:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+
+.new-project-picker-row:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.new-project-picker-row:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.new-project-picker-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+.new-project-picker-logo {
+  display: block;
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.new-project-picker-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.new-project-picker-name {
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-project-picker-hint {
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* A plugin or skill Studio panel: OhMyGame's native .plugin-page layout on the panel's surface. */
 .plugin-builder {
   height: 100%;

@@ -210,15 +210,11 @@ export default {
     editedDays: "{{count}}d ago",
   },
   home: {
-    placeholder: "Describe the game you want to make…",
     startFromTemplate: "Start from a template",
     remix: "Remix",
     remixing: "Copying…",
     newGame: "Start creating",
     fromFile: "Import project",
-    startBlank: "Create directly",
-    importFolder: "Choose project",
-    randomIdea: "Random idea",
     news: "Updates",
     newsTitle: "What's new",
     newsEmpty: "No updates yet",
@@ -231,29 +227,6 @@ export default {
     featuredPlugins: "Engines & Plugins",
     allPlugins: "All Plugins",
     continueProject: "Continue {{name}}",
-    ideas: {
-      web: {
-        dungeon: "Make a pixel-art dungeon roguelike with turn-based combat",
-        merge: "Make a casual portrait merge game for phones",
-        racing: "Make a two-player same-screen racing game",
-      },
-      general: {
-        platformer: "Make a short platformer with a boss at the end",
-        puzzle: "Make a relaxing puzzle game with 20 levels",
-        towerDefense: "Make a tower defense game with five kinds of towers",
-        cards: "Make a card battle game against an AI opponent",
-      },
-      assets: {
-        knight: "Draw a pixel-art knight with idle, walk and attack animations",
-        forest: "Draw a forest tileset with grass, paths, trees and water",
-        effects: "Draw spell effects for fire, ice and lightning",
-      },
-      godot: {
-        thirdPerson: "Make a third-person 3D scene in Godot where you can walk around freely",
-        shooter: "Make a top-down shooter game in Godot",
-        physics: "Make a physics puzzle level in Godot",
-      },
-    },
   },
   examples: {
     play: "Play",
@@ -273,27 +246,6 @@ export default {
     "asset-canvas": "Images, video and 3D on a canvas, without a game",
     plugin: "Commands, panels and Skills for OhMyGame",
     skill: "Reusable Agent Skills with a clean sandbox lab",
-  },
-  newGame: {
-    placeholder: {
-      "web-game": "Describe your web game: how it plays, how it looks, the controls…",
-      "godot-game": "Describe the Godot game you want to make: 2D or 3D, how it plays…",
-      general: "Describe the game you have in mind, and the agent will suggest how to make it…",
-      "asset-canvas": "Describe the images, video or 3D assets you want…",
-      plugin: "Describe what your plugin should do…",
-      skill: "Describe the Skill you want to craft and when agents should use it…",
-    },
-    types: "Project type",
-    connectModel: "Connect a model first to start making games.",
-    connectModelAction: "Connect model",
-    picturesTooLarge: "Attached pictures exceed the 6 MB total limit.",
-  },
-  projectTypeChoice: {
-    pluginsAddTypes: "Plugins can add more game types.",
-    more: "More types",
-  },
-  creator: {
-    create: "Create project",
   },
   newProject: {
     fromFileTitle: "Import project",

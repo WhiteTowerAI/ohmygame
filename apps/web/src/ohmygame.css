@@ -4365,112 +4365,6 @@ button.skills-open-row:hover::before,
   grid-template-columns: repeat(var(--project-shelf-columns), minmax(0, 1fr));
   gap: var(--space-6) var(--space-4);
 }
-/*  new-game.css  */
-.new-game-art {
-  position: relative;
-  display: block;
-  overflow: hidden;
-}
-.new-game-art img {
-  position: absolute;
-  top: 0;
-  right: 0;
-  display: block;
-  width: 66%;
-  height: 100%;
-  object-fit: cover;
-  mask-image: url("./project-types/dissolve.svg");
-  mask-size: 100% 100%;
-  transition: transform var(--duration-base) var(--ease-out);
-}
-.new-game-glyph {
-  display: inline-flex;
-  margin-bottom: var(--space-1);
-  color: var(--color-text-secondary);
-}
-.new-game-dialog .ui-dialog-media {
-  position: relative;
-  height: calc(var(--space-6) * 6);
-}
-.new-game-dialog .ui-dialog-media .new-game-art {
-  position: absolute;
-  inset: 0;
-  mask-image: linear-gradient(to top, transparent, black 55%);
-}
-.new-game-dialog .ui-dialog-media .new-game-art img {
-  width: 70%;
-}
-.new-game-dialog .ui-dialog-head {
-  position: relative;
-  margin-top: calc(var(--space-6) * -3);
-}
-.new-game-dialog .ui-dialog-title {
-  font-size: var(--text-xl);
-}
-.new-game-dialog .ui-dialog-close {
-  color: inherit;
-}
-.new-game-dialog .ui-dialog-body {
-  padding-top: var(--space-4);
-}
-.new-game-dialog .ui-dialog-footer {
-  justify-content: flex-start;
-}
-.new-game-types {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  margin-bottom: var(--space-3);
-}
-.new-game-type {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-  background: none;
-  color: var(--color-text-secondary);
-  font: inherit;
-  font-size: var(--text-sm);
-  cursor: pointer;
-}
-.new-game-type:hover:not(:disabled) {
-  background: var(--color-hover);
-  color: var(--color-text);
-}
-.new-game-type[aria-checked="true"] {
-  border-color: var(--color-border-strong);
-  background: var(--color-selected);
-  color: var(--color-text);
-}
-.new-game-type:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: 2px;
-}
-.new-game-type:disabled {
-  cursor: default;
-  opacity: 0.6;
-}
-.new-game-type .new-game-glyph {
-  margin: 0;
-  color: inherit;
-}
-.creator-idea-button[aria-busy="true"] {
-  cursor: progress;
-}
-.creator-connect-model {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  margin-bottom: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-hover);
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-}
 /*  library.css  */
 .library-filter-spacer {
   flex: 1;
@@ -4918,22 +4812,6 @@ body {
   margin-inline-start: auto;
 }
 /*  styles/pages.css  */
-.home-notice {
-  margin: 10px 2px 0;
-  color: var(--color-danger);
-  font-size: var(--text-xs);
-  text-align: left;
-}
-.home-notice button {
-  margin-left: 8px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--color-text);
-  cursor: pointer;
-  font: inherit;
-  text-decoration: underline;
-}
 .project-cover-placeholder {
   display: grid;
   width: 100%;
@@ -8573,15 +8451,10 @@ summary.work-summary:hover {
 .composer-context-menu-foot kbd:not(:first-child) {
   margin-left: 6px;
 }
-.prompt-box-home,
 .prompt-box-project {
   min-height: 148px;
   padding: 15px 15px 12px 17px;
   background: var(--composer-surface);
-}
-.prompt-box-home {
-  z-index: 9;
-  backdrop-filter: blur(20px);
 }
 .prompt-box-project {
   border-color: transparent;
@@ -8638,9 +8511,6 @@ summary.work-summary:hover {
 .prompt-editor[contenteditable="false"] {
   cursor: default;
   opacity: 0.6;
-}
-.prompt-box-home .prompt-editor {
-  min-height: 64px;
 }
 .prompt-box-toolbar {
   display: flex;
@@ -8901,7 +8771,6 @@ summary.work-summary:hover {
   background: var(--color-ink);
   color: var(--color-on-ink);
 }
-.prompt-box-home .send-button,
 .prompt-box-project .send-button,
 .prompt-box-project .stop-button {
   width: 30px;
@@ -8914,7 +8783,6 @@ summary.work-summary:hover {
 .send-button:hover:not(:disabled) {
   background: var(--color-ink-hover);
 }
-.prompt-box-home .send-button:hover:not(:disabled),
 .prompt-box-project .send-button:hover:not(:disabled),
 .prompt-box-project .stop-button:hover:not(:disabled) {
   background: var(--composer-accent-hover);
@@ -9437,7 +9305,6 @@ summary.work-summary:hover {
   color: var(--color-text);
 }
 
-.prompt-box-home .send-button:disabled,
 .prompt-box-project .send-button:disabled {
   background: var(--color-hover);
   color: var(--color-text-tertiary);
