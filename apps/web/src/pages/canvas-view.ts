@@ -294,7 +294,7 @@ export function canvasDownloadName(title: string | undefined, filePath: string):
     return withoutExt.replace(/^[.\s]+|[.\s]+$/g, "");
   };
   let name = stem(title ?? "") || stem(originalName) || "asset";
-  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = `_${name}`;
+  if (/^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(?:\.|$)/i.test(name)) name = `_${name}`;
   const encoder = new TextEncoder();
   let truncated = "";
   let bytes = encoder.encode(extension).length;
@@ -304,6 +304,12 @@ export function canvasDownloadName(title: string | undefined, filePath: string):
     truncated += character;
   }
   return `${truncated.replace(/[.\s]+$/g, "") || "asset"}${extension}`;
+}
+
+/** Where a document made from the canvas goes: named by the last part of what was typed, or the default name. */
+export function newDocumentPath(typed: string, first: boolean): string {
+  const leaf = pathName(typed.trim().replaceAll("\\", "/")).replace(/\.markdown$/i, "");
+  return `docs/${canvasDownloadName(leaf, first ? "design.md" : "untitled.md")}`;
 }
 
 export type CanvasViewsRecord = Record<string, [number, number, number]>;
