@@ -54,7 +54,7 @@ function is3DRelayModel(model: RelayModel): boolean {
  * Dedicated image/video/audio/3D models are excluded even when a relay exposes them on `/chat/completions`.
  */
 function isChatRelayModel(model: RelayModel): boolean {
-  if (isImageRelayModel(model) || isVideoRelayModel(model) || model.modalities.output.includes("audio") || is3DRelayModel(model)) {
+  if (isImageRelayModel(model) || isVideoRelayModel(model) || is3DRelayModel(model)) {
     return false;
   }
   if (!model.modalities.output.includes("text")) return false;
@@ -84,7 +84,7 @@ export function entitledVideoModels(models: readonly RelayModel[]): RelayModel[]
 export function entitledAudioModels(models: readonly RelayModel[]): RelayModel[] {
   // Audio output alone does not grant access to /v1/audio/speech.
   return entitledRelayModels(models).filter(({ endpoints, capabilities }) =>
-    endpoints.includes("audio-generation") &&
+    endpoints.length === 1 && endpoints[0] === "audio-generation" &&
     (!capabilities.formats || capabilities.formats.length > 0) &&
     (!capabilities.voice_required || capabilities.voices?.length),
   );

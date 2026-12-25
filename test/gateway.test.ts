@@ -616,6 +616,8 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
       { ...AUDIO_MODEL, id: "output-only", endpoints: [] },
       { ...AUDIO_MODEL, id: "unusable-format", capabilities: { formats: ["unknown"] } },
       { ...AUDIO_MODEL, id: "filtered", endpoints: ["openai"], modalities: { input: ["text"], output: [] }, routable: false },
+      { ...AUDIO_MODEL, id: "chat-audio", endpoints: ["openai"], modalities: { input: ["text"], output: ["text", "audio"] } },
+      { ...AUDIO_MODEL, id: "mixed", endpoints: ["openai", "audio-generation"] },
       { ...AUDIO_MODEL, id: "wrong-endpoint", endpoints: ["tts"] },
       { ...AUDIO_MODEL, id: "missing-voices", capabilities: { voices: [], voice_required: true } },
       { ...AUDIO_MODEL, id: "excluded", entitled: false },
@@ -627,7 +629,7 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
     const models = () => entryModels(engine!.catalog, "audio").filter((item) => item.entry === "ohmygame_audio");
     expect((await inGame.run("gateway_status", {})).data).toMatchObject({
-      agents: { pi: [], claude: [], codex: [] },
+      agents: { pi: ["chat-audio"], claude: [], codex: [] },
       media: { audio: ["seed-audio", "speak", "default"] },
     });
     expect(models().map((model) => model.name)).toEqual(["ohmygame/seed-audio", "ohmygame/speak", "ohmygame/default"]);
