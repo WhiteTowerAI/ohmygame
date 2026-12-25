@@ -1414,9 +1414,10 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-width: 240px;
+  max-width: 100%;
   height: 26px;
   padding: 0 var(--space-2);
+  overflow: hidden;
   border: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -1444,6 +1445,7 @@
 .model-selector-trigger .model-selector-reasoning-value {
   flex: none;
   color: var(--color-text-tertiary);
+  white-space: nowrap;
 }
 .model-selector-trigger .model-selector-caret {
   flex: none;
@@ -1541,7 +1543,8 @@
   min-width: 0;
 }
 .model-picker-thinking .ui-segmented button {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   justify-content: center;
 }
 .model-picker-tabs {
@@ -8565,7 +8568,7 @@ summary.work-summary:hover {
   min-height: 30px;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
 }
 .prompt-box-leading,
 .prompt-box-actions {
@@ -8580,16 +8583,11 @@ summary.work-summary:hover {
   margin-left: -5px;
 }
 .prompt-box-actions {
-  margin-left: auto;
-  max-width: 100%;
+  flex: 1 1 auto;
+  justify-content: flex-end;
 }
 .prompt-box-actions .model-selector {
   max-width: min(100%, 280px);
-}
-@container prompt-toolbar (max-width: 430px) {
-  .prompt-box-actions .model-selector {
-    max-width: 180px;
-  }
 }
 .composer-attach-button,
 .composer-mode-button {
@@ -8842,23 +8840,55 @@ summary.work-summary:hover {
 .model-selector {
   display: inline-flex;
   min-width: 0;
+  max-width: 100%;
   height: 30px;
   align-items: center;
-  gap: 4px;
-  border-radius: var(--radius-sm);
-  color: var(--color-text-secondary);
 }
-.model-selector-name {
-  min-width: 0;
-  overflow: hidden;
-  font-weight: var(--weight-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+@container prompt-toolbar (max-width: 260px) {
+  .prompt-box-actions {
+    gap: 4px;
+  }
+  .model-selector-trigger {
+    gap: 4px;
+    padding: 0 6px;
+  }
 }
-.model-selector-reasoning-value {
-  flex: 0 0 auto;
-  color: color-mix(in srgb, var(--color-text-secondary) 75%, var(--color-text-tertiary));
-  font-weight: var(--weight-regular);
+@container prompt-toolbar (max-width: 224px) {
+  .model-selector-trigger .model-selector-reasoning-value,
+  .model-selector-trigger .model-selector-fast {
+    display: none;
+  }
+}
+@container prompt-toolbar (max-width: 175px) {
+  .model-selector-trigger:has(.provider-mark) {
+    gap: 3px;
+  }
+  .model-selector-trigger:has(.provider-mark) .model-selector-name {
+    display: none;
+  }
+}
+@container prompt-toolbar (max-width: 138px) {
+  .prompt-box-leading {
+    margin-left: -4px;
+  }
+  .prompt-box-actions {
+    gap: 2px;
+  }
+  .prompt-box-leading .composer-attach-button,
+  .prompt-box-leading .composer-mode-button,
+  .prompt-box-actions .send-button,
+  .prompt-box-actions .stop-button {
+    width: 26px;
+    height: 26px;
+  }
+  .model-selector-trigger:has(.provider-mark) {
+    width: 26px;
+    padding: 0;
+    justify-content: center;
+  }
+  .model-selector-trigger:has(.provider-mark) .model-selector-caret {
+    display: none;
+  }
 }
 .visually-hidden {
   position: absolute;
