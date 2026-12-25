@@ -6972,7 +6972,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   gap: var(--space-2);
 }
 .model-picker-thinking.is-stacked .ui-segmented button {
-  padding: 0 5px;
+  padding: 0 4px;
 }
 .model-picker-thinking-gap {
   flex: 1;

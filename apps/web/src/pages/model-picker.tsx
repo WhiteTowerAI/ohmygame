@@ -604,12 +604,15 @@ export function ModelPicker({
       </IconButton>
     ) : null;
   const triggerDescription = [levelText ? t("modelSelector.reasoning", { level: levelText }) : "", speedText ?? ""].filter(Boolean).join(", ") || undefined;
+  const triggerTitle = value ? [value.title, value.source, levelText, speedText].filter(Boolean).join(" · ") : unavailable;
+  const stackThinking = levels.length >= 4;
   return (
     <div className="model-selector">
       <button
         ref={trigger}
         className="model-selector-trigger"
         type="button"
+        title={triggerTitle}
         aria-label={t("modelSelector.model")}
         aria-description={triggerDescription}
         aria-controls={open ? menuId : undefined}
@@ -619,7 +622,7 @@ export function ModelPicker({
         onClick={toggle}
       >
         {value ? <ProviderMark provider={value.group} model={value.id} name={value.groupName} /> : null}
-        <span className="model-selector-name" title={value?.source ? `${value.title} · ${value.source}` : value?.title}>{value?.title ?? unavailable}</span>
+        <span className="model-selector-name">{value?.title ?? unavailable}</span>
         {levelText ? <span className="model-selector-reasoning-value">{levelText}</span> : null}
         {activeSpeed ? <BoltBold className={`model-selector-fast${isUltraSpeed(activeSpeed.id) ? " is-ultra" : ""}`} aria-hidden="true" size="sm" /> : null}
         <ChevronDown className="model-selector-caret" aria-hidden="true" size="sm" />
@@ -725,8 +728,8 @@ export function ModelPicker({
                 <>
                   {/* Thinking levels and optional speed tiers: single-tier fast sits cleanly with Thinking; multi-tier gets its own Speed row. */}
                   {levels.length > 1 ? (
-                    <div className={`model-picker-thinking${levels.length > 4 ? " is-stacked" : ""}`}>
-                      {levels.length > 4 ? (
+                    <div className={`model-picker-thinking${stackThinking ? " is-stacked" : ""}`}>
+                      {stackThinking ? (
                         <div className="model-picker-thinking-head">
                           <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
                           {fastButton}
@@ -735,7 +738,7 @@ export function ModelPicker({
                         <span className="model-picker-thinking-label">{t("modelSelector.thinking")}</span>
                       )}
                       <SegmentedControl size="sm" label={t("modelSelector.thinking")} value={level ?? ""} onChange={selectLevel} options={levels.map((each) => ({ value: each, label: effortLabel(each) }))} />
-                      {levels.length <= 4 ? fastButton : null}
+                      {!stackThinking ? fastButton : null}
                     </div>
                   ) : fastButton ? (
                     <div className="model-picker-thinking">
