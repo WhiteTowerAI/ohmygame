@@ -18,7 +18,8 @@ import { Type } from "typebox";
 import { defineEntry, type CallContext, type Entry } from "./entry.ts";
 
 export const SESSION_COOKIE = "omg_session";
-const CODE_TTL_MS = 2 * 60_000;
+/** One-time loopback login codes stay usable long enough for manual `--no-browser` / SSH / dev opens. */
+const CODE_TTL_MS = 15 * 60_000;
 
 const WEB_FILE = "web.json";
 /** A browser session lasts this long from when `omg open` signed it in. */
