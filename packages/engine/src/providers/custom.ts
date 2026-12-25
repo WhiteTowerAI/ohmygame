@@ -525,7 +525,7 @@ function namedNotForChat(id: string): boolean {
 /** Canonical models.dev providers preferred when resolving a bare model id without an explicit provider hint. */
 const MODELS_DEV_PREFERRED = ["openai", "anthropic", "google", "deepseek", "xai", "mistral", "moonshotai", "minimax", "openrouter"];
 const MODELS_DEV_TTL_MS = 6 * 60 * 60 * 1000;
-const MODELS_DEV_RETRY_MS = 5 * 60 * 1000;
+const MODELS_DEV_RETRY_MS = 60 * 1000;
 const MODELS_DEV_DEFAULT_URL = "https://models.dev/api.json";
 
 type ModelsDevCatalog = Record<string, { models?: Record<string, Record<string, unknown>> }>;
@@ -591,7 +591,7 @@ async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | 
       try {
         const response = await netFetch(url, {
           headers: { accept: "application/json" },
-          signal: AbortSignal.timeout(4_000),
+          signal: AbortSignal.timeout(10_000),
         });
         if (!response.ok) {
           modelsDevFailedAt.set(url, Date.now());

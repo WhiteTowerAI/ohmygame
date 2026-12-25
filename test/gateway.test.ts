@@ -1,5 +1,6 @@
 // Gateway, RelayCatalog, CloudClient, AccountState, and OhMyGame media tests against the `/api/v1/*` fake cloud.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { EventType, RelayModel } from "../packages/protocol/src/index.ts";
@@ -1101,6 +1102,490 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     expect(cloud.reconcileCalls).toBe(0);
     expect(cloud.relay.catalog304s).toBe(threeOhFourBefore + 1);
     expect(fetched.data).toMatchObject({ status: "fresh", total: 3 });
+  });
+
+  test("304 Not Modified keeps models.dev enrichment non-blocking, respects the 60s negative cache on the same URL, and heals in the background", async () => {
+    const deepseekId = "deepseek/deepseek-v4.1-flash-1214";
+    cloud.relay.models = [
+      {
+        id: deepseekId,
+        name: "DeepSeek V4.1 Flash",
+        vendor: "DeepSeek",
+        tags: [],
+        modalities: { input: ["text"], output: ["text"] },
+        endpoints: ["openai"],
+        capabilities: {},
+        billing_type: "plan_quota",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 1,
+        upgrade_plans: [],
+      },
+    ];
+
+    const payload = JSON.stringify({
+      deepseek: {
+        models: {
+          "deepseek-v4.1-flash-1214": {
+            name: "DeepSeek V4.1 Flash",
+            reasoning: true,
+            modalities: { input: ["text"], output: ["text"] },
+            limit: { context: 128_000, output: 32_768 },
+          },
+        },
+      },
+    });
+    let serverMode: "503" | "stall" | "200" = "503";
+    let hits = 0;
+    let releaseStall: (() => void) | undefined;
+    const modelsDevServer = http.createServer((req, res) => {
+      if (req.url !== "/models.json") {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      hits += 1;
+      if (serverMode === "503") {
+        res.writeHead(503);
+        res.end("down");
+        return;
+      }
+      if (serverMode === "stall") {
+        void new Promise<void>((resolve) => {
+          releaseStall = resolve;
+          req.on("close", resolve);
+        }).then(() => {
+          if (res.writableEnded) return;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(payload);
+        });
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(payload);
+    });
+    await new Promise<void>((resolve) => modelsDevServer.listen(0, "127.0.0.1", resolve));
+    const port = (modelsDevServer.address() as { port: number }).port;
+
+    let fakeNow = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    const prevModelsDevUrl = process.env.OMG_MODELS_DEV_URL;
+    process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${port}/models.json`;
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const cloudClient = new CloudClient({ config, account });
+    const credentials = new RelayCredentials({ home, cloud: cloudClient });
+    const catalog = new EntryCatalog("0.0.0-test");
+    const gateway = new Gateway({ home, cloud: cloudClient, credentials, token: "tok" });
+    const events: EventType[] = [];
+    let topologyCallbacks = 0;
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud: cloudClient,
+      catalog,
+      gateway,
+      engineUrl: () => "http://127.0.0.1:4321",
+      publish: (type) => events.push(type),
+      onTopologyChanged: () => {
+        topologyCallbacks += 1;
+      },
+    });
+
+    try {
+      // 1. Initial HTTP 200 sync while models.dev returns 503: catalog commits with ETag, no enrichment, negative cache recorded.
+      const initial = await relayCatalog.refresh({ force: true });
+      expect(initial.status).toBe("fresh");
+      expect(hits).toBe(1);
+      const diskAfter200 = readStoredRelayCatalog(home);
+      expect(diskAfter200?.etag).toBeTruthy();
+      expect(diskAfter200?.enrichment).toBeUndefined();
+      const piModelsBefore = (piProvider(home, OHMYGAME_PROVIDER)?.models as { id: string; reasoning?: boolean }[]) ?? [];
+      expect(piModelsBefore.find((m) => m.id === deepseekId)?.reasoning).not.toBe(true);
+
+      // 2. Before the 60s MODELS_DEV_RETRY_MS window expires, negative cache suppresses retries against the SAME URL.
+      fakeNow += 30_000;
+      serverMode = "200";
+      const suppressed = await relayCatalog.refresh({ force: true });
+      expect(suppressed.status).toBe("not_modified");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(hits).toBe(1);
+      expect(readStoredRelayCatalog(home)?.enrichment).toBeUndefined();
+
+      // 3. Past 60s, passive ensureFresh() hits 304 and returns promptly even when models.dev is stalled (never blocks 10s).
+      events.length = 0;
+      topologyCallbacks = 0;
+      let catalogChanges = 0;
+      catalog.onChange = () => {
+        catalogChanges += 1;
+      };
+      fakeNow += 65_000;
+      serverMode = "stall";
+      const threeOhFourBefore = cloud.relay.catalog304s;
+      const startedAt = performance.now();
+      const fast304 = await relayCatalog.ensureFresh();
+      const elapsedMs = performance.now() - startedAt;
+      expect(cloud.relay.catalog304s).toBe(threeOhFourBefore + 1);
+      expect(fast304.status).toBe("not_modified");
+      expect(elapsedMs).toBeLessThan(1_000);
+      await vi.waitFor(() => expect(hits).toBe(2));
+
+      // Overlapping 304s while background enrichment is in flight are deduplicated and do not pile up extra requests.
+      const overlapping = await relayCatalog.refresh({ force: true });
+      expect(overlapping.status).toBe("not_modified");
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(hits).toBe(2);
+
+      // 4. When the SAME URL responds 200, background enrichment persists to disk, updates Pi, and emits topology + catalog events.
+      releaseStall?.();
+      await vi.waitFor(() => {
+        expect(readStoredRelayCatalog(home)?.enrichment?.[deepseekId]).toMatchObject({
+          reasoning: true,
+          vision: false,
+          contextWindow: 128_000,
+          maxTokens: 32_768,
+        });
+      });
+      await vi.waitFor(() => {
+        const piModelsAfter =
+          (piProvider(home, OHMYGAME_PROVIDER)?.models as { id: string; reasoning?: boolean; contextWindow?: number; maxTokens?: number }[]) ?? [];
+        expect(piModelsAfter.find((m) => m.id === deepseekId)).toMatchObject({
+          reasoning: true,
+          contextWindow: 128_000,
+          maxTokens: 32_768,
+        });
+      });
+      expect(events).toEqual(["relay.catalog.changed"]);
+      expect(topologyCallbacks).toBe(1);
+      expect(catalogChanges).toBe(0);
+      expect(relayCatalog.snapshot().models.find((m) => m.id === deepseekId)?.capabilities.reasoning).toBe(true);
+
+      // 5. Next passive 304 is a steady no-op once enrichment is persisted.
+      events.length = 0;
+      topologyCallbacks = 0;
+      fakeNow += 65_000;
+      const steady = await relayCatalog.ensureFresh();
+      expect(steady.status).toBe("not_modified");
+      expect(events).toEqual([]);
+      expect(topologyCallbacks).toBe(0);
+      expect(hits).toBe(2);
+    } finally {
+      releaseStall?.();
+      relayCatalog.dispose();
+      if (prevModelsDevUrl === undefined) delete process.env.OMG_MODELS_DEV_URL;
+      else process.env.OMG_MODELS_DEV_URL = prevModelsDevUrl;
+      modelsDevServer.closeAllConnections();
+      await new Promise<void>((resolve) => modelsDevServer.close(() => resolve()));
+    }
+  });
+
+  test("enrichment masked by explicit Relay capabilities persists enrichment without rewriting Pi or firing onTopologyChanged", async () => {
+    const maskedId = "acme/masked-chat-1";
+    cloud.relay.models = [
+      {
+        id: maskedId,
+        name: "Masked Chat 1",
+        vendor: "Acme",
+        tags: [],
+        modalities: { input: ["text", "image"], output: ["text"] },
+        endpoints: ["openai"],
+        // Missing only `max_output_tokens`, so models.dev is queried, while every field models.dev returns is masked by Relay.
+        capabilities: { reasoning: false, vision: true, context_length: 64_000 },
+        billing_type: "plan_quota",
+        routable: true,
+        health: "operational",
+        entitled: true,
+        active_multiplier: 1,
+        upgrade_plans: [],
+      },
+    ];
+
+    let serverMode: "503" | "200" = "503";
+    const modelsDevServer = http.createServer((req, res) => {
+      if (req.url !== "/models.json") {
+        res.writeHead(404);
+        res.end("not found");
+        return;
+      }
+      if (serverMode === "503") {
+        res.writeHead(503);
+        res.end("down");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          acme: {
+            models: {
+              "masked-chat-1": {
+                name: "Alt Name",
+                reasoning: true,
+                modalities: { input: ["text"], output: ["text"] },
+                limit: { context: 128_000 },
+              },
+            },
+          },
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => modelsDevServer.listen(0, "127.0.0.1", resolve));
+    const port = (modelsDevServer.address() as { port: number }).port;
+
+    let fakeNow = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    const prevModelsDevUrl = process.env.OMG_MODELS_DEV_URL;
+    process.env.OMG_MODELS_DEV_URL = `http://127.0.0.1:${port}/models.json`;
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const cloudClient = new CloudClient({ config, account });
+    const credentials = new RelayCredentials({ home, cloud: cloudClient });
+    const catalog = new EntryCatalog("0.0.0-test");
+    const gateway = new Gateway({ home, cloud: cloudClient, credentials, token: "tok" });
+    const events: EventType[] = [];
+    let topologyCallbacks = 0;
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud: cloudClient,
+      catalog,
+      gateway,
+      engineUrl: () => "http://127.0.0.1:4321",
+      publish: (type) => events.push(type),
+      onTopologyChanged: () => {
+        topologyCallbacks += 1;
+      },
+    });
+
+    try {
+      await relayCatalog.refresh({ force: true });
+      const piModelsFile = path.join(home, "pi", "models.json");
+      const piContentBefore = readFileSync(piModelsFile, "utf8");
+      const piMtimeBefore = statSync(piModelsFile).mtimeMs;
+
+      events.length = 0;
+      topologyCallbacks = 0;
+      fakeNow += 65_000;
+      serverMode = "200";
+      const res304 = await relayCatalog.ensureFresh();
+      expect(res304.status).toBe("not_modified");
+
+      await vi.waitFor(() => {
+        expect(readStoredRelayCatalog(home)?.enrichment?.[maskedId]).toMatchObject({
+          name: "Alt Name",
+          reasoning: true,
+          vision: false,
+          contextWindow: 128_000,
+        });
+      });
+      // Give any accidental projection callback a tick to run, then verify Pi and topology were untouched.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(events).toEqual([]);
+      expect(topologyCallbacks).toBe(0);
+      expect(readFileSync(piModelsFile, "utf8")).toBe(piContentBefore);
+      expect(statSync(piModelsFile).mtimeMs).toBe(piMtimeBefore);
+      const piModels =
+        (piProvider(home, OHMYGAME_PROVIDER)?.models as { id: string; reasoning?: boolean; input?: string[]; contextWindow?: number }[]) ?? [];
+      expect(piModels.find((m) => m.id === maskedId)).toMatchObject({
+        reasoning: false,
+        input: ["text", "image"],
+        contextWindow: 64_000,
+      });
+    } finally {
+      relayCatalog.dispose();
+      if (prevModelsDevUrl === undefined) delete process.env.OMG_MODELS_DEV_URL;
+      else process.env.OMG_MODELS_DEV_URL = prevModelsDevUrl;
+      modelsDevServer.closeAllConnections();
+      await new Promise<void>((resolve) => modelsDevServer.close(() => resolve()));
+    }
+  });
+
+  test("local pi/models.json corruption preserves relay-catalog.json and entitlements across commit and 304, and recovers once readable", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    const cloudClient = new CloudClient({ config, account });
+    const credentials = new RelayCredentials({ home, cloud: cloudClient });
+    const catalog = new EntryCatalog("0.0.0-test");
+    const gateway = new Gateway({ home, cloud: cloudClient, credentials, token: "tok" });
+    const events: EventType[] = [];
+    let topologyCallbacks = 0;
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud: cloudClient,
+      catalog,
+      gateway,
+      engineUrl: () => "http://127.0.0.1:4321",
+      publish: (type) => events.push(type),
+      onTopologyChanged: () => {
+        topologyCallbacks += 1;
+      },
+    });
+
+    try {
+      const piModelsFile = path.join(home, "pi", "models.json");
+      mkdirSync(path.dirname(piModelsFile), { recursive: true });
+      writeFileSync(piModelsFile, "{not valid json");
+
+      // Initial 200 commit fails locally on setPiProvider() -> must NOT delete relay-catalog.json or wipe entitlements.
+      const failed200 = await relayCatalog.refresh({ force: true });
+      expect(failed200.status).toBe("stale");
+      expect(failed200.total).toBe(3);
+      expect(failed200.error).toContain("can't be read");
+      expect(existsSync(path.join(home, "relay-catalog.json"))).toBe(true);
+      expect(readStoredRelayCatalog(home)?.models.map((m) => m.id)).toEqual(["gpt-5.1", "claude-sonnet-4-5", "gpt-image-1"]);
+      expect(relayCatalog.entitledModels().map((m) => m.id)).toEqual(["gpt-5.1", "claude-sonnet-4-5", "gpt-image-1"]);
+      expect(piProvider(home, OHMYGAME_PROVIDER)).toBeUndefined();
+
+      // Subsequent 304 while still corrupt also preserves relay-catalog.json and entitlements.
+      const threeOhFourBefore = cloud.relay.catalog304s;
+      const failed304 = await relayCatalog.refresh({ force: true });
+      expect(cloud.relay.catalog304s).toBe(threeOhFourBefore + 1);
+      expect(failed304.status).toBe("stale");
+      expect(failed304.total).toBe(3);
+      expect(existsSync(path.join(home, "relay-catalog.json"))).toBe(true);
+      expect(relayCatalog.entitledModels()).toHaveLength(3);
+
+      // Once pi/models.json is readable again, the next 304 retries Pi projection and recovers cleanly.
+      writeFileSync(piModelsFile, "{}\n");
+      const recovered = await relayCatalog.refresh({ force: true });
+      expect(recovered.status).toBe("not_modified");
+      expect(piProvider(home, OHMYGAME_PROVIDER)).toMatchObject({
+        name: "OhMyGame",
+        baseUrl: "http://127.0.0.1:4321/gateway/v1",
+      });
+      expect(catalog.get("ohmygame_image")).toBeDefined();
+
+      // Post-success corruption during a model-adding 200 also preserves the new catalog and recovers on the next 304.
+      writeFileSync(piModelsFile, "{still corrupt");
+      cloud.relay.catalogRevision = "rev-after-corrupt";
+      cloud.relay.models = [
+        ...RELAY_MODELS,
+        {
+          id: "deepseek-v3",
+          name: "DeepSeek V3",
+          vendor: "DeepSeek",
+          tags: [],
+          modalities: { input: ["text"], output: ["text"] },
+          endpoints: ["openai"],
+          capabilities: { context_length: 128_000, max_output_tokens: 16_384, vision: false, reasoning: false },
+          billing_type: "plan_quota",
+          routable: true,
+          health: "operational",
+          entitled: true,
+          active_multiplier: 0.5,
+          upgrade_plans: [],
+        },
+      ];
+      const failedUpdate = await relayCatalog.refresh({ force: true });
+      expect(failedUpdate.status).toBe("stale");
+      expect(failedUpdate.total).toBe(4);
+      expect(existsSync(path.join(home, "relay-catalog.json"))).toBe(true);
+      expect(readStoredRelayCatalog(home)?.models.map((m) => m.id)).toContain("deepseek-v3");
+
+      events.length = 0;
+      topologyCallbacks = 0;
+      writeFileSync(piModelsFile, "{}\n");
+      const recoveredUpdate = await relayCatalog.refresh({ force: true });
+      expect(recoveredUpdate.status).toBe("not_modified");
+      const piIds = ((piProvider(home, OHMYGAME_PROVIDER)?.models as { id: string }[]) ?? []).map((m) => m.id);
+      expect(piIds).toContain("deepseek-v3");
+      expect(events).toEqual(["relay.catalog.changed"]);
+      expect(topologyCallbacks).toBe(1);
+    } finally {
+      relayCatalog.dispose();
+    }
+  });
+
+  test("concurrent 200 without an ETag invalidates an in-flight 304 even when the 304 has a higher syncSeq", async () => {
+    const config = new Config(home);
+    const account = makeAccount(FAKE_USER.id);
+    let releaseSlow200: (() => void) | undefined;
+    let releaseSlow304: (() => void) | undefined;
+    let call = 0;
+    const racedFetch: typeof fetch = async (input, init) => {
+      const target = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (target.endsWith("/api/v1/me/catalog")) {
+        const idx = ++call;
+        if (idx === 1) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                catalog_revision: "rev-1",
+                health_revision: "h-1",
+                entitlement_revision: 1,
+                current_plan_key: "plus",
+                models: [RELAY_MODELS[0]!],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json", etag: 'W/"v1"' } },
+          );
+        }
+        if (idx === 2) {
+          await new Promise<void>((resolve) => {
+            releaseSlow200 = resolve;
+          });
+          // Concurrent 200 commits a newer catalog WITHOUT an ETag header.
+          return new Response(
+            JSON.stringify({
+              data: {
+                catalog_revision: "rev-2",
+                health_revision: "h-2",
+                entitlement_revision: 2,
+                current_plan_key: "pro",
+                models: RELAY_MODELS,
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        await new Promise<void>((resolve) => {
+          releaseSlow304 = resolve;
+        });
+        return new Response(null, { status: 304, headers: { etag: 'W/"v1"' } });
+      }
+      return fetch(input, init);
+    };
+
+    const cloudClient = new CloudClient({ config, account, fetch: racedFetch });
+    const credentials = new RelayCredentials({ home, cloud: cloudClient });
+    const catalog = new EntryCatalog("0.0.0-test");
+    const gateway = new Gateway({ home, cloud: cloudClient, credentials, token: "tok", fetch: racedFetch });
+    const relayCatalog = new RelayCatalog({
+      home,
+      cloud: cloudClient,
+      catalog,
+      gateway,
+      engineUrl: () => "http://127.0.0.1:4321",
+    });
+
+    try {
+      await relayCatalog.refresh({ force: true, ignoreEtag: true });
+      expect(readStoredRelayCatalog(home)?.etag).toBe('W/"v1"');
+
+      // seq 2: 200 without ETag; seq 3: 304 carrying the old ETag `W/"v1"`.
+      const slow200 = relayCatalog.refresh({ force: true, ignoreEtag: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const slow304 = relayCatalog.refresh({ force: true });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      releaseSlow200?.();
+      const committed200 = await slow200;
+      expect(committed200.status).toBe("fresh");
+      expect(committed200.revision).toBe("rev-2");
+      expect(readStoredRelayCatalog(home)?.etag).toBeUndefined();
+
+      // Releasing seq 3 (304) must be rejected as stale even though seq 3 >= commitSeq 2, and must NOT restore W/"v1".
+      releaseSlow304?.();
+      const stale304 = await slow304;
+      expect(stale304.status).toBe("stale");
+      expect(relayCatalog.snapshot().revision).toBe("rev-2");
+      expect(readStoredRelayCatalog(home)?.etag).toBeUndefined();
+      expect(relayCatalog.models().map((m) => m.id)).toEqual(["gpt-5.1", "claude-sonnet-4-5", "gpt-image-1"]);
+    } finally {
+      releaseSlow200?.();
+      releaseSlow304?.();
+      relayCatalog.dispose();
+    }
   });
 
   test("monotonic syncSeq prevents slow earlier refresh from overwriting a newer fast refresh", async () => {
