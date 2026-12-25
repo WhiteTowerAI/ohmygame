@@ -10,8 +10,8 @@ export interface CallContext {
   cwd?: string;
   /** Aborted when the job is cancelled. */
   signal: AbortSignal;
-  /** Reports progress on the running job; shown live by every frontend. */
-  progress(message: string, fraction?: number): void;
+  /** Reports progress on the running job; shown live by every frontend. Pass `{ prompt: true }` for user-action prompts. */
+  progress(message: string, detail?: number | { fraction?: number; prompt?: true }): void;
   /** The engine's home directory. */
   home: string;
   /** The chat whose agent made this call, when one did. */

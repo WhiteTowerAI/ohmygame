@@ -224,8 +224,10 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
     if (route === "GET jobs" && parts.length === 2)
       return send(response, 200, { ok: true, jobs: options.jobs.list().map(({ result: _result, ...summary }) => summary) });
-    if (route === "GET jobs" && parts.length === 3)
-      return sendJob(response, await options.jobs.wait(parts[2]!, waitParameter(url, 0)));
+    if (route === "GET jobs" && parts.length === 3) {
+      await waitAndRespond(request, response, parts[2]!, waitParameter(url, 0));
+      return;
+    }
     if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel")
       return sendJob(response, options.jobs.cancel(parts[2]!));
     if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
@@ -363,10 +365,69 @@ export function createEngineServer(options: ServerOptions): Server {
       generation,
     );
     options.onJobStarted?.(state.id, entry.descriptor, surface, input);
-    const waited = await options.jobs.wait(state.id, waitParameter(url, DEFAULT_WAIT_MS));
-    sendJob(response, waited, Boolean(generation));
+    const waited = await waitAndRespond(request, response, state.id, waitParameter(url, DEFAULT_WAIT_MS), Boolean(generation));
     // Synchronous calls never return `job.id` to the caller; drop large result payloads right after delivery.
     if (waited.status === "succeeded" && !generation) options.jobs.releaseResult(waited.id);
+  }
+
+  /**
+   * Waits for a job and answers with plain JSON by default; when the caller opts into `Accept: text/event-stream`
+   * and the job emits a `{ prompt: true }` progress message while waiting, upgrades to SSE so user-action prompts
+   * (device codes, browser OAuth links) reach the terminal immediately before ending with `event: done`.
+   */
+  async function waitAndRespond(
+    request: IncomingMessage,
+    response: ServerResponse,
+    jobId: string,
+    waitMs: number,
+    includeJobId = false,
+  ): Promise<JobState> {
+    if (!acceptsEventStream(request) || waitMs <= 0) {
+      const waited = await options.jobs.wait(jobId, waitMs);
+      sendJob(response, waited, includeJobId);
+      return waited;
+    }
+    let streamed = false;
+    let lastPrompt: string | undefined;
+    const disconnected = new AbortController();
+    const onClose = () => disconnected.abort();
+    response.once("close", onClose);
+    let waited: JobState;
+    try {
+      waited = await options.jobs.wait(jobId, waitMs, {
+        signal: disconnected.signal,
+        onProgress: (progress) => {
+          if (!progress.prompt || !progress.message || progress.message === lastPrompt) return;
+          if (disconnected.signal.aborted || response.destroyed || response.writableEnded) return;
+          if (!streamed) {
+            response.writeHead(200, {
+              "content-type": "text/event-stream; charset=utf-8",
+              "cache-control": "no-cache",
+              connection: "keep-alive",
+            });
+            response.flushHeaders?.();
+            streamed = true;
+          }
+          lastPrompt = progress.message;
+          response.write(`event: progress\ndata: ${JSON.stringify({ message: progress.message })}\n\n`);
+        },
+      });
+    } finally {
+      response.off("close", onClose);
+    }
+    if (disconnected.signal.aborted || response.destroyed || response.writableEnded) return waited;
+    if (!streamed) {
+      sendJob(response, waited, includeJobId);
+      return waited;
+    }
+    const finalState =
+      waited.status === "running" && lastPrompt !== undefined && waited.progress?.message === lastPrompt
+        ? { ...waited, progress: undefined }
+        : waited;
+    const { status, body } = jobAnswer(finalState, includeJobId);
+    response.write(`event: done\ndata: ${JSON.stringify({ status, body })}\n\n`);
+    response.end();
+    return waited;
   }
 
   function uploadFilePath(folder: string, id: string, name: string | null): string {
@@ -648,12 +709,22 @@ function waitParameter(url: URL, fallback: number): number {
   return Number.isFinite(ms) ? Math.max(0, Math.min(MAX_WAIT_MS, ms)) : fallback;
 }
 
+function acceptsEventStream(request: IncomingMessage): boolean {
+  return /\btext\/event-stream\b/i.test(String(request.headers.accept ?? ""));
+}
+
+/** Computes the HTTP status and CallResponse envelope for a job state. */
+function jobAnswer(state: JobState, includeJobId = false): { status: number; body: CallResponse } {
+  if (state.status === "succeeded") return { status: HTTP_STATUS.result, body: { ok: true, result: state.result ?? { text: "" } } };
+  if (state.status === "running") return { status: HTTP_STATUS.job, body: { ok: true, job: state } };
+  const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
+  return { status: statusOf(error), body: { ok: false, error: includeJobId ? { ...error, jobId: state.id } : error } };
+}
+
 /** A finished job answers like a direct result; a running one with its state. */
 function sendJob(response: ServerResponse, state: JobState, includeJobId = false): void {
-  if (state.status === "succeeded") return send(response, HTTP_STATUS.result, { ok: true, result: state.result ?? { text: "" } });
-  if (state.status === "running") return send(response, HTTP_STATUS.job, { ok: true, job: state });
-  const error: ErrorBody = state.error ?? { code: "cancelled", message: `Job ${state.id} was cancelled`, retryable: false };
-  return send(response, statusOf(error), { ok: false, error: includeJobId ? { ...error, jobId: state.id } : error });
+  const { status, body } = jobAnswer(state, includeJobId);
+  send(response, status, body);
 }
 
 function statusOf(error: ErrorBody): number {

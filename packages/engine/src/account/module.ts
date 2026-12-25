@@ -697,7 +697,7 @@ export function accountEntries(account: Account, engineUrl: () => string, openBr
           const user = await account.signInWithBrowser(how.toLowerCase() as Provider, engineUrl(), {
             signal: context.signal,
             open: (url) => mayOpenBrowser(context, input.browser) && openBrowser(url),
-            progress: (message) => context.progress(message),
+            progress: (message) => context.progress(message, { prompt: true }),
           });
           return { text: `Signed in as ${describe(user)}.`, data: { signedIn: true, user } };
         }

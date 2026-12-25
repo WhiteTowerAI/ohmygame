@@ -28,7 +28,7 @@ export function githubModule(): EngineModule {
         run: async (input, context) => {
           const signIn = await account.signIn();
           if (input.background) return { text: describe({ signIn }), data: account.view() };
-          context.progress(`Enter ${signIn.code} at ${signIn.url}`);
+          context.progress(`Enter ${signIn.code} at ${signIn.url}`, { prompt: true });
           await account.settled(context.signal);
           const view = account.view();
           return { text: describe(view), data: view };

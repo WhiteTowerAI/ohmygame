@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
-import type { CallResult, JobFinishedEvent, JobState } from "@omg/protocol";
+import type { CallResult, JobFinishedEvent, JobProgress, JobState } from "@omg/protocol";
 import { EngineError, errorBody } from "./errors.ts";
 import { approxBytes, type EventLog } from "./events.ts";
+
+export type ProgressDetail = number | { fraction?: number; prompt?: true };
+export type ProgressReporter = (message: string, detail?: ProgressDetail) => void;
 
 const KEEP_FINISHED_MS = 6 * 60 * 60_000;
 /** Finished jobs kept at most, newest first: each holds its result, and reads like `chat show` return a whole chat. */
@@ -16,6 +19,7 @@ interface Job {
   controller: AbortController;
   settled: Promise<void>;
   waiters: Set<() => void>;
+  progressListeners: Set<(progress: JobProgress) => void>;
   wake: () => void;
 }
 
@@ -45,7 +49,7 @@ export class Jobs {
 
   start(
     entry: string,
-    work: (signal: AbortSignal, progress: (message: string, fraction?: number) => void, id: string) => Promise<CallResult>,
+    work: (signal: AbortSignal, progress: ProgressReporter, id: string) => Promise<CallResult>,
     about: Pick<JobState, "cwd" | "subject"> = {},
     generation?: Job["generation"],
   ): JobState {
@@ -53,22 +57,31 @@ export class Jobs {
     this.#prune();
     const controller = new AbortController();
     const state: JobState = { id: randomUUID(), entry, status: "running", ...about, startedAt: new Date(this.now()).toISOString() };
-    const progress = (message: string, fraction?: number) => {
+    const progressListeners = new Set<(progress: JobProgress) => void>();
+    const progress: ProgressReporter = (message, detail) => {
       if (state.status !== "running") return;
-      state.progress = { message, ...(fraction === undefined ? {} : { fraction: Math.max(0, Math.min(1, fraction)) }) };
+      const fraction = typeof detail === "number" ? detail : detail?.fraction;
+      const prompt = typeof detail === "object" && detail?.prompt ? true : undefined;
+      state.progress = {
+        message,
+        ...(fraction === undefined ? {} : { fraction: Math.max(0, Math.min(1, fraction)) }),
+        ...(prompt ? { prompt: true } : {}),
+      };
       this.events.publish("job.progress", { id: state.id, entry, progress: state.progress });
+      for (const listener of progressListeners) listener(state.progress);
     };
     const waiters = new Set<() => void>();
     let resolveSettled!: () => void;
     const settled = new Promise<void>((resolve) => (resolveSettled = resolve));
     const wake = () => {
       resolveSettled();
+      progressListeners.clear();
       if (!waiters.size) return;
       const pending = [...waiters];
       waiters.clear();
       for (const notify of pending) notify();
     };
-    const job: Job = { state, resultBytes: 0, controller, settled, waiters, wake, generation };
+    const job: Job = { state, resultBytes: 0, controller, settled, waiters, progressListeners, wake, generation };
     this.#jobs.set(state.id, job);
     this.events.publish("job.started", { id: state.id, entry, ...about });
     void (async () => {
@@ -120,11 +133,13 @@ export class Jobs {
     return job.state;
   }
 
-  /** Resolves when the job finishes or `ms` passes, whichever is first. */
-  async wait(id: string, ms: number): Promise<JobState> {
+  /** Resolves when the job finishes, `ms` passes, or `options.signal` aborts. Notifies `onProgress` for active/live progress while waiting. */
+  async wait(id: string, ms: number, options?: { onProgress?: (progress: JobProgress) => void; signal?: AbortSignal }): Promise<JobState> {
     const state = this.get(id);
     const job = this.#jobs.get(id);
-    if (!job || state.status !== "running" || ms <= 0) return state;
+    if (!job || state.status !== "running" || ms <= 0 || options?.signal?.aborted) return state;
+    const listener = options?.onProgress;
+    if (listener && state.progress) listener(state.progress);
     await new Promise<void>((resolve) => {
       let done = false;
       const finish = () => {
@@ -132,10 +147,14 @@ export class Jobs {
         done = true;
         clearTimeout(timer);
         job.waiters.delete(finish);
+        if (listener) job.progressListeners.delete(listener);
+        options?.signal?.removeEventListener("abort", finish);
         resolve();
       };
       const timer = setTimeout(finish, ms);
       job.waiters.add(finish);
+      if (listener) job.progressListeners.add(listener);
+      options?.signal?.addEventListener("abort", finish, { once: true });
     });
     return job.state;
   }

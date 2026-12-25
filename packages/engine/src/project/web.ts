@@ -159,7 +159,7 @@ interface InFlightBuild {
   install: boolean;
   installing: boolean;
   controller: AbortController;
-  waiters: Set<(message: string, fraction?: number) => void>;
+  waiters: Set<CallContext["progress"]>;
   lastProgress?: string;
 }
 
@@ -186,7 +186,7 @@ function waitForSettlement(promise: Promise<unknown>, signal: AbortSignal): Prom
 function attachBuild(entry: InFlightBuild, context: CallContext): Promise<PlayableBuild> {
   if (context.signal.aborted) return Promise.reject(new EngineError("cancelled", "Build cancelled"));
   if (entry.lastProgress) context.progress(entry.lastProgress);
-  const report = (message: string, fraction?: number) => context.progress(message, fraction);
+  const report: CallContext["progress"] = (message, detail) => context.progress(message, detail);
   entry.waiters.add(report);
   return new Promise<PlayableBuild>((resolve, reject) => {
     const leave = () => {

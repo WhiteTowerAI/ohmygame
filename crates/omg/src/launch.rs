@@ -48,7 +48,7 @@ pub fn run(agent: &str, args: &[String]) -> Result<i32, CliError> {
     let home = engine::home();
     let endpoint = engine::connect(&home, true)?;
     let client = Client::new(endpoint.clone(), Duration::from_secs(60));
-    let status = match client.call("gateway_status", &json!({ "ensureFresh": true, "refresh": refresh }), false, Duration::from_secs(60)) {
+    let status = match client.call("gateway_status", &json!({ "ensureFresh": true, "refresh": refresh }), false, Duration::from_secs(60), None) {
         Reply::Answer(_, body) if body["ok"] == true => body["result"]["data"].clone(),
         Reply::Answer(_, body) => {
             let error = CliError::new(Exit::Failed, body["error"]["message"].as_str().unwrap_or("The engine's gateway didn't answer.").to_owned());
