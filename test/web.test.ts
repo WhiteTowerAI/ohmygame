@@ -3406,9 +3406,12 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     }>("../apps/web/src/markdown.tsx");
     const { parseProviderKind } = await loadTsx<{ parseProviderKind: (search: string) => string | undefined }>("../apps/web/src/pages/providers.tsx");
     const { skillDisplayName } = await loadTsx<{ skillDisplayName: (slug: string, displayName?: Record<string, string>) => string }>("../apps/web/src/pages/project-skills-dialog.tsx");
-    const { publisherHandle, skillRepoLink } = await loadTsx<{
+    const { isMotionVideo, MarketCover, publisherHandle, skillRepoLink, SkillThumb } = await loadTsx<{
+      isMotionVideo: (url: string) => boolean;
+      MarketCover: (props: { cover?: string; motion?: string; large?: boolean }) => unknown;
       publisherHandle: (publisher: string) => string;
       skillRepoLink: (repository: string | undefined) => { href: string; label: string } | undefined;
+      SkillThumb: (props: { cover?: string; motion?: string; categories?: readonly string[]; variant?: "wide" | "square" }) => unknown;
     }>("../apps/web/src/pages/skill-discover.tsx");
     const { matchesPluginQuery, withOfficialAlternatives } = await loadTsx<{
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
@@ -3486,6 +3489,21 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(skillRepoLink("https://github.com/octo/hit-feel/")).toEqual({ href: "https://github.com/octo/hit-feel", label: "octo/hit-feel" });
     expect(skillRepoLink("javascript:alert(1)")).toBeUndefined();
     expect(skillRepoLink("https://evil.example/octo/hit-feel")).toBeUndefined();
+
+    // Skill cover/motion helpers classify query-string video URLs and keep static cover mounted under motion overlay.
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.mp4?v=2")).toBe(true);
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.WEBM#t=0.5")).toBe(true);
+    expect(isMotionVideo("https://skills.ohmygame.ai/a/preview.gif?v=2")).toBe(false);
+    const thumbHtml = renderToStaticMarkup(
+      createElement(SkillThumb, { cover: "https://skills.ohmygame.ai/c.png", motion: "https://skills.ohmygame.ai/m.mp4?v=1", variant: "wide" }),
+    );
+    expect(thumbHtml).toContain('src="https://skills.ohmygame.ai/c.png"');
+    expect(thumbHtml).toContain('<video class="skills-market-motion" src="https://skills.ohmygame.ai/m.mp4?v=1"');
+    const coverHtml = renderToStaticMarkup(
+      createElement(MarketCover, { cover: "https://skills.ohmygame.ai/c.png", motion: "https://skills.ohmygame.ai/m.webp?v=3" }),
+    );
+    expect(coverHtml).toContain('src="https://skills.ohmygame.ai/c.png"');
+    expect(coverHtml).toContain('<img class="skills-market-motion" src="https://skills.ohmygame.ai/m.webp?v=3"');
 
     // Plugin search matches id, name, title/displayName, description, repository, source, and categories.
     const plugin = {

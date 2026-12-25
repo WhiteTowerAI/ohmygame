@@ -2330,9 +2330,24 @@
 }
 .skills-market-cover img,
 .skills-market-cover video {
+  position: absolute;
+  inset: 0;
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.skills-market-cover .skills-market-motion {
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+.skills-market-cover .skills-market-motion.is-ready {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .skills-market-cover .skills-market-motion {
+    transition: none;
+  }
 }
 .skills-market-cover-large {
   flex: none;
