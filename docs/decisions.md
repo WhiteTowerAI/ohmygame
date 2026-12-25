@@ -522,6 +522,10 @@ Subscription, billing, quota, and relay model management moved onto a clean `/ap
 
 Cloud returns a bucket for each grant. The engine and web UI share `usdQuotas` to count the available portion of each grant once, excluding reservations and daily 3D credits. Only the included allowance belongs in the cycle meter. Promotional credit and migrated balances remain visible without a subscription, but using them requires an active plan and its model policy.
 
+A stale projection can describe the previous plan after an upgrade. Structured results retain the stale marker for diagnostics. `usdQuotas` excludes that projection from spendable amounts in every frontend. A failed refresh clears only the matching account's latest quota read. Activation, suspension and failed delivery take priority over the current plan label.
+
+Pi can retry a failed assistant message after streaming part of a plan. At retry, discard only that message's draft. Keep completed steps from before tool calls. Retry attempts remain separate requests for usage accounting.
+
 ### Mobile devices pair over trusted LAN only; mobile authoring UI receives no further investment (2026-12-08)
 
 `omg device pair` opens a private-LAN listener with a QR code and 5-minute 8-digit one-time code, issuing a long-lived `HttpOnly` device cookie (SHA-256 stored in the engine, rejecting bearer tokens and foreign `Host` headers against DNS rebinding, and suppressing idle engine shutdown while paired). QR game playtesting stays; future mobile experience will be a dedicated native player app rather than a phone authoring UI.

@@ -826,6 +826,46 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
 });
 
 describe("account billing, plans, upgrades/downgrades, and provider toggling", () => {
+  test("subscription summaries report blocked access even when Cloud includes a current plan", async () => {
+    signIn();
+    engine = await startEngine({ home, modules: [] });
+    cloud.billing.state = "activating";
+    cloud.billing.fulfillment!.state = "pending";
+    const pending = await client().run("account_subscription", { refresh: true });
+    expect(pending.text).toBe("Activating your subscription. Refresh in a moment.");
+    expect(pending.data).toMatchObject({ billing: { current: { plan_key: "plus" } } });
+
+    cloud.billing.fulfillment!.state = "failed";
+    expect((await client().run("account_reconcile", {})).text).toContain("Subscription sync failed");
+    cloud.billing.account_status = "suspended";
+    cloud.billing.state = "active";
+    cloud.billing.fulfillment!.state = "synced";
+    const usage = await client().run("account_usage", { refresh: true });
+    expect(usage.text).toContain("Account suspended.");
+    expect(usage.text).not.toContain("left");
+  });
+
+  test("a quota outage after an upgrade never reports the previous plan's balance as current", async () => {
+    signIn();
+    engine = await startEngine({ home, modules: [] });
+    expect((await client().run("account_subscription", {})).text).toContain("$25.50 of $30.00 left");
+    vi.spyOn(CloudClient.prototype, "quotas").mockRejectedValueOnce(new Error("offline"));
+    const upgraded = await client().run("account_plan_change", { plan: "pro", quoteToken: "qt_plus_to_pro" });
+    expect(upgraded.data).toMatchObject({ billing: { current: { plan_key: "pro" } } });
+    expect(upgraded.data).not.toHaveProperty("quotas");
+    expect(upgraded.text).toContain("Balance unavailable");
+    expect(upgraded.text).not.toContain("$25.50");
+
+    cloud.quotas.stale = true;
+    const stale = await client().run("account_subscription", {});
+    expect(stale.data).toMatchObject({ quotas: { stale: true } });
+    expect(stale.text).toContain("Balance unavailable");
+    expect(stale.text).not.toContain("$25.50");
+    cloud.quotas.stale = false;
+    cloud.quotas.buckets[0] = { ...cloud.quotas.buckets[0]!, total: 25_000_000, available: 22_750_000, total_usd: 50, remaining_usd: 45.5 };
+    expect((await client().run("account_subscription", { refresh: true })).text).toContain("$45.50 of $50.00 left");
+  });
+
   test("account_plans works signed out; billing, quotas, plan change preview/apply/cancel, usage, and reconcile work end-to-end", async () => {
     engine = await startEngine({ home, modules: [] });
     await expect(client().run("account_usage", {})).rejects.toMatchObject({ body: { code: "auth_required" } });
@@ -1616,6 +1656,28 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     await expect(authedInGame.run("gen_image", { prompt: "knight", model: "ohmygame/does-not-exist" }, { yes: true })).rejects.toMatchObject({
       body: { code: "not_found", reason: "model_not_found" },
     });
+  });
+
+  test("only the current quota read can invalidate a shared balance", async () => {
+    const api = new CloudClient({ config: new Config(home), account: makeAccount(FAKE_USER.id) });
+    const publish = vi.fn();
+    const state = new AccountState({ cloud: api, publish });
+    let rejectOlder!: (error: Error) => void;
+    const read = vi.spyOn(api, "quotas").mockImplementationOnce(() => new Promise((_, reject) => { rejectOlder = reject; }));
+    const older = state.getQuotas({ fresh: true });
+    const latest = await state.getQuotas({ fresh: true });
+    rejectOlder(new Error("late"));
+    await expect(older).rejects.toThrow("late");
+    expect(state.cachedQuotas()).toBe(latest);
+    expect(state.includedQuotaSummary()).toMatchObject({ totalUsd: 30 });
+
+    read.mockRejectedValueOnce(new Error("offline"));
+    await expect(state.getQuotas({ fresh: true })).rejects.toThrow("offline");
+    expect(state.cachedQuotas()).toBeUndefined();
+    expect(publish).toHaveBeenLastCalledWith("account.quotas.changed", { quotas: null });
+    cloud.quotas.stale = true;
+    expect((await state.getQuotas()).stale).toBe(true);
+    expect(state.includedQuotaSummary()).toBeUndefined();
   });
 
   test("AccountState fires onCatalogStale at most once per commit when revision and entitlement change together", async () => {

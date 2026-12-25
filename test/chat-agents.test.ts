@@ -1631,6 +1631,12 @@ describe("Pi", () => {
     expect(planned.items.find((item) => item.kind === "plan")).toMatchObject({ kind: "plan", text: expect.stringContaining("plan the boss") });
   });
 
+  test("plan mode keeps earlier steps but drops partial text from a retried stream", async () => {
+    const result = (await client.run("chat_send", { text: "retry a partial plan", plan: true })).data as Turn;
+    expect(model.requests).toHaveLength(3);
+    expect(result.items.filter((item) => item.kind === "plan")).toEqual([expect.objectContaining({ text: "First step. Last step." })]);
+  });
+
   test("its extension asks about commands and edits outside the project; always lasts the chat", async () => {
     mkdirSync(path.join(project, "build"));
     await client.run("chat_start", { agent: "pi", mode: "accept-edits" });
