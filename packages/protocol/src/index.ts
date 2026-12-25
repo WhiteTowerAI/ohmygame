@@ -198,6 +198,9 @@ export interface RelayModelCapabilities {
   resolutions?: string[];
   durations?: number[];
   max_reference_images?: number;
+  formats?: string[];
+  voices?: string[];
+  voice_required?: boolean;
 }
 
 export interface RelayModelPricing {
@@ -208,6 +211,7 @@ export interface RelayModelPricing {
   cache_read_per_million_usd?: number;
   cache_write_per_million_usd?: number;
   per_request_usd?: number;
+  per_minute_usd?: number;
   credits_per_request?: number;
   tiers?: unknown[];
 }

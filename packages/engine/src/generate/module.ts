@@ -53,26 +53,41 @@ export interface Model {
   default?: boolean;
 }
 
-type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
-type SchemaBranch = { properties?: Properties; not?: { required?: string[] } };
-type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
+type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[]; required?: boolean }>;
+type SchemaBranch = { properties?: Record<string, Properties[string] | false>; required?: string[]; not?: { required?: string[] } };
+type Input = { properties?: Properties; required?: string[]; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
 /**
  * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
- * adds or forbids (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } }, else: { not: { required: ["background"] } } }`).
+ * adds, requires, or forbids (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } }, else: { not: { required: ["background"] } } }`).
  */
 function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
   const input = descriptor.input as Input;
   const properties = { ...input.properties };
+  const required = new Set(input.required ?? []);
   const apply = (branch: SchemaBranch | undefined) => {
     if (!branch) return;
-    for (const key of branch.not?.required ?? []) delete properties[key];
-    for (const [key, value] of Object.entries(branch.properties ?? {})) properties[key] = { ...properties[key], ...value };
+    for (const key of branch.not?.required ?? []) {
+      delete properties[key];
+      required.delete(key);
+    }
+    for (const [key, value] of Object.entries(branch.properties ?? {})) {
+      if (value === false) {
+        delete properties[key];
+        required.delete(key);
+      } else {
+        properties[key] = { ...properties[key], ...value };
+      }
+    }
+    for (const key of branch.required ?? []) required.add(key);
   };
   for (const part of input.allOf ?? []) {
     const when = part.if?.properties;
     if (!when || Object.keys(when).join() !== "model" || id === undefined) continue;
     const matches = when.model!.const === undefined ? Boolean(when.model!.enum?.includes(id)) : when.model!.const === id;
     apply(matches ? part.then : part.else);
+  }
+  for (const key of required) {
+    if (key in properties) properties[key] = { ...properties[key], required: true };
   }
   return properties;
 }
@@ -346,6 +361,10 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
   const properties = inputsOf(choice.entry.descriptor, choice.id);
   const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images, videos: value.videos, audios: value.audios };
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
+  // A catalog refresh can change the default format without changing the model. Fingerprint what will be generated.
+  if (choice.entry.descriptor.name === "ohmygame_audio" && value.options?.format === undefined && properties.format?.default !== undefined) {
+    result.format = properties.format.default;
+  }
   for (const [key, item] of Object.entries(asked)) {
     if (item === undefined) continue;
     const what = key === "aspectRatio" ? "aspect ratio" : key;
@@ -724,8 +743,9 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
   if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
-  // Intentionally keep `videos` and `audios` so `entryInput` rejects unsupported video/audio references explicitly instead of dropping them silently.
-  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
+  // Keep subscription references for entryInput to reject. Never turn an edit into a paid text-only generation.
+  if (!isOwnModel(choice.model) && !("images" in properties)) delete kept.images;
+  for (const key of ["aspectRatio", "resolution", "seconds"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
   if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => key !== "model" && fits(key, item)));
   return kept as GenInput;
 }
@@ -1112,6 +1132,12 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               const secSchema = model.settings.seconds as { minimum?: number; maximum?: number } | undefined;
               if (secSchema && (secSchema.minimum !== undefined || secSchema.maximum !== undefined)) {
                 parts.push(`seconds: ${secSchema.minimum ?? 1}-${secSchema.maximum ?? "?"}`);
+              }
+            }
+            if (model.entry === "ohmygame_audio") {
+              for (const key of ["format", "voice"]) {
+                const options = choices(model.settings[key]);
+                if (options?.length) parts.push(`${key}: ${options.join(", ")}`);
               }
             }
             if (model.maxImages === 0) parts.push("images: none");

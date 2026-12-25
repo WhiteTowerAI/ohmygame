@@ -46,6 +46,7 @@ function parseCapabilities(raw: unknown): RelayModelCapabilities {
   const aspectRatios = cleanStringArray(value.aspect_ratios);
   const resolutions = cleanStringArray(value.resolutions);
   const durations = cleanNumberArray(value.durations);
+  const formats = cleanStringArray(value.formats).filter((format) => ["wav", "mp3", "ogg"].includes(format));
   return {
     ...(typeof value.context_length === "number" && Number.isFinite(value.context_length) && value.context_length > 0 ? { context_length: value.context_length } : {}),
     ...(typeof value.max_output_tokens === "number" && Number.isFinite(value.max_output_tokens) && value.max_output_tokens > 0 ? { max_output_tokens: value.max_output_tokens } : {}),
@@ -55,7 +56,10 @@ function parseCapabilities(raw: unknown): RelayModelCapabilities {
     ...(aspectRatios.length ? { aspect_ratios: aspectRatios } : {}),
     ...(resolutions.length ? { resolutions } : {}),
     ...(durations ? { durations } : {}),
-    ...(typeof value.max_reference_images === "number" && Number.isFinite(value.max_reference_images) ? { max_reference_images: value.max_reference_images } : {}),
+    ...(Array.isArray(value.formats) ? { formats } : {}),
+    ...(Array.isArray(value.voices) ? { voices: cleanStringArray(value.voices) } : {}),
+    ...(typeof value.voice_required === "boolean" ? { voice_required: value.voice_required } : {}),
+    ...(typeof value.max_reference_images === "number" && Number.isSafeInteger(value.max_reference_images) && value.max_reference_images >= 0 ? { max_reference_images: value.max_reference_images } : {}),
   };
 }
 
@@ -70,6 +74,7 @@ function parsePricing(raw: unknown): RelayModelPricing | undefined {
     ...(typeof value.cache_read_per_million_usd === "number" ? { cache_read_per_million_usd: value.cache_read_per_million_usd } : {}),
     ...(typeof value.cache_write_per_million_usd === "number" ? { cache_write_per_million_usd: value.cache_write_per_million_usd } : {}),
     ...(typeof value.per_request_usd === "number" ? { per_request_usd: value.per_request_usd } : {}),
+    ...(typeof value.per_minute_usd === "number" && Number.isFinite(value.per_minute_usd) && value.per_minute_usd >= 0 ? { per_minute_usd: value.per_minute_usd } : {}),
     ...(typeof value.credits_per_request === "number" ? { credits_per_request: value.credits_per_request } : {}),
     ...(Array.isArray(value.tiers) ? { tiers: value.tiers } : {}),
   };
@@ -86,7 +91,6 @@ export function normalizeRelayModel(raw: unknown): RelayModel | undefined {
     : undefined;
   const endpoints = cleanStringArray(record.endpoints);
   const inputModalities = cleanStringArray(rawModalities?.input);
-  const outputModalities = cleanStringArray(rawModalities?.output);
   const billingType = record.billing_type === "free_daily_credits" ? "free_daily_credits" : "plan_quota";
   const pricing = parsePricing(record.pricing);
   return {
@@ -97,7 +101,8 @@ export function normalizeRelayModel(raw: unknown): RelayModel | undefined {
     tags: cleanStringArray(record.tags),
     modalities: {
       input: inputModalities.length ? inputModalities : ["text"],
-      output: outputModalities.length ? outputModalities : ["text"],
+      // A route filtered out by the current plan can explicitly have no output.
+      output: Array.isArray(rawModalities?.output) ? cleanStringArray(rawModalities.output) : ["text"],
     },
     endpoints,
     capabilities: parseCapabilities(record.capabilities),

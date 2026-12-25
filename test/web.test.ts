@@ -29,7 +29,7 @@ import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, parseCanvasViews, pinchedViewport, putCanvasView, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
@@ -2484,6 +2484,10 @@ test("en and zh-CN locale trees have exact key parity including errorBoundary st
     expect(enLocale.errorBoundary[key].length).toBeGreaterThan(0);
     expect(zhCNLocale.errorBoundary[key].length).toBeGreaterThan(0);
   }
+  expect(enLocale.canvas.format).toBe("Format");
+  expect(enLocale.canvas.voice).toBe("Voice");
+  expect(zhCNLocale.canvas.format).toBe("格式");
+  expect(zhCNLocale.canvas.voice).toBe("音色");
 });
 
 test("generation steps fold only waits for known jobs and keep the error and command available", () => {
@@ -3085,6 +3089,80 @@ test("canvas remembered generation settings keep per-kind choices and filter inc
       imageModels[1]!.settings,
     ),
   ).toEqual({ seed: 42.5, aspectRatio: "1:1" });
+
+  // Optional choice settings (not required and no default, e.g. optional audio voice) clear to `null` on deselection and drop from memory,
+  // while required or defaulted choice settings (e.g. required speech voice, audio format) stay selected.
+  const audioModels: ModelSchemaLike[] = [
+    {
+      provider: "ohmygame",
+      id: "seed-audio",
+      default: true,
+      settings: {
+        format: { enum: ["mp3", "wav"], default: "mp3" },
+        voice: { enum: ["Pat", "Sam"], required: false },
+      },
+    },
+    {
+      provider: "ohmygame",
+      id: "speak",
+      settings: {
+        format: { enum: ["mp3", "wav"], default: "mp3" },
+        voice: { enum: ["Pat", "Sam"], required: true },
+      },
+    },
+  ];
+  const audioSettings = audioModels[0]!.settings;
+  const speakSettings = audioModels[1]!.settings;
+  const formatShape = shapeOf(audioSettings.format!) as { choices: { value: string | number; label: string }[] };
+  const voiceShape = shapeOf(audioSettings.voice!) as { choices: { value: string | number; label: string }[] };
+
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, undefined, ["Pat"])).toBe("Pat");
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, "Pat", ["Pat", "Sam"])).toBe("Sam");
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, "Sam", [])).toBeNull();
+  expect(nextChoiceSettingValue(audioSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, ["Pat"])).toBe("Pat");
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, "Pat", ["Pat", "Sam"])).toBe("Sam");
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, "Sam", [])).toBeUndefined();
+  expect(nextChoiceSettingValue(speakSettings.voice!, voiceShape.choices, undefined, [])).toBeUndefined();
+  expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "mp3", [])).toBeUndefined();
+  expect(nextChoiceSettingValue(audioSettings.format!, formatShape.choices, "wav", [])).toBeUndefined();
+
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+    params: { format: "wav", voice: "Pat" },
+  });
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: null } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+    params: { format: "wav" },
+  });
+  memory.remember("audio", { model: { provider: "ohmygame", id: "seed-audio" }, params: { voice: null } });
+  expect(memory.resolve("audio", audioModels)).toEqual({
+    model: { provider: "ohmygame", id: "seed-audio" },
+  });
+
+  // Optimistic edit clears `params.voice` via RFC 7396 null patch while keeping sibling params.
+  const audioBoard: CanvasBoardData = {
+    boards: [{ id: "b1", name: "Main" }],
+    board: {
+      id: "b1",
+      name: "Main",
+      nodes: [
+        { id: "sfx", type: "audio", position: { x: 0, y: 0 }, data: { prompt: "bell", model: { provider: "ohmygame", id: "seed-audio" }, params: { format: "wav", voice: "Pat" } } },
+      ],
+      edges: [],
+    },
+    assets: {},
+    runs: {},
+    versions: {},
+    documents: {},
+    tables: {},
+    files: {},
+    issues: [],
+  };
+  const clearedAudio = applyOptimisticEdits(audioBoard, [{ op: "update", id: "sfx", data: { params: { voice: null } } }])!;
+  expect(clearedAudio.board!.nodes[0]!.data.params).toEqual({ format: "wav" });
 });
 
 test("cloneNodeForDuplicate preserves authored fields while stripping transient runtime fields and external node links (#230)", () => {
@@ -3145,6 +3223,15 @@ test("cloneNodeForDuplicate preserves authored fields while stripping transient 
   // Deep-cloned: mutating the copy never mutates the original node.
   (cloned.data.params as Record<string, unknown>).resolution = "4K";
   expect((imageNode.data.params as Record<string, unknown>).resolution).toBe("2K");
+
+  // Cleared default params (partial or empty `params` object) stay explicit on the `add` payload instead of being dropped.
+  const clearedImage: CanvasNode = {
+    id: "image-cleared",
+    type: "image",
+    position: { x: 0, y: 0 },
+    data: { prompt: "minimal", params: {} },
+  };
+  expect(cloneNodeForDuplicate(clearedImage, { x: 40, y: 40 }).data.params).toEqual({});
 
   // Multi-node remap preserves internal wires between duplicated siblings while still stripping external ones.
   const remapped = cloneNodeForDuplicate(imageNode, { x: 300, y: 400 }, {

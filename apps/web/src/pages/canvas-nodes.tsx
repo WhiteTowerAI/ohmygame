@@ -10,7 +10,7 @@ import { openSignIn } from "./account.tsx";
 import { formatBytes } from "../format.ts";
 import { t } from "../i18n.ts";
 import { isComposing } from "../keys.ts";
-import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
+import { type CanvasMediaKind, filterParamsForSettings, type GenerationMediaKind, mediaNodeSize, nextChoiceSettingValue, paramOf, type RememberedGenerationSettings, type Setting, shapeOf, shouldSubmitCanvasPrompt, WIDTH } from "./canvas-view.ts";
 import { ArrowUp, Ban, Box, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, DangerCircle, ExternalLink, Eye, FileText, Film, Folder, type IconComponent, Image, Maximize, MousePointer2, Music2, Package, Pencil, Play, Plus, RotateCcw, SlidersHorizontal, Star, StarBold, Stop, TriangleAlert, Type, X } from "../icons.ts";
 import { ConflictNotice, documentTitle } from "./design.tsx";
 import { Button, Dialog, DropdownMenu, FilterChips, IconButton, Input, type MenuEntry, Popover, Spinner, Switch, Textarea } from "../ui/index.ts";
@@ -174,7 +174,13 @@ export interface MediaModel {
 }
 
 export type { Setting };
-const NAMED: Record<string, string> = { aspectRatio: "canvas.aspectRatio", resolution: "canvas.resolution", seconds: "canvas.seconds" };
+const NAMED: Record<string, string> = {
+  aspectRatio: "canvas.aspectRatio",
+  resolution: "canvas.resolution",
+  seconds: "canvas.seconds",
+  format: "canvas.format",
+  voice: "canvas.voice",
+};
 
 /** A model's settings for a node, kept in its `params`, behind one chip that says the chosen choices. */
 function Settings({ node, settings }: { node: CanvasNode; settings: Record<string, Setting> }) {
@@ -225,8 +231,8 @@ function Settings({ node, settings }: { node: CanvasNode; settings: Record<strin
                 options={shape.choices.map((choice) => ({ value: String(choice.value), label: choice.label }))}
                 value={value === undefined ? [] : [String(value)]}
                 onChange={(picked) => {
-                  const choice = shape.choices.find((option) => String(option.value) === picked.at(-1));
-                  if (choice && choice.value !== value) set(key, choice.value);
+                  const next = nextChoiceSettingValue(setting, shape.choices, value, picked);
+                  if (next !== undefined) set(key, next);
                 }}
               />
             ) : shape === "switch" ? (
