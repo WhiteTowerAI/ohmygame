@@ -327,7 +327,11 @@ const MarkdownBlock = memo(
       );
     if (block.kind === "ul" || block.kind === "ol") return renderList(block, files, 0);
     if (block.kind === "h") {
-      const Heading = levels ? (`h${Math.min(block.level, 3)}` as "h1" | "h2" | "h3") : "h3";
+      const Heading = levels
+        ? (`h${Math.min(block.level, 4)}` as "h1" | "h2" | "h3" | "h4")
+        : block.level <= 2
+          ? "h3"
+          : "h4";
       return <Heading>{lines(block.lines, files)}</Heading>;
     }
     return <p>{lines((block as { lines: string[] }).lines, files)}</p>;
@@ -344,7 +348,8 @@ const MarkdownBlock = memo(
 /**
  * `root` and `onFile`: links to the project's files open them; without, they stay text. `baseDir`: folder of the
  * Markdown document inside `root` (e.g. `docs/`) so relative links and images resolve against it. `levels`: headings
- * keep their level (h1 to h3), for a document read whole; otherwise each is a plain h3, as a chat reply's.
+ * keep their level (h1 to h4), for a document read whole; otherwise h1–h2 render as h3 and h3+ as h4 so chat replies
+ * keep a two-tier visual hierarchy without colliding with page headings.
  */
 export const Markdown = memo(function Markdown({
   text,

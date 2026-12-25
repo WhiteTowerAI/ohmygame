@@ -507,13 +507,16 @@
   --projects-list-columns: 56px minmax(0, 1fr) 140px 32px;
   display: flex;
   flex-direction: column;
+  gap: 4px;
   padding-bottom: var(--space-6);
 }
 .projects-list-head {
   display: grid;
   grid-template-columns: var(--projects-list-columns);
-  gap: var(--space-3);
+  gap: var(--space-4);
+  margin-bottom: var(--space-1);
   padding: 0 var(--space-2) var(--space-2);
+  border-bottom: 1px solid var(--color-hairline);
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
 }
@@ -759,8 +762,8 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) 32px;
   align-items: center;
-  gap: 0 var(--space-3);
-  padding: 6px var(--space-2);
+  gap: 0 var(--space-4);
+  padding: 10px var(--space-2);
   border-radius: var(--radius-md);
   color: var(--color-text);
 }
@@ -773,7 +776,7 @@
   grid-column: 1;
   grid-template-columns: 56px minmax(0, 1fr) 140px;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-4);
   min-width: 0;
   padding: 0;
   border: 0;
@@ -798,12 +801,10 @@
   gap: var(--space-2);
   min-width: 0;
   overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-}
-.project-row-time {
   color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .project-row-actions {
   opacity: 0;
@@ -2387,11 +2388,16 @@
   font-size: var(--text-md);
   line-height: 1.65;
 }
+.skill-markdown .markdown-content p {
+  text-wrap: pretty;
+}
 .skill-markdown .markdown-content h1 {
+  margin: 22px 0 8px;
   font-size: var(--text-xl);
   line-height: 1.3;
 }
 .skill-markdown .markdown-content h2 {
+  margin: 22px 0 8px;
   font-size: var(--text-title);
   line-height: 1.35;
 }
@@ -2498,6 +2504,7 @@
   text-align: start;
   text-decoration: underline;
   text-decoration-color: var(--color-border-strong, var(--color-border));
+  text-decoration-thickness: 1px;
   text-underline-offset: 3px;
   cursor: pointer;
 }
@@ -2887,6 +2894,7 @@ button.skills-open-row:hover::before,
   margin: 0;
   font-size: var(--text-title);
   font-weight: var(--weight-semibold);
+  text-wrap: balance;
 }
 /* A page one step into a section (a provider, an agent): the way back, its mark, name and actions. */
 .settings-detail-head {
@@ -2903,6 +2911,7 @@ button.skills-open-row:hover::before,
   font-size: var(--text-title);
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 .settings-detail-title p {
   margin-top: 2px;
@@ -2969,6 +2978,7 @@ button.skills-open-row:hover::before,
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   line-height: 1.5;
+  text-wrap: pretty;
 }
 .settings-count {
   color: var(--color-text-tertiary);
@@ -3040,6 +3050,7 @@ button.skills-open-row:hover::before,
   font-size: var(--text-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 .settings-row-control {
   display: flex;
@@ -5019,6 +5030,7 @@ body {
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
   text-decoration: underline;
+  text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
 .publication-secondary-actions a:hover {
@@ -7029,6 +7041,8 @@ summary.work-summary:hover {
 .tool-detail-open:hover {
   color: var(--color-text);
   text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2.5px;
 }
 /* What steps made, small. Every kind takes the same square, so a row of them reads as one set. */
 .tool-artifact-strip {
@@ -7549,11 +7563,20 @@ summary.work-summary:hover {
 .markdown-content h2,
 .markdown-content h3,
 .markdown-content h4 {
-  margin: 16px 0 8px;
   color: var(--color-text);
-  font-size: 1em;
   font-weight: var(--weight-semibold);
-  line-height: 1.4;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3 {
+  margin: 18px 0 6px;
+  font-size: 1.08em;
+}
+.markdown-content h4 {
+  margin: 14px 0 4px;
+  font-size: 1em;
 }
 .markdown-content ul,
 .markdown-content ol {
@@ -9146,6 +9169,7 @@ summary.work-summary:hover {
   padding-right: 26px;
   background: var(--color-surface);
   color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
   text-align: right;
   user-select: none;
 }

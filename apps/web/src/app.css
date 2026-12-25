@@ -1163,8 +1163,9 @@ input.canvas-node-rename.canvas-group-name {
   color: var(--color-text);
   font-size: var(--text-xl);
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tight);
   line-height: 1.25;
+  text-wrap: balance;
 }
 
 .home-resume-chip {
@@ -1301,9 +1302,9 @@ input.canvas-node-rename.canvas-group-name {
   place-items: center;
   width: 56px;
   height: 56px;
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-border-strong);
   border-radius: 16px;
-  background: var(--color-surface);
+  background: var(--color-surface-raised);
   color: var(--color-text);
   transition:
     transform var(--duration-fast) var(--ease-out),
@@ -1311,8 +1312,12 @@ input.canvas-node-rename.canvas-group-name {
     border-color var(--duration-fast);
 }
 
+[data-appearance="light"] .home-dock-tile {
+  background: var(--color-stage);
+}
+
 .home-dock-item:hover:not(:disabled) .home-dock-tile {
-  border-color: var(--color-border-strong);
+  border-color: color-mix(in srgb, var(--color-text-tertiary) 55%, var(--color-border-strong));
   background: var(--color-hover);
   transform: translateY(-1px);
 }
@@ -1329,7 +1334,7 @@ input.canvas-node-rename.canvas-group-name {
 }
 
 .home-dock-item.is-dashed .home-dock-tile {
-  border: 1.5px dashed var(--color-border-strong);
+  border: 1px dashed var(--color-border-strong);
   background: transparent;
   color: var(--color-text-secondary);
 }
@@ -1559,7 +1564,7 @@ input.canvas-node-rename.canvas-group-name {
   color: var(--color-text);
   font-size: 14px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-subtle);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2375,7 +2380,7 @@ input.canvas-node-rename.canvas-group-name {
   font: inherit;
   font-size: 16px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.015em;
+  letter-spacing: var(--tracking-snug);
 }
 
 .plugins-section-link {
@@ -2481,7 +2486,7 @@ input.canvas-node-rename.canvas-group-name {
   color: var(--color-text);
   font-size: 14px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-subtle);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -2927,8 +2932,9 @@ input.canvas-node-rename.canvas-group-name {
 
 :is(.plugins-reader-scroll, .discover-dialog) .plugin-head h1 {
   font-size: 20px;
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tight);
   line-height: 1.25;
+  text-wrap: balance;
 }
 
 :is(.plugins-reader-scroll, .discover-dialog) .plugin-head p {
@@ -3537,6 +3543,8 @@ button.project-skill-row.project-skill-open {
 
 .project-skill-open:hover strong {
   text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2.5px;
 }
 
 .project-skill-text {
@@ -5949,14 +5957,16 @@ a.project-row-open {
   margin: 0 auto;
   color: var(--color-text);
   font-family: var(--font-chat);
-  font-size: var(--text-md);
+  font-size: var(--text-chat);
   line-height: 1.75;
 }
 .design-doc-blank { color: var(--color-text-tertiary); }
 .design-doc-text .markdown-content > * { margin: 0 0 var(--space-3); }
+.design-doc-text .markdown-content p { text-wrap: pretty; }
 .design-doc-text .markdown-content h1 { margin-bottom: var(--space-4); font-size: 26px; font-weight: var(--weight-semibold); line-height: 1.3; }
-.design-doc-text .markdown-content h2 { margin-top: 32px; font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: 1.35; scroll-margin-top: var(--space-4); }
-.design-doc-text .markdown-content h3 { margin-top: 20px; font-size: var(--text-lg); font-weight: var(--weight-medium); scroll-margin-top: var(--space-4); }
+.design-doc-text .markdown-content h2 { margin: 28px 0 var(--space-2); font-size: var(--text-xl); font-weight: var(--weight-semibold); line-height: 1.35; scroll-margin-top: var(--space-4); }
+.design-doc-text .markdown-content h3 { margin: 20px 0 6px; font-size: var(--text-lg); font-weight: var(--weight-medium); scroll-margin-top: var(--space-4); }
+.design-doc-text .markdown-content h4 { margin: 16px 0 var(--space-1); font-size: 1em; font-weight: var(--weight-semibold); scroll-margin-top: var(--space-4); }
 .design-doc-text .markdown-content blockquote {
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
@@ -6451,7 +6461,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   font: inherit;
   font-size: 16px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.015em;
+  letter-spacing: var(--tracking-snug);
 }
 
 .skills-section-link {
@@ -6643,7 +6653,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   font-size: 14px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.01em;
+  letter-spacing: var(--tracking-subtle);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -6787,8 +6797,9 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   font-size: 20px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tight);
   line-height: 1.25;
+  text-wrap: balance;
 }
 
 .skills-m2-head-copy p {
@@ -7203,8 +7214,9 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   font-size: 20px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tight);
   line-height: 1.25;
+  text-wrap: balance;
 }
 
 .skills-reader-desc {
@@ -7316,7 +7328,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   color: var(--color-text);
   font-size: 16px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.015em;
+  letter-spacing: var(--tracking-snug);
 }
 
 .settings-agent-command {
@@ -9159,7 +9171,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .settings-plan-amount {
   font-size: 24px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tight);
   line-height: 1.1;
 }
 
@@ -9327,7 +9339,7 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
   margin: 0;
   font-size: var(--text-xl);
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  letter-spacing: var(--tracking-tight);
   text-wrap: balance;
   outline: 0;
 }
@@ -11244,12 +11256,8 @@ textarea.skill-builder-textarea {
 .whats-new .ui-dialog-title {
   font-size: var(--text-title);
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.015em;
+  letter-spacing: var(--tracking-snug);
   line-height: 1.3;
-}
-
-:root:lang(zh) :is(.onboarding-hero h1, .onboarding-connect-head h1, .whats-new .ui-dialog-title) {
-  letter-spacing: 0;
 }
 
 .whats-new-heading {
