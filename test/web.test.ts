@@ -4074,7 +4074,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       Rocket: unknown;
       ShieldCheck: unknown;
     }>("../apps/web/src/icons.ts");
-    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut } = await loadTsx<{
+    const { parseTurnError, sameTurnFileVersions, shouldHandleCardShortcut, splitRecommendedLabel } = await loadTsx<{
       parseTurnError: (item: Pick<ChatItem & { kind: "note" }, "text" | "about" | "diagnostics">) => {
         category: string;
         status?: number;
@@ -4089,6 +4089,7 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
         next: ReadonlyMap<string, string> | undefined,
       ) => boolean;
       shouldHandleCardShortcut: (event: KeyboardEvent, card: HTMLElement | null) => boolean;
+      splitRecommendedLabel: (raw: string) => { label: string; badge?: string };
     }>("../apps/web/src/pages/chat-thread.tsx");
     const { scrollAffects } = await loadTsx<{
       scrollAffects: (target: EventTarget | null, element: Element | null) => boolean;
@@ -4376,6 +4377,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(shouldHandleCardShortcut(makeKey({ target: body }), mainCard as unknown as HTMLElement)).toBe(false);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), mainCard as unknown as HTMLElement)).toBe(true);
     expect(shouldHandleCardShortcut(makeKey({ target: mainPane }), labCard as unknown as HTMLElement)).toBe(false);
+
+    // splitRecommendedLabel extracts trailing recommendation markers for badges while keeping bare markers intact.
+    expect(splitRecommendedLabel("Interactive demo (Recommended)")).toEqual({ label: "Interactive demo", badge: "Recommended" });
+    expect(splitRecommendedLabel("交互式首屏（推荐）")).toEqual({ label: "交互式首屏", badge: "推荐" });
+    expect(splitRecommendedLabel("标准模式 (推荐)")).toEqual({ label: "标准模式", badge: "推荐" });
+    expect(splitRecommendedLabel("(Recommended)")).toEqual({ label: "(Recommended)" });
+    expect(splitRecommendedLabel("Plain option")).toEqual({ label: "Plain option" });
 
     // scrollAffects only triggers for strict ancestors (or window/document), ignoring sibling transcript scrollers and self.
     const transcriptScroller = mainPane.append(new FakeEl("div", fakeDoc, { classes: ["agent-body"] }));

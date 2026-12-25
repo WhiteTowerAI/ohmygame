@@ -4267,11 +4267,16 @@ button.project-name > svg {
   min-width: 0;
   width: 100%;
   border: 0;
+  border-radius: 0;
   background: none;
   font: inherit;
   font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
+}
+
+.todo-progress-head:focus-visible {
+  outline-offset: -2px;
 }
 
 .todo-progress-dismiss {
@@ -4492,7 +4497,7 @@ button.project-name > svg {
   color: var(--color-text-secondary);
   font: inherit;
   font-size: 12.5px;
-  font-weight: var(--weight-normal);
+  font-weight: var(--weight-regular);
   text-align: left;
   transition:
     background-color 120ms var(--ease-out),
@@ -5618,7 +5623,7 @@ a.project-row-open {
 /* Under the latest proposed plan: the button that has it carried out. */
 .proposed-plan-actions {
   display: flex;
-  margin-top: var(--space-3);
+  margin-top: var(--space-1);
 }
 
 .conversation-export {
@@ -5871,8 +5876,6 @@ a.project-row-open {
 .design-doc { display: flex; flex: 1; min-width: 0; min-height: 0; }
 /* Above the document, while the person picks which text to keep. */
 .design-doc-notice { flex: none; padding: var(--space-2) var(--space-3) 0; }
-.design-doc-notice .ui-alert { flex-wrap: wrap; }
-.design-doc-notice .ui-alert-action { display: flex; gap: var(--space-2); }
 .canvas-document-notice { padding: 8px 8px 0; }
 .canvas-document-notice .ui-alert { padding: var(--space-2); font-size: var(--text-xs); }
 .git-diff-content .turn-change-diff { font-size: var(--text-sm); line-height: 1.6; }
@@ -6061,7 +6064,7 @@ a.project-row-open {
   border-radius: var(--radius-md);
   background: var(--color-surface);
   cursor: pointer;
-  transition: border-color var(--duration-fast) var(--ease-standard), box-shadow var(--duration-fast) var(--ease-standard);
+  transition: border-color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
 }
 
 .app-icon-option:hover {
@@ -7454,17 +7457,18 @@ a:not(:where(.markdown-content, .assistant-message, .user-message, .skill-markdo
 .conversation-status-dot.is-waiting {
   background: var(--color-warning);
 }
-.approval-card footer .ui-kbd {
+.questionnaire-card footer .ui-kbd {
   margin-left: 2px;
   color: var(--color-text-secondary);
 }
-.approval-card footer .ui-button-primary .ui-kbd {
-  border-color: color-mix(in srgb, currentColor 28%, transparent);
+.questionnaire-card footer .ui-button-primary .ui-kbd {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 32%, transparent);
   background: color-mix(in srgb, currentColor 12%, transparent);
   color: inherit;
 }
 @media (hover: none), (pointer: coarse) {
-  .approval-card footer .ui-kbd {
+  .questionnaire-card footer .ui-kbd,
+  .questionnaire-option-key {
     display: none;
   }
 }

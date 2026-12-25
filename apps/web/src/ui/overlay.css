@@ -12,6 +12,10 @@
   animation: ui-pop-in var(--duration-fast) var(--ease-out);
 }
 
+[data-appearance="light"] .ui-popover {
+  background: var(--color-surface);
+}
+
 /* Menus and popovers grow out of their trigger (useAnchoredPosition sets the
    origin), and close at once. */
 @keyframes ui-pop-in {

@@ -4,7 +4,7 @@ import { isComposing } from "../keys.ts";
 import { sendsMessage } from "../preferences.ts";
 import { EngineCallError } from "@omg/client";
 import type { ChatAnswer, ChatErrorDiagnostics, ChatQuestionAnswers, ChatItem } from "@omg/protocol";
-import { memo, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "../app.tsx";
 import { fileUrl, isLocal, projectClient, useNow } from "../engine.ts";
 import { projectPath, refreshProjects } from "../shell.tsx";
@@ -530,12 +530,12 @@ const Turn = memo(function Turn({
             />
             {itemHasChangesAfter && <p className="user-message-editor-note">{t("chat.editUndoes")}</p>}
             <div className="user-message-editor-actions">
-              <button type="button" onClick={actions.cancelEdit}>
+              <Button size="sm" variant="ghost" onClick={actions.cancelEdit}>
                 {t("common.cancel")}
-              </button>
-              <button className="primary" type="button" disabled={busy || !itemEditingDraft.trim()} onClick={() => actions.goBack(item.id, itemEditingDraft.trim())}>
+              </Button>
+              <Button size="sm" variant="primary" disabled={busy || !itemEditingDraft.trim()} onClick={() => actions.goBack(item.id, itemEditingDraft.trim())}>
                 {t("chat.send")}
-              </button>
+              </Button>
             </div>
           </div>
         ) : (
@@ -1104,15 +1104,15 @@ function TurnChanges({ item, root, busy, onUndo, onDiff, onOpenFile }: { item: C
               <p>{conflict.message}</p>
               <p>{t("chat.changes.conflictsHint")}</p>
               <div className="turn-changes-actions">
-                <button className="primary" type="button" disabled={disabled} onClick={() => void run(conflict.direction, "keep")}>
+                <Button size="sm" variant="primary" disabled={disabled} onClick={() => void run(conflict.direction, "keep")}>
                   {t("chat.changes.keep")}
-                </button>
-                <button type="button" disabled={disabled} onClick={() => void run(conflict.direction, "overwrite")}>
+                </Button>
+                <Button size="sm" variant="secondary" disabled={disabled} onClick={() => void run(conflict.direction, "overwrite")}>
                   {t("chat.changes.overwrite")}
-                </button>
-                <button type="button" disabled={working} onClick={() => setConflict(undefined)}>
+                </Button>
+                <Button size="sm" variant="ghost" disabled={working} onClick={() => setConflict(undefined)}>
                   {t("common.cancel")}
-                </button>
+                </Button>
               </div>
             </div>
           ) : null}
@@ -2399,11 +2399,24 @@ const MAX_DRAFTS = 100;
 const drafts = new Map<string, { index: number; picked: ChatQuestionAnswers; own: Record<string, string>; writing: Record<string, boolean> }>();
 
 /**
+ * Splits a trailing "(Recommended)" / "(推荐)" / "（推荐）" marker off an option label for badge rendering while
+ * keeping the original label untouched in submitted answers (matching the engine's `recommended` detector).
+ */
+export function splitRecommendedLabel(raw: string): { label: string; badge?: string } {
+  const match = raw.match(/\s*(?:\((Recommended|推荐)\)|（(推荐)）)\s*$/i);
+  if (!match || match.index === undefined) return { label: raw };
+  const label = raw.slice(0, match.index).trim();
+  if (!label) return { label: raw };
+  return { label, badge: match[1] ?? match[2] };
+}
+
+/**
  * The agent's questions with choices, as OhMyGame's questionnaire card: one at a time with previous and next, options
  * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
  */
 export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
   const cardRef = useRef<HTMLElement>(null);
+  const manualInputRef = useRef<HTMLInputElement>(null);
   const draftKey = `${chatId}:${item.id}`;
   const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? { index: 0, picked: {}, own: {}, writing: {} });
   const [sending, setSending] = useState(false);
@@ -2440,6 +2453,16 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
   };
   const picked = draft.picked[question.id] ?? [];
   const own = writing(question.id);
+  const eyebrow = [question.header, question.multiple ? t("questionnaire.multiple") : undefined].filter(Boolean).join(" · ");
+  const onManualKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (isComposing(event) || event.key !== "Enter" || event.shiftKey) return;
+    event.preventDefault();
+    if (last) {
+      if (!item.questions.some((each) => !answered(each.id))) void send(false);
+    } else if (answered(question.id)) {
+      update({ ...draft, index: index + 1 });
+    }
+  };
   const keysRef = useRef({ draft, index, last, question, picked, sending, answered, update, send });
   keysRef.current = { draft, index, last, question, picked, sending, answered, update, send };
   useEffect(() => {
@@ -2486,7 +2509,7 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
     <section ref={cardRef} className="questionnaire-card" aria-label={t("questionnaire.label")}>
       <header>
         <div className="questionnaire-title">
-          {question.header ? <span className="questionnaire-header">{question.header}</span> : null}
+          {eyebrow ? <span className="questionnaire-header">{eyebrow}</span> : null}
           <strong>{question.question}</strong>
         </div>
         {item.questions.length > 1 ? (
@@ -2501,15 +2524,16 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
           </div>
         ) : null}
       </header>
-      {question.multiple ? <span className="questionnaire-hint">{t("questionnaire.multiple")}</span> : null}
-      <div className="questionnaire-options" data-multiple={question.multiple || undefined}>
-        {question.options.map((option) => {
+      <div className="questionnaire-options" role={question.multiple ? "group" : "radiogroup"} aria-label={question.question} data-multiple={question.multiple || undefined}>
+        {question.options.map((option, optionIndex) => {
           const checked = (!own || Boolean(question.multiple)) && picked.includes(option.label);
+          const display = splitRecommendedLabel(option.label);
           return (
             <button
               type="button"
               key={option.label}
-              aria-pressed={checked}
+              role={question.multiple ? "checkbox" : "radio"}
+              aria-checked={checked}
               disabled={sending}
               className={checked ? "questionnaire-option-selected" : undefined}
               onClick={() =>
@@ -2520,63 +2544,115 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
                 })
               }
             >
-              <span className="questionnaire-option-mark" aria-hidden="true">
-                {checked ? <Check size="xs" /> : null}
+              <span className="questionnaire-option-mark-slot" aria-hidden="true">
+                <span className="questionnaire-option-mark">{question.multiple && checked ? <Check size="xs" /> : null}</span>
               </span>
               <span className="questionnaire-option-copy">
-                <strong>{option.label}</strong>
+                <strong>
+                  <span>{display.label}</span>
+                  {display.badge ? <small>{display.badge}</small> : null}
+                </strong>
                 {option.description ? <span>{option.description}</span> : null}
               </span>
+              {optionIndex < 9 ? (
+                <span className="questionnaire-option-key" aria-hidden="true">
+                  {optionIndex + 1}
+                </span>
+              ) : null}
             </button>
           );
         })}
         {question.other && question.options.length > 0 ? (
-          <button
-            type="button"
-            aria-pressed={own}
-            aria-expanded={own}
-            disabled={sending}
-            className={own ? "questionnaire-option-selected" : undefined}
-            onClick={() => update({ ...draft, writing: { ...draft.writing, [question.id]: question.multiple ? !own : true } })}
-          >
-            <span className="questionnaire-option-mark" aria-hidden="true">
-              {own ? <Check size="xs" /> : null}
-            </span>
-            <span className="questionnaire-option-copy">
-              <strong>{t("questionnaire.answerManually")}</strong>
-            </span>
-          </button>
-        ) : null}
-        {question.other && own ? (
-          <Input
-            key={question.id}
-            className="questionnaire-text"
-            size="sm"
-            aria-label={question.options.length ? t("questionnaire.answerManually") : question.question}
-            autoFocus={question.options.length > 0}
-            placeholder={t("questionnaire.typeAnswer")}
-            disabled={sending}
-            maxLength={2000}
-            value={draft.own[question.id] ?? ""}
-            onChange={(event) => update({ ...draft, own: { ...draft.own, [question.id]: event.target.value } })}
-            onKeyDown={(event) => {
-              if (isComposing(event) || event.key !== "Enter" || event.shiftKey) return;
-              event.preventDefault();
-              if (last) {
-                if (!item.questions.some((each) => !answered(each.id))) void send(false);
-              } else if (answered(question.id)) {
-                update({ ...draft, index: index + 1 });
-              }
+          <div
+            className={`questionnaire-manual-row${own ? " questionnaire-option-selected" : ""}`}
+            onClick={(event) => {
+              if (sending || event.target === manualInputRef.current || (event.target as Element).closest("button")) return;
+              if (!own) update({ ...draft, writing: { ...draft.writing, [question.id]: true } });
+              manualInputRef.current?.focus();
             }}
-          />
+          >
+            <button
+              type="button"
+              className="questionnaire-manual-toggle"
+              role={question.multiple ? "checkbox" : "radio"}
+              aria-checked={own}
+              aria-label={t("questionnaire.answerManually")}
+              disabled={sending}
+              onClick={() => {
+                const nextOwn = question.multiple ? !own : true;
+                update({ ...draft, writing: { ...draft.writing, [question.id]: nextOwn } });
+                if (nextOwn) manualInputRef.current?.focus();
+              }}
+            >
+              <span className="questionnaire-option-mark-slot" aria-hidden="true">
+                <span className="questionnaire-option-mark">{question.multiple && own ? <Check size="xs" /> : null}</span>
+              </span>
+            </button>
+            <input
+              ref={manualInputRef}
+              key={question.id}
+              type="text"
+              className="questionnaire-manual-input"
+              aria-label={t("questionnaire.answerManually")}
+              placeholder={own ? t("questionnaire.typeAnswer") : t("questionnaire.answerManually")}
+              disabled={sending}
+              maxLength={2000}
+              value={draft.own[question.id] ?? ""}
+              onFocus={() => {
+                if (!own) update({ ...draft, writing: { ...draft.writing, [question.id]: true } });
+              }}
+              onChange={(event) =>
+                update({
+                  ...draft,
+                  writing: { ...draft.writing, [question.id]: true },
+                  own: { ...draft.own, [question.id]: event.target.value },
+                })
+              }
+              onKeyDown={onManualKeyDown}
+            />
+          </div>
+        ) : question.other ? (
+          <div className="questionnaire-manual">
+            <Input
+              key={question.id}
+              className="questionnaire-text"
+              size="sm"
+              aria-label={question.question}
+              autoFocus
+              placeholder={t("questionnaire.typeAnswer")}
+              disabled={sending}
+              maxLength={2000}
+              value={draft.own[question.id] ?? ""}
+              onChange={(event) => update({ ...draft, own: { ...draft.own, [question.id]: event.target.value } })}
+              onKeyDown={onManualKeyDown}
+            />
+          </div>
         ) : null}
       </div>
       <footer>
-        {item.answerAt ? <AnswersAt at={item.answerAt} /> : null}
+        <div className="questionnaire-meta">
+          {item.questions.length > 1 ? (
+            <div className="questionnaire-dots" role="tablist" aria-label={t("questionnaire.label")}>
+              {item.questions.map((each, dotIndex) => (
+                <button
+                  key={each.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={dotIndex === index}
+                  aria-label={t("questionnaire.position", { current: dotIndex + 1, total: item.questions.length })}
+                  disabled={sending}
+                  className={`questionnaire-dot${dotIndex === index ? " is-current" : ""}${answered(each.id) ? " is-answered" : ""}`}
+                  onClick={() => update({ ...draft, index: dotIndex })}
+                />
+              ))}
+            </div>
+          ) : null}
+          {item.answerAt ? <AnswersAt at={item.answerAt} /> : null}
+        </div>
         <div className="questionnaire-actions">
-          <button type="button" className="questionnaire-skip" disabled={sending} onClick={() => void send(true)}>
+          <Button size="sm" variant="ghost" disabled={sending} onClick={() => void send(true)}>
             {t("questionnaire.skip")}
-          </button>
+          </Button>
           <Button
             size="sm"
             variant="primary"
@@ -2585,6 +2661,9 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
           >
             {sending ? <Spinner size="xs" /> : null}
             {last ? t("questionnaire.submitAll") : t("questionnaire.next")}
+            <span className="card-kbd" aria-hidden="true">
+              <Kbd>↵</Kbd>
+            </span>
           </Button>
         </div>
       </footer>
@@ -2595,11 +2674,17 @@ export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; 
 /** "Recommended answers in 2:41", counting down to when the engine picks them. */
 function AnswersAt({ at }: { at: string }) {
   const [now, setNow] = useState(Date.now());
+  const target = Date.parse(at);
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
+    if (!Number.isFinite(target) || target <= Date.now()) return;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNow(current);
+      if (current >= target) clearInterval(timer);
+    }, 1000);
     return () => clearInterval(timer);
-  }, []);
-  const seconds = Math.max(0, Math.ceil((Date.parse(at) - now) / 1000));
+  }, [target]);
+  const seconds = Math.max(0, Math.ceil((target - now) / 1000));
   return <span className="questionnaire-hint">{t("questionnaire.autoIn", { time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` })}</span>;
 }
 
