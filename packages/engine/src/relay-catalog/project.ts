@@ -301,7 +301,6 @@ export interface NativeAgentModelEfforts {
 
 const CLAUDE_VALID_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 const CODEX_VALID_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
-const FALLBACK_AGENT_EFFORTS = ["low", "medium", "high"];
 
 function lookupNativeEfforts(
   nativeEfforts: ReadonlyMap<string, NativeAgentModelEfforts> | undefined,
@@ -332,10 +331,8 @@ function fallbackEffortsForAgent(
   agent: "claude" | "codex",
   resolved: ResolvedRelayModelMeta,
 ): string[] | undefined {
-  if (resolved.reasoning !== true) return undefined;
-  const hasExplicitLevels = Boolean(resolved.thinkingLevelMap || resolved.thinkingLevels?.length);
-  if (!hasExplicitLevels) return FALLBACK_AGENT_EFFORTS;
-  const rawLevels = new Set<string>(resolved.thinkingLevels ?? thinkingLevelsFromMap(true, resolved.thinkingLevelMap));
+  if (!resolved.thinkingLevels?.length) return undefined;
+  const rawLevels = new Set<string>(resolved.thinkingLevels);
   if (agent === "claude") {
     const filtered = CLAUDE_VALID_EFFORTS.filter((level) => rawLevels.has(level));
     return filtered.length > 1 ? [...filtered] : undefined;

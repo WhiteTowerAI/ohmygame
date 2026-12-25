@@ -469,8 +469,10 @@ describe("the gateway to OhMyGame's models", () => {
     expect(codexOwn[0]?.defaultEffort).toBeUndefined();
     const claudeOwn = ownModels(home, "claude");
     expect(claudeOwn).toMatchObject([
-      { id: "ohmygame/claude-sonnet-4-5", multiplier: 1.5, health: "operational", routable: true, vendor: "Anthropic", efforts: ["low", "medium", "high"] },
+      { id: "ohmygame/claude-sonnet-4-5", multiplier: 1.5, health: "operational", routable: true, vendor: "Anthropic" },
     ]);
+    // Sonnet 4.5 has a reasoning flag but no declared effort levels in the bundled catalog.
+    expect(claudeOwn[0]?.efforts).toBeUndefined();
     expect(claudeOwn[0]?.defaultEffort).toBeUndefined();
 
     // Check per-model Pi wire APIs, base URLs, and preserved Pi thinking maps in pi/models.json projection.
@@ -1795,6 +1797,15 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     expect(piById.get("claude-sonnet-4-6")?.thinkingLevelMap).toBeUndefined();
     expect(piById.get("claude-sonnet-4-6")?.compat).toBeUndefined();
 
+    // Reasoning alone supplies no selectable levels or default to either native CLI.
+    const unknown = { ...base, id: "custom-model", name: "Custom", vendor: "Vendor", endpoints: ["anthropic", "openai-response"], capabilities: { reasoning: true } };
+    for (const agent of ["claude", "codex"] as const) {
+      const [model] = projectModelsForAgent([unknown], agent, { builtinIndex, configuredEffort: "medium" });
+      expect(model?.id).toBe("ohmygame/custom-model");
+      expect(model?.efforts).toBeUndefined();
+      expect(model?.defaultEffort).toBeUndefined();
+    }
+
     // Resolver enforces field-by-field precedence: explicit Relay > Pi built-in > enrichment > inferModelConfig.
     const partialRelay = resolveRelayModelMetadata(
       { ...base, id: "claude-opus-4-6", name: "Opus", vendor: "Anthropic", endpoints: ["anthropic"], capabilities: { context_length: 250_000 } },
@@ -1871,6 +1882,8 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
         upgrade_plans: [],
       },
     ];
+    const opus = "anthropic/claude-opus-4-6-20260205";
+    cloud.relay.models.push({ ...cloud.relay.models[0]!, id: opus, name: "Claude Opus 4.6" });
     signIn();
     engine = await startEngine({ home, modules: [] });
     await client().run("gateway_status", { ensureFresh: true });
@@ -1887,6 +1900,19 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
     expect(ownClaude?.defaultEffort).toBeUndefined();
     expect(ownClaude?.speeds).toBeUndefined();
     expect(ownClaude?.default).toBeUndefined();
+
+    // Omitted levels allow the bundled model to supply choices. An explicit list is authoritative.
+    const alias = { value: "opus", resolvedModel: "claude-opus-4-6", displayName: "Opus", supportsEffort: true };
+    for (const supportedEffortLevels of [undefined, [], ["high"]]) {
+      const listed = await claude.models({
+        cwd: home,
+        env: { OMG_HOME: home, FAKE_CLAUDE_MODELS: JSON.stringify([{ ...alias, supportedEffortLevels }]) },
+      });
+      const subscription = listed.find((model) => model.id === `ohmygame/${opus}`);
+      expect(subscription).toBeDefined();
+      if (supportedEffortLevels === undefined) expect(subscription?.efforts).toContain("high");
+      else expect(subscription?.efforts).toBeUndefined();
+    }
 
     const fakeCodex = path.resolve("test/fixtures/fake-codex.ts");
     const codex = codexDriver({ command: [process.execPath, fakeCodex] });
