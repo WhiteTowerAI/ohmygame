@@ -1,18 +1,19 @@
 // Games a plugin builds for the web (its manifest's `web`): a Godot project, say, plays from the web export the
 // Godot plugin makes in .ohmygame/build/web. The preview, `omg play` and `omg share publish` use that folder, and build it
 // first when the project changed since the last build.
+import type { Dirent } from "node:fs";
 import { existsSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
-import { isWithinPath, relativePath } from "../core/relative.ts";
+import { isOsMetadata, isWithinPath, relativePath } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
 import { entryPrefix, installedPlugins, readManifest, type WebMatch } from "../plugins/manifest.ts";
 import { builtFolder, buildGame, hasPendingInstall, needsBuildInstall } from "../share/pack.ts";
-import { isPreviewSourceFile, projectFiles } from "./contents.ts";
-import { chosenDesign, projectPlugins } from "./paths.ts";
+import { BUILD_FOLDER_SET, editorCaches, isPreviewSourceFile } from "./contents.ts";
+import { chosenDesign, normalizeProjectRelative, projectPlugins } from "./paths.ts";
 
 export interface WebBuild {
   plugin: string;
@@ -77,9 +78,9 @@ export async function webBuildOf(home: string, catalog: EntryCatalog, root: stri
   const rootReal = await realpath(root).catch(() => path.resolve(root));
   const matched: { build: WebBuild; specific: boolean; starIndex: number; loaded: boolean }[] = [];
   const rejected: { plugin: string; match: WebMatch; check: WebMatchCheck }[] = [];
-  for (const name of (await readdir(plugins).catch(() => [] as string[])).sort()) {
-    if (!active.has(name)) continue;
-    const manifest = await readManifest(path.join(plugins, name)).catch(() => undefined);
+  const pluginNames = (await readdir(plugins).catch(() => [] as string[])).filter((name) => active.has(name)).sort();
+  const manifests = await Promise.all(pluginNames.map((name) => readManifest(path.join(plugins, name)).catch(() => undefined)));
+  for (const manifest of manifests) {
     if (!manifest?.web || !existsSync(path.join(root, manifest.web.when))) continue;
     const entry = `${entryPrefix(manifest.name)}_${manifest.web.build}`;
     const loadedEntry = catalog.get(entry);
@@ -127,16 +128,68 @@ export async function webBuildOf(home: string, catalog: EntryCatalog, root: stri
   return undefined;
 }
 
+const FRESH_SCAN_CONCURRENCY = 32;
+
 /** True when the build is there and no preview/build source file changed after it (non-game docs, dot-folders, and caches don't count). */
 export async function webBuildFresh(root: string, build: Pick<WebBuild, "folder">): Promise<boolean> {
   // Whole milliseconds, as modifiedAt has them: a time set with utimes can come back as 556.999 for 557.
   const built = await stat(path.join(build.folder, "index.html")).catch(() => undefined);
   if (!built) return false;
-  const inside = path.relative(root, build.folder).split(path.sep).join("/");
-  // Every file: a change past the first MAX_FILES would leave the old build playing.
-  const [design, { files }] = await Promise.all([chosenDesign(root).catch(() => undefined), projectFiles(root, Infinity)]);
+  const inside = normalizeProjectRelative(path.relative(root, build.folder).split(path.sep).join("/"));
+  const insideLower = inside.toLowerCase();
+  const [design, caches] = await Promise.all([chosenDesign(root).catch(() => undefined), editorCaches(root)]);
   const builtAt = Math.ceil(built.mtimeMs);
-  return files.every((file) => !isPreviewSourceFile(file.path, { design, buildFolder: inside }) || Date.parse(file.modifiedAt) <= builtAt);
+  const options = { caches, design, buildFolder: inside };
+  const skipDir = (name: string, folder: string, relative: string): boolean => {
+    const lower = name.toLowerCase();
+    if (name.startsWith(".") || lower === "node_modules" || isOsMetadata(name)) return true;
+    if (folder === "" && (BUILD_FOLDER_SET.has(lower) || lower === "docs" || caches.has(name))) return true;
+    return Boolean(insideLower && relative.toLowerCase() === insideLower);
+  };
+
+  // Short-circuiting BFS walk: prunes non-source subtrees before descending and stops on the first newer source file.
+  const pending = [""];
+  while (pending.length) {
+    const batch = pending.splice(0, FRESH_SCAN_CONCURRENCY);
+    const listed = await Promise.all(
+      batch.map(async (current) => ({
+        current,
+        entries: await readdir(path.join(root, current), { withFileTypes: true }).catch(() => [] as Dirent[]),
+      })),
+    );
+    const toStat: { relative: string; dirent: Dirent }[] = [];
+    for (const { current, entries } of listed) {
+      for (const dirent of entries) {
+        if (dirent.isSymbolicLink()) continue;
+        const relative = current ? `${current}/${dirent.name}` : dirent.name;
+        if (dirent.isDirectory()) {
+          if (!skipDir(dirent.name, current, relative)) pending.push(relative);
+          continue;
+        }
+        if (dirent.isFile()) {
+          if (isPreviewSourceFile(relative, options)) toStat.push({ relative, dirent });
+          continue;
+        }
+        // Unknown dirent type (some filesystems): stat only when it could be a source file or unskipped folder.
+        if (!skipDir(dirent.name, current, relative)) toStat.push({ relative, dirent });
+      }
+    }
+    for (let start = 0; start < toStat.length; start += FRESH_SCAN_CONCURRENCY) {
+      const chunk = toStat.slice(start, start + FRESH_SCAN_CONCURRENCY);
+      const infos = await Promise.all(chunk.map(({ relative }) => lstat(path.join(root, relative)).catch(() => undefined)));
+      for (let i = 0; i < chunk.length; i++) {
+        const info = infos[i];
+        const { relative } = chunk[i]!;
+        if (!info || info.isSymbolicLink()) continue;
+        if (info.isDirectory()) {
+          pending.push(relative);
+        } else if (info.isFile() && isPreviewSourceFile(relative, options) && Math.trunc(info.mtimeMs) > builtAt) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 /** Builds the project's web build when it is stale; returns it, or undefined for a game that plays from its folder. */

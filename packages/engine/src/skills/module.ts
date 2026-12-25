@@ -363,7 +363,7 @@ export function skillsModule(): EngineModule {
           // The Skills page: every known game project's own Skills, beside the ones for all of them.
           // Plugin and Skill Studio workspaces hold internal meta-skills (`ohmygame-plugin`, `ohmygame-skill`) that aren't game skills.
           const projects = input.everywhere
-            ? (await ProjectRegistry.for(home).list()).flatMap(({ name, title, root, missing, kind }) => {
+            ? (await ProjectRegistry.for(home).list({ visuals: false })).flatMap(({ name, title, root, missing, kind }) => {
                 if (missing || kind !== "game") return [];
                 const own = listSkills(home, root).filter((skill) => skill.scope === "project").map(withRecords(root, versions));
                 return own.length ? [{ name, ...(title ? { title } : {}), root, skills: own }] : [];
@@ -1026,7 +1026,6 @@ export function skillsModule(): EngineModule {
           const skill = named.find((each) => each.on) ?? named[0];
           if (!skill) throw new EngineError("not_found", `No Skill ${input.name}${input.scope ? ` (${input.scope})` : ""} here`, { next: "omg skill list" });
           const registry = ProjectRegistry.for(home);
-          const allProjects = await registry.list();
           const record = skill.scope === "global" ? recordOf(home, { scope: "global" }, skill.name) : undefined;
           const isClaudeOnly = skill.scope === "project" && skill.agents.length === 1 && skill.agents[0] === "claude";
           const isMarketOrGitHub = Boolean(record?.source?.startsWith("market:") || record?.source?.startsWith("github:"));
@@ -1037,6 +1036,7 @@ export function skillsModule(): EngineModule {
           }
           // If already dev-linked from an existing Skill Studio and moving/opening without renaming, jump straight to it.
           if (action === "move" && record?.dev && !input.newName) {
+            const allProjects = await registry.list({ visuals: false });
             const existing = allProjects.find((each) => !each.missing && each.kind === "skill" && isWithinPath(each.root, record.source));
             if (existing) {
               return {

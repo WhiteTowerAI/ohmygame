@@ -111,17 +111,45 @@ async function parse(handle: FileHandle, size: number): Promise<MediaDimensions 
   return undefined;
 }
 
+const PNG_WINDOW_BYTES = 32_768;
+
 async function png(handle: FileHandle, size: number, dimensions: MediaDimensions): Promise<MediaDimensions | undefined> {
+  // Buffered chunk scanner: reads up to 32 KB windows for small chunks (metadata + typical 8-16 KB IDAT chunks)
+  // while jumping cleanly past huge chunks with 8-byte header reads, avoiding hundreds of tiny preads per PNG.
   let offset = 8;
+  let windowBuf: Buffer = Buffer.alloc(0);
+  let windowStart = 0;
+  let windowEnd = 0;
+  let lastChunkSize = 0;
+
+  const sliceOrRead = async (pos: number, len: number, prefetch: boolean): Promise<Buffer> => {
+    if (pos >= windowStart && pos + len <= windowEnd) {
+      return windowBuf.subarray(pos - windowStart, pos - windowStart + len);
+    }
+    const want = prefetch ? Math.min(Math.max(len, PNG_WINDOW_BYTES), size - pos) : Math.min(len, size - pos);
+    const buf = await read(handle, pos, want);
+    if (prefetch) {
+      windowBuf = buf;
+      windowStart = pos;
+      windowEnd = pos + buf.length;
+      return buf.subarray(0, Math.min(len, buf.length));
+    }
+    return buf;
+  };
+
   for (let steps = 0; steps < MAX_CHUNKS && offset + 12 <= size; steps++) {
-    const header = await read(handle, offset, 8);
+    const header = await sliceOrRead(offset, 8, lastChunkSize < PNG_WINDOW_BYTES);
     if (header.length < 8) return undefined;
     const length = header.readUInt32BE(0);
     const type = header.subarray(4, 8).toString("ascii");
     const next = offset + 12 + length;
     if (next > size || next <= offset) return undefined;
-    if (type === "eXIf") return oriented(dimensions, exifOrientation(await read(handle, offset + 8, Math.min(length, MAX_EXIF_BYTES))));
+    if (type === "eXIf") {
+      const payload = await sliceOrRead(offset + 8, Math.min(length, MAX_EXIF_BYTES), false);
+      return oriented(dimensions, exifOrientation(payload));
+    }
     if (type === "IEND") return dimensions;
+    lastChunkSize = length;
     offset = next;
   }
   return dimensions;

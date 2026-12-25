@@ -930,9 +930,24 @@ function makeMp4(width: number, height: number, options: { rotated?: boolean; vi
 test("readMediaDimensions probes PNG, JPEG, WebP, GIF, MP4/MOV, and SVG headers without decoding and rejects malformed files", async () => {
   const dir = path.join(temp, "media-dims");
   mkdirSync(dir, { recursive: true });
+  const sig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(800, 0);
+  ihdr.writeUInt32BE(600, 4);
+  const multiChunkPng = Buffer.concat([
+    sig,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", Buffer.alloc(40_000)),
+    pngChunk("IDAT", Buffer.alloc(8_192)),
+    pngChunk("IDAT", Buffer.alloc(8_192)),
+    pngChunk("IDAT", Buffer.alloc(8_192)),
+    pngChunk("eXIf", makeExifTiff(6, false)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
   const cases: [string, Buffer | string, { width: number; height: number } | undefined][] = [
     ["plain.png", makePng(640, 480), { width: 640, height: 480 }],
     ["rotated.png", makePng(640, 480, makeExifTiff(6, false)), { width: 480, height: 640 }],
+    ["multi-chunk-rotated.png", multiChunkPng, { width: 600, height: 800 }],
     ["baseline.jpg", makeJpeg(1280, 720, { sof: 0xc0 }), { width: 1280, height: 720 }],
     ["progressive.jpg", makeJpeg(800, 600, { sof: 0xc2 }), { width: 800, height: 600 }],
     ["rotated-large-exif.jpg", makeJpeg(1600, 900, { orientation: 6, padding: 12_000 }), { width: 900, height: 1600 }],

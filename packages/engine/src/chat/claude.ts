@@ -286,14 +286,17 @@ async function listModels(
 }
 
 /** Its Skills and the person's commands, and the built-ins that work here, from its answer to `initialize`. */
-async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
-  const listed: Message[] = (await initialize(program, first, start, "commands")).commands ?? [];
-  return listed
+function parseClaudeCommands(listed: Message[] | undefined): ChatCommand[] {
+  return (listed ?? [])
     .filter((command) => typeof command.name === "string" && command.name && (!command.builtin || CLAUDE_BUILT_INS.has(command.name)))
     .map((command) => {
       const description = typeof command.menuDescription === "string" && command.menuDescription ? command.menuDescription : command.description;
       return { name: command.name, ...(typeof description === "string" && description ? { description } : {}), ...(typeof command.argumentHint === "string" && command.argumentHint ? { argument: command.argumentHint } : {}) };
     });
+}
+
+async function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
+  return parseClaudeCommands((await initialize(program, first, start, "commands")).commands);
 }
 
 /**
@@ -574,6 +577,11 @@ class ClaudeSession {
   readonly #streamed = new Set<string>();
   /** Pending `"manual"` permission-mode probes, so `"manual"` can fall back to `"default"` before sending a turn. */
   readonly #modeRequests = new Map<string, { mode: string; done: () => void }>();
+  /** Request id of the startup `initialize` control request and its cached slash commands. */
+  #initId: string | undefined;
+  #commands: ChatCommand[] | undefined;
+  #commandsWaiters: ((commands: ChatCommand[] | undefined) => void)[] = [];
+  #commandsSettled = false;
   /** Resolved ask mode for this process; flips to `"default"` once `"manual"` is rejected by an older Claude CLI. */
   #askMode: "manual" | "default" = "manual";
   #modeReady: Promise<void> | undefined;
@@ -630,12 +638,39 @@ class ClaudeSession {
         this.#gone = true;
         for (const pending of this.#modeRequests.values()) pending.done();
         this.#modeRequests.clear();
+        this.#resolveCommands(undefined);
         sink.exited(why);
       },
     });
-    this.#process.write({ type: "control_request", request_id: this.#id(), request: { subtype: "initialize" } });
+    this.#initId = this.#id();
+    this.#process.write({ type: "control_request", request_id: this.#initId, request: { subtype: "initialize" } });
     // Explicitly enforce Ask mode immediately after initialize so a user's global Claude defaultMode (e.g. auto/bypass) can't leak in.
     if (this.#permission === "ask") this.#setMode(this.#claudeMode("ask"));
+  }
+
+  #resolveCommands(commands: ChatCommand[] | undefined): void {
+    if (this.#commandsSettled) return;
+    this.#commandsSettled = true;
+    this.#commands = commands;
+    const waiters = this.#commandsWaiters.splice(0);
+    for (const resolve of waiters) resolve(commands);
+  }
+
+  commands(): Promise<ChatCommand[] | undefined> {
+    if (this.#commandsSettled || this.#gone) return Promise.resolve(this.#commands);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        const index = this.#commandsWaiters.indexOf(onReady);
+        if (index >= 0) this.#commandsWaiters.splice(index, 1);
+        resolve(this.#commands);
+      }, 2_000);
+      timer.unref();
+      const onReady = (commands: ChatCommand[] | undefined) => {
+        clearTimeout(timer);
+        resolve(commands);
+      };
+      this.#commandsWaiters.push(onReady);
+    });
   }
 
   #claudeMode(mode: ChatPermissionMode): string {
@@ -932,6 +967,11 @@ class ClaudeSession {
       case "control_response": {
         const response = message.response ?? {};
         const id = typeof response.request_id === "string" ? response.request_id : undefined;
+        if (id && id === this.#initId) {
+          const answer: Message = response.response ?? {};
+          this.#resolveCommands(response.subtype === "success" && Array.isArray(answer.commands) ? parseClaudeCommands(answer.commands) : undefined);
+          return;
+        }
         const pending = id ? this.#modeRequests.get(id) : undefined;
         if (pending) {
           this.#modeRequests.delete(id!);

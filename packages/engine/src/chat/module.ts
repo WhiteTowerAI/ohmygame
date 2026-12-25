@@ -550,7 +550,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           } catch {
             throw new EngineError("invalid_input", `${input.timeZone} isn't a time zone.`);
           }
-          const projects = (await ProjectRegistry.for(context.home).list()).filter((project) => !project.missing);
+          const projects = (await ProjectRegistry.for(context.home).list({ visuals: false })).filter((project) => !project.missing);
           const rows = usageRows(
             projects.map((project) => project.root),
             input.timeZone,

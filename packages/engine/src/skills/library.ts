@@ -77,8 +77,8 @@ export function readSkill(folder: string): SkillMeta | undefined {
 }
 
 /** Recursively collects regular non-symlink files inside `root`, returning undefined if any interior symlink or unreadable entry is encountered. */
-function collectSkillFiles(root: string): { rel: string; size: number; full: string }[] | undefined {
-  const files: { rel: string; size: number; full: string }[] = [];
+function collectSkillFiles(root: string): { rel: string; size: number; ino: number; full: string }[] | undefined {
+  const files: { rel: string; size: number; ino: number; full: string }[] = [];
   const walk = (dir: string, prefix: string): boolean => {
     let entries: string[];
     try {
@@ -100,7 +100,7 @@ function collectSkillFiles(root: string): { rel: string; size: number; full: str
       if (info.isDirectory()) {
         if (!walk(full, rel)) return false;
       } else if (info.isFile()) {
-        files.push({ rel, size: info.size, full });
+        files.push({ rel, size: info.size, ino: info.ino, full });
       }
     }
     return true;
@@ -118,15 +118,22 @@ export function sameSkillFolder(folderA: string, folderB: string): boolean {
     const aInfo = lstatSync(skillA);
     const bInfo = lstatSync(skillB);
     if (aInfo.isSymbolicLink() || !aInfo.isFile() || bInfo.isSymbolicLink() || !bInfo.isFile()) return false;
-    if (aInfo.size !== bInfo.size || !readFileSync(skillA).equals(readFileSync(skillB))) return false;
+    if (aInfo.size !== bInfo.size) return false;
+    if (rootA === rootB) return true;
     const filesA = collectSkillFiles(rootA);
     const filesB = collectSkillFiles(rootB);
     if (!filesA || !filesB || filesA.length !== filesB.length) return false;
+    // Compare relative paths and sizes across the entire tree before reading any file bytes.
     for (let i = 0; i < filesA.length; i++) {
       const a = filesA[i]!;
       const b = filesB[i]!;
       if (a.rel !== b.rel || a.size !== b.size) return false;
-      if (a.rel === "SKILL.md") continue;
+    }
+    if (aInfo.ino !== bInfo.ino && !readFileSync(skillA).equals(readFileSync(skillB))) return false;
+    for (let i = 0; i < filesA.length; i++) {
+      const a = filesA[i]!;
+      const b = filesB[i]!;
+      if (a.rel === "SKILL.md" || a.ino === b.ino) continue;
       if (!readFileSync(a.full).equals(readFileSync(b.full))) return false;
     }
     return true;
