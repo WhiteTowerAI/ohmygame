@@ -3,7 +3,7 @@
 // filtered by category pills. Each row opens a README-first detail modal with a borderless 264px right hairline rail
 // (holding the 3:2 cover/motion stage when present so the header never duplicates it) and Install for every project
 // or one of them. A collection installs all its Skills; a Skill brings the ones it links to.
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ConfirmRequired, type EngineClient } from "@omg/client";
 import { inShell, shellInvoke } from "../appearance.ts";
 import { engine, isGameProject, type Project, projectClient, projectDisplayName, upload } from "../engine.ts";
@@ -1247,6 +1247,75 @@ function InstallMenu({
   );
 }
 
+/** Whether a motion preview URL points at a video format, ignoring any query string or hash. */
+export function isMotionVideo(url: string): boolean {
+  return /\.(?:mp4|webm|mov)$/i.test(url.replace(/[?#].*$/, ""));
+}
+
+/** Mounted motion layer whose readiness resets per element instance so re-hover never flashes an unloaded video frame. */
+function MotionOverlay({ src, onReady, onError }: { src: string; onReady: () => void; onError: () => void }) {
+  const [ready, setReady] = useState(false);
+  const video = isMotionVideo(src);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  useEffect(() => {
+    const alreadyReady = video
+      ? (videoRef.current?.readyState ?? 0) >= 2
+      : Boolean(imgRef.current?.complete && imgRef.current.naturalWidth > 0);
+    if (alreadyReady) {
+      setReady(true);
+      onReadyRef.current();
+    }
+  }, [src, video]);
+  const handleReady = () => {
+    setReady(true);
+    onReady();
+  };
+  const className = `skills-market-motion${ready ? " is-ready" : ""}`;
+  return video ? (
+    <video ref={videoRef} className={className} src={src} muted loop autoPlay playsInline onLoadedData={handleReady} onError={onError} />
+  ) : (
+    <img ref={imgRef} className={className} src={src} alt="" onLoad={handleReady} onError={onError} />
+  );
+}
+
+/** Shared cover + hover/modal motion layering: keeps cover or fallback underneath until the active motion frame loads. */
+function useSkillMedia(cover?: string, motion?: string) {
+  const [brokenCover, setBrokenCover] = useState<string>();
+  const [brokenMotion, setBrokenMotion] = useState<string>();
+  const [readyMotion, setReadyMotion] = useState<string>();
+  const showCover = Boolean(cover && brokenCover !== cover);
+  const activeMotion = motion && brokenMotion !== motion ? motion : undefined;
+  useEffect(() => {
+    setReadyMotion(undefined);
+  }, [activeMotion]);
+  const motionReady = Boolean(activeMotion && readyMotion === activeMotion);
+  const hasMedia = showCover || Boolean(activeMotion);
+  const renderLayers = (fallback: ReactNode) => (
+    <>
+      {showCover ? (
+        <img src={cover} alt="" onError={() => setBrokenCover(cover)} />
+      ) : (
+        <span className={`skills-media-fallback${motionReady ? " is-hidden" : ""}`}>{fallback}</span>
+      )}
+      {activeMotion ? (
+        <MotionOverlay
+          key={activeMotion}
+          src={activeMotion}
+          onReady={() => setReadyMotion(activeMotion)}
+          onError={() => {
+            setReadyMotion(undefined);
+            setBrokenMotion(activeMotion);
+          }}
+        />
+      ) : null}
+    </>
+  );
+  return { hasMedia, renderLayers };
+}
+
 /** 84×56 3:2 thumbnail (Discover/Mine) or 48×48 square tile (modal fallback); renders cover/motion or semantic icon. */
 export function SkillThumb({
   cover,
@@ -1259,40 +1328,23 @@ export function SkillThumb({
   categories?: readonly string[];
   variant?: "wide" | "square";
 }) {
-  const [brokenUrl, setBrokenUrl] = useState<string>();
-  const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
-  const showMedia = Boolean(motion || (cover && brokenUrl !== cover));
+  const { hasMedia, renderLayers } = useSkillMedia(cover, motion);
   return (
-    <span className={`skills-thumb is-${variant}${showMedia ? " has-media" : ""}`} aria-hidden="true">
-      {motion && video ? (
-        <video src={motion} muted loop autoPlay playsInline />
-      ) : motion ? (
-        <img src={motion} alt="" />
-      ) : cover && brokenUrl !== cover ? (
-        <img src={cover} alt="" onError={() => setBrokenUrl(cover)} />
-      ) : (
-        <SkillCategoryIcon categories={categories} size={variant === "wide" ? "md" : "lg"} />
-      )}
+    <span className={`skills-thumb is-${variant}${hasMedia ? " has-media" : ""}`} aria-hidden="true">
+      {renderLayers(<SkillCategoryIcon categories={categories} size={variant === "wide" ? "md" : "lg"} />)}
     </span>
   );
 }
 
 /** A 3:2 market cover/motion preview used in the MD3 right rail and Installed reader when a Skill has media. */
 export function MarketCover({ cover, motion, large = false }: { cover?: string; motion?: string; large?: boolean }) {
-  const [brokenUrl, setBrokenUrl] = useState<string>();
-  const video = motion && /\.(?:mp4|webm|mov)$/i.test(motion);
+  const { renderLayers } = useSkillMedia(cover, motion);
   return (
     <span className={`skills-market-cover${large ? " skills-market-cover-large" : ""}`} aria-hidden="true">
-      {motion && video ? (
-        <video src={motion} muted loop autoPlay playsInline />
-      ) : motion ? (
-        <img src={motion} alt="" />
-      ) : cover && brokenUrl !== cover ? (
-        <img src={cover} alt="" onError={() => setBrokenUrl(cover)} />
-      ) : (
+      {renderLayers(
         <span className="skills-cover-icon">
           <SkillMark size="lg" />
-        </span>
+        </span>,
       )}
     </span>
   );
