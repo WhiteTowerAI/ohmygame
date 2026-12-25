@@ -864,6 +864,7 @@ function ModeSelector({ state }: { state: ChatState }) {
           {...props}
           type="button"
           className="icon-button composer-mode-button"
+          // Intentionally monochrome neutral across all modes; do not add per-mode color tints.
           data-mode={activeMode}
           aria-label={`${t("permissionMode.label")}: ${active.label}`}
           title={`${active.label} — ${active.title}`}
@@ -1265,7 +1266,7 @@ function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; on
   if (!items.length) return null;
   const when = (at: string) => new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(at));
   return (
-    <div className="message-queue" aria-label={t("chat.laterLabel")}>
+    <div className="message-queue message-queue-tray" aria-label={t("chat.laterLabel")}>
       {items.map((item) => (
         <div key={item.id} className="message-queue-row">
           <Clock className="message-queue-marker" size="xs" aria-hidden="true" />
