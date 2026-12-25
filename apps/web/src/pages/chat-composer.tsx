@@ -944,7 +944,7 @@ export function renderMentions(text: string, mentions: Mention[] | "loading" | "
 }
 
 /** Synchronized backdrop under a `.prompt-editor` textarea that paints soft pills behind recognized `@mentions`. */
-export function PromptMentionMirror({ text, mentions, textarea }: { text: string; mentions: Mention[] | "loading" | "failed" | undefined; textarea: RefObject<HTMLTextAreaElement | null> }) {
+function PromptMentionMirror({ text, mentions, textarea }: { text: string; mentions: Mention[] | "loading" | "failed" | undefined; textarea: RefObject<HTMLTextAreaElement | null> }) {
   const mirror = useRef<HTMLDivElement>(null);
   const shown = Array.isArray(mentions) && mentions.length > 0 && text.includes("@");
   const sync = useCallback(() => {
@@ -1085,7 +1085,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown, dismiss, reopen };
 }
 
-export function ComposerMenu({
+function ComposerMenu({
   rows,
   loading,
   selected,

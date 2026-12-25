@@ -167,7 +167,7 @@ function notifyProjects(): void {
 
 const parseProjectCount = (raw: unknown): number | undefined => (typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : undefined);
 
-/** Last known count of live non-plugin projects, so Home and Projects reserve matching skeletons on cold reload. */
+/** Last known count of live non-plugin projects, so Projects reserves matching skeletons on cold reload. */
 export const cachedProjectCount = (): number | undefined => keptLocal("project-count", parseProjectCount);
 
 function sameRecord(a: unknown, b: unknown): boolean {
