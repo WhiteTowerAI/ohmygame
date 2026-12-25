@@ -306,6 +306,12 @@ export function canvasDownloadName(title: string | undefined, filePath: string):
   return `${truncated.replace(/[.\s]+$/g, "") || "asset"}${extension}`;
 }
 
+/** The name a document node's file takes when the node is renamed `title`: the title as a file name with the file's own extension, or undefined when the file already has it. */
+export function renamedDocumentName(title: string, filePath: string): string | undefined {
+  const name = canvasDownloadName(title, filePath);
+  return name === pathName(filePath) ? undefined : name;
+}
+
 /** Where a document made from the canvas goes: named by the last part of what was typed, or the default name. */
 export function newDocumentPath(typed: string, first: boolean): string {
   const leaf = pathName(typed.trim().replaceAll("\\", "/")).replace(/\.markdown$/i, "");
