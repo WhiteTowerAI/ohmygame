@@ -119,6 +119,9 @@ export class EntryCatalog {
   readonly #entries = new Map<string, Entry>();
   readonly #commands = new Map<string, string>();
   readonly #groups = new Map<string, string[]>();
+  #cachedDoc: { doc: Catalog; json: string; bytes: number } | undefined;
+  #batchDepth = 0;
+  #batchDirty = false;
   /** Called after a group's entries change while the engine runs. */
   onChange: (() => void) | undefined;
 
@@ -157,8 +160,23 @@ export class EntryCatalog {
       if (entry.descriptor.risk === "public" && !entry.preview) throw new Error(`Public entry ${name} needs a preview`);
       this.#entries.set(name, entry);
       this.#commands.set(path, name);
+      this.#cachedDoc = undefined;
     }
     return this;
+  }
+
+  /** Coalesces multiple `replaceGroup` calls (such as startup plugin loading) into a single `onChange` notification. */
+  async batch<T>(work: () => Promise<T> | T): Promise<T> {
+    this.#batchDepth++;
+    try {
+      return await work();
+    } finally {
+      this.#batchDepth--;
+      if (this.#batchDepth === 0 && this.#batchDirty) {
+        this.#batchDirty = false;
+        this.onChange?.();
+      }
+    }
   }
 
   /**
@@ -184,19 +202,37 @@ export class EntryCatalog {
     }
     if (names.length) this.#groups.set(group, names);
     else this.#groups.delete(group);
-    if (previous.length || names.length) this.onChange?.();
+    if (previous.length || names.length) {
+      this.#cachedDoc = undefined;
+      if (this.#batchDepth > 0) this.#batchDirty = true;
+      else this.onChange?.();
+    }
     return problems;
+  }
+
+  get size(): number {
+    return this.#entries.size;
   }
 
   get(name: string): Entry | undefined {
     return this.#entries.get(name);
   }
 
+  /** Memoized catalog document plus its pre-serialized JSON bytes, invalidated whenever entries change. */
+  serialized(): { doc: Catalog; json: string; bytes: number } {
+    if (!this.#cachedDoc) {
+      const entries = [...this.#entries.values()]
+        .map((entry) => entry.descriptor)
+        .sort((a, b) => a.command.join(" ").localeCompare(b.command.join(" ")));
+      const doc: Catalog = { protocolVersion: PROTOCOL_VERSION, engineVersion: this.engineVersion, entries };
+      const json = JSON.stringify(doc);
+      this.#cachedDoc = { doc, json, bytes: Buffer.byteLength(json) };
+    }
+    return this.#cachedDoc;
+  }
+
   document(): Catalog {
-    const entries = [...this.#entries.values()]
-      .map((entry) => entry.descriptor)
-      .sort((a, b) => a.command.join(" ").localeCompare(b.command.join(" ")));
-    return { protocolVersion: PROTOCOL_VERSION, engineVersion: this.engineVersion, entries };
+    return this.serialized().doc;
   }
 
   /** Checks input against the entry's schema, reporting every problem at once. */

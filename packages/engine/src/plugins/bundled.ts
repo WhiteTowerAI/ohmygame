@@ -39,18 +39,19 @@ export function excludedFromBundle(root: string): Set<string> {
   return new Set(marketPlugins(root).filter((name) => !SEEDED_PROVIDER_PLUGINS.has(name)));
 }
 
-/** The bundled plugins that can be read, by name. */
+/** The bundled plugins that can be read, by name. Parallelizes manifest reads. */
 export async function bundledPlugins(): Promise<{ folder: string; manifest: Manifest }[]> {
   const root = bundledFolder();
   if (!root) return [];
   const excluded = excludedFromBundle(root);
-  const found: { folder: string; manifest: Manifest }[] = [];
-  for (const name of (await readdir(root)).sort()) {
-    if (excluded.has(name)) continue;
-    const folder = path.join(root, name);
-    if (!existsSync(path.join(folder, MANIFEST))) continue;
-    const manifest = await readManifest(folder).catch(() => undefined);
-    if (manifest?.name === name) found.push({ folder, manifest });
-  }
-  return found;
+  const names = (await readdir(root)).sort().filter((name) => !excluded.has(name));
+  const found = await Promise.all(
+    names.map(async (name) => {
+      const folder = path.join(root, name);
+      if (!existsSync(path.join(folder, MANIFEST))) return undefined;
+      const manifest = await readManifest(folder).catch(() => undefined);
+      return manifest?.name === name ? { folder, manifest } : undefined;
+    }),
+  );
+  return found.filter((entry): entry is { folder: string; manifest: Manifest } => entry !== undefined);
 }

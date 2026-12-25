@@ -116,7 +116,7 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
       if (!secret) throw new Error(`host.fetch: ${key} isn't one of the plugin's "secrets"`);
       if (!allowedHost(secret.hosts, url.hostname)) throw new Error(`host.fetch: ${key} goes only to ${secret.hosts.join(", ")}, not ${url.hostname}`);
     }
-    const secrets = untrusted ? {} : (readKeys()[name] ?? {});
+    const secrets = untrusted || !used.size ? {} : (readKeys()[name] ?? {});
     const fill = (text: string, encode = false, pattern: RegExp = PLACEHOLDER) =>
       text.replace(pattern, (_, key: string) => {
         const value = secrets[key];
@@ -325,17 +325,18 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
             const saved: string[] = [];
             const data = overrides?.data ?? dataOf(name);
             /** Where one of its programs is, for `how` (host.run, host.mcp, host.process). */
-            const programPlaces = async (how: string, wanted: string) => {
+            const programPlaces = async (how: string, wanted: string, firstOnly = false) => {
               if (untrusted)
                 throw new EngineError("unauthorized", `${how} is disabled during omg plugin check for an uninstalled folder; link with omg plugin dev first.`);
               const declared = manifest.programs[wanted];
               if (!declared) throw new Error(`${how}: ${wanted} isn't one of the plugin's "programs" (${Object.keys(manifest.programs).join(", ") || "none"})`);
               const program = programOf(home, name, wanted, declared);
               if (process.platform === "win32") await userPathRead();
-              let found = findPrograms(program, data);
+              const findOpts = firstOnly ? { firstOnly: true } : undefined;
+              let found = findPrograms(program, data, undefined, undefined, findOpts);
               if (!found.length) {
                 await refreshUserPath();
-                found = findPrograms(program, data);
+                found = findPrograms(program, data, undefined, undefined, findOpts);
               }
               if (!found.length) throw new EngineError("unavailable", `${name} needs ${wanted} (${wordsIn(program.about)}), and it isn't on this computer. Looked for: ${program.find.join(", ")}.`);
               return found;
@@ -365,19 +366,19 @@ export function pluginHost({ home, catalog, ask, readKeys, allowsAi, ownEntries,
                   return target;
                 },
                 exec: async (request, signal) => {
-                  const found = await programPlaces("host.run", request.program);
-                  // `at` picks one of the places found (a version of an editor), never anything else.
                   const at = request.options.at;
+                  const found = await programPlaces("host.run", request.program, at === undefined);
+                  // `at` picks one of the places found (a version of an editor), never anything else.
                   if (at !== undefined && !found.includes(at)) throw new Error(`host.run: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
                   const executable = at ?? found[0]!;
                   // In the project, a folder in it, or (outside one: `godot --version`) the temp folder.
                   const cwd = request.options.cwd === undefined ? (project ?? os.tmpdir()) : await folderInside(inProject(project, "host.run", request.options.cwd), request.options.cwd);
                   return runProgram(executable, request, cwd, signal, (line) => context.progress(line));
                 },
-                mcp: async (request, signal) => runner.servers.ask(name, (await programPlaces("host.mcp", request.program))[0]!, request, realProject ?? os.tmpdir(), environment(request.env), signal),
+                mcp: async (request, signal) => runner.servers.ask(name, (await programPlaces("host.mcp", request.program, true))[0]!, request, realProject ?? os.tmpdir(), environment(request.env), signal),
                 processStart: async (request, signal) => {
-                  const found = await programPlaces("host.process", request.program);
                   const at = request.at;
+                  const found = await programPlaces("host.process", request.program, at === undefined);
                   if (at !== undefined && !found.includes(at)) throw new Error(`host.process: ${at} isn't one of the places ${request.program} was found (${found.join(", ")})`);
                   const executable = at ?? found[0]!;
                   let cwd: string;

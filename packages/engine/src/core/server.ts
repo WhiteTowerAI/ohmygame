@@ -219,7 +219,10 @@ export function createEngineServer(options: ServerOptions): Server {
     if (route === "GET catalog" && parts.length === 2) {
       const settle = Math.min(Number(url.searchParams.get("settle") ?? 0) || 0, MAX_SETTLE_MS);
       if (settle > 0) await options.settled?.(settle);
-      return send(response, 200, options.catalog.document());
+      const { json, bytes } = options.catalog.serialized();
+      response.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-length": bytes });
+      response.end(json);
+      return;
     }
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
     if (route === "GET jobs" && parts.length === 2)
@@ -558,7 +561,7 @@ export function createEngineServer(options: ServerOptions): Server {
         return false;
       }
     };
-    const write = (event: { id: number; type: string }): boolean => safeWrite(`id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+    const write = (event: { id: number; type: string }): boolean => safeWrite(formatSseEvent(event));
     const waitDrain = (): Promise<void> =>
       new Promise<void>((resolve) => {
         if (closed || response.destroyed || response.writableEnded) return resolve();
@@ -635,6 +638,16 @@ export function createEngineServer(options: ServerOptions): Server {
 }
 
 const LOADING_WAIT_MS = 30_000;
+const sseFrameCache = new WeakMap<object, string>();
+
+/** Formats an SSE event frame once per event object so multi-client broadcasts share a single `JSON.stringify`. */
+function formatSseEvent(event: { id: number; type: string }): string {
+  const cached = sseFrameCache.get(event);
+  if (cached !== undefined) return cached;
+  const frame = `id: ${event.id}\nevent: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
+  sseFrameCache.set(event, frame);
+  return frame;
+}
 
 /** Whether a Host header names this computer (127.0.0.1, localhost, or [::1], with optional port). */
 function isLoopbackHost(host: string | undefined): boolean {

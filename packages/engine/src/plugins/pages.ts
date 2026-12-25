@@ -15,7 +15,7 @@ import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { serveFile } from "../core/files.ts";
 import type { ModuleContext } from "../core/module.ts";
-import { keyedLock, readStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
+import { keyedLock, readStoredAsync, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
 import { findProject, projectPlugins } from "../project/paths.ts";
 import { type Manifest, wordsIn } from "./manifest.ts";
 
@@ -107,7 +107,7 @@ export function pluginPages(options: {
   };
 
   const storeFile = (plugin: string) => path.join(options.dataOf(plugin), STORE_FILE);
-  const readStore = (plugin: string) => readStored<Record<string, unknown>>(storeFile(plugin), {}, (value) => value);
+  const readStore = (plugin: string) => readStoredAsync<Record<string, unknown>>(storeFile(plugin), {}, (value) => value);
   // One write at a time for each plugin, so two pages saving at once both land.
   const inTurn = keyedLock();
 
@@ -169,16 +169,16 @@ export function pluginPages(options: {
         run: async (input) => {
           installed(input.plugin);
           if (input.key === undefined) {
-            const values = readStore(input.plugin).value;
+            const values = (await readStore(input.plugin)).value;
             return { text: Object.keys(values).length ? Object.keys(values).join("\n") : `${input.plugin} keeps nothing yet.`, data: { values } };
           }
           const key = input.key;
           if (input.value === undefined && !input.remove) {
-            const values = readStore(input.plugin).value;
+            const values = (await readStore(input.plugin)).value;
             return { text: key in values ? JSON.stringify(values[key]) : `${input.plugin} keeps nothing under ${key}.`, data: { value: values[key] ?? null } };
           }
           return inTurn(input.plugin, async () => {
-            const stored = readStore(input.plugin);
+            const stored = await readStore(input.plugin);
             refuseUnreadable(stored, storeFile(input.plugin));
             const values = stored.value;
             if (input.remove) delete values[key];

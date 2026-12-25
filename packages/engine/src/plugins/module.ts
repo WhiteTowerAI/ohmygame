@@ -17,8 +17,9 @@ import { DEFAULT_GITIGNORE, pluginTemplates, templatesOf } from "../project/temp
 import { skillsOf } from "../skills/library.ts";
 import { providerKeys } from "../providers/module.ts";
 import { isOfficialSource, officialMarketSource, officialSharedProvider, PROVIDERS, sharedProvider } from "../providers/specs.ts";
+import { mapConcurrent } from "../core/files.ts";
 import { Secret } from "../core/secrets.ts";
-import { keyedLock, parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
+import { cachedFile, keyedLock, parseJson, parseStored, readText, refuseUnreadable, replaceFile, stringMapsOf, type Stored, writeStoredAsync } from "../core/stored.ts";
 import { ENGINE_VERSION } from "../core/version.ts";
 import { BUNDLED_NAME, bundledFolder, bundledPlugins } from "./bundled.ts";
 import { checkEntry, entryPrefix, type EntrySpec, iconOf, type Manifest, MANIFEST, PLUGIN_NAME, readManifest, tooNew, wordsIn } from "./manifest.ts";
@@ -67,6 +68,8 @@ interface Installed {
   studio?: string;
   /** Temporarily turned off (`omg plugin enable <name> --no-enabled`), keeping its files, data, and keys. */
   disabled?: boolean;
+  /** Packaged engine release that last verified this bundled copy, so repeat boots skip full-folder hashing. */
+  syncedRelease?: string;
 }
 
 interface PluginLogEntry {
@@ -161,12 +164,18 @@ export function pluginsModule(): EngineModule {
       return turn;
     };
 
-    const loadState = (): Stored<State> =>
-      parseStored(readText(stateFile), { version: 1, plugins: {} } as State, (value) =>
-        value.version === 1 && value.plugins && typeof value.plugins === "object" ? (value as unknown as State) : undefined);
-    const readState = async (): Promise<State> => loadState().value;
+    const readStateFile = cachedFile((file): Stored<State> =>
+      parseStored(readText(file), { version: 1, plugins: {} } as State, (value) =>
+        value.version === 1 && value.plugins && typeof value.plugins === "object" ? (value as unknown as State) : undefined),
+    );
+    const readStateCached = (): Stored<State> => readStateFile(stateFile);
+    const loadState = (): Stored<State> => {
+      const cached = readStateCached();
+      return cached.unreadable ? cached : { value: structuredClone(cached.value) };
+    };
+    const readState = async (): Promise<State> => readStateCached().value;
     const writeState = async (state: State) => {
-      refuseUnreadable(loadState(), stateFile);
+      refuseUnreadable(readStateCached(), stateFile);
       await writeStoredAsync(stateFile, state);
     };
     const shared = providerKeys(home);
@@ -204,7 +213,7 @@ export function pluginsModule(): EngineModule {
     };
     /** The keys plugins use: their own, with a provider's shared key only for its official plugin and approved hosts. */
     const readKeys = (): Record<string, Record<string, string>> => {
-      const state = loadState().value.plugins;
+      const state = readStateCached().value.plugins;
       const all = ownKeys();
       const providers = shared.read();
       for (const [name, current] of loaded) {
@@ -250,7 +259,7 @@ export function pluginsModule(): EngineModule {
       if (!Object.keys(state.retained!).length) delete state.retained;
     };
 
-    const allowsAi = (name: string) => loadState().value.ai?.includes(name) ?? false;
+    const allowsAi = (name: string) => readStateCached().value.ai?.includes(name) ?? false;
     /** Lets the plugin use the person's AI (`plugin_ai`), or stops it; inside `exclusive`. */
     const letUseAi = async (name: string, allow: boolean) => {
       const stored = loadState();
@@ -378,12 +387,19 @@ export function pluginsModule(): EngineModule {
         // Never silently downgrade a newer installed copy when an older app version starts.
         if (newer(installed.version, shipped.manifest.version)) continue;
         try {
-          const shippedSha = await hashFolder(shipped.folder);
           const target = path.join(folder, name);
           const missing =
             !existsSync(path.join(target, MANIFEST)) ||
             Boolean(shipped.manifest.entries && !existsSync(path.join(target, shipped.manifest.entries)));
-          if (installed.version === shipped.manifest.version && installed.sha256 === shippedSha && !missing) continue;
+          if (release && installed.syncedRelease === release && installed.version === shipped.manifest.version && !missing) continue;
+          const shippedSha = await hashFolder(shipped.folder);
+          if (installed.version === shipped.manifest.version && installed.sha256 === shippedSha && !missing) {
+            if (release && installed.syncedRelease !== release) {
+              state.plugins[name] = { ...installed, syncedRelease: release };
+              dirty = true;
+            }
+            continue;
+          }
           if (closing) break;
           const stageParent = await mkdtemp(path.join(home, ".plugin-sync-"));
           const next = path.join(stageParent, "next");
@@ -411,7 +427,7 @@ export function pluginsModule(): EngineModule {
             await rm(stageParent, { recursive: true, force: true, maxRetries: 10 }).catch(() => {});
           }
           if (!swapped) break;
-          state.plugins[name] = { ...installed, version: shipped.manifest.version, sha256: shippedSha };
+          state.plugins[name] = { ...installed, version: shipped.manifest.version, sha256: shippedSha, ...(release ? { syncedRelease: release } : {}) };
           dirty = true;
           await deleteSpecCache(name);
           log(
@@ -705,12 +721,14 @@ export function pluginsModule(): EngineModule {
       version?: string;
     }
 
-    const readGitHubCache = (): Record<string, GitHubCachedRelease> =>
-      parseStored(readText(githubCacheFile), { version: 1, repos: {} as Record<string, GitHubCachedRelease> }, (value) =>
+    const readGitHubCacheFile = cachedFile((file): Record<string, GitHubCachedRelease> =>
+      parseStored(readText(file), { version: 1, repos: {} as Record<string, GitHubCachedRelease> }, (value) =>
         value.version === 1 && value.repos && typeof value.repos === "object" && !Array.isArray(value.repos)
           ? (value as unknown as { version: 1; repos: Record<string, GitHubCachedRelease> })
           : undefined,
-      ).value.repos;
+      ).value.repos,
+    );
+    const readGitHubCache = (): Record<string, GitHubCachedRelease> => readGitHubCacheFile(githubCacheFile);
 
     const writeGitHubCache = async (repos: Record<string, GitHubCachedRelease>) => {
       if (Object.keys(repos).length) await writeStoredAsync(githubCacheFile, { version: 1, repos });
@@ -721,11 +739,6 @@ export function pluginsModule(): EngineModule {
       if (installed.dev || installed.source === name || installed.source.startsWith("market:") || path.isAbsolute(installed.source)) return undefined;
       const ref = parseGitHubSource(installed.source);
       return ref ? { key: `${ref.owner.toLowerCase()}/${ref.repo.toLowerCase()}`, owner: ref.owner, repo: ref.repo } : undefined;
-    };
-
-    const githubOfferedVersion = (name: string, installed: Installed): string | undefined => {
-      const repo = githubRepoOf(name, installed);
-      return repo ? readGitHubCache()[repo.key]?.version : undefined;
     };
 
     /** Checks latest GitHub releases for directly-installed GitHub plugins using ETag conditional requests. */
@@ -768,10 +781,11 @@ export function pluginsModule(): EngineModule {
     };
 
     /** The newest version of `market:<id>` in the index as last read, without the network. */
-    const indexedVersion = (source: string): string | undefined => {
-      const url = indexUrl(config.get("plugins.url").value);
+    const indexedVersion = (source: string, indexById?: ReadonlyMap<string, MarketPlugin>): string | undefined => {
       const id = source.slice("market:".length).toLowerCase();
-      return url ? keptIndex(home, url, release)?.index.plugins.find((plugin) => plugin.id.toLowerCase() === id)?.version : undefined;
+      if (indexById) return indexById.get(id)?.version;
+      const url = indexUrl(config.get("plugins.url").value);
+      return url ? keptIndex(home, url, release)?.byId.get(id)?.version : undefined;
     };
 
     /** Picks the highest compatible update for an official seeded or official market plugin (preferring local seed on tie). */
@@ -780,10 +794,11 @@ export function pluginsModule(): EngineModule {
       installedVersion: string,
       shipped: Map<string, Manifest>,
       marketVersion?: string,
+      indexById?: ReadonlyMap<string, MarketPlugin>,
     ): { version: string; source: string } | undefined => {
       const shippedManifest = shipped.get(name);
       const shippedVer = shippedManifest && !tooNew(shippedManifest, release) ? shippedManifest.version : undefined;
-      const marketVer = marketVersion ?? indexedVersion(officialMarketSource(name));
+      const marketVer = marketVersion ?? indexedVersion(officialMarketSource(name), indexById);
       let best: { version: string; source: string } | undefined;
       if (shippedVer && newer(shippedVer, installedVersion)) {
         best = { version: shippedVer, source: name };
@@ -805,6 +820,8 @@ export function pluginsModule(): EngineModule {
       const state = await readState();
       if (only && !state.plugins[only]) throw new EngineError("not_found", `${only} isn't installed`, { next: "omg plugin list" });
       const bundled = new Map((await bundledPlugins()).map((plugin) => [plugin.manifest.name, plugin.manifest]));
+      const marketUrlNow = indexUrl(config.get("plugins.url").value);
+      const marketById = marketUrlNow ? (keptIndex(home, marketUrlNow, release)?.byId ?? new Map<string, MarketPlugin>()) : new Map<string, MarketPlugin>();
       const githubCache = readGitHubCache();
       let githubCacheDirty = false;
       const plans: UpdatePlan[] = [];
@@ -826,11 +843,11 @@ export function pluginsModule(): EngineModule {
           }
           if (official) {
             const liveMarket = only ? (await fromIndex(`ohmygame/${name}`, false))?.version : undefined;
-            const best = bestOfficialUpdate(name, installed.version, bundled, liveMarket);
+            const best = bestOfficialUpdate(name, installed.version, bundled, liveMarket, marketById);
             if (!best) {
               const hasShipped = bundled.has(name);
               const note =
-                installed.source === name && hasShipped && !indexedVersion(officialMarketSource(name)) && !liveMarket
+                installed.source === name && hasShipped && !indexedVersion(officialMarketSource(name), marketById) && !liveMarket
                   ? `${name} ${installed.version} is the newest that comes with this OhMyGame.`
                   : !only && !hasShipped
                     ? `${name} ${installed.version} is the newest in the plugin index as last read (omg plugin market --refresh reads it again).`
@@ -841,7 +858,7 @@ export function pluginsModule(): EngineModule {
             source = best.source;
           } else {
             // Without a name, a non-official index plugin updates when the index as last read has a newer version.
-            if (!only && source.startsWith("market:") && !newer(indexedVersion(source) ?? "0", installed.version)) {
+            if (!only && source.startsWith("market:") && !newer(indexedVersion(source, marketById) ?? "0", installed.version)) {
               plans.push({ ...unchanged, note: `${name} ${installed.version} is the newest in the plugin index as last read (omg plugin market --refresh reads it again).` });
               continue;
             }
@@ -2032,6 +2049,10 @@ export function pluginsModule(): EngineModule {
           const madeBy = (entries: string[]) => [...new Set(entries.flatMap((entry) => { const made = catalog.get(entry)?.descriptor.provides; return made ? [made] : []; }))];
           const agentsOf = (manifest: Manifest | undefined) => (manifest?.agents?.length ? { agents: manifest.agents.map((agent) => agent.id) } : {});
           const providerSet = shared.read();
+          const marketUrlNow = indexUrl(config.get("plugins.url").value);
+          const marketById = marketUrlNow ? (keptIndex(home, marketUrlNow, release)?.byId ?? new Map<string, MarketPlugin>()) : new Map<string, MarketPlugin>();
+          const githubCache = readGitHubCache();
+          const aiAllowed = new Set(state.ai ?? []);
           const updateFromShippedSet = new Set<string>();
           const installedRows = globalEntries.map(([name, installed]) => {
             const current = loaded.get(name);
@@ -2043,12 +2064,15 @@ export function pluginsModule(): EngineModule {
             });
             const icon = icons.get(name);
             // A newer version that comes with this version of OhMyGame, in the plugin index as last read, or in cached GitHub release checks.
-            const officialUpdate = isOfficialSource(name, installed.source) ? bestOfficialUpdate(name, installed.version, shippedManifests) : undefined;
+            const officialUpdate = isOfficialSource(name, installed.source) ? bestOfficialUpdate(name, installed.version, shippedManifests, undefined, marketById) : undefined;
+            const githubRepo = officialUpdate || installed.source.startsWith("market:") ? undefined : githubRepoOf(name, installed);
             const offered = officialUpdate
               ? officialUpdate.version
               : installed.source.startsWith("market:")
-                ? indexedVersion(installed.source)
-                : githubOfferedVersion(name, installed);
+                ? indexedVersion(installed.source, marketById)
+                : githubRepo
+                  ? githubCache[githubRepo.key]?.version
+                  : undefined;
             const update = offered && newer(offered, installed.version) ? offered : undefined;
             if (update && officialUpdate?.source === name) updateFromShippedSet.add(name);
             const secrets = manifest ? Object.keys(manifest.secrets) : [];
@@ -2091,7 +2115,7 @@ export function pluginsModule(): EngineModule {
               ),
               ...keyFacts(manifest, shippedOne),
               uses: usesOf(manifest),
-              ...(allowsAi(name) ? { ai: true } : {}),
+              ...(aiAllowed.has(name) ? { ai: true } : {}),
               ...(errorCount ? { errorCount } : {}),
               ...(runningProcesses ? { runningProcesses } : {}),
               problems: installed.disabled ? [] : (current?.problems ?? ["Not loaded"]),
@@ -2726,12 +2750,12 @@ export function pluginsModule(): EngineModule {
         });
         for (const [name, installed] of enabled)
           if (installed.dev && existsSync(installed.source)) watchDev(name, installed.source);
-        await Promise.all(
-          enabled.map(([name]) =>
-            load(name, { useCache: true }).catch((cause: unknown) => {
+        await catalog.batch(() =>
+          mapConcurrent(enabled, 4, async ([name]) => {
+            await load(name, { useCache: true }).catch((cause: unknown) => {
               if (!closing) log(`plugin ${name}: ${cause instanceof Error ? cause.message : String(cause)}`);
-            }),
-          ),
+            });
+          }),
         );
         if (enabled.length && !closing) publish("plugin.changed", { startup: true });
       }),

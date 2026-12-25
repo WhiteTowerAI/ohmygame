@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { fetchWithRetry, readResponseBytes } from "../core/network.ts";
-import { writeStoredAsync } from "../core/stored.ts";
+import { cachedFile, writeStoredAsync } from "../core/stored.ts";
 import { newer } from "../update/module.ts";
 import { AGENT_ID, APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX_ICON_BYTES, MAX_PAGES, MAX_TRIES, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
@@ -253,14 +253,20 @@ interface Kept {
 
 const keptFile = (home: string) => path.join(home, "plugins-index.json");
 
-/** The index as last read, without the network; undefined when none was read from `url` for this OhMyGame. */
-export function keptIndex(home: string, url: string, release: string | undefined): { index: PluginIndex; from: string } | undefined {
+const readKeptFile = cachedFile((file): { kept: Kept; byId: Map<string, MarketPlugin> } | undefined => {
   try {
-    const kept = JSON.parse(readFileSync(keptFile(home), "utf8")) as Kept;
-    return kept.url === url && kept.release === release ? { index: kept.index, from: kept.from } : undefined;
+    const kept = JSON.parse(readFileSync(file, "utf8")) as Kept;
+    const byId = new Map((kept.index?.plugins ?? []).map((plugin) => [plugin.id.toLowerCase(), plugin]));
+    return { kept, byId };
   } catch {
     return undefined;
   }
+});
+
+/** The index as last read, without the network; undefined when none was read from `url` for this OhMyGame. */
+export function keptIndex(home: string, url: string, release: string | undefined): { index: PluginIndex; byId: Map<string, MarketPlugin>; from: string } | undefined {
+  const entry = readKeptFile(keptFile(home));
+  return entry && entry.kept.url === url && entry.kept.release === release ? { index: entry.kept.index, byId: entry.byId, from: entry.kept.from } : undefined;
 }
 
 /**
@@ -274,14 +280,9 @@ export async function readIndex(
   refresh = false,
   freshMs = DEFAULT_REFRESH_MINUTES * 60_000,
 ): Promise<{ index: PluginIndex; from: string; saved?: boolean; problem?: string }> {
-  let kept: Kept | undefined;
-  try {
-    kept = JSON.parse(readFileSync(keptFile(home), "utf8")) as Kept;
-    // Another OhMyGame's index lists what that one runs: read again, and offline there is none to fall back on.
-    if (kept.url !== url || kept.release !== release) kept = undefined;
-  } catch {
-    kept = undefined;
-  }
+  const entry = readKeptFile(keptFile(home));
+  // Another OhMyGame's index lists what that one runs: read again, and offline there is none to fall back on.
+  const kept = entry && entry.kept.url === url && entry.kept.release === release ? entry.kept : undefined;
   if (kept && !refresh && Date.now() - kept.at < freshMs) return { index: kept.index, from: kept.from };
   try {
     const pointerResult = await readPointer(url, kept?.etag);

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { fetchErrorReason, fetchWithRetry, readResponseBytes, ResponseTooLargeError, RETRYABLE_HTTP_STATUS } from "../core/network.ts";
-import { writeStoredAsync } from "../core/stored.ts";
+import { cachedFile, writeStoredAsync } from "../core/stored.ts";
 import { LOCALE_TAG, MAX_DISPLAY_NAME, MAX_SUMMARY, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 
 export const SKILLS_INDEX = "https://skills.ohmygame.ai/skills/v2/index.json";
@@ -209,15 +209,28 @@ interface Kept {
   index: MarketIndex;
 }
 
-/** The last cached market index for `url` without network I/O; undefined when absent or for another URL. */
-export function cachedMarket(home: string, url: string | undefined): MarketIndex | undefined {
-  if (!url) return undefined;
+const readKeptMarketFile = cachedFile((file): { kept: Kept; versions: Map<string, string> } | undefined => {
   try {
-    const kept = JSON.parse(readFileSync(path.join(home, "skills-market.json"), "utf8")) as Kept;
-    return kept.url === url ? kept.index : undefined;
+    const kept = JSON.parse(readFileSync(file, "utf8")) as Kept;
+    const versions = new Map((kept.index?.skills ?? []).map((each) => [each.id, each.release.version]));
+    return { kept, versions };
   } catch {
     return undefined;
   }
+});
+
+/** The last cached market index for `url` without network I/O; undefined when absent or for another URL. */
+export function cachedMarket(home: string, url: string | undefined): MarketIndex | undefined {
+  if (!url) return undefined;
+  const entry = readKeptMarketFile(path.join(home, "skills-market.json"));
+  return entry?.kept.url === url ? entry.kept.index : undefined;
+}
+
+/** Map of market Skill id -> latest cached release version without re-parsing `skills-market.json`. */
+export function cachedMarketVersions(home: string, url: string | undefined): Map<string, string> {
+  if (!url) return new Map();
+  const entry = readKeptMarketFile(path.join(home, "skills-market.json"));
+  return entry?.kept.url === url ? entry.versions : new Map();
 }
 
 /**
@@ -226,13 +239,8 @@ export function cachedMarket(home: string, url: string | undefined): MarketIndex
  */
 export async function readMarket(home: string, url: string, refresh = false): Promise<{ index: MarketIndex; from: string; saved?: boolean; problem?: string }> {
   const file = path.join(home, "skills-market.json");
-  let kept: Kept | undefined;
-  try {
-    kept = JSON.parse(readFileSync(file, "utf8")) as Kept;
-    if (kept.url !== url) kept = undefined;
-  } catch {
-    kept = undefined;
-  }
+  const entry = readKeptMarketFile(file);
+  const kept = entry?.kept.url === url ? entry.kept : undefined;
   if (kept && !refresh && Date.now() - kept.at < FRESH_MS) return { index: kept.index, from: kept.from };
   try {
     const pointerResponse = await fetchWithRetry(url, kept?.etag ? { headers: { "if-none-match": kept.etag } } : undefined, { timeoutMs: TIMEOUT_MS });

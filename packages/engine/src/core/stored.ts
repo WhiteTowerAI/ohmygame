@@ -1,7 +1,7 @@
 // Files and keychain entries the engine keeps. One rule for all of them (docs/compatibility.md): what this
 // version can't read (from another version, or damaged) is read as empty and never written over.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -193,6 +193,33 @@ export async function replaceFile(temporary: string, file: string, signal?: Abor
       await delay(50, undefined, { signal });
     }
   }
+}
+
+/**
+ * Caches a parsed file value by `(mtimeNs, ctimeNs, size, ino)` so repeated reads skip disk I/O and `JSON.parse`
+ * while atomic writes and in-place edits invalidate immediately. Missing files are not cached.
+ */
+export function cachedFile<T>(parse: (file: string) => T, maxEntries = 64): (file: string) => T {
+  const cache = new Map<string, { sig: string; value: T }>();
+  return (file) => {
+    let sig: string;
+    try {
+      const info = statSync(file, { bigint: true });
+      sig = `${info.mtimeNs}:${info.ctimeNs}:${info.size}:${info.ino}`;
+    } catch {
+      cache.delete(file);
+      return parse(file);
+    }
+    const hit = cache.get(file);
+    if (hit && hit.sig === sig) return hit.value;
+    const value = parse(file);
+    if (cache.size >= maxEntries) {
+      const oldest = cache.keys().next().value;
+      if (oldest !== undefined) cache.delete(oldest);
+    }
+    cache.set(file, { sig, value });
+    return value;
+  };
 }
 
 /** A lock per key (a project's folder, say): each `work` starts once the earlier ones with its key are done. */

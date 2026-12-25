@@ -19,7 +19,7 @@ import { install as installSkill, installedIds, recordsAt } from "../packages/en
 import { fileProblem } from "../packages/engine/src/core/errors.ts";
 import { WebAccess } from "../packages/engine/src/core/web.ts";
 import { Telemetry } from "../packages/engine/src/core/telemetry.ts";
-import { writeStoredAsync } from "../packages/engine/src/core/stored.ts";
+import { cachedFile, writeStoredAsync } from "../packages/engine/src/core/stored.ts";
 
 let home: string;
 beforeEach(() => {
@@ -245,4 +245,25 @@ esac
       expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ openai: "sk-keep" });
     }
   });
+});
+
+test("cachedFile memoizes unchanged files and invalidates immediately after atomic writes or removal", async () => {
+  const file = path.join(home, "cached.json");
+  let reads = 0;
+  const load = cachedFile((target) => {
+    reads++;
+    return existsSync(target) ? (JSON.parse(readFileSync(target, "utf8")) as { n: number }) : undefined;
+  });
+  expect(load(file)).toBeUndefined();
+  expect(reads).toBe(1);
+  await writeStoredAsync(file, { n: 1 });
+  expect(load(file)).toEqual({ n: 1 });
+  expect(load(file)).toEqual({ n: 1 });
+  expect(reads).toBe(2);
+  await writeStoredAsync(file, { n: 2 });
+  expect(load(file)).toEqual({ n: 2 });
+  expect(reads).toBe(3);
+  rmSync(file);
+  expect(load(file)).toBeUndefined();
+  expect(reads).toBe(4);
 });

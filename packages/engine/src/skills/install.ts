@@ -10,7 +10,7 @@ import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { extractTarGz } from "../core/process.ts";
 import { netFetch, readResponseBytes, ResponseTooLargeError } from "../core/network.ts";
-import { readStored, refuseUnreadable, replaceWith, type Stored, writeStored } from "../core/stored.ts";
+import { cachedFile, readStored, refuseUnreadable, replaceWith, type Stored, writeStored } from "../core/stored.ts";
 import { unzip, unzipFile } from "../core/zip.ts";
 import { globalSkills, PROJECT_SKILLS, readSkill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
 import { downloadSkill, MAX_SKILL_BYTES, type MarketIndex, type MarketSkill, withLinks } from "./market.ts";
@@ -295,13 +295,23 @@ interface Records {
 const recordsFile = (home: string) => path.join(home, "skills.json");
 const placeKey = (place: Place) => (place.scope === "global" ? "global" : place.root);
 
-/** Where Skills came from; a file OhMyGame can't read is left as it is, and installing waits. */
-function loadRecords(home: string): Stored<Records> {
-  return readStored<Records>(recordsFile(home), { version: 1, places: {} }, (value) => {
+const readRecordsFile = cachedFile((file): Stored<Records> =>
+  readStored<Records>(file, { version: 1, places: {} }, (value) => {
     if (value.version !== 1 || !value.places || typeof value.places !== "object" || Array.isArray(value.places)) return undefined;
     const disabled = Array.isArray(value.disabled) ? [...new Set(value.disabled.filter((name): name is string => typeof name === "string"))].sort() : undefined;
     return { version: 1, places: value.places as Record<string, Record<string, Record_>>, ...(disabled?.length ? { disabled } : {}) };
-  });
+  }),
+);
+
+/** Read-only cached view of `<home>/skills.json` (never mutate the returned object). */
+export function readRecords(home: string): Stored<Records> {
+  return readRecordsFile(recordsFile(home));
+}
+
+/** Mutable copy of `<home>/skills.json` for write paths; a file OhMyGame can't read is left as it is. */
+function loadRecords(home: string): Stored<Records> {
+  const cached = readRecordsFile(recordsFile(home));
+  return cached.unreadable ? cached : { value: structuredClone(cached.value) };
 }
 
 /** Removes `name` from `records.disabled`, returning whether it changed. */
@@ -438,17 +448,17 @@ export async function copySkillClean(sourceFolder: string, targetFolder: string,
 
 /** Where an installed Skill came from, if OhMyGame installed it. */
 export function recordOf(home: string, place: Place, name: string): Record_ | undefined {
-  return loadRecords(home).value.places[placeKey(place)]?.[name];
+  return readRecords(home).value.places[placeKey(place)]?.[name];
 }
 
 /** All recorded Skills at `place`, by name. */
 export function recordsAt(home: string, place: Place): Record<string, Record_> {
-  return { ...loadRecords(home).value.places[placeKey(place)] };
+  return { ...readRecords(home).value.places[placeKey(place)] };
 }
 
 /** The market ids of the Skills OhMyGame installed from the market, anywhere. */
 export function installedIds(home: string): Set<string> {
-  return new Set(Object.values(loadRecords(home).value.places).flatMap((place) => Object.values(place).flatMap((record) => (record.id ? [record.id] : []))));
+  return new Set(Object.values(readRecords(home).value.places).flatMap((place) => Object.values(place).flatMap((record) => (record.id ? [record.id] : []))));
 }
 
 /** The Skills `names` asks for (all when absent) and the ones already there that installing them would replace. */

@@ -624,16 +624,25 @@ function readChatUsageView(project: string, id: string): ChatUsageView | undefin
   );
 }
 
-function listProjectChats<T extends { updatedAt: string }>(project: string, read: (project: string, id: string) => T | undefined): T[] {
-  let names: string[];
+/** Lists chat IDs present in `<project>/.ohmygame/chats/` without reading or parsing any `.jsonl` file. */
+export function listChatIds(project: string): string[] {
   try {
-    names = readdirSync(path.join(project, CHATS_FOLDER));
+    return readdirSync(path.join(project, CHATS_FOLDER))
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => name.slice(0, -".jsonl".length));
   } catch {
     return [];
   }
-  return names
-    .filter((name) => name.endsWith(".jsonl"))
-    .map((name) => read(project, name.slice(0, -".jsonl".length)))
+}
+
+/** Reads one chat's metadata summary from disk (using the incremental/stat cache when unchanged). */
+export function readChatSummaryById(project: string, id: string): ChatMetaSummary | undefined {
+  return readChatSummary(project, id);
+}
+
+function listProjectChats<T extends { updatedAt: string }>(project: string, read: (project: string, id: string) => T | undefined): T[] {
+  return listChatIds(project)
+    .map((id) => read(project, id))
     .filter((chat): chat is T => chat !== undefined)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }

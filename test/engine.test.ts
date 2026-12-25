@@ -2389,4 +2389,37 @@ setTimeout(() => {
       rmSync(legacyHome, { recursive: true, force: true, maxRetries: 20 });
     }
   });
+
+  test("EntryCatalog caches serialized documents, batches replaceGroup notifications, and findPrograms short-circuits with firstOnly", async () => {
+    const cat = new EntryCatalog("0.0.0-test");
+    let changes = 0;
+    cat.onChange = () => changes++;
+    const makeEntry = (name: string, cmd: string[]) =>
+      defineEntry({ name, command: cmd, summary: name, risk: "read", scope: "global", input: Type.Object({}), async run() { return { text: name }; } });
+    await cat.batch(() => {
+      cat.replaceGroup("a", [makeEntry("a_one", ["a", "one"])]);
+      cat.replaceGroup("b", [makeEntry("b_two", ["b", "two"])]);
+    });
+    expect(changes).toBe(1);
+    expect(cat.size).toBe(2);
+    const first = cat.serialized();
+    expect(cat.serialized()).toBe(first);
+    cat.replaceGroup("b", []);
+    expect(changes).toBe(2);
+    expect(cat.serialized()).not.toBe(first);
+    expect(cat.size).toBe(1);
+
+    const shortDir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "omg-prog-first-")));
+    try {
+      const binA = path.join(shortDir, process.platform === "win32" ? "a.cmd" : "a");
+      const binB = path.join(shortDir, process.platform === "win32" ? "b.cmd" : "b");
+      writeFileSync(binA, process.platform === "win32" ? "@echo a\r\n" : "#!/bin/sh\necho a\n", { mode: 0o755 });
+      writeFileSync(binB, process.platform === "win32" ? "@echo b\r\n" : "#!/bin/sh\necho b\n", { mode: 0o755 });
+      const spec = { about: "test", find: [binA, binB] };
+      expect(findPluginPrograms(spec, undefined, process.env, process.platform)).toEqual([binA, binB]);
+      expect(findPluginPrograms(spec, undefined, process.env, process.platform, { firstOnly: true })).toEqual([binA]);
+    } finally {
+      rmSync(shortDir, { recursive: true, force: true, maxRetries: 20 });
+    }
+  });
 });

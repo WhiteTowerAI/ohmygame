@@ -8,10 +8,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { openProjectPlugins } from "../plugins/pages.ts";
-import { chosenSkillSync, projectPlugins, readProjectSettingsSync } from "../project/paths.ts";
+import { chosenSkillSync, projectPlugins, projectPluginsFrom, readProjectSettingsSync } from "../project/paths.ts";
 import { installedPlugins, MANIFEST } from "../plugins/manifest.ts";
 import { parseJson } from "../core/stored.ts";
 import { isInsidePath, isWithinPath } from "../core/relative.ts";
+import { readRecords } from "./install.ts";
 
 export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const SKILL_NAME_MAX = 64;
@@ -288,11 +289,11 @@ function skillsIn(root: string): Found[] {
   });
 }
 
-/** Explicit per-Skill overrides from a project's ohmygame.json `skills` (`false` turns off; `true` turns an unstarred plugin's Skill on). */
-function skillOverrides(project: string): { on: Set<string>; off: Set<string> } {
+/** Explicit per-Skill overrides from a parsed ohmygame.json object's `skills` field. */
+function skillOverridesFrom(settings: Record<string, unknown>): { on: Set<string>; off: Set<string> } {
   const on = new Set<string>();
   const off = new Set<string>();
-  const { skills } = readProjectSettingsSync(project);
+  const { skills } = settings;
   if (!skills || typeof skills !== "object") return { on, off };
   for (const [name, value] of Object.entries(skills)) {
     if (value === false) off.add(name);
@@ -303,7 +304,7 @@ function skillOverrides(project: string): { on: Set<string>; off: Set<string> } 
 
 /** The Skills a project turns off, from its ohmygame.json's `skills`. */
 export function turnedOff(project: string): Set<string> {
-  return skillOverrides(project).off;
+  return skillOverridesFrom(readProjectSettingsSync(project)).off;
 }
 
 /** Plugins active on `project`'s workbench: starred in ohmygame.json or currently open as a project panel. */
@@ -324,29 +325,18 @@ function pluginFolder(root: string, folder: unknown): Found[] {
 
 /** Global Skill names turned off across all projects in `<home>/skills.json`. */
 export function disabledGlobalSkills(home: string): Set<string> {
-  try {
-    const disabled = (JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")) as { disabled?: unknown }).disabled;
-    if (!Array.isArray(disabled)) return new Set();
-    return new Set(disabled.filter((name): name is string => typeof name === "string"));
-  } catch {
-    return new Set();
-  }
+  return new Set(readRecords(home).value.disabled ?? []);
 }
 
 /** Global Skill metadata from `<home>/skills.json` (`mode: "on-demand"` and `dev: true`). */
 function globalSkillMeta(home: string): { onDemand: Set<string>; dev: Set<string> } {
   const onDemand = new Set<string>();
   const dev = new Set<string>();
-  try {
-    const places = (JSON.parse(readFileSync(path.join(home, "skills.json"), "utf8")) as { places?: Record<string, Record<string, { mode?: unknown; dev?: unknown }>> }).places;
-    const global = places?.global;
-    if (!global || typeof global !== "object") return { onDemand, dev };
-    for (const [name, rec] of Object.entries(global)) {
-      if (rec?.mode === "on-demand") onDemand.add(name);
-      if (rec?.dev === true) dev.add(name);
-    }
-  } catch {
-    // Missing or unreadable skills.json defaults to always-on, non-dev.
+  const global = readRecords(home).value.places.global;
+  if (!global) return { onDemand, dev };
+  for (const [name, rec] of Object.entries(global)) {
+    if (rec?.mode === "on-demand") onDemand.add(name);
+    if (rec?.dev === true) dev.add(name);
   }
   return { onDemand, dev };
 }
@@ -377,8 +367,9 @@ type Found = SkillMeta & { folder: string };
 
 /** Every Skill there is for `project` (or outside one), the ones that don't apply included. */
 export function listSkills(home: string, project?: string): Skill[] {
-  const overrides = project ? skillOverrides(project) : { on: new Set<string>(), off: new Set<string>() };
-  const activePlugins = project ? activeProjectPlugins(home, project) : undefined;
+  const projectSettings = project ? readProjectSettingsSync(project) : undefined;
+  const overrides = projectSettings ? skillOverridesFrom(projectSettings) : { on: new Set<string>(), off: new Set<string>() };
+  const activePlugins = project ? new Set([...projectPluginsFrom(projectSettings!), ...openProjectPlugins(home, project)]) : undefined;
   const disabledGlobals = disabledGlobalSkills(home);
   const { onDemand: onDemandGlobals, dev: devGlobals } = globalSkillMeta(home);
   const builtin = builtinSkill();
@@ -430,6 +421,20 @@ export function listSkills(home: string, project?: string): Skill[] {
     ...builtins.map(shared("builtin")),
     ...plugins.map(shared("plugin")),
     ...globals.map(shared("global")),
+    ...own.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: EVERY_AGENT })),
+    ...claudes.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: ["claude" as const] })),
+  ];
+}
+
+/**
+ * Only `project`'s own Skills (`.agents/skills` plus `.claude/skills` not shadowed by `sharedNames` or `.agents/skills`).
+ * Avoids re-scanning built-in, plugin, and global Skills for every project during `skill_list({ everywhere: true })`.
+ */
+export function listProjectOwnSkills(project: string, sharedNames: ReadonlySet<string>): Skill[] {
+  const own = skillsIn(path.join(project, PROJECT_SKILLS));
+  const ownNames = new Set(own.map((skill) => skill.name));
+  const claudes = skillsIn(path.join(project, ".claude", "skills")).filter((skill) => !ownNames.has(skill.name) && !sharedNames.has(skill.name));
+  return [
     ...own.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: EVERY_AGENT })),
     ...claudes.map((skill) => ({ ...skill, scope: "project" as const, on: true, agents: ["claude" as const] })),
   ];

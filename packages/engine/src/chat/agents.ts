@@ -8,7 +8,7 @@ import { type AgentSpec, iconOf, installedPlugins, installedState, MANIFEST, rea
 import { bundledFolder, excludedFromBundle } from "../plugins/bundled.ts";
 import { EngineError } from "../core/errors.ts";
 import { programAt } from "../core/process.ts";
-import { parseJson, readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
+import { cachedFile, parseJson, readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
 import { acpDriver, agentSetting } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
 
@@ -106,7 +106,8 @@ const programsFile = (home: string) => path.join(home, "programs.json");
  * Where the person said programs are, when OhMyGame didn't find them: an agent's by its id (Settings › Agent,
  * `omg chat program`), a plugin's as `<plugin>/<program>` (its page in Plugins, `omg plugin program`).
  */
-const readPrograms = (home: string) => readStored(programsFile(home), {}, ({ version, ...programs }) => (version === 1 ? stringsOf(programs) : undefined));
+const readProgramsFile = cachedFile((file) => readStored(file, {}, ({ version, ...programs }) => (version === 1 ? stringsOf(programs) : undefined)));
+const readPrograms = (home: string) => readProgramsFile(programsFile(home));
 
 /** Where the person said agents' programs are, by agent. */
 export const agentPrograms = (home: string): Record<string, string> => Object.fromEntries(Object.entries(readPrograms(home).value).filter(([key]) => !key.includes("/")));
