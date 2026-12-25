@@ -6,6 +6,11 @@
   },
   "examples": [
     {
+      "id": "suzu-no-ne",
+      "name": "Under One Roof, Sound of Bells",
+      "description": "A heartwarming Japanese-Chinese bilingual visual novel at a mountain-foot shrine: help Koharu, Mameta and Haku prepare a secret anniversary surprise for the Fox Miko across 21 scenes, 5 Live2D characters, day/dusk/night lighting and 3 endings."
+    },
+    {
       "id": "storm-chasers",
       "name": "Storm Chasers Island",
       "description": "Pilot an all-weather 4x4 telemetry rover across a four-season 3D island: intercept roaming EF4 tornadoes, run blizzard & monsoon beacon relays, override climates, unlock 6 TSL shader coats, and compete on Dry & Storm Circuit @ohmygame/game-sdk leaderboards. Three.js WebGPU/TSL, Rapier 3D, Howler.js and Vite, in Chinese and English.",
@@ -105,11 +110,6 @@
       "id": "last-bus",
       "name": "Last Bus",
       "description": "A rainy-night interactive film in Chinese: wait for the last bus, choose who to trust, and find its endings. Comes with the design canvas, storyboard and generation history it was made from."
-    },
-    {
-      "id": "suzu-no-ne",
-      "name": "Under One Roof, Sound of Bells",
-      "description": "A heartwarming Japanese-Chinese bilingual visual novel at a mountain-foot shrine: help Koharu, Mameta and Haku prepare a secret anniversary surprise for the Fox Miko across 21 scenes, 5 Live2D characters, day/dusk/night lighting and 3 endings."
     }
   ]
 }
