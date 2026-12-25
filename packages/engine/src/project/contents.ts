@@ -1,6 +1,6 @@
 // What is in a project: its files (`omg project files`) and its media
 // (`omg project assets`), for people and agents finding their way around.
-import type { Dirent } from "node:fs";
+import type { BigIntStats, Dirent } from "node:fs";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { readAssets, readJobs } from "../canvas/store.ts";
@@ -93,16 +93,16 @@ async function collectEntries(
   limit: number,
   files: ProjectFile[],
   folders: string[],
-  options: { countFolders?: boolean; onFolder?: (relative: string) => void } = {},
+  options: { countFolders?: boolean; onFolder?: (relative: string) => void; stats?: Map<string, BigIntStats> } = {},
 ): Promise<boolean> {
-  const { countFolders = false, onFolder } = options;
+  const { countFolders = false, onFolder, stats } = options;
   for (let start = 0; start < entries.length; start += SCAN_CONCURRENCY) {
     const chunk = entries.slice(start, start + SCAN_CONCURRENCY);
     const infos = await Promise.all(
       chunk.map(({ relative, dirent }) => {
         // Skip lstat for known directories (no size/mtime needed) and symlinks (excluded from results).
         if (dirent.isDirectory() || dirent.isSymbolicLink()) return undefined;
-        return lstat(path.join(root, relative)).catch(() => undefined);
+        return (stats ? lstat(path.join(root, relative), { bigint: true }) : lstat(path.join(root, relative))).catch(() => undefined);
       }),
     );
     for (let index = 0; index < chunk.length; index++) {
@@ -114,8 +114,10 @@ async function collectEntries(
         onFolder?.(relative);
       } else if (info?.isFile()) {
         if ((countFolders ? files.length + folders.length : files.length) >= limit) return true;
+        if (stats) stats.set(relative, info as BigIntStats);
         // Truncate sub-millisecond mtimeMs so Date.parse(modifiedAt) matches serveFile's `?v=` revision exactly.
-        files.push({ path: relative, size: info.size, modifiedAt: new Date(Math.trunc(info.mtimeMs)).toISOString() });
+        const mtimeMs = typeof info.mtimeMs === "bigint" ? Number(info.mtimeMs) : Math.trunc(info.mtimeMs);
+        files.push({ path: relative, size: Number(info.size), modifiedAt: new Date(mtimeMs).toISOString() });
       }
     }
   }
@@ -129,6 +131,7 @@ async function walk(
   limit: number,
   skip: (name: string, folder: string, relative: string) => boolean,
   onSkipped?: (entry: { name: string; relative: string; dirent: Dirent }) => void,
+  stats?: Map<string, BigIntStats>,
 ): Promise<{ files: ProjectFile[]; folders: string[]; truncated: boolean }> {
   const files: ProjectFile[] = [];
   const folders: string[] = [];
@@ -149,7 +152,7 @@ async function walk(
         return kept;
       }),
     );
-    const truncated = await collectEntries(root, dirEntries.flat(), limit, files, folders, { onFolder: (relative) => pending.push(relative) });
+    const truncated = await collectEntries(root, dirEntries.flat(), limit, files, folders, { onFolder: (relative) => pending.push(relative), stats });
     if (truncated) return { files, folders, truncated: true };
   }
   return { files, folders, truncated: false };
@@ -187,15 +190,15 @@ export async function editorCaches(root: string): Promise<Set<string>> {
 }
 
 /** The files under one of the project's folders that `projectFiles` leaves out, such as .ohmygame/canvas. */
-export async function filesUnder(root: string, folder: string): Promise<ProjectFile[]> {
-  return (await walk(root, folder, Infinity, (name) => OS_JUNK.has(name))).files;
+export async function filesUnder(root: string, folder: string, stats?: Map<string, BigIntStats>): Promise<ProjectFile[]> {
+  return (await walk(root, folder, Infinity, (name) => OS_JUNK.has(name), undefined, stats)).files;
 }
 
 /** The project's files, its folders (empty ones too) for a tree, and the skipped entries kept out by default. */
 export async function projectFiles(
   root: string,
   limit = MAX_FILES,
-  options?: { skipPaths?: ReadonlySet<string> },
+  options?: { skipPaths?: ReadonlySet<string>; stats?: Map<string, BigIntStats> },
 ): Promise<{ files: ProjectFile[]; folders: string[]; hidden: HiddenEntry[]; truncated: boolean }> {
   const caches = await editorCaches(root);
   const skipPaths = options?.skipPaths;
@@ -213,6 +216,7 @@ export async function projectFiles(
       else if (dirent.isFile()) hidden.push({ path: relative, folder: false });
       else unknownHidden.push(relative);
     },
+    options?.stats,
   );
   if (unknownHidden.length) {
     const resolved = await Promise.all(

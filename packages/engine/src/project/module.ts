@@ -29,7 +29,7 @@ import { scaffold } from "../plugins/scaffold.ts";
 import { listSkills, SKILL_NAME, SKILL_NAME_MAX } from "../skills/library.ts";
 import { initSkillStudioBase, SKILL_STUDIO_NOTES } from "../skills/module.ts";
 import { scaffoldSkillFiles } from "../skills/scaffold.ts";
-import { ProjectRegistry } from "./registry.ts";
+import { latestCanvasCover, latestShot, ProjectRegistry } from "./registry.ts";
 import { ensurePlayable } from "./web.ts";
 import { formatBytes, gameContents, writeZip } from "../share/pack.ts";
 import { allTemplates, copyTemplate, DEFAULT_GITIGNORE, DEFAULT_TEMPLATE } from "./templates.ts";
@@ -474,9 +474,9 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
               };
               const importedGameId = await readShareGameId(root);
               if (importedGameId) {
-                const existing = await registry.list();
+                const existing = await registry.records();
                 for (const project of existing) {
-                  if (project.missing) continue;
+                  if (!existsSync(path.join(project.root, PROJECT_FILE))) continue;
                   if ((await readShareGameId(project.root)) === importedGameId) {
                     await rm(path.join(root, ...SHARE_STATE_FILE.split("/")), { force: true }).catch(() => {});
                     copied = copied.filter((file) => file !== SHARE_STATE_FILE);
@@ -834,7 +834,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           if (input.image && input.auto) throw new EngineError("invalid_input", "Give a picture or --auto, not both.");
           if (!input.image && !input.auto) {
             const chosen = await chosenCover(root);
-            const shown = (await registry.list()).find((project) => samePath(project.root, root))?.cover;
+            const shown = chosen ? undefined : ((await latestShot(root)) ?? (await latestCanvasCover(root)));
             const cover = chosen ?? shown;
             const text = chosen ? `The cover is ${relative(chosen)}.` : cover ? `The cover is the latest playtest's last screenshot: ${cover}` : "No cover yet: play the game (`omg play`) or choose a picture with `omg project cover <image>`.";
             return { text, data: { root, ...(chosen ? { cover: relative(chosen) } : {}), from: chosen ? "chosen" : cover ? "playtest" : "none" } };
@@ -916,7 +916,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           if (!(await registry.has(root))) throw new EngineError("not_found", `${root} isn't on the projects list.`, { next: "omg project list" });
           const willTrash = Boolean(input.trash && existsSync(root));
           if (willTrash) {
-            const known = (await registry.list()).map((entry) => entry.root);
+            const known = (await registry.records()).map((entry) => entry.root);
             await assertSafeToTrash(root, home, config.get("projects.folder").value, known);
           }
           await releaseProject(root);

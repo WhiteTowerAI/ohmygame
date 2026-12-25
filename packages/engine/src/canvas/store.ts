@@ -209,9 +209,7 @@ export async function readAssets(root: string): Promise<Record<string, Asset>> {
   throw new EngineError("conflict", ".ohmygame/assets.json is from another version of OhMyGame or damaged, so it was left as it is.");
 }
 
-/** Records a project file (project-relative) and returns its id; a file already recorded keeps its id, name, and non-generic provenance. */
-export async function registerAsset(root: string, asset: Asset): Promise<string> {
-  const assets = await readAssets(root);
+function upsertAsset(assets: Record<string, Asset>, asset: Asset): string {
   const known = Object.entries(assets).find(([, recorded]) => recorded.path === asset.path);
   const id = known?.[0] ?? randomUUID();
   if (known) {
@@ -220,8 +218,21 @@ export async function registerAsset(root: string, asset: Asset): Promise<string>
   } else {
     assets[id] = { ...asset, name: [...asset.name].slice(0, 200).join("") };
   }
-  await writeJson(assetsFile(root), { version: 2, assets });
   return id;
+}
+
+/** Records multiple project files (project-relative) in a single `.ohmygame/assets.json` read/write and returns their ids in order. */
+export async function registerAssets(root: string, items: readonly Asset[]): Promise<string[]> {
+  if (!items.length) return [];
+  const assets = await readAssets(root);
+  const ids = items.map((asset) => upsertAsset(assets, asset));
+  await writeJson(assetsFile(root), { version: 2, assets });
+  return ids;
+}
+
+/** Records a project file (project-relative) and returns its id; a file already recorded keeps its id, name, and non-generic provenance. */
+export async function registerAsset(root: string, asset: Asset): Promise<string> {
+  return (await registerAssets(root, [asset]))[0]!;
 }
 
 /** Records of `from` (a file, or a folder and what's in it; project-relative) follow it to `to`, so the canvas still finds them. Returns true when any asset record or board node changed. */
@@ -245,8 +256,11 @@ export async function moveAssets(root: string, from: string, to: string): Promis
     // Document and file nodes pointing to the moved path (or inside a moved folder) follow it across boards.
     const index = await readIndex(root).catch(() => undefined);
     if (!index) return changed;
-    for (const entry of index.boards) {
-      const board = await readBoard(root, entry.id).catch(() => undefined);
+    const boards = await mapConcurrent(index.boards, IO_CONCURRENCY, async (entry) => ({
+      id: entry.id,
+      board: await readBoard(root, entry.id).catch(() => undefined),
+    }));
+    for (const { id, board } of boards) {
       if (!board) continue;
       let boardMoved = false;
       for (const node of board.nodes) {
@@ -257,7 +271,7 @@ export async function moveAssets(root: string, from: string, to: string): Promis
         boardMoved = true;
       }
       if (boardMoved) {
-        await writeBoard(root, entry.id, board);
+        await writeBoard(root, id, board);
         changed = true;
       }
     }
@@ -337,6 +351,7 @@ export async function readJobRecords(root: string): Promise<Record<string, unkno
       if (!present.has(file)) evictJobCacheEntry(file);
     }
   }
+  if (!files.length) return [];
   const records = await mapConcurrent(files, IO_CONCURRENCY, async (file) => {
     const info = await stat(file, { bigint: true }).catch(() => undefined);
     if (!info?.isFile()) {
@@ -465,13 +480,8 @@ async function resolveReferenceEntries(
     entries.push({ type: "node", nodeId });
     return true;
   };
-  const pushLibrary = (assetId: string) => {
-    const key = `library:${assetId}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    entries.push({ type: "library", assetId });
-  };
 
+  const pendingAssets: { full: string; rel: string; index: number }[] = [];
   for (const raw of rawList) {
     const full = path.resolve(cwd, raw);
     const rel = path.relative(root, full).split(path.sep).join("/");
@@ -499,8 +509,32 @@ async function resolveReferenceEntries(
     const kind = assetKind(full);
     const allowed = kind === "image" || (type === "video" && (kind === "video" || kind === "audio"));
     if (!allowed) continue;
-    const assetId = await registerAsset(root, { name: path.basename(full), path: rel, origin: "workspace" }).catch(() => undefined);
-    if (assetId) pushLibrary(assetId);
+    pendingAssets.push({ full, rel, index: entries.length });
+    entries.push({ type: "library", assetId: "" });
+  }
+  if (pendingAssets.length) {
+    const registered = await registerAssets(
+      root,
+      pendingAssets.map(({ full, rel }) => ({ name: path.basename(full), path: rel, origin: "workspace" })),
+    ).catch(() => undefined);
+    const valid = new Set<number>();
+    if (registered) {
+      for (let i = 0; i < pendingAssets.length; i++) {
+        const assetId = registered[i];
+        const slot = pendingAssets[i]!.index;
+        const key = assetId ? `library:${assetId}` : "";
+        if (assetId && !seen.has(key)) {
+          seen.add(key);
+          entries[slot] = { type: "library", assetId };
+          valid.add(slot);
+        }
+      }
+    }
+    if (valid.size < pendingAssets.length) {
+      const placeholderSlots = new Set(pendingAssets.map((item) => item.index));
+      const filtered = entries.filter((_, index) => !placeholderSlots.has(index) || valid.has(index));
+      entries.splice(0, entries.length, ...filtered);
+    }
   }
   return entries.length ? { field, entries } : undefined;
 }

@@ -1,7 +1,7 @@
 // The projects this engine has seen: made with `omg new`/`init`, or worked in
 // with a project command. Kept in <home>/projects.json; a project's own files
 // stay in its folder, so a folder moved away is only marked missing.
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { ASSETS_FILE, CANVAS_FOLDER, IO_CONCURRENCY, readAssets, readBoard, readIndex } from "../canvas/store.ts";
@@ -132,12 +132,37 @@ export async function readPluginInfo(pluginFolder: string): Promise<ProjectPlugi
   return value;
 }
 
+interface CachedSkillInfo {
+  folderSig: string;
+  collectionKey: string;
+  skillSigs: string;
+  value?: ProjectSkillInfo;
+}
+
+const MAX_SKILL_INFO_CACHE = 200;
+const skillInfoCache = new Map<string, CachedSkillInfo>();
+
+function cacheSkillInfo(key: string, entry: CachedSkillInfo): void {
+  skillInfoCache.delete(key);
+  skillInfoCache.set(key, entry);
+  while (skillInfoCache.size > MAX_SKILL_INFO_CACHE) {
+    const oldest = skillInfoCache.keys().next().value;
+    if (oldest === undefined) break;
+    skillInfoCache.delete(oldest);
+  }
+}
+
+function statSigSync(file: string): string {
+  try {
+    const info = statSync(file, { bigint: true });
+    return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch {
+    return "";
+  }
+}
+
 export function readSkillInfo(skillFolder: string, settings?: Record<string, unknown>): ProjectSkillInfo | undefined {
-  const dirs = discoverSkillDirs(skillFolder);
-  const found = dirs.map((dir) => {
-    const read = readSkill(dir);
-    return { name: read?.name || path.basename(dir), description: read?.description || "" };
-  });
+  const key = path.resolve(skillFolder);
   const rawCol = settings?.collection;
   const collection =
     rawCol && typeof rawCol === "object" && !Array.isArray(rawCol)
@@ -148,14 +173,32 @@ export function readSkillInfo(skillFolder: string, settings?: Record<string, unk
         }
       : undefined;
   const hasCollection = Boolean(collection && Object.keys(collection).length);
-  if (!found.length && !hasCollection) return undefined;
+  const collectionKey = hasCollection ? JSON.stringify(collection) : "";
+  const folderSig = statSigSync(key);
+  const dirs = discoverSkillDirs(key);
+  const skillSigs = dirs.map((dir) => `${dir}=${statSigSync(path.join(dir, "SKILL.md"))}`).join("|");
+  const cached = skillInfoCache.get(key);
+  if (cached && cached.folderSig === folderSig && cached.collectionKey === collectionKey && cached.skillSigs === skillSigs) {
+    cacheSkillInfo(key, cached);
+    return cached.value;
+  }
+  const found = dirs.map((dir) => {
+    const read = readSkill(dir);
+    return { name: read?.name || path.basename(dir), description: read?.description || "" };
+  });
+  if (!found.length && !hasCollection) {
+    cacheSkillInfo(key, { folderSig, collectionKey, skillSigs });
+    return undefined;
+  }
   const primary = found[0];
-  return {
-    name: (found.length > 1 && collection?.title) || primary?.name || path.basename(skillFolder),
+  const value: ProjectSkillInfo = {
+    name: (found.length > 1 && collection?.title) || primary?.name || path.basename(key),
     ...((found.length > 1 && collection?.description) || primary?.description ? { description: (found.length > 1 && collection?.description) || primary?.description } : {}),
     skills: found.map((each) => each.name),
     ...(hasCollection ? { collection } : {}),
   };
+  cacheSkillInfo(key, { folderSig, collectionKey, skillSigs, value });
+  return value;
 }
 
 const FILE = "projects.json";
@@ -244,48 +287,57 @@ export class ProjectRegistry {
     return this.#unreadable;
   }
 
-  /** Newest use first. */
-  async list(): Promise<ProjectListing[]> {
-    const records = [...(await this.#load()).values()].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
-    return Promise.all(
-      records.map(async (record) => {
-        const missing = !existsSync(path.join(record.root, PROJECT_FILE));
-        const settings = missing ? undefined : await readProjectSettings(record.root);
-        const title = missing ? undefined : await chosenTitle(record.root, settings);
-        const pluginFolder = missing ? undefined : await chosenPlugin(record.root, settings);
-        const plugin = missing ? Boolean(record.plugin) : Boolean(pluginFolder);
-        const skillFolder = missing || plugin ? undefined : await chosenSkill(record.root, settings);
-        const skill = !plugin && (missing ? Boolean(record.skill) : Boolean(skillFolder));
-        const kind: ProjectKind = plugin ? "plugin" : skill ? "skill" : "game";
-        const cover = missing
+  /** Raw registered project records, newest use first, without inspecting project directories. */
+  async records(): Promise<ProjectRecord[]> {
+    return [...(await this.#load()).values()].sort((a, b) => b.lastUsedAt.localeCompare(a.lastUsedAt));
+  }
+
+  /** Newest use first. Pass `{ visuals: false }` to skip covers, icons, symbols, and studio metadata when only identity/kind is needed. */
+  async list(options?: { visuals?: boolean }): Promise<ProjectListing[]> {
+    const visuals = options?.visuals ?? true;
+    const records = await this.records();
+    return mapConcurrent(records, 8, async (record): Promise<ProjectListing> => {
+      const missing = !(await stat(path.join(record.root, PROJECT_FILE)).then(
+        (info) => info.isFile(),
+        () => false,
+      ));
+      const settings = missing ? undefined : await readProjectSettings(record.root);
+      const title = missing ? undefined : await chosenTitle(record.root, settings);
+      const pluginFolder = missing ? undefined : await chosenPlugin(record.root, settings);
+      const plugin = missing ? Boolean(record.plugin) : Boolean(pluginFolder);
+      const skillFolder = missing || plugin ? undefined : await chosenSkill(record.root, settings);
+      const skill = !plugin && (missing ? Boolean(record.skill) : Boolean(skillFolder));
+      const kind: ProjectKind = plugin ? "plugin" : skill ? "skill" : "game";
+      const cover =
+        !visuals || missing
           ? undefined
           : ((await chosenCover(record.root, settings)) ?? (kind !== "game" ? undefined : ((await latestShot(record.root)) ?? (await latestCanvasCover(record.root)))));
-        const icon = missing ? undefined : await chosenIcon(record.root, settings);
-        const [coverVersion, iconVersion] =
-          icon && icon === cover
-            ? await pictureVersion(cover).then((version) => [version, version] as const)
-            : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
-        const symbol = missing ? undefined : await chosenSymbol(record.root, settings);
-        const pluginInfo = pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
-        const skillInfo = skillFolder ? readSkillInfo(skillFolder, settings) : undefined;
-        return {
-          ...record,
-          name: path.basename(record.root),
-          kind,
-          ...(title ? { title } : {}),
-          missing,
-          ...(cover ? { cover } : {}),
-          ...(coverVersion ? { coverVersion } : {}),
-          ...(icon ? { icon } : {}),
-          ...(iconVersion ? { iconVersion } : {}),
-          ...(symbol ? { symbol } : {}),
-          ...(plugin ? { plugin: true as const } : {}),
-          ...(pluginInfo ? { pluginInfo } : {}),
-          ...(skill ? { skill: true as const } : {}),
-          ...(skillInfo ? { skillInfo } : {}),
-        };
-      }),
-    );
+      const icon = !visuals || missing ? undefined : await chosenIcon(record.root, settings);
+      const [coverVersion, iconVersion] = !visuals
+        ? [undefined, undefined]
+        : icon && icon === cover
+          ? await pictureVersion(cover).then((version) => [version, version] as const)
+          : await Promise.all([pictureVersion(cover), pictureVersion(icon)]);
+      const symbol = !visuals || missing ? undefined : await chosenSymbol(record.root, settings);
+      const pluginInfo = visuals && pluginFolder ? await readPluginInfo(pluginFolder) : undefined;
+      const skillInfo = visuals && skillFolder ? readSkillInfo(skillFolder, settings) : undefined;
+      return {
+        ...record,
+        name: path.basename(record.root),
+        kind,
+        ...(title ? { title } : {}),
+        missing,
+        ...(cover ? { cover } : {}),
+        ...(coverVersion ? { coverVersion } : {}),
+        ...(icon ? { icon } : {}),
+        ...(iconVersion ? { iconVersion } : {}),
+        ...(symbol ? { symbol } : {}),
+        ...(plugin ? { plugin: true as const } : {}),
+        ...(pluginInfo ? { pluginInfo } : {}),
+        ...(skill ? { skill: true as const } : {}),
+        ...(skillInfo ? { skillInfo } : {}),
+      };
+    });
   }
 
   /** Whether `root` is on the list. */
@@ -360,6 +412,9 @@ interface CachedCanvasCandidates {
   boardsSig: string;
   boardIds: string[];
   candidates: { full: string; dir: string; name: string; rank: number }[];
+  dirs: string[];
+  dirSigs?: string;
+  winner?: { full: string; sig: string };
 }
 
 const MAX_CANVAS_COVER_CACHE = 128;
@@ -368,6 +423,17 @@ const canvasCoverCache = new Map<string, CachedCanvasCandidates>();
 async function fileSig(file: string): Promise<string | undefined> {
   const info = await stat(file, { bigint: true }).catch(() => undefined);
   return info?.isFile() ? `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` : undefined;
+}
+
+async function dirSig(dir: string): Promise<string> {
+  const info = await stat(dir, { bigint: true }).catch(() => undefined);
+  return info?.isDirectory() ? `${info.ino}:${info.mtimeNs}:${info.ctimeNs}` : "";
+}
+
+async function dirsSignature(dirs: readonly string[]): Promise<string> {
+  if (!dirs.length) return "";
+  const sigs = await mapConcurrent(dirs, IO_CONCURRENCY, async (dir) => `${dir}=${await dirSig(dir)}`);
+  return sigs.join("|");
 }
 
 async function boardsSignature(root: string, boardIds: readonly string[]): Promise<string> {
@@ -400,17 +466,26 @@ export async function latestCanvasCover(root: string): Promise<string | undefine
     return undefined;
   }
 
-  let candidateList: CachedCanvasCandidates["candidates"] | undefined;
+  let entry: CachedCanvasCandidates | undefined;
   const cached = canvasCoverCache.get(root);
   if (cached && cached.indexSig === indexSig && cached.assetsSig === assetsSig) {
     const currentBoardsSig = await boardsSignature(root, cached.boardIds);
     if (currentBoardsSig === cached.boardsSig) {
       cacheCanvasCandidates(root, cached);
-      candidateList = cached.candidates;
+      entry = cached;
+      if (cached.dirSigs !== undefined) {
+        const [currentDirsSig, winnerSig] = await Promise.all([
+          dirsSignature(cached.dirs),
+          cached.winner ? fileSig(cached.winner.full) : Promise.resolve(undefined),
+        ]);
+        if (currentDirsSig === cached.dirSigs && (!cached.winner || winnerSig === cached.winner.sig)) {
+          return cached.winner?.full;
+        }
+      }
     }
   }
 
-  if (!candidateList) {
+  if (!entry) {
     const index = await readIndex(root).catch(() => undefined);
     if (!index?.boards.length) {
       canvasCoverCache.delete(root);
@@ -421,10 +496,10 @@ export async function latestCanvasCover(root: string): Promise<string | undefine
       canvasCoverCache.delete(root);
       return undefined;
     }
-    const boardIds = index.boards.map((entry) => entry.id);
+    const boardIds = index.boards.map((boardEntry) => boardEntry.id);
     // Capture board stats before reading so a concurrent atomic write can never pair a new signature with stale contents.
     const boardsSig = await boardsSignature(root, boardIds);
-    const boards = await mapConcurrent(index.boards, IO_CONCURRENCY, (entry) => readBoard(root, entry.id).catch(() => undefined));
+    const boards = await mapConcurrent(index.boards, IO_CONCURRENCY, (boardEntry) => readBoard(root, boardEntry.id).catch(() => undefined));
     const orderedIds = new Map<string, number>();
     let order = 0;
     for (const board of boards) {
@@ -436,19 +511,31 @@ export async function latestCanvasCover(root: string): Promise<string | undefine
         orderedIds.set(assetId, ++order);
       }
     }
-    candidateList = [];
+    const candidateList: CachedCanvasCandidates["candidates"] = [];
+    const dirSet = new Set<string>();
     for (const [assetId, rank] of orderedIds.entries()) {
       const assetPath = assets[assetId]?.path;
       if (typeof assetPath !== "string" || !COVER_IMAGE.test(assetPath)) continue;
       const full = path.resolve(root, assetPath);
       if (!isInsidePath(root, full)) continue;
-      candidateList.push({ full, dir: path.dirname(full), name: path.basename(full), rank });
+      const dir = path.dirname(full);
+      dirSet.add(dir);
+      candidateList.push({ full, dir, name: path.basename(full), rank });
     }
-    cacheCanvasCandidates(root, { indexSig, assetsSig, boardsSig, boardIds, candidates: candidateList });
+    entry = { indexSig, assetsSig, boardsSig, boardIds, candidates: candidateList, dirs: [...dirSet] };
+    cacheCanvasCandidates(root, entry);
   }
 
-  if (!candidateList.length) return undefined;
-  const realRoot = await realpath(root).catch(() => path.resolve(root));
+  const candidateList = entry.candidates;
+  if (!candidateList.length) {
+    entry.dirSigs = "";
+    entry.winner = undefined;
+    return undefined;
+  }
+  const [dirSigs, realRoot] = await Promise.all([
+    dirsSignature(entry.dirs),
+    realpath(root).catch(() => path.resolve(root)),
+  ]);
   const realDirs = new Map<string, Promise<string | undefined>>();
   const realDirOf = (dir: string) => {
     let pending = realDirs.get(dir);
@@ -459,25 +546,27 @@ export async function latestCanvasCover(root: string): Promise<string | undefine
     return pending;
   };
   const candidates = await mapConcurrent(candidateList, IO_CONCURRENCY, async ({ full, dir, name, rank }) => {
-    const info = await lstat(full).catch(() => undefined);
+    const info = await lstat(full, { bigint: true }).catch(() => undefined);
     if (!info) return undefined;
     if (info.isSymbolicLink()) {
       const real = await realpath(full).catch(() => undefined);
       if (!real || !isInsidePath(realRoot, real)) return undefined;
-      const target = await stat(real).catch(() => undefined);
-      return target?.isFile() ? { full, mtimeMs: target.mtimeMs, rank } : undefined;
+      const target = await stat(real, { bigint: true }).catch(() => undefined);
+      return target?.isFile() ? { full, mtimeMs: Number(target.mtimeMs), rank, sig: `${target.ino}:${target.size}:${target.mtimeNs}:${target.ctimeNs}` } : undefined;
     }
     if (!info.isFile()) return undefined;
     const realDir = await realDirOf(dir);
     if (!realDir || !isInsidePath(realRoot, path.join(realDir, name))) return undefined;
-    return { full, mtimeMs: info.mtimeMs, rank };
+    return { full, mtimeMs: Number(info.mtimeMs), rank, sig: `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}` };
   });
-  let best: { full: string; mtimeMs: number; rank: number } | undefined;
+  let best: { full: string; mtimeMs: number; rank: number; sig: string } | undefined;
   for (const candidate of candidates) {
     if (!candidate) continue;
     if (!best || candidate.mtimeMs > best.mtimeMs || (candidate.mtimeMs === best.mtimeMs && candidate.rank > best.rank)) {
       best = candidate;
     }
   }
+  entry.dirSigs = dirSigs;
+  entry.winner = best ? { full: best.full, sig: best.sig } : undefined;
   return best?.full;
 }

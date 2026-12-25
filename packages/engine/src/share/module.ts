@@ -4,6 +4,7 @@
 // the cloud isn't free hosting. `omg share remove` deletes it. Both reach other
 // people, so both are `public`: without --yes they only preview, without
 // building or the network.
+import { existsSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { UNTITLED_PROJECT } from "@omg/protocol";
@@ -14,7 +15,7 @@ import { EngineError } from "../core/errors.ts";
 import { parseStored, refuseUnreadable, writeStoredAsync } from "../core/stored.ts";
 import type { EngineModule } from "../core/module.ts";
 import { createArchiveTempDir } from "../project/archive.ts";
-import { chosenCover, chosenTitle, projectRoot } from "../project/paths.ts";
+import { chosenCover, chosenTitle, PROJECT_FILE, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { ensurePlayable, webBuildOf } from "../project/web.ts";
 import { Cloud, CloudError, type CloudComment, type CloudGame, type CloudProfile, type CommunityGame, type MyGame } from "./cloud.ts";
@@ -293,8 +294,8 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
         if (gameId) {
           // If another registered project on this computer still pointed at this game, unlink it so this project owns updates now.
           const resolvedRoot = path.resolve(root);
-          for (const project of await ProjectRegistry.for(home).list()) {
-            if (project.missing || path.resolve(project.root) === resolvedRoot) continue;
+          for (const project of await ProjectRegistry.for(home).records()) {
+            if (path.resolve(project.root) === resolvedRoot) continue;
             const linked = await earlier(project.root, user.id, cloudUrl).catch(() => undefined);
             if (linked?.gameId === shared.id) await rm(stateFile(project.root), { force: true }).catch(() => {});
           }
@@ -327,8 +328,8 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     /** The projects on this computer that shared from this account, by game. */
     const sharedProjects = async (publisherId: string, url: string): Promise<Map<string, { root: string; shared: Shared }>> => {
       const found = new Map<string, { root: string; shared: Shared }>();
-      for (const project of await ProjectRegistry.for(home).list()) {
-        if (project.missing) continue;
+      for (const project of await ProjectRegistry.for(home).records()) {
+        if (!existsSync(path.join(project.root, PROJECT_FILE))) continue;
         const shared = await earlier(project.root, publisherId, url);
         if (shared) found.set(shared.gameId, { root: project.root, shared });
       }

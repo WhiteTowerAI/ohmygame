@@ -5,11 +5,10 @@
 // aren't its own.
 import { isInsidePath } from "../core/relative.ts";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { Type } from "typebox";
-import { compareBytes, type FileDiff } from "../chat/checkpoints.ts";
+import { compareBytes, countTextLines, type FileDiff } from "../chat/checkpoints.ts";
 import { defineEntry, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { unified } from "../core/line-diff.ts";
@@ -64,18 +63,40 @@ function git(root: string, args: string[], maxBuffer = 16 * MAX_BYTES): Promise<
   });
 }
 
+const MAX_REPO_ROOT_CACHE = 128;
+const repoRootCache = new Map<string, { gitSig: string; isRoot: boolean }>();
+
 /** Whether `root` is the top of a Git repository and `git` is installed. */
 async function isRepositoryRoot(root: string): Promise<boolean> {
   // Only a repository whose top is `root` counts (line below checks realpath(top) === realpath(root)), so skip spawning git when `.git` isn't there.
-  if (!existsSync(path.join(root, ".git"))) return false;
+  const resolved = path.resolve(root);
+  const gitInfo = await lstat(path.join(resolved, ".git"), { bigint: true }).catch(() => undefined);
+  if (!gitInfo) {
+    repoRootCache.delete(resolved);
+    return false;
+  }
+  const gitSig = `${gitInfo.ino}:${gitInfo.size}:${gitInfo.mtimeNs}:${gitInfo.ctimeNs}:${gitInfo.mode}`;
+  const cached = repoRootCache.get(resolved);
+  if (cached && cached.gitSig === gitSig) return cached.isRoot;
   let top: string;
   try {
-    top = (await git(root, ["rev-parse", "--show-toplevel"])).toString().trim();
+    top = (await git(resolved, ["rev-parse", "--show-toplevel"])).toString().trim();
   } catch (cause) {
-    if (cause instanceof GitFailed && (cause.missing || /not a git repository/i.test(cause.stderr))) return false;
+    if (cause instanceof GitFailed && (cause.missing || /not a git repository/i.test(cause.stderr))) {
+      repoRootCache.delete(resolved);
+      return false;
+    }
     throw cause;
   }
-  return (await realpath(top).catch(() => top)) === (await realpath(root).catch(() => root));
+  const isRoot = (await realpath(top).catch(() => top)) === (await realpath(resolved).catch(() => resolved));
+  repoRootCache.delete(resolved);
+  repoRootCache.set(resolved, { gitSig, isRoot });
+  while (repoRootCache.size > MAX_REPO_ROOT_CACHE) {
+    const oldest = repoRootCache.keys().next().value;
+    if (oldest === undefined) break;
+    repoRootCache.delete(oldest);
+  }
+  return isRoot;
 }
 
 /** The repository the project is the top of, with its last commit; none when it isn't one or git isn't installed. */
@@ -221,8 +242,9 @@ export async function gitChanges(root: string): Promise<GitChanges> {
           if (info?.isFile() && info.size <= MAX_BYTES) {
             const real = await realpath(full).catch(() => undefined);
             if (real && isInsidePath(rootReal, real)) {
-              const shown = compareBytes(change, undefined, await readFile(real).catch(() => undefined));
-              if (shown.hunks) Object.assign(change, { added: shown.added, removed: 0 });
+              const content = await readFile(real).catch(() => undefined);
+              const added = content ? countTextLines(content) : undefined;
+              if (added !== undefined) Object.assign(change, { added, removed: 0 });
             }
           }
           changes.set(file, change);
@@ -242,8 +264,8 @@ export async function gitDiff(root: string, given: string): Promise<FileDiff & {
   const repo = await repository(root);
   if (!repo) throw new EngineError("not_found", "This project isn't a Git repository.");
   const relative = path.relative(root, full).split(path.sep).join("/");
-  // What the last commit has there: a file, a link (120000) or a submodule (160000).
-  const entry = repo.head ? /^(\d{6}) (\w+) (\w+)\t/.exec((await git(root, ["ls-tree", "-z", repo.head, "--", relative])).toString()) : null;
+  // What the last commit has there: a file, a link (120000) or a submodule (160000), with blob size in the same call.
+  const entry = repo.head ? /^(\d{6}) (\w+) (\w+) +(\d+|-)\t/.exec((await git(root, ["ls-tree", "-l", "-z", repo.head, "--", relative])).toString()) : null;
   const info = await lstat(full).catch(() => undefined);
   const change: "added" | "modified" | "removed" = entry && info ? "modified" : entry ? "removed" : "added";
   const head = repo.head ? { head: repo.head } : {};
@@ -255,7 +277,7 @@ export async function gitDiff(root: string, given: string): Promise<FileDiff & {
     real = await realpath(full).catch(() => undefined);
     if (!real || !isInsidePath(rootReal, real)) throw new EngineError("invalid_input", `${given} isn't in the project.`);
   }
-  const beforeSize = entry ? Number((await git(root, ["cat-file", "-s", entry[3]!])).toString().trim()) : 0;
+  const beforeSize = entry ? Number(entry[4]) : 0;
   if (beforeSize > MAX_BYTES || (info?.size ?? 0) > MAX_BYTES) return { path: relative, change, added: 0, removed: 0, large: true, bytes: { ...(entry ? { before: beforeSize } : {}), ...(info ? { after: info.size } : {}) }, ...head };
   const before = entry ? await git(root, ["cat-file", "blob", entry[3]!]) : undefined;
   const after = real ? await readFile(real) : undefined;

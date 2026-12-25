@@ -11,7 +11,7 @@ import { defineEntry } from "../core/entry.ts";
 import { mapConcurrent } from "../core/files.ts";
 import { clearDimensionsCache, readMediaDimensions } from "./dimensions.ts";
 import { applyEdits, NODE_TYPES, nodeExtent, openSpot, reverseEdits, sourceIds, type Edit, type Previous } from "./edit.ts";
-import { type Asset, type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, clearJobCache, ensureIndex, IO_CONCURRENCY, MAX_BOARDS, readAssets, readBoard, readIndex, readJobRecords, readJobs, readTable, registerAsset, removeTableFile, withCanvasLock, writeAssets, writeBoard, writeIndex, writeTables } from "./store.ts";
+import { type Asset, type BoardChange, CANVAS_FOLDER, changeBoards, chooseBoard, clearJobCache, ensureIndex, IO_CONCURRENCY, MAX_BOARDS, readAssets, readBoard, readIndex, readJobRecords, readJobs, readTable, registerAssets, removeTableFile, withCanvasLock, writeAssets, writeBoard, writeIndex, writeTables } from "./store.ts";
 import { tableFromDelimited, tableText } from "./table.ts";
 import { EngineError } from "../core/errors.ts";
 import type { EngineModule } from "../core/module.ts";
@@ -876,11 +876,16 @@ export function canvasModule(): EngineModule {
                 taken.push({ ...edit.position, ...nodeExtent({ type: edit.type }) });
               }
               const prepared = await applyEdits(current, edits, () => Promise.reject(new Error("unused")));
-              for (const entry of pendingAssets) {
-                const assetId = await registerAsset(root, { name: entry.name, path: entry.path, origin: "uploaded" });
-                const nodeId = prepared.added[entry.editIndex]!;
-                const node = prepared.board.nodes.find((candidate) => candidate.id === nodeId);
-                if (node) node.data = { ...node.data, assetId };
+              if (pendingAssets.length) {
+                const assetIds = await registerAssets(
+                  root,
+                  pendingAssets.map((entry) => ({ name: entry.name, path: entry.path, origin: "uploaded" })),
+                );
+                const nodesById = new Map(prepared.board.nodes.map((node) => [node.id, node]));
+                for (let i = 0; i < pendingAssets.length; i++) {
+                  const node = nodesById.get(prepared.added[pendingAssets[i]!.editIndex]!);
+                  if (node) node.data = { ...node.data, assetId: assetIds[i]! };
+                }
               }
               await writeTables(root, index, prepared.tables);
               await writeBoard(root, boardId, prepared.board);

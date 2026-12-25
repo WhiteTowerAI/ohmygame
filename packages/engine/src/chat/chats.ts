@@ -5,7 +5,7 @@
 import { isOwnModel, readRelaySnapshot, recentRelayErrors, relayCatalogFor, relayModel } from "../gateway/module.ts";
 import { OHMYGAME_PROVIDER, readDisabledProviders, readHiddenModels } from "../providers/custom.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, type Stats } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatChangedEvent, type ChatErrorDiagnostics, type ChatHelperEvent, type ChatHelperMeta, type ChatHelperProgress, type ChatQuestion, type ChatQuestionAnswers, type ChatCommand, type ChatItem, type ChatItemEvent, type ChatModel, type ChatPermissionMode, type ChatQueued, type ChatQueueEvent, type ChatStatus, type ChatStatusEvent, type ChatStep, type ChatSummary, type ChatDeltaEvent, type ChatFinishedEvent, type JobState, type ProjectChangedEvent } from "@omg/protocol";
@@ -250,6 +250,7 @@ export class Chat {
   canvasTold?: CanvasStamp;
   /** Monotonic next numeric item id so torn-JSONL gaps never collide with existing ids. */
   #nextId: number;
+  #roots?: readonly string[];
 
   constructor(project: string, meta: ChatMeta, items: ChatItem[], updatedAt: string, turns = new Map<string, TurnPoint>()) {
     this.project = project;
@@ -259,6 +260,10 @@ export class Chat {
     this.#nextId = items.reduce((max, item) => Math.max(max, /^\d+$/.test(item.id) ? Number(item.id) : 0), 0) + 1;
     this.turns = turns;
     this.updatedAt = updatedAt;
+  }
+
+  roots(): readonly string[] {
+    return (this.#roots ??= projectRoots(this.project));
   }
 
   takeId(): string {
@@ -908,31 +913,36 @@ export class Chats {
   /** The `/` commands `agent` runs in `project`; merges agent-reported commands with project command/skill folders. */
   async commands(agent: string, project: string): Promise<ChatCommand[]> {
     const driver = this.#driver(agent);
-    const local = await discoverAgentCommands(agent, project);
-    if (!driver.commands) return local;
     const at = key(project, agent);
     const now = Date.now();
     const known = this.#commands.get(at);
-    if (known && now - known.at < COMMANDS_TTL_MS) return mergeCommands(await known.commands, local);
-    // Reuse commands already reported by a live session for this project + agent (avoids cold-spawning an ACP CLI).
-    for (const chat of this.#chats.values()) {
-      if (chat.project === project && chat.meta.agent === agent && chat.agent && !chat.restart && chat.agent.session.commands) {
-        const live = await chat.agent.session.commands();
-        if (live) return mergeCommands(live, local);
-      }
-    }
+    if (known && now - known.at < COMMANDS_TTL_MS) return known.commands;
     for (const [cachedKey, cached] of this.#commands) {
       if (now - cached.at >= COMMANDS_TTL_MS) this.#commands.delete(cachedKey);
     }
+    const cache = (pending: Promise<ChatCommand[]>): Promise<ChatCommand[]> => {
+      this.#commands.set(at, { at: now, commands: pending });
+      pending.catch(() => {
+        if (this.#commands.get(at)?.commands === pending) this.#commands.delete(at);
+      });
+      return pending;
+    };
+    if (!driver.commands) return cache(discoverAgentCommands(agent, project));
+    // Reuse commands already reported by a live session for this project + agent (avoids cold-spawning a CLI).
+    for (const chat of this.#chats.values()) {
+      if (chat.project === project && chat.meta.agent === agent && chat.agent && !chat.restart && chat.agent.session.commands) {
+        const live = await chat.agent.session.commands();
+        if (live) return cache(discoverAgentCommands(agent, project).then((local) => mergeCommands(live, local)));
+      }
+    }
     const staging = stagingFolder(this.#context.home, `list-${agent}-${randomBytes(4).toString("hex")}`);
-    const commands = driver
-      .commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() }, skills: { folders: sessionSkills(this.#context.home, project), staging } })
-      .finally(() => removeStaging(staging));
-    this.#commands.set(at, { at: now, commands });
-    commands.catch(() => {
-      if (this.#commands.get(at)?.commands === commands) this.#commands.delete(at);
-    });
-    return mergeCommands(await commands, local);
+    const pending = Promise.all([
+      driver
+        .commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() }, skills: { folders: sessionSkills(this.#context.home, project), staging } })
+        .finally(() => removeStaging(staging)),
+      discoverAgentCommands(agent, project),
+    ]).then(([reported, local]) => mergeCommands(reported, local));
+    return cache(pending);
   }
 
   #driver(agent: string | undefined): AgentDriver {
@@ -1452,7 +1462,7 @@ export class Chats {
       }
       const checkpoint = await saveCheckpoint(chat.project, before, after);
       // The lines, as OhMyGame's summary shows them (+36 −1), kept per file as well as for the whole turn.
-      const diffs = await checkpointDiff(chat.project, checkpoint);
+      const diffs = await checkpointDiff(chat.project, checkpoint, undefined, { countsOnly: true });
       const lines = diffs.reduce((sum, file) => ({ added: sum.added + file.added, removed: sum.removed + file.removed }), { added: 0, removed: 0 });
       const summary = diffs.slice(0, 200).map((file) => ({
         path: file.path,
@@ -1905,14 +1915,16 @@ export class Chats {
     if (!sameStringList(target.files, reconciled.files)) this.#save(chat, reconciled);
   }
 
-  #hasVanishedTurnMedia(chat: Chat): boolean {
+  #hasVanishedTurnMedia(chat: Chat, stats?: Map<string, Stats | undefined>): boolean {
     const turn = chat.turn;
     if (!turn || turn.mediaItems.size === 0) return false;
     for (const id of turn.mediaItems) {
       const item = turn.items.get(id);
       if (!item || item.kind !== "tool" || !item.files?.length) continue;
       for (const file of item.files) {
-        if (!mediaFileStat(path.join(chat.project, file))) return true;
+        const st = mediaFileStat(path.join(chat.project, file));
+        stats?.set(file, st);
+        if (!st) return true;
       }
     }
     return false;
@@ -1923,7 +1935,7 @@ export class Chats {
    * into `assets/`) across the active turn's media-bearing tool items. Saves any earlier items whose `files` changed
    * and returns the reconciled `draft` (if given) so the caller saves `draft` once.
    */
-  #reconcileTurnMedia(chat: Chat, draft?: ToolChatItem): ToolChatItem | undefined {
+  #reconcileTurnMedia(chat: Chat, draft?: ToolChatItem, stats?: Map<string, Stats | undefined>): ToolChatItem | undefined {
     const turn = chat.turn;
     if (!turn) return draft;
     if (turn.mediaItems.size === 0 && !draft?.files?.length) return draft;
@@ -1943,6 +1955,7 @@ export class Chats {
       chat.project,
       tools.map((item) => ({ id: item.id, files: item.files ?? [] })),
       turn.fileHashes,
+      stats,
     );
     for (const item of tools) {
       if (draft && item.id === draft.id) continue;
@@ -2159,18 +2172,20 @@ export class Chats {
         const prevFiles = !job && existing?.kind === "tool" ? (existing.files ?? []) : [];
         const pending = !late && !job && chat.turn?.pendingFiles.length ? chat.turn.pendingFiles.splice(0) : [];
         const canMutateFiles = !step?.action || !READ_ONLY_STEP_ACTIONS.has(step.action);
+        const statCache = !late && !job && status === "done" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0 ? new Map<string, Stats | undefined>() : undefined;
+        const roots = !late && !job && status === "done" ? chat.roots() : undefined;
         const produced =
           !late && !job && status === "done"
-            ? producedMediaFiles(chat.project, step, cleanDetail, chat.turn?.startedAt, started, canMutateFiles && this.#hasVanishedTurnMedia(chat))
+            ? producedMediaFiles(chat.project, step, cleanDetail, chat.turn?.startedAt, started, canMutateFiles && this.#hasVanishedTurnMedia(chat, statCache), roots)
             : [];
-        const viewed = !late && !job && status === "done" ? readImageFiles(chat.project, step) : [];
+        const viewed = !late && !job && status === "done" ? readImageFiles(chat.project, step, roots) : [];
         const merged = uniqueLimited([...prevFiles, ...pending, ...produced, ...viewed], MAX_STEP_MEDIA);
         const persistedDetail = cleanDetail ? shortened(cleanDetail) : existing?.kind === "tool" ? existing.detail : undefined;
         const resolvedStep = this.#enrichHelperStep(step, existing?.kind === "tool" ? existing.step : undefined, status, liveHelper?.steps);
         const rawChanged: ToolChatItem = { id, at: existing?.at ?? now(), kind: "tool", title, status, ...(persistedDetail ? { detail: persistedDetail } : {}), ...(resolvedStep ? { step: resolvedStep } : {}), ...(merged.length ? { files: merged } : {}) };
         const tool = job ? this.#trackGeneration(chat, rawChanged, job) : rawChanged;
         const shouldReconcile = !late && (Boolean(tool.files?.length) || (status !== "running" && canMutateFiles && (chat.turn?.mediaItems.size ?? 0) > 0));
-        const changed = shouldReconcile ? (this.#reconcileTurnMedia(chat, tool) ?? tool) : tool;
+        const changed = shouldReconcile ? (this.#reconcileTurnMedia(chat, tool, statCache) ?? tool) : tool;
         // Skip redundant identical running writes before flushing open text so noisy ticks never split or corrupt streaming replies.
         if (
           existing?.kind === "tool" &&
@@ -2701,6 +2716,7 @@ type ToolChatItem = ChatItem & { kind: "tool" };
 
 /** Pictures, models, sounds and videos a page can show. */
 const MEDIA = /\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm|mov)$/i;
+const MEDIA_TOKEN = /[^\s"'`()<>[\]{},;]+\.(?:png|jpe?g|webp|gif|glb|gltf|mp3|wav|ogg|m4a|mp4|webm|mov)[.:]*(?=[\s"'`()<>[\]{},;]|$)/gi;
 /** Project images surfaced when an agent explicitly reads them via a `Read` tool call. */
 const READ_IMAGE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
 /** Read-only step actions never produce new media artifacts. */
@@ -2785,9 +2801,9 @@ function resolveMediaFile(project: string, roots: readonly string[], named: stri
  * Checks only `step.target` (never scraping text output) so reading source code that mentions an image path
  * never attaches unrelated thumbnails.
  */
-export function readImageFiles(project: string, step: ChatStep | undefined): string[] {
+export function readImageFiles(project: string, step: ChatStep | undefined, roots?: readonly string[]): string[] {
   if (step?.action !== "read" || !step.target) return [];
-  const normalized = resolveMediaFile(project, projectRoots(project), step.target.trim(), undefined, READ_IMAGE);
+  const normalized = resolveMediaFile(project, roots ?? projectRoots(project), step.target.trim(), undefined, READ_IMAGE);
   return normalized ? [normalized] : [];
 }
 
@@ -2833,19 +2849,22 @@ export function producedMediaFiles(
   turnStartedAt?: number,
   toolStartedAt?: number,
   includeTurnWindow = false,
+  cachedRoots?: readonly string[],
 ): string[] {
   if (step && READ_ONLY_STEP_ACTIONS.has(step.action)) return [];
   const since = (includeTurnWindow || isJobWaitStep(step) ? (turnStartedAt ?? toolStartedAt ?? Date.now()) : (toolStartedAt ?? turnStartedAt ?? Date.now())) - MTIME_SLACK_MS;
   const found = new Set<string>();
   // An agent may name the project by its real path (macOS's /private/var for /var).
-  const roots = projectRoots(project);
-  for (const text of [step?.target, detail])
-    for (const word of text?.match(/[^\s"'`()<>[\]{},;]+/g) ?? []) {
-      const named = word.replace(/[.:]+$/, "");
+  const roots = cachedRoots ?? projectRoots(project);
+  for (const text of [step?.target, detail]) {
+    if (!text) continue;
+    for (const match of text.matchAll(MEDIA_TOKEN)) {
+      const named = match[0].replace(/[.:]+$/, "");
       if (found.size >= MAX_STEP_MEDIA) break;
       const normalized = resolveMediaFile(project, roots, named, since);
       if (normalized) found.add(normalized);
     }
+  }
   return [...found];
 }
 
@@ -2860,6 +2879,7 @@ export function reconcileMediaFiles(
   project: string,
   entries: readonly { id: string; files: readonly string[] }[],
   hashCache: Map<string, string> = new Map(),
+  statCache?: Map<string, Stats | undefined>,
 ): Map<string, string[]> {
   interface SeenFile {
     itemId: string;
@@ -2873,7 +2893,13 @@ export function reconcileMediaFiles(
   for (const entry of entries) {
     for (const relPath of entry.files) {
       if (seenPaths.has(relPath)) continue;
-      const st = mediaFileStat(path.join(project, relPath));
+      let st: Stats | undefined;
+      if (statCache?.has(relPath)) {
+        st = statCache.get(relPath);
+      } else {
+        st = mediaFileStat(path.join(project, relPath));
+        statCache?.set(relPath, st);
+      }
       if (!st || st.size === 0) continue;
       seenPaths.add(relPath);
       const record: SeenFile = { itemId: entry.id, relPath, size: st.size, mtimeMs: st.mtimeMs };

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { chatModule, EngineError, defineEntry, fakeDriver, previewModule, projectModule, startEngine, Type, type AgentDriver, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { discoverAgentCommands, INTERRUPTED_NOTICE, producedMediaFiles, readImageFiles, reconcileMediaFiles } from "../packages/engine/src/chat/chats.ts";
-import { checkpointDiff, clearHistory, forgetProjectHashes, saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
+import { checkpointDiff, clearHistory, countTextLines, forgetProjectHashes, saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { laterTime } from "../packages/engine/src/chat/later.ts";
 import { appendItem, appendMeta, appendTurn, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChats, listChatSummaries, readChat, redactDiagnosticText, sanitizeDiagnostics, sanitizeProxyHost } from "../packages/engine/src/chat/store.ts";
 import { MAX_THINK_BUFFER, stripThinking, ThinkingStripper } from "../packages/engine/src/chat/thinking.ts";
@@ -2671,6 +2671,29 @@ describe("chats", () => {
     expect(diffs).toEqual([
       { path: "big.txt", change: "modified", added: 0, removed: 0, large: true, bytes: { before: 1_100_000, after: 1_200_000 } },
     ]);
+
+    // countTextLines matches splitLines().length and rejects binary/invalid UTF-8; countsOnly checkpointDiff matches full counts without hunks.
+    expect(countTextLines(Buffer.from(""))).toBe(0);
+    expect(countTextLines(Buffer.from("one"))).toBe(1);
+    expect(countTextLines(Buffer.from("one\n"))).toBe(1);
+    expect(countTextLines(Buffer.from("one\r\ntwo\r\n"))).toBe(2);
+    expect(countTextLines(Buffer.from("\n"))).toBe(1);
+    expect(countTextLines(Buffer.from([0x61, 0x00, 0x62]))).toBeUndefined();
+    expect(countTextLines(Buffer.from([0xff, 0xfe]))).toBeUndefined();
+    writeFileSync(path.join(project, "mod.txt"), "alpha\nbeta\ngamma\n");
+    writeFileSync(path.join(project, "del.txt"), "gone1\ngone2\n");
+    const cBefore = await snapshot(project);
+    writeFileSync(path.join(project, "mod.txt"), "alpha\nBETA\ngamma\ndelta\n");
+    writeFileSync(path.join(project, "add.txt"), "new1\r\nnew2\r\nnew3");
+    rmSync(path.join(project, "del.txt"));
+    const cAfter = await snapshot(project);
+    const cId = await saveCheckpoint(project, cBefore.files, cAfter.files);
+    const fullDiffs = await checkpointDiff(project, cId);
+    const countsDiffs = await checkpointDiff(project, cId, undefined, { countsOnly: true });
+    expect(countsDiffs.map(({ path: p, change, added, removed }) => ({ path: p, change, added, removed }))).toEqual(
+      fullDiffs.map(({ path: p, change, added, removed }) => ({ path: p, change, added, removed })),
+    );
+    expect(countsDiffs.every((entry) => entry.hunks === undefined)).toBe(true);
 
     // Scanning >40 chats via listChatSummaries stays accurate across updates without thrashing full transcript reads.
     for (let i = 0; i < 45; i++) {

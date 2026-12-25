@@ -1631,13 +1631,13 @@ export function pluginsModule(): EngineModule {
         run: async (input, context) => {
           const state = await readState();
           const registry = ProjectRegistry.for(home);
-          const allProjects = await registry.list();
           const installed = Object.hasOwn(state.plugins, input.source) ? state.plugins[input.source] : undefined;
           const localCandidate = folderOf(input.source, context.cwd);
           const isLocalDir = !installed && existsSync(path.join(localCandidate, "omg-plugin.json"));
           const action = input.action ?? (installed?.dev || isLocalDir ? "adopt" : "fork");
 
           if (action === "adopt" && installed?.dev && !input.name) {
+            const allProjects = await registry.list({ visuals: false });
             const existing = allProjects.find((each) => !each.missing && each.kind === "plugin" && isWithinPath(each.root, installed.source));
             if (existing) {
               return {

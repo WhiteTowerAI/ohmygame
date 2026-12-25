@@ -330,6 +330,28 @@ export function countLines(hunks: DiffHunk[]): { added: number; removed: number 
   return counts;
 }
 
+/** Counts added and removed lines between `before` and `after` without allocating `DiffLine` or `DiffHunk` structures. */
+export function countDiffLines(before: string, after: string): { added: number; removed: number } {
+  if (before === after) return { added: 0, removed: 0 };
+  const left = splitLines(before);
+  const right = splitLines(after);
+  const { start, leftEnd, rightEnd } = trimCommon(left, right);
+  const leftMid = leftEnd - start;
+  const rightMid = rightEnd - start;
+  if (leftMid === 0 && rightMid === 0) return { added: 0, removed: 0 };
+  if (leftMid === 0) return { added: rightMid, removed: 0 };
+  if (rightMid === 0) return { added: 0, removed: leftMid };
+  const steps = editSteps(left.slice(start, leftEnd), right.slice(start, rightEnd));
+  if (!steps) return { added: rightMid, removed: leftMid };
+  let added = 0;
+  let removed = 0;
+  for (const step of steps) {
+    if (step === "added") added += 1;
+    else if (step === "removed") removed += 1;
+  }
+  return { added, removed };
+}
+
 const SIGNS = { same: " ", added: "+", removed: "-" } as const;
 
 /** The hunks in the unified format `diff -u` and git print, under `--- a/<path>` and `+++ b/<path>`. */
