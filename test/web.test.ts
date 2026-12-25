@@ -40,7 +40,8 @@ import { EngineClient } from "../packages/client/src/index.ts";
 import { saveCheckpoint, snapshot } from "../packages/engine/src/chat/checkpoints.ts";
 import { createEngineServer } from "../packages/engine/src/core/server.ts";
 import { streamFile } from "../packages/engine/src/core/files.ts";
-import { homeCookie, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { findAppBrowser, homeCookie, installedChromiumPaths, isHeadlessBrowser, openAppBrowser, openBrowser, WebAccess } from "../packages/engine/src/core/web.ts";
+import { writeProgram } from "./fakes.ts";
 import { acpDriver } from "../packages/engine/src/chat/acp.ts";
 import { ANTIGRAVITY_INSTALL } from "../packages/engine/src/generate/antigravity-image.ts";
 import { chatModule, codexDriver, generateModule, pluginsModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
@@ -177,6 +178,66 @@ describe("web UI", () => {
     for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "ms-msdt:/id", "data:text/html,hi", "mailto:test@example.com", "not a url"]) {
       expect(openBrowser(bad)).toBe(false);
     }
+  });
+
+  test("findAppBrowser and openAppBrowser validate URLs, exclude headless shells, and pass --app=<url>", async () => {
+    expect(isHeadlessBrowser("/cache/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell")).toBe(true);
+    expect(isHeadlessBrowser("C:\\ms-playwright\\chromium_headless_shell-1234\\chrome-headless-shell.exe")).toBe(true);
+    expect(isHeadlessBrowser("/usr/bin/chromium-headless-shell")).toBe(true);
+    expect(isHeadlessBrowser("/opt/headless_shell")).toBe(true);
+    expect(isHeadlessBrowser("/usr/bin/chromium")).toBe(false);
+
+    // Platform candidate lists respect injected HOME on macOS and mixed-case env keys on Windows.
+    const macPaths = installedChromiumPaths("darwin", { HOME: "/Users/pat" });
+    expect(macPaths).toContain("/Users/pat/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    const winPaths = installedChromiumPaths("win32", { ProgramFiles: "C:\\Program Files", LocalAppData: "C:\\Users\\Pat\\AppData\\Local" });
+    expect(winPaths).toContain(path.join("C:\\Program Files", "BraveSoftware/Brave-Browser/Application/brave.exe"));
+    expect(winPaths).toContain(path.join("C:\\Users\\Pat\\AppData\\Local", "Chromium/Application/chrome.exe"));
+
+    const bin = path.join(home, "app-browser-bin");
+    mkdirSync(bin, { recursive: true });
+    const told = path.join(home, "app-browser-args.json");
+    const fakeBrowser = writeProgram(
+      path.join(bin, "fake-chrome"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(told)}, JSON.stringify(process.argv.slice(2)));`,
+    );
+
+    // Explicit non-existent or directory OMG_BROWSER returns undefined instead of opening a different browser.
+    expect(findAppBrowser({ OMG_BROWSER: path.join(bin, "missing-chrome"), PATH: bin })).toBeUndefined();
+    expect(findAppBrowser({ OMG_BROWSER: bin, PATH: bin })).toBeUndefined();
+    if (process.platform !== "win32") {
+      const nonExec = path.join(bin, "not-exec-chrome");
+      writeFileSync(nonExec, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+      expect(findAppBrowser({ OMG_BROWSER: nonExec, PATH: bin })).toBeUndefined();
+    }
+
+    // Runnable OMG_BROWSER override (both full path and bare name on PATH) resolves cleanly.
+    expect(findAppBrowser({ OMG_BROWSER: fakeBrowser, PATH: "" })).toBe(fakeBrowser);
+    expect(findAppBrowser({ OMG_BROWSER: path.basename(fakeBrowser), PATH: bin })).toBe(fakeBrowser);
+
+    // Linux PATH discovery skips headless shell overrides and prefers PATH entries ahead of /usr/bin defaults.
+    if (process.platform !== "win32") {
+      const linuxChromium = writeProgram(path.join(bin, "chromium"), "process.exit(0);");
+      expect(
+        findAppBrowser({ OMG_BROWSER: "/cache/chromium_headless_shell-99/chrome-headless-shell", PATH: bin }, "linux"),
+      ).toBe(linuxChromium);
+      expect(findAppBrowser({ OMG_BROWSER: "/usr/bin/chromium-headless-shell", PATH: bin }, "linux")).toBe(linuxChromium);
+    }
+
+    // Rejects non-http(s) URLs before launching.
+    for (const bad of ["file:///etc/passwd", "javascript:alert(1)", "mailto:test@example.com", "not a url"]) {
+      expect(await openAppBrowser(bad, { env: { OMG_BROWSER: fakeBrowser, PATH: "" } })).toBe(false);
+    }
+    expect(existsSync(told)).toBe(false);
+
+    // Launches with exact --app=<url> preserving the login fragment.
+    const target = "http://127.0.0.1:4399/login#secret-code-123";
+    expect(await openAppBrowser(target, { env: { OMG_BROWSER: fakeBrowser, PATH: "" } })).toBe(true);
+    for (let wait = 0; !existsSync(told) && wait < 50; wait++) await new Promise((r) => setTimeout(r, 50));
+    expect(JSON.parse(readFileSync(told, "utf8"))).toEqual([`--app=${target}`]);
+
+    // Missing executable returns false cleanly instead of reporting success.
+    expect(await openAppBrowser(target, { env: { OMG_BROWSER: path.join(bin, "missing-chrome"), PATH: "" } })).toBe(false);
   });
 
   test("a page left open finds the engine again after it restarts: same port, same cookie", async () => {

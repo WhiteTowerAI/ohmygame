@@ -5,7 +5,11 @@ How OhMyGame's engine is built, run, packaged and spoken to. The overview is in 
 ## Running it
 
 The engine keeps its state in `~/.ohmygame` (or `OMG_HOME`) and stops
-after 30 idle minutes; `omg stop` stops it now. `omg doctor` checks that this
+after 30 idle minutes; `omg stop` stops it now. `omg open` opens the signed-in
+web UI in your default browser; pass `omg open --app` to launch it in a
+standalone Chromium-based app window (Chrome, Chromium, Brave, or Edge—respecting
+`OMG_BROWSER` on the running engine when set to a GUI browser, and falling back
+to the default browser when none is found). `omg doctor` checks that this
 computer has what OhMyGame needs (an agent, a browser for playtests, the programs
 plugins start, a local network address) and says how to fix what it lacks;
 `omg doctor --bundle report.zip` adds the engine's log and settings, tokens and

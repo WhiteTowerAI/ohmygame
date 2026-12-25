@@ -1427,6 +1427,68 @@ describe("with the engine", () => {
     }
   }, 60_000);
 
+  test("omg open --app launches a standalone Chromium app window and falls back to the default browser when absent", () => {
+    const appHome = path.join(home, "open-app-home");
+    const bin = path.join(appHome, "bin");
+    mkdirSync(bin, { recursive: true });
+    const appArgs = path.join(appHome, "app-args.json");
+    const fallbackTold = path.join(appHome, "fallback.txt");
+    const fakeBrowser = writeProgram(
+      path.join(bin, "fake-chromium"),
+      `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(appArgs)}, JSON.stringify(process.argv.slice(2)));`,
+    );
+    for (const name of ["open", "xdg-open"]) writeProgram(path.join(bin, name), `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(fallbackTold)}, process.argv.slice(2).join(" ") + "\\n");`);
+    const warmEnv = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_NO_BROWSER: "", OMG_BROWSER: fakeBrowser };
+    try {
+      expect(run({ home: appHome, env: warmEnv }, ["status"]).code).toBe(0);
+      // Suppression via OMG_NO_BROWSER=1 and --no-browser prints bare URL without launching or fallback warning.
+      const suppressed = run({ home: appHome, env: { ...warmEnv, OMG_NO_BROWSER: "1" } }, ["open", "--app", "--json"]);
+      expect(suppressed.code).toBe(0);
+      const suppressedResult = JSON.parse(suppressed.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(suppressedResult.data).toMatchObject({ opened: false, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(suppressedResult.text).toBe(suppressedResult.data.url);
+      const flagSuppressed = run({ home: appHome, env: warmEnv }, ["open", "--app", "--no-browser", "--json"]);
+      expect(flagSuppressed.code).toBe(0);
+      const flagSuppressedResult = JSON.parse(flagSuppressed.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(flagSuppressedResult.data).toMatchObject({ opened: false, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(flagSuppressedResult.text).toBe(flagSuppressedResult.data.url);
+      expect(existsSync(appArgs)).toBe(false);
+
+      // Launches the configured GUI Chromium browser with exact --app=<url> and does not expose the one-time code in text.
+      const launched = run({ home: appHome, env: warmEnv }, ["open", "--app", "--json"]);
+      expect(launched.code).toBe(0);
+      const launchedResult = JSON.parse(launched.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+      expect(launchedResult.data).toMatchObject({ opened: true, app: true, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+      expect(launchedResult.text).toMatch(/^Opened http:\/\/127\.0\.0\.1:\d+ in an app window\.$/);
+      expect(launchedResult.text).not.toContain("#");
+      for (let wait = 0; !existsSync(appArgs) && wait < 50; wait++) pause(100);
+      expect(JSON.parse(readFileSync(appArgs, "utf8"))).toEqual([`--app=${launchedResult.data.url}`]);
+      expect(existsSync(fallbackTold)).toBe(false);
+    } finally {
+      run({ home: appHome }, ["stop", "--no-start"]);
+    }
+
+    // When no Chromium browser is available, --app falls back to the default browser.
+    if (process.platform !== "win32") {
+      const fallbackHome = path.join(home, "open-app-fallback-home");
+      mkdirSync(fallbackHome, { recursive: true });
+      const fallbackEnv = { PATH: `${bin}${path.delimiter}${process.env.PATH}`, OMG_NO_BROWSER: "", OMG_BROWSER: path.join(bin, "missing-chromium") };
+      try {
+        expect(run({ home: fallbackHome, env: fallbackEnv }, ["status"]).code).toBe(0);
+        const fallback = run({ home: fallbackHome, env: fallbackEnv }, ["open", "--app", "--json"]);
+        expect(fallback.code).toBe(0);
+        const result = JSON.parse(fallback.stdout).result as { text: string; data: { opened: boolean; app: boolean; url: string } };
+        expect(result.data).toMatchObject({ opened: true, app: false, url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/login#/) });
+        expect(result.text).toMatch(/^No Chromium-based browser found for --app; opened http:\/\/127\.0\.0\.1:\d+ in the browser\.$/);
+        expect(result.text).not.toContain("#");
+        for (let wait = 0; !existsSync(fallbackTold) && wait < 50; wait++) pause(100);
+        expect(readFileSync(fallbackTold, "utf8").trim()).toBe(result.data.url);
+      } finally {
+        run({ home: fallbackHome }, ["stop", "--no-start"]);
+      }
+    }
+  }, 60_000);
+
   test("omg file makes, renames, deletes and brings back files inside the project only, and opens them in an editor", () => {
     // Its own engine, whose PATH has fake open, xdg-open, explorer, code and zed that write down what they were given.
     const filesHome = path.join(home, "files-home");
