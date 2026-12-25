@@ -3698,6 +3698,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(rendered).toContain('<a href="#docs/design.md" title="docs/design.md"><img src="/v1/files?');
     expect(rendered).not.toContain("<button");
 
+    // Chat Markdown maps h1–h2 to h3 and h3+ to h4; document mode (`levels`) keeps h1–h4 distinct.
+    const headings = "# One\n\n## Two\n\n### Three\n\n#### Four";
+    const chatHeadings = renderToStaticMarkup(createElement(Markdown, { text: headings }));
+    expect(chatHeadings).toContain("<h3>One</h3><h3>Two</h3><h4>Three</h4><h4>Four</h4>");
+    const docHeadings = renderToStaticMarkup(createElement(Markdown, { text: headings, levels: true }));
+    expect(docHeadings).toContain("<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4>");
+
     // Provider query parameter parsing.
     expect(parseProviderKind("?kind=video")).toBe("video");
     expect(parseProviderKind("?kind=3D")).toBe("3d");

@@ -57,6 +57,11 @@
   color: inherit;
 }
 
+:where(a) {
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2.5px;
+}
+
 /* With reduced motion asked for, every part of the app arrives in its end
    state: animations run once, at once, and transitions jump. Spinners keep
    moving, as they show the app is still working. A component that should still

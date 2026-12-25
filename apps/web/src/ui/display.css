@@ -287,6 +287,7 @@
   font-size: var(--text-md);
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .ui-empty-description {
@@ -295,6 +296,7 @@
   font-size: var(--text-md);
   line-height: 1.5;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .ui-empty-description > p {
@@ -743,6 +745,7 @@
   padding: 0 var(--space-3);
   overflow: hidden;
   border-bottom: 1px solid var(--color-border);
+  font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

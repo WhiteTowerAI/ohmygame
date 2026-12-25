@@ -266,6 +266,7 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
   overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .ui-dialog-description {
@@ -274,6 +275,7 @@ body:has(> .ui-backdrop-viewer) > .ui-popover {
   font-size: var(--text-md);
   line-height: 1.55;
   overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
 .ui-dialog-body {
