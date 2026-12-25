@@ -37,7 +37,10 @@ export function testEntries(events: EventLog): Entry[] {
       risk: "paid",
       scope: "global",
       positional: ["ms"],
-      input: Type.Object({ ms: Type.Integer({ minimum: 0, maximum: 60_000, description: "How long to take" }) }),
+      input: Type.Object({
+        ms: Type.Integer({ minimum: 0, maximum: 60_000, description: "How long to take" }),
+        prompt: Type.Optional(Type.Boolean({ description: "Mark progress updates as user-action prompts" })),
+      }),
       // A paid entry that can say what it runs on, as generations do; 0 ms is free, 404 names no model there is.
       async cost(input) {
         if (input.ms === 404) throw new EngineError("not_found", "No test model 404.");
@@ -47,7 +50,7 @@ export function testEntries(events: EventLog): Entry[] {
         const steps = 4;
         for (let step = 1; step <= steps; step++) {
           await sleep(input.ms / steps, undefined, { signal: context.signal });
-          context.progress(`Step ${step} of ${steps}`, step / steps);
+          context.progress(`Step ${step} of ${steps}`, input.prompt ? { fraction: step / steps, prompt: true } : step / steps);
         }
         return { text: `Done after ${input.ms} ms`, data: { ms: input.ms } };
       },

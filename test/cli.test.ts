@@ -14,7 +14,7 @@ import { TAR } from "../packages/engine/src/core/process.ts";
 import { packageName } from "../packages/engine/src/update/module.ts";
 import { ENDPOINT_FILE, type Catalog, type Endpoint, type PluginEventData } from "../packages/protocol/src/index.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
-import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, PIXEL, programFile, writeProgram } from "./fakes.ts";
+import { FAKE_USER, fakeAuth, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, PIXEL, programFile, writeProgram } from "./fakes.ts";
 import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
@@ -470,13 +470,15 @@ describe("with the engine", () => {
     expect(omg("test", "publish", "Moon", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Published") });
   });
 
-  test("github login prints the device prompt before waiting for the user to finish", async () => {
+  test("github login, account login, multi-step prompts, and job wait stream prompt progress live", async () => {
     const other = mkdtempSync(path.join(home, "login-"));
     const answers: Record<string, unknown>[] = [{ error: "authorization_pending" }];
     const github = await startFakeGitHub("Octo", answers, 0.1);
+    const auth = await fakeAuth();
+    const cloud = await fakeCloud();
     const env = { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin, OMG_KEYCHAIN: "file" };
     try {
-      // Only approve the sign-in once the CLI has shown both the code and the address.
+      // 1. Foreground `github login`: approve only after seeing the live prompt on stderr.
       const prompt = "Enter ABCD-1234 at https://github.com/login/device";
       const result = await runAsync({ home: other, env }, ["github", "login", "--wait", "5"], (text) => {
         if (text.includes(prompt)) answers[0] = { access_token: "gho_valid" };
@@ -484,6 +486,7 @@ describe("with the engine", () => {
       expect(result).toEqual({ code: 0, stdout: "Signed in to GitHub as Octo.", stderr: prompt });
       expect(github.requests.filter((request) => request === "POST /login/device/code")).toHaveLength(1);
 
+      // 2. Timeout prints job id + next command without repeating the streamed prompt, and `job wait` completes it.
       run({ home: other, env }, ["github", "logout"]);
       answers[0] = { error: "authorization_pending" };
       const pending = await runAsync({ home: other, env }, ["github", "login", "--wait", "2"]);
@@ -493,8 +496,51 @@ describe("with the engine", () => {
       expect(pending.stderr).toBe(`${prompt}\nnext: omg job wait ${id}`);
       answers[0] = { access_token: "gho_valid" };
       expect((await runAsync({ home: other, env }, ["job", "wait", id, "--wait", "5"])).code).toBe(0);
+
+      // 3. Starting with `--wait 0` and following via `omg job wait` also streams the active prompt live.
+      run({ home: other, env }, ["github", "logout"]);
+      answers[0] = { error: "authorization_pending" };
+      const detached = run({ home: other, env }, ["github", "login", "--wait", "0"]);
+      expect(detached.code).toBe(0);
+      const detachedId = /Running as job (\S+)/.exec(detached.stdout)![1]!;
+      const resumed = await runAsync({ home: other, env }, ["job", "wait", detachedId, "--wait", "5"], (text) => {
+        if (text.includes(prompt)) answers[0] = { access_token: "gho_valid" };
+      });
+      expect(resumed).toEqual({ code: 0, stdout: "Signed in to GitHub as Octo.", stderr: prompt });
+
+      // 4. Foreground `account login github --no-browser` streams the browser URL live and completes on callback.
+      run({ home: other, env }, ["config", "set", "auth.url", auth.url]);
+      run({ home: other, env }, ["config", "set", "auth.key", "fake-key"]);
+      run({ home: other, env }, ["config", "set", "cloud.url", cloud.url]);
+      let visited = false;
+      const accountLogin = await runAsync({ home: other, env }, ["account", "login", "github", "--no-browser", "--wait", "5"], (text) => {
+        if (visited) return;
+        const match = /https?:\/\/\S+/.exec(text);
+        if (!match) return;
+        visited = true;
+        void fetch(match[0]).catch(() => {});
+      });
+      expect(accountLogin.code).toBe(0);
+      expect(accountLogin.stdout).toContain(FAKE_USER.email);
+      expect(accountLogin.stderr).toContain("Open this address on this computer to sign in:");
+
+      // 5. Multi-step prompt progress streams every prompt line in order while routine non-prompt progress and --json keep stderr empty.
+      const multi = await runAsync({ home: other, env }, ["test", "slow", "200", "--prompt", "--wait", "5"]);
+      expect(multi).toEqual({
+        code: 0,
+        stdout: "Done after 200 ms",
+        stderr: "Step 1 of 4\nStep 2 of 4\nStep 3 of 4\nStep 4 of 4",
+      });
+      const quiet = await runAsync({ home: other, env }, ["test", "slow", "100", "--wait", "5"]);
+      expect(quiet).toEqual({ code: 0, stdout: "Done after 100 ms", stderr: "" });
+      const asJson = await runAsync({ home: other, env }, ["test", "slow", "100", "--prompt", "--wait", "5", "--json"]);
+      expect(asJson.code).toBe(0);
+      expect(asJson.stderr).toBe("");
+      expect(JSON.parse(asJson.stdout)).toMatchObject({ ok: true, result: { text: "Done after 100 ms" } });
     } finally {
       run({ home: other, env }, ["stop", "--no-start"]);
+      await cloud.close();
+      await auth.close();
       await github.close();
     }
   }, 60_000);

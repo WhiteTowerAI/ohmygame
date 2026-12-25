@@ -1375,7 +1375,7 @@ export function providersModule(options: ProvidersModuleOptions = {}): EngineMod
           const started = await auth.start({ providerId: found.id, piProviderId: found.pi, method: chosen });
           const snapshot = input.background
             ? started
-            : await auth.wait(started.operationId, { signal: context.signal, onProgress: (message) => context.progress(message) });
+            : await auth.wait(started.operationId, { signal: context.signal, onProgress: (message) => context.progress(message, { prompt: true }) });
           const last = snapshot.events.at(-1);
           if (!input.background && last?.type === "error") {
             throw new EngineError("failed", last.error);

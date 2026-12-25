@@ -116,6 +116,13 @@ export interface ErrorBody {
 
 export type JobStatus = "running" | "succeeded" | "failed" | "cancelled";
 
+export interface JobProgress {
+  message?: string;
+  fraction?: number;
+  /** True when the message asks the user to act (such as entering a device code or opening a sign-in URL). */
+  prompt?: true;
+}
+
 export interface JobState {
   id: string;
   entry: string;
@@ -126,7 +133,7 @@ export interface JobState {
   subject?: string;
   startedAt: string;
   finishedAt?: string;
-  progress?: { message?: string; fraction?: number };
+  progress?: JobProgress;
   result?: CallResult;
   error?: ErrorBody;
 }
