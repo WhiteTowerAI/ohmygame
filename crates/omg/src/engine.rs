@@ -161,10 +161,10 @@ pub fn user_dir() -> Option<PathBuf> {
     env::var_os("HOME").or_else(|| env::var_os("USERPROFILE")).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
-/// Writes `text` to `temporary`, then renames it over `file`, on Windows waiting out a program that holds `file` open
+/// Writes `bytes` to `temporary`, then renames it over `file`, on Windows waiting out a program that holds `file` open
 /// (access denied, sharing or lock violation). `temporary` goes when either step fails.
-pub fn write_replacing(temporary: &Path, file: &Path, text: &str) -> std::io::Result<()> {
-    if let Err(cause) = fs::write(temporary, text) {
+pub fn write_replacing_bytes(temporary: &Path, file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Err(cause) = fs::write(temporary, bytes) {
         let _ = fs::remove_file(temporary);
         return Err(cause);
     }
@@ -184,6 +184,11 @@ pub fn write_replacing(temporary: &Path, file: &Path, text: &str) -> std::io::Re
     }
 }
 
+/// Writes `text` to `temporary`, then renames it over `file` (see `write_replacing_bytes`).
+pub fn write_replacing(temporary: &Path, file: &Path, text: &str) -> std::io::Result<()> {
+    write_replacing_bytes(temporary, file, text.as_bytes())
+}
+
 #[cfg(windows)]
 fn engine_working_dir(home: &Path) -> Option<PathBuf> {
     let real_home = real_path(home).ok()?;
@@ -197,14 +202,22 @@ fn engine_working_dir(home: &Path) -> Option<PathBuf> {
         .find(|dir| dir.canonicalize().is_ok_and(|real| !real.starts_with(&cmp_home)))
 }
 
-fn read_endpoint(home: &Path) -> Option<Endpoint> {
+/// Reads the engine endpoint file without probing `/v1/health`, for optimistic warm-path calls that fall back to `connect`/`reconnect` on failure.
+pub fn cached_endpoint(home: &Path) -> Option<Endpoint> {
     let text = fs::read_to_string(home.join(ENDPOINT_FILE)).ok()?;
     serde_json::from_str::<Endpoint>(&text).ok().filter(|endpoint| endpoint.protocol_version == PROTOCOL_VERSION)
 }
 
-pub fn healthy(endpoint: &Endpoint) -> bool {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_millis(800)).build();
+fn health_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(Duration::from_millis(800)).build()
+}
+
+fn healthy_with(agent: &ureq::Agent, endpoint: &Endpoint) -> bool {
     agent.get(&format!("{}/v1/health", endpoint.url)).call().map(|response| response.status() == 200).unwrap_or(false)
+}
+
+pub fn healthy(endpoint: &Endpoint) -> bool {
+    healthy_with(&health_agent(), endpoint)
 }
 
 /// The running engine's endpoint, starting the engine first when `start` is set.
@@ -213,10 +226,13 @@ pub fn connect(home: &Path, start: bool) -> Result<Endpoint, CliError> {
 }
 
 fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: impl FnMut() -> Result<Child, CliError>) -> Result<Endpoint, CliError> {
-    if let Some(endpoint) = read_endpoint(home) {
-        if healthy(&endpoint) {
+    let agent = health_agent();
+    let mut dead_endpoint: Option<(String, String)> = None;
+    if let Some(endpoint) = cached_endpoint(home) {
+        if healthy_with(&agent, &endpoint) {
             return Ok(endpoint);
         }
+        dead_endpoint = Some((endpoint.url, endpoint.token));
     }
     if !start {
         return Err(CliError::new(Exit::Unavailable, "The engine is not running.").next("omg status"));
@@ -226,21 +242,24 @@ fn connect_with(home: &Path, start: bool, timeout: Duration, mut start_engine: i
     if env::var_os("OMG_CHAT").is_some_and(|chat| !chat.is_empty()) {
         return Err(CliError::new(Exit::Unavailable, "OhMyGame can't be reached from this sandbox.").next("the ohmygame MCP tools in this chat"));
     }
+    let is_fresh = |endpoint: &Endpoint, dead: &Option<(String, String)>| {
+        dead.as_ref().is_none_or(|(url, token)| endpoint.url != *url || endpoint.token != *token)
+    };
     let log_path = home.join("run/engine.log");
     let mut log_offset = log_file_len(&log_path);
     let mut child = Some(start_engine()?);
     let mut respawns = 0u32;
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
-        if let Some(endpoint) = read_endpoint(home) {
-            if healthy(&endpoint) {
+        if let Some(endpoint) = cached_endpoint(home) {
+            if is_fresh(&endpoint, &dead_endpoint) && healthy_with(&agent, &endpoint) {
                 return Ok(endpoint);
             }
         }
         if let Some(active) = child.as_mut() {
             if let Ok(Some(status)) = active.try_wait() {
-                if let Some(endpoint) = read_endpoint(home) {
-                    if healthy(&endpoint) {
+                if let Some(endpoint) = cached_endpoint(home) {
+                    if is_fresh(&endpoint, &dead_endpoint) && healthy_with(&agent, &endpoint) {
                         return Ok(endpoint);
                     }
                 }
@@ -715,6 +734,40 @@ mod tests {
         assert_eq!(attempts, 2);
         assert_eq!(endpoint.url, format!("http://127.0.0.1:{port}"));
         let _ = cleaner.join();
+        let _ = server.join();
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn connect_skips_stale_dead_endpoint_until_fresh_endpoint_is_written() {
+        let home = temp_home("dead-endpoint-skip");
+        // Bind and immediately drop a listener to guarantee a closed loopback port for the stale endpoint.
+        let dead_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let endpoint_file = home.join(ENDPOINT_FILE);
+        let stale = format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"url":"http://127.0.0.1:{dead_port}","token":"stale","pid":1,"startedAt":"2026-01-01T00:00:00Z"}}"#);
+        fs::write(&endpoint_file, stale).unwrap();
+
+        let live_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_port = live_listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = live_listener.accept() {
+                let mut buf = [0u8; 512];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+
+        let writer_file = endpoint_file.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let fresh = format!(r#"{{"protocolVersion":{PROTOCOL_VERSION},"url":"http://127.0.0.1:{live_port}","token":"fresh","pid":2,"startedAt":"2026-01-01T00:00:01Z"}}"#);
+            fs::write(&writer_file, fresh).unwrap();
+        });
+
+        let endpoint = connect_with(&home, true, Duration::from_secs(5), || Ok(stay_alive_child())).expect("should connect to fresh endpoint");
+        assert_eq!(endpoint.url, format!("http://127.0.0.1:{live_port}"));
+        assert_eq!(endpoint.token, "fresh");
+        let _ = writer.join();
         let _ = server.join();
         let _ = fs::remove_dir_all(&home);
     }

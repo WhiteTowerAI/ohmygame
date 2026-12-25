@@ -6,8 +6,9 @@
 use crate::client::{Client, Reply};
 use crate::engine;
 use crate::output::display_path;
-use crate::protocol::{risk_note, Catalog, Entry};
+use crate::protocol::{risk_note, Catalog, Endpoint, Entry};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -35,6 +36,28 @@ Tools marked as costing money spend the person's credits: make each call count.
     )
 }
 
+struct IndexedCatalog {
+    catalog: Catalog,
+    /// Maps MCP tool name -> index in `catalog.entries` for O(1) dispatch without cloning `Catalog`.
+    by_tool: HashMap<String, usize>,
+}
+
+impl IndexedCatalog {
+    fn from_catalog(catalog: Catalog, all: bool) -> Self {
+        let mut by_tool = HashMap::with_capacity(catalog.entries.len());
+        for (index, entry) in catalog.entries.iter().enumerate() {
+            if !entry.command.is_empty() && (all || entry.for_agents()) {
+                by_tool.entry(tool_name(entry)).or_insert(index);
+            }
+        }
+        Self { catalog, by_tool }
+    }
+
+    fn get(&self, name: &str) -> Option<&Entry> {
+        self.by_tool.get(name).and_then(|&index| self.catalog.entries.get(index))
+    }
+}
+
 struct State {
     home: PathBuf,
     /// `omg mcp --all`: every command as a tool, also what only a person does.
@@ -42,18 +65,36 @@ struct State {
     /// Whether this MCP server runs for an agent inside an OhMyGame chat (`OMG_CHAT`).
     in_chat: bool,
     wait: Duration,
+    /// Shared keep-alive HTTP client reused across MCP tool calls.
+    agent: ureq::Agent,
+    /// Cached engine endpoint; refreshed lazily on `NotSent` / `401 unauthorized`.
+    endpoint: Mutex<Option<Endpoint>>,
     /// The name the client gave in `initialize`, sent with each call so Settings › MCP Server can list it.
     client: Mutex<Option<String>>,
-    catalog: Mutex<Option<Catalog>>,
+    catalog: Mutex<Option<Arc<IndexedCatalog>>>,
     /// The tool names last sent in `tools/list`, so `job_wait` can tell if a slow plugin install changed them.
     last_tools: Mutex<Option<Vec<String>>>,
+    /// Running plugin-mutating job IDs started in this session; `job_wait` refreshes the catalog only when one finishes.
+    plugin_jobs: Mutex<HashSet<String>>,
     out: Mutex<std::io::Stdout>,
 }
 
 pub fn serve(home: &Path, all: bool) -> i32 {
     let wait = crate::env_wait(WAIT);
     let in_chat = crate::client::chat_id().is_some();
-    let state = Arc::new(State { home: home.to_owned(), all, in_chat, wait, client: Mutex::new(None), catalog: Mutex::new(None), last_tools: Mutex::new(None), out: Mutex::new(std::io::stdout()) });
+    let state = Arc::new(State {
+        home: home.to_owned(),
+        all,
+        in_chat,
+        wait,
+        agent: Client::build_agent(wait),
+        endpoint: Mutex::new(None),
+        client: Mutex::new(None),
+        catalog: Mutex::new(None),
+        last_tools: Mutex::new(None),
+        plugin_jobs: Mutex::new(HashSet::new()),
+        out: Mutex::new(std::io::stdout()),
+    });
     let stdin = std::io::stdin();
     let mut workers = Vec::new();
     for line in stdin.lock().lines() {
@@ -108,13 +149,13 @@ fn handle(state: &State, message: &Value) {
         "tools/list" => tools(state).map(|tools| json!({ "tools": tools })),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
-            let (value, succeeded) = call(state, name, params.get("arguments").cloned().unwrap_or(json!({})));
-            if succeeded && matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable") {
+            let (value, outcome) = call(state, name, params.get("arguments").cloned().unwrap_or(json!({})));
+            if outcome.succeeded && is_plugin_mutation(name) {
                 *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                 tools_changed = true;
-            } else if succeeded && name == "job_wait" {
+            } else if outcome.refresh_catalog {
                 if let Ok(fresh) = catalog(state, true) {
-                    let now = tool_names(&fresh, state.all);
+                    let now = tool_names(&fresh.catalog, state.all);
                     let mut last = state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     if last.as_ref().is_some_and(|prev| prev != &now) {
                         *last = Some(now);
@@ -149,21 +190,38 @@ fn tool_names(catalog: &Catalog, all: bool) -> Vec<String> {
     catalog.commands().into_iter().filter(|entry| all || entry.for_agents()).map(tool_name).collect()
 }
 
-fn catalog(state: &State, refresh: bool) -> Result<Catalog, String> {
+fn is_plugin_mutation(name: &str) -> bool {
+    matches!(name, "plugin_add" | "plugin_remove" | "plugin_update" | "plugin_dev" | "plugin_enable")
+}
+
+struct CallOutcome {
+    succeeded: bool,
+    refresh_catalog: bool,
+}
+
+impl CallOutcome {
+    const FAILED: Self = Self { succeeded: false, refresh_catalog: false };
+}
+
+fn catalog(state: &State, refresh: bool) -> Result<Arc<IndexedCatalog>, String> {
     if !refresh {
-        if let Some(cached) = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone() {
-            return Ok(cached);
+        if let Some(cached) = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+            return Ok(Arc::clone(cached));
         }
     }
     // Fetch outside the mutex so slow engine startup/settle never blocks concurrent MCP requests or `ping`.
-    let fresh = crate::catalog_for(true, &state.home, |_| false).map_err(|error| error.message)?;
-    *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh.clone());
+    let fresh = Arc::new(IndexedCatalog::from_catalog(
+        crate::catalog_for(true, &state.home, |_| false).map_err(|error| error.message)?,
+        state.all,
+    ));
+    *state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&fresh));
     Ok(fresh)
 }
 
 fn tools(state: &State) -> Result<Vec<Value>, (i64, String)> {
-    let catalog = catalog(state, true).map_err(|message| (-32603, message))?;
-    *state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(tool_names(&catalog, state.all));
+    let indexed = catalog(state, true).map_err(|message| (-32603, message))?;
+    let catalog = &indexed.catalog;
+    *state.last_tools.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(tool_names(catalog, state.all));
     let mut tools: Vec<Value> = catalog
         .commands()
         .into_iter()
@@ -255,31 +313,85 @@ fn parse_job_ids(action: &str, arguments: &Value) -> Result<(Vec<String>, bool),
     Ok((vec![id.to_owned()], false))
 }
 
-fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
-    let named = || state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-    let connect = |start: bool| engine::connect(&state.home, start).map(|endpoint| Client::new(endpoint, state.wait).for_mcp_client(named())).map_err(|error| error.message);
+fn cached_or_connect(state: &State, start: bool) -> Result<Client, String> {
+    let named = state.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    let endpoint = {
+        let mut guard = state.endpoint.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(ep) = guard.clone() {
+            ep
+        } else if let Some(ep) = engine::cached_endpoint(&state.home) {
+            *guard = Some(ep.clone());
+            ep
+        } else {
+            drop(guard);
+            let ep = engine::connect(&state.home, start).map_err(|error| error.message)?;
+            *state.endpoint.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ep.clone());
+            ep
+        }
+    };
+    Ok(Client::with_agent(endpoint, state.agent.clone()).for_mcp_client(named))
+}
+
+fn refresh_endpoint(state: &State, start: bool) -> Result<Endpoint, String> {
+    let ep = engine::reconnect(&state.home, start).map_err(|error| error.message)?;
+    *state.endpoint.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ep.clone());
+    Ok(ep)
+}
+
+fn should_retry_reply(reply: &Reply, allow_lost: bool) -> bool {
+    match reply {
+        Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
+        Reply::NotSent(_) => true,
+        Reply::TooLarge(_) => false,
+        Reply::Lost(_) => allow_lost,
+        Reply::Answer(..) => false,
+    }
+}
+
+fn call(state: &State, name: &str, mut arguments: Value) -> (Value, CallOutcome) {
     if let Some(action) = name.strip_prefix("job_") {
         if !matches!(action, "wait" | "get" | "cancel") {
-            return (failure(&format!("Unknown tool {name}"), None), false);
+            return (failure(&format!("Unknown tool {name}"), None), CallOutcome::FAILED);
         }
         let (ids, batch) = match parse_job_ids(action, &arguments) {
             Ok(parsed) => parsed,
-            Err(message) => return (failure(&message, None), false),
+            Err(message) => return (failure(&message, None), CallOutcome::FAILED),
         };
-        let client = match connect(false) {
+        let mut client = match cached_or_connect(state, false) {
             Ok(client) => client,
-            Err(message) => return (failure(&format!("{message} Jobs end when the engine stops."), None), false),
+            Err(message) => return (failure(&format!("{message} Jobs end when the engine stops."), None), CallOutcome::FAILED),
         };
-        if !batch {
-            let id = &ids[0];
-            let reply = match action {
-                "wait" => client.job(id, state.wait),
+        let mut retried = false;
+        let mut send_job = |id: &str, wait: Duration| -> Result<Reply, String> {
+            let run = |client: &Client| match action {
+                "wait" => client.job(id, wait),
                 "get" => client.job(id, Duration::ZERO),
                 "cancel" => client.cancel(id),
                 _ => unreachable!(),
             };
+            let mut reply = run(&client);
+            if !retried && should_retry_reply(&reply, false) {
+                retried = true;
+                let ep = refresh_endpoint(state, false)?;
+                client.set_endpoint(ep);
+                reply = run(&client);
+            }
+            Ok(reply)
+        };
+        if !batch {
+            let id = &ids[0];
+            let reply = match send_job(id, state.wait) {
+                Ok(reply) => reply,
+                Err(message) => return (failure(&format!("{message} Jobs end when the engine stops."), None), CallOutcome::FAILED),
+            };
             let succeeded = matches!(&reply, Reply::Answer(_, body) if body.get("result").is_some());
-            return (answer(reply, "read", state), succeeded);
+            let still_running = matches!(&reply, Reply::Answer(_, body) if body.get("job").is_some());
+            let was_plugin = if !still_running {
+                state.plugin_jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id)
+            } else {
+                false
+            };
+            return (answer(reply, "read", state), CallOutcome { succeeded, refresh_catalog: succeeded && action == "wait" && was_plugin });
         }
         // Several jobs share one wait deadline, matching `omg job wait <id> <id>...`.
         let deadline = Instant::now() + state.wait;
@@ -288,9 +400,13 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         let mut retry_ids = Vec::new();
         let mut any_unconfirmed = false;
         let mut any_succeeded = false;
+        let mut any_plugin_finished = false;
         let mut all_failed = true;
         for id in &ids {
-            let reply = client.job(id, deadline.saturating_duration_since(Instant::now()));
+            let reply = match send_job(id, deadline.saturating_duration_since(Instant::now())) {
+                Ok(reply) => reply,
+                Err(message) => return (failure(&format!("{message} Jobs end when the engine stops."), None), CallOutcome::FAILED),
+            };
             match reply {
                 Reply::Answer(_, body) if body.get("job").is_some() => {
                     all_failed = false;
@@ -309,6 +425,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
                     structured.push(json!({ "id": id, "status": "unknown", "error": text }));
                 }
                 reply => {
+                    let was_plugin = state.plugin_jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(id);
                     let item = answer(reply, "read", state);
                     let is_error = item["isError"].as_bool().unwrap_or(false);
                     let text = item["content"][0]["text"].as_str().unwrap_or("").to_owned();
@@ -317,6 +434,7 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
                         structured.push(json!({ "id": id, "status": "error", "error": text }));
                     } else {
                         any_succeeded = true;
+                        any_plugin_finished |= was_plugin;
                         all_failed = false;
                         sections.push(format!("{id}: {text}"));
                         let mut entry = json!({ "id": id, "status": "done", "text": text });
@@ -339,40 +457,43 @@ fn call(state: &State, name: &str, mut arguments: Value) -> (Value, bool) {
         if all_failed {
             value["isError"] = json!(true);
         }
-        return (value, any_succeeded);
+        return (value, CallOutcome { succeeded: any_succeeded, refresh_catalog: any_succeeded && action == "wait" && any_plugin_finished });
     }
-    let find = |catalog: &Catalog| catalog.commands().into_iter().find(|entry| tool_name(entry) == name && (state.all || entry.for_agents())).cloned();
-    let entry = match catalog(state, false).ok().and_then(|catalog| find(&catalog)).or_else(|| catalog(state, true).ok().and_then(|catalog| find(&catalog))) {
-        Some(entry) => entry,
-        None => return (failure(&format!("Unknown tool {name}"), None), false),
+    let lookup = |refresh: bool| -> Option<(String, String, bool)> {
+        let indexed = catalog(state, refresh).ok()?;
+        let entry = indexed.get(name)?;
+        Some((entry.name.clone(), entry.risk.clone(), entry.previews()))
     };
-    let yes = entry.previews() && arguments.get("yes").and_then(Value::as_bool).unwrap_or(false);
+    let Some((entry_name, entry_risk, entry_previews)) = lookup(false).or_else(|| lookup(true)) else {
+        return (failure(&format!("Unknown tool {name}"), None), CallOutcome::FAILED);
+    };
+    let yes = entry_previews && arguments.get("yes").and_then(Value::as_bool).unwrap_or(false);
     if let Some(object) = arguments.as_object_mut() {
-        if entry.previews() {
+        if entry_previews {
             object.remove("yes");
         }
     }
-    let mut client = match connect(true) {
+    let mut client = match cached_or_connect(state, true) {
         Ok(client) => client,
-        Err(message) => return (failure(&message, None), false),
+        Err(message) => return (failure(&message, None), CallOutcome::FAILED),
     };
-    let mut reply = client.call(&entry.name, &arguments, yes, state.wait);
-    let retry = match &reply {
-        Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
-        Reply::NotSent(_) => true,
-        Reply::TooLarge(_) => false,
-        Reply::Lost(_) => entry.risk == "read",
-        Reply::Answer(..) => false,
-    };
-    if retry {
-        match engine::reconnect(&state.home, true) {
+    let mut reply = client.call(&entry_name, &arguments, yes, state.wait);
+    if should_retry_reply(&reply, entry_risk == "read") {
+        match refresh_endpoint(state, true) {
             Ok(endpoint) => client.set_endpoint(endpoint),
-            Err(error) => return (failure(&error.message, None), false),
+            Err(message) => return (failure(&message, None), CallOutcome::FAILED),
         }
-        reply = client.call(&entry.name, &arguments, yes, state.wait);
+        reply = client.call(&entry_name, &arguments, yes, state.wait);
+    }
+    if is_plugin_mutation(name) {
+        if let Reply::Answer(_, body) = &reply {
+            if let Some(job_id) = body.get("job").and_then(|job| job["id"].as_str()) {
+                state.plugin_jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(job_id.to_owned());
+            }
+        }
     }
     let succeeded = matches!(&reply, Reply::Answer(_, body) if body.get("result").is_some());
-    (answer(reply, &entry.risk, state), succeeded)
+    (answer(reply, &entry_risk, state), CallOutcome { succeeded, refresh_catalog: false })
 }
 
 fn answer(reply: Reply, risk: &str, state: &State) -> Value {
@@ -454,9 +575,9 @@ fn next_step(next: &str, state: &State) -> String {
         return "check the tool's input schema".to_owned();
     }
     let words: Vec<&str> = command.split_whitespace().take_while(|word| !word.starts_with('-') && !word.starts_with('<')).collect();
-    let catalog = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-    match catalog.and_then(|catalog| catalog.entries.into_iter().find(|entry| entry.command.iter().map(String::as_str).eq(words.iter().copied()))) {
-        Some(entry) if state.all || entry.for_agents() => format!("call the {} tool", tool_name(&entry)),
+    let indexed = state.catalog.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    match indexed.as_ref().and_then(|indexed| indexed.catalog.entries.iter().find(|entry| entry.command.iter().map(String::as_str).eq(words.iter().copied()))) {
+        Some(entry) if state.all || entry.for_agents() => format!("call the {} tool", tool_name(entry)),
         Some(_) => format!("ask the person to run `{next}`"),
         None => format!("run `{next}` in a terminal"),
     }
@@ -487,41 +608,38 @@ mod tests {
         assert!(parse_job_ids("get", &json!({ "job_ids": ["j-9"] })).is_err());
     }
 
-    #[test]
-    fn confirm_answer_keeps_structured_content_and_chat_hint() {
-        let state = |in_chat: bool| State {
+    fn test_state(in_chat: bool) -> State {
+        State {
             home: PathBuf::from("/tmp"),
             all: false,
             in_chat,
             wait: WAIT,
+            agent: Client::build_agent(WAIT),
+            endpoint: Mutex::new(None),
             client: Mutex::new(None),
             catalog: Mutex::new(None),
             last_tools: Mutex::new(None),
+            plugin_jobs: Mutex::new(HashSet::new()),
             out: Mutex::new(std::io::stdout()),
-        };
+        }
+    }
+
+    #[test]
+    fn confirm_answer_keeps_structured_content_and_chat_hint() {
         let reply = || Reply::Answer(428, json!({ "ok": false, "confirm": { "text": "Shares game.", "data": { "files": [{ "path": "index.html", "bytes": 12 }] } } }));
 
-        let outside = answer(reply(), "public", &state(false));
+        let outside = answer(reply(), "public", &test_state(false));
         assert!(outside["content"][0]["text"].as_str().unwrap().contains("Show this to the person; call again with yes: true to do it."));
         assert_eq!(outside["structuredContent"], json!({ "files": [{ "path": "index.html", "bytes": 12 }] }));
 
-        let inside = answer(reply(), "public", &state(true));
+        let inside = answer(reply(), "public", &test_state(true));
         assert!(inside["content"][0]["text"].as_str().unwrap().contains("Call again with yes: true when ready to execute"));
         assert_eq!(inside["structuredContent"], json!({ "files": [{ "path": "index.html", "bytes": 12 }] }));
     }
 
     #[test]
     fn validation_error_issues_are_not_duplicated_and_too_large_returns_clean_error() {
-        let state = State {
-            home: PathBuf::from("/tmp"),
-            all: false,
-            in_chat: true,
-            wait: WAIT,
-            client: Mutex::new(None),
-            catalog: Mutex::new(None),
-            last_tools: Mutex::new(None),
-            out: Mutex::new(std::io::stdout()),
-        };
+        let state = test_state(true);
         let reply = Reply::Answer(
             400,
             json!({
@@ -546,5 +664,25 @@ mod tests {
         let oversized_paid = answer(Reply::TooLarge("response exceeded 64 MiB limit".into()), "paid", &state);
         assert_eq!(oversized_paid["isError"], true);
         assert!(oversized_paid["content"][0]["text"].as_str().unwrap().contains("check with the jobs tool before calling it again"));
+    }
+
+    #[test]
+    fn indexed_catalog_looks_up_tools_in_o1_and_respects_all_flag() {
+        let catalog: Catalog = serde_json::from_value(json!({
+            "protocolVersion": crate::protocol::PROTOCOL_VERSION,
+            "engineVersion": "0.1.0",
+            "entries": [
+                { "name": "gen_image", "command": ["gen", "image"], "summary": "Generate image", "risk": "paid", "scope": "project", "input": { "type": "object" }, "agents": true },
+                { "name": "engine_stop", "command": ["stop"], "summary": "Stop", "risk": "write", "scope": "global", "input": { "type": "object" }, "agents": false }
+            ]
+        }))
+        .unwrap();
+        let agents_only = IndexedCatalog::from_catalog(catalog.clone(), false);
+        assert_eq!(agents_only.get("gen_image").map(|e| e.name.as_str()), Some("gen_image"));
+        assert!(agents_only.get("stop").is_none());
+
+        let all_tools = IndexedCatalog::from_catalog(catalog, true);
+        assert_eq!(all_tools.get("gen_image").map(|e| e.name.as_str()), Some("gen_image"));
+        assert_eq!(all_tools.get("stop").map(|e| e.name.as_str()), Some("engine_stop"));
     }
 }

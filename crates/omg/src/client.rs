@@ -36,12 +36,19 @@ pub enum Reply {
 }
 
 impl Client {
-    pub fn new(endpoint: Endpoint, wait: Duration) -> Self {
-        let agent = ureq::AgentBuilder::new()
+    pub fn build_agent(wait: Duration) -> ureq::Agent {
+        ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(3))
             // The engine holds a call for up to `wait`; leave room for the answer.
             .timeout_read(wait + Duration::from_secs(30))
-            .build();
+            .build()
+    }
+
+    pub fn new(endpoint: Endpoint, wait: Duration) -> Self {
+        Self::with_agent(endpoint, Self::build_agent(wait))
+    }
+
+    pub fn with_agent(endpoint: Endpoint, agent: ureq::Agent) -> Self {
         Client { endpoint, agent, mcp_client: None, cwd: std::env::current_dir().ok() }
     }
 
@@ -75,7 +82,7 @@ impl Client {
         }
     }
 
-    fn send(&self, request: ureq::Request, body: Option<&str>) -> Reply {
+    fn send_raw(&self, request: ureq::Request, body: Option<&str>) -> Result<(u16, Vec<u8>), Reply> {
         let result = match body {
             Some(body) => request.send_string(body),
             None => request.call(),
@@ -85,28 +92,35 @@ impl Client {
             Err(ureq::Error::Status(_, response)) => response,
             Err(ureq::Error::Transport(transport)) => {
                 let message = transport.to_string();
-                return match transport.kind() {
+                return Err(match transport.kind() {
                     ureq::ErrorKind::ConnectionFailed | ureq::ErrorKind::Dns | ureq::ErrorKind::InvalidUrl => Reply::NotSent(message),
                     _ => Reply::Lost(message),
-                };
+                });
             }
         };
         let status = response.status();
         if let Some(length) = response.header("content-length").and_then(|value| value.parse::<u64>().ok()) {
             if length > MAX_RESPONSE_BYTES {
-                return Reply::TooLarge(format!("engine response was {length} bytes (limit {} MiB)", MAX_RESPONSE_BYTES / (1024 * 1024)));
+                return Err(Reply::TooLarge(format!("engine response was {length} bytes (limit {} MiB)", MAX_RESPONSE_BYTES / (1024 * 1024))));
             }
         }
         let mut bytes = Vec::new();
         match response.into_reader().take(MAX_RESPONSE_BYTES + 1).read_to_end(&mut bytes) {
             Ok(_) if (bytes.len() as u64) > MAX_RESPONSE_BYTES => {
-                Reply::TooLarge(format!("engine response exceeded {} MiB", MAX_RESPONSE_BYTES / (1024 * 1024)))
+                Err(Reply::TooLarge(format!("engine response exceeded {} MiB", MAX_RESPONSE_BYTES / (1024 * 1024))))
             }
-            Ok(_) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(_) => Ok((status, bytes)),
+            Err(cause) => Err(Reply::Lost(cause.to_string())),
+        }
+    }
+
+    fn send(&self, request: ureq::Request, body: Option<&str>) -> Reply {
+        match self.send_raw(request, body) {
+            Ok((status, bytes)) => match serde_json::from_slice::<Value>(&bytes) {
                 Ok(value) => Reply::Answer(status, value),
                 Err(cause) => Reply::Lost(format!("unreadable answer: {cause}")),
             },
-            Err(cause) => Reply::Lost(cause.to_string()),
+            Err(reply) => reply,
         }
     }
 
@@ -127,12 +141,25 @@ impl Client {
         self.send(self.request("POST", &format!("/v1/jobs/{}/cancel", percent_encode(id))), Some("{}"))
     }
 
-    /// The catalog; with `settle`, after the engine finishes loading entries (at most that long).
-    pub fn catalog(&self, settle: Duration) -> Result<Value, CliError> {
-        match self.send(self.request("GET", &format!("/v1/catalog?settle={}", settle.as_millis())), None) {
-            Reply::Answer(200, value) => Ok(value),
-            Reply::Answer(_, value) => Err(CliError::new(Exit::Unavailable, value["error"]["message"].as_str().unwrap_or("Could not read the catalog").to_owned())),
-            Reply::NotSent(message) | Reply::TooLarge(message) | Reply::Lost(message) => Err(CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))),
+    /// Raw catalog response (`(status, bytes)` or transport reply); with `settle`, waits for the engine to finish loading entries.
+    pub fn catalog_raw(&self, settle: Duration) -> Result<(u16, Vec<u8>), Reply> {
+        self.send_raw(self.request("GET", &format!("/v1/catalog?settle={}", settle.as_millis())), None)
+    }
+
+    /// Formats a failed catalog response as a `CliError`.
+    pub fn catalog_error(reply: Result<(u16, Vec<u8>), Reply>) -> CliError {
+        match reply {
+            Ok((_, bytes)) => {
+                let message = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .and_then(|value| value["error"]["message"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "Could not read the catalog".to_owned());
+                CliError::new(Exit::Unavailable, message)
+            }
+            Err(Reply::NotSent(message) | Reply::TooLarge(message) | Reply::Lost(message)) => {
+                CliError::new(Exit::Unavailable, format!("Could not reach the engine: {message}"))
+            }
+            Err(Reply::Answer(_, value)) => CliError::new(Exit::Unavailable, value["error"]["message"].as_str().unwrap_or("Could not read the catalog").to_owned()),
         }
     }
 }

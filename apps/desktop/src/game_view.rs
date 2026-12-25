@@ -497,10 +497,13 @@ pub async fn game_capture(webview: Webview) -> Result<Response, String> {
     {
         let (send, receive) = std::sync::mpsc::channel();
         view.with_webview(move |platform| mac::snapshot(platform.inner(), send)).map_err(|cause| cause.to_string())?;
-        let jpeg = tauri::async_runtime::spawn_blocking(move || receive.recv_timeout(std::time::Duration::from_secs(2)))
-            .await
-            .map_err(|cause| cause.to_string())?
-            .map_err(|_| "The game's view gave no picture.".to_owned())?;
+        // Receive the retained CGImageRef and perform JPEG encoding off the main UI thread inside an autorelease pool.
+        let jpeg = tauri::async_runtime::spawn_blocking(move || {
+            let image = receive.recv_timeout(std::time::Duration::from_secs(2)).ok()??;
+            mac::encode_jpeg(image)
+        })
+        .await
+        .map_err(|cause| cause.to_string())?;
         jpeg.map(Response::new).ok_or_else(|| "The game's view gave no picture.".to_owned())
     }
     #[cfg(not(target_os = "macos"))]
@@ -518,10 +521,30 @@ mod mac {
     use std::sync::Mutex;
 
     use block2::RcBlock;
-    use objc2::rc::Retained;
+    use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
     use objc2::{class, msg_send, sel, MainThreadMarker};
     use objc2_web_kit::WKWebViewConfiguration;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGImageRetain(image: *mut c_void) -> *mut c_void;
+        fn CGImageRelease(image: *mut c_void);
+    }
+
+    /// Retained immutable `CGImageRef` safely transferable to a blocking worker thread for JPEG encoding.
+    pub struct OwnedCgImage(*mut c_void);
+
+    // SAFETY: `CGImageRef` is immutable and thread-safe across CoreGraphics / AppKit bitmap encoding.
+    unsafe impl Send for OwnedCgImage {}
+
+    impl Drop for OwnedCgImage {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CGImageRelease(self.0) };
+            }
+        }
+    }
 
     /// Every key pressed in the app passes here first; Escape, while a game fills the window (and is not holding
     /// Pointer Lock), ends fullscreen instead.
@@ -648,13 +671,13 @@ mod mac {
         });
     }
 
-    /// A JPEG of the WKWebView at `view`, sent once WebKit has drawn it (`None` when it couldn't).
-    pub fn snapshot(view: *mut c_void, send: Sender<Option<Vec<u8>>>) {
+    /// Captures a retained `CGImageRef` of the WKWebView on the main thread so JPEG compression runs off-thread without TIFF round-trips.
+    pub fn snapshot(view: *mut c_void, send: Sender<Option<OwnedCgImage>>) {
         let send = Mutex::new(Some(send));
         let done = RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
-            let jpeg = unsafe { jpeg(image) };
+            let owned = unsafe { retain_cg_image(image) };
             if let Some(send) = send.lock().ok().and_then(|mut send| send.take()) {
-                let _ = send.send(jpeg);
+                let _ = send.send(owned);
             }
         });
         unsafe {
@@ -663,29 +686,49 @@ mod mac {
         }
     }
 
-    unsafe fn jpeg(image: *mut AnyObject) -> Option<Vec<u8>> {
+    unsafe fn retain_cg_image(image: *mut AnyObject) -> Option<OwnedCgImage> {
         if image.is_null() {
             return None;
         }
-        let tiff: *mut AnyObject = msg_send![image, TIFFRepresentation];
-        if tiff.is_null() {
+        let cg: *mut c_void = msg_send![
+            image,
+            CGImageForProposedRect: std::ptr::null_mut::<c_void>(),
+            context: std::ptr::null_mut::<c_void>(),
+            hints: std::ptr::null_mut::<c_void>()
+        ];
+        if cg.is_null() {
             return None;
         }
-        let representation: *mut AnyObject = msg_send![class!(NSBitmapImageRep), imageRepWithData: tiff];
-        if representation.is_null() {
-            return None;
-        }
-        let quality: *mut AnyObject = msg_send![class!(NSNumber), numberWithDouble: 0.85f64];
-        let key: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"NSImageCompressionFactor".as_ptr()];
-        let properties: *mut AnyObject = msg_send![class!(NSDictionary), dictionaryWithObject: quality, forKey: key];
-        // NSBitmapImageFileTypeJPEG
-        let data: *mut AnyObject = msg_send![representation, representationUsingType: 3usize, properties: properties];
-        if data.is_null() {
-            return None;
-        }
-        let length: usize = msg_send![data, length];
-        let bytes: *const u8 = msg_send![data, bytes];
-        (!bytes.is_null()).then(|| std::slice::from_raw_parts(bytes, length).to_vec())
+        let retained = CGImageRetain(cg);
+        (!retained.is_null()).then_some(OwnedCgImage(retained))
+    }
+
+    /// Encodes a retained `CGImageRef` to JPEG inside a dedicated autorelease pool on a background thread.
+    pub fn encode_jpeg(cg: OwnedCgImage) -> Option<Vec<u8>> {
+        autoreleasepool(|_| unsafe {
+            let alloc: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
+            if alloc.is_null() {
+                return None;
+            }
+            let representation: *mut AnyObject = msg_send![alloc, initWithCGImage: cg.0];
+            if representation.is_null() {
+                return None;
+            }
+            let quality: *mut AnyObject = msg_send![class!(NSNumber), numberWithDouble: 0.85f64];
+            let key: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"NSImageCompressionFactor".as_ptr()];
+            let properties: *mut AnyObject = msg_send![class!(NSDictionary), dictionaryWithObject: quality, forKey: key];
+            // NSBitmapImageFileTypeJPEG
+            let data: *mut AnyObject = msg_send![representation, representationUsingType: 3usize, properties: properties];
+            let result = if data.is_null() {
+                None
+            } else {
+                let length: usize = msg_send![data, length];
+                let bytes: *const u8 = msg_send![data, bytes];
+                (!bytes.is_null()).then(|| std::slice::from_raw_parts(bytes, length).to_vec())
+            };
+            let _: () = msg_send![representation, release];
+            result
+        })
     }
 
     extern "C" {

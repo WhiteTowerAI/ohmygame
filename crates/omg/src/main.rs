@@ -154,14 +154,37 @@ fn dispatch(out: &Output, globals: &Globals, rest: Vec<String>) -> Result<Exit, 
     }
 }
 
-/// Fetches the live catalog JSON from the engine and updates the on-disk cache.
-fn fetch_catalog(start: bool, home: &Path) -> Result<Value, CliError> {
-    let endpoint = engine::connect(home, start)?;
+/// Fetches the live catalog raw JSON bytes from the engine and updates the on-disk cache without re-serializing.
+fn fetch_catalog_bytes(start: bool, home: &Path) -> Result<Vec<u8>, CliError> {
     // The first run may still be loading commands, e.g. plugins'.
     let settle = Duration::from_secs(90);
-    let value = Client::new(endpoint, settle).catalog(settle)?;
-    let _ = write_cache(home, &value);
-    Ok(value)
+    let mut optimistic = false;
+    let endpoint = match engine::cached_endpoint(home) {
+        Some(endpoint) => {
+            optimistic = true;
+            endpoint
+        }
+        None => engine::connect(home, start)?,
+    };
+    let mut client = Client::new(endpoint, settle);
+    let mut reply = client.catalog_raw(settle);
+    let should_retry = optimistic
+        && match &reply {
+            Err(Reply::NotSent(_)) => true,
+            Ok((401, bytes)) => serde_json::from_slice::<Value>(bytes).ok().is_some_and(|body| body["error"]["code"] == "unauthorized"),
+            _ => false,
+        };
+    if should_retry {
+        client.set_endpoint(engine::reconnect(home, start)?);
+        reply = client.catalog_raw(settle);
+    }
+    match reply {
+        Ok((200, bytes)) => {
+            let _ = write_cache_bytes(home, &bytes);
+            Ok(bytes)
+        }
+        other => Err(Client::catalog_error(other)),
+    }
 }
 
 /// The catalog, refreshed from the engine when the cached one lacks what we need.
@@ -171,8 +194,8 @@ fn catalog_for(start: bool, home: &Path, has: impl Fn(&Catalog) -> bool) -> Resu
             return Ok(cached);
         }
     }
-    let value = fetch_catalog(start, home)?;
-    serde_json::from_value(value).map_err(|cause| CliError::new(Exit::Unavailable, format!("Unreadable catalog: {cause}")))
+    let bytes = fetch_catalog_bytes(start, home)?;
+    serde_json::from_slice(&bytes).map_err(|cause| CliError::new(Exit::Unavailable, format!("Unreadable catalog: {cause}")))
 }
 
 fn load_cached(home: &Path) -> Option<Catalog> {
@@ -180,10 +203,10 @@ fn load_cached(home: &Path) -> Option<Catalog> {
     serde_json::from_str::<Catalog>(&text).ok().filter(|catalog| catalog.protocol_version == PROTOCOL_VERSION && catalog.engine_version == VERSION)
 }
 
-fn write_cache(home: &Path, value: &Value) -> std::io::Result<()> {
+fn write_cache_bytes(home: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let file = home.join(CATALOG_FILE);
     let temporary = home.join(format!("{CATALOG_FILE}.{}.tmp", std::process::id()));
-    engine::write_replacing(&temporary, &file, &value.to_string())
+    engine::write_replacing_bytes(&temporary, &file, bytes)
 }
 
 enum Match<'a> {
@@ -264,7 +287,12 @@ fn run_entry(out: &Output, globals: &Globals, home: &Path, entry: &Entry, rest: 
         return Ok(Exit::Ok);
     }
     let input = args::parse(entry, rest, &args::RealSource)?;
-    let endpoint = engine::connect(home, !globals.no_start)?;
+    // Optimistically call the cached endpoint directly (skipping a pre-flight GET /v1/health round-trip on the warm path)
+    // and fall back to engine::reconnect (which probes/starts the engine) if the connection is refused or unauthorized.
+    let endpoint = match engine::cached_endpoint(home) {
+        Some(endpoint) => endpoint,
+        None => engine::connect(home, !globals.no_start)?,
+    };
     let mut client = Client::new(endpoint, globals.wait);
     // Windows won't rename a folder a program works in, this one included; the call still names it to the engine.
     if cfg!(windows) && entry.name == "project_rename" {
@@ -331,17 +359,37 @@ fn job(out: &Output, globals: &Globals, home: &Path, rest: &[String]) -> Result<
         [action, ids @ ..] if !ids.is_empty() && ["wait", "get", "cancel"].contains(&action.as_str()) => (action.as_str(), ids),
         _ => return Err(usage()),
     };
-    let endpoint = engine::connect(home, false).map_err(|error| CliError { message: format!("{} Jobs end when the engine stops.", error.message), ..error })?;
-    let client = Client::new(endpoint, globals.wait);
+    let unavailable = |error: CliError| CliError { message: format!("{} Jobs end when the engine stops.", error.message), ..error };
+    let mut optimistic = false;
+    let endpoint = match engine::cached_endpoint(home) {
+        Some(endpoint) => {
+            optimistic = true;
+            endpoint
+        }
+        None => engine::connect(home, false).map_err(unavailable)?,
+    };
+    let mut client = Client::new(endpoint, globals.wait);
     // Several jobs share one wait: they run side by side, so waiting for each in turn costs the longest.
     let deadline = Instant::now() + globals.wait;
     let mut exits = Vec::new();
     for id in ids {
-        let reply = match action {
+        let send_job = |client: &Client| match action {
             "wait" => client.job(id, deadline.saturating_duration_since(Instant::now())),
             "get" => client.job(id, Duration::ZERO),
             _ => client.cancel(id),
         };
+        let mut reply = send_job(&client);
+        let should_retry = optimistic
+            && match &reply {
+                Reply::NotSent(_) => true,
+                Reply::Answer(401, body) => body["error"]["code"] == "unauthorized",
+                _ => false,
+            };
+        if should_retry {
+            client.set_endpoint(engine::connect(home, false).map_err(unavailable)?);
+            reply = send_job(&client);
+        }
+        optimistic = false;
         exits.push(answer(out, reply, "read")?);
     }
     // A failure says the most, then a job still running.
@@ -380,7 +428,14 @@ fn schema(out: &Output, globals: &Globals, home: &Path, words: &[String]) -> Res
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .filter(|value| value["protocolVersion"].as_u64() == Some(PROTOCOL_VERSION) && value["engineVersion"].as_str() == Some(VERSION));
-    let entry = resolve_schema(cached, || fetch_catalog(!globals.no_start, home), words)?;
+    let entry = resolve_schema(
+        cached,
+        || {
+            let bytes = fetch_catalog_bytes(!globals.no_start, home)?;
+            serde_json::from_slice(&bytes).map_err(|cause| CliError::new(Exit::Unavailable, format!("Unreadable catalog: {cause}")))
+        },
+        words,
+    )?;
     out.data(&serde_json::to_string_pretty(&entry).unwrap_or_default());
     Ok(Exit::Ok)
 }

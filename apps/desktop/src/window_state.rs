@@ -4,7 +4,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use tauri::window::Color;
 use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Theme, WebviewWindow};
@@ -316,62 +316,123 @@ pub fn record_window_bounds(window: &WebviewWindow, last: &mut Option<WindowBoun
     }
 }
 
-/// Reads the saved `omg.appearance` choice from `<home>/ui.json`, if any.
-pub fn parse_saved_appearance(raw: &str) -> Option<Theme> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    match value["values"]["omg.appearance"].as_str() {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UiStartupPrefs {
+    pub appearance: Option<Theme>,
+    pub app_icon: u8,
+    pub chinese: Option<bool>,
+}
+
+/// Parses `omg.appearance`, `omg.appIcon`, and `omg.language` from `<home>/ui.json` in a single pass.
+pub fn parse_ui_prefs(raw: &str) -> UiStartupPrefs {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return UiStartupPrefs::default();
+    };
+    let values = &value["values"];
+    let appearance = match values["omg.appearance"].as_str() {
         Some("light") => Some(Theme::Light),
         Some("dark") => Some(Theme::Dark),
         _ => None,
-    }
-}
-
-/// Reads the saved `omg.appIcon` choice from `<home>/ui.json` (`1` for `"blue"`, `0` for classic `"black"`).
-pub fn parse_saved_app_icon(raw: &str) -> u8 {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
-        return 0;
     };
-    if value["values"]["omg.appIcon"].as_str() == Some("blue") { 1 } else { 0 }
-}
-
-/// Reads the saved `omg.language` choice from `<home>/ui.json` (`Some(true)` for Chinese, `Some(false)` for English, `None` for system).
-pub fn parse_saved_chinese(raw: &str) -> Option<bool> {
-    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
-    match value["values"]["omg.language"].as_str() {
+    let app_icon = if values["omg.appIcon"].as_str() == Some("blue") { 1 } else { 0 };
+    let chinese = match values["omg.language"].as_str() {
         Some("zh-CN") => Some(true),
         Some("en") => Some(false),
         _ => None,
+    };
+    UiStartupPrefs { appearance, app_icon, chinese }
+}
+
+struct CachedUiPrefs {
+    path: PathBuf,
+    stamp: Option<(u64, Option<SystemTime>)>,
+    prefs: UiStartupPrefs,
+}
+
+static UI_PREFS_CACHE: Mutex<Option<CachedUiPrefs>> = Mutex::new(None);
+
+/// Reads `<home>/ui.json` once and caches the parsed startup preferences keyed by `(path, len, mtime)`.
+pub fn ui_prefs() -> UiStartupPrefs {
+    let Some(path) = omg_home().map(|home| home.join("ui.json")) else {
+        return UiStartupPrefs::default();
+    };
+    let stamp = fs::metadata(&path).ok().map(|meta| (meta.len(), meta.modified().ok()));
+    if let Ok(guard) = UI_PREFS_CACHE.lock() {
+        if let Some(cached) = guard.as_ref() {
+            if cached.path == path && cached.stamp == stamp {
+                return cached.prefs;
+            }
+        }
     }
+    let prefs = if stamp.is_some() {
+        fs::read_to_string(&path).ok().map_or_else(UiStartupPrefs::default, |raw| parse_ui_prefs(&raw))
+    } else {
+        UiStartupPrefs::default()
+    };
+    if let Ok(mut guard) = UI_PREFS_CACHE.lock() {
+        *guard = Some(CachedUiPrefs { path, stamp, prefs });
+    }
+    prefs
 }
 
 /// Saved UI language override from `<home>/ui.json`, if the user chose one instead of following the system.
 pub fn saved_chinese() -> Option<bool> {
-    omg_home()
-        .and_then(|home| fs::read_to_string(home.join("ui.json")).ok())
-        .and_then(|raw| parse_saved_chinese(&raw))
+    ui_prefs().chinese
 }
 
 /// Startup app icon kind (`0` = black, `1` = blue) from `<home>/ui.json`.
 pub fn initial_app_icon() -> u8 {
-    omg_home()
-        .and_then(|home| fs::read_to_string(home.join("ui.json")).ok())
-        .map_or(0, |raw| parse_saved_app_icon(&raw))
+    ui_prefs().app_icon
 }
 
 fn system_prefers_dark() -> bool {
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("defaults")
-            .args(["read", "-g", "AppleInterfaceStyle"])
-            .output()
-            .is_ok_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).trim().eq_ignore_ascii_case("dark"))
+        use objc2::rc::autoreleasepool;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use std::ffi::{c_char, CStr};
+        autoreleasepool(|_| unsafe {
+            let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+            if defaults.is_null() {
+                return false;
+            }
+            let key: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: c"AppleInterfaceStyle".as_ptr()];
+            let value: *mut AnyObject = msg_send![defaults, stringForKey: key];
+            if value.is_null() {
+                return false;
+            }
+            let utf8: *const c_char = msg_send![value, UTF8String];
+            !utf8.is_null() && CStr::from_ptr(utf8).to_str().is_ok_and(|style| style.eq_ignore_ascii_case("dark"))
+        })
     }
     #[cfg(windows)]
     {
-        crate::quiet("reg")
-            .args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "/v", "AppsUseLightTheme"])
-            .output()
-            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("0x0"))
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn RegGetValueW(
+                hkey: isize,
+                sub_key: *const u16,
+                value: *const u16,
+                flags: u32,
+                out_type: *mut u32,
+                data: *mut u32,
+                data_len: *mut u32,
+            ) -> i32;
+        }
+        const HKEY_CURRENT_USER: isize = 0x8000_0001_u32 as i32 as isize;
+        const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+        let wide = |text: &str| std::ffi::OsStr::new(text).encode_wide().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let sub_key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        let value = wide("AppsUseLightTheme");
+        let mut dword: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: `sub_key` and `value` are NUL-terminated UTF-16 buffers valid for the call, and `dword`/`size` match RRF_RT_REG_DWORD.
+        let status = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, sub_key.as_ptr(), value.as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), &mut dword, &mut size)
+        };
+        status == 0 && dword == 0
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
@@ -382,9 +443,7 @@ fn system_prefers_dark() -> bool {
 /// Returns `(explicit_window_theme, background_color)` matching `--gray-0` (`#141414` dark, `#f2f2f2` light)
 /// so the window never flashes the wrong background color before the web UI paints.
 pub fn initial_appearance() -> (Option<Theme>, Color) {
-    let explicit = omg_home()
-        .and_then(|home| fs::read_to_string(home.join("ui.json")).ok())
-        .and_then(|raw| parse_saved_appearance(&raw));
+    let explicit = ui_prefs().appearance;
     let dark = match explicit {
         Some(Theme::Dark) => true,
         Some(Theme::Light) => false,
@@ -441,19 +500,24 @@ mod tests {
         assert_eq!(load_bounds_from(&path), Some(saved));
         let _ = fs::remove_file(&path);
 
-        assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{"omg.appearance":"light"}}"#), Some(Theme::Light));
-        assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{"omg.appearance":"dark"}}"#), Some(Theme::Dark));
-        assert_eq!(parse_saved_appearance(r#"{"version":1,"values":{}}"#), None);
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{"omg.appearance":"light"}}"#).appearance, Some(Theme::Light));
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{"omg.appearance":"dark"}}"#).appearance, Some(Theme::Dark));
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{}}"#).appearance, None);
 
-        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{"omg.appIcon":"blue"}}"#), 1);
-        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{"omg.appIcon":"black"}}"#), 0);
-        assert_eq!(parse_saved_app_icon(r#"{"version":1,"values":{}}"#), 0);
-        assert_eq!(parse_saved_app_icon("not json"), 0);
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{"omg.appIcon":"blue"}}"#).app_icon, 1);
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{"omg.appIcon":"black"}}"#).app_icon, 0);
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{}}"#).app_icon, 0);
+        assert_eq!(parse_ui_prefs("not json").app_icon, 0);
 
-        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"zh-CN"}}"#), Some(true));
-        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"en"}}"#), Some(false));
-        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{"omg.language":"system"}}"#), None);
-        assert_eq!(parse_saved_chinese(r#"{"version":1,"values":{}}"#), None);
-        assert_eq!(parse_saved_chinese("not json"), None);
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{"omg.language":"zh-CN"}}"#).chinese, Some(true));
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{"omg.language":"en"}}"#).chinese, Some(false));
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{"omg.language":"system"}}"#).chinese, None);
+        assert_eq!(parse_ui_prefs(r#"{"version":1,"values":{}}"#).chinese, None);
+        assert_eq!(parse_ui_prefs("not json").chinese, None);
+
+        assert_eq!(
+            parse_ui_prefs(r#"{"version":1,"values":{"omg.appearance":"dark","omg.appIcon":"blue","omg.language":"zh-CN"}}"#),
+            UiStartupPrefs { appearance: Some(Theme::Dark), app_icon: 1, chinese: Some(true) }
+        );
     }
 }

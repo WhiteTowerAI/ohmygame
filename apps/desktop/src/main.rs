@@ -461,6 +461,11 @@ impl StartupError {
 fn sign_in_address() -> Result<Url, StartupError> {
     #[cfg(target_os = "macos")]
     mac_install::check_engine()?;
+    sign_in_address_unchecked()
+}
+
+/// Fetches a one-time sign-in URL without re-running bundle conflict checks (used for additional windows once checked).
+fn sign_in_address_unchecked() -> Result<Url, StartupError> {
     let data = run_omg(&["open", "--no-browser"]).map_err(StartupError::other)?;
     let mut url: Url = data["url"].as_str().and_then(|url| url.parse().ok()).ok_or_else(|| StartupError::other("The engine gave no address."))?;
     if let Some(dev) = std::env::var("OMG_DESKTOP_DEV_URL").ok().filter(|value| !value.is_empty()) {
@@ -782,7 +787,7 @@ fn ensure_engine_locked(app: &AppHandle, stop_first: bool, reload: Option<(Strin
                 for (index, label) in labels.into_iter().enumerate() {
                     let target = if index == 0 {
                         new_url.clone()
-                    } else if let Ok(extra) = sign_in_address() {
+                    } else if let Ok(extra) = sign_in_address_unchecked() {
                         extra
                     } else {
                         new_url.clone()

@@ -120,7 +120,17 @@ pub fn check_engine() -> Result<(), super::StartupError> {
     let Some(cli) = bundled_cli() else {
         return Ok(());
     };
-    let status = super::run_omg(&["status"]).map_err(super::StartupError::other)?;
+    // Fast cold-start path: when neither endpoint nor lock file exists, no other engine can be running,
+    // so let the upcoming `omg open --no-browser` start this bundle's engine in a single CLI invocation.
+    if let Some(home) = super::window_state::omg_home() {
+        if !home.join("run/endpoint.json").is_file() && !home.join("run/engine.lock").exists() {
+            return Ok(());
+        }
+    }
+    // Probe without auto-starting so a stale lock/endpoint never triggers an extra spawn before `omg open`.
+    let Ok(status) = super::run_omg(&["status", "--no-start"]) else {
+        return Ok(());
+    };
     let resources = cli
         .parent()
         .and_then(|macos| macos.parent())
