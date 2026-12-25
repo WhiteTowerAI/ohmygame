@@ -37,7 +37,6 @@ const DEFAULT_SIZES: Record<string, string> = {
   "3:4": "896x1152",
 };
 
-const DEFAULT_ASPECT_RATIOS = ["1:1", "3:2", "2:3"] as const;
 const IMAGE_TIMEOUT_MS = 5 * 60_000;
 const VIDEO_POLL_MS = 2_000;
 const VIDEO_TIMEOUT_MS = 10 * 60_000;
@@ -158,6 +157,50 @@ function attachRelayFailure(
   throw error;
 }
 
+// The same conditions validate paid calls and project each model's settings for Canvas and agents.
+// A false property schema forbids that input independently of every other unsupported option.
+function modelRule(id: string, properties: Record<string, unknown>, required?: string[]) {
+  return {
+    if: { properties: { model: { const: id } } },
+    // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema conditional
+    then: { properties, ...(required ? { required } : {}) },
+  };
+}
+
+function choices(values?: (string | number)[]) {
+  return values?.length ? { enum: values } : false;
+}
+
+function visualOptions(models: readonly RelayModel[], media: "image" | "video") {
+  const limits = models.map(({ id, capabilities, modalities }) => ({
+    id,
+    ratios: capabilities.aspect_ratios ?? [],
+    resolutions: capabilities.resolutions ?? [],
+    durations: media === "video" ? (capabilities.durations ?? []) : [],
+    refs: capabilities.max_reference_images ?? (modalities.input.includes("image") ? (media === "image" ? 8 : 4) : 0),
+  }));
+  const ratios = [...new Set(limits.flatMap((limit) => limit.ratios))];
+  const resolutions = [...new Set(limits.flatMap((limit) => limit.resolutions))];
+  const durations = [...new Set(limits.flatMap((limit) => limit.durations))].sort((a, b) => a - b);
+  const maxItems = Math.max(...limits.map((limit) => limit.refs));
+  return {
+    properties: {
+      ...(ratios.length ? { aspectRatio: Type.Optional(Type.String({ enum: ratios, description: "Width to height" })) } : {}),
+      ...(resolutions.length ? { resolution: Type.Optional(Type.String({ enum: resolutions, description: "Output resolution" })) } : {}),
+      ...(durations.length ? { seconds: Type.Optional(Type.Number({ enum: durations })) } : {}),
+      ...(maxItems ? {
+        images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems, description: "Reference pictures in the project" })),
+      } : {}),
+    },
+    allOf: limits.map((limit) => modelRule(limit.id, {
+      aspectRatio: choices(limit.ratios),
+      resolution: choices(limit.resolutions),
+      seconds: choices(limit.durations),
+      images: limit.refs ? { maxItems: limit.refs } : false,
+    })),
+  };
+}
+
 function imageEntry(
   home: string,
   accountState: AccountState | undefined,
@@ -166,66 +209,7 @@ function imageEntry(
   findModel: (id: string) => RelayModel | undefined,
 ): Entry {
   const byId = new Map(models.map((model) => [model.id, model]));
-  const allAspectRatios = [...new Set(models.flatMap((model) => model.capabilities.aspect_ratios ?? [...DEFAULT_ASPECT_RATIOS]))];
-  const allResolutions = [...new Set(models.flatMap((model) => model.capabilities.resolutions ?? []))];
-  const maxRef = Math.max(0, ...models.map((model) => model.capabilities.max_reference_images ?? 8));
-
-  const perModelBranches = models.map((model) => {
-    const ratios = model.capabilities.aspect_ratios ?? [...DEFAULT_ASPECT_RATIOS];
-    const resolutions = model.capabilities.resolutions;
-    const refs = model.capabilities.max_reference_images ?? 8;
-    const thenProps: Record<string, unknown> = {
-      aspectRatio: { enum: ratios },
-      ...(resolutions?.length ? { resolution: { enum: resolutions } } : {}),
-      ...(refs > 0 ? { images: { maxItems: refs } } : {}),
-    };
-    const forbidden = [
-      ...(resolutions?.length ? [] : ["resolution"]),
-      ...(refs === 0 ? ["images"] : []),
-    ];
-    return {
-      if: { properties: { model: { const: model.id } } },
-      // oxlint-disable-next-line unicorn/no-thenable -- JSON Schema conditional keyword, not a Promise
-      then: {
-        properties: thenProps,
-        ...(forbidden.length ? { not: { required: forbidden } } : {}),
-      },
-    };
-  });
-
-  const baseSchema = Type.Object({
-    prompt: Type.String({ minLength: 1, description: "What to draw" }),
-    model: Type.Union(
-      models.map((model) => Type.Literal(model.id, { title: model.name || model.id })),
-      { default: models[0]!.id, description: "The relay's image model" },
-    ),
-    aspectRatio: Type.Optional(
-      Type.Union(
-        allAspectRatios.map((ratio) => Type.Literal(ratio)),
-        { description: "Width to height" },
-      ),
-    ),
-    ...(allResolutions.length
-      ? {
-          resolution: Type.Optional(
-            Type.Union(
-              allResolutions.map((res) => Type.Literal(res)),
-              { description: "Output resolution" },
-            ),
-          ),
-        }
-      : {}),
-    ...(maxRef > 0
-      ? {
-          images: Type.Optional(
-            Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: maxRef, description: "Reference pictures in the project" }),
-          ),
-        }
-      : {}),
-  });
-
-  const schema = perModelBranches.length > 1 ? { ...baseSchema, allOf: perModelBranches } : baseSchema;
-
+  const options = visualOptions(models, "image");
   return defineEntry({
     name: "ohmygame_image",
     command: ["ohmygame", "image"],
@@ -236,28 +220,35 @@ function imageEntry(
     scope: "project",
     provides: "image",
     positional: ["prompt"],
-    input: schema as typeof baseSchema,
+    input: Type.Object({
+      prompt: Type.String({ minLength: 1, description: "What to draw" }),
+      model: Type.Union(
+        models.map((model) => Type.Literal(model.id, { title: model.name || model.id })),
+        { default: models[0]!.id, description: "The relay's image model" },
+      ),
+      ...options.properties,
+    }, { additionalProperties: false, allOf: options.allOf }),
     async cost(input) {
-      const modelId = (input.model as string | undefined) ?? models[0]!.id;
+      const modelId = input.model ?? models[0]!.id;
       const spec = findModel(modelId) ?? byId.get(modelId);
       return { model: modelId, free: spec?.billing_type === "free_daily_credits" };
     },
     async run(input, context) {
       const cwd = context.cwd ?? process.cwd();
       const root = await projectRoot(cwd);
-      const model = (input.model as string | undefined) ?? models[0]!.id;
+      const model = input.model ?? models[0]!.id;
       assertLiveRoutable(model, findModel);
       const given = await readReferencePictures(input.images as string[] | undefined, cwd, root);
       const ratio = input.aspectRatio as string | undefined;
       const size = ratio ? (DEFAULT_SIZES[ratio] ?? ratio) : undefined;
-      const resolution = (input as { resolution?: string }).resolution;
+      const resolution = input.resolution;
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(IMAGE_TIMEOUT_MS)]);
       context.progress(`${model} is drawing`);
       let response: Response;
       if (given.length) {
         const form = new FormData();
         form.set("model", model);
-        form.set("prompt", input.prompt as string);
+        form.set("prompt", input.prompt);
         if (size) form.set("size", size);
         if (resolution) form.set("quality", resolution);
         for (const picture of given) {
@@ -316,10 +307,7 @@ function videoEntry(
   findModel: (id: string) => RelayModel | undefined,
 ): Entry {
   const byId = new Map(models.map((model) => [model.id, model]));
-  const aspectRatios = [...new Set(models.flatMap((model) => model.capabilities.aspect_ratios ?? ["16:9", "9:16", "1:1"]))];
-  const resolutions = [...new Set(models.flatMap((model) => model.capabilities.resolutions ?? ["720p", "1080p"]))];
-  const durations = [...new Set(models.flatMap((model) => model.capabilities.durations ?? [4, 8]))].sort((a, b) => a - b);
-
+  const options = visualOptions(models, "video");
   return defineEntry({
     name: "ohmygame_video",
     command: ["ohmygame", "video"],
@@ -335,15 +323,12 @@ function videoEntry(
         models.map((model) => Type.Literal(model.id, { title: model.name || model.id })),
         { default: models[0]!.id, description: "The relay's video model" },
       ),
-      aspectRatio: Type.Optional(Type.Union(aspectRatios.map((ratio) => Type.Literal(ratio)))),
-      resolution: Type.Optional(Type.Union(resolutions.map((res) => Type.Literal(res)))),
-      seconds: Type.Optional(Type.Union(durations.map((sec) => Type.Literal(sec)))),
+      ...options.properties,
       replaceSubmission: Type.Optional(Type.String({
         minLength: 1,
         description: "Replace this unconfirmed submission only after verifying that Relay did not accept it. A new request may incur a charge.",
       })),
-      images: Type.Optional(Type.Array(Type.String({ minLength: 1 }), { minItems: 1, maxItems: 4 })),
-    }),
+    }, { additionalProperties: false, allOf: options.allOf }),
     async cost(input) {
       const modelId = input.model ?? models[0]!.id;
       const spec = findModel(modelId) ?? byId.get(modelId);
@@ -354,7 +339,7 @@ function videoEntry(
       const root = await projectRoot(cwd);
       const model = input.model ?? models[0]!.id;
       assertLiveRoutable(model, findModel);
-      const given = await readReferencePictures(input.images, cwd, root);
+      const given = await readReferencePictures(input.images as string[] | undefined, cwd, root);
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(VIDEO_TIMEOUT_MS)]);
 
       const scopeCloud = cloud.cloudUrl() ?? "";
@@ -564,6 +549,19 @@ function videoEntry(
   });
 }
 
+function audioFormat(bytes: Buffer, contentType: string | null): string | undefined {
+  const mime = contentType?.split(";")[0]?.trim().toLowerCase();
+  if (mime === "audio/wav" || mime === "audio/x-wav" || mime === "audio/wave") {
+    if (bytes.length > 44 && bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WAVE"
+      && bytes.readUInt32LE(4) + 8 === bytes.length) return "wav";
+  } else if (mime === "audio/mpeg" || mime === "audio/mp3") {
+    if (bytes.length > 10 && (bytes.toString("latin1", 0, 3) === "ID3" || (bytes[0] === 0xff && (bytes[1]! & 0xe6) === 0xe2))) return "mp3";
+  } else if (mime === "audio/ogg" && bytes.length > 27 && bytes.toString("latin1", 0, 4) === "OggS" && bytes[4] === 0 && bytes[26]! > 0) {
+    return "ogg";
+  }
+  return undefined;
+}
+
 function audioEntry(
   home: string,
   accountState: AccountState | undefined,
@@ -572,6 +570,8 @@ function audioEntry(
   findModel: (id: string) => RelayModel | undefined,
 ): Entry {
   const byId = new Map(models.map((model) => [model.id, model]));
+  const formats = [...new Set(models.flatMap((model) => model.capabilities.formats ?? []))];
+  const voices = [...new Set(models.flatMap((model) => model.capabilities.voices ?? []))];
   return defineEntry({
     name: "ohmygame_audio",
     command: ["ohmygame", "audio"],
@@ -587,7 +587,14 @@ function audioEntry(
         models.map((model) => Type.Literal(model.id, { title: model.name || model.id })),
         { default: models[0]!.id, description: "The relay's audio model" },
       ),
-      voice: Type.Optional(Type.String({ minLength: 1, description: "Optional voice preset" })),
+      ...(formats.length ? { format: Type.Optional(Type.String({ enum: formats, description: "Audio format" })) } : {}),
+      ...(voices.length ? { voice: Type.Optional(Type.String({ enum: voices, description: "Voice preset" })) } : {}),
+    }, {
+      additionalProperties: false,
+      allOf: models.map(({ id, capabilities }) => modelRule(id, {
+        format: capabilities.formats?.length ? { enum: capabilities.formats, default: capabilities.formats[0] } : false,
+        voice: choices(capabilities.voices),
+      }, capabilities.voice_required ? ["voice"] : undefined)),
     }),
     async cost(input) {
       const modelId = input.model ?? models[0]!.id;
@@ -599,6 +606,7 @@ function audioEntry(
       const root = await projectRoot(cwd);
       const model = input.model ?? models[0]!.id;
       assertLiveRoutable(model, findModel);
+      const format = input.format ?? byId.get(model)?.capabilities.formats?.[0];
       const signal = AbortSignal.any([context.signal, AbortSignal.timeout(AUDIO_TIMEOUT_MS)]);
       context.progress(`${model} is generating audio`);
       const response = await gateway.relay(
@@ -606,7 +614,7 @@ function audioEntry(
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model, input: input.prompt, ...(input.voice ? { voice: input.voice } : {}) }),
+          body: JSON.stringify({ model, input: input.prompt, voice: input.voice, response_format: format }),
         },
         signal,
       );
@@ -616,8 +624,10 @@ function audioEntry(
       }
       const raw = await readResponseBytes(response, MAX_MEDIA_BYTES, "The audio OhMyGame's relay sent");
       const bytes = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-      const contentType = response.headers.get("content-type") ?? "";
-      const ext = contentType.includes("wav") ? "wav" : contentType.includes("ogg") ? "ogg" : "mp3";
+      const ext = audioFormat(bytes, response.headers.get("content-type"));
+      if (!ext || (format && format !== ext)) {
+        throw new EngineError("failed", "OhMyGame's relay sent invalid audio or an unexpected audio format.");
+      }
       const file = await saveGeneratedMediaFile(root, "audio", ext, bytes);
       return { text: `Generated audio with ${model}, on your OhMyGame subscription:`, data: { model }, files: [file] };
     },

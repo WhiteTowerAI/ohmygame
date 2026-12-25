@@ -22,6 +22,7 @@ import {
   relayError,
 } from "../packages/engine/src/gateway/module.ts";
 import { canvasModule, chatModule, generateModule, projectModule, providersModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
+import { entryModels } from "../packages/engine/src/generate/module.ts";
 import { OHMYGAME_PROVIDER, piProvider } from "../packages/engine/src/providers/custom.ts";
 import { piHasKey } from "../packages/engine/src/providers/module.ts";
 import { getPiBuiltinModelIndex } from "../packages/engine/src/providers/pi-runtime.ts";
@@ -29,7 +30,7 @@ import { piWireApiForModel, projectModelsForAgent, projectPiProvider, resolveRel
 import { readStoredRelayCatalog } from "../packages/engine/src/relay-catalog/store.ts";
 import { claudeDriver } from "../packages/engine/src/chat/claude.ts";
 import { codexDriver } from "../packages/engine/src/chat/codex.ts";
-import { fakeCloud, FAKE_USER, linkIfAllowed, RELAY_MODELS, VOXA_MODEL, type FakeCloud } from "./fakes.ts";
+import { AUDIO_MODEL, fakeCloud, FAKE_USER, linkIfAllowed, RELAY_MODELS, VOXA_MODEL, WAV, type FakeCloud } from "./fakes.ts";
 
 let home: string;
 let engine: RunningEngine | undefined;
@@ -606,6 +607,122 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     await settled("ohmygame_image", false);
     expect(engine!.catalog.get("ohmygame_image")).toBeUndefined();
   }, 30_000);
+
+  test("audio options survive storage and refresh, and only the selected route can spend quota", async () => {
+    cloud.relay.models = [
+      AUDIO_MODEL,
+      { ...AUDIO_MODEL, id: "speak", capabilities: { formats: ["mp3", "wav"], voices: ["Pat", "Sam"], voice_required: true } },
+      { ...AUDIO_MODEL, id: "default", capabilities: {} },
+      { ...AUDIO_MODEL, id: "output-only", endpoints: [] },
+      { ...AUDIO_MODEL, id: "unusable-format", capabilities: { formats: ["unknown"] } },
+      { ...AUDIO_MODEL, id: "filtered", endpoints: ["openai"], modalities: { input: ["text"], output: [] }, routable: false },
+      { ...AUDIO_MODEL, id: "wrong-endpoint", endpoints: ["tts"] },
+      { ...AUDIO_MODEL, id: "missing-voices", capabilities: { voices: [], voice_required: true } },
+      { ...AUDIO_MODEL, id: "excluded", entitled: false },
+    ];
+    signIn();
+    await start();
+    await settled("ohmygame_audio", true);
+    const root = game();
+    const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
+    const models = () => entryModels(engine!.catalog, "audio").filter((item) => item.entry === "ohmygame_audio");
+    expect((await inGame.run("gateway_status", {})).data).toMatchObject({
+      agents: { pi: [], claude: [], codex: [] },
+      media: { audio: ["seed-audio", "speak", "default"] },
+    });
+    expect(models().map((model) => model.name)).toEqual(["ohmygame/seed-audio", "ohmygame/speak", "ohmygame/default"]);
+    expect(models()[0]?.settings).toEqual({ format: expect.objectContaining({ enum: ["wav"], default: "wav" }) });
+    expect(models()[1]?.settings).toMatchObject({ format: { enum: ["mp3", "wav"], default: "mp3" }, voice: { enum: ["Pat", "Sam"] } });
+    expect(models()[2]?.settings).toEqual({});
+    expect(readStoredRelayCatalog(home)?.models[0]).toMatchObject({ capabilities: AUDIO_MODEL.capabilities, pricing: AUDIO_MODEL.pricing });
+    const generate = (model: string, options: object) => inGame.run("gen_audio", { prompt: "hello", model: `ohmygame/${model}`, options }, { yes: true });
+    for (const [model, options] of [
+      ["seed-audio", { format: "mp3" }], ["seed-audio", { voice: "Pat" }], ["seed-audio", { seconds: 2 }],
+      ["speak", {}], ["speak", { voice: "pat" }], ["default", { format: "wav" }],
+    ] as const) await expect(generate(model, options)).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    await expect(inGame.run("gen_audio", { prompt: "hello", model: "ohmygame/seed-audio", seconds: 4 }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    const calls = () => cloud.relay.seen.filter((request) => request.path === "/audio/speech").map((request) => request.body);
+    expect(calls()).toEqual([]);
+
+    await inGame.run("canvas_edit", { edits: [{
+      op: "add", type: "audio", id: "voice", data: { prompt: "Hello!", model: { provider: "ohmygame", id: "speak" }, params: { voice: "Pat", format: "wav" } },
+    }] });
+    expect((await inGame.run("canvas_gen", { nodes: ["voice"] }, { yes: true })).text).toContain(".wav");
+    await generate("seed-audio", {});
+    await generate("default", {});
+    expect(calls()).toEqual([
+      { model: "speak", input: "Hello!", voice: "Pat", response_format: "wav" },
+      { model: "seed-audio", input: "hello", response_format: "wav" },
+      { model: "default", input: "hello" },
+    ]);
+
+    cloud.relay.catalogRevision = "sha256:audio-v2";
+    cloud.relay.models = [{ ...AUDIO_MODEL, capabilities: { voices: ["Tom"], formats: ["ogg", "wav"] } }];
+    await relayCatalogFor(home)!.refresh({ force: true });
+    expect(models()).toHaveLength(1);
+    expect(models()[0]?.settings).toMatchObject({ format: { enum: ["ogg", "wav"], default: "ogg" }, voice: { enum: ["Tom"] } });
+    await expect(generate("seed-audio", {})).rejects.toMatchObject({ body: { code: "failed", message: expect.stringContaining("unexpected audio format") } });
+    expect(calls().at(-1)).toEqual({ model: "seed-audio", input: "hello", response_format: "ogg" });
+    cloud.relay.broke = true;
+    await expect(generate("seed-audio", { voice: "Tom" })).rejects.toMatchObject({
+      body: { reason: "insufficient_user_quota", provider: { model: "seed-audio", httpStatus: 402 } },
+    });
+  });
+
+  test("audio requires matching content type, file header and requested format before saving", async () => {
+    cloud.relay.models = [{ ...AUDIO_MODEL, capabilities: { formats: ["wav", "ogg", "mp3"] } }];
+    signIn();
+    await start();
+    await settled("ohmygame_audio", true);
+    const root = game();
+    const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: root });
+    const make = (format: string) => inGame.run("ohmygame_audio", { prompt: "a bell", model: "seed-audio", format }, { yes: true });
+    for (const [type, bytes] of [
+      ["application/json", Buffer.from('{"error":"bad"}')], ["audio/wav", Buffer.alloc(0)], ["audio/wav", PNG], ["audio/wav", WAV.subarray(0, -1)], ["audio/mpeg", WAV],
+    ] as const) {
+      cloud.relay.audio = { type, bytes };
+      await expect(make("wav")).rejects.toMatchObject({ body: { code: "failed", message: expect.stringContaining("invalid audio") } });
+    }
+    expect(existsSync(path.join(root, ".ohmygame", "media", "ohmygame"))).toBe(false);
+    // Short silent clips in each supported container.
+    for (const [format, type, bytes] of [
+      ["wav", "audio/x-wav; rate=8000", WAV],
+      ["mp3", "audio/mpeg", Buffer.from("/+MYxAAAAANIAAAAAExBTUUzLjEwMFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MYxDsAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV/+MYxHYAAANIAAAAAFVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV", "base64")],
+      ["ogg", "audio/ogg", Buffer.from("T2dnUwACAAAAAAAAAAAAAAAAAAAAAGS5xGoBE09wdXNIZWFkAQE4AUAfAAAAAABPZ2dTAAAAAAAAAAAAAAAAAAABAAAASZW+VAEuT3B1c1RhZ3MGAAAAZmZtcGVnAQAAABQAAABlbmNvZGVyPUxhdmMgbGlib3B1c09nZ1MABBgDAAAAAAAAAAAAAAIAAABrQFDsAQcIC+Y7I6tg", "base64")],
+    ] as const) {
+      cloud.relay.audio = { type, bytes };
+      const file = (await make(format)).files![0]!;
+      expect(path.extname(file)).toBe(`.${format}`);
+      expect(readFileSync(file)).toEqual(bytes);
+    }
+  });
+
+  test("image and video settings reject another model's options, including each unsupported input on its own", async () => {
+    const image = RELAY_MODELS[2]!;
+    const video = { ...image, modalities: { input: ["text", "image"], output: ["video"] }, endpoints: ["openai-video"] };
+    cloud.relay.models = [
+      { ...image, id: "small", capabilities: { aspect_ratios: ["1:1"], max_reference_images: 0 } },
+      { ...image, id: "large", capabilities: { aspect_ratios: ["3:2"], resolutions: ["2K"], max_reference_images: 2 } },
+      { ...video, id: "clip", capabilities: { aspect_ratios: ["16:9"], resolutions: ["720p"], durations: [3], max_reference_images: 0 } },
+      { ...video, id: "long", capabilities: { aspect_ratios: ["9:16"], resolutions: ["1080p"], durations: [9], max_reference_images: 2 } },
+    ];
+    signIn();
+    await start();
+    await settled("ohmygame_video", true);
+    const inGame = new EngineClient({ url: engine!.url, token: engine!.token, cwd: game() });
+    expect(entryModels(engine!.catalog, "video").find((model) => model.name === "ohmygame/clip")).toMatchObject({
+      settings: { aspectRatio: { enum: ["16:9"] }, resolution: { enum: ["720p"] }, seconds: { enum: [3] } }, maxImages: 0,
+    });
+    for (const [entry, model, options] of [
+      ["image", "small", { resolution: "2K" }], ["image", "small", { images: ["ship.png"] }],
+      ["video", "clip", { aspectRatio: "9:16" }], ["video", "clip", { resolution: "1080p" }],
+      ["video", "clip", { seconds: 9 }], ["video", "clip", { images: ["ship.png"] }],
+      ["video", "long", { images: ["ship.png", "ship.png", "ship.png"] }],
+    ] as const) {
+      await expect(inGame.run(`ohmygame_${entry}`, { prompt: "a ship", model, ...options }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+    expect(cloud.relay.seen.filter((call) => call.method === "POST")).toEqual([]);
+  });
 
   test("3D catalog rejects the retired provider and validates Voxa3D input before submitting", async () => {
     cloud.relay.models = [VOXA_MODEL, { ...VOXA_MODEL, id: "cloud-hyper3d/Sketch" }];

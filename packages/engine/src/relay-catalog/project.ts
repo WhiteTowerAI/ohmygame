@@ -45,14 +45,6 @@ function isVideoRelayModel(model: RelayModel): boolean {
   );
 }
 
-function isAudioRelayModel(model: RelayModel): boolean {
-  return (
-    model.modalities.output.includes("audio") ||
-    model.endpoints.includes("tts") ||
-    model.endpoints.includes("audio-generation")
-  );
-}
-
 function is3DRelayModel(model: RelayModel): boolean {
   return model.modalities.output.includes("3d");
 }
@@ -62,7 +54,7 @@ function is3DRelayModel(model: RelayModel): boolean {
  * Dedicated image/video/audio/3D models are excluded even when a relay exposes them on `/chat/completions`.
  */
 function isChatRelayModel(model: RelayModel): boolean {
-  if (isImageRelayModel(model) || isVideoRelayModel(model) || isAudioRelayModel(model) || is3DRelayModel(model)) {
+  if (isImageRelayModel(model) || isVideoRelayModel(model) || model.modalities.output.includes("audio") || is3DRelayModel(model)) {
     return false;
   }
   if (!model.modalities.output.includes("text")) return false;
@@ -90,7 +82,12 @@ export function entitledVideoModels(models: readonly RelayModel[]): RelayModel[]
 }
 
 export function entitledAudioModels(models: readonly RelayModel[]): RelayModel[] {
-  return entitledRelayModels(models).filter(isAudioRelayModel);
+  // Audio output alone does not grant access to /v1/audio/speech.
+  return entitledRelayModels(models).filter(({ endpoints, capabilities }) =>
+    endpoints.includes("audio-generation") &&
+    (!capabilities.formats || capabilities.formats.length > 0) &&
+    (!capabilities.voice_required || capabilities.voices?.length),
+  );
 }
 
 export function entitled3DModels(models: readonly RelayModel[]): RelayModel[] {

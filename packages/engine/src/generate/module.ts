@@ -54,7 +54,7 @@ export interface Model {
 }
 
 type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
-type SchemaBranch = { properties?: Properties; not?: { required?: string[] } };
+type SchemaBranch = { properties?: Record<string, Properties[string] | false>; not?: { required?: string[] } };
 type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
 /**
  * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
@@ -66,7 +66,10 @@ function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
   const apply = (branch: SchemaBranch | undefined) => {
     if (!branch) return;
     for (const key of branch.not?.required ?? []) delete properties[key];
-    for (const [key, value] of Object.entries(branch.properties ?? {})) properties[key] = { ...properties[key], ...value };
+    for (const [key, value] of Object.entries(branch.properties ?? {})) {
+      if (value === false) delete properties[key];
+      else properties[key] = { ...properties[key], ...value };
+    }
   };
   for (const part of input.allOf ?? []) {
     const when = part.if?.properties;
@@ -1112,6 +1115,12 @@ export function generateModule(options: GenerateOptions = {}): EngineModule {
               const secSchema = model.settings.seconds as { minimum?: number; maximum?: number } | undefined;
               if (secSchema && (secSchema.minimum !== undefined || secSchema.maximum !== undefined)) {
                 parts.push(`seconds: ${secSchema.minimum ?? 1}-${secSchema.maximum ?? "?"}`);
+              }
+            }
+            if (model.entry === "ohmygame_audio") {
+              for (const key of ["format", "voice"]) {
+                const options = choices(model.settings[key]);
+                if (options?.length) parts.push(`${key}: ${options.join(", ")}`);
               }
             }
             if (model.maxImages === 0) parts.push("images: none");

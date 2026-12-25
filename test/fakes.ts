@@ -177,6 +177,7 @@ export interface FakeCloud {
       | "rate_limited"
       | "account_suspended"
       | "credential_expired";
+    audio?: { type: string; bytes: Buffer };
     loseVideoAnswer?: boolean;
     models?: RelayModel[];
     catalogRevision: string;
@@ -299,6 +300,19 @@ export const RELAY_MODELS: RelayModel[] = [
     upgrade_plans: [],
   },
 ];
+
+export const AUDIO_MODEL: RelayModel = {
+  ...RELAY_MODELS[0]!,
+  id: "seed-audio",
+  name: "Seed Audio",
+  modalities: { input: ["text"], output: ["audio"] },
+  endpoints: ["audio-generation"],
+  capabilities: { formats: ["wav"], voices: [], voice_required: false },
+  pricing: { billing_mode: "audio_duration", per_minute_usd: 0.1 },
+};
+
+// One silent 16-bit sample at 8 kHz.
+export const WAV = Buffer.from("524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000", "hex");
 
 /** New API's answers across `/relay/v1/*` and `/relay/v1beta/*`; streamed a few words at a time. */
 function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: ServerResponse, url: URL, sent: Record<string, any> | undefined): void {
@@ -424,6 +438,11 @@ function relayAnswer(fake: FakeCloud, request: IncomingMessage, response: Server
       event({ type: "response.output_item.done", output_index: 0, item: item(words.join(""), "completed") }),
       event({ type: "response.completed", response: { id: "resp-1", status: "completed", model, output: [item(words.join(""), "completed")], usage } }),
     ]);
+  }
+  if (request.method === "POST" && rest === "/audio/speech") {
+    response.writeHead(200, { "content-type": fake.relay.audio?.type ?? "audio/wav" });
+    response.end(fake.relay.audio?.bytes ?? WAV);
+    return;
   }
   // Pictures: a pixel, as base64.
   if (request.method === "POST" && (rest === "/images/generations" || rest === "/images/edits")) return json(200, { created: 1, data: [{ b64_json: PIXEL }] });
