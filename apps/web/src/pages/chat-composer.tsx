@@ -17,12 +17,13 @@ import { ArrowUp, Check, ChevronDown, Circle, ClipboardList, Clock, CornerDownRi
 import { PluginTile } from "../plugin-tile.tsx";
 import { DropdownMenu, FLOATING_OVERLAY_SELECTOR, Kbd, scrollAffects } from "../ui/index.ts";
 import type { CanvasFocus } from "./canvas.tsx";
-import type { Mention } from "./chat.tsx";
 import { MediaPicker, type Picked } from "./media-picker.tsx";
 import { formatBytes } from "../format.ts";
-import { AgentUsageInline } from "./agent-usage.tsx";
+import { AgentUsageInline, OhMyGameQuotaInline } from "./agent-usage.tsx";
+import { useAccountBilling } from "../relay-store.ts";
+import { useUser } from "./account.tsx";
 import { ModelPicker } from "./model-picker.tsx";
-import { type PickedElement, type ChatState, pickLabel, useChatStructuralItems } from "./chat.tsx";
+import { type ChatState, type Mention, type PickedElement, pickLabel, useChatStructuralItems } from "./chat.tsx";
 import { chatDraftKey, clearChatDraftText, readChatDraft, writeChatDraft } from "./chat-drafts.ts";
 import { type ChatDropItem, dropItemToComposer, registerDropTarget } from "./chat-drop.ts";
 
@@ -864,6 +865,7 @@ function ModeSelector({ state }: { state: ChatState }) {
           {...props}
           type="button"
           className="icon-button composer-mode-button"
+          // Intentionally monochrome neutral across all modes; do not add per-mode color tints.
           data-mode={activeMode}
           aria-label={`${t("permissionMode.label")}: ${active.label}`}
           title={`${active.label} — ${active.title}`}
@@ -944,7 +946,7 @@ export function renderMentions(text: string, mentions: Mention[] | "loading" | "
 }
 
 /** Synchronized backdrop under a `.prompt-editor` textarea that paints soft pills behind recognized `@mentions`. */
-export function PromptMentionMirror({ text, mentions, textarea }: { text: string; mentions: Mention[] | "loading" | "failed" | undefined; textarea: RefObject<HTMLTextAreaElement | null> }) {
+function PromptMentionMirror({ text, mentions, textarea }: { text: string; mentions: Mention[] | "loading" | "failed" | undefined; textarea: RefObject<HTMLTextAreaElement | null> }) {
   const mirror = useRef<HTMLDivElement>(null);
   const shown = Array.isArray(mentions) && mentions.length > 0 && text.includes("@");
   const sync = useCallback(() => {
@@ -1085,7 +1087,7 @@ function useComposerMenu(text: string, caret: number, state: ChatState, picks: {
   return { open, rows, loading, selected: index, onHover: setSelected, onKeyDown, dismiss, reopen };
 }
 
-export function ComposerMenu({
+function ComposerMenu({
   rows,
   loading,
   selected,
@@ -1265,7 +1267,7 @@ function ScheduledMessages({ items, onEdit, onRemove }: { items: ChatLater[]; on
   if (!items.length) return null;
   const when = (at: string) => new Intl.DateTimeFormat(language(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }).format(Date.parse(at));
   return (
-    <div className="message-queue" aria-label={t("chat.laterLabel")}>
+    <div className="message-queue message-queue-tray" aria-label={t("chat.laterLabel")}>
       {items.map((item) => (
         <div key={item.id} className="message-queue-row">
           <Clock className="message-queue-marker" size="xs" aria-hidden="true" />
@@ -1341,6 +1343,15 @@ function MessageQueue({ items, steers, shortcut, onEdit, onSendNow, onRemove }: 
 /** The composer's model picker: a new chat's lists every ready agent's models, a chat's only its agent's. */
 function ModelSelector({ state }: { state: ChatState }) {
   const { picker } = state;
+  const user = useUser();
+  const isOhMyGame = Boolean(picker.value?.id.startsWith("ohmygame/"));
+  const { billing, quotas } = useAccountBilling(isOhMyGame ? user?.id : undefined);
+  // When an `ohmygame/*` model is selected, show OhMyGame period quota and HIDE Claude Code / Codex native 5h/7d windows.
+  const extra = isOhMyGame
+    ? <OhMyGameQuotaInline quotas={quotas} planName={billing?.current?.plan_name} />
+    : state.limits.length && state.agent
+      ? <AgentUsageInline limits={state.limits} agent={state.agent} compact />
+      : undefined;
   return (
     <ModelPicker
       models={picker.models}
@@ -1353,8 +1364,7 @@ function ModelSelector({ state }: { state: ChatState }) {
       // The model's own level is its default, so the agent goes on choosing it.
       onEffort={(level) => state.chooseEffort(level === picker.value?.defaultEffort ? "default" : level)}
       onSpeed={state.chooseSpeed}
-      // The subscription's windows, as OhMyGame's composer shows them: what's left before the agent stops.
-      extra={state.limits.length && state.agent ? <AgentUsageInline limits={state.limits} agent={state.agent} compact /> : undefined}
+      extra={extra}
     />
   );
 }

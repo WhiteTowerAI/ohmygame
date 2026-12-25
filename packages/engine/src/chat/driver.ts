@@ -433,6 +433,15 @@ export function isSlashControlCommand(text: string, agent?: string): boolean {
   return SLASH_CONTROL_COMMANDS.has(name) || (agent === "codex" && name === "goal");
 }
 
+/** Prepends a fallback plan-mode note to `text`, or appends it after a leading `/<command>` so slash parsers still match offset 0. */
+export function withPlanNote(text: string, note: string): string {
+  if (!/^\s*\/\S+/.test(text)) return note + text;
+  // Bare `/cmd` needs a space before `\n\n` so space-delimited slash parsers (such as Pi's `/skill:name`)
+  // still isolate the command token cleanly.
+  const sep = /^\s*\/\S+$/.test(text) ? " \n\n" : "\n\n";
+  return `${text}${sep}${note.trimEnd()}`;
+}
+
 const VIDEO_ATTACHMENT = /\.(?:mp4|mov|webm|mkv|avi|m4v)$/i;
 
 /** Said after the person's text, so the agent knows where what came with it is and can use it as files. */

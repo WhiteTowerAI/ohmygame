@@ -1,0 +1,58 @@
+# 轻量 Galgame 起始剧本：展示昼/夕/夜光照、樱瓣天气、Live2D 表情动作与双结局分支。
+
+=== scene: morning_shrine ===
+@hud place="山脚神社 · 境内" time="清晨"
+@bg shrine_day light=day
+@weather petals
+@bgm shrine_breeze
+@show 小春 pos=left expr=smile
+@show 狐狸巫女 pos=right expr=normal
+
+清晨的微风拂过神社石阶，樱花瓣落在屋檐下。
+小春[happy]: 早安，巫女大人！今晚就是满月夜了呢。
+狐狸巫女[smile]: 早安，小春。看你一早笑眯眯的，是在准备什么吗？
+@act 小春 shy
+小春[shy]: 唔……只是想在今晚和您一起庆祝一下！
+
+要为今晚准备哪一份心意？
+? 系上祈福红绳的小铜铃 -> dusk_torii { gift = "bell" }
+? 温热清香的春樱煎茶 -> dusk_torii { gift = "tea" }
+
+=== scene: dusk_torii ===
+@hud place="山脚神社 · 鸟居" time="黄昏"
+@bg shrine_dusk light=dusk
+@move 小春 pos=center duration=450
+
+暮色染红了鸟居，小春怀揣着准备好的心意走回木屋。
+小春[smile]: 天快黑了，快回客厅点亮灯火吧。
+@if gift == "bell" -> night_bell
+-> night_tea
+
+=== scene: night_bell ===
+@hud place="木屋 · 客厅" time="夜晚"
+@bg living_night light=night
+@weather off
+@show 小春 pos=left expr=happy
+@show 狐狸巫女 pos=right expr=surprised
+@se ending_bell.wav
+
+清脆的铃声在温暖的客厅里轻轻回荡。
+小春[happy]: 巫女大人，谢谢您一直照顾我，这枚平安铃送给您！
+@act 狐狸巫女 tilt
+狐狸巫女[smile]: 好清亮的音色……就把它挂在我们的屋檐下吧。
+夜风轻拂，屋檐下的铃音伴着灯火久久回响。
+@end ending_bell title="檐下清铃"
+
+=== scene: night_tea ===
+@hud place="木屋 · 客厅" time="夜晚"
+@bg living_night light=night
+@weather off
+@show 小春 pos=left expr=smile
+@show 狐狸巫女 pos=right expr=smile
+@se ending_bell.wav
+
+茶香混着淡淡的樱花气息，在柔和的夜灯下弥漫开来。
+小春[happy]: 巫女大人，请尝尝刚泡好的春樱煎茶！
+狐狸巫女[happy]: 真暖和呀……有你在身边，每天都像过节一样。
+两人在灯下并肩闲谈，度过了静谧而温暖的春夜。
+@end ending_tea title="春夜暖茶"

@@ -5,7 +5,11 @@ How OhMyGame's engine is built, run, packaged and spoken to. The overview is in 
 ## Running it
 
 The engine keeps its state in `~/.ohmygame` (or `OMG_HOME`) and stops
-after 30 idle minutes; `omg stop` stops it now. `omg doctor` checks that this
+after 30 idle minutes; `omg stop` stops it now. `omg open` opens the signed-in
+web UI in your default browser; pass `omg open --app` to launch it in a
+standalone Chromium-based app window (Chrome, Chromium, Brave, or Edge—respecting
+`OMG_BROWSER` on the running engine when set to a GUI browser, and falling back
+to the default browser when none is found). `omg doctor` checks that this
 computer has what OhMyGame needs (an agent, a browser for playtests, the programs
 plugins start, a local network address) and says how to fix what it lacks;
 `omg doctor --bundle report.zip` adds the engine's log and settings, tokens and
@@ -246,6 +250,22 @@ one (`openai-completions`, `openai-responses`, `anthropic-messages`) goes into
 Pi's models, taking the models it lists when none are named; an image one
 (`openai-images`) becomes `omg <id> image` and a model `omg gen image` can use.
 `omg provider remove <id>` takes it out again.
+
+## Web search
+
+`omg search "<query>"` queries a web search service and returns third-party
+page excerpts as data (`search.enabled off` disables it). By default
+(`search.provider auto`), each chat is pinned to Exa or Parallel and falls back
+to the other on retryable errors (`search.fallback off` disables fallback);
+optional keys (`omg search-key <service> <key>`, or `omg search-key --input -` /
+Settings → Web search to avoid shell arguments) raise rate limits. Setting
+`search.provider custom` queries a Streamable HTTP MCP server at
+`search.customUrl` using `search.customTool` (`web_search` by default; the
+tool's schema must accept a string `query` and have no other required
+parameters) with optional display name `search.customName` and bearer token
+(`omg search-key custom`). Custom mode does not fall back to Exa or Parallel on
+failure, and changing `search.customUrl` to a different origin or unsetting it
+automatically clears the stored custom key.
 
 ## Canvas
 

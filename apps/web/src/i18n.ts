@@ -103,7 +103,6 @@ export async function initLanguage(): Promise<void> {
     listening = true;
     addEventListener("languagechange", () => void apply());
     addEventListener("popstate", () => void apply());
-    addEventListener("omg-shell", () => tellShellLanguage(current));
     // Changed in another tab or synced from the engine (/v1/ui).
     addEventListener("storage", (event) => {
       if (event.key === KEY || event.key === null) void apply();

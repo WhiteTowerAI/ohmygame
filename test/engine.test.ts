@@ -1587,11 +1587,23 @@ rl.on("line", (line) => {
 
       // Stateful custom Streamable HTTP server: automatically runs initialize + notifications/initialized when rejected with 400 and reuses Mcp-Session-Id.
       config.set("search.provider", "custom");
+      // Setting a custom key before configuring search.customUrl preserves the key on initial URL assignment.
+      search.setKey("custom", "initial-secret");
       config.set("search.customUrl", `${base}/custom-stateful`);
+      expect(search.keys().custom).toBe("initial-secret");
       const customResult = await search.search("shaders", "omg", 5, new AbortController().signal);
       expect(customResult).toMatchObject({ provider: "custom", content: "Custom: shaders" });
       expect(customMethods).toEqual(["tools/list", "initialize", "notifications/initialized", "tools/list", "tools/call"]);
       expect(customSessions).toEqual([undefined, undefined, "sess-42", "sess-42", "sess-42"]);
+
+      // Changing path on the same origin keeps the custom key; moving to another origin or unsetting clears it so the token never leaks.
+      config.set("search.customUrl", `${base}/custom-v2`);
+      expect(search.keys().custom).toBe("initial-secret");
+      config.set("search.customUrl", "https://other.example.test/mcp");
+      expect(search.keys().custom).toBeUndefined();
+      search.setKey("custom", "second-secret");
+      config.set("search.customUrl", undefined);
+      expect(search.keys().custom).toBeUndefined();
     } finally {
       for (const stream of openStreams) stream.end();
       if (prevExa === undefined) delete process.env.OMG_SEARCH_EXA_URL;

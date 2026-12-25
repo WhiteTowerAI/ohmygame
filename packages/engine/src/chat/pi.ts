@@ -15,11 +15,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
+import { PI_THINKING_LEVELS, thinkingLevelsFromMap } from "../providers/pi-runtime.ts";
 import { providerKeys } from "../providers/module.ts";
 import { GATEWAY_KEY_VARIABLE, gatewayAccess } from "../gateway/module.ts";
 import { builtinSkill, PROJECT_SKILLS } from "../skills/library.ts";
 import { describeTool, toolStep } from "./claude.ts";
-import { type AgentDriver, AgentProcess, agentQuestions, attachedNote, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, agentQuestions, attachedNote, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, type DriverSink, effortsOf, imageType, isFound, programVersion, runOnce, type StartOptions, type UserMessage, withInstructions, withPlanNote } from "./driver.ts";
 import { commandPermissionKey, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 
 /** Said before a message in plan mode on Pi: read-only planning with mutating tools blocked by OhMyGame's extension. */
@@ -410,7 +411,7 @@ function sessionFile(folder: string, id: string, cwd: string): string | undefine
 function ownThinking(folder: string): string {
   try {
     const level = (JSON.parse(readFileSync(path.join(folder, "settings.json"), "utf8")) as Message).defaultThinkingLevel;
-    if (typeof level === "string" && THINKING_LEVELS.includes(level)) return level;
+    if (typeof level === "string" && (PI_THINKING_LEVELS as readonly string[]).includes(level)) return level;
   } catch {
     // No settings yet: Pi's own default.
   }
@@ -418,11 +419,8 @@ function ownThinking(folder: string): string {
 }
 
 /** Pi's thinking levels, least first, and the ones a model offers: as pi-ai's `getSupportedThinkingLevels`. */
-const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 function thinkingLevels(model: Message): string[] {
-  if (!model.reasoning) return [];
-  const map: Record<string, unknown> = model.thinkingLevelMap && typeof model.thinkingLevelMap === "object" ? model.thinkingLevelMap : {};
-  return THINKING_LEVELS.filter((level) => map[level] !== null && (level === "xhigh" || level === "max" ? map[level] !== undefined : true));
+  return thinkingLevelsFromMap(Boolean(model.reasoning), model.thinkingLevelMap as Record<string, unknown> | undefined);
 }
 
 export function piDriver(options: PiOptions = {}): AgentDriver {
@@ -670,6 +668,8 @@ class PiSession {
   /** Pi's folder, whose settings say its own thinking level; and the level a message set; undefined: its own. */
   readonly #folder: string;
   #effort: string | undefined;
+  /** True after `set_model` switches models until thinking level is re-checked on a prompt turn (survives `/compact`). */
+  #reapplyEffort = false;
   #busy = false;
   #streaming = false;
   #usage: ChatUsage | undefined;
@@ -689,6 +689,7 @@ class PiSession {
   #permission: ChatPermissionMode;
   #planning = false;
   #planned = "";
+  #planMessageStart = 0;
   #compactionId = 0;
   refreshError: string | undefined;
   readonly #start: StartOptions;
@@ -745,6 +746,7 @@ class PiSession {
     this.#failedDiag = undefined;
     this.#planning = Boolean(message.plan);
     this.#planned = "";
+    this.#planMessageStart = 0;
     if (message.model) this.#want = message.model;
     if (message.permission) this.#permission = message.permission;
     void (async () => {
@@ -761,6 +763,7 @@ class PiSession {
             throw new Error(`Pi couldn't switch to ${this.#want}: ${cause.message}`);
           });
           this.#model = modelId(switched) ?? this.#want;
+          this.#reapplyEffort = true;
         }
         if (this.#stopped) {
           this.#busy = false;
@@ -791,15 +794,23 @@ class PiSession {
           () => undefined,
         );
         // Its thinking level stays the session's: set when it changes, back to Pi's own default when cleared.
-        const thinking = message.effort !== this.#effort ? (message.effort ?? ownThinking(this.#folder)) : undefined;
+        // Pi's `setModel()` recalculates/clamps the thinking level during a model switch, so reapply any explicit
+        // effort on the next prompt turn (even if `/compact` ran between the switch and the prompt).
+        const thinking =
+          message.effort !== this.#effort
+            ? (message.effort ?? ownThinking(this.#folder))
+            : this.#reapplyEffort && message.effort
+              ? message.effort
+              : undefined;
         if (thinking) await this.request({ type: "set_thinking_level", level: thinking });
+        this.#reapplyEffort = false;
         this.#effort = message.effort;
         if (this.#stopped) {
           this.#busy = false;
           return this.#sink.ended({ stopped: true });
         }
         const handoff = this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
-        const body = (this.#planning ? PLAN_ONLY : "") + message.text + handoff;
+        const body = (this.#planning ? withPlanNote(message.text, PLAN_ONLY) : message.text) + handoff;
         const prompt = promptOf({ ...message, text: body }, this.#cwd);
         const started = await this.request({ type: "prompt", ...prompt });
         this.#resumeLost = false;
@@ -876,7 +887,10 @@ class PiSession {
         if (this.#busy && !this.#stopped) this.#streaming = true;
         return;
       case "message_start":
-        if (record.message?.role === "assistant") this.#message++;
+        if (record.message?.role === "assistant") {
+          this.#message++;
+          if (this.#planning) this.#planMessageStart = this.#planned.length;
+        }
         return;
       case "message_update": {
         const event: Message = record.assistantMessageEvent ?? {};
@@ -913,6 +927,8 @@ class PiSession {
         return;
       }
       case "auto_retry_start": {
+        // Pi replaces only the failed message. Keep completed steps from before tool calls.
+        if (this.#planning) this.#planned = this.#planned.slice(0, this.#planMessageStart);
         this.#retries++;
         const attempt = typeof record.attempt === "number" && typeof record.maxAttempts === "number" ? ` ${record.attempt}/${record.maxAttempts}` : "";
         const reason = typeof record.errorMessage === "string" && record.errorMessage ? `: ${record.errorMessage}` : "";

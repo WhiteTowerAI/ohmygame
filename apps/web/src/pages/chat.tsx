@@ -91,9 +91,8 @@ export interface Mention {
   starred?: boolean;
 }
 
-/** Reads installed plugins with commands or Skills and enabled (or unstarred plugin) Skills, for the `@` menu in projects and New Game. */
-export async function fetchMentions(client: EngineClient, options?: { projectScoped?: boolean }): Promise<Mention[]> {
-  const projectScoped = options?.projectScoped ?? true;
+/** Reads installed plugins with commands or starred Skills and enabled (or unstarred plugin) Skills, for the `@` menu in projects. */
+export async function fetchMentions(client: EngineClient): Promise<Mention[]> {
   const [plugins, skills] = await Promise.all([
     client.run("plugin_list", {}),
     client.run("skill_list", {}),
@@ -118,7 +117,7 @@ export async function fetchMentions(client: EngineClient, options?: { projectSco
       if (plugin.disabled) return [];
       const hasCommands = Boolean(plugin.hasCommands);
       if (plugin.provides?.length && !hasCommands) return [];
-      if (projectScoped && !plugin.starred && !hasCommands) return [];
+      if (!plugin.starred && !hasCommands) return [];
       if (!hasCommands && !(plugin.skills?.length ?? 0)) return [];
       return [
         {

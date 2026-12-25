@@ -861,7 +861,7 @@ export function extractDiagnosticsFromText(text: string): Partial<ChatErrorDiagn
   }
   if (!out.code) {
     const codeMatch =
-      /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EPIPE|EHOSTUNREACH|ERR_[A-Z0-9_]{3,60}|gateway_model_group_unavailable|gateway_error|rate_limit_exceeded|rate_limit_error|insufficient_quota|insufficient_user_quota|context_length_exceeded|overloaded_error|authentication_error|invalid_api_key|invalid_request_error|permission_error|subscription_required|subscription_model_unavailable|unprocessable_entity|api_error)\b/.exec(text);
+      /\b(ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|EPIPE|EHOSTUNREACH|ERR_[A-Z0-9_]{3,60}|gateway_model_group_unavailable|gateway_error|rate_limit_exceeded|rate_limited|rate_limit_error|insufficient_quota|insufficient_user_quota|context_length_exceeded|overloaded_error|authentication_error|authentication_required|credential_expired|invalid_api_key|invalid_request_error|account_suspended|permission_error|subscription_required|subscription_model_unavailable|model_not_found|model_temporarily_unavailable|unprocessable_entity|api_error)\b/.exec(text);
     if (codeMatch?.[1]) out.code = codeMatch[1];
   }
   return out;
@@ -892,5 +892,23 @@ export function sanitizeDiagnostics(
   if (code) out.code = code;
   const detail = redactDiagnosticText(input.detail, 1_000, extraSecrets);
   if (detail) out.detail = detail;
+  if (input.meta && typeof input.meta === "object") {
+    const meta: NonNullable<ChatErrorDiagnostics["meta"]> = {};
+    if (typeof input.meta.quotaTotalUsd === "number" && Number.isFinite(input.meta.quotaTotalUsd) && input.meta.quotaTotalUsd >= 0) {
+      meta.quotaTotalUsd = input.meta.quotaTotalUsd;
+    }
+    if (typeof input.meta.quotaUsedUsd === "number" && Number.isFinite(input.meta.quotaUsedUsd) && input.meta.quotaUsedUsd >= 0) {
+      meta.quotaUsedUsd = input.meta.quotaUsedUsd;
+    }
+    if (typeof input.meta.quotaResetsAt === "string" && input.meta.quotaResetsAt.length <= 64) {
+      meta.quotaResetsAt = input.meta.quotaResetsAt;
+    }
+    if (typeof input.meta.retryAfterSeconds === "number" && Number.isFinite(input.meta.retryAfterSeconds) && input.meta.retryAfterSeconds >= 0) {
+      meta.retryAfterSeconds = Math.round(input.meta.retryAfterSeconds);
+    }
+    const planKey = redactDiagnosticText(input.meta.planKey, 64, extraSecrets);
+    if (planKey) meta.planKey = planKey;
+    if (Object.keys(meta).length) out.meta = meta;
+  }
   return Object.keys(out).length ? out : undefined;
 }

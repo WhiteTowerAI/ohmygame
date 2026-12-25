@@ -11,6 +11,7 @@ import { latestCanvasCover, ProjectRegistry } from "../packages/engine/src/proje
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import type { CanvasBoardData, CanvasChangedEvent, EngineEvent } from "../packages/protocol/src/index.ts";
 import { zipFiles } from "../apps/web/src/zip.ts";
+import { cloneNodeForDuplicate } from "../apps/web/src/pages/canvas-drag.ts";
 
 let temp: string;
 let project: string;
@@ -1164,6 +1165,47 @@ test("canvas edit stages asset writes atomically, rejects malformed edits, sprea
   for (const id of ["sound", "unset"]) {
     expect(redone.find((node) => node.id === id)!.data.params).toEqual({ seconds: 4, loop: true });
   }
+  // Setting an optional param to `null` removes only that key via mergePatch, and undo restores it.
+  await edit([{ op: "update", id: "sound", data: { params: { format: "wav", voice: "Pat" } } }]);
+  const clearedVoice = await edit([{ op: "update", id: "sound", data: { params: { voice: null } } }]);
+  expect((await board()).data.board!.nodes.find((node) => node.id === "sound")!.data.params).toEqual({ seconds: 4, loop: true, format: "wav" });
+  await edit((clearedVoice.data as { undo: unknown[] }).undo);
+  expect((await board()).data.board!.nodes.find((node) => node.id === "sound")!.data.params).toEqual({ seconds: 4, loop: true, format: "wav", voice: "Pat" });
+
+  // Duplicating or pasting image/video nodes with cleared default params does not restore cleared defaults.
+  await edit([
+    { op: "add", id: "img-clear", type: "image", data: { prompt: "hero" } },
+    { op: "add", id: "vid-clear", type: "video", data: { prompt: "clip" } },
+  ]);
+  await edit([
+    { op: "update", id: "img-clear", data: { params: { aspectRatio: null } } },
+    { op: "update", id: "vid-clear", data: { params: { aspectRatio: null, duration: null } } },
+  ]);
+  const beforeDupNodes = (await board()).data.board!.nodes;
+  const clearedImg = beforeDupNodes.find((node) => node.id === "img-clear")!;
+  const clearedVid = beforeDupNodes.find((node) => node.id === "vid-clear")!;
+  expect(clearedImg.data.params).toEqual({ resolution: "1K" });
+  expect(clearedVid.data.params).toEqual({ resolution: "720p" });
+  await edit([
+    cloneNodeForDuplicate(clearedImg, { x: 400, y: 100 }, { id: "img-dup" }),
+    { op: "add", id: "img-paste", type: "image", position: { x: 500, y: 100 }, data: clearedImg.data },
+    cloneNodeForDuplicate(clearedVid, { x: 400, y: 300 }, { id: "vid-dup" }),
+    { op: "add", id: "vid-paste", type: "video", position: { x: 500, y: 300 }, data: clearedVid.data },
+  ]);
+  await edit([{ op: "update", id: "img-clear", data: { params: { resolution: null } } }]);
+  const emptyImg = (await board()).data.board!.nodes.find((node) => node.id === "img-clear")!;
+  expect(emptyImg.data.params).toEqual({});
+  await edit([
+    cloneNodeForDuplicate(emptyImg, { x: 600, y: 100 }, { id: "img-empty-dup" }),
+    { op: "add", id: "img-empty-paste", type: "image", position: { x: 700, y: 100 }, data: emptyImg.data },
+  ]);
+  const afterDupNodes = (await board()).data.board!.nodes;
+  expect(afterDupNodes.find((node) => node.id === "img-dup")!.data.params).toEqual({ resolution: "1K" });
+  expect(afterDupNodes.find((node) => node.id === "img-paste")!.data.params).toEqual({ resolution: "1K" });
+  expect(afterDupNodes.find((node) => node.id === "vid-dup")!.data.params).toEqual({ resolution: "720p" });
+  expect(afterDupNodes.find((node) => node.id === "vid-paste")!.data.params).toEqual({ resolution: "720p" });
+  expect(afterDupNodes.find((node) => node.id === "img-empty-dup")!.data.params).toEqual({});
+  expect(afterDupNodes.find((node) => node.id === "img-empty-paste")!.data.params).toEqual({});
 
   // Discriminated references and model selectors revert atomically instead of mixing keys from concurrent replacements.
   await edit([
