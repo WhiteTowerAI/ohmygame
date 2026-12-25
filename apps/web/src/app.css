@@ -1252,7 +1252,7 @@ input.canvas-node-rename.canvas-group-name {
   background: var(--color-accent);
 }
 
-/* D1 Pure Achromatic Squircle Quick-Create Strip: width matches tile so the first squircle aligns flush at x = 0. */
+/* Achromatic squircle quick-create strip: width matches tile so the first squircle aligns flush at x = 0. */
 .home-dock-strip {
   display: flex;
   flex-wrap: wrap;
@@ -1424,7 +1424,7 @@ input.canvas-node-rename.canvas-group-name {
   white-space: nowrap;
 }
 
-/* P2 Borderless 2-column hairline rows for Featured Skills and Engines & Plugins. */
+/* Borderless 2-column hairline rows for Featured Skills and Engines & Plugins. */
 .home-store-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

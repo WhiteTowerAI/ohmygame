@@ -283,7 +283,7 @@ const exampleCoverUrl = (id: string) => `/v1/example-cover?${new URLSearchParams
  * 1-line description, and Play / Remix controls.
  */
 function Examples({ projects }: { projects: Project[] | undefined }) {
-  const [examples, setExamples] = useState(() => kept<Example[]>("examples") ?? keptLocal<Example[]>("home:examples", parseExamples));
+  const [examples, setExamples] = useState(() => keptLocal<Example[]>("home:examples", parseExamples));
   const [expanded, setExpanded] = useState(false);
   const [columns, gridRef] = useShelfColumns();
   const [playing, setPlaying] = useState<Example>();
@@ -293,11 +293,7 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
 
   useEffect(() => {
     engine.run("project_examples", {}).then(
-      (result) => {
-        const list = (result.data as { examples: Example[] }).examples;
-        keep("examples", list);
-        setExamples(keepLocal("home:examples", list));
-      },
+      (result) => setExamples(keepLocal("home:examples", (result.data as { examples: Example[] }).examples)),
       () => setExamples((shown) => shown ?? []),
     );
   }, []);
