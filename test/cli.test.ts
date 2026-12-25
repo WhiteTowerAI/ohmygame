@@ -15,6 +15,7 @@ import { packageName } from "../packages/engine/src/update/module.ts";
 import { ENDPOINT_FILE, type Catalog, type Endpoint, type PluginEventData } from "../packages/protocol/src/index.ts";
 import { EngineClient } from "../packages/client/src/index.ts";
 import { FAKE_USER, fakeCloud, fakeExamples, fakeProxy, noPluginAgents, pause, PIXEL, programFile, writeProgram } from "./fakes.ts";
+import { startFakeGitHub } from "./fixtures/fake-github.ts";
 
 const root = path.resolve(import.meta.dirname, "..");
 const binary = path.join(root, `crates/omg/target/debug/omg${process.platform === "win32" ? ".exe" : ""}`);
@@ -38,12 +39,15 @@ function run(options: { home: string; cwd?: string; env?: Record<string, string>
 const omg = (...args: string[]) => run({ home }, args);
 
 /** As `run`, without blocking this process: for tests whose fakes answer from here. */
-function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runAsync(options: { home: string; cwd?: string; env?: Record<string, string> }, args: string[], onStderr?: (text: string) => void): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const child = spawn(binary, args, { cwd: options.cwd ?? options.home, env: { ...process.env, ...NO_PLUGIN_AGENTS, OMG_HOME: options.home, OMG_TEST_ENTRIES: "1", OMG_NODE: process.execPath, NO_COLOR: "1", OMG_LAN_ADDRESS: "127.0.0.1", ...options.env } });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => (stdout += chunk));
-  child.stderr.on("data", (chunk) => (stderr += chunk));
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+    onStderr?.(stderr);
+  });
   return new Promise((resolve) => child.on("close", (code) => resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() })));
 }
 
@@ -465,6 +469,35 @@ describe("with the engine", () => {
     expect(preview.stderr).toContain("--yes");
     expect(omg("test", "publish", "Moon", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Published") });
   });
+
+  test("github login prints the device prompt before waiting for the user to finish", async () => {
+    const other = mkdtempSync(path.join(home, "login-"));
+    const answers: Record<string, unknown>[] = [{ error: "authorization_pending" }];
+    const github = await startFakeGitHub("Octo", answers, 0.1);
+    const env = { OMG_GITHUB_API: github.origin, OMG_GITHUB_LOGIN: github.origin, OMG_KEYCHAIN: "file" };
+    try {
+      // Only approve the sign-in once the CLI has shown both the code and the address.
+      const prompt = "Enter ABCD-1234 at https://github.com/login/device";
+      const result = await runAsync({ home: other, env }, ["github", "login", "--wait", "5"], (text) => {
+        if (text.includes(prompt)) answers[0] = { access_token: "gho_valid" };
+      });
+      expect(result).toEqual({ code: 0, stdout: "Signed in to GitHub as Octo.", stderr: prompt });
+      expect(github.requests.filter((request) => request === "POST /login/device/code")).toHaveLength(1);
+
+      run({ home: other, env }, ["github", "logout"]);
+      answers[0] = { error: "authorization_pending" };
+      const pending = await runAsync({ home: other, env }, ["github", "login", "--wait", "2"]);
+      expect(pending.code).toBe(5);
+      expect(pending.stdout).toMatch(/^Running as job \S+$/);
+      const id = pending.stdout.split(" ").at(-1)!;
+      expect(pending.stderr).toBe(`${prompt}\nnext: omg job wait ${id}`);
+      answers[0] = { access_token: "gho_valid" };
+      expect((await runAsync({ home: other, env }, ["job", "wait", id, "--wait", "5"])).code).toBe(0);
+    } finally {
+      run({ home: other, env }, ["stop", "--no-start"]);
+      await github.close();
+    }
+  }, 60_000);
 
   test("slow calls return a job that can be waited on", () => {
     const started = omg("test", "slow", "--ms", "800", "--wait", "0.1", "--json");
