@@ -374,6 +374,10 @@ ${entries.join("\n")}
       OMG_KEYCHAIN: "file",
       OMG_LAN_ADDRESS: "127.0.0.1",
       OMG_NO_BROWSER: "1",
+      // The screen the desktop shell's window opens on, but not the session's bus: this home counts as the default one,
+      // so a shell the person has open would take its place.
+      ...(process.platform === "linux" ? { DBUS_SESSION_BUS_ADDRESS: "unix:path=/nonexistent" } : {}),
+      ...(process.platform === "linux" ? Object.fromEntries(["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR"].flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))) : {}),
       ...(process.env.PLAYWRIGHT_BROWSERS_PATH ? { PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH } : {}),
       OMG_NO_UPDATE_CHECK: "1",
       OMG_NO_TELEMETRY: "1",

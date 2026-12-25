@@ -902,6 +902,7 @@ async fn install_cli(_app: AppHandle, webview: tauri::Webview) -> Result<serde_j
 /// Windows user folder may be named), digits and `-._/:@=`, so nothing is chained or expanded. Windows also takes `\`
 /// and `'`, and a program path in double quotes at the start, for a folder with spaces or parentheses
 /// (`"C:\Program Files (x86)\…\claude.exe" auth login`); macOS takes neither, as AppleScript reads them in its quotes.
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
 fn is_plain_terminal_command(command: &str, windows: bool) -> bool {
     let plain = |text: &str, more: &str| text.chars().all(|each| each.is_alphanumeric() || " -._/:@=".contains(each) || more.contains(each));
     if command.trim().is_empty() || command.chars().count() > 300 {
@@ -926,6 +927,7 @@ fn windows_terminal_cmd_args(command: &str) -> String {
 
 /// Validates and normalizes a folder path passed to `open_terminal`: non-empty, no control characters,
 /// absolute, and normalized to backslashes on Windows without adding a `\\?\` verbatim prefix that `cmd.exe` rejects.
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
 fn normalize_terminal_dir(raw: &str, windows: bool) -> Result<PathBuf, String> {
     if raw.trim().is_empty() || raw.chars().any(|ch| ch == '\0' || ch == '\r' || ch == '\n') {
         return Err("Only an existing folder opens in a terminal.".to_owned());
@@ -943,6 +945,7 @@ fn normalize_terminal_dir(raw: &str, windows: bool) -> Result<PathBuf, String> {
     Ok(PathBuf::from(normalized))
 }
 
+#[cfg_attr(not(any(target_os = "macos", windows, test)), allow(dead_code))]
 fn resolve_terminal_dir(raw: &str) -> Result<PathBuf, String> {
     let dir = normalize_terminal_dir(raw, cfg!(windows))?;
     if !dir.is_dir() {
@@ -959,7 +962,7 @@ fn open_terminal(webview: tauri::Webview, command: Option<String>, cwd: Option<S
     #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = (command, cwd);
-        return Err("No terminal to open here.".to_owned());
+        Err("No terminal to open here.".to_owned())
     }
     #[cfg(any(target_os = "macos", windows))]
     {

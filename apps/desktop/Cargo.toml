@@ -23,6 +23,10 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "WKWebViewConfiguration", "WKPreferences"] }
 
+# Which frame an answer is for (webkit.rs); the version and features wry has.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "3", features = ["v2_40"] }
+
 # Working on it: line numbers for our code, no debug info for the ~400 crates under it (a third less disk a
 # checkout, quicker links; a backtrace still names our lines).
 [profile.dev]

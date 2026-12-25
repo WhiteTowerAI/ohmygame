@@ -6,13 +6,19 @@
 //! Electron app need nothing. Every view gets them as it is made: the window's page, the game's own view and a
 //! community game's window. A game's popup (its sign-in) also closes when its page asks (`window.close()`), which only
 //! a popup may: a game's own view would close the app's window. And a navigation's handler (`on_navigation`) can tell
-//! whether the page itself or one of its frames goes (`main_frame`): wry gives it only the address.
+//! whether the page itself or one of its frames goes (`main_frame`): wry gives it only the address. WebKitGTK says so
+//! only once an answer arrives, so on Linux the page itself is held to its site then (`linux`).
 
 /// The plugin that gives each new view what it lacks.
 pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     let builder = tauri::plugin::Builder::new("webkit").on_webview_ready(|_webview| {
         #[cfg(target_os = "macos")]
         let _ = _webview.with_webview(|platform| unsafe { mac::adopt(platform.inner().cast()) });
+        #[cfg(target_os = "linux")]
+        {
+            let label = _webview.label().to_owned();
+            let _ = _webview.with_webview(move |platform| linux::hold_main_frame(&platform.inner(), label));
+        }
     });
     #[cfg(target_os = "macos")]
     let builder = builder.js_init_script_on_all_frames(include_str!("webkit-movement.js"));
@@ -20,11 +26,13 @@ pub fn plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
 }
 
 /// Whether the navigation being decided is the page's own, not one of its frames' (WebView2 asks only for the page's).
+/// WebKitGTK asks for both and doesn't say which, so on Linux it counts as a frame's here, and `linux::hold_main_frame`
+/// stops the page's own when its answer arrives, before anything of it shows.
 pub fn main_frame() -> bool {
     #[cfg(target_os = "macos")]
     return mac::MAIN_FRAME.with(std::cell::Cell::get);
     #[cfg(not(target_os = "macos"))]
-    true
+    !cfg!(target_os = "linux")
 }
 
 /// A game's popup, which closes when its page asks.
@@ -56,6 +64,44 @@ pub fn is_pointer_locked(view: usize) -> bool {
 #[cfg(target_os = "macos")]
 pub fn clear_pointer_lock(view: usize) {
     mac::clear_pointer_lock(view);
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::cell::RefCell;
+
+    use tauri::Url;
+    use webkit2gtk::glib::prelude::Cast;
+    use webkit2gtk::{PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIRequestExt, WebView, WebViewExt};
+
+    /// Keeps the view's page on its site: a page window's on the engine, a game window's on its game. Elsewhere opens in
+    /// the browser, as `on_navigation` has it where it is told which frame goes. A popup may move between sign-in sites.
+    pub fn hold_main_frame(view: &WebView, label: String) {
+        let page = crate::is_page_label(&label);
+        if !page && !label.starts_with("play-") {
+            return;
+        }
+        let game: RefCell<Option<Url>> = RefCell::new(None);
+        view.connect_decide_policy(move |_, decision, kind| {
+            if kind != PolicyDecisionType::Response {
+                return false;
+            }
+            let Some(answer) = decision.downcast_ref::<ResponsePolicyDecision>() else { return false };
+            if !answer.is_main_frame_main_resource() {
+                return false;
+            }
+            let Some(url) = answer.request().and_then(|request| request.uri()).and_then(|uri| Url::parse(&uri).ok()) else { return false };
+            // A game window's first page is its game's.
+            let home = if page { crate::current_engine_origin() } else { Some(game.borrow_mut().get_or_insert_with(|| url.clone()).clone()) };
+            // The shell's own page (its startup error) isn't on the web.
+            if !matches!(url.scheme(), "http" | "https") || home.is_none_or(|home| crate::same_origin(&url, &home)) {
+                return false;
+            }
+            decision.ignore();
+            crate::open_in_browser(&url);
+            true
+        });
+    }
 }
 
 #[cfg(target_os = "macos")]

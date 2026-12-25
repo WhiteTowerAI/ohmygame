@@ -41,7 +41,9 @@ nothing else installed. On Linux, `bin/omg` links statically with musl so it run
 across older glibc distributions; install the host target once before packaging
 locally (`rustup target add x86_64-unknown-linux-musl` or
 `aarch64-unknown-linux-musl`). Pass `--desktop` on Windows to add `bin\omg-desktop.exe`
-(a release includes the desktop shell on both macOS and Windows). Set
+(a release includes the desktop shell on both macOS and Windows). On Linux
+`--desktop` adds `bin/omg-desktop` for local use; it needs a display, WebKitGTK 4.1,
+and to build, `libwebkit2gtk-4.1-dev`. Set
 `OMG_DEFAULT_AUTH_URL`, `OMG_DEFAULT_AUTH_KEY`, `OMG_DEFAULT_CLOUD_URL` and
 `OMG_DEFAULT_GAMES_URL` while building to give the package defaults for the
 settings below. `bun run check:desktop` lints and builds the desktop shell and
