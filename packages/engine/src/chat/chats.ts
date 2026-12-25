@@ -24,7 +24,7 @@ import { applyCheckpoint, checkpointDiff, clearHistory, diff, forgetProjectHashe
 import { invalidatePluginAgents } from "./agents.ts";
 import { type AgentDriver, type AgentLimit, type DriverSession, type DriverSink, isSlashControlCommand } from "./driver.ts";
 import { LIMIT_MARGIN_MS } from "./later.ts";
-import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChatSummaries, MAX_LOADED_CHATS, readChat, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
+import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat, extractDiagnosticsFromText, forgetProjectChats, handoffOf, listChatIds, listChatSummaries, MAX_LOADED_CHATS, readChat, readChatSummary, redactDiagnosticText, sanitizeDiagnostics, type AgentStay, type ChatMeta, type TurnPoint } from "./store.ts";
 import { addProjectPermission, clearProjectPermissions, mcpToolName, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
@@ -541,8 +541,17 @@ export class Chats {
 
   /** The project's chats, newest first: the ones in use, or with `archived` the archived ones; a plugin page's (`panel`) only for it. */
   list(project: string, archived = false, panel?: string): ChatSummary[] {
-    const stored = listChatSummaries(project).map((chat) => this.#chats.get(key(project, chat.meta.id))?.summary() ?? summaryOf(project, chat.meta, chat.updatedAt));
-    return stored.filter((chat) => !!chat.archivedAt === archived && chat.panel === panel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const summaries: ChatSummary[] = [];
+    for (const id of listChatIds(project)) {
+      const loaded = this.#chats.get(key(project, id));
+      if (loaded) {
+        summaries.push(loaded.summary());
+        continue;
+      }
+      const stored = readChatSummary(project, id);
+      if (stored) summaries.push(summaryOf(project, stored.meta, stored.updatedAt));
+    }
+    return summaries.filter((chat) => !!chat.archivedAt === archived && chat.panel === panel).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /** The chat named (archived or not), or the project's latest in use; undefined when the project has none. */

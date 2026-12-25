@@ -3,7 +3,7 @@
 // or replace the one with the same id; `{"turn": {...}}` lines note where the agent's own session was at a turn
 // (later ones for the same user item win). It is what people read back, not the agent's context: the agent keeps
 // that itself, and `meta.session` says which of its sessions to resume.
-import { appendFileSync, type BigIntStats, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, type BigIntStats, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeSync } from "node:fs";
 import path from "node:path";
 import type { ChatErrorDiagnostics, ChatItem, ChatPermissionMode } from "@omg/protocol";
 import { normalizeProxyUrl } from "../core/network.ts";
@@ -104,11 +104,17 @@ interface CachedSummary {
   sig: string;
   meta: ChatMeta;
   updatedAt: string;
+  lastItemId?: string;
+  lastItemAt?: string;
+  itemIds: Set<string>;
 }
 
 interface CachedUsage {
   sig: string;
-  view: ChatUsageView;
+  meta: ChatMeta;
+  items: Map<string, ChatUsageItem>;
+  lastItemId?: string;
+  updatedAt: string;
 }
 
 class BoundedLru<T> {
@@ -168,23 +174,43 @@ function isValidMeta(id: string, meta: Partial<ChatMeta>): meta is ChatMeta {
   return meta.id === id && Boolean(meta.agent) && (meta.version ?? 0) <= VERSION;
 }
 
+type ChatRecord = { meta?: Partial<ChatMeta>; item?: ChatItem; turn?: TurnPoint };
+
+function applyParsedRecord(value: ChatRecord, state: ParsedChatState): void {
+  if (value.meta) state.meta = { ...state.meta, ...value.meta };
+  if (value.item?.id) {
+    if (!state.items.has(value.item.id)) state.lastItemId = value.item.id;
+    state.items.set(value.item.id, value.item);
+  }
+  if (typeof value.turn?.item === "string") state.turns.set(value.turn.item, value.turn);
+}
+
 function applyLines(text: string, state: ParsedChatState): void {
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    let value: { meta?: Partial<ChatMeta>; item?: ChatItem; turn?: TurnPoint };
+    let value: ChatRecord;
     try {
       value = JSON.parse(line);
     } catch {
       continue;
     }
-    if (value.meta) state.meta = { ...state.meta, ...value.meta };
-    if (value.item?.id) {
-      if (!state.items.has(value.item.id)) state.lastItemId = value.item.id;
-      state.items.set(value.item.id, value.item);
-    }
-    if (typeof value.turn?.item === "string") state.turns.set(value.turn.item, value.turn);
+    applyParsedRecord(value, state);
   }
   state.updatedAt = (state.lastItemId ? state.items.get(state.lastItemId)?.at : undefined) ?? state.meta.createdAt ?? "";
+}
+
+function cloneJsonValue<T>(value: T): T {
+  if (value === null || typeof value !== "object") {
+    return (typeof value === "number" ? (Number.isFinite(value) ? (Object.is(value, -0) ? 0 : value) : null) : value) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined || typeof item === "function" || typeof item === "symbol" ? null : cloneJsonValue(item))) as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v !== undefined && typeof v !== "function" && typeof v !== "symbol") out[k] = cloneJsonValue(v);
+  }
+  return out as T;
 }
 
 function cloneMeta(meta: ChatMeta): ChatMeta {
@@ -223,23 +249,33 @@ function toMetaSummary(id: string, state: ParsedChatState): ChatMetaSummary | un
   return { meta: cloneMeta(state.meta), updatedAt: state.updatedAt };
 }
 
+function toUsageItem(item: ChatItem): ChatUsageItem {
+  return {
+    id: item.id,
+    at: item.at,
+    kind: item.kind,
+    ...(item.kind === "user" && item.steered ? { steered: true } : {}),
+    ...(item.kind === "usage"
+      ? {
+          ...(item.agent ? { agent: item.agent } : {}),
+          ...(item.model ? { model: item.model } : {}),
+          usage: cloneJsonValue(item.usage),
+        }
+      : {}),
+  };
+}
+
+function cloneUsageItem(item: ChatUsageItem): ChatUsageItem {
+  return item.usage ? { ...item, usage: { ...item.usage } } : { ...item };
+}
+
 function toUsageView(id: string, state: ParsedChatState): ChatUsageView | undefined {
   if (!isValidMeta(id, state.meta)) return undefined;
-  const items: ChatUsageItem[] = [];
-  for (const item of state.items.values()) {
-    items.push({
-      id: item.id,
-      at: item.at,
-      kind: item.kind,
-      ...(item.kind === "user" && item.steered ? { steered: true } : {}),
-      ...(item.kind === "usage" ? { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), usage: { ...item.usage } } : {}),
-    });
-  }
   return {
     agent: state.meta.agent,
     ...(state.meta.model ? { model: state.meta.model } : {}),
     updatedAt: state.updatedAt,
-    items,
+    items: Array.from(state.items.values(), toUsageItem),
   };
 }
 
@@ -260,6 +296,19 @@ function tailOf(buf: Buffer, end: number, appendNewline = false): Buffer {
   }
   const start = Math.max(0, end - TAIL_CHECK_BYTES);
   return Buffer.from(buf.subarray(start, end));
+}
+
+function advanceTail(prevTail: Buffer, chunk: Buffer): Buffer {
+  if (chunk.length >= TAIL_CHECK_BYTES) return Buffer.from(chunk.subarray(chunk.length - TAIL_CHECK_BYTES));
+  const keep = Math.min(prevTail.length, TAIL_CHECK_BYTES - chunk.length);
+  return Buffer.concat([prevTail.subarray(prevTail.length - keep), chunk]);
+}
+
+function writeAllSync(fd: number, buf: Buffer): void {
+  let written = 0;
+  while (written < buf.length) {
+    written += writeSync(fd, buf, written, buf.length - written);
+  }
 }
 
 function foldChunkState(
@@ -354,24 +403,127 @@ export function createChat(project: string, meta: Omit<ChatMeta, "version">): Ch
   mkdirSync(path.join(project, CHATS_FOLDER), { recursive: true });
   const target = file(project, meta.id);
   const full = { version: VERSION, ...meta };
-  appendFileSync(target, `${JSON.stringify({ meta: full })}\n`, { flag: "wx" });
+  const lineBuf = Buffer.from(`${JSON.stringify({ meta: full })}\n`, "utf8");
   const cacheKey = path.resolve(target);
-  chatFileCache.delete(cacheKey);
-  chatSummaryCache.delete(cacheKey);
-  chatUsageCache.delete(cacheKey);
+  let stat: BigIntStats | undefined;
+  const fd = openSync(target, "wx");
+  try {
+    writeAllSync(fd, lineBuf);
+    try {
+      stat = fstatSync(fd, { bigint: true });
+    } catch {}
+  } finally {
+    closeSync(fd);
+  }
+  const cachedMeta = cloneJsonValue(full);
+  if (stat && Number(stat.size) === lineBuf.length && isValidMeta(meta.id, cachedMeta)) {
+    const sig = statSig(stat);
+    const updatedAt = cachedMeta.createdAt ?? "";
+    chatFileCache.set(cacheKey, { meta: cachedMeta, items: new Map(), turns: new Map(), updatedAt, sig, ino: stat.ino, offset: lineBuf.length, tail: tailOf(lineBuf, lineBuf.length) });
+    chatSummaryCache.set(cacheKey, { sig, meta: cloneMeta(cachedMeta), updatedAt, itemIds: new Set() });
+    chatUsageCache.set(cacheKey, { sig, meta: cloneMeta(cachedMeta), items: new Map(), updatedAt });
+  } else {
+    chatFileCache.delete(cacheKey);
+    chatSummaryCache.delete(cacheKey);
+    chatUsageCache.delete(cacheKey);
+  }
   return full;
 }
 
+function applySummaryRecord(id: string, record: ChatRecord, entry: { meta: Partial<ChatMeta>; updatedAt: string; lastItemId?: string; lastItemAt?: string; itemIds: Set<string> }): boolean {
+  if (record.meta) entry.meta = { ...entry.meta, ...record.meta };
+  if (record.item?.id) {
+    const at = typeof record.item.at === "string" ? record.item.at : undefined;
+    if (!entry.itemIds.has(record.item.id)) {
+      entry.itemIds.add(record.item.id);
+      entry.lastItemId = record.item.id;
+      entry.lastItemAt = at;
+    } else if (entry.lastItemId === record.item.id && at !== undefined) {
+      entry.lastItemAt = at;
+    }
+  }
+  entry.updatedAt = entry.lastItemAt ?? entry.meta.createdAt ?? "";
+  return isValidMeta(id, entry.meta);
+}
+
+function applyUsageRecord(id: string, record: ChatRecord, entry: { meta: Partial<ChatMeta>; items: Map<string, ChatUsageItem>; lastItemId?: string; updatedAt: string }): boolean {
+  if (record.meta) entry.meta = { ...entry.meta, ...record.meta };
+  if (record.item?.id) {
+    if (!entry.items.has(record.item.id)) entry.lastItemId = record.item.id;
+    entry.items.set(record.item.id, toUsageItem(record.item));
+  }
+  entry.updatedAt = (entry.lastItemId ? entry.items.get(entry.lastItemId)?.at : undefined) ?? entry.meta.createdAt ?? "";
+  return isValidMeta(id, entry.meta);
+}
+
+function advanceProjection<T extends { sig: string }>(
+  cache: BoundedLru<T>,
+  cacheKey: string,
+  cleanAppend: boolean,
+  beforeSig: string,
+  afterSig: string,
+  apply: (entry: T) => boolean,
+): void {
+  const entry = cache.get(cacheKey);
+  if (!entry) return;
+  if (cleanAppend && entry.sig === beforeSig && apply(entry)) {
+    entry.sig = afterSig;
+    cache.touch(cacheKey, entry);
+  } else {
+    cache.delete(cacheKey);
+  }
+}
+
+function appendRecord(project: string, id: string, record: ChatRecord): void {
+  const target = file(project, id);
+  const cacheKey = path.resolve(target);
+  const cachedFile = chatFileCache.get(cacheKey);
+  const lineBuf = Buffer.from(`${JSON.stringify(record)}\n`, "utf8");
+  if (!cachedFile && !chatSummaryCache.get(cacheKey) && !chatUsageCache.get(cacheKey)) {
+    appendFileSync(target, lineBuf);
+    return;
+  }
+  let beforeStat: BigIntStats | undefined;
+  let afterStat: BigIntStats | undefined;
+  const fd = openSync(target, "a");
+  try {
+    try { beforeStat = fstatSync(fd, { bigint: true }); } catch {}
+    writeAllSync(fd, lineBuf);
+    try { afterStat = fstatSync(fd, { bigint: true }); } catch {}
+  } finally {
+    closeSync(fd);
+  }
+  const cleanAppend = Boolean(beforeStat && afterStat && afterStat.ino === beforeStat.ino && afterStat.size === beforeStat.size + BigInt(lineBuf.length));
+  const beforeSig = beforeStat ? statSig(beforeStat) : "";
+  const afterSig = afterStat ? statSig(afterStat) : "";
+  const cloned = cleanAppend ? cloneJsonValue(record) : record;
+
+  if (cachedFile && cleanAppend && cachedFile.sig === beforeSig && cachedFile.ino === beforeStat!.ino && BigInt(cachedFile.offset) === beforeStat!.size) {
+    applyParsedRecord(cloned, cachedFile);
+    cachedFile.updatedAt = (cachedFile.lastItemId ? cachedFile.items.get(cachedFile.lastItemId)?.at : undefined) ?? cachedFile.meta.createdAt ?? "";
+    if (isValidMeta(id, cachedFile.meta)) {
+      cachedFile.sig = afterSig;
+      cachedFile.offset += lineBuf.length;
+      cachedFile.tail = advanceTail(cachedFile.tail, lineBuf);
+      chatFileCache.touch(cacheKey, cachedFile);
+    } else {
+      chatFileCache.delete(cacheKey);
+    }
+  }
+  advanceProjection(chatSummaryCache, cacheKey, cleanAppend, beforeSig, afterSig, (entry) => applySummaryRecord(id, cloned, entry));
+  advanceProjection(chatUsageCache, cacheKey, cleanAppend, beforeSig, afterSig, (entry) => applyUsageRecord(id, cloned, entry));
+}
+
 export function appendMeta(project: string, id: string, meta: Partial<ChatMeta>): void {
-  appendFileSync(file(project, id), `${JSON.stringify({ meta })}\n`);
+  appendRecord(project, id, { meta });
 }
 
 export function appendItem(project: string, id: string, item: ChatItem): void {
-  appendFileSync(file(project, id), `${JSON.stringify({ item })}\n`);
+  appendRecord(project, id, { item });
 }
 
 export function appendTurn(project: string, id: string, turn: TurnPoint): void {
-  appendFileSync(file(project, id), `${JSON.stringify({ turn })}\n`);
+  appendRecord(project, id, { turn });
 }
 
 function readChatState(project: string, id: string): ParsedChatState | undefined {
@@ -482,15 +634,6 @@ export function deleteChat(project: string, id: string): void {
   if (!referenced) rmSync(path.join(folder, id), { recursive: true, force: true });
 }
 
-function cloneUsageView(view: ChatUsageView): ChatUsageView {
-  return {
-    agent: view.agent,
-    ...(view.model ? { model: view.model } : {}),
-    updatedAt: view.updatedAt,
-    items: view.items.map((item) => (item.usage ? { ...item, usage: { ...item.usage } } : { ...item })),
-  };
-}
-
 /**
  * Reads a lightweight projection of a chat without thrashing `chatFileCache`: active chats already in `chatFileCache`
  * use its incremental-append path, while cold chats use their own bounded stat-validated projection cache.
@@ -507,6 +650,7 @@ function readChatProjection<TCached extends { sig: string }, TResult>(
   const cacheKey = path.resolve(target);
   if (chatFileCache.get(cacheKey)) {
     const state = readChatState(project, id);
+    if (!state) cache.delete(cacheKey);
     return state ? fromState(id, state) : undefined;
   }
   let stat: BigIntStats;
@@ -522,12 +666,12 @@ function readChatProjection<TCached extends { sig: string }, TResult>(
     cache.touch(cacheKey, hit);
     return fromCached(hit);
   }
-  let text: string;
+  let buf: Buffer;
   let fdStat: BigIntStats;
   try {
     const fd = openSync(target, "r");
     try {
-      text = readFileSync(fd, "utf8");
+      buf = readFileSync(fd);
       fdStat = fstatSync(fd, { bigint: true });
     } finally {
       closeSync(fd);
@@ -536,16 +680,17 @@ function readChatProjection<TCached extends { sig: string }, TResult>(
     cache.delete(cacheKey);
     return undefined;
   }
-  const parsed = parseCold(id, text, statSig(fdStat));
+  const parsed = parseCold(id, buf.toString("utf8"), statSig(fdStat));
   if (!parsed) {
     cache.delete(cacheKey);
     return undefined;
   }
-  cache.set(cacheKey, parsed);
+  if (buf.length === Number(fdStat.size)) cache.set(cacheKey, parsed);
+  else cache.delete(cacheKey);
   return fromCached(parsed);
 }
 
-function readChatSummary(project: string, id: string): ChatMetaSummary | undefined {
+export function readChatSummary(project: string, id: string): ChatMetaSummary | undefined {
   return readChatProjection(
     project,
     id,
@@ -553,26 +698,12 @@ function readChatSummary(project: string, id: string): ChatMetaSummary | undefin
     toMetaSummary,
     (entry) => ({ meta: cloneMeta(entry.meta), updatedAt: entry.updatedAt }),
     (chatId, text, sig) => {
-      let meta: Partial<ChatMeta> = {};
-      const itemAt = new Map<string, string>();
-      let lastItemId: string | undefined;
+      const entry: { meta: Partial<ChatMeta>; updatedAt: string; lastItemId?: string; lastItemAt?: string; itemIds: Set<string> } = { meta: {}, updatedAt: "", itemIds: new Set() };
       for (const line of text.split("\n")) {
         if (!line.trim()) continue;
-        let value: { meta?: Partial<ChatMeta>; item?: { id?: string; at?: string } };
-        try {
-          value = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (value.meta) meta = { ...meta, ...value.meta };
-        if (value.item?.id) {
-          if (!itemAt.has(value.item.id)) lastItemId = value.item.id;
-          if (typeof value.item.at === "string") itemAt.set(value.item.id, value.item.at);
-        }
+        try { applySummaryRecord(chatId, JSON.parse(line) as ChatRecord, entry); } catch { continue; }
       }
-      if (!isValidMeta(chatId, meta)) return undefined;
-      const updatedAt = (lastItemId ? itemAt.get(lastItemId) : undefined) ?? meta.createdAt ?? "";
-      return { sig, meta, updatedAt };
+      return isValidMeta(chatId, entry.meta) ? { sig, ...entry, meta: entry.meta } : undefined;
     },
   );
 }
@@ -583,59 +714,45 @@ function readChatUsageView(project: string, id: string): ChatUsageView | undefin
     id,
     chatUsageCache,
     toUsageView,
-    (entry) => cloneUsageView(entry.view),
+    (entry) => ({
+      agent: entry.meta.agent,
+      ...(entry.meta.model ? { model: entry.meta.model } : {}),
+      updatedAt: entry.updatedAt,
+      items: Array.from(entry.items.values(), cloneUsageItem),
+    }),
     (chatId, text, sig) => {
-      let meta: Partial<ChatMeta> = {};
-      const items = new Map<string, ChatUsageItem>();
-      let lastItemId: string | undefined;
+      const entry: { meta: Partial<ChatMeta>; items: Map<string, ChatUsageItem>; lastItemId?: string; updatedAt: string } = { meta: {}, items: new Map(), updatedAt: "" };
       for (const line of text.split("\n")) {
         if (!line.trim()) continue;
-        let value: { meta?: Partial<ChatMeta>; item?: ChatItem };
-        try {
-          value = JSON.parse(line);
-        } catch {
-          continue;
-        }
-        if (value.meta) meta = { ...meta, ...value.meta };
-        const item = value.item;
-        if (item?.id) {
-          if (!items.has(item.id)) lastItemId = item.id;
-          items.set(item.id, {
-            id: item.id,
-            at: item.at,
-            kind: item.kind,
-            ...(item.kind === "user" && item.steered ? { steered: true } : {}),
-            ...(item.kind === "usage" ? { ...(item.agent ? { agent: item.agent } : {}), ...(item.model ? { model: item.model } : {}), usage: { ...item.usage } } : {}),
-          });
-        }
+        try { applyUsageRecord(chatId, JSON.parse(line) as ChatRecord, entry); } catch { continue; }
       }
-      if (!isValidMeta(chatId, meta)) return undefined;
-      const updatedAt = (lastItemId ? items.get(lastItemId)?.at : undefined) ?? meta.createdAt ?? "";
-      return {
-        sig,
-        view: {
-          agent: meta.agent,
-          ...(meta.model ? { model: meta.model } : {}),
-          updatedAt,
-          items: [...items.values()],
-        },
-      };
+      return isValidMeta(chatId, entry.meta) ? { sig, ...entry, meta: entry.meta } : undefined;
     },
   );
 }
 
-function listProjectChats<T extends { updatedAt: string }>(project: string, read: (project: string, id: string) => T | undefined): T[] {
+/** Chat ids saved under `project`'s chats folder, without reading or parsing their transcripts. */
+export function listChatIds(project: string): string[] {
   let names: string[];
   try {
     names = readdirSync(path.join(project, CHATS_FOLDER));
   } catch {
     return [];
   }
-  return names
-    .filter((name) => name.endsWith(".jsonl"))
-    .map((name) => read(project, name.slice(0, -".jsonl".length)))
-    .filter((chat): chat is T => chat !== undefined)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const ids: string[] = [];
+  for (const name of names) {
+    if (name.endsWith(".jsonl")) ids.push(name.slice(0, -".jsonl".length));
+  }
+  return ids;
+}
+
+function listProjectChats<T extends { updatedAt: string }>(project: string, read: (project: string, id: string) => T | undefined): T[] {
+  const chats: T[] = [];
+  for (const id of listChatIds(project)) {
+    const chat = read(project, id);
+    if (chat !== undefined) chats.push(chat);
+  }
+  return chats.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 /** Every chat's metadata in the project, newest activity first, without cloning transcripts or thrashing `chatFileCache`. */

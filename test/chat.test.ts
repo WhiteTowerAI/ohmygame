@@ -1665,13 +1665,13 @@ describe("chats", () => {
       expect(parseSpy).toHaveBeenCalledTimes(3);
       parseSpy.mockClear();
 
-      // Incremental append: appendMeta, appendItem (UTF-8/emoji), appendTurn parse ONLY the 3 new lines.
+      // In-process appends advance chatFileCache directly so readChat does 0 JSON.parse calls.
       appendMeta(project, id, { title: "Updated title", model: "model-2" });
       appendItem(project, id, { id: "2", at: "2026-01-01T00:00:02.000Z", kind: "agent", text: "中文回复 🚀" });
       appendTurn(project, id, { item: "1", session: "s1", mark: "m2" });
 
       const afterAppend = readChat(project, id)!;
-      expect(parseSpy).toHaveBeenCalledTimes(3);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
       expect(afterAppend.meta).toMatchObject({ title: "Updated title", model: "model-2" });
       expect(afterAppend.items).toEqual([
         { id: "1", at: "2026-01-01T00:00:01.000Z", kind: "user", text: "你好 🎮" },
@@ -1680,15 +1680,28 @@ describe("chats", () => {
       expect(afterAppend.turns.get("1")).toEqual({ item: "1", session: "s1", mark: "m2" });
       expect(afterAppend.updatedAt).toBe("2026-01-01T00:00:02.000Z");
 
-      // Replacing an earlier item id parses only 1 line and keeps updatedAt on the last inserted item.
+      // Replacing an earlier item id advances cache with 0 parses and keeps updatedAt on the last inserted item.
       parseSpy.mockClear();
       appendItem(project, id, { id: "1", at: "2026-01-01T00:00:05.000Z", kind: "user", text: "你好更新 🎮" });
       const afterReplace = readChat(project, id)!;
-      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
       expect(afterReplace.items[0]).toMatchObject({ id: "1", text: "你好更新 🎮" });
       expect(afterReplace.updatedAt).toBe("2026-01-01T00:00:02.000Z");
 
-      // Usage rows also observe incremental appends and hit cache on repeat reads.
+      // External appends parse ONLY the externally appended lines, even when followed by an in-process append.
+      parseSpy.mockClear();
+      appendFileSync(
+        record,
+        `${JSON.stringify({ meta: { title: "External title" } })}\n${JSON.stringify({ item: { id: "2b", at: "2026-01-01T00:00:06.000Z", kind: "note", text: "external note" } })}\n`,
+      );
+      appendItem(project, id, { id: "2c", at: "2026-01-01T00:00:07.000Z", kind: "note", text: "after external" });
+      const afterExternal = readChat(project, id)!;
+      expect(parseSpy).toHaveBeenCalledTimes(3);
+      expect(afterExternal.meta.title).toBe("External title");
+      expect(afterExternal.items.map((item) => item.id)).toEqual(["1", "2", "2b", "2c"]);
+      expect(afterExternal.updatedAt).toBe("2026-01-01T00:00:07.000Z");
+
+      // Usage rows also observe in-process appends without re-reading or re-parsing.
       parseSpy.mockClear();
       appendItem(project, id, {
         id: "3",
@@ -1699,7 +1712,7 @@ describe("chats", () => {
         usage: { input: 100, output: 20, cacheRead: 10, cacheWrite: 0 },
       });
       const rows1 = usageRows([project], "UTC");
-      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
       expect(rows1).toMatchObject([{ date: "2026-01-02", input: 100, output: 20, turns: 1 }]);
       parseSpy.mockClear();
       expect(usageRows([project], "UTC")).toEqual(rows1);
@@ -1725,7 +1738,7 @@ describe("chats", () => {
       utimesSync(record, bumped, bumped);
       expect(readChat(project, id)?.meta.title).toBe("REWRITTEN IN PLACE WITH A MUCH LONGER TITLE THAN BEFORE");
 
-      // Unterminated valid trailing line: repaired with newline, parsed once, and future appends stay incremental.
+      // Unterminated valid trailing line: repaired with newline, parsed once, and subsequent in-process/external appends stay fast.
       appendFileSync(record, JSON.stringify({ item: { id: "10", at: "2026-01-01T00:01:00.000Z", kind: "user", text: "no newline" } }));
       const afterUnterminated = readChat(project, id)!;
       expect(afterUnterminated.items.at(-1)).toMatchObject({ id: "10", text: "no newline" });
@@ -1733,30 +1746,34 @@ describe("chats", () => {
       parseSpy.mockClear();
       appendItem(project, id, { id: "11", at: "2026-01-01T00:01:01.000Z", kind: "agent", text: "cleanly separated" });
       const afterNext = readChat(project, id)!;
-      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
       expect(afterNext.items.map((item) => item.id)).toEqual(["10", "11"]);
+      parseSpy.mockClear();
+      appendFileSync(record, `${JSON.stringify({ item: { id: "11b", at: "2026-01-01T00:01:01.500Z", kind: "note", text: "external incremental" } })}\n`);
+      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "11b"]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
 
       // Unterminated torn/corrupt trailing line: skipped and repaired so subsequent appends are not glued onto it.
       appendFileSync(record, '{"item":{"id":"99","text":"cut-mid-write');
-      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11"]);
+      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "11b"]);
       expect(readFileSync(record, "utf8").endsWith("\n")).toBe(true);
       appendItem(project, id, { id: "12", at: "2026-01-01T00:01:02.000Z", kind: "note", text: "after torn tail" });
-      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12"]);
+      expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "11b", "12"]);
 
       // Read-only file with an unterminated trailing line: returns valid trailing item without caching stale sig.
       if (process.platform !== "win32") {
         appendFileSync(record, JSON.stringify({ item: { id: "13", at: "2026-01-01T00:01:03.000Z", kind: "note", text: "readonly tail" } }));
         chmodSync(record, 0o444);
         try {
-          expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
-          expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+          expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "11b", "12", "13"]);
+          expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "11b", "12", "13"]);
         } finally {
           chmodSync(record, 0o644);
         }
         // Once writable again, readChat repairs the newline and subsequent reads hit the cache.
-        expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+        expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "11b", "12", "13"]);
         parseSpy.mockClear();
-        expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "12", "13"]);
+        expect(readChat(project, id)?.items.map((item) => item.id)).toEqual(["10", "11", "11b", "12", "13"]);
         expect(parseSpy).toHaveBeenCalledTimes(0);
       }
 
@@ -2672,20 +2689,165 @@ describe("chats", () => {
       { path: "big.txt", change: "modified", added: 0, removed: 0, large: true, bytes: { before: 1_100_000, after: 1_200_000 } },
     ]);
 
-    // Scanning >40 chats via listChatSummaries stays accurate across updates without thrashing full transcript reads.
+    // Scanning >40 chats via listChatSummaries stays accurate across updates with 0 JSON.parse calls,
+    // even for chats evicted from chatFileCache (capacity 40) into chatSummaryCache/chatUsageCache.
     for (let i = 0; i < 45; i++) {
       const chatId = `bulk${String(i).padStart(2, "0")}`;
       createChat(project, { id: chatId, agent: "fake", title: `Bulk ${i}`, createdAt: `2026-12-20T10:01:${String(i).padStart(2, "0")}.000Z` });
       appendItem(project, chatId, { id: `m${i}`, at: `2026-12-20T10:02:${String(i).padStart(2, "0")}.000Z`, kind: "user", text: `hi ${i}` });
     }
-    const bulkFirst = listChatSummaries(project);
-    expect(bulkFirst.length).toBeGreaterThanOrEqual(46);
-    expect(bulkFirst[0]!.meta.id).toBe("bulk44");
-    appendMeta(project, "bulk00", { title: "Renamed bulk 0" });
-    appendItem(project, "bulk00", { id: "m0-new", at: "2026-12-20T11:00:00.000Z", kind: "user", text: "bumped" });
-    const bulkSecond = listChatSummaries(project);
-    expect(bulkSecond[0]!.meta).toMatchObject({ id: "bulk00", title: "Renamed bulk 0" });
-    expect(bulkSecond[0]!.updatedAt).toBe("2026-12-20T11:00:00.000Z");
+    const bulkParseSpy = vi.spyOn(JSON, "parse");
+    try {
+      const bulkFirst = listChatSummaries(project);
+      expect(bulkParseSpy).toHaveBeenCalledTimes(0);
+      expect(bulkFirst.length).toBeGreaterThanOrEqual(46);
+      expect(bulkFirst[0]!.meta.id).toBe("bulk44");
+      appendMeta(project, "bulk00", { title: "Renamed bulk 0" });
+      appendItem(project, "bulk00", { id: "m0-new", at: "2026-12-20T11:00:00.000Z", kind: "user", text: "bumped" });
+      // Replacing an earlier item on an evicted chat must not alter updatedAt.
+      appendItem(project, "bulk00", { id: "m0", at: "2026-12-20T11:30:00.000Z", kind: "user", text: "edited earlier" });
+      const bulkSecond = listChatSummaries(project);
+      expect(bulkParseSpy).toHaveBeenCalledTimes(0);
+      expect(bulkSecond[0]!.meta).toMatchObject({ id: "bulk00", title: "Renamed bulk 0" });
+      expect(bulkSecond[0]!.updatedAt).toBe("2026-12-20T11:00:00.000Z");
+    } finally {
+      bulkParseSpy.mockRestore();
+    }
+  });
+
+  test("active session-created chats avoid re-reading transcripts in Chats.list() and usageRows() while staying accurate across appends, restarts, and external mutations", async () => {
+    const firstId = ((await client.run("chat_start", { title: "Alpha active" })).data as ChatSummary).id;
+    const secondId = ((await client.run("chat_start", { title: "Beta active" })).data as ChatSummary).id;
+    await send("first active message", { chat: firstId });
+    await send("second active message", { chat: secondId });
+    await send("follow-up in second", { chat: secondId });
+    await client.run("chat_rename", { chat: firstId, title: "Alpha renamed" });
+    await client.run("chat_rename", { chat: secondId, title: "Beta renamed" });
+
+    const parseSpy = vi.spyOn(JSON, "parse");
+    let cachedSummaries: ChatSummary[];
+    try {
+      // 1. Chats.list() reads active in-memory summaries directly without touching disk even when store caches are cold.
+      const beforeForget = listChatSummaries(project);
+      expect(parseSpy).toHaveBeenCalledTimes(0);
+      forgetProjectChats(project);
+      parseSpy.mockClear();
+      cachedSummaries = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats;
+      const transcriptParses = parseSpy.mock.calls.filter(
+        ([text]) => typeof text === "string" && (text.startsWith('{"meta":') || text.startsWith('{"item":') || text.startsWith('{"turn":')),
+      );
+      expect(transcriptParses).toHaveLength(0);
+      expect(cachedSummaries.map((chat) => ({ id: chat.id, title: chat.title, status: chat.status, updatedAt: chat.updatedAt }))).toEqual([
+        { id: secondId, title: "Beta renamed", status: "idle", updatedAt: beforeForget.find((entry) => entry.meta.id === secondId)!.updatedAt },
+        { id: firstId, title: "Alpha renamed", status: "idle", updatedAt: beforeForget.find((entry) => entry.meta.id === firstId)!.updatedAt },
+      ]);
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    // 2. Cold read + engine restart match active summaries identically (modulo live status).
+    await engine.close();
+    forgetProjectChats(project);
+    await start();
+    const afterRestart = ((await client.run("chats")).data as { chats: ChatSummary[] }).chats;
+    expect(afterRestart.map((chat) => ({ id: chat.id, title: chat.title, updatedAt: chat.updatedAt, permission: chat.permission }))).toEqual(
+      cachedSummaries.map((chat) => ({ id: chat.id, title: chat.title, updatedAt: chat.updatedAt, permission: chat.permission })),
+    );
+
+    // Warm restarted chats' usage cache once before creating new session chats below.
+    expect(usageRows([project], "UTC")).toEqual([]);
+
+    // 3. Session-created chats with appended usage items advance store caches -> 0 JSON.parse on listChatSummaries & usageRows.
+    const usageIdA = "usagea01";
+    const usageIdB = "usageb02";
+    createChat(project, { id: usageIdA, agent: "fake", title: "Usage A", createdAt: "2026-12-25T09:00:00.000Z", model: "fake-1" });
+    createChat(project, { id: usageIdB, agent: "fake", title: "Usage B", createdAt: "2026-12-25T09:05:00.000Z", model: "fake-1" });
+    appendItem(project, usageIdA, { id: "u1", at: "2026-12-25T10:00:00.000Z", kind: "user", text: "measure" });
+    appendItem(project, usageIdA, {
+      id: "usage1",
+      at: "2026-12-25T10:00:15.000Z",
+      kind: "usage",
+      agent: "fake",
+      model: "fake-1",
+      usage: { input: 250, output: 75, cacheRead: 50, cacheWrite: 10, costUsd: 0.015 },
+    });
+    appendItem(project, usageIdB, { id: "u1", at: "2026-12-25T10:05:00.000Z", kind: "user", text: "measure 2" });
+    appendItem(project, usageIdB, {
+      id: "usage1",
+      at: "2026-12-25T10:05:25.000Z",
+      kind: "usage",
+      agent: "fake",
+      model: "fake-1",
+      usage: { input: 500, output: 100, cacheRead: 100, cacheWrite: 0, costUsd: 0.025 },
+    });
+
+    const usageParseSpy = vi.spyOn(JSON, "parse");
+    let cachedUsage: ReturnType<typeof usageRows>;
+    try {
+      const summaries = listChatSummaries(project);
+      cachedUsage = usageRows([project], "UTC");
+      expect(usageParseSpy).toHaveBeenCalledTimes(0);
+      expect(summaries.map((entry) => entry.meta.id)).toContain(usageIdA);
+      expect(summaries.map((entry) => entry.meta.id)).toContain(usageIdB);
+      expect(cachedUsage).toEqual([
+        {
+          date: "2026-12-25",
+          project,
+          agent: "fake",
+          model: "fake-1",
+          input: 750,
+          output: 175,
+          cacheRead: 150,
+          cacheWrite: 10,
+          costUsd: 0.04,
+          turns: 2,
+          durationMs: 40_000,
+        },
+      ]);
+    } finally {
+      usageParseSpy.mockRestore();
+    }
+
+    // Cold disk read matches cached usage identically.
+    forgetProjectChats(project);
+    expect(usageRows([project], "UTC")).toEqual(cachedUsage);
+
+    // 4. External append, truncation, and deletion invalidate caches reliably for both list and usage.
+    const fileA = path.join(project, ".ohmygame", "chats", `${usageIdA}.jsonl`);
+    const fileB = path.join(project, ".ohmygame", "chats", `${usageIdB}.jsonl`);
+
+    appendFileSync(
+      fileA,
+      `${JSON.stringify({ meta: { title: "Usage A external" } })}\n${JSON.stringify({
+        item: {
+          id: "usage-ext",
+          at: "2026-12-25T11:00:00.000Z",
+          kind: "usage",
+          agent: "fake",
+          model: "fake-1",
+          usage: { input: 50, output: 25, cacheRead: 0, cacheWrite: 0, costUsd: 0.005 },
+        },
+      })}\n`,
+    );
+    expect(((await client.run("chats")).data as { chats: ChatSummary[] }).chats.find((chat) => chat.id === usageIdA)).toMatchObject({
+      title: "Usage A external",
+      updatedAt: "2026-12-25T11:00:00.000Z",
+    });
+    expect(usageRows([project], "UTC")).toMatchObject([{ input: 800, output: 200, turns: 3 }]);
+
+    const truncatedMeta = { version: 1, id: usageIdA, agent: "fake", title: "Usage A truncated", createdAt: "2026-12-25T09:00:00.000Z" };
+    writeFileSync(fileA, `${JSON.stringify({ meta: truncatedMeta })}\n`);
+    const bumped = new Date(Date.now() + 5_000);
+    utimesSync(fileA, bumped, bumped);
+    expect(((await client.run("chats")).data as { chats: ChatSummary[] }).chats.find((chat) => chat.id === usageIdA)).toMatchObject({
+      title: "Usage A truncated",
+      updatedAt: "2026-12-25T09:00:00.000Z",
+    });
+    expect(usageRows([project], "UTC")).toMatchObject([{ input: 500, output: 100, turns: 1 }]);
+
+    rmSync(fileB);
+    expect(((await client.run("chats")).data as { chats: ChatSummary[] }).chats.some((chat) => chat.id === usageIdB)).toBe(false);
+    expect(usageRows([project], "UTC")).toEqual([]);
   });
 
   test("in-place and late tool updates preserve open streaming text, never resurrect settled tools, and never hijack later turns", async () => {
