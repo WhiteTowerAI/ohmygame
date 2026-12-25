@@ -250,6 +250,7 @@ describe("installing", () => {
     const skills = [
       {
         ...(await entry("juice", ["ada/feel"])),
+        categories: ["feel"],
         displayName: { en: "Juice", "zh-CN": "爽感", "bad locale": "drop" },
         summary: { "zh-CN": "增加画面与反馈张力", en: "" },
         cover: "covers/juice.png",
@@ -258,6 +259,7 @@ describe("installing", () => {
       },
       {
         ...(await entry("feel")),
+        categories: ["feel"],
         readme: "docs/feel.md",
         readmes: { "zh-TW": "docs/feel.zh-TW.md", zh: "docs/feel.zh.md", "zh-CN": "docs/feel.zh-CN.md", en: "docs/feel.md", bad: "https://elsewhere.example/bad.md", fr: "../../secret.txt" },
       },
@@ -302,7 +304,8 @@ describe("installing", () => {
         skills: ["ada/feel"],
       },
     ];
-    const index = Buffer.from(JSON.stringify({ schemaVersion: 2, categories: [], publishers: {}, collections, skills: [...skills, unsigned] }));
+    const categories = [{ id: "feel", name: { en: "Feel", "zh-CN": "手感" } }];
+    const index = Buffer.from(JSON.stringify({ schemaVersion: 2, categories, publishers: {}, collections, skills: [...skills, unsigned] }));
     const digest = createHash("sha256").update(index).digest("hex");
     routes[`/skills/v2/index.${digest}.json`] = { body: index };
     routes["/skills/v2/index.json"] = { body: JSON.stringify({ schemaVersion: 1, latest: `index.${digest}.json`, sha256: digest }) };
@@ -408,6 +411,26 @@ describe("installing", () => {
 
     expect((await add({ source: "ada/juice", project: true })).text).toBe("Installed juice, feel in game");
     expect((await market()).installed.sort()).toEqual(["ada/feel", "ada/juice"]);
+    // Searching and filtering `skill_market`: localized Chinese query, category id/localized name, `limit`, and project-scoped `uninstalled`.
+    expect((await client().run("skill_market", { query: "爽感" })).data).toMatchObject({
+      total: 1,
+      skills: [{ id: "ada/juice" }],
+      collections: [{ id: "ada/feel-pack" }],
+    });
+    expect((await client().run("skill_market", { category: "手感", limit: 1 })).data).toMatchObject({
+      total: 2,
+      skills: [{ id: "ada/juice" }],
+    });
+    expect((await client(game).run("skill_market", { uninstalled: true })).data).toMatchObject({
+      total: 1,
+      skills: [{ id: "ada/bent" }],
+      collections: [],
+    });
+    const otherGame = path.join(home, "other-game");
+    mkdirSync(otherGame, { recursive: true });
+    writeFileSync(path.join(otherGame, "ohmygame.json"), "{}\n");
+    expect(((await client(otherGame).run("skill_market", { query: "feel", uninstalled: true })).data as { skills: { id: string }[] }).skills.map((each) => each.id)).toEqual(["ada/feel", "ada/juice"]);
+    expect((await client().run("skill_market", { query: "no-such-skill" })).text).toContain("No matching Skills found");
     const { skills: listed } = (await client().run("skill_list")).data as { skills: { name: string; id?: string; source?: string; update?: string }[] };
     expect(listed.find((each) => each.name === "juice")).toMatchObject({ id: "ada/juice", source: "market:ada/juice" });
 

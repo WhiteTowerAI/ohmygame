@@ -1896,6 +1896,48 @@ describe("the plugin index", () => {
     expect((await client().run("tint_hello", {})).text).toBe("Hello from ada/tint 0.1.0");
     expect((await client().run("plugin_market", {})).data).toMatchObject({ plugins: [{ id: "ada/tint", installed: "0.1.0" }, { id: "bob/openai" }, { id: "ohmygame/sprites" }] });
 
+    // Searching and filtering `plugin_market`: multi-token query, ranking, `uninstalled`, `limit`, and empty matches.
+    const searched = await client().run("plugin_market", { query: "sprites" });
+    expect((searched.data as { plugins: { id: string }[]; total: number })).toMatchObject({
+      total: 2,
+      plugins: [{ id: "ohmygame/sprites" }, { id: "ada/tint" }],
+    });
+    const uninstalledOnly = await client().run("plugin_market", { query: "sprites", uninstalled: true, limit: 1 });
+    expect((uninstalledOnly.data as { plugins: { id: string }[]; total: number })).toMatchObject({
+      total: 1,
+      plugins: [{ id: "ohmygame/sprites" }],
+    });
+    const capped = await client().run("plugin_market", { uninstalled: true, limit: 1 });
+    expect((capped.data as { plugins: { id: string }[]; total: number })).toMatchObject({ total: 2 });
+    expect((capped.data as { plugins: unknown[] }).plugins).toHaveLength(1);
+    expect(capped.text).toContain("Showing 1 of 2 matching plugins.");
+    expect((await client().run("plugin_market", { query: "nonexistent-engine" })).text).toContain("No matching plugins found");
+
+    // `plugin_add --star` previews and stars project tool plugins in the active project's ohmygame.json, while leaving global providers unstarred.
+    const starProject = path.join(home, "star-game");
+    mkdirSync(starProject, { recursive: true });
+    writeFileSync(path.join(starProject, "ohmygame.json"), "{}\n");
+    const toolFolder = path.join(home, "tool-star");
+    writePlugin(toolFolder, { name: "tool-star", displayName: { en: "Tool Star", "zh-CN": "星标工具" }, version: "0.1.0", description: "Project tool", categories: ["design"] });
+    const starPreview = (await client(starProject).run("plugin_add", { source: toolFolder, star: true }).catch((cause: unknown) => cause)) as ConfirmRequired;
+    expect(starPreview.confirm.text).toContain("Will star tool-star in star-game.");
+    expect(starPreview.confirm.data).toMatchObject({ star: true });
+    const starInstalled = await client(starProject).run("plugin_add", { source: toolFolder, star: true }, { yes: true });
+    expect(starInstalled.text).toContain("Starred tool-star in star-game.");
+    expect(starInstalled.data).toMatchObject({ starred: true });
+    expect(JSON.parse(readFileSync(path.join(starProject, "ohmygame.json"), "utf8"))).toEqual({ plugins: ["tool-star"] });
+    const providerFolder = path.join(home, "provider-star");
+    writePlugin(
+      providerFolder,
+      { name: "provider-star", version: "0.1.0", description: "Model service", secrets: { apiKey: { about: "Key", hosts: ["api.provider.test"] } } },
+      'export default [{ name: "make", provides: "image", summary: "Make", risk: "paid", scope: "project", input: { type: "object", properties: { prompt: { type: "string" } }, required: ["prompt"] }, async run() { return { text: "ok" }; } }];',
+    );
+    const providerInstalled = await client(starProject).run("plugin_add", { source: providerFolder, star: true }, { yes: true });
+    expect(providerInstalled.data).not.toHaveProperty("starred");
+    expect(JSON.parse(readFileSync(path.join(starProject, "ohmygame.json"), "utf8"))).toEqual({ plugins: ["tool-star"] });
+    await client().run("plugin_remove", { name: "tool-star" }, { yes: true });
+    await client().run("plugin_remove", { name: "provider-star" }, { yes: true });
+
     // `plugins.refresh=0` keeps serving the cached index until `--refresh` is explicitly requested.
     await client().run("config_set", { key: "plugins.refresh", value: "0" });
     const cachedFile = path.join(home, "plugins-index.json");
@@ -1969,6 +2011,10 @@ describe("the plugin index", () => {
     index.add("ada/rich", "0.1.0", "Rich plugin", projectedFields, "ada/rich-plugin");
     index.add("ada/badurl", "0.1.0", "Unsafe url", { homepage: "javascript:alert(1)", about: { "zh-CN": "缺英文" } }, "ada/badurl-plugin");
     const richMarket = (await client().run("plugin_market", { refresh: true })).data as { plugins: Record<string, unknown>[] };
+    expect((await client().run("plugin_market", { query: "丰富", category: "art" })).data).toMatchObject({
+      total: 1,
+      plugins: [{ id: "ada/rich" }],
+    });
     expect(richMarket.plugins.find((plugin) => plugin.id === "ada/rich")).toMatchObject({
       about: { en: "Longer overview.", "zh-CN": "更详细的介绍。" },
       homepage: "https://rich.example.test/docs",

@@ -65,7 +65,7 @@ OhMyGame stages active Skills when starting an agent process for a chat and remo
 - `omg skill lab [--action list|save|reset]`: manages saved regression test cases (`skill-lab.json`) and resets the clean-room `sandbox/` inside a Skill Studio.
 - `omg project skill`: inspects a Skill Studio's Skills, validation issues, token budgets, dev-link state, and saved lab test cases.
 - `omg skill open <name> [--scope …] [--plugin …]`: opens the Skill's folder in the system file manager (local machine only).
-- `omg skill market [--refresh]`: lists Skills and collections from the marketplace and marks installed ones, falling back to the cached index with a notice when offline.
+- `omg skill market [--refresh] [--query <words>] [--category <id>] [--uninstalled] [--limit <n>]`: lists or searches Skills and collections from the marketplace and marks installed ones, falling back to the cached index with a notice when offline. When `--uninstalled` is passed inside a project, excludes Skills installed globally or in that project.
 - `omg skill readme <id> [--kind skill|collection] [--locale <tag>]`: reads a marketplace Skill or collection's README through the engine (using its proxy, same-origin check, and cache).
 - `omg skill show <name> [--scope …] [--plugin …] [--file <path>] [--locale <tag>]`: reads the active Skill's `SKILL.md` (or another text or image file inside it) along with its file listing and localized `README*.md` when present.
 - `omg skill move <name> --to global|project|agents [--replace]`: moves a Skill between the current project and all projects (preserving its recorded install source), or with `--to agents`, copies a Claude-only `.claude/skills` Skill into `.agents/skills` for every agent.

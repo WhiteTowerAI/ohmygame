@@ -446,9 +446,13 @@ export function recordsAt(home: string, place: Place): Record<string, Record_> {
   return { ...loadRecords(home).value.places[placeKey(place)] };
 }
 
-/** The market ids of the Skills OhMyGame installed from the market, anywhere. */
-export function installedIds(home: string): Set<string> {
-  return new Set(Object.values(loadRecords(home).value.places).flatMap((place) => Object.values(place).flatMap((record) => (record.id ? [record.id] : []))));
+/** The market ids of the Skills OhMyGame installed from the market, anywhere, or active for `projectRoot` (global + that project). */
+export function installedIds(home: string, projectRoot?: string): Set<string> {
+  const { places } = loadRecords(home).value;
+  const scoped = projectRoot
+    ? [places[placeKey({ scope: "global" })], places[placeKey({ scope: "project", root: projectRoot })]].filter((place): place is Record<string, Record_> => Boolean(place))
+    : Object.values(places);
+  return new Set(scoped.flatMap((place) => Object.values(place).flatMap((record) => (record.id ? [record.id] : []))));
 }
 
 /** The Skills `names` asks for (all when absent) and the ones already there that installing them would replace. */
