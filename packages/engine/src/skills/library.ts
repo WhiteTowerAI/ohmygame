@@ -463,21 +463,21 @@ export function sessionSkills(home: string, project: string): string[] {
     .map((skill) => skill.folder);
 }
 
-/** True for top-level showcase media (`cover.*` files and `preview/` directory) that agents don't need copied into every session. */
+/** True for top-level human-facing files (`cover.*`, `preview/` directory, and `README*.md`) that agents don't need copied into every session. */
 function isShowcaseMedia(root: string, source: string, info: NonNullable<ReturnType<typeof lstatSync>>): boolean {
   const rel = path.relative(root, source);
   if (!rel) return false;
   const parts = rel.split(path.sep);
   const top = parts[0]!.toLowerCase();
   if (top === "preview" && (parts.length > 1 || info.isDirectory())) return true;
-  if (parts.length === 1 && info.isFile() && top.startsWith("cover.")) return true;
+  if (parts.length === 1 && info.isFile() && (top.startsWith("cover.") || /^readme(?:\.[a-z0-9-]+)?\.md$/.test(top))) return true;
   return false;
 }
 
 /**
  * Copies Skill folders into `target`, one per name (the first wins), for an agent told to look there: without
- * symbolic links (so staging can't copy files from outside a Skill) and without top-level showcase media (`cover.*`
- * files and `preview/` directory). Returns the names staged.
+ * symbolic links (so staging can't copy files from outside a Skill) and without top-level showcase/human-facing files
+ * (`cover.*`, `preview/`, and `README*.md`). Returns the names staged.
  */
 export function stageSkills(folders: readonly string[], target: string): string[] {
   rmSync(target, { recursive: true, force: true });

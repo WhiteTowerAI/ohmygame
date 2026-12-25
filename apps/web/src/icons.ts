@@ -90,6 +90,7 @@ import {
   MonitorIcon,
   MoonIcon,
   MusicNoteIcon,
+  PaintBrushIcon,
   PaletteIcon,
   PaperclipIcon,
   PauseIcon,
@@ -368,6 +369,7 @@ export const MoreHorizontal = icon(MenuDotsBoldIcon);
 export const MousePointer2 = icon(CursorIcon);
 export const Music2 = icon(MusicNoteIcon);
 export const Package = icon(BoxMinimalisticIcon);
+export const PaintBrush = icon(PaintBrushIcon);
 export const Palette = icon(PaletteIcon);
 export const PanelToggle = icon(SidebarMinimalisticIcon);
 export const Paperclip = icon(PaperclipIcon);

@@ -1814,6 +1814,7 @@ void initLanguage().then(() => {
     );
 
     let creatorCalls = 0;
+    const unpublishedIds: string[] = [];
     const myGames = [
       {
         id: "game-broken",
@@ -1825,6 +1826,19 @@ void initLanguage().then(() => {
         views: 12,
         likes: 3,
         publishedAt: "2026-12-20T00:00:00.000Z",
+        deploymentStatus: "degraded",
+        listed: true,
+      },
+      {
+        id: "game-broken-2",
+        title: "Lost Nebula",
+        author: "Alice",
+        authorId: "user-1",
+        url: "https://ohmygame.ai/g/lost-nebula",
+        playUrl: "https://play.ohmygame.ai/lost-nebula/",
+        views: 5,
+        likes: 1,
+        publishedAt: "2026-12-19T00:00:00.000Z",
         deploymentStatus: "degraded",
         listed: true,
       },
@@ -1879,6 +1893,11 @@ void initLanguage().then(() => {
           return ok({ author: { id: "user-1", name: "Alice" }, likes: 12, mine: true, games: myGames });
         }
         if (call === "community") return ok({ games: myGames });
+        if (call === "unshare") {
+          const payload = route.request().postDataJSON() as { game?: string } | undefined;
+          if (payload?.game) unpublishedIds.push(payload.game);
+          return ok({ gameId: payload?.game });
+        }
         if (call === "project_list") return ok({ projects: [] });
         if (call === "plugin_list") return ok({ plugins: [] });
         if (call === "config_get") return ok({});
@@ -1905,10 +1924,31 @@ void initLanguage().then(() => {
       expect(await page.locator(".community-fault-notice").count()).toBe(0);
       expect(creatorCalls).toBe(1);
 
-      // Only the degraded game gets faulty styling inside My games.
-      expect(await page.locator(".community-card.is-faulty").count()).toBe(1);
-      expect(await page.locator(".community-card-fault-pill").count()).toBe(1);
-      expect(await page.locator(".community-card.is-faulty").textContent()).toContain("Broken Orbit");
+      // Only the degraded games get faulty styling inside My games.
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+      expect(await page.locator(".community-card-fault-pill").count()).toBe(2);
+
+      // One-click unpublish opens a secondary confirmation dialog; Cancel leaves games untouched.
+      const unpublishAllBtn = page.locator(".community-fault-banner-action");
+      await unpublishAllBtn.click();
+      const dialog = page.getByRole("dialog");
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      expect(await dialog.textContent()).toContain("Broken Orbit");
+      expect(await dialog.textContent()).toContain("Lost Nebula");
+      await dialog.getByRole("button", { name: enLocale.common.cancel }).click();
+      expect(unpublishedIds).toEqual([]);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(2);
+
+      // Confirming unpublishes all faulty games, clears the banner and sidebar dot, and keeps healthy games.
+      await unpublishAllBtn.click();
+      await dialog.waitFor({ state: "visible", timeout: 10_000 });
+      await dialog.getByRole("button", { name: "Unpublish 2 games" }).click();
+      await expect.poll(() => unpublishedIds, { timeout: 10_000 }).toEqual(["game-broken", "game-broken-2"]);
+      await expect.poll(() => page.locator(".community-fault-banner").count(), { timeout: 10_000 }).toBe(0);
+      expect(await page.locator(".community-card.is-faulty").count()).toBe(0);
+      expect(await page.locator('[data-sidebar-entry="community"] .sidebar-item-dot').count()).toBe(0);
+      expect(await page.locator(".community-card").count()).toBe(1);
+      expect(await page.locator(".community-card").textContent()).toContain("Healthy Comet");
     } finally {
       await browser.close();
     }
@@ -3381,6 +3421,9 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
       matchesPluginQuery: (plugin: Record<string, unknown>, query: string) => boolean;
       withOfficialAlternatives: (installed: Record<string, unknown>[], market: Record<string, unknown>[]) => Record<string, unknown>[];
     }>("../apps/web/src/pages/plugins.tsx");
+    const { classifyPluginIcon } = await loadTsx<{
+      classifyPluginIcon: (icon: string | undefined) => "full" | "inset" | "mark";
+    }>("../apps/web/src/plugin-tile.tsx");
 
     // Multi-byte UTF-8 (3-byte CJK + 4-byte emoji) cut mid-character at the byte limit drops the partial tail instead of emitting U+FFFD.
     const full = new TextEncoder().encode("你好世界🎮");
@@ -3468,6 +3511,13 @@ test("code viewer UTF-8 truncation, Prism NBSP preservation, markdown labels, pr
     expect(matchesPluginQuery(plugin, "像素")).toBe(true);
     expect(matchesPluginQuery({ name: "shader-lab", source: "bob/shader-lab@v1.0" }, "bob/shader-lab")).toBe(true);
     expect(matchesPluginQuery(plugin, "nonexistent-term")).toBe(false);
+
+    // Plugin icon framing distinguishes full-bleed tiles, inset rounded tiles, and transparent marks.
+    const svgUri = (body: string) => `data:image/svg+xml;base64,${Buffer.from(body).toString("base64")}`;
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#000"/></svg>'))).toBe("full");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5" fill="#5b6cff"/></svg>'))).toBe("inset");
+    expect(classifyPluginIcon(svgUri('<svg viewBox="0 0 24 24"><path d="M0 0h24v24z" fill="#478CBF"/></svg>'))).toBe("mark");
+    expect(classifyPluginIcon(undefined)).toBe("mark");
 
     const folder = { name: "pixel-forge", version: "0.1.0", source: "/local/pixel-forge" };
     const official = { name: folder.name, id: "ohmygame/pixel-forge", version: "0.1.5" };
@@ -4830,6 +4880,68 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/b"]) }, "/p/a")).toBe(false);
   } finally {
     vi.doUnmock("virtual:changelog");
+    vi.unstubAllGlobals();
+  }
+});
+
+test("followAppearance syncs shell state synchronously via inShell() and only persists menu-initiated omg-zoom events", async () => {
+  const storage = new Map<string, string>([
+    ["omg.appearance", "dark"],
+    ["omg.zoom", "125"],
+    ["omg.appIcon", "blue"],
+  ]);
+  const calls: Array<{ command: string; args?: Record<string, unknown> }> = [];
+  const target = new EventTarget();
+  const root = { dataset: { appearance: "dark" } as Record<string, string>, classList: { contains: () => false } };
+  vi.stubGlobal("document", { documentElement: root, head: { append: () => {} }, createElement: () => ({ textContent: "", remove: () => {} }) });
+  vi.stubGlobal("getComputedStyle", () => ({ color: "rgb(0, 0, 0)" }));
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => {
+    cb();
+    return 0;
+  });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => {
+      storage.delete(key);
+    },
+    key: (index: number) => [...storage.keys()][index] ?? null,
+    get length() {
+      return storage.size;
+    },
+  });
+  vi.stubGlobal("window", {
+    __TAURI_INTERNALS__: {
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        calls.push({ command, args });
+      },
+    },
+  });
+  vi.stubGlobal("addEventListener", target.addEventListener.bind(target));
+  vi.stubGlobal("dispatchEvent", target.dispatchEvent.bind(target));
+  try {
+    const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
+    const { followAppearance, zoomChoice } = await loadWeb<{ followAppearance: () => void; zoomChoice: () => number }>("../apps/web/src/appearance.ts");
+    followAppearance();
+    // Syncs each saved preference once synchronously without waiting for any omg-shell event.
+    expect(calls).toEqual([
+      { command: "set_appearance", args: { appearance: "dark" } },
+      { command: "set_zoom", args: { percent: 125 } },
+      { command: "set_app_icon", args: { icon: "blue" } },
+    ]);
+
+    // A delayed startup restoration echo (`persist: false`) must not overwrite the saved zoom.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 100, persist: false } }));
+    expect(zoomChoice()).toBe(125);
+    expect(storage.get("omg.zoom")).toBe("125");
+
+    // A menu-initiated zoom change (`persist: true`) updates the persisted zoom choice.
+    target.dispatchEvent(new CustomEvent("omg-zoom", { detail: { percent: 150, persist: true } }));
+    expect(zoomChoice()).toBe(150);
+    expect(storage.get("omg.zoom")).toBe("150");
+  } finally {
     vi.unstubAllGlobals();
   }
 });
