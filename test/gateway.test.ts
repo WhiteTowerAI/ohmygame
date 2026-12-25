@@ -634,7 +634,11 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     });
     expect(models().map((model) => model.name)).toEqual(["ohmygame/seed-audio", "ohmygame/speak", "ohmygame/default"]);
     expect(models()[0]?.settings).toEqual({ format: expect.objectContaining({ enum: ["wav"], default: "wav" }) });
-    expect(models()[1]?.settings).toMatchObject({ format: { enum: ["mp3", "wav"], default: "mp3" }, voice: { enum: ["Pat", "Sam"] } });
+    expect(models()[1]?.settings).toMatchObject({ format: { enum: ["mp3", "wav"], default: "mp3" }, voice: { enum: ["Pat", "Sam"], required: true } });
+    expect(models()[1]?.settings.format?.required).toBeUndefined();
+    const listedAudio = ((await inGame.run("models", { media: "audio" })).data as { media: { models: { name: string; settings: Record<string, { required?: boolean }> }[] }[] }).media[0]!.models;
+    expect(listedAudio.find((model) => model.name === "ohmygame/speak")?.settings.voice?.required).toBe(true);
+    expect(listedAudio.find((model) => model.name === "ohmygame/speak")?.settings.format?.required).toBeUndefined();
     expect(models()[2]?.settings).toEqual({});
     expect(readStoredRelayCatalog(home)?.models[0]).toMatchObject({ capabilities: AUDIO_MODEL.capabilities, pricing: AUDIO_MODEL.pricing });
     const generate = (model: string, options: object) => inGame.run("gen_audio", { prompt: "hello", model: `ohmygame/${model}`, options }, { yes: true });
@@ -667,10 +671,13 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
     expect(calls()).toHaveLength(4);
 
     cloud.relay.catalogRevision = "sha256:audio-v2";
-    cloud.relay.models = [{ ...AUDIO_MODEL, capabilities: { voices: ["Tom"], formats: ["ogg", "wav"] } }];
+    cloud.relay.models = [{ ...AUDIO_MODEL, capabilities: { voices: ["Tom"], formats: ["ogg", "wav"], voice_required: false } }];
     await relayCatalogFor(home)!.refresh({ force: true });
     expect(models()).toHaveLength(1);
     expect(models()[0]?.settings).toMatchObject({ format: { enum: ["ogg", "wav"], default: "ogg" }, voice: { enum: ["Tom"] } });
+    expect(models()[0]?.settings.voice?.required).toBeUndefined();
+    const listedOptional = ((await inGame.run("models", { media: "audio" })).data as { media: { models: { name: string; settings: Record<string, { required?: boolean }> }[] }[] }).media[0]!.models;
+    expect(listedOptional.find((model) => model.name === "ohmygame/seed-audio")?.settings.voice?.required).toBeUndefined();
     // With a new default the previous WAV cannot satisfy this node, even though WAV is still supported.
     await expect(sound()).rejects.toMatchObject({ body: { message: expect.stringContaining("unexpected audio format") } });
     expect(calls().at(-1)).toEqual({ model: "seed-audio", input: "bell", response_format: "ogg" });

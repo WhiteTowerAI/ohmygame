@@ -2736,6 +2736,8 @@ export default {
     resolution: "Resolution",
     seconds: "Seconds",
     secondsShort: "{{count}}s",
+    format: "Format",
+    voice: "Voice",
     settings: "Settings",
     unsupportedVideoRef: "{{model}} doesn't support video references. Switch models or remove the video reference.",
     unsupportedAudioRef: "{{model}} doesn't support audio references. Switch models or remove the audio reference.",

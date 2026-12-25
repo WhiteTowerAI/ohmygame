@@ -2737,6 +2737,8 @@ const zhCN: typeof en = {
     resolution: "分辨率",
     seconds: "时长（秒）",
     secondsShort: "{{count}} 秒",
+    format: "格式",
+    voice: "音色",
     settings: "设置",
     unsupportedVideoRef: "{{model}} 不支持视频参考，请切换模型或移除视频参考。",
     unsupportedAudioRef: "{{model}} 不支持音频参考，请切换模型或移除音频参考。",

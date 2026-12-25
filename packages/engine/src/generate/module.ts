@@ -53,29 +53,41 @@ export interface Model {
   default?: boolean;
 }
 
-type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[] }>;
-type SchemaBranch = { properties?: Record<string, Properties[string] | false>; not?: { required?: string[] } };
-type Input = { properties?: Properties; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
+type Properties = Record<string, { enum?: unknown[]; const?: unknown; default?: unknown; description?: string; anyOf?: { const?: unknown; title?: string }[]; required?: boolean }>;
+type SchemaBranch = { properties?: Record<string, Properties[string] | false>; required?: string[]; not?: { required?: string[] } };
+type Input = { properties?: Properties; required?: string[]; allOf?: { if?: { properties?: Record<string, { const?: unknown; enum?: unknown[] }> }; then?: SchemaBranch; else?: SchemaBranch }[] };
 /**
  * An entry's inputs as model `id` takes them: its properties, with what an `allOf` part whose `if` names that model
- * adds or forbids (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } }, else: { not: { required: ["background"] } } }`).
+ * adds, requires, or forbids (`{ if: { properties: { model: { const: "fast" } } }, then: { properties: { seconds: { maximum: 10 } } }, else: { not: { required: ["background"] } } }`).
  */
 function inputsOf(descriptor: EntryDescriptor, id?: string): Properties {
   const input = descriptor.input as Input;
   const properties = { ...input.properties };
+  const required = new Set(input.required ?? []);
   const apply = (branch: SchemaBranch | undefined) => {
     if (!branch) return;
-    for (const key of branch.not?.required ?? []) delete properties[key];
-    for (const [key, value] of Object.entries(branch.properties ?? {})) {
-      if (value === false) delete properties[key];
-      else properties[key] = { ...properties[key], ...value };
+    for (const key of branch.not?.required ?? []) {
+      delete properties[key];
+      required.delete(key);
     }
+    for (const [key, value] of Object.entries(branch.properties ?? {})) {
+      if (value === false) {
+        delete properties[key];
+        required.delete(key);
+      } else {
+        properties[key] = { ...properties[key], ...value };
+      }
+    }
+    for (const key of branch.required ?? []) required.add(key);
   };
   for (const part of input.allOf ?? []) {
     const when = part.if?.properties;
     if (!when || Object.keys(when).join() !== "model" || id === undefined) continue;
     const matches = when.model!.const === undefined ? Boolean(when.model!.enum?.includes(id)) : when.model!.const === id;
     apply(matches ? part.then : part.else);
+  }
+  for (const key of required) {
+    if (key in properties) properties[key] = { ...properties[key], required: true };
   }
   return properties;
 }
