@@ -6,6 +6,7 @@ import { AnimationMixer, Box3, LoadingManager, PerspectiveCamera, PMREMGenerator
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { createSemaphore, encodeCanvasBlob } from "../media-thumbnails.ts";
 
 /** How a .gltf's own files (buffers, textures) are fetched: `relative` is a path like "textures/wood.png". */
@@ -149,7 +150,7 @@ function clean(path: string): string | undefined {
 }
 
 /** Parses a GLB/GLTF payload under the 2-concurrent parse semaphore. */
-async function parseModel(bytes: ArrayBuffer, folder: string, resolve: Resolve, signal?: AbortSignal) {
+export async function parseModel(bytes: ArrayBuffer, folder: string, resolve: Resolve, signal?: AbortSignal) {
   return parseSemaphore.run(() => {
     if (signal?.aborted) throw abortError();
     const manager = new LoadingManager();
@@ -158,7 +159,9 @@ async function parseModel(bytes: ArrayBuffer, folder: string, resolve: Resolve, 
       const path = clean(decodeURIComponent(url.slice(BASE.length)));
       return path === undefined ? "about:blank" : resolve(path);
     });
-    return new GLTFLoader(manager).parseAsync(bytes, `${BASE}${folder ? `${folder}/` : ""}`);
+    const loader = new GLTFLoader(manager);
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    return loader.parseAsync(bytes, `${BASE}${folder ? `${folder}/` : ""}`);
   }, signal);
 }
 
