@@ -843,8 +843,11 @@ body {
 /* Evidence bag grid */
 .gal-clue-grid {
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 22px;
+  min-height: 0;
   overflow-y: auto;
   padding-right: 8px;
 }
@@ -909,6 +912,8 @@ body {
   position: absolute;
   inset: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
   pointer-events: auto;
   background: var(--gal-veil);
@@ -929,6 +934,8 @@ body {
 .gal-panel {
   width: min(1400px, 86%);
   max-height: 82%;
+  min-height: 0;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
@@ -946,6 +953,7 @@ body {
   text-align: center;
 }
 .gal-panel-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -993,6 +1001,7 @@ body {
 }
 
 .gal-log {
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -1027,12 +1036,16 @@ body {
 
 .gal-slots {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 24px;
+  min-height: 0;
   overflow-y: auto;
+  padding: 4px 10px 4px 4px;
 }
 .portrait .gal-slots {
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
 }
 .gal-slot {
   font: inherit;
@@ -1055,10 +1068,14 @@ body {
   outline: 3px solid var(--gal-accent);
 }
 .gal-slot-pic {
+  width: 100%;
+  flex-shrink: 0;
   aspect-ratio: 16 / 9;
   background: #0002 center / cover no-repeat;
 }
 .gal-slot-info {
+  flex-shrink: 0;
+  min-width: 0;
   padding: 16px 20px 20px;
   display: flex;
   flex-direction: column;
@@ -1081,6 +1098,7 @@ body {
 }
 
 .gal-config {
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 22px;

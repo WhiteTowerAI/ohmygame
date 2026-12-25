@@ -1,26 +1,24 @@
-# ひとつ屋根の下、鈴の音（同一屋檐下，铃铛声响）
+# Galgame 起始项目（ひとつ屋根の下、鈴の音 · 序章）
 
-山脚神社旁的木屋里，狐狸巫女、小狸、狛犬与人类女孩共同生活的暖心日常多结局视觉小说。小春、豆太与ハク为了给平日总是默默照顾大家的狐狸巫女准备纪念日惊喜，在清晨厨房、神社后院与黄昏铃屋之间悄悄奔走，你的两次抉择将引向 **3 个不同结局**。
+轻量、开箱即玩的视觉小说起始模板：山脚神社旁的木屋里，小春与狐狸巫女在满月之日准备一份小小的心意。你可以通过一次分支选择体验 **2 个结局**（`ending_bell` / `ending_tea`），并在此基础上直接改写剧本、替换背景或从角色库添加新角色。
 
-## 本示例亮点
+> 完整的 21 场剧本、5 位角色、12 张昼/夕/夜背景与 4 首配乐版本已收录于示例仓库 `ohmygame-examples/web-game/suzu-no-ne`。
 
-- **5 位单文件 HTML Live2D 动态角色**：内置狐狸巫女（`fox_v3_live2d.html`）、小春（`koharu_live2d.html`）、豆太（`mameta_live2d.html`）、ハク（`haku_live2d.html`）、お鈴（`osuzu_live2d.html`），支持平滑呼吸、眨眼、表情切换、打字实时口型同步与时段着色；引擎同时完整兼容 `.livliv` 动态模型与多表情静态立绘。
-- **12 张和风场景与实时「昼 / 夕 / 夜」切换**：包含客厅、神社、街道的昼/夕/夜三时段全套背景，以及厨房、神社后院与铃屋店内 3 张专属场景（`.webp`）。游玩时与「角色」面板预览中均可随时点击右上角 **昼 / 夕 / 夜** 切换光照与场景时段。
-- **和风原声配乐与结尾铃音**：内置 4 首循环 BGM（`BGM-title.ogg`、`BGM-1_hidamari.ogg`、`BGM-2_keidai.ogg`、`BGM-3_yuyake.ogg`）与结局清铃音效（`ending_bell.wav`）。
-- **21 场完整剧本与三重结局**：375 句中文对白、2 处核心分歧（礼物准备方式 & 黄昏圆场选择），通向《同一屋檐下，满天星空与铃声》《没赶上的礼物，与今后的约定》《提前撞破的秘密，与温暖的夜风》3 个完整结局。
+## 模板包含内容
+
+- **2 位单文件 HTML Live2D 动态角色**：内置狐狸巫女（`fox_v3_live2d.html`）与小春（`koharu_live2d.html`），支持平滑呼吸、眨眼、表情切换与打字实时口型同步；其余 13 位内置预设角色（豆太、ハク、お鈴及 10 位 `.livliv` 角色）可在「角色」面板或通过 `omg galgame characters add` 一键加入。
+- **昼 / 夕 / 夜三时段背景**：包含 `shrine_day.webp`、`shrine_dusk.webp`、`living_night.webp` 3 张 16:9 场景背景，展示 `@bg <name> light=<day|dusk|night>` 与樱瓣天气（`@weather petals`）。
+- **轻量循环配乐与音效**：内置循环配乐 `shrine_breeze.mp3` 与铃铛音效 `ending_bell.wav`。
+- **单文件清晰剧本（`story/main.gal`）**：4 个场景、2 个结局，完整示范对白表情、动作（`@act`）、走位（`@move`）、选项赋值（`? ... -> ... { var = ... }`）、条件跳转（`@if`）与中日双语对照（`story/i18n.json`）。
 
 ## 目录结构
 
 - `game.json`：标题、初始变量（`gift`）、标题配乐与剧本列表
-- `characters.json`：5 位角色名、代表色、Live2D 模型路径与构图/着色参数
-- `theme.css`：和风神社朱红与暖木墨褐 UI 主题
-- `characters/*_live2d.html`：5 位单文件 Live2D 角色播放器
-- `assets/bg/*.webp`：12 张场景背景（客厅/神社/街道各含昼夕夜 + 厨房/神社后院/铃屋）
-- `assets/bgm/*.ogg` & `assets/se/ending_bell.wav`：和风 BGM 与铃铛音效
-- `story/prologue.gal`：序幕（第 1 场厨房与客厅清晨）
-- `story/shrine.gal`：神社篇（第 2 场神社与礼物分支 1-A / 1-B）
-- `story/street.gal`：黄昏篇（第 3 场街道与铃屋、第 4 场神社黄昏圆场分支 2-C / 2-D）
-- `story/endings.gal`：夜晚终章（第 5～6 场三条路线与 3 个结局）
+- `characters.json`：角色名、代表色、Live2D / `.livliv` / 立绘路径与语音参数
+- `theme.css`：UI 主题变量与竖排匾额标题样式
+- `characters/*_live2d.html`：项目当前使用的角色模型
+- `assets/bg/*.webp`、`assets/bgm/*.mp3`、`assets/se/*.wav`：背景、配乐与音效
+- `story/main.gal` & `story/i18n.json`：主剧本与可选双语字典
 
 ## 校验与自动试玩
 

@@ -1,8 +1,8 @@
 {
-  "id": "suzu-no-ne",
+  "id": "suzu-starter",
   "title": "ひとつ屋根の下、鈴の音",
   "subtitle": "同一屋檐下，铃铛声响",
-  "titleBadge": "OhMyGame Visual Novel Demo",
+  "titleBadge": "OhMyGame Galgame Starter",
   "titleLayout": "japanese-plaque",
   "titleLines": [
     "ひとつ屋根の下、",
@@ -11,16 +11,13 @@
   "titleSeal": "鈴",
   "language": "zh-CN",
   "orientation": "landscape",
-  "start": "scene_01_kitchen",
+  "start": "morning_shrine",
   "titleBackground": "shrine_dusk",
   "titleLight": "day",
   "titleWeather": "petals",
-  "titleMusic": "BGM-title.ogg",
+  "titleMusic": "shrine_breeze",
   "story": [
-    "story/prologue.gal",
-    "story/shrine.gal",
-    "story/street.gal",
-    "story/endings.gal"
+    "story/main.gal"
   ],
   "i18n": "story/i18n.json",
   "vars": {
@@ -28,6 +25,6 @@
   },
   "credits": [
     "《ひとつ屋根の下、鈴の音》",
-    "OhMyGame Galgame 示例模板"
+    "OhMyGame Galgame 起始模板"
   ]
 }

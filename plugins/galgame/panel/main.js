@@ -4806,6 +4806,7 @@ async function openGallery({ mode = "add", target } = {}) {
 // ---------------------------------------------------------------------------
 
 host.on("files", async ({ paths } = {}) => {
+  const isOwnWrite = Date.now() - state.ownWriteAt < 1500;
   if (!paths && Date.now() - state.ownWriteAt < 3000) return;
   if (
     paths &&
@@ -4820,11 +4821,30 @@ host.on("files", async ({ paths } = {}) => {
   ) {
     return;
   }
+  const visualSig = (c) => c?.model ?? JSON.stringify(c?.sprites ?? c?.sprite ?? null);
+  const prevVisuals = new Map((state.file?.characters ?? []).map((c) => [c.name, visualSig(c)]));
   const before = JSON.stringify(state.file);
   const beforeVoices = JSON.stringify(state.voices);
   const beforeBgs = JSON.stringify(state.bgs);
   const beforeTheme = state.themeCss;
   await read();
+  if (!isOwnWrite) {
+    const nextChars = state.file?.characters ?? [];
+    const added = nextChars.find((c) => !prevVisuals.has(c.name));
+    if (added) {
+      state.selected = added.name;
+      pose.expr = null;
+      pose.lastAct = null;
+    } else {
+      const replaced = nextChars.find((c) => prevVisuals.has(c.name) && prevVisuals.get(c.name) !== visualSig(c));
+      if (replaced) {
+        state.selected = replaced.name;
+        loaded = { model: undefined };
+        pose.expr = null;
+        pose.lastAct = null;
+      }
+    }
+  }
   const models = paths?.filter((p) => p.startsWith("characters/")) ?? [];
   for (const p of models) {
     avatars.delete(p);

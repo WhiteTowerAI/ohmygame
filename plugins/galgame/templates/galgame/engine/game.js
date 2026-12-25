@@ -1989,5 +1989,65 @@ window.__OHMYGAME_PLAYTEST__ = () => {
   };
 };
 
-if (params.get("scene")) newGame(params.get("scene"));
+async function stageCover() {
+  runToken++;
+  state.mode = "title";
+  ui.classList.remove("playing");
+  closeAllOverlays();
+  const bgId = game.titleBackground ?? "";
+  setLight(game.titleLight ?? "");
+  setBg(bgId, 0, true);
+  weather.set(game.titleWeather ?? "", 1);
+  if (bgId && bgId !== "off" && bgId !== "black") {
+    await new Promise((resolve) => {
+      const img = new Image();
+      img.onload = img.onerror = resolve;
+      img.src = asset("bg", bgId, ".webp");
+    });
+  }
+  const leads = (castList.characters ?? [])
+    .map((c) => c?.name)
+    .filter((n) => n && hasVisual(cast[n]))
+    .slice(0, 2);
+  const isPlaque = game.titleLayout === "japanese-plaque";
+  if (leads.length === 2) {
+    await Promise.all([
+      showActor(leads[0], { pos: isPlaque ? -0.44 : -0.26, expr: "smile" }, true),
+      showActor(leads[1], { pos: isPlaque ? -0.02 : 0.26, expr: "happy" }, true),
+    ]);
+  } else if (leads.length === 1) {
+    await showActor(leads[0], { pos: isPlaque ? -0.22 : 0, expr: "smile" }, true);
+  }
+  if (isPlaque) {
+    const lines = Array.isArray(game.titleLines) && game.titleLines.length >= 2 ? game.titleLines : [game.title ?? "", ""];
+    const plaque = $(
+      "div",
+      { class: "gal-title plaque" },
+      $(
+        "div",
+        { class: "gal-title-plaque", style: "animation:none" },
+        $("div", { class: "gal-title-vert" }, $("span", { class: "l1" }, lines[0]), $("span", { class: "l2" }, lines[1])),
+        game.titleSeal ? $("div", { class: "gal-title-seal" }, game.titleSeal) : undefined,
+      ),
+      game.subtitle ? $("div", { class: "gal-title-sub" }, game.subtitle) : undefined,
+    );
+    const sheet = openOverlay(plaque, { modal: true });
+    sheet.style.animation = "none";
+  } else if (game.title) {
+    const banner = $(
+      "div",
+      { class: "gal-title" },
+      $("div", { class: "gal-title-name" }, game.title),
+      game.subtitle ? $("div", { class: "gal-title-sub" }, game.subtitle) : undefined,
+    );
+    const sheet = openOverlay(banner, { modal: true });
+    sheet.style.animation = "none";
+  }
+  await document.fonts?.ready;
+  await sleep(450);
+  document.documentElement.dataset.coverReady = "true";
+}
+
+if (params.has("cover")) stageCover();
+else if (params.get("scene")) newGame(params.get("scene"));
 else toTitle();

@@ -1,10 +1,11 @@
-// The Galgame plugin's entries: `omg galgame check` for agents and developers to validate story scripts, characters,
-// variables and assets, plus page-only entries (`agents: false`) used by the Characters and Story panels to read, list,
-// write and clean up project files inside OhMyGame's v3 sandboxed iframe model.
+// The Galgame plugin's entries: `omg galgame check` and character library commands (`omg galgame characters library`,
+// `omg galgame characters add`) for agents and developers, plus page-only entries (`agents: false`) used by the
+// Characters and Story panels inside OhMyGame's v3 sandboxed iframe model.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import { copyFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
 import {
   ACTION_IDS,
@@ -17,9 +18,13 @@ import {
   meantAsName,
   nameProblem,
   parseInto,
+  renameIn,
   splitPauses,
   variablesOf,
 } from "./panel/script.js";
+
+const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_CAST_COLORS = ["#e7799b", "#6b8fd6", "#e3a33b", "#5fb38a", "#9b7be0", "#d9634f", "#4fb0c6"];
 
 /** Normalizes and validates a project-relative path, rejecting traversal or protected folders. */
 function inProject(file, what, { allowWrite = false } = {}) {
@@ -415,6 +420,252 @@ function checkGalgameProject(root) {
   };
 }
 
+const presetMetaCache = new Map();
+
+function resolvePresetModelPath(preset) {
+  let resolved;
+  if (preset.type === "html" && typeof preset.modelUrl === "string" && preset.modelUrl.trim()) {
+    resolved = path.resolve(PLUGIN_ROOT, "panel", preset.modelUrl);
+  } else {
+    const safeId = String(preset.id ?? "").replace(/[^a-zA-Z0-9_-]/g, "");
+    resolved = path.resolve(PLUGIN_ROOT, "assets", "characters", `${safeId}.livliv`);
+  }
+  if (!resolved.startsWith(`${PLUGIN_ROOT}${path.sep}`) || !fs.existsSync(resolved)) {
+    throw new Error(`Preset model file is missing for "${String(preset.id ?? "")}".`);
+  }
+  return resolved;
+}
+
+function cachedModelMeta(fullPath) {
+  if (presetMetaCache.has(fullPath)) return presetMetaCache.get(fullPath);
+  const meta = modelMetaOf(fullPath);
+  presetMetaCache.set(fullPath, meta);
+  return meta;
+}
+
+async function loadPresetCharacters() {
+  const indexPath = path.join(PLUGIN_ROOT, "assets", "characters", "index.json");
+  const raw = JSON.parse(await readFile(indexPath, "utf8"));
+  const list = Array.isArray(raw?.characters) ? raw.characters : [];
+  const presets = [];
+  for (const p of list) {
+    if (!p || typeof p.id !== "string") continue;
+    const filePath = resolvePresetModelPath(p);
+    let expressions = [];
+    let toggles = [];
+    try {
+      const meta = cachedModelMeta(filePath);
+      expressions = meta.expressions;
+      toggles = meta.toggles;
+    } catch {}
+    presets.push({
+      id: p.id,
+      name: String(p.name ?? p.id).trim(),
+      source: "preset",
+      kind: p.type === "html" ? "html" : "livliv",
+      fullBody: Boolean(p.fullBody),
+      color: p.color || "",
+      persona: p.persona || "",
+      ...(p.ttsVoice ? { ttsVoice: p.ttsVoice } : {}),
+      ...(p.ttsPitch !== undefined ? { ttsPitch: p.ttsPitch } : {}),
+      ...(p.ttsRate !== undefined ? { ttsRate: p.ttsRate } : {}),
+      ...(p.live2d && typeof p.live2d === "object" ? { live2d: p.live2d } : {}),
+      expressions,
+      toggles,
+      _filePath: filePath,
+    });
+  }
+  return { credit: String(raw?.credit ?? ""), presets };
+}
+
+async function loadPersonalCharacters(host) {
+  if (!host?.data) return [];
+  const libDir = path.join(host.data, "user-characters");
+  const indexPath = path.join(libDir, "index.json");
+  let list = [];
+  try {
+    const parsed = JSON.parse(await readFile(indexPath, "utf8"));
+    if (Array.isArray(parsed?.characters)) list = parsed.characters;
+  } catch {
+    return [];
+  }
+  const out = [];
+  for (const u of list) {
+    if (!u || typeof u.id !== "string") continue;
+    const safeId = u.id.replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!safeId) continue;
+    const itemDir = path.join(libDir, "files", safeId);
+    let expressions = [];
+    let toggles = [];
+    if (u.modelFile) {
+      const mf = path.join(itemDir, path.basename(u.modelFile));
+      if (fs.existsSync(mf)) {
+        try {
+          const meta = modelMetaOf(mf);
+          expressions = meta.expressions;
+          toggles = meta.toggles;
+        } catch {}
+      }
+    } else if (u.spriteFiles && typeof u.spriteFiles === "object") {
+      expressions = Object.keys(u.spriteFiles).filter((k) => k !== "default" && k !== "neutral");
+    }
+    let kind = u.kind;
+    if (!kind) {
+      if (u.modelFile) kind = /\.html?$/i.test(u.modelFile) ? "html" : "livliv";
+      else if (u.spriteFiles) kind = "sprites";
+      else kind = "text";
+    }
+    out.push({
+      ...u,
+      id: safeId,
+      name: String(u.name ?? safeId).trim(),
+      source: "personal",
+      kind,
+      color: u.color || "",
+      persona: u.persona || "",
+      expressions,
+      toggles,
+      _itemDir: itemDir,
+    });
+  }
+  return out;
+}
+
+function toPublicLibraryItem(item) {
+  return {
+    id: item.id,
+    name: item.name,
+    source: item.source,
+    kind: item.kind,
+    ...(typeof item.fullBody === "boolean" ? { fullBody: item.fullBody } : {}),
+    ...(item.color ? { color: item.color } : {}),
+    ...(item.persona ? { persona: item.persona } : {}),
+    ...(item.fit ? { fit: item.fit } : {}),
+    expressions: item.expressions ?? [],
+    toggles: item.toggles ?? [],
+    ...(item.savedAt ? { savedAt: item.savedAt } : {}),
+  };
+}
+
+function findLibraryCharacter(queryRaw, sourceMode, presets, personal) {
+  const q = String(queryRaw ?? "").trim();
+  if (!q) throw new Error("Character ID or name is required.");
+  const qLower = q.toLowerCase();
+  const allowPreset = sourceMode !== "personal";
+  const allowPersonal = sourceMode !== "preset";
+
+  const personalById = allowPersonal ? personal.find((p) => p.id.toLowerCase() === qLower) : undefined;
+  const presetById = allowPreset ? presets.find((p) => p.id.toLowerCase() === qLower) : undefined;
+  if (personalById && presetById) {
+    throw new Error(
+      `Character ID "${q}" exists in both personal library and built-in presets; pass source="personal" or source="preset".`,
+    );
+  }
+  if (personalById) return personalById;
+  if (presetById) return presetById;
+
+  const personalByName = allowPersonal
+    ? personal.find((p) => String(p.name ?? "").trim().toLowerCase() === qLower)
+    : undefined;
+  const presetByName = allowPreset
+    ? presets.find((p) => String(p.name ?? "").trim().toLowerCase() === qLower)
+    : undefined;
+  if (personalByName && presetByName) {
+    throw new Error(
+      `Character "${q}" exists in both personal library (${personalByName.id}) and built-in presets (${presetByName.id}); pass source="personal", source="preset", or the exact id.`,
+    );
+  }
+  if (personalByName) return personalByName;
+  if (presetByName) return presetByName;
+
+  const available = [];
+  if (allowPreset && presets.length) {
+    available.push(`presets: ${presets.map((p) => `${p.id} (${p.name})`).join(", ")}`);
+  }
+  if (allowPersonal) {
+    available.push(
+      personal.length
+        ? `personal: ${personal.map((p) => `${p.id} (${p.name})`).join(", ")}`
+        : "personal: (empty)",
+    );
+  }
+  throw new Error(`No character matching "${q}" found (${available.join("; ")}).`);
+}
+
+function nextCastColor(characters) {
+  const used = new Set((characters ?? []).map((c) => c.color).filter(Boolean));
+  return DEFAULT_CAST_COLORS.find((c) => !used.has(c)) ?? DEFAULT_CAST_COLORS[(characters?.length ?? 0) % DEFAULT_CAST_COLORS.length];
+}
+
+function sanitizeCastName(raw) {
+  return String(raw ?? "")
+    .trim()
+    .replace(/[\s:[\]@#?"=,;{}()]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 24);
+}
+
+function describeNameProblem(name, problem) {
+  if (problem === "empty") return "Character name cannot be empty.";
+  if (problem === "long") return `Character name "${name}" is longer than 24 characters.`;
+  if (problem === "marks") return `Character name "${name}" cannot contain spaces or : [ ] @ # ? " = , ; { } ( ).`;
+  if (problem === "reserved") return `Character name "${name}" is reserved by @look (${LOOKS.join(", ")}).`;
+  return `Character "${name}" is already in characters.json; pass replace="${name}" to swap their model, or pass a different asName.`;
+}
+
+function uniqueCastName(baseName, existingNames) {
+  const taken = new Set(existingNames);
+  let out = baseName;
+  let n = 2;
+  while (taken.has(out) || nameProblem(out, existingNames)) {
+    const suffix = String(n++);
+    const stem = baseName.slice(0, Math.max(1, 24 - suffix.length));
+    out = `${stem}${suffix}`;
+  }
+  return out;
+}
+
+function allocateProjectFile(projectRoot, dirRel, stemRaw, extWithDot, reservedPaths) {
+  const cleanStem = String(stemRaw || "character").replace(/[^a-zA-Z0-9_-]/g, "") || "character";
+  const ext = extWithDot.startsWith(".") ? extWithDot.toLowerCase() : `.${extWithDot.toLowerCase()}`;
+  let rel = `${dirRel}/${cleanStem}${ext}`;
+  let n = 1;
+  while (reservedPaths.has(rel) || fs.existsSync(path.join(projectRoot, rel))) {
+    n++;
+    rel = `${dirRel}/${cleanStem}${n}${ext}`;
+  }
+  reservedPaths.add(rel);
+  return rel;
+}
+
+async function removeUnreferencedProjectAssets(projectRoot, candidatePaths, characters) {
+  const referenced = new Set();
+  for (const ch of characters ?? []) {
+    if (ch?.model) referenced.add(ch.model);
+    for (const p of Object.values(spritesOf(ch))) referenced.add(p);
+  }
+  const rootReal = await realpath(projectRoot).catch(() => undefined);
+  if (!rootReal) return;
+  const charsReal = await realpath(path.join(rootReal, "characters")).catch(() => undefined);
+  if (!charsReal || !charsReal.startsWith(`${rootReal}${path.sep}`)) return;
+  for (const rel of new Set(candidatePaths.filter(Boolean))) {
+    if (referenced.has(rel) || !rel.startsWith("characters/")) continue;
+    const targetReal = await realpath(path.join(rootReal, rel)).catch(() => undefined);
+    if (targetReal && targetReal.startsWith(`${charsReal}${path.sep}`)) {
+      await rm(targetReal, { force: true }).catch(() => {});
+    }
+  }
+}
+
+function formatLibraryLine(item) {
+  const tags = [item.kind === "html" ? "HTML Live2D" : item.kind === "sprites" ? "sprites" : item.kind === "text" ? "text-only" : "LivLiv"];
+  if (item.fullBody) tags.push("full-body");
+  const expr = item.expressions?.length ? ` | expr: ${item.expressions.join(", ")}` : "";
+  const tog = item.toggles?.length ? ` | toggles: ${item.toggles.join(", ")}` : "";
+  const bio = item.persona ? ` — ${item.persona}` : "";
+  return `  - ${item.id} (${item.name}) [${tags.join(", ")}]${expr}${tog}${bio}`;
+}
+
 export default [
   {
     name: "check",
@@ -444,6 +695,317 @@ export default [
       const result = checkGalgameProject(host.project);
       if (input?.strict && result.data.errors.length) throw new Error(result.text);
       return result;
+    },
+  },
+  {
+    name: "characters_library",
+    command: ["characters", "library"],
+    summary: "List available characters in the built-in preset library and the user's personal character library",
+    description:
+      "Lists built-in HTML Live2D and LivLiv (.livliv) character presets shipped with the Galgame plugin alongside saved templates in the user's personal character library, including supported expressions and toggle slots.",
+    risk: "read",
+    input: {
+      type: "object",
+      properties: {
+        source: {
+          type: "string",
+          enum: ["all", "preset", "personal"],
+          description: "Which library to list: 'all' (default), 'preset', or 'personal'",
+        },
+      },
+    },
+    examples: [{ input: {}, about: "List built-in preset characters and saved personal library characters" }],
+    async run(input, host) {
+      const source = input?.source ?? "all";
+      const { credit, presets } = source === "personal" ? { credit: "", presets: [] } : await loadPresetCharacters();
+      const personal = source === "preset" ? [] : await loadPersonalCharacters(host);
+      const publicPresets = presets.map(toPublicLibraryItem);
+      const publicPersonal = personal.map(toPublicLibraryItem);
+
+      const lines = [];
+      if (source !== "personal") {
+        lines.push(`Built-in presets (${publicPresets.length}):`, ...publicPresets.map(formatLibraryLine));
+      }
+      if (source !== "preset") {
+        if (lines.length) lines.push("");
+        lines.push(
+          `Personal library (${publicPersonal.length}):`,
+          ...(publicPersonal.length ? publicPersonal.map(formatLibraryLine) : ["  (none saved yet)"]),
+        );
+      }
+      return {
+        text: lines.join("\n"),
+        data: {
+          credit,
+          presets: publicPresets,
+          personal: publicPersonal,
+        },
+      };
+    },
+  },
+  {
+    name: "character_add",
+    command: ["characters", "add"],
+    summary: "Add a character from the built-in preset library or personal library to the project, or replace an existing character's model",
+    description:
+      "Copies a character model (.livliv or HTML Live2D) or sprite set from the built-in preset library or the user's personal character library into characters/, registers or updates the entry in characters.json, and ensures LivLiv attribution in game.json when adding a LivLiv preset. Open Galgame panels refresh automatically.",
+    risk: "write",
+    scope: "project",
+    positional: ["character"],
+    input: {
+      type: "object",
+      required: ["character"],
+      properties: {
+        character: {
+          type: "string",
+          minLength: 1,
+          description: "Preset ID or name (e.g. 'd03ft', 'Nana', 'v05', 'Lilith', 'fox_v3', '狐狸巫女') or personal library ID or name (e.g. 'u_...')",
+        },
+        source: {
+          type: "string",
+          enum: ["auto", "preset", "personal"],
+          description: "Library to search: 'auto' (default), 'preset', or 'personal'",
+        },
+        asName: {
+          type: "string",
+          description: "Optional custom character name in characters.json and .gal scripts (no spaces or script punctuation)",
+        },
+        replace: {
+          type: "string",
+          description: "Optional existing character name in characters.json whose visual model/sprites should be replaced in place",
+        },
+        color: {
+          type: "string",
+          description: "Optional nameplate hex color override (e.g. '#e7799b')",
+        },
+        persona: {
+          type: "string",
+          description: "Optional persona / voice notes override in characters.json",
+        },
+      },
+    },
+    examples: [
+      { input: { character: "d03ft", source: "preset" }, about: "Add the built-in Nana (.livliv) preset character to the project" },
+      { input: { character: "v05", asName: "莉莉丝", persona: "冷静神秘的转校生" }, about: "Add preset Lilith under a custom Chinese script name and persona" },
+    ],
+    async run(input, host) {
+      if (!host.project) throw new Error("character_add must run inside a Galgame project.");
+      const sourceMode = input?.source ?? "auto";
+      const [{ presets }, personal] = await Promise.all([
+        sourceMode === "personal" ? Promise.resolve({ presets: [] }) : loadPresetCharacters(),
+        sourceMode === "preset" ? Promise.resolve([]) : loadPersonalCharacters(host),
+      ]);
+      const chosen = findLibraryCharacter(input?.character, sourceMode, presets, personal);
+
+      const charsJsonPath = path.join(host.project, "characters.json");
+      let castData = { characters: [] };
+      if (fs.existsSync(charsJsonPath)) {
+        const parsed = JSON.parse(await readFile(charsJsonPath, "utf8"));
+        castData = parsed && typeof parsed === "object" ? parsed : { characters: [] };
+        if (!Array.isArray(castData.characters)) castData.characters = [];
+      }
+
+      const replaceName = typeof input?.replace === "string" ? input.replace.trim() : "";
+      const explicitAsName = typeof input?.asName === "string" ? input.asName.trim() : "";
+      const colorOverride = typeof input?.color === "string" ? input.color.trim() : "";
+      const hasPersonaOverride = typeof input?.persona === "string";
+      const personaOverride = hasPersonaOverride ? input.persona.trim() : "";
+
+      const reservedPaths = new Set();
+      for (const ch of castData.characters) {
+        if (ch?.model) reservedPaths.add(ch.model);
+        for (const p of Object.values(spritesOf(ch))) reservedPaths.add(p);
+      }
+
+      const writtenFiles = [];
+      const copyAssetsFor = async (displayStem) => {
+        let newModel;
+        let newSprites;
+        if (chosen.source === "preset") {
+          const isHtml = chosen.kind === "html";
+          const ext = isHtml ? ".html" : ".livliv";
+          const stem = isHtml ? `${chosen.id}_live2d` : chosen.id;
+          const bytes = await readFile(chosen._filePath);
+          const rel = allocateProjectFile(host.project, "characters", stem, ext, reservedPaths);
+          await assertRealpathInsideProject(host.project, rel);
+          writtenFiles.push(await host.write(rel, bytes));
+          newModel = rel;
+        } else if (chosen.modelFile) {
+          const ext = (path.extname(chosen.modelFile) || ".livliv").toLowerCase();
+          const src = path.join(chosen._itemDir, path.basename(chosen.modelFile));
+          const bytes = await readFile(src);
+          const stem = String(displayStem || chosen.name || chosen.id).replace(/[^a-zA-Z0-9_-]/g, "") || chosen.id;
+          const rel = allocateProjectFile(host.project, "characters", stem, ext, reservedPaths);
+          await assertRealpathInsideProject(host.project, rel);
+          writtenFiles.push(await host.write(rel, bytes));
+          newModel = rel;
+        } else if (chosen.spriteFiles && typeof chosen.spriteFiles === "object" && Object.keys(chosen.spriteFiles).length) {
+          newSprites = {};
+          const stem = String(displayStem || chosen.name || chosen.id).replace(/[^a-zA-Z0-9_-]/g, "") || "character";
+          for (const [key, fname] of Object.entries(chosen.spriteFiles)) {
+            const ext = (path.extname(fname) || ".png").toLowerCase();
+            const safeKey = String(key).replace(/[^a-zA-Z0-9_-]/g, "") || "img";
+            const bytes = await readFile(path.join(chosen._itemDir, path.basename(fname)));
+            const rel = allocateProjectFile(host.project, "characters/sprites", `${stem}_${safeKey}`, ext, reservedPaths);
+            await assertRealpathInsideProject(host.project, rel);
+            writtenFiles.push(await host.write(rel, bytes));
+            newSprites[key] = rel;
+          }
+        }
+        return { newModel, newSprites };
+      };
+
+      let finalEntry;
+      let action = "added";
+
+      if (replaceName) {
+        const target = castData.characters.find((c) => c.name === replaceName);
+        if (!target) {
+          const names = castData.characters.map((c) => c.name).join(", ") || "(empty)";
+          throw new Error(`Character "${replaceName}" is not in characters.json (current cast: ${names}).`);
+        }
+        if (chosen.kind === "text") {
+          throw new Error(
+            `Library character "${chosen.name}" (${chosen.id}) is text-only and has no model or sprites to replace "${replaceName}".`,
+          );
+        }
+
+        let nextName = target.name;
+        if (explicitAsName && explicitAsName !== target.name) {
+          const others = castData.characters.filter((c) => c !== target).map((c) => c.name);
+          const prob = nameProblem(explicitAsName, others);
+          if (prob) throw new Error(describeNameProblem(explicitAsName, prob));
+          nextName = explicitAsName;
+        }
+
+        const oldAssets = [target.model, ...Object.values(spritesOf(target))].filter(Boolean);
+        const { newModel, newSprites } = await copyAssetsFor(nextName);
+
+        delete target.model;
+        delete target.sprite;
+        delete target.sprites;
+        delete target.live2d;
+        if (newModel) {
+          target.model = newModel;
+          if (chosen.live2d && typeof chosen.live2d === "object") {
+            target.live2d = structuredClone(chosen.live2d);
+          }
+        } else if (newSprites) {
+          target.sprites = newSprites;
+        }
+        if (colorOverride) target.color = colorOverride;
+        if (hasPersonaOverride) target.persona = personaOverride;
+
+        if (nextName !== target.name) {
+          const allNames = new Set(castData.characters.map((c) => c.name));
+          let storyFiles = ["story/main.gal"];
+          const gamePath = path.join(host.project, "game.json");
+          if (fs.existsSync(gamePath)) {
+            try {
+              const g = JSON.parse(await readFile(gamePath, "utf8"));
+              if (Array.isArray(g?.story) && g.story.length) storyFiles = g.story;
+            } catch {}
+          }
+          for (const relStory of storyFiles) {
+            const cleanStory = inProject(relStory, "story", { allowWrite: true });
+            const fullStory = path.join(host.project, cleanStory);
+            if (!fs.existsSync(fullStory)) continue;
+            const srcText = await readFile(fullStory, "utf8");
+            const renamed = renameIn(srcText, target.name, nextName, allNames);
+            if (renamed !== srcText) {
+              await assertRealpathInsideProject(host.project, cleanStory);
+              writtenFiles.push(await host.write(cleanStory, new TextEncoder().encode(renamed)));
+            }
+          }
+          target.name = nextName;
+        }
+
+        await assertRealpathInsideProject(host.project, "characters.json");
+        writtenFiles.push(
+          await host.write("characters.json", new TextEncoder().encode(`${JSON.stringify(castData, null, 2)}\n`)),
+        );
+        await removeUnreferencedProjectAssets(host.project, oldAssets, castData.characters);
+        finalEntry = target;
+        action = "replaced";
+      } else {
+        const existingNames = castData.characters.map((c) => c.name);
+        let finalName;
+        if (explicitAsName) {
+          const prob = nameProblem(explicitAsName, existingNames);
+          if (prob) throw new Error(describeNameProblem(explicitAsName, prob));
+          finalName = explicitAsName;
+        } else {
+          let base = sanitizeCastName(chosen.name) || sanitizeCastName(chosen.id) || "角色";
+          if (nameProblem(base, [])) base = sanitizeCastName(chosen.id) || "character";
+          finalName = uniqueCastName(base, existingNames);
+        }
+
+        const { newModel, newSprites } = await copyAssetsFor(finalName);
+        finalEntry = {
+          name: finalName,
+          color: colorOverride || chosen.color || nextCastColor(castData.characters),
+          persona: hasPersonaOverride ? personaOverride : chosen.persona || "",
+          ...(newModel ? { model: newModel } : {}),
+          ...(newSprites ? { sprites: newSprites } : {}),
+          ...(chosen.scale !== undefined ? { scale: chosen.scale } : {}),
+          ...(chosen.y !== undefined ? { y: chosen.y } : {}),
+          ...(chosen.fit ? { fit: chosen.fit } : {}),
+          ...(chosen.tuning && typeof chosen.tuning === "object" ? { tuning: structuredClone(chosen.tuning) } : {}),
+          ...(chosen.toggles && typeof chosen.toggles === "object" && !Array.isArray(chosen.toggles)
+            ? { toggles: structuredClone(chosen.toggles) }
+            : {}),
+          ...(chosen.tts === false ? { tts: false } : {}),
+          ...(chosen.ttsVoice ? { ttsVoice: chosen.ttsVoice } : {}),
+          ...(chosen.ttsPitch !== undefined ? { ttsPitch: chosen.ttsPitch } : {}),
+          ...(chosen.ttsRate !== undefined ? { ttsRate: chosen.ttsRate } : {}),
+          ...(chosen.live2d && typeof chosen.live2d === "object" ? { live2d: structuredClone(chosen.live2d) } : {}),
+        };
+        castData.characters.push(finalEntry);
+        await assertRealpathInsideProject(host.project, "characters.json");
+        writtenFiles.push(
+          await host.write("characters.json", new TextEncoder().encode(`${JSON.stringify(castData, null, 2)}\n`)),
+        );
+      }
+
+      if (chosen.source === "preset" && chosen.kind === "livliv") {
+        const gamePath = path.join(host.project, "game.json");
+        if (fs.existsSync(gamePath)) {
+          try {
+            const gameJson = JSON.parse(await readFile(gamePath, "utf8"));
+            if (gameJson && typeof gameJson === "object") {
+              const credits = Array.isArray(gameJson.credits) ? [...gameJson.credits] : [];
+              if (!credits.some((line) => /livliv/i.test(String(line)))) {
+                const isEn = String(gameJson.language ?? "").toLowerCase().startsWith("en");
+                credits.push(isEn ? "Characters: LivLiv (livliv.ai)" : "角色：LivLiv（livliv.ai）");
+                gameJson.credits = credits;
+                await assertRealpathInsideProject(host.project, "game.json");
+                writtenFiles.push(
+                  await host.write("game.json", new TextEncoder().encode(`${JSON.stringify(gameJson, null, 2)}\n`)),
+                );
+              }
+            }
+          } catch {}
+        }
+      }
+
+      const exprHint = chosen.expressions?.length ? ` (expressions: neutral, ${chosen.expressions.join(", ")})` : "";
+      const summary =
+        action === "replaced"
+          ? `Replaced "${replaceName}"${finalEntry.name !== replaceName ? ` (renamed to "${finalEntry.name}")` : ""} with ${chosen.source} character "${chosen.name}" (${chosen.id})${exprHint}.`
+          : `Added "${finalEntry.name}" from ${chosen.source} library (${chosen.id}, ${chosen.kind})${exprHint}.`;
+
+      return {
+        text: summary,
+        data: {
+          action,
+          source: chosen.source,
+          sourceId: chosen.id,
+          character: finalEntry,
+          expressions: chosen.expressions ?? [],
+          toggles: Array.isArray(chosen.toggles) ? chosen.toggles : [],
+        },
+        files: writtenFiles,
+      };
     },
   },
   {
