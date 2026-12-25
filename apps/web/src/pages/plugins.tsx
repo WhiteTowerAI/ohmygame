@@ -1,9 +1,9 @@
 // Plugins (/plugins, /plugins/<name>): unified Plugins workspace over `omg plugin list --all`, `add`, `update`,
 // `remove`, `enable`, and `config`. Discover and Mine use a minimal 2-column borderless store list (Discover with
 // horizontal category pills, clickable section headings, inline quick actions, and a 2-column hairline-rail detail
-// modal); Installed uses a resizable 2-pane split (directory rail with compact health/update strip, user-added
-// plugins, and a collapsible Built-in models & agents section beside the shared About/Settings detail workspace).
-import { type CSSProperties, type FormEvent, Fragment, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+// modal); Installed uses a resizable 2-pane split (directory rail with Updates, Added, and a collapsible Built-in
+// models & agents section beside the shared About/Settings detail workspace).
+import { type CSSProperties, type FormEvent, Fragment, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { keepChoice, useChoice } from "../choices.ts";
 import { keep, kept } from "../kept.ts";
 import { ConfirmRequired } from "@omg/client";
@@ -13,11 +13,13 @@ import { engine, isGameProject, isLocal, onNewEvents, pluginSecretTitle, pluginT
 import { t, type Words, wordsIn } from "../i18n.ts";
 import { within } from "../paths.ts";
 import {
+  Ban,
   Box,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleCheck,
   CirclePlus,
   Code,
   Cpu,
@@ -253,9 +255,10 @@ interface MarketMeta {
   saved?: boolean;
   error?: string;
   stars: Record<string, number>;
+  repos?: Record<string, string>;
 }
 
-const EMPTY_MARKET: MarketMeta = { featured: [], stars: {} };
+const EMPTY_MARKET: MarketMeta = { featured: [], stars: {}, repos: {} };
 
 const KNOWN_PLUGIN_CATEGORIES = new Set(["engine", "gateway", "art", "3d", "audio", "video", "design", "story", "templates", "testing", "publishing", "online", "workflow", "integration", "agent", "theme", "learning"]);
 
@@ -396,6 +399,65 @@ function PluginRowSkeleton() {
   );
 }
 
+function InstalledSplitSkeleton({ dirWidth, narrow }: { dirWidth: number; narrow: boolean }) {
+  return (
+    <div className="plugins-installed-split" data-compact={narrow || undefined} style={{ "--plugins-dir-width": `${dirWidth}px` } as CSSProperties} aria-busy="true" aria-label={t("common.loading")}>
+      <aside className="plugins-dir" aria-hidden="true">
+        <div className="plugins-dir-group">
+          <div className="plugins-dir-group-head">
+            <Skeleton width={56} height={12} />
+          </div>
+          <ul className="plugins-dir-list">
+            {Array.from({ length: 4 }, (_, index) => (
+              <li key={index} className="plugins-dir-row plugins-dir-row-skeleton">
+                <div className="plugins-dir-open">
+                  <Skeleton width={36} height={36} radius={9} />
+                  <span className="plugins-dir-body">
+                    <Skeleton width="48%" height={13} />
+                    <Skeleton width="82%" height={11} />
+                  </span>
+                </div>
+                <div className="plugins-dir-controls">
+                  <Skeleton width={28} height={16} radius={999} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </aside>
+      {!narrow ? <div className="plugins-split-resizer" aria-hidden="true" /> : null}
+      {!narrow ? (
+        <section className="plugins-reader" aria-hidden="true">
+          <div className="plugins-reader-scroll">
+            <div className="plugin-page">
+              <div className="plugin-head">
+                <Skeleton width={48} height={48} radius={12} />
+                <div className="plugin-head-copy plugins-skeleton-copy">
+                  <Skeleton width="28%" height={22} />
+                  <Skeleton width="72%" height={14} />
+                </div>
+              </div>
+              <Skeleton width="100%" height={1} />
+              <div className="plugin-layout-m2">
+                <div className="plugin-main">
+                  <Skeleton width="92%" height={14} />
+                  <Skeleton width="84%" height={14} />
+                  <Skeleton width="56%" height={14} />
+                </div>
+                <div className="plugin-side-rail">
+                  <Skeleton width="40%" height={12} />
+                  <Skeleton width="85%" height={13} />
+                  <Skeleton width="70%" height={13} />
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
 export function Plugins({ selected }: { selected?: string }) {
   // What was read last shows at once (kept.ts) while it is read again.
   const [plugins, setPlugins] = useState(() => kept<Installed[]>("plugins"));
@@ -412,8 +474,8 @@ export function Plugins({ selected }: { selected?: string }) {
   const [query, setQuery] = useState("");
   const [viewing, setViewing] = useState<Viewing>();
   const [historyStack, setHistoryStack] = useState<Viewing[]>([]);
-  const [installedFocus, setInstalledFocus] = useState<{ tab: "about" | "settings"; seq: number }>({ tab: "about", seq: 0 });
-  const [builtInExpanded, setBuiltInExpanded] = useState(false);
+  const [builtInExpanded, setBuiltInExpanded] = useState<boolean>();
+  const builtInListId = useId();
   const [togglingPlugin, setTogglingPlugin] = useState<string>();
   const [installingPlugin, setInstallingPlugin] = useState<string>();
   const [installReview, setInstallReview] = useState<{ plugin: Available; preview?: Preview; source: string }>();
@@ -454,10 +516,11 @@ export function Plugins({ selected }: { selected?: string }) {
       setDirWidth(latest);
       if (splitRef.current) splitRef.current.style.setProperty("--plugins-dir-width", `${latest}px`);
     };
-    const onEnd = () => {
+    const onEnd = (endEvent: PointerEvent) => {
       handle.removeEventListener("pointermove", onMove);
       handle.removeEventListener("pointerup", onEnd);
       handle.removeEventListener("pointercancel", onEnd);
+      if (handle.hasPointerCapture(endEvent.pointerId)) handle.releasePointerCapture(endEvent.pointerId);
       setResizingDir(false);
       saveDirWidth(latest);
     };
@@ -486,10 +549,15 @@ export function Plugins({ selected }: { selected?: string }) {
       const marketPlugins = marketResult.ok ? (marketResult.data.plugins ?? []) : [];
       const indexed = marketPlugins.filter((plugin) => !names.has(plugin.name)).map(fromIndex);
       const stars: Record<string, number> = {};
+      const repos: Record<string, string> = {};
       for (const item of marketPlugins) {
         if (typeof item.stars === "number") {
           stars[item.id] = item.stars;
           stars[item.name] = item.stars;
+        }
+        if (item.repository) {
+          repos[item.id] = item.repository;
+          repos[item.name] = item.repository;
         }
       }
       setMarket(
@@ -498,6 +566,7 @@ export function Plugins({ selected }: { selected?: string }) {
           saved: marketResult.ok ? marketResult.data.saved : undefined,
           error: marketResult.ok ? undefined : marketResult.error,
           stars,
+          repos,
         }),
       );
       setPlugins(keep("plugins", withOfficialAlternatives(data.plugins, marketPlugins)));
@@ -660,15 +729,6 @@ export function Plugins({ selected }: { selected?: string }) {
       openDiscoverPlugin(match);
     }
   });
-
-  const selectInstalledPlugin = (plugin: Installed, detailTab: "about" | "settings" = "about") => {
-    setInstalledFocus((current) => ({
-      tab: detailTab,
-      seq: detailTab === "settings" || current.tab !== detailTab ? current.seq + 1 : current.seq,
-    }));
-    if (selected !== plugin.name) navigate(`/plugins/${encodeURIComponent(plugin.name)}`);
-  };
-
   // Discover state & visible row order (shared by the list and the modal's prev/next buttons).
   const discoverView = (() => {
     const shown = listed.filter((row) => matches(row.installed ?? row.available ?? row) || (row.installed?.officialAlternative && matches(row.installed.officialAlternative)));
@@ -733,7 +793,7 @@ export function Plugins({ selected }: { selected?: string }) {
     return { hasFeatured, present, sectionsHere, count, activeShelf, picked, pickedSection, sections, order };
   })();
 
-  // Installed grouped directory & health summary.
+  // Installed grouped directory: Updates first, then user-added plugins, then collapsible Built-in models & agents.
   const installedView = (() => {
     const shown = (plugins ?? [])
       .filter((plugin) => matches(plugin) || Boolean(plugin.officialAlternative && matches(plugin.officialAlternative)))
@@ -741,11 +801,8 @@ export function Plugins({ selected }: { selected?: string }) {
     const updateList = shown.filter((plugin) => plugin.update);
     const addedList = shown.filter((plugin) => !plugin.update && !plugin.builtIn);
     const builtInList = shown.filter((plugin) => !plugin.update && plugin.builtIn);
-    const problemList = shown.filter((plugin) => plugin.problems.length > 0);
-    const setupList = shown.filter((plugin) => needsSetup(plugin));
-    const runningList = shown.filter((plugin) => (plugin.runningProcesses ?? 0) > 0);
     const order = [...updateList, ...addedList, ...builtInList];
-    return { shown, updateList, addedList, builtInList, problemList, setupList, runningList, order };
+    return { shown, updateList, addedList, builtInList, order };
   })();
 
   // Discover: clean horizontal category pills + clickable section headings + borderless 2-column store rows.
@@ -940,28 +997,39 @@ export function Plugins({ selected }: { selected?: string }) {
     );
   };
 
-  // Installed: modern 2-pane split (resizable directory rail with health strip, Updates, Added, and collapsible Built-ins + shared detail/settings pane).
+  const repositoryOf = (plugin: Installed): string | undefined => {
+    if (plugin.source.startsWith("market:")) {
+      const marketId = plugin.source.slice("market:".length);
+      return market.repos?.[marketId] ?? market.repos?.[plugin.name];
+    }
+    if (isGitHubPluginSource(plugin)) return plugin.source.split("@")[0];
+    return undefined;
+  };
+
+  // Installed: refined 2-pane split (resizable directory rail with Updates, Added, and collapsible Built-ins + shared 2-column detail/settings pane).
   const installed = () => {
-    const { shown, updateList, addedList, builtInList, problemList, setupList, runningList, order } = installedView;
+    const { shown, updateList, addedList, builtInList, order } = installedView;
     if (!plugins?.length) {
       return <Empty fill art={<GameIcon name="puzzle-01" tone="neutral" size={40} />} title={t("plugins.noneInstalled")} action={<Button onClick={() => setTab("discover")}>{t("plugins.discoverTab")}</Button>} />;
     }
     if (!shown.length) return <Empty fill icon={<Search size="md" />} title={t("plugins.noMatch")} />;
 
-    const open = (selected ? plugins.find((plugin) => plugin.name === selected) : undefined) ?? (narrow ? undefined : order[0]);
-    const showBuiltIns = builtInExpanded || Boolean(words) || (addedList.length === 0 && updateList.length === 0) || Boolean(open?.builtIn);
-    const hasHealth = updateList.length > 0 || problemList.length > 0 || setupList.length > 0 || runningList.length > 0;
+    const open = (selected ? shown.find((plugin) => plugin.name === selected) : undefined) ?? (narrow ? undefined : order[0]);
+    const showBuiltIns = Boolean(words) || (builtInExpanded ?? (addedList.length === 0 && updateList.length === 0));
 
     const renderInstalledRow = (plugin: Installed) => {
       const busy = updatingPlugin === plugin.name || (updatingAll && Boolean(plugin.update));
       const active = open?.name === plugin.name;
+      const showRowUpdate = local && Boolean(plugin.update);
       return (
         <li key={plugin.name} className={`plugins-dir-row${plugin.disabled ? " is-disabled" : ""}`}>
           <button
             type="button"
             className="plugins-dir-open"
             aria-current={active ? "true" : undefined}
-            onClick={() => selectInstalledPlugin(plugin, "about")}
+            onClick={() => {
+              if (selected !== plugin.name) navigate(`/plugins/${encodeURIComponent(plugin.name)}`);
+            }}
           >
             <PluginTile slug={plugin.name} name={titleOf(plugin)} icon={plugin.icon} />
             <span className="plugins-dir-body">
@@ -969,20 +1037,15 @@ export function Plugins({ selected }: { selected?: string }) {
                 <span className="plugins-dir-name">{titleOf(plugin)}</span>
                 {plugin.problems.length ? (
                   <span className="plugins-status-pill is-danger">{t("plugins.problem")}</span>
-                ) : (
-                  <>
-                    {plugin.update ? <span className="plugins-status-pill is-accent">v{plugin.update}</span> : null}
-                    {needsSetup(plugin) ? <span className="plugins-status-pill is-warning">{t("plugins.needsKey")}</span> : null}
-                    {!plugin.update && !needsSetup(plugin) && plugin.runningProcesses ? (
-                      <span className="plugins-status-pill is-success">{t("plugins.processRunningCount", { count: plugin.runningProcesses })}</span>
-                    ) : null}
-                    {!plugin.update && !needsSetup(plugin) && !plugin.runningProcesses && plugin.disabled && !local ? (
-                      <span className="plugins-status-pill">{t("plugins.disabled")}</span>
-                    ) : null}
-                  </>
-                )}
+                ) : !plugin.update && plugin.runningProcesses ? (
+                  <span className="plugins-status-pill is-success">{t("plugins.processRunningCount", { count: plugin.runningProcesses })}</span>
+                ) : !plugin.update && plugin.disabled && !local ? (
+                  <span className="plugins-status-pill">{t("plugins.disabled")}</span>
+                ) : null}
               </span>
-              {plugin.officialAlternative ? (
+              {plugin.update ? (
+                <span className="plugins-dir-desc is-accent">v{plugin.version} → v{plugin.update}</span>
+              ) : plugin.officialAlternative ? (
                 <span className="plugins-dir-desc">{t("plugins.folderAndMarket", { local: plugin.version, official: plugin.officialAlternative.version })}</span>
               ) : plugin.description ? (
                 <span className="plugins-dir-desc">{wordsIn(plugin.description)}</span>
@@ -990,13 +1053,9 @@ export function Plugins({ selected }: { selected?: string }) {
             </span>
           </button>
           <div className="plugins-dir-controls">
-            {local && plugin.update ? (
+            {showRowUpdate ? (
               <button type="button" className="plugins-action-pill is-update" disabled={busy || updatingAll} onClick={() => void updatePlugin(plugin)}>
                 {busy ? <Spinner size="sm" /> : t("plugins.update")}
-              </button>
-            ) : local && needsSetup(plugin) ? (
-              <button type="button" className="plugins-action-pill is-warn" onClick={() => selectInstalledPlugin(plugin, "settings")}>
-                {t("plugins.configure")}
               </button>
             ) : local && !plugin.builtIn ? (
               <Switch
@@ -1012,6 +1071,8 @@ export function Plugins({ selected }: { selected?: string }) {
       );
     };
 
+    const openHasRowSwitch = Boolean(open && local && !open.builtIn && !open.update);
+
     return (
       <div
         ref={splitRef}
@@ -1020,46 +1081,15 @@ export function Plugins({ selected }: { selected?: string }) {
         style={{ "--plugins-dir-width": `${dirWidth}px` } as CSSProperties}
       >
         <aside className="plugins-dir scroll-on-hover" aria-label={t("plugins.installedTab")} hidden={narrow && !!open}>
-          {hasHealth ? (
-            <div className="plugins-dir-health">
-              <div className="plugins-health-items">
-                {updateList.length > 0 ? (
-                  <span className="plugins-health-item is-accent">
-                    <span className="plugins-health-dot" aria-hidden="true" />
-                    <strong>{updateList.length === 1 ? t("plugins.healthUpdateOne") : t("plugins.healthUpdates", { count: updateList.length })}</strong>
-                  </span>
-                ) : null}
-                {problemList.length > 0 ? (
-                  <span className="plugins-health-item is-danger">
-                    <span className="plugins-health-dot" aria-hidden="true" />
-                    <span>{t("plugins.problems")}: {problemList.length}</span>
-                  </span>
-                ) : null}
-                {setupList.length > 0 ? (
-                  <span className="plugins-health-item is-warning">
-                    <span className="plugins-health-dot" aria-hidden="true" />
-                    <span>{setupList.length === 1 ? t("plugins.healthNeedsKeyOne") : t("plugins.healthNeedsKey", { count: setupList.length })}</span>
-                  </span>
-                ) : null}
-                {runningList.length > 0 ? (
-                  <span className="plugins-health-item is-success">
-                    <span className="plugins-health-dot" aria-hidden="true" />
-                    <span>{t("plugins.healthRunning", { count: runningList.length })}</span>
-                  </span>
-                ) : null}
-              </div>
-              {local && updateList.length > 0 ? (
-                <Button size="sm" variant="primary" disabled={updatingAll} icon={updatingAll ? <Spinner size="sm" /> : <RefreshCw size="sm" />} onClick={() => void updateAll()}>
-                  {t("plugins.updateAll")}
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-
           {updateList.length > 0 ? (
             <section className="plugins-dir-group" aria-label={t("plugins.groupUpdates")}>
               <div className="plugins-dir-group-head">
                 <h2>{t("plugins.groupUpdates")}</h2>
+                {updateList.length > 1 && !words && local ? (
+                  <Button size="sm" variant="ghost" disabled={updatingAll} icon={updatingAll ? <Spinner size="xs" /> : <RefreshCw size="xs" />} onClick={() => void updateAll()}>
+                    {t("plugins.updateAll")}
+                  </Button>
+                ) : null}
               </div>
               <ul className="plugins-dir-list">{updateList.map(renderInstalledRow)}</ul>
             </section>
@@ -1077,16 +1107,27 @@ export function Plugins({ selected }: { selected?: string }) {
           {builtInList.length > 0 ? (
             <section className="plugins-dir-group" aria-label={t("plugins.installedBuiltIn")}>
               <div className="plugins-dir-group-head">
-                <button type="button" className="plugins-collapse-toggle" aria-expanded={showBuiltIns} onClick={() => setBuiltInExpanded((expanded) => !expanded)}>
+                <button
+                  type="button"
+                  className="plugins-collapse-toggle"
+                  aria-expanded={showBuiltIns}
+                  aria-controls={builtInListId}
+                  onClick={() => setBuiltInExpanded(!showBuiltIns)}
+                >
                   {showBuiltIns ? <ChevronDown size="sm" aria-hidden="true" /> : <ChevronRight size="sm" aria-hidden="true" />}
                   <span>{t("plugins.installedBuiltIn")}</span>
+                  <span className="plugins-dir-count">{builtInList.length}</span>
                 </button>
                 <Button size="sm" variant="ghost" onClick={() => navigate("/settings/providers")}>
                   {t("plugins.installedSettingsLink")}
                   <ChevronRight size="xs" aria-hidden="true" />
                 </Button>
               </div>
-              {showBuiltIns ? <ul className="plugins-dir-list">{builtInList.map(renderInstalledRow)}</ul> : null}
+              {showBuiltIns ? (
+                <ul id={builtInListId} className="plugins-dir-list">
+                  {builtInList.map(renderInstalledRow)}
+                </ul>
+              ) : null}
             </section>
           ) : null}
         </aside>
@@ -1094,7 +1135,7 @@ export function Plugins({ selected }: { selected?: string }) {
           <div
             role="separator"
             aria-orientation="vertical"
-            aria-label={t("plugins.installedTab")}
+            aria-label={t("plugins.resizeList")}
             aria-valuemin={DIR_WIDTH_MIN}
             aria-valuemax={DIR_WIDTH_MAX}
             aria-valuenow={dirWidth}
@@ -1127,16 +1168,18 @@ export function Plugins({ selected }: { selected?: string }) {
           {open ? (
             <div className="plugins-reader-scroll scroll-on-hover">
               <PluginPage
-                key={`${open.name}:${installedFocus.seq}`}
+                key={open.name}
                 plugin={open}
                 entries={open.entries.flatMap((name) => entries.get(name) ?? [])}
                 projects={projects ?? []}
                 stars={market.stars[open.source.replace(/^market:/, "")] ?? market.stars[open.name]}
+                repository={repositoryOf(open)}
                 local={local}
-                initialTab={installedFocus.tab}
+                toggleIn={narrow ? "header" : openHasRowSwitch ? undefined : "rail"}
+                toggling={togglingPlugin === open.name}
+                onToggle={(enabled) => togglePlugin(open.name, enabled)}
                 onChanged={() => load()}
                 onRemoved={() => {
-                  setInstalledFocus((current) => ({ tab: "about", seq: current.seq + 1 }));
                   if (selected) navigate("/plugins");
                 }}
               />
@@ -1336,8 +1379,12 @@ export function Plugins({ selected }: { selected?: string }) {
           entries={currentInstalled!.entries.flatMap((name) => entries.get(name) ?? [])}
           projects={projects ?? []}
           stars={market.stars[currentInstalled!.source.replace(/^market:/, "")] ?? market.stars[currentInstalled!.name]}
+          repository={repositoryOf(currentInstalled!)}
           local={local}
           initialTab={viewing.initialTab}
+          toggleIn="rail"
+          toggling={togglingPlugin === currentInstalled!.name}
+          onToggle={(enabled) => togglePlugin(currentInstalled!.name, enabled)}
           related={related}
           onOpenRelated={(item) => openDiscoverPlugin(item, undefined, true)}
           onChanged={() => load()}
@@ -1347,7 +1394,7 @@ export function Plugins({ selected }: { selected?: string }) {
     );
   })();
 
-  const split = tab === "installed" && Boolean(plugins?.length && installedView.shown.length);
+  const split = tab === "installed" && ((!plugins && !failed) || Boolean(plugins?.length && installedView.shown.length));
 
   return (
     <>
@@ -1362,7 +1409,6 @@ export function Plugins({ selected }: { selected?: string }) {
               onChange={(next) => {
                 setTab(next);
                 setQuery("");
-                if (next !== "installed") setInstalledFocus((current) => ({ tab: "about", seq: current.seq + 1 }));
                 if (selected) navigate("/plugins");
               }}
               tabs={[
@@ -1408,6 +1454,8 @@ export function Plugins({ selected }: { selected?: string }) {
           {!plugins ? (
             failed ? (
               <Empty fill tone="error" title={t("plugins.loadFailed")} description={failed} action={<Button onClick={() => void load()}>{t("common.retry")}</Button>} />
+            ) : tab === "installed" ? (
+              <InstalledSplitSkeleton dirWidth={dirWidth} narrow={narrow} />
             ) : (
               <div className="plugins-discover" aria-busy="true" aria-label={t("common.loading")}>
                 {tab === "discover" ? (
@@ -1517,7 +1565,7 @@ function AddsList({
             <div key="templates" className="plugin-adds-chips">
               {templates.map((template) =>
                 onTemplate ? (
-                  <Button key={template.name} size="sm" variant="secondary" disabled={templateBusy !== undefined} icon={templateBusy === template.name ? <Spinner size="sm" /> : <Play size="sm" />} onClick={() => onTemplate(template.name)}>
+                  <Button key={template.name} size="sm" variant="secondary" className="plugin-adds-template" disabled={templateBusy !== undefined} icon={templateBusy === template.name ? <Spinner size="xs" /> : <Play size="xs" />} onClick={() => onTemplate(template.name)}>
                     {wordsIn(template.title)}
                   </Button>
                 ) : (
@@ -1554,6 +1602,7 @@ function AddsList({
                 onSkill ? (
                   <button key={skill} type="button" className="plugin-skill-chip" onClick={() => onSkill(skill)}>
                     <code>{skill}</code>
+                    <ChevronRight size="xs" aria-hidden="true" />
                   </button>
                 ) : (
                   <code key={skill} className="plugin-adds-code">
@@ -1613,9 +1662,9 @@ function AddsList({
   return (
     <section className="plugins-section" aria-label={t("plugins.adds")}>
       <h2>{t("plugins.adds")}</h2>
-      <div className="plugin-adds-grid">
+      <div className="plugin-adds-list">
         {rows.map(([kind, items]) => (
-          <div key={kind} className="plugin-adds-box">
+          <div key={kind} className="plugin-adds-row">
             <span className="plugin-adds-label">{kind}</span>
             {items}
           </div>
@@ -1810,6 +1859,13 @@ function homepageLink(url: string | undefined, repository?: string): { href: str
   }
 }
 
+/** Shortens long local folder paths (`…/parent/folder`) while keeping the full path in `title`. */
+function shortenSourcePath(source: string): string {
+  if (!source.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(source)) return source;
+  const parts = source.split(/[\\/]/).filter(Boolean);
+  return parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : source;
+}
+
 /** Borderless right hairline rail: provenance, metadata, permissions, and direct management actions. */
 function InformationRail({
   source,
@@ -1836,6 +1892,8 @@ function InformationRail({
   const sections = sectionsOf(facts, group);
   const shown = [groupLabel(group), ...sections.map((section) => sectionLabel(group, section))];
   const link = homepageLink(homepage, repository);
+  const displaySource = source.replace(/^market:/, "");
+  const shortSource = shortenSourcePath(displaySource);
   return (
     <aside className="plugin-side-rail" aria-label={t("plugins.information")}>
       <section className="plugin-side-section">
@@ -1849,10 +1907,10 @@ function InformationRail({
               t("plugins.bundled")
             ) : repository ? (
               <a href={`https://github.com/${repository}`} title={`https://github.com/${repository}`} target="_blank" rel="noreferrer">
-                {repository}
+                {displaySource}
               </a>
             ) : (
-              source.replace(/^market:/, "")
+              <span title={shortSource !== displaySource ? displaySource : undefined}>{shortSource}</span>
             )}
           </dd>
           {link ? (
@@ -1888,14 +1946,18 @@ function InformationRail({
   );
 }
 
-/** One installed plugin inside the M2 modal: clean head, underline About/Settings tabs, borderless right rail on About, full width on Settings. */
+/** Installed plugin detail workspace (shared by Installed split pane and Discover modal): header, About/Settings tabs, borderless right rail on About, full width on Settings. */
 function PluginPage({
   plugin,
   entries,
   projects,
   stars,
+  repository,
   local,
   initialTab = "about",
+  toggleIn,
+  toggling,
+  onToggle,
   related = [],
   onOpenRelated,
   onChanged,
@@ -1905,8 +1967,12 @@ function PluginPage({
   entries: Entry[];
   projects: Project[];
   stars?: number;
+  repository?: string;
   local: boolean;
   initialTab?: "about" | "settings";
+  toggleIn?: "header" | "rail";
+  toggling: boolean;
+  onToggle: (enabled: boolean) => Promise<void>;
   related?: Listed[];
   onOpenRelated?: (item: Listed) => void;
   onChanged: () => Promise<void>;
@@ -1914,7 +1980,6 @@ function PluginPage({
 }) {
   const [confirm, confirmDialog] = useConfirm();
   const [failed, setFailed] = useState<string>();
-  const [toggling, setToggling] = useState(false);
   const [templateBusy, setTemplateBusy] = useState<string>();
   const [removing, setRemoving] = useState(false);
   const [forking, setForking] = useState(false);
@@ -1942,18 +2007,6 @@ function PluginPage({
       setFailed(failure(cause));
       setForking(false);
     }
-  };
-
-  const toggleEnabled = async (enabled: boolean) => {
-    setToggling(true);
-    setFailed(undefined);
-    try {
-      await engine.run("plugin_enable", { name: plugin.name, enabled }, { yes: true });
-      await onChanged();
-    } catch (cause) {
-      setFailed(failure(cause));
-    }
-    setToggling(false);
   };
 
   const openFolder = async () => {
@@ -2078,6 +2131,11 @@ function PluginPage({
       ) : null}
       {!plugin.builtIn ? (
         <>
+          {toggleIn === "rail" ? (
+            <Button size="sm" variant="ghost" disabled={toggling} icon={toggling ? <Spinner size="sm" /> : plugin.disabled ? <CircleCheck size="sm" /> : <Ban size="sm" />} onClick={() => void onToggle(Boolean(plugin.disabled))}>
+              {plugin.disabled ? t("plugins.enable") : t("plugins.disable")}
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" className={errorCount > 0 ? "plugin-error-button" : undefined} icon={errorCount > 0 ? <TriangleAlert size="sm" /> : <Terminal size="sm" />} onClick={() => setLogsOpen(true)}>
             {errorCount > 0 ? t("plugins.logsCount", { count: errorCount }) : t("plugins.viewLogs")}
           </Button>
@@ -2099,7 +2157,7 @@ function PluginPage({
         <div className="plugin-head-copy">
           <h1>
             <span>{titleOf(plugin)}</span>
-            {plugin.update ? <span className="plugins-status-pill is-accent">v{plugin.update}</span> : null}
+            {plugin.update ? <span className="plugins-status-pill is-accent">v{plugin.version} → v{plugin.update}</span> : null}
           </h1>
           {plugin.description ? <p>{wordsIn(plugin.description)}</p> : null}
         </div>
@@ -2114,15 +2172,27 @@ function PluginPage({
                 {t("plugins.tryNow")}
               </Button>
             ) : null}
-            {!plugin.builtIn ? (
-              <Switch checked={!plugin.disabled} disabled={toggling} label={t("plugins.enableLabel", { name: titleOf(plugin) })} onChange={(on) => void toggleEnabled(on)} />
+            {toggleIn === "header" && !plugin.builtIn ? (
+              <Switch checked={!plugin.disabled} disabled={toggling} label={t("plugins.enableLabel", { name: titleOf(plugin) })} onChange={(on) => void onToggle(on)} />
             ) : null}
           </div>
         ) : null}
       </header>
       {failed ? <Alert tone="danger" title={failed} /> : null}
       {notice ? <Alert tone="info" title={notice} /> : null}
-      {plugin.disabled ? <Alert tone="info" title={t("plugins.disabledNotice")} /> : null}
+      {plugin.disabled ? (
+        <Alert
+          tone="info"
+          title={t("plugins.disabledNotice")}
+          action={
+            local && !plugin.builtIn ? (
+              <Button size="sm" variant="secondary" disabled={toggling} onClick={() => void onToggle(true)}>
+                {t("plugins.reEnable")}
+              </Button>
+            ) : undefined
+          }
+        />
+      ) : null}
       {plugin.officialAlternative ? (
         <Alert tone="info" title={t("plugins.folderAndMarket", { local: plugin.version, official: plugin.officialAlternative.version })}>
           {t("plugins.switchFromFolder", { id: plugin.officialAlternative.id })}
@@ -2146,16 +2216,20 @@ function PluginPage({
         </Alert>
       ) : null}
       {settings ? (
-        <Tabs<"about" | "settings">
-          label={plugin.name}
-          value={tab}
-          onChange={setTab}
-          tabs={[
-            { value: "about", label: t("plugins.about") },
-            { value: "settings", label: t("plugins.settings"), attention: needsKey(plugin) ? t("plugins.needsKey") : undefined },
-          ]}
-        />
-      ) : null}
+        <div className="plugins-tabs-bar">
+          <Tabs<"about" | "settings">
+            label={plugin.name}
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { value: "about", label: t("plugins.about") },
+              { value: "settings", label: t("plugins.settings"), attention: needsKey(plugin) ? t("plugins.needsKey") : undefined },
+            ]}
+          />
+        </div>
+      ) : (
+        <div className="plugins-head-divider" aria-hidden="true" />
+      )}
       {tab === "about" ? (
         <>
           <div className="plugin-layout-m2" role="tabpanel" aria-label={t("plugins.about")}>
@@ -2178,6 +2252,7 @@ function PluginPage({
             </div>
             <InformationRail
               source={plugin.source}
+              repository={repository}
               homepage={plugin.homepage}
               name={plugin.name}
               facts={{ ...plugin, keys: keys.length }}
@@ -2244,12 +2319,14 @@ export function PluginOptions({ plugin, local, onChanged }: { plugin: Pick<Insta
     [plugin.name],
   );
   useEffect(() => void load(), [load]);
-  const change = async (work: () => Promise<unknown>) => {
+  const change = async (work: () => Promise<unknown>): Promise<boolean> => {
     setFailed(undefined);
     try {
       await work();
+      return true;
     } catch (cause) {
       setFailed(failure(cause));
+      return false;
     }
   };
   return (
@@ -2457,6 +2534,7 @@ function AvailableDialog({
               .join(" ")}
           </Alert>
         ) : null}
+        <div className="plugins-head-divider" aria-hidden="true" />
         <div className="plugin-layout-m2">
           <div className="plugin-main">
             <PluginAbout about={plugin.about} />
