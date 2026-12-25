@@ -1639,6 +1639,46 @@ describe("RelayCatalog races, conditional 304, health-only updates, and LAN safe
       expect(piIds).toContain("deepseek-v3");
       expect(events).toEqual(["relay.catalog.changed"]);
       expect(topologyCallbacks).toBe(1);
+
+      // Media-only removal interrupted by corrupt `pi/models.json` leaves Pi spec unchanged, so 304 recovery must
+      // still detect `topologyPending`, remove the stale media entry, and emit `relay.catalog.changed`.
+      writeFileSync(piModelsFile, "{corrupt during media removal");
+      cloud.relay.catalogRevision = "rev-media-removed";
+      cloud.relay.models = cloud.relay.models.filter((m) => !m.modalities.output.includes("image"));
+      const failedMediaRemoval = await relayCatalog.refresh({ force: true });
+      expect(failedMediaRemoval.status).toBe("stale");
+      expect(catalog.get("ohmygame_image")).toBeDefined();
+
+      events.length = 0;
+      topologyCallbacks = 0;
+      writeFileSync(piModelsFile, "{}\n");
+      const recoveredMediaRemoval = await relayCatalog.refresh({ force: true });
+      expect(recoveredMediaRemoval.status).toBe("not_modified");
+      expect(catalog.get("ohmygame_image")).toBeUndefined();
+      expect(events).toEqual(["relay.catalog.changed"]);
+      expect(topologyCallbacks).toBe(1);
+
+      // Subsequent 304 after topology is caught up is a quiet no-op.
+      events.length = 0;
+      topologyCallbacks = 0;
+      const steady = await relayCatalog.refresh({ force: true });
+      expect(steady.status).toBe("not_modified");
+      expect(events).toEqual([]);
+      expect(topologyCallbacks).toBe(0);
+
+      // Re-add media, then corrupt `pi/models.json` before `forget()` (sign-out / account switch): media entries
+      // and notifications must still clear cleanly without throwing.
+      cloud.relay.catalogRevision = "rev-media-restored";
+      cloud.relay.models = [...RELAY_MODELS];
+      await relayCatalog.refresh({ force: true });
+      expect(catalog.get("ohmygame_image")).toBeDefined();
+      writeFileSync(piModelsFile, "{corrupt during forget");
+      events.length = 0;
+      topologyCallbacks = 0;
+      expect(() => relayCatalog.forget()).not.toThrow();
+      expect(catalog.get("ohmygame_image")).toBeUndefined();
+      expect(events).toEqual(["relay.catalog.changed"]);
+      expect(topologyCallbacks).toBe(1);
     } finally {
       relayCatalog.dispose();
     }
