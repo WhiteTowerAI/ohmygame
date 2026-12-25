@@ -349,6 +349,10 @@ function entryInput(choice: Choice, value: GenInput): Record<string, unknown> {
   const properties = inputsOf(choice.entry.descriptor, choice.id);
   const asked: Record<string, unknown> = { prompt: value.prompt, aspectRatio: value.aspectRatio, resolution: value.resolution, seconds: value.seconds, images: value.images, videos: value.videos, audios: value.audios };
   const result: Record<string, unknown> = choice.id ? { model: choice.id } : {};
+  // A catalog refresh can change the default format without changing the model. Fingerprint what will be generated.
+  if (choice.entry.descriptor.name === "ohmygame_audio" && value.options?.format === undefined && properties.format?.default !== undefined) {
+    result.format = properties.format.default;
+  }
   for (const [key, item] of Object.entries(asked)) {
     if (item === undefined) continue;
     const what = key === "aspectRatio" ? "aspect ratio" : key;
@@ -727,8 +731,9 @@ function fitted(choice: Choice, value: GenInput): GenInput {
   const fits = (key: string, item: unknown) => key in properties && (key === "images" || Value.Check(properties[key]!, item));
   const kept = { ...value } as Record<string, unknown>;
   if (kept.prompt !== undefined && !("prompt" in properties)) delete kept.prompt;
-  // Intentionally keep `videos` and `audios` so `entryInput` rejects unsupported video/audio references explicitly instead of dropping them silently.
-  for (const key of ["aspectRatio", "resolution", "seconds", "images"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
+  // Keep subscription references for entryInput to reject. Never turn an edit into a paid text-only generation.
+  if (!isOwnModel(choice.model) && !("images" in properties)) delete kept.images;
+  for (const key of ["aspectRatio", "resolution", "seconds"]) if (kept[key] !== undefined && !fits(key, kept[key])) delete kept[key];
   if (value.options) kept.options = Object.fromEntries(Object.entries(value.options).filter(([key, item]) => key !== "model" && fits(key, item)));
   return kept as GenInput;
 }

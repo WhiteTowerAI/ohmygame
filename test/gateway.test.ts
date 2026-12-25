@@ -658,11 +658,22 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
       { model: "default", input: "hello" },
     ]);
 
+    await inGame.run("canvas_edit", { edits: [{
+      op: "add", type: "audio", id: "sound", data: { prompt: "bell", model: { provider: "ohmygame", id: "seed-audio" } },
+    }] });
+    const sound = () => inGame.run("canvas_gen", { nodes: ["sound"] }, { yes: true });
+    expect((await sound()).text).toContain(".wav");
+    await sound();
+    expect(calls()).toHaveLength(4);
+
     cloud.relay.catalogRevision = "sha256:audio-v2";
     cloud.relay.models = [{ ...AUDIO_MODEL, capabilities: { voices: ["Tom"], formats: ["ogg", "wav"] } }];
     await relayCatalogFor(home)!.refresh({ force: true });
     expect(models()).toHaveLength(1);
     expect(models()[0]?.settings).toMatchObject({ format: { enum: ["ogg", "wav"], default: "ogg" }, voice: { enum: ["Tom"] } });
+    // With a new default the previous WAV cannot satisfy this node, even though WAV is still supported.
+    await expect(sound()).rejects.toMatchObject({ body: { message: expect.stringContaining("unexpected audio format") } });
+    expect(calls().at(-1)).toEqual({ model: "seed-audio", input: "bell", response_format: "ogg" });
     await expect(generate("seed-audio", {})).rejects.toMatchObject({ body: { code: "failed", message: expect.stringContaining("unexpected audio format") } });
     expect(calls().at(-1)).toEqual({ model: "seed-audio", input: "hello", response_format: "ogg" });
     cloud.relay.broke = true;
@@ -722,6 +733,17 @@ describe("omg gen on the account: images, cloud 3D, and explicit tombstone error
       ["video", "long", { images: ["ship.png", "ship.png", "ship.png"] }],
     ] as const) {
       await expect(inGame.run(`ohmygame_${entry}`, { prompt: "a ship", model, ...options }, { yes: true })).rejects.toMatchObject({ body: { code: "invalid_input" } });
+    }
+    for (const [type, id] of [["image", "small"], ["video", "clip"]] as const) {
+      await inGame.run("canvas_edit", { edits: [{
+        op: "add", id, type, data: {
+          prompt: "ship", model: { provider: "ohmygame", id },
+          [type === "video" ? "references" : "images"]: [{ type: "library", path: "ship.png" }],
+        },
+      }] });
+      await expect(inGame.run("canvas_gen", { nodes: [id] }, { yes: true })).rejects.toMatchObject({
+        body: { message: expect.stringContaining("takes no images") },
+      });
     }
     expect(cloud.relay.seen.filter((call) => call.method === "POST")).toEqual([]);
   });
