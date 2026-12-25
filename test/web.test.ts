@@ -2167,14 +2167,22 @@ import { ToastProvider } from ${JSON.stringify(uiPath)};
 import { projectClient } from ${JSON.stringify(enginePath)};
 import { initLanguage } from ${JSON.stringify(i18nPath)};
 
+const pluginClient = projectClient("/tmp/strict-plugin");
+window.modelSignals = [];
+const modelClient = {
+  run(name, input, options) {
+    window.modelSignals.push(options.signal);
+    return pluginClient.run(name, input, options);
+  },
+};
+
 function StrictProbe() {
   const [mountCount, setMountCount] = useState(0);
   const [skillActive, setSkillActive] = useState(true);
-  const pluginClient = projectClient("/tmp/strict-plugin");
   const skillClient = projectClient("/tmp/strict-skill");
   const pluginState = useProjectPlugin(pluginClient, "/tmp/strict-plugin", "demo-plugin");
   const skillState = useProjectSkill(skillClient, "/tmp/strict-skill", skillActive);
-  const { models, load } = useAgentModels(pluginClient);
+  const { models, load } = useAgentModels(modelClient);
 
   useEffect(() => {
     setMountCount((n) => n + 1);
@@ -2264,7 +2272,6 @@ void initLanguage().then(() => {
     let pluginCalls = 0;
     let skillCalls = 0;
     let deviceCalls = 0;
-    let chatModelsCalls = 0;
     let releaseFirstFiles!: () => void;
     const firstFilesGate = new Promise<void>((resolve) => (releaseFirstFiles = resolve));
     let releaseSlowSkill!: () => void;
@@ -2374,7 +2381,6 @@ void initLanguage().then(() => {
           });
         }
         if (entryName === "chat_models") {
-          chatModelsCalls++;
           return ok({ models: [{ id: "gpt-5", title: "GPT-5", default: true }] });
         }
         if (entryName === "playtest_list") return ok({ playtests: [] });
@@ -2446,8 +2452,9 @@ void initLanguage().then(() => {
       await page.waitForTimeout(50);
       expect(await page.getByTestId("probe-skill").textContent()).toBe("null");
 
-      // `useAgentModels` recovers cleanly when StrictMode cleanup aborts the initial request on mount.
-      await expect.poll(() => chatModelsCalls).toBeGreaterThanOrEqual(2);
+      // StrictMode aborts the first load before it necessarily reaches Playwright's route.
+      // Observe both attempts at the client and verify that the replay renders its response.
+      expect(await page.evaluate("modelSignals.map(signal => signal.aborted)")).toEqual([true, false]);
       await expect.poll(() => page.getByTestId("probe-models").textContent()).toBe("gpt-5");
       expect(pageErrors).toEqual([]);
     } finally {
