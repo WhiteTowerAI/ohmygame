@@ -45,11 +45,14 @@ afterEach(async () => {
 
 let server: Server | undefined;
 /** A web server answering `routes` by path; returns its address. */
-async function serve(routes: Record<string, { status?: number; body?: Buffer | string; location?: string }>): Promise<string> {
+async function serve(routes: Record<string, { status?: number; body?: Buffer | string; location?: string; contentType?: string }>): Promise<string> {
   server = createServer((request, response) => {
     const route = routes[request.url!.split("?")[0]!];
     if (!route) return void response.writeHead(404).end();
-    response.writeHead(route.status ?? 200, route.location ? { location: route.location } : {}).end(route.body ?? "");
+    const headers: Record<string, string> = {};
+    if (route.location) headers.location = route.location;
+    if (route.contentType) headers["content-type"] = route.contentType;
+    response.writeHead(route.status ?? 200, headers).end(route.body ?? "");
   });
   await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
   return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`;
@@ -233,7 +236,7 @@ describe("installing", () => {
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     process.env.OMG_SKILLS_KEYS = JSON.stringify({ "test-1": publicKey.export({ format: "der", type: "spki" }).toString("base64") });
     const packs = path.join(temp, "packs");
-    const routes: Record<string, { status?: number; body?: Buffer | string; location?: string }> = {};
+    const routes: Record<string, { status?: number; body?: Buffer | string; location?: string; contentType?: string }> = {};
     const entry = async (name: string, links: string[] = [], tamper = false) => {
       skill(path.join(packs, name), name, `name: ${name}\ndescription: The ${name} Skill`);
       await writeZip(path.join(packs, name), [{ path: `${name}/SKILL.md`, bytes: readFileSync(path.join(packs, name, name, "SKILL.md")).length }], path.join(packs, `${name}.zip`));
@@ -253,11 +256,30 @@ describe("installing", () => {
         motion: "https://elsewhere.example/juice.mp4",
         readme: "https://elsewhere.example/juice.md",
       },
-      await entry("feel"),
-      await entry("bent", [], true),
+      {
+        ...(await entry("feel")),
+        readme: "docs/feel.md",
+        readmes: { "zh-TW": "docs/feel.zh-TW.md", zh: "docs/feel.zh.md", "zh-CN": "docs/feel.zh-CN.md", en: "docs/feel.md", bad: "https://elsewhere.example/bad.md", fr: "../../secret.txt" },
+      },
+      {
+        ...(await entry("bent", [], true)),
+        readme: "docs/html-error.md",
+        readmes: { de: "docs/redirect.md", it: "docs/oversized.md", pt: "docs/rate-limited.md" },
+      },
     ];
     const unsigned = await entry("sneaky");
     unsigned.release.signature = Buffer.alloc(64).toString("base64");
+    routes["/skills/v2/docs/feel-pack.md"] = { body: "# Feel Pack\n\nDefault English pack guide.\n", contentType: "text/markdown; charset=utf-8" };
+    routes["/skills/v2/docs/feel-pack.zh-CN.md"] = { body: "# 手感套装\n\n中文合集说明。\n", contentType: "text/markdown; charset=utf-8" };
+    routes["/skills/v2/docs/feel.md"] = { body: "# Feel\n\nSkill English guide.\n", contentType: "text/markdown; charset=utf-8" };
+    routes["/skills/v2/docs/feel.zh.md"] = { body: "# 手感\n\n通用中文说明。\n", contentType: "text/markdown; charset=utf-8" };
+    routes["/skills/v2/docs/feel.zh-CN.md"] = { body: "# 手感\n\n技能中文说明。\n", contentType: "text/markdown; charset=utf-8" };
+    routes["/skills/v2/docs/feel.zh-TW.md"] = { body: "# 手感\n\n繁體說明。\n", contentType: "text/markdown; charset=utf-8" };
+    routes["/skills/v2/docs/html-error.md"] = { body: "<html><body>Not markdown</body></html>", contentType: "text/html; charset=utf-8" };
+    routes["/skills/v2/docs/redirect.md"] = { status: 302, location: "/skills/v2/docs/feel.md" };
+    routes["/skills/v2/docs/oversized.md"] = { body: "x".repeat(300 * 1024), contentType: "text/markdown; charset=utf-8" };
+    routes["/skills/v2/docs/rate-limited.md"] = { status: 429, body: "slow down", contentType: "text/plain" };
+    routes["/secret.txt"] = { body: "should never be fetched", contentType: "text/plain" };
     const origin = await serve(routes);
     for (const each of [...skills, unsigned]) each.release.url = `${origin}/skills/packages/${each.name}.zip`;
     const collections = [
@@ -268,7 +290,16 @@ describe("installing", () => {
         description: "Juice and feel together.",
         summary: { "zh-CN": "爽感与打击感合集" },
         readme: "docs/feel-pack.md",
+        readmes: { "zh-CN": "docs/feel-pack.zh-CN.md", en: "docs/feel-pack.md", es: "https://elsewhere.example/es.md" },
         skills: ["ada/juice", "ada/feel"],
+      },
+      {
+        // Shares id with Skill `ada/feel` to verify `kind` disambiguation in `skill_readme`.
+        id: "ada/feel",
+        title: "Feel Collection",
+        description: "Collection sharing lead Skill id.",
+        readme: "docs/feel-pack.md",
+        skills: ["ada/feel"],
       },
     ];
     const index = Buffer.from(JSON.stringify({ schemaVersion: 2, categories: [], publishers: {}, collections, skills: [...skills, unsigned] }));
@@ -280,8 +311,8 @@ describe("installing", () => {
     // The listing: signed Skills only, pictures from the market's own host as addresses, sanitized i18n, and installed flags.
     const market = async () =>
       (await client().run("skill_market", {})).data as {
-        collections: { id: string; readme?: string; displayName?: Record<string, string>; summary?: Record<string, string> }[];
-        skills: { id: string; cover?: string; motion?: string; readme?: string; displayName?: Record<string, string>; summary?: Record<string, string> }[];
+        collections: { id: string; readme?: string; readmes?: Record<string, string>; displayName?: Record<string, string>; summary?: Record<string, string> }[];
+        skills: { id: string; cover?: string; motion?: string; readme?: string; readmes?: Record<string, string>; displayName?: Record<string, string>; summary?: Record<string, string> }[];
         installed: string[];
         saved?: boolean;
       };
@@ -292,15 +323,88 @@ describe("installing", () => {
       displayName: { en: "Juice", "zh-CN": "爽感" },
       summary: { "zh-CN": "增加画面与反馈张力" },
     });
+    expect(before.skills[1]).toMatchObject({
+      id: "ada/feel",
+      readme: `${origin}/skills/v2/docs/feel.md`,
+      readmes: { "zh-CN": `${origin}/skills/v2/docs/feel.zh-CN.md`, en: `${origin}/skills/v2/docs/feel.md` },
+    });
+    expect(before.skills[1]?.readmes).not.toHaveProperty("bad");
+    expect(before.skills[1]?.readmes).not.toHaveProperty("fr");
     expect(before.collections[0]).toMatchObject({
       id: "ada/feel-pack",
       readme: `${origin}/skills/v2/docs/feel-pack.md`,
+      readmes: { "zh-CN": `${origin}/skills/v2/docs/feel-pack.zh-CN.md`, en: `${origin}/skills/v2/docs/feel-pack.md` },
       displayName: { "zh-CN": "手感套装" },
       summary: { "zh-CN": "爽感与打击感合集" },
     });
+    expect(before.collections[0]?.readmes).not.toHaveProperty("es");
     expect(before.skills[0]).not.toHaveProperty("motion");
     expect(before.skills[0]).not.toHaveProperty("readme");
     expect(before.installed).toEqual([]);
+
+    // `skill_readme` reads same-origin READMEs through the engine, honors locale fallback, disambiguates `kind`, and rejects HTML.
+    expect((await client().run("skill_readme", { id: "ada/feel-pack", kind: "collection", locale: "zh-CN" })).data).toMatchObject({
+      id: "ada/feel-pack",
+      kind: "collection",
+      locale: "zh-CN",
+      readme: "# 手感套装\n\n中文合集说明。",
+    });
+    expect((await client().run("skill_readme", { id: "ada/feel-pack", kind: "collection", locale: "ja" })).data).toMatchObject({
+      id: "ada/feel-pack",
+      kind: "collection",
+      readme: "# Feel Pack\n\nDefault English pack guide.",
+    });
+    expect((await client().run("skill_readme", { id: "ada/feel", kind: "skill", locale: "zh" })).data).toMatchObject({
+      id: "ada/feel",
+      kind: "skill",
+      locale: "zh",
+      readme: "# 手感\n\n通用中文说明。",
+    });
+    // Neutral `zh` is preferred ahead of regional `zh-TW` when requesting an unlisted regional variant `zh-HK`.
+    expect((await client().run("skill_readme", { id: "ada/feel", kind: "skill", locale: "zh-HK" })).data).toMatchObject({
+      id: "ada/feel",
+      kind: "skill",
+      locale: "zh",
+      readme: "# 手感\n\n通用中文说明。",
+    });
+    // Cross-origin or path-escaped localized README entries are stripped before fallback, so the default README still loads.
+    expect((await client().run("skill_readme", { id: "ada/feel-pack", kind: "collection", locale: "es" })).data).toMatchObject({
+      id: "ada/feel-pack",
+      kind: "collection",
+      readme: "# Feel Pack\n\nDefault English pack guide.",
+    });
+    expect((await client().run("skill_readme", { id: "ada/feel", kind: "skill", locale: "fr" })).data).toMatchObject({
+      id: "ada/feel",
+      kind: "skill",
+      readme: "# Feel\n\nSkill English guide.",
+    });
+    expect((await client().run("skill_readme", { id: "ada/feel", kind: "collection" })).data).toMatchObject({
+      id: "ada/feel",
+      kind: "collection",
+      readme: "# Feel Pack\n\nDefault English pack guide.",
+    });
+    // Cross-origin readme on `ada/juice`, HTML content-type and oversized body on `ada/bent` are ignored cleanly; redirects and 429 fail as retryable without poisoning cache.
+    expect((await client().run("skill_readme", { id: "ada/juice", kind: "skill" })).data).toEqual({ id: "ada/juice", kind: "skill" });
+    expect((await client().run("skill_readme", { id: "ada/bent", kind: "skill" })).data).toEqual({
+      id: "ada/bent",
+      kind: "skill",
+      url: `${origin}/skills/v2/docs/html-error.md`,
+    });
+    expect((await client().run("skill_readme", { id: "ada/bent", kind: "skill", locale: "it" })).data).toEqual({
+      id: "ada/bent",
+      kind: "skill",
+      url: `${origin}/skills/v2/docs/oversized.md`,
+    });
+    await expect(client().run("skill_readme", { id: "ada/bent", kind: "skill", locale: "de" })).rejects.toMatchObject({ body: { code: "unavailable" } });
+    await expect(client().run("skill_readme", { id: "ada/bent", kind: "skill", locale: "pt" })).rejects.toMatchObject({ body: { code: "unavailable" } });
+    routes["/skills/v2/docs/rate-limited.md"] = { status: 200, body: "# Recovered\n", contentType: "text/markdown; charset=utf-8" };
+    expect((await client().run("skill_readme", { id: "ada/bent", kind: "skill", locale: "pt" })).data).toMatchObject({
+      id: "ada/bent",
+      kind: "skill",
+      locale: "pt",
+      readme: "# Recovered",
+    });
+    await expect(client().run("skill_readme", { id: "ada/missing" })).rejects.toMatchObject({ body: { code: "not_found" } });
 
     expect((await add({ source: "ada/juice", project: true })).text).toBe("Installed juice, feel in game");
     expect((await market()).installed.sort()).toEqual(["ada/feel", "ada/juice"]);
@@ -377,6 +481,7 @@ describe("installing", () => {
     writeFileSync(path.join(global, "fx", "scripts", "gen.sh"), "echo ok\n");
     const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
     writeFileSync(path.join(global, "fx", "README.md"), "# FX Guide\n\nHuman-facing usage guide.\n");
+    writeFileSync(path.join(global, "fx", "README.zh-CN.md"), "# 特效指南\n\n中文使用说明。\n");
     writeFileSync(path.join(global, "fx", "preview.png"), png);
     skill(path.join(game, ".agents/skills"), "local-only", "name: local-only\ndescription: Only here");
 
@@ -384,6 +489,9 @@ describe("installing", () => {
     expect(defaultShow.text).toContain("name: fx");
     expect(defaultShow.readme).toContain("Human-facing usage guide.");
     expect(defaultShow.readmeFile).toBe("README.md");
+    const localizedShow = (await client().run("skill_show", { name: "fx", scope: "global", locale: "zh-CN" })).data as { readme?: string; readmeFile?: string };
+    expect(localizedShow.readme).toContain("中文使用说明。");
+    expect(localizedShow.readmeFile).toBe("README.zh-CN.md");
     // `skill_show` reports folder size, scripts flag, and inline PNG data URL.
     const shown = (await client().run("skill_show", { name: "fx", scope: "global", file: "preview.png" })).data as { skill: { size: number; scripts: boolean }; image?: string };
     expect(shown.skill.scripts).toBe(true);

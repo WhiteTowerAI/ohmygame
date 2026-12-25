@@ -20,10 +20,12 @@ import { Alert, Button, Dialog, DropdownMenu, Empty, Field, IconButton, Loading,
 import { startProject } from "./new-game.tsx";
 import {
   AddSkill,
+  cleanSkillReadme,
   localizedText,
   type Market,
   type MarketCollection,
   MarketCover,
+  type MarketReadmeTarget,
   searchableWords,
   SkillCategoryIcon,
   SkillDiscover,
@@ -764,7 +766,10 @@ export function Skills() {
                 displaySummary={summaryOf(open.skill)}
                 cover={coverOf(open.skill)}
                 motion={motionOf(open.skill)}
-                marketReadmeUrl={marketEntryOf(open.skill)?.readme}
+                marketReadmeTarget={(() => {
+                  const entry = marketEntryOf(open.skill);
+                  return entry ? { kind: "skill" as const, id: entry.id, readme: entry.readme, readmes: entry.readmes } : undefined;
+                })()}
                 categories={categoriesOf(open.skill)}
                 pluginTile={pluginTileOf(open.skill)}
                 marketCategories={market?.categories}
@@ -1021,7 +1026,7 @@ function InstalledCollectionPage({
   const [section, setSection] = useState<"about" | "skills">("about");
   const [descExpanded, setDescExpanded] = useState(false);
   const [confirm, confirmDialog] = useConfirm();
-  const readme = useMarketReadme(pack.collection.readme);
+  const readme = useMarketReadme({ kind: "collection", id: pack.collection.id, readme: pack.collection.readme, readmes: pack.collection.readmes });
   const local = isLocal();
   const client = useMemo(() => (pack.root ? projectClient(pack.root) : engine), [pack.root]);
   const outdated = pack.skills.filter((skill) => skill.update);
@@ -1212,7 +1217,7 @@ function InstalledCollectionPage({
                 </div>
               ) : null}
               <div className="skill-markdown">
-                <Markdown text={readme.text} levels />
+                <Markdown text={cleanSkillReadme(readme.text)} levels />
               </div>
             </div>
           ) : (
@@ -1237,7 +1242,7 @@ function SkillPage({
   displaySummary,
   cover,
   motion,
-  marketReadmeUrl,
+  marketReadmeTarget,
   categories,
   pluginTile,
   marketCategories,
@@ -1261,7 +1266,7 @@ function SkillPage({
   displaySummary: string;
   cover?: string;
   motion?: string;
-  marketReadmeUrl?: string;
+  marketReadmeTarget?: MarketReadmeTarget;
   categories?: readonly string[];
   pluginTile?: { slug: string; name: string; icon?: string };
   marketCategories?: { id: string; name: Record<string, string> }[];
@@ -1347,16 +1352,17 @@ function SkillPage({
     }
   };
 
+  const locale = language();
   useEffect(() => {
     let current = true;
-    client.run("skill_show", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}) }).then(
+    client.run("skill_show", { name: skill.name, scope: skill.scope, ...(skill.plugin ? { plugin: skill.plugin } : {}), locale }).then(
       (result) => current && setShown(result.data as { skill?: Skill; text: string; readme?: string; readmeFile?: string; files: string[] }),
       (cause: unknown) => current && setFailed(failure(cause)),
     );
     return () => {
       current = false;
     };
-  }, [client, skill.name, skill.scope, skill.plugin, skill.version]);
+  }, [client, skill.name, skill.scope, skill.plugin, skill.version, locale]);
 
   const remove = async () => {
     const project = skill.scope === "project";
@@ -1416,8 +1422,8 @@ function SkillPage({
   const source = detailed.id ? `${t("skills.sourceMarket")} · ${detailed.id}` : detailed.source;
   const sourceHref = githubRepoUrl(detailed.source);
   const globallyDisabled = isGlobalDisabled(skill);
-  const marketReadme = useMarketReadme(shown && !shown.readme?.trim() ? marketReadmeUrl : undefined);
-  const aboutMarkdown = shown ? (shown.readme?.trim() || marketReadme.text || body(shown.text)) : "";
+  const marketReadme = useMarketReadme(shown && !shown.readme?.trim() ? marketReadmeTarget : undefined);
+  const aboutMarkdown = shown ? cleanSkillReadme(shown.readme?.trim() || marketReadme.text || body(shown.text)) : "";
   const activeMode = skill.mode ?? "always";
 
   const summaryText = displaySummary || t("skills.noDescription");

@@ -1,5 +1,6 @@
 // The real `omg` binary against a real engine it starts itself, in a temp home.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -2249,7 +2250,7 @@ describe("with the engine", () => {
     }
   });
 
-  test("omg plugin enable, logs, remove --keep-data, and omg project list separation", () => {
+  test("omg plugin enable, logs, remove --keep-data, and omg project list separation", async () => {
     const pluginHome = path.join(home, "plugin-parity-home");
     const src = path.join(pluginHome, "spark");
     mkdirSync(src, { recursive: true });
@@ -2334,6 +2335,8 @@ describe("with the engine", () => {
         path.join(skillSrc, "SKILL.md"),
         "---\nname: retro-fx\ndescription: Retro shader tips\nmetadata:\n  ohmygame-title-zh-CN: 复古特效\n  ohmygame-description-zh-CN: 复古像素与着色器技巧\n  ohmygame-categories: art-style feel\n---\nKeep it crisp.\n",
       );
+      writeFileSync(path.join(skillSrc, "README.md"), "# Retro FX\n\nEnglish guide.\n");
+      writeFileSync(path.join(skillSrc, "README.zh-CN.md"), "# 复古特效\n\n中文指南。\n");
       writeFileSync(path.join(skillSrc, "shot.png"), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(12)]));
       expect(there("skill", "add", skillSrc, "--yes").code).toBe(0);
       const inGame = (...args: string[]) => run({ home: pluginHome, cwd: gameDir }, args);
@@ -2344,6 +2347,62 @@ describe("with the engine", () => {
         summary: { "zh-CN": "复古像素与着色器技巧" },
         categories: ["art-style", "feel"],
       });
+      expect(JSON.parse(inGame("skill", "show", "retro-fx", "--locale", "zh-CN", "--json").stdout).result.data).toMatchObject({
+        readmeFile: "README.zh-CN.md",
+        readme: "# 复古特效\n\n中文指南。\n",
+      });
+
+      // Market README CLI e2e: `omg skill readme <id> --kind collection --locale zh-CN` reads through the engine.
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const zipPath = path.join(pluginHome, "retro-fx.zip");
+      await writeZip(pluginHome, [{ path: "retro-fx/SKILL.md", bytes: readFileSync(path.join(skillSrc, "SKILL.md")).length }], zipPath);
+      const zipBytes = readFileSync(zipPath);
+      const zipSha = createHash("sha256").update(zipBytes).digest("hex");
+      const marketRoutes: Record<string, { body: Buffer | string; contentType?: string }> = {
+        "/skills/v2/assets/pack.md": { body: "# Retro Pack\n\nEnglish pack.\n", contentType: "text/markdown; charset=utf-8" },
+        "/skills/v2/assets/pack.zh.md": { body: "# 复古合集\n\n中文合集文档。\n", contentType: "text/markdown; charset=utf-8" },
+      };
+      const marketServer = createServer((req, res) => {
+        const hit = marketRoutes[req.url ?? ""];
+        if (!hit) return void res.writeHead(404).end();
+        res.writeHead(200, hit.contentType ? { "content-type": hit.contentType } : {}).end(hit.body);
+      });
+      await new Promise<void>((resolve) => marketServer.listen(0, "127.0.0.1", resolve));
+      const marketOrigin = `http://127.0.0.1:${(marketServer.address() as { port: number }).port}`;
+      try {
+        const sig = sign(null, Buffer.from(`ohmygame-skill-release:2\nada/retro-fx\n0123456789abcdef\n${zipSha}`), privateKey).toString("base64");
+        const marketIndex = Buffer.from(JSON.stringify({
+          schemaVersion: 2,
+          categories: [],
+          publishers: {},
+          collections: [{ id: "ada/retro-pack", publisher: "ada", title: "Retro Pack", description: "Pack", readme: "assets/pack.md", readmes: { "zh-CN": "assets/pack.zh.md" }, skills: ["ada/retro-fx"] }],
+          skills: [{ id: "ada/retro-fx", name: "retro-fx", publisher: "ada", description: "Retro shader tips", categories: ["art-style"], scripts: false, size: 10, release: { id: "ada/retro-fx", version: "0123456789abcdef", url: `${marketOrigin}/skills/packages/retro-fx.zip`, size: zipBytes.length, sha256: zipSha, key: "cli-1", signature: sig } }],
+        }));
+        const indexSha = createHash("sha256").update(marketIndex).digest("hex");
+        marketRoutes[`/skills/v2/index.${indexSha}.json`] = { body: marketIndex, contentType: "application/json" };
+        marketRoutes["/skills/v2/index.json"] = { body: JSON.stringify({ schemaVersion: 1, latest: `index.${indexSha}.json`, sha256: indexSha }), contentType: "application/json" };
+        const marketHome = path.join(pluginHome, "market-home");
+        mkdirSync(marketHome, { recursive: true });
+        const marketEnv = {
+          OMG_SKILLS_URL: `${marketOrigin}/skills/v2/index.json`,
+          OMG_SKILLS_KEYS: JSON.stringify({ "cli-1": publicKey.export({ format: "der", type: "spki" }).toString("base64") }),
+        };
+        try {
+          const readmeRes = await runAsync({ home: marketHome, env: marketEnv }, ["skill", "readme", "ada/retro-pack", "--kind", "collection", "--locale", "zh-CN", "--json"]);
+          expect(readmeRes.code).toBe(0);
+          expect(JSON.parse(readmeRes.stdout).result.data).toMatchObject({
+            id: "ada/retro-pack",
+            kind: "collection",
+            locale: "zh-CN",
+            readme: "# 复古合集\n\n中文合集文档。",
+          });
+        } finally {
+          await runAsync({ home: marketHome, env: marketEnv }, ["stop", "--no-start"]);
+        }
+      } finally {
+        marketServer.close();
+        marketServer.closeAllConnections();
+      }
       expect(inGame("skill", "enable", "retro-fx", "--no-enabled", "--yes").code).toBe(0);
       expect(JSON.parse(inGame("skill", "list", "--json").stdout).result.data.skills.find((each: { name: string }) => each.name === "retro-fx")).toMatchObject({ on: false, off: "turned-off" });
       expect(inGame("skill", "enable", "retro-fx", "--enabled", "--yes").code).toBe(0);
