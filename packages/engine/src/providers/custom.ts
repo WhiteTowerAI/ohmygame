@@ -526,6 +526,8 @@ function namedNotForChat(id: string): boolean {
 const MODELS_DEV_PREFERRED = ["openai", "anthropic", "google", "deepseek", "xai", "mistral", "moonshotai", "minimax", "openrouter"];
 const MODELS_DEV_TTL_MS = 6 * 60 * 60 * 1000;
 const MODELS_DEV_RETRY_MS = 60 * 1000;
+const MODELS_DEV_FOREGROUND_TIMEOUT_MS = 4_000;
+const MODELS_DEV_FETCH_TIMEOUT_MS = 10_000;
 const MODELS_DEV_DEFAULT_URL = "https://models.dev/api.json";
 
 type ModelsDevCatalog = Record<string, { models?: Record<string, Record<string, unknown>> }>;
@@ -591,7 +593,7 @@ async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | 
       try {
         const response = await netFetch(url, {
           headers: { accept: "application/json" },
-          signal: AbortSignal.timeout(10_000),
+          signal: AbortSignal.timeout(MODELS_DEV_FETCH_TIMEOUT_MS),
         });
         if (!response.ok) {
           modelsDevFailedAt.set(url, Date.now());
@@ -615,12 +617,12 @@ async function fetchModelsDev(signal?: AbortSignal): Promise<ModelsDevCatalog | 
     })();
     modelsDevInFlight.set(url, pending);
   }
-  if (!signal) return pending;
+  const callerSignal = signal ?? AbortSignal.timeout(MODELS_DEV_FOREGROUND_TIMEOUT_MS);
   return new Promise<ModelsDevCatalog | undefined>((resolve) => {
     const onAbort = () => resolve(cached?.data);
-    signal.addEventListener("abort", onAbort, { once: true });
+    callerSignal.addEventListener("abort", onAbort, { once: true });
     void pending.then((data) => {
-      signal.removeEventListener("abort", onAbort);
+      callerSignal.removeEventListener("abort", onAbort);
       resolve(data);
     });
   });

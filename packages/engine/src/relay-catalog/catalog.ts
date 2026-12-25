@@ -306,7 +306,7 @@ export class RelayCatalog {
       return;
     }
     const promise = (async () => {
-      const fetchedEnrichment = await lookupModelsDev(missing, "openai-completions").catch(() => ({}));
+      const fetchedEnrichment = await lookupModelsDev(missing, "openai-completions", undefined, AbortSignal.timeout(10_000)).catch(() => ({}));
       if (!this.#isCurrent(scope, generation)) return;
       const latest = this.#hydrateFromDisk();
       if (!latest) return;
@@ -560,23 +560,8 @@ export class RelayCatalog {
         this.#snapshot = undefined;
         this.#syncStatus = "failed";
         this.#enrichmentInFlight = undefined;
-        this.#lastPiSpecFp = undefined;
-        this.#lastProjectedUrl = undefined;
         deleteStoredRelayCatalog(this.#home);
-        try {
-          this.#applyProjections([], { forcePi: true, forceMedia: true, notify: true, removedChatIds, cleared: true });
-        } catch (projectionCause) {
-          this.#log?.(
-            `OhMyGame relay catalog clear projection failed: ${projectionCause instanceof Error ? projectionCause.message : String(projectionCause)}`,
-          );
-          const prepared = this.#catalog.prepareGroupReplacement(OHMYGAME_MEDIA_GROUP, []);
-          this.#catalog.commitGroupReplacement(prepared);
-          this.#onTopologyChanged?.({ removedChatIds, cleared: true });
-          this.#publish?.("relay.catalog.changed", { total: 0 });
-        } finally {
-          this.#lastPiSpecFp = undefined;
-          this.#lastProjectedUrl = undefined;
-        }
+        this.#clearProjections(removedChatIds, true);
         return failed({
           status: "failed",
           added: [],
@@ -667,11 +652,11 @@ export class RelayCatalog {
         const piProjection = engineUrl ? this.#computePiSpec(updated.models, engineUrl, builtinIndex, updated.enrichment) : undefined;
         const piSpecChanged = Boolean(piProjection && piProjection.fp !== this.#lastPiSpecFp);
         const topologyPending = topologyFingerprint(updated.models) !== this.#lastTopologyFp;
-        if (urlChanged || piSpecChanged) {
+        if (urlChanged || piSpecChanged || topologyPending) {
           this.#applyProjections(updated.models, {
-            forcePi: true,
+            forcePi: urlChanged || piSpecChanged,
             forceMedia: urlChanged || topologyPending,
-            notify: piSpecChanged && !urlChanged,
+            notify: (piSpecChanged || topologyPending) && !urlChanged,
             builtinIndex,
             enrichment: updated.enrichment,
             ...(piProjection ? { precomputedPiSpec: piProjection.spec } : {}),
@@ -950,6 +935,25 @@ export class RelayCatalog {
     });
   }
 
+  /** Clears Pi and media projections safely: a corrupt `pi/models.json` never prevents removing media entries or notifying consumers. */
+  #clearProjections(removedChatIds: string[], notify: boolean): void {
+    this.#lastTopologyFp = "";
+    this.#lastHealthFp = "";
+    this.#lastPiSpecFp = undefined;
+    this.#lastProjectedUrl = undefined;
+    try {
+      setPiProvider(this.#home, OHMYGAME_PROVIDER, undefined);
+    } catch (cause) {
+      this.#log?.(`OhMyGame relay catalog clear Pi projection failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+    const prepared = this.#catalog.prepareGroupReplacement(OHMYGAME_MEDIA_GROUP, []);
+    this.#catalog.commitGroupReplacement(prepared);
+    if (notify) {
+      this.#onTopologyChanged?.({ removedChatIds, cleared: true });
+      this.#publish?.("relay.catalog.changed", { total: 0 });
+    }
+  }
+
   /** Bumps generation + syncSeq, drops disk SSOT, clears Pi & media projections, and notifies consumers. */
   forget(): void {
     const prevChatIds = entitledChatModels(this.#snapshot?.models ?? []).map((m) => m.id);
@@ -961,17 +965,7 @@ export class RelayCatalog {
     this.#enrichmentInFlight = undefined;
     this.#snapshot = undefined;
     this.#syncStatus = "idle";
-    this.#lastTopologyFp = "";
-    this.#lastHealthFp = "";
-    this.#lastPiSpecFp = undefined;
-    this.#lastProjectedUrl = undefined;
     deleteStoredRelayCatalog(this.#home);
-    setPiProvider(this.#home, OHMYGAME_PROVIDER, undefined);
-    const prepared = this.#catalog.prepareGroupReplacement(OHMYGAME_MEDIA_GROUP, []);
-    this.#catalog.commitGroupReplacement(prepared);
-    if (hadAny) {
-      this.#onTopologyChanged?.({ removedChatIds: prevChatIds, cleared: true });
-      this.#publish?.("relay.catalog.changed", { total: 0 });
-    }
+    this.#clearProjections(prevChatIds, hadAny);
   }
 }
