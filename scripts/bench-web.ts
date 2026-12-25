@@ -36,7 +36,7 @@ const watch = () => `
   };
   const usable = () =>
     location.pathname === "/"
-      ? document.querySelector(".home-dock-strip") !== null && loaded(".home-examples .example-card img")
+      ? document.querySelector(".home-dock-strip") !== null && (document.querySelector(".home-resume-chip") !== null || loaded(".sidebar-project-list img"))
       : location.pathname.startsWith("/p/") && window.__marks.frame !== undefined && document.querySelector(".dock-panel") !== null;
   const tick = () => {
     if (window.__marks.header === undefined && document.querySelector("header")) window.__marks.header = performance.now();

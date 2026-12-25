@@ -1,14 +1,13 @@
-// Home (/): Start creating right away — D1 pure-achromatic quick-create icon strip (Blank project, Web Game,
+// Home (/): Start creating right away — achromatic quick-create icon strip (Blank project, Web Game,
 // Asset Canvas, installed plugin templates with real brand logos, New Skill, New Plugin, Import), a single-row
-// playable Templates shelf (expandable in place until the Templates Market ships), and P2 borderless 2-column
+// playable Templates shelf (expandable in place until the Templates Market ships), and borderless 2-column
 // Featured Skills and Engines & Plugins shelves. Recent projects live in Sidebar Quick Access and /projects.
-// News uses a calm 3-tier model: normal items stay quiet inside the top-right Updates drawer (no dot), highlighted
-// releases light a small dot (NS3), and major spotlight events float once in the bottom-right corner (NS4).
+// Recent release highlights sit quietly inside the top-right Updates slide-over drawer.
 import { compareVersion, isReleaseVersion, type ReleaseNoteEntry, type ReleaseNotesResult } from "@omg/protocol";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { navigate } from "../app.tsx";
-import { advanceVersionChoice, keepChoice, useChoice } from "../choices.ts";
+import { advanceVersionChoice, useChoice } from "../choices.ts";
 import { engine, isGameProject, isLocal, onNewEvents, pluginTitle, type Project, projectDisplayName } from "../engine.ts";
 import { EXAMPLE_IFRAME_ALLOW, EXAMPLE_IFRAME_SANDBOX } from "../game-frame.ts";
 import { t, type Words, wordsIn } from "../i18n.ts";
@@ -19,43 +18,15 @@ import { usePluginPages } from "../plugin-pages.tsx";
 import { PluginTile } from "../plugin-tile.tsx";
 import { useProjectAlerts } from "../run-alerts.ts";
 import { projectPath, refreshProjects, useProjectsState, useSidebarLayout } from "../shell.tsx";
-import { Alert, Button, Loading, Skeleton, Tooltip, useModal } from "../ui/index.ts";
+import { Alert, Button, Loading, Skeleton, useModal } from "../ui/index.ts";
 import { compactVersionLabel, HighlightList } from "../whats-new.tsx";
 import { hasReleaseHighlights, WHATS_NEW_KEY } from "../whats-new-state.ts";
-import { KINDS, kindHint, kindName, openNewGame, startProject, usePluginTemplates } from "./new-game.tsx";
+import { KINDS, kindName, openNewGame, startProject, usePluginTemplates } from "./new-game.tsx";
 import { HomeChristmasPup } from "./onboarding-pup.tsx";
 import { Missing, readProjectsFolder, suggestFolder } from "./projects.tsx";
 import { failure } from "./settings-shared.tsx";
 
 const LazyPluginPanel = lazy(() => import("./plugin-panel.tsx").then((mod) => ({ default: mod.PluginPanel })));
-
-const NEWS_DISMISSED_KEY = "omg.news.dismissedIds";
-
-/** Extensible editorial announcement tiers: normal (drawer only, no dot), highlight (drawer dot), spotlight (bottom-right card). */
-export interface HomeAnnouncement {
-  id: string;
-  level: "normal" | "highlight" | "spotlight";
-  tag: Words;
-  date: Words;
-  title: Words;
-  summary: Words;
-  cover?: string;
-  actionLabel?: Words;
-  href?: string;
-}
-
-/** Curated editorial announcements (Game Jams, major campaigns); empty when no active campaign is scheduled. */
-const HOME_ANNOUNCEMENTS: readonly HomeAnnouncement[] = [];
-
-function parseIdSet(raw: string | null): Set<string> {
-  if (!raw) return new Set();
-  return new Set(
-    raw
-      .split(",")
-      .map((id) => id.trim())
-      .filter(Boolean),
-  );
-}
 
 /** Reads `--project-shelf-columns` on mount and resize so the Templates row aligns with the responsive grid. */
 function useShelfColumns(): [number, (element: HTMLDivElement | null) => void] {
@@ -83,8 +54,6 @@ export function Home() {
   const [newsOpen, setNewsOpen] = useState(false);
   const [releases, setReleases] = useState(() => kept<ReleaseNotesResult>("home:releases"));
   const lastSeenVersion = useChoice(WHATS_NEW_KEY);
-  const rawDismissedNews = useChoice(NEWS_DISMISSED_KEY);
-  const dismissedNews = useMemo(() => parseIdSet(rawDismissedNews), [rawDismissedNews]);
 
   // Game projects for the collapsed-sidebar quick-resume fallback pill.
   const live = useMemo(() => projects?.filter((project) => !project.missing && isGameProject(project)) ?? [], [projects]);
@@ -115,7 +84,7 @@ export function Home() {
     return list.filter(hasReleaseHighlights).slice(0, 5);
   }, [releases]);
 
-  const hasUnreadHighlightRelease = useMemo(() => {
+  const showNewsDot = useMemo(() => {
     if (!releases?.installed || !isReleaseVersion(releases.currentVersion)) return false;
     if (!lastSeenVersion || !isReleaseVersion(lastSeenVersion)) return false;
     return (
@@ -124,32 +93,10 @@ export function Home() {
     );
   }, [releases, lastSeenVersion, visibleReleases]);
 
-  const activeSpotlight = useMemo(
-    () => HOME_ANNOUNCEMENTS.find((item) => item.level === "spotlight" && !dismissedNews.has(item.id)),
-    [dismissedNews],
-  );
-  const hasUnreadHighlightAnnouncement = useMemo(
-    () => HOME_ANNOUNCEMENTS.some((item) => item.level === "highlight" && !dismissedNews.has(item.id)),
-    [dismissedNews],
-  );
-  // Tier 1 (normal) never shows a dot; Tier 2 (highlight) and undismissed Tier 3 (spotlight) light a quiet dot (NS3).
-  const showNewsDot = hasUnreadHighlightRelease || hasUnreadHighlightAnnouncement || Boolean(activeSpotlight);
-
-  const dismissAnnouncement = (id: string) => {
-    const next = new Set(dismissedNews);
-    next.add(id);
-    keepChoice(NEWS_DISMISSED_KEY, [...next].sort().join(","));
-  };
-
   const openNewsDrawer = () => {
     setNewsOpen(true);
     if (releases?.installed && isReleaseVersion(releases.currentVersion)) {
-      advanceVersionChoice(WHATS_NEW_KEY, releases.currentVersion);
-    }
-    const toMark = HOME_ANNOUNCEMENTS.filter((item) => item.level !== "normal" && !dismissedNews.has(item.id)).map((item) => item.id);
-    if (toMark.length) {
-      const next = new Set([...dismissedNews, ...toMark]);
-      keepChoice(NEWS_DISMISSED_KEY, [...next].sort().join(","));
+      void advanceVersionChoice(WHATS_NEW_KEY, releases.currentVersion);
     }
   };
 
@@ -189,7 +136,11 @@ export function Home() {
               <HomeChristmasPup />
               {resumeProject ? (
                 <button type="button" className="home-resume-chip" onClick={() => navigate(projectPath(resumeProject))}>
-                  {alerts.waiting.has(resumeProject.root) ? <span className="home-resume-dot is-waiting" aria-hidden="true" /> : null}
+                  {alerts.waiting.has(resumeProject.root) ? (
+                    <span className="home-resume-dot is-waiting" aria-hidden="true" />
+                  ) : alerts.working.has(resumeProject.root) ? (
+                    <span className="home-resume-dot is-working" aria-hidden="true" />
+                  ) : null}
                   <span>{t("home.continueProject", { name: projectDisplayName(resumeProject) })}</span>
                   <ChevronRight size="xs" aria-hidden="true" />
                 </button>
@@ -202,87 +153,74 @@ export function Home() {
             </button>
           </header>
 
-          <div className="home-dock-strip" role="list" aria-label={t("home.newGame")}>
+          <div className="home-dock-strip">
             {KINDS.map((each) => (
-              <Tooltip key={each.kind} content={kindHint(each.kind)}>
-                <button
-                  type="button"
-                  className="home-dock-item"
-                  role="listitem"
-                  onClick={(event) => openNewGame({ kind: each.kind, from: event.currentTarget })}
-                >
-                  <span className="home-dock-tile" aria-hidden="true">
-                    <each.icon size="lg" />
-                  </span>
-                  <span className="home-dock-label">{kindName(each.kind)}</span>
-                </button>
-              </Tooltip>
+              <button
+                key={each.kind}
+                type="button"
+                className="home-dock-item"
+                onClick={(event) => openNewGame({ kind: each.kind, from: event.currentTarget })}
+              >
+                <span className="home-dock-tile" aria-hidden="true">
+                  <each.icon size="lg" />
+                </span>
+                <span className="home-dock-label">{kindName(each.kind)}</span>
+              </button>
             ))}
             {pluginTemplates.map((each) => (
-              <Tooltip key={each.name} content={wordsIn(each.description)}>
-                <button
-                  type="button"
-                  className="home-dock-item"
-                  role="listitem"
-                  onClick={(event) => openNewGame({ template: each.name, from: event.currentTarget })}
-                >
-                  <span className="home-dock-tile is-logo" aria-hidden="true">
-                    {each.icon ? (
-                      <img className="home-dock-logo" src={each.icon} alt="" draggable={false} />
-                    ) : (
-                      <PluginTile size="sm" slug={each.plugin} name={wordsIn(each.title)} />
-                    )}
-                  </span>
-                  <span className="home-dock-label">{wordsIn(each.title)}</span>
-                </button>
-              </Tooltip>
+              <button
+                key={each.name}
+                type="button"
+                className="home-dock-item"
+                onClick={(event) => openNewGame({ template: each.name, from: event.currentTarget })}
+              >
+                <span className="home-dock-tile is-logo" aria-hidden="true">
+                  {each.icon ? (
+                    <img className="home-dock-logo" src={each.icon} alt="" draggable={false} />
+                  ) : (
+                    <PluginTile size="sm" slug={each.plugin} name={wordsIn(each.title)} />
+                  )}
+                </span>
+                <span className="home-dock-label">{wordsIn(each.title)}</span>
+              </button>
             ))}
             <span className="home-dock-divider" aria-hidden="true" />
             {local ? (
               <>
-                <Tooltip content={t("projectTypeDescription.skill")}>
-                  <button
-                    type="button"
-                    className="home-dock-item"
-                    role="listitem"
-                    disabled={creatingStudio !== undefined}
-                    onClick={() => void launchStudio("skill")}
-                  >
-                    <span className="home-dock-tile" aria-hidden="true">
-                      {creatingStudio === "skill" ? <Spinner size="md" /> : <SkillMark size="lg" />}
-                    </span>
-                    <span className="home-dock-label">{t("home.newSkill")}</span>
-                  </button>
-                </Tooltip>
-                <Tooltip content={t("projectTypeDescription.plugin")}>
-                  <button
-                    type="button"
-                    className="home-dock-item"
-                    role="listitem"
-                    disabled={creatingStudio !== undefined}
-                    onClick={() => void launchStudio("plugin")}
-                  >
-                    <span className="home-dock-tile" aria-hidden="true">
-                      {creatingStudio === "plugin" ? <Spinner size="md" /> : <Plug size="lg" />}
-                    </span>
-                    <span className="home-dock-label">{t("home.newPlugin")}</span>
-                  </button>
-                </Tooltip>
+                <button
+                  type="button"
+                  className="home-dock-item"
+                  disabled={creatingStudio !== undefined}
+                  onClick={() => void launchStudio("skill")}
+                >
+                  <span className="home-dock-tile" aria-hidden="true">
+                    {creatingStudio === "skill" ? <Spinner size="md" /> : <SkillMark size="lg" />}
+                  </span>
+                  <span className="home-dock-label">{t("home.newSkill")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="home-dock-item"
+                  disabled={creatingStudio !== undefined}
+                  onClick={() => void launchStudio("plugin")}
+                >
+                  <span className="home-dock-tile" aria-hidden="true">
+                    {creatingStudio === "plugin" ? <Spinner size="md" /> : <Plug size="lg" />}
+                  </span>
+                  <span className="home-dock-label">{t("home.newPlugin")}</span>
+                </button>
               </>
             ) : null}
-            <Tooltip content={t("newProject.fromFileDescription")}>
-              <button
-                type="button"
-                className="home-dock-item is-dashed"
-                role="listitem"
-                onClick={(event) => openNewGame({ start: "import", from: event.currentTarget })}
-              >
-                <span className="home-dock-tile" aria-hidden="true">
-                  <Download size="lg" />
-                </span>
-                <span className="home-dock-label">{t("home.fromFile")}</span>
-              </button>
-            </Tooltip>
+            <button
+              type="button"
+              className="home-dock-item is-dashed"
+              onClick={(event) => openNewGame({ start: "import", from: event.currentTarget })}
+            >
+              <span className="home-dock-tile" aria-hidden="true">
+                <Download size="lg" />
+              </span>
+              <span className="home-dock-label">{t("home.fromFile")}</span>
+            </button>
           </div>
         </section>
 
@@ -307,19 +245,7 @@ export function Home() {
         ))}
       </div>
 
-      {activeSpotlight && !newsOpen ? (
-        <HomeNewsSpotlight
-          item={activeSpotlight}
-          onOpen={() => {
-            dismissAnnouncement(activeSpotlight.id);
-            if (activeSpotlight.href) navigate(activeSpotlight.href);
-            else openNewsDrawer();
-          }}
-          onDismiss={() => dismissAnnouncement(activeSpotlight.id)}
-        />
-      ) : null}
-
-      {newsOpen ? <HomeNewsDrawer announcements={HOME_ANNOUNCEMENTS} releases={visibleReleases} onClose={() => setNewsOpen(false)} /> : null}
+      {newsOpen ? <HomeNewsDrawer releases={visibleReleases} onClose={() => setNewsOpen(false)} /> : null}
     </main>
   );
 }
@@ -451,16 +377,17 @@ function Examples({ projects }: { projects: Project[] | undefined }) {
 interface HomeSkillMarket {
   off?: true;
   collections?: { id: string; title: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; cover?: string; skills: string[] }[];
-  skills?: { id: string; name: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; cover?: string }[];
+  skills?: { id: string; name: string; displayName?: Record<string, string>; description: string; summary?: Record<string, string>; cover?: string; scripts?: boolean }[];
   installed?: string[];
 }
 
 const localizedMap = (map: Record<string, string> | undefined, fallback: string) => (map ? wordsIn(map) : "") || fallback;
 
-/** Featured Skills (P2): 4 curated market collections & flagship skills in a borderless 2-column hairline list. */
+/** Featured Skills: 4 curated market collections & flagship skills in a borderless 2-column hairline list. */
 function FeaturedSkills() {
   const [market, setMarket] = useState(() => kept<HomeSkillMarket>("skills:market"));
   const [installingId, setInstallingId] = useState<string>();
+  const [installError, setInstallError] = useState<string>();
   const [brokenCovers, setBrokenCovers] = useState<ReadonlySet<string>>(() => new Set());
   const local = isLocal();
 
@@ -483,6 +410,7 @@ function FeaturedSkills() {
   if (!market || market.off) return null;
 
   const installedSet = new Set(market.installed ?? []);
+  const skillsById = new Map((market.skills ?? []).map((each) => [each.id, each]));
   const collections = market.collections ?? [];
   const inCollections = new Set(collections.flatMap((each) => each.skills));
   const standalone = (market.skills ?? []).filter((each) => !inCollections.has(each.id));
@@ -494,8 +422,10 @@ function FeaturedSkills() {
     cover?: string;
     count?: number;
     sources: string[];
+    hasScripts: boolean;
     installed: boolean;
     openUrl: string;
+    discoverUrl: string;
   };
 
   // Prefer official collections first, then top standalone skills with covers, capped at 4 for clean 2×2 symmetry.
@@ -509,8 +439,10 @@ function FeaturedSkills() {
       cover: each.cover,
       count: each.skills.length,
       sources: each.skills,
+      hasScripts: each.skills.some((id) => Boolean(skillsById.get(id)?.scripts)),
       installed: each.skills.length > 0 && each.skills.every((id) => installedSet.has(id)),
-      openUrl: "/skills?tab=installed",
+      openUrl: `/skills?${new URLSearchParams({ collection: each.id, scope: "global" })}`,
+      discoverUrl: `/skills?${new URLSearchParams({ open: `collection:${each.id}` })}`,
     })),
     ...orderedStandalone.map((each): CuratedSkill => ({
       key: `skill:${each.id}`,
@@ -518,19 +450,23 @@ function FeaturedSkills() {
       description: localizedMap(each.summary, each.description),
       cover: each.cover,
       sources: [each.id],
+      hasScripts: Boolean(each.scripts),
       installed: installedSet.has(each.id),
       openUrl: `/skills?${new URLSearchParams({ name: each.name, scope: "global" })}`,
+      discoverUrl: `/skills?${new URLSearchParams({ open: `skill:${each.id}` })}`,
     })),
   ].slice(0, 4);
 
   if (!items.length) return null;
 
   const installItem = async (item: CuratedSkill) => {
-    if (!local) {
-      navigate("/skills");
+    // Open the full Discover modal when installing remotely or when a Skill bundles runnable scripts.
+    if (!local || item.hasScripts) {
+      navigate(item.discoverUrl);
       return;
     }
     setInstallingId(item.key);
+    setInstallError(undefined);
     try {
       const done: string[] = [];
       for (const source of item.sources) {
@@ -539,8 +475,8 @@ function FeaturedSkills() {
         done.push(...((result.data as { skills?: { name: string }[] }).skills ?? []).map((each) => each.name));
       }
       await loadMarket();
-    } catch {
-      navigate("/skills");
+    } catch (cause) {
+      setInstallError(failure(cause));
     } finally {
       setInstallingId(undefined);
     }
@@ -555,13 +491,14 @@ function FeaturedSkills() {
           <ChevronRight size="xs" aria-hidden="true" />
         </button>
       </header>
+      {installError ? <Alert tone="danger" title={installError} /> : null}
       <div className="home-store-list" role="list">
         {items.map((item) => {
           const busy = installingId === item.key;
           const showCover = Boolean(item.cover && !brokenCovers.has(item.cover));
           return (
             <div key={item.key} className="home-store-row" role="listitem">
-              <button type="button" className="home-store-main" onClick={() => navigate(item.installed ? item.openUrl : "/skills")}>
+              <button type="button" className="home-store-main" onClick={() => navigate(item.installed ? item.openUrl : item.discoverUrl)}>
                 <span className="home-store-thumb-wide" aria-hidden="true">
                   {showCover ? (
                     <img
@@ -611,7 +548,8 @@ interface HomePluginItem {
 }
 
 const FEATURED_PLUGIN_ORDER = ["godot", "tiled", "blender", "aseprite", "unity", "unreal", "cocos-creator", "sketchfab", "pixel-sprites", "dora-ssr"];
-const ENGINE_TOOL_CATEGORIES = new Set(["engine", "level", "3d", "sprites", "map", "design", "publish", "tools", "assets"]);
+// Aligned with KNOWN_PLUGIN_CATEGORIES in plugins.tsx (creator & engine tools, excluding model gateways and agents).
+const ENGINE_TOOL_CATEGORIES = new Set(["engine", "art", "3d", "design", "story", "templates", "publishing"]);
 
 function isEngineOrCreativeTool(plugin: HomePluginItem): boolean {
   if (plugin.provides?.length || plugin.agents?.length) return false;
@@ -621,7 +559,7 @@ function isEngineOrCreativeTool(plugin: HomePluginItem): boolean {
   return categories.some((category) => ENGINE_TOOL_CATEGORIES.has(category));
 }
 
-/** Engines & Plugins (P2): 4 curated game-engine & creative-tool plugins in the same borderless 2-column hairline list. */
+/** Engines & Plugins: 4 curated game-engine & creative-tool plugins in the same borderless 2-column hairline list. */
 function FeaturedPlugins() {
   const [plugins, setPlugins] = useState(() => kept<HomePluginItem[]>("home:plugins"));
 
@@ -639,13 +577,16 @@ function FeaturedPlugins() {
       const seen = new Set<string>();
       const combined: HomePluginItem[] = [];
       for (const each of data.plugins ?? []) {
-        if (each.builtIn || seen.has(each.name)) continue;
+        if (seen.has(each.name)) continue;
+        // Record built-in plugins in `seen` too so seeded providers listed in `plugin_market` never leak as uninstalled.
         seen.add(each.name);
+        if (each.builtIn) continue;
         combined.push({ ...each, installed: true });
       }
       for (const each of [...(data.available ?? []), ...indexed]) {
-        if (each.builtIn || seen.has(each.name)) continue;
+        if (seen.has(each.name)) continue;
         seen.add(each.name);
+        if (each.builtIn) continue;
         combined.push({ ...each, installed: false });
       }
       setPlugins(keep("home:plugins", combined));
@@ -687,10 +628,15 @@ function FeaturedPlugins() {
         {featured.map((plugin) => {
           const title = pluginTitle(plugin);
           const desc = plugin.description ? wordsIn(plugin.description) : "";
-          const dest = plugin.installed ? `/plugins/${encodeURIComponent(plugin.name)}` : "/plugins";
+          const openDest = plugin.installed
+            ? `/plugins/${encodeURIComponent(plugin.name)}`
+            : `/plugins?${new URLSearchParams({ open: plugin.name })}`;
+          const actionDest = plugin.installed
+            ? `/plugins/${encodeURIComponent(plugin.name)}`
+            : `/plugins?${new URLSearchParams({ install: plugin.name })}`;
           return (
             <div key={plugin.name} className="home-store-row is-square" role="listitem">
-              <button type="button" className="home-store-main" onClick={() => navigate(dest)}>
+              <button type="button" className="home-store-main" onClick={() => navigate(openDest)}>
                 <PluginTile slug={plugin.name} name={title} icon={plugin.icon} size="lg" />
                 <span className="home-store-body">
                   <span className="home-store-title-line">
@@ -702,7 +648,7 @@ function FeaturedPlugins() {
               <button
                 type="button"
                 className={`home-action-pill ${plugin.installed ? "is-open" : "is-get"}`}
-                onClick={() => navigate(dest)}
+                onClick={() => navigate(actionDest)}
               >
                 {plugin.installed ? t("skills.open") : t("skillDiscover.install")}
               </button>
@@ -714,50 +660,10 @@ function FeaturedPlugins() {
   );
 }
 
-/** Tier 3 (NS4) non-blocking floating spotlight card for major events or campaigns; dismisses permanently per id. */
-function HomeNewsSpotlight({ item, onOpen, onDismiss }: { item: HomeAnnouncement; onOpen: () => void; onDismiss: () => void }) {
-  return (
-    <aside className="home-news-float" aria-label={wordsIn(item.title)}>
-      {item.cover ? (
-        <div className="home-news-float-cover">
-          <img src={item.cover} alt="" />
-          <button type="button" className="home-news-float-close" aria-label={t("common.close")} onClick={onDismiss}>
-            <X size="sm" />
-          </button>
-        </div>
-      ) : null}
-      <div className="home-news-float-body">
-        <div className="home-news-float-meta">
-          <span className="home-news-tag">{wordsIn(item.tag)}</span>
-          <span>{wordsIn(item.date)}</span>
-          {!item.cover ? (
-            <button type="button" className="home-news-close-inline" aria-label={t("common.close")} onClick={onDismiss}>
-              <X size="sm" />
-            </button>
-          ) : null}
-        </div>
-        <h3>{wordsIn(item.title)}</h3>
-        <p>{wordsIn(item.summary)}</p>
-        <Button size="sm" variant="primary" onClick={onOpen}>
-          {item.actionLabel ? wordsIn(item.actionLabel) : t("home.newsViewDetails")}
-        </Button>
-      </div>
-    </aside>
-  );
-}
-
-/** Slide-over Updates drawer combining editorial announcements and recent release notes. */
-function HomeNewsDrawer({
-  announcements,
-  releases,
-  onClose,
-}: {
-  announcements: readonly HomeAnnouncement[];
-  releases: readonly ReleaseNoteEntry[];
-  onClose: () => void;
-}) {
+/** Slide-over Updates drawer showing recent highlighted release notes with a jump to the full changelog. */
+function HomeNewsDrawer({ releases, onClose }: { releases: readonly ReleaseNoteEntry[]; onClose: () => void }) {
   const drawerRef = useModal(true, onClose);
-  const empty = announcements.length === 0 && releases.length === 0;
+  const empty = releases.length === 0;
 
   return createPortal(
     <div className="home-news-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
@@ -770,30 +676,6 @@ function HomeNewsDrawer({
         </header>
         <div className="home-news-drawer-body scroll-on-hover">
           {empty ? <p className="home-news-empty">{t("home.newsEmpty")}</p> : null}
-          {announcements.map((item) => (
-            <article key={item.id} className="home-news-entry">
-              <div className="home-news-entry-meta">
-                <span className="home-news-tag">{wordsIn(item.tag)}</span>
-                <span>{wordsIn(item.date)}</span>
-              </div>
-              <h3>{wordsIn(item.title)}</h3>
-              <p>{wordsIn(item.summary)}</p>
-              {item.cover ? <img className="home-news-entry-cover" src={item.cover} alt="" /> : null}
-              {item.href ? (
-                <button
-                  type="button"
-                  className="home-section-link"
-                  onClick={() => {
-                    onClose();
-                    navigate(item.href!);
-                  }}
-                >
-                  <span>{item.actionLabel ? wordsIn(item.actionLabel) : t("home.newsViewDetails")}</span>
-                  <ChevronRight size="xs" aria-hidden="true" />
-                </button>
-              ) : null}
-            </article>
-          ))}
           {releases.map((release) => (
             <article key={release.version} className="home-news-entry">
               <div className="home-news-entry-meta">
@@ -804,6 +686,19 @@ function HomeNewsDrawer({
             </article>
           ))}
         </div>
+        <footer className="home-news-drawer-foot">
+          <button
+            type="button"
+            className="home-section-link"
+            onClick={() => {
+              onClose();
+              navigate("/settings/about?notes=1");
+            }}
+          >
+            <span>{t("whatsNew.fullChangelog")}</span>
+            <ChevronRight size="xs" aria-hidden="true" />
+          </button>
+        </footer>
       </div>
     </div>,
     document.body,

@@ -213,6 +213,8 @@ export function SkillDiscover({
   failed,
   query,
   projects,
+  initialOpen,
+  onInitialOpenConsumed,
   onRetry,
   onInstalled,
   onOpenInstalled,
@@ -221,6 +223,8 @@ export function SkillDiscover({
   failed?: string;
   query: string;
   projects: Project[];
+  initialOpen?: Open;
+  onInitialOpenConsumed?: () => void;
   onRetry: () => void;
   onInstalled: (name: string, target: Target, collectionId?: string) => Promise<void> | void;
   onOpenInstalled: (target: { kind: "pack"; collectionId: string } | { kind: "skill"; name: string }) => void;
@@ -228,6 +232,16 @@ export function SkillDiscover({
   const [group, setGroup] = useState<string>();
   const [subCategory, setSubCategory] = useState<string>();
   const [open, setOpen] = useState<Open>();
+  useEffect(() => {
+    if (!initialOpen || !market) return;
+    const exists =
+      "collection" in initialOpen
+        ? (market.collections ?? []).some((each) => each.id === initialOpen.collection)
+        : (market.skills ?? []).some((each) => each.id === initialOpen.skill);
+    if (!exists) return;
+    setOpen(initialOpen);
+    onInitialOpenConsumed?.();
+  }, [initialOpen, market, onInitialOpenConsumed]);
   if (failed && !market)
     return (
       <Empty
