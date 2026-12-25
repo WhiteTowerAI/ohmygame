@@ -262,14 +262,12 @@ async function listModels(
   for (const model of listed) {
     if (typeof model.value !== "string" || typeof model.displayName !== "string") continue;
     const hasFast = fastAllowed && model.supportsFastMode === true;
-    const effortInfo = effortsOf(model.supportsEffort === false ? [] : model.supportedEffortLevels);
-    const nativeEntry: NativeAgentModelEfforts =
-      model.supportsEffort === false
-        ? { supportsEffort: false }
-        : effortInfo.efforts
-          ? { supportsEffort: true, efforts: effortInfo.efforts }
-          : {};
-    if (nativeEntry.supportsEffort !== undefined) {
+    const levels = model.supportsEffort === false ? [] : model.supportedEffortLevels;
+    const effortInfo = effortsOf(levels);
+    if (Array.isArray(levels)) {
+      const nativeEntry: NativeAgentModelEfforts = effortInfo.efforts
+        ? { supportsEffort: true, efforts: effortInfo.efforts }
+        : { supportsEffort: false };
       const resolved = typeof model.resolvedModel === "string" && model.resolvedModel.trim() ? model.resolvedModel.trim().toLowerCase() : undefined;
       if (resolved) nativeEfforts.set(resolved, nativeEntry);
       const val = model.value.trim().toLowerCase();

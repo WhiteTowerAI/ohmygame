@@ -161,12 +161,15 @@ export class RelayCatalog {
   /** Why a sync that reported `error` failed, for `strict` callers. */
   readonly #failures = new WeakMap<RelaySyncResult, unknown>();
   #lastProjectedUrl: string | undefined;
-  #lastPiSpecJson = "";
+  #lastPiSpecFp: string | undefined;
   #lastTopologyFp = "";
   #lastHealthFp = "";
   #lastReactiveAt = 0;
   #builtinIndex: PiBuiltinModelIndex | undefined;
   #inFlight: { key: string; generation: number; seq: number; promise: Promise<RelaySyncResult> } | undefined;
+  #enrichmentInFlight:
+    | { key: string; generation: number; etag: string | undefined; modelsJson: string; promise: Promise<void> }
+    | undefined;
 
   constructor(options: RelayCatalogOptions) {
     this.#home = path.resolve(options.home);
@@ -186,6 +189,9 @@ export class RelayCatalog {
   dispose(): void {
     this.#generation += 1;
     this.#inFlight = undefined;
+    this.#enrichmentInFlight = undefined;
+    this.#lastPiSpecFp = undefined;
+    this.#lastProjectedUrl = undefined;
     if (byHome.get(this.#home) === this) byHome.delete(this.#home);
   }
 
@@ -241,6 +247,126 @@ export class RelayCatalog {
       this.#builtinIndex = undefined;
     }
     return this.#builtinIndex;
+  }
+
+  /** Entitled chat model IDs missing local Pi metadata, persisted enrichment, and full Relay capability fields. */
+  #missingModelsDevIds(
+    models: readonly RelayModel[],
+    builtinIndex: PiBuiltinModelIndex | undefined,
+    enrichment: Record<string, CustomModelConfig> | undefined,
+  ): string[] {
+    return entitledChatModels(models)
+      .filter((model) => {
+        if (enrichment && Object.hasOwn(enrichment, model.id)) return false;
+        if (builtinIndex?.resolve(model.id, { vendor: model.vendor })) return false;
+        return (
+          model.capabilities.reasoning === undefined ||
+          model.capabilities.vision === undefined ||
+          !model.capabilities.context_length ||
+          !model.capabilities.max_output_tokens
+        );
+      })
+      .map((model) => model.id);
+  }
+
+  #computePiSpec(
+    models: readonly RelayModel[],
+    engineUrl: string,
+    builtinIndex: PiBuiltinModelIndex | undefined,
+    enrichment: Record<string, CustomModelConfig> | undefined,
+  ): { spec: Record<string, unknown> | undefined; fp: string } {
+    const disabled = readDisabledProviders(this.#home).has(OHMYGAME_PROVIDER);
+    const spec = disabled ? undefined : projectPiProvider(models, engineUrl, { builtinIndex, enrichment });
+    return { spec, fp: JSON.stringify(spec ?? null) };
+  }
+
+  /**
+   * Non-blocking background models.dev enrichment for entitled chat models missing local metadata on HTTP 304.
+   * Deduplicated per `(scope, generation, etag, models)` and strictly guarded so stale completions never overwrite
+   * a newer commit or fire spurious topology changes when Relay capabilities mask the fetched fields.
+   */
+  #scheduleModelsDevEnrichment(
+    scope: { cloud: string; user: string; key: string },
+    generation: number,
+    snapshot: StoredRelayCatalog,
+    builtinIndex: PiBuiltinModelIndex | undefined,
+    missing: string[],
+  ): void {
+    const expectedEtag = snapshot.etag;
+    const expectedCatalogRevision = snapshot.catalogRevision;
+    const expectedModelsJson = JSON.stringify(snapshot.models);
+    const active = this.#enrichmentInFlight;
+    if (
+      active &&
+      active.key === scope.key &&
+      active.generation === generation &&
+      active.etag === expectedEtag &&
+      active.modelsJson === expectedModelsJson
+    ) {
+      return;
+    }
+    const promise = (async () => {
+      const fetchedEnrichment = await lookupModelsDev(missing, "openai-completions").catch(() => ({}));
+      if (!this.#isCurrent(scope, generation)) return;
+      const latest = this.#hydrateFromDisk();
+      if (!latest) return;
+      const etagMatches = expectedEtag !== undefined ? latest.etag === expectedEtag : latest.etag === undefined;
+      if (!etagMatches || latest.catalogRevision !== expectedCatalogRevision || JSON.stringify(latest.models) !== expectedModelsJson) {
+        return;
+      }
+      const latestChatIds = new Set(entitledChatModels(latest.models).map((m) => m.id));
+      const latestEnrichment = latest.enrichment ?? {};
+      const addedEnrichment: Record<string, CustomModelConfig> = {};
+      for (const [id, config] of Object.entries(fetchedEnrichment)) {
+        if (latestChatIds.has(id) && !Object.hasOwn(latestEnrichment, id)) {
+          addedEnrichment[id] = config;
+        }
+      }
+      if (Object.keys(addedEnrichment).length === 0) return;
+
+      const mergedEnrichment: Record<string, CustomModelConfig> = { ...latestEnrichment, ...addedEnrichment };
+      const updatedSnapshot: StoredRelayCatalog = {
+        ...latest,
+        enrichment: mergedEnrichment,
+      };
+      try {
+        writeStoredRelayCatalog(this.#home, updatedSnapshot);
+      } catch (cause) {
+        this.#log?.(`OhMyGame relay catalog enrichment persist failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+        return;
+      }
+      this.#snapshot = updatedSnapshot;
+
+      const engineUrl = this.#engineUrl();
+      if (!engineUrl) return;
+      const piProjection = this.#computePiSpec(updatedSnapshot.models, engineUrl, builtinIndex, updatedSnapshot.enrichment);
+      const urlChanged = this.#lastProjectedUrl !== engineUrl;
+      const piSpecChanged = piProjection.fp !== this.#lastPiSpecFp;
+      if (!urlChanged && !piSpecChanged) return;
+      try {
+        this.#applyProjections(updatedSnapshot.models, {
+          forcePi: true,
+          forceMedia: urlChanged,
+          notify: piSpecChanged,
+          builtinIndex,
+          enrichment: updatedSnapshot.enrichment,
+          precomputedPiSpec: piProjection.spec,
+          revision: updatedSnapshot.catalogRevision,
+          healthRevision: updatedSnapshot.healthRevision,
+        });
+      } catch (cause) {
+        this.#log?.(`OhMyGame relay catalog enrichment Pi projection failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      }
+    })().finally(() => {
+      if (this.#enrichmentInFlight?.promise === promise) this.#enrichmentInFlight = undefined;
+    });
+    this.#enrichmentInFlight = {
+      key: scope.key,
+      generation,
+      etag: expectedEtag,
+      modelsJson: expectedModelsJson,
+      promise,
+    };
   }
 
   /** Entitled chat models strictly filtered by `endpoints` for Claude Code or Codex. */
@@ -299,7 +425,7 @@ export class RelayCatalog {
       this.#catalog.commitGroupReplacement(prepared);
       this.#lastTopologyFp = "";
       this.#lastHealthFp = "";
-      this.#lastPiSpecJson = "";
+      this.#lastPiSpecFp = undefined;
       this.#lastProjectedUrl = undefined;
       return;
     }
@@ -406,85 +532,9 @@ export class RelayCatalog {
     const prior = this.#hydrateFromDisk();
     const etag = !ignoreEtag && prior?.cloud === scope.cloud && prior.user === scope.user ? prior.etag : undefined;
 
+    let result: Awaited<ReturnType<CloudClient["catalog"]>>;
     try {
-      const result = await this.#cloud.catalog(etag ? { etag } : {});
-      if (!this.#isCurrent(scope, generation) || seq < this.#commitSeq) {
-        return {
-          status: "stale",
-          added: [],
-          removed: [],
-          updated: [],
-          total: prior?.models.filter((m) => m.entitled).length ?? 0,
-        };
-      }
-      if (result.notModified) {
-        const current = this.#hydrateFromDisk();
-        // Guard against a concurrent 200 advancing `#snapshot` to a different ETag while this 304 was in flight.
-        if (!current || (etag && current.etag && current.etag !== etag)) {
-          return {
-            status: "stale",
-            ...(current?.catalogRevision ? { revision: current.catalogRevision } : {}),
-            ...(current?.healthRevision ? { healthRevision: current.healthRevision } : {}),
-            ...(current?.syncedAt ? { syncedAt: current.syncedAt } : {}),
-            added: [],
-            removed: [],
-            updated: [],
-            total: current?.models.filter((m) => m.entitled).length ?? 0,
-          };
-        }
-        const syncedAt = Date.now();
-        const needsReproject = Boolean(this.#engineUrl() && this.#lastProjectedUrl !== this.#engineUrl());
-        const builtinIndex = needsReproject ? await this.#ensureBuiltinIndex() : this.#builtinIndex;
-        if (!this.#isCurrent(scope, generation) || seq < this.#commitSeq) {
-          return {
-            status: "stale",
-            added: [],
-            removed: [],
-            updated: [],
-            total: (this.#hydrateFromDisk()?.models ?? current.models).filter((m) => m.entitled).length,
-          };
-        }
-        // Re-read after awaiting so a concurrent 200 commit cannot be rolled back by this 304.
-        const latest = this.#hydrateFromDisk();
-        if (!latest || (etag && latest.etag && latest.etag !== etag)) {
-          return {
-            status: "stale",
-            ...(latest?.catalogRevision ? { revision: latest.catalogRevision } : {}),
-            ...(latest?.healthRevision ? { healthRevision: latest.healthRevision } : {}),
-            ...(latest?.syncedAt ? { syncedAt: latest.syncedAt } : {}),
-            added: [],
-            removed: [],
-            updated: [],
-            total: latest?.models.filter((m) => m.entitled).length ?? 0,
-          };
-        }
-        this.#commitSeq = seq;
-        this.#syncStatus = "not_modified";
-        const updated: StoredRelayCatalog = { ...latest, syncedAt, ...(result.etag ? { etag: result.etag } : {}) };
-        this.#snapshot = updated;
-        writeStoredRelayCatalog(this.#home, updated);
-        if (this.#engineUrl() && this.#lastProjectedUrl !== this.#engineUrl()) {
-          this.#applyProjections(updated.models, {
-            forcePi: true,
-            forceMedia: true,
-            notify: false,
-            builtinIndex,
-            enrichment: updated.enrichment,
-          });
-        }
-        return {
-          status: "not_modified",
-          ...(updated.catalogRevision ? { revision: updated.catalogRevision } : {}),
-          ...(updated.healthRevision ? { healthRevision: updated.healthRevision } : {}),
-          syncedAt,
-          added: [],
-          removed: [],
-          updated: [],
-          total: updated.models.filter((m) => m.entitled).length,
-        };
-      }
-
-      return await this.#commitCatalog(scope, generation, seq, result.data, result.etag);
+      result = await this.#cloud.catalog(etag ? { etag } : {});
     } catch (cause) {
       if (!this.#isCurrent(scope, generation) || seq < this.#commitSeq) {
         return {
@@ -496,9 +546,9 @@ export class RelayCatalog {
         };
       }
       const errorMessage = cause instanceof Error ? cause.message : String(cause);
-      const failed = (result: RelaySyncResult): RelaySyncResult => {
-        this.#failures.set(result, cause);
-        return result;
+      const failed = (res: RelaySyncResult): RelaySyncResult => {
+        this.#failures.set(res, cause);
+        return res;
       };
       const authOrEntitlementLost =
         cause instanceof EngineError &&
@@ -509,8 +559,24 @@ export class RelayCatalog {
         const removedChatIds = entitledChatModels(prior?.models ?? []).map((m) => m.id);
         this.#snapshot = undefined;
         this.#syncStatus = "failed";
+        this.#enrichmentInFlight = undefined;
+        this.#lastPiSpecFp = undefined;
+        this.#lastProjectedUrl = undefined;
         deleteStoredRelayCatalog(this.#home);
-        this.#applyProjections([], { forcePi: true, forceMedia: true, notify: true, removedChatIds, cleared: true });
+        try {
+          this.#applyProjections([], { forcePi: true, forceMedia: true, notify: true, removedChatIds, cleared: true });
+        } catch (projectionCause) {
+          this.#log?.(
+            `OhMyGame relay catalog clear projection failed: ${projectionCause instanceof Error ? projectionCause.message : String(projectionCause)}`,
+          );
+          const prepared = this.#catalog.prepareGroupReplacement(OHMYGAME_MEDIA_GROUP, []);
+          this.#catalog.commitGroupReplacement(prepared);
+          this.#onTopologyChanged?.({ removedChatIds, cleared: true });
+          this.#publish?.("relay.catalog.changed", { total: 0 });
+        } finally {
+          this.#lastPiSpecFp = undefined;
+          this.#lastProjectedUrl = undefined;
+        }
         return failed({
           status: "failed",
           added: [],
@@ -534,6 +600,133 @@ export class RelayCatalog {
         total: prior?.models.filter((m) => m.entitled).length ?? 0,
         error: errorMessage,
       });
+    }
+
+    try {
+      if (!this.#isCurrent(scope, generation) || seq < this.#commitSeq) {
+        return {
+          status: "stale",
+          added: [],
+          removed: [],
+          updated: [],
+          total: prior?.models.filter((m) => m.entitled).length ?? 0,
+        };
+      }
+      if (result.notModified) {
+        const current = this.#hydrateFromDisk();
+        // Guard against a concurrent 200 advancing `#snapshot` to a different (or absent) ETag while this 304 was in flight.
+        if (!current || (etag !== undefined && current.etag !== etag)) {
+          return {
+            status: "stale",
+            ...(current?.catalogRevision ? { revision: current.catalogRevision } : {}),
+            ...(current?.healthRevision ? { healthRevision: current.healthRevision } : {}),
+            ...(current?.syncedAt ? { syncedAt: current.syncedAt } : {}),
+            added: [],
+            removed: [],
+            updated: [],
+            total: current?.models.filter((m) => m.entitled).length ?? 0,
+          };
+        }
+        const builtinIndex = this.#builtinIndex ?? (await this.#ensureBuiltinIndex());
+        if (!this.#isCurrent(scope, generation) || seq < this.#commitSeq) {
+          return {
+            status: "stale",
+            added: [],
+            removed: [],
+            updated: [],
+            total: (this.#hydrateFromDisk()?.models ?? current.models).filter((m) => m.entitled).length,
+          };
+        }
+        // Re-read after awaiting so a concurrent 200 commit cannot be rolled back by this 304.
+        const latest = this.#hydrateFromDisk();
+        if (!latest || (etag !== undefined && latest.etag !== etag)) {
+          return {
+            status: "stale",
+            ...(latest?.catalogRevision ? { revision: latest.catalogRevision } : {}),
+            ...(latest?.healthRevision ? { healthRevision: latest.healthRevision } : {}),
+            ...(latest?.syncedAt ? { syncedAt: latest.syncedAt } : {}),
+            added: [],
+            removed: [],
+            updated: [],
+            total: latest?.models.filter((m) => m.entitled).length ?? 0,
+          };
+        }
+        const syncedAt = Date.now();
+        const updated: StoredRelayCatalog = {
+          ...latest,
+          syncedAt,
+          ...(result.etag ? { etag: result.etag } : {}),
+        };
+        writeStoredRelayCatalog(this.#home, updated);
+        this.#commitSeq = seq;
+        this.#snapshot = updated;
+        this.#syncStatus = "not_modified";
+
+        const engineUrl = this.#engineUrl();
+        const urlChanged = Boolean(engineUrl && this.#lastProjectedUrl !== engineUrl);
+        const piProjection = engineUrl ? this.#computePiSpec(updated.models, engineUrl, builtinIndex, updated.enrichment) : undefined;
+        const piSpecChanged = Boolean(piProjection && piProjection.fp !== this.#lastPiSpecFp);
+        const topologyPending = topologyFingerprint(updated.models) !== this.#lastTopologyFp;
+        if (urlChanged || piSpecChanged) {
+          this.#applyProjections(updated.models, {
+            forcePi: true,
+            forceMedia: urlChanged || topologyPending,
+            notify: piSpecChanged && !urlChanged,
+            builtinIndex,
+            enrichment: updated.enrichment,
+            ...(piProjection ? { precomputedPiSpec: piProjection.spec } : {}),
+            revision: updated.catalogRevision,
+            healthRevision: updated.healthRevision,
+          });
+        }
+
+        // Kick off optional models.dev enrichment in the background so 304 never blocks on external network timeouts.
+        const missingForModelsDev = this.#missingModelsDevIds(updated.models, builtinIndex, updated.enrichment);
+        if (missingForModelsDev.length > 0) {
+          this.#scheduleModelsDevEnrichment(scope, generation, updated, builtinIndex, missingForModelsDev);
+        }
+
+        return {
+          status: "not_modified",
+          ...(updated.catalogRevision ? { revision: updated.catalogRevision } : {}),
+          ...(updated.healthRevision ? { healthRevision: updated.healthRevision } : {}),
+          syncedAt,
+          added: [],
+          removed: [],
+          updated: [],
+          total: updated.models.filter((m) => m.entitled).length,
+        };
+      }
+
+      return await this.#commitCatalog(scope, generation, seq, result.data, result.etag);
+    } catch (cause) {
+      if (!this.#isCurrent(scope, generation) || seq < this.#commitSeq) {
+        return {
+          status: "stale",
+          added: [],
+          removed: [],
+          updated: [],
+          total: (this.#hydrateFromDisk()?.models ?? prior?.models ?? []).filter((m) => m.entitled).length,
+        };
+      }
+      // Local persistence or Pi projection error: NEVER wipe persisted relay-catalog.json or entitlements!
+      const errorMessage = cause instanceof Error ? cause.message : String(cause);
+      const current = this.#hydrateFromDisk() ?? prior;
+      this.#syncStatus = current ? "stale" : "failed";
+      this.#log?.(`OhMyGame relay catalog local projection failed: ${errorMessage}`);
+      const res: RelaySyncResult = {
+        status: current ? "stale" : "failed",
+        ...(current?.catalogRevision ? { revision: current.catalogRevision } : {}),
+        ...(current?.healthRevision ? { healthRevision: current.healthRevision } : {}),
+        ...(current?.syncedAt ? { syncedAt: current.syncedAt } : {}),
+        added: [],
+        removed: [],
+        updated: [],
+        total: current?.models.filter((m) => m.entitled).length ?? 0,
+        error: errorMessage,
+      };
+      this.#failures.set(res, cause);
+      return res;
     }
   }
 
@@ -568,26 +761,13 @@ export class RelayCatalog {
       models: nextModels,
     };
 
-    const nextChatModels = entitledChatModels(nextModels);
-    const nextChatIds = new Set(nextChatModels.map((m) => m.id));
+    const nextChatIds = new Set(entitledChatModels(nextModels).map((m) => m.id));
 
     // Preload local zero-network Pi built-in model index before committing so projection stays synchronous and race-free.
     const builtinIndex = await this.#ensureBuiltinIndex();
 
     // Only query models.dev for chat models missing both local Pi metadata and any already-persisted enrichment.
-    const preAwaitEnrichment = this.#snapshot?.enrichment ?? {};
-    const missingForModelsDev = nextChatModels
-      .filter((model) => {
-        if (Object.hasOwn(preAwaitEnrichment, model.id)) return false;
-        if (builtinIndex?.resolve(model.id, { vendor: model.vendor })) return false;
-        return (
-          model.capabilities.reasoning === undefined ||
-          model.capabilities.vision === undefined ||
-          !model.capabilities.context_length ||
-          !model.capabilities.max_output_tokens
-        );
-      })
-      .map((model) => model.id);
+    const missingForModelsDev = this.#missingModelsDevIds(nextModels, builtinIndex, this.#snapshot?.enrichment);
     const fetchedEnrichment =
       missingForModelsDev.length > 0 ? await lookupModelsDev(missingForModelsDev, "openai-completions").catch(() => ({})) : {};
 
@@ -626,25 +806,24 @@ export class RelayCatalog {
       ...(enrichment ? { enrichment } : {}),
     };
 
+    writeStoredRelayCatalog(this.#home, finalSnapshot);
     this.#commitSeq = seq;
     this.#snapshot = finalSnapshot;
     this.#syncStatus = "fresh";
-    writeStoredRelayCatalog(this.#home, finalSnapshot);
 
     const engineUrl = this.#engineUrl();
-    const disabled = readDisabledProviders(this.#home).has(OHMYGAME_PROVIDER);
-    const nextPiSpec =
-      engineUrl && !disabled ? projectPiProvider(nextModels, engineUrl, { builtinIndex, enrichment }) : undefined;
-    const piSpecChanged = Boolean(engineUrl && JSON.stringify(nextPiSpec ?? null) !== this.#lastPiSpecJson);
+    const piProjection = engineUrl ? this.#computePiSpec(nextModels, engineUrl, builtinIndex, enrichment) : undefined;
+    const piSpecChanged = Boolean(piProjection && piProjection.fp !== this.#lastPiSpecFp);
+    const urlChanged = Boolean(engineUrl && this.#lastProjectedUrl !== engineUrl);
 
     this.#applyProjections(nextModels, {
-      forcePi: topologyChanged || piSpecChanged || (Boolean(engineUrl) && this.#lastProjectedUrl !== engineUrl),
+      forcePi: topologyChanged || piSpecChanged || urlChanged,
       forceMedia: topologyChanged || this.#lastProjectedUrl === undefined,
       notify: topologyChanged || piSpecChanged,
       healthChanged,
       builtinIndex,
       enrichment,
-      ...(engineUrl ? { precomputedPiSpec: nextPiSpec } : {}),
+      ...(piProjection ? { precomputedPiSpec: piProjection.spec } : {}),
       removedChatIds,
       cleared: false,
       revision: finalSnapshot.catalogRevision,
@@ -717,7 +896,7 @@ export class RelayCatalog {
                 enrichment: options.enrichment,
               });
       setPiProvider(this.#home, OHMYGAME_PROVIDER, piSpec);
-      this.#lastPiSpecJson = JSON.stringify(piSpec ?? null);
+      this.#lastPiSpecFp = JSON.stringify(piSpec ?? null);
       this.#lastProjectedUrl = engineUrl;
     }
 
@@ -779,11 +958,12 @@ export class RelayCatalog {
     this.#syncSeq += 1;
     this.#commitSeq = this.#syncSeq;
     this.#inFlight = undefined;
+    this.#enrichmentInFlight = undefined;
     this.#snapshot = undefined;
     this.#syncStatus = "idle";
     this.#lastTopologyFp = "";
     this.#lastHealthFp = "";
-    this.#lastPiSpecJson = "";
+    this.#lastPiSpecFp = undefined;
     this.#lastProjectedUrl = undefined;
     deleteStoredRelayCatalog(this.#home);
     setPiProvider(this.#home, OHMYGAME_PROVIDER, undefined);
