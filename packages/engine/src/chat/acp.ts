@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions, withPlanNote } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -545,8 +545,10 @@ class AcpSession {
           }
           answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
         }
-        this.#fresh = false;
-        if (!control) this.#resumeLost = false;
+        if (!control) {
+          this.#fresh = false;
+          this.#resumeLost = false;
+        }
         this.#modelConfirmed = true;
         this.#busy = false;
         const reason = answer.stopReason;
@@ -632,10 +634,13 @@ class AcpSession {
 
   async #prompt(message: UserMessage, planOnly: boolean, control = false): Promise<Message[]> {
     const blocks: Message[] = [];
-    if (this.#fresh) blocks.push({ type: "text", text: this.#instructions() });
     const handoff = !control && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
+    const body = control || !planOnly ? message.text : withPlanNote(message.text, PLAN_ONLY);
+    blocks.push({ type: "text", text: body + attachedNote(message, this.#start.cwd) + handoff });
+    // Put first-turn instructions after the user prompt block so ACP servers that parse leading `/<command>`
+    // prefixes (e.g. `agy` `/goal`) recognize slash commands on turn 1; skip on pure control commands (`/usage`, `/compact`).
+    if (this.#fresh && !control) blocks.push({ type: "text", text: `\n\n${this.#instructions()}` });
     const images = this.#capabilities.promptCapabilities?.image === true;
-    blocks.push({ type: "text", text: (planOnly ? PLAN_ONLY : "") + message.text + attachedNote(message, this.#start.cwd) + handoff });
     if (images) {
       for (const file of message.images) {
         const bytes = await readFile(file);
