@@ -157,6 +157,16 @@ export function resolveMarketAsset(file: unknown, indexFrom: string, allowedOrig
   }
 }
 
+/** Resolves a locale → asset-path map strictly within the index's own HTTP(S) origin and directory prefix. */
+export function resolveMarketAssetMap(raw: unknown, indexFrom: string, allowedOrigin: string): Record<string, string> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const entries = Object.entries(raw as Record<string, unknown>).flatMap(([locale, file]) => {
+    const href = resolveMarketAsset(file, indexFrom, allowedOrigin);
+    return href ? [[locale, href] as const] : [];
+  });
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
 /** The index without what can't be trusted: Skills whose signature, id or archive address doesn't check. */
 function trusted(raw: unknown, url: string): MarketIndex {
   const index = raw as Partial<MarketIndex> & { schemaVersion?: number };

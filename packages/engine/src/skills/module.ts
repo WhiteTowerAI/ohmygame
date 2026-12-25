@@ -19,7 +19,7 @@ import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
 import { choose, copySkillClean, devLinkSkill, folderStats, install, installedIds, isSkillModified, move, type Place, placeFolder, recordOf, recordsAt, relocateDevSkills, remove, setGlobalEnabled, setGlobalMode, stageMarketSkill, stageSource } from "./install.ts";
 import { activeProjectPlugins, globalSkills, listSkills, PROJECT_SKILLS, readSkill as readSkillFile, type Skill, SKILL_NAME, SKILL_NAME_MAX } from "./library.ts";
-import { cachedMarket, type MarketIndex, marketUrl, pickMarketReadme, readMarket, readMarketReadme, resolveMarketAsset } from "./market.ts";
+import { cachedMarket, type MarketIndex, marketUrl, pickMarketReadme, readMarket, readMarketReadme, resolveMarketAsset, resolveMarketAssetMap } from "./market.ts";
 import { type Collection, COVER_MAX_BYTES, prepare, publish, type PublishCover, type PublishOptions, slug } from "./publish.ts";
 import { checkSkillFolder, discoverSkillDirs, scaffoldSkillFiles, skillAuthoringSkill } from "./scaffold.ts";
 
@@ -506,22 +506,12 @@ export function skillsModule(): EngineModule {
           // Pictures and optional README docs only from the market's own host, as its archives.
           const origin = new URL(url).origin;
           const sameOrigin = (file: unknown) => resolveMarketAsset(file, read.from, origin);
-          const safeReadmeMap = (raw: unknown): Record<string, string> | undefined => {
-            if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
-            const resolved = Object.fromEntries(
-              Object.entries(raw as Record<string, unknown>).flatMap(([locale, file]) => {
-                const href = sameOrigin(file);
-                return href ? [[locale, href] as const] : [];
-              }),
-            );
-            return Object.keys(resolved).length ? resolved : undefined;
-          };
           const resolveAssets = <T extends { cover?: string; motion?: string; readme?: string; readmes?: Record<string, string> }>(item: T): T => {
             const { cover, motion, readme, readmes, ...rest } = item;
             const still = sameOrigin(cover);
             const moving = sameOrigin(motion);
             const doc = sameOrigin(readme);
-            const docs = safeReadmeMap(readmes);
+            const docs = resolveMarketAssetMap(readmes, read.from, origin);
             return {
               ...rest,
               ...(still ? { cover: still } : {}),
@@ -572,19 +562,11 @@ export function skillsModule(): EngineModule {
                   : undefined;
           if (!target) throw new EngineError("not_found", `The Skills market has no ${input.kind ?? "entry"} ${input.id}`, { next: "omg skill market" });
           const safeReadme = resolveMarketAsset(target.entry.readme, read.from, origin);
-          const safeReadmes =
-            target.entry.readmes && typeof target.entry.readmes === "object" && !Array.isArray(target.entry.readmes)
-              ? Object.fromEntries(
-                  Object.entries(target.entry.readmes).flatMap(([locale, file]) => {
-                    const href = resolveMarketAsset(file, read.from, origin);
-                    return href ? [[locale, href] as const] : [];
-                  }),
-                )
-              : undefined;
+          const safeReadmes = resolveMarketAssetMap(target.entry.readmes, read.from, origin);
           const picked = pickMarketReadme(
             {
               ...(safeReadme ? { readme: safeReadme } : {}),
-              ...(safeReadmes && Object.keys(safeReadmes).length ? { readmes: safeReadmes } : {}),
+              ...(safeReadmes ? { readmes: safeReadmes } : {}),
             },
             input.locale,
           );

@@ -337,6 +337,10 @@ export function Skills() {
   };
   const coverOf = (skill: Skill) => marketEntryOf(skill)?.cover;
   const motionOf = (skill: Skill) => marketEntryOf(skill)?.motion;
+  const marketReadmeTargetOf = (skill: Skill): MarketReadmeTarget | undefined => {
+    const entry = marketEntryOf(skill);
+    return entry ? { kind: "skill", id: entry.id, readme: entry.readme, readmes: entry.readmes } : undefined;
+  };
   const categoriesOf = (skill: Skill) => (skill.categories?.length ? skill.categories : marketEntryOf(skill)?.categories);
   const displayNameOf = (skill: Skill) => skill.displayName ?? marketEntryOf(skill)?.displayName;
   const summaryMapOf = (skill: Skill) => skill.summary ?? marketEntryOf(skill)?.summary;
@@ -766,10 +770,7 @@ export function Skills() {
                 displaySummary={summaryOf(open.skill)}
                 cover={coverOf(open.skill)}
                 motion={motionOf(open.skill)}
-                marketReadmeTarget={(() => {
-                  const entry = marketEntryOf(open.skill);
-                  return entry ? { kind: "skill" as const, id: entry.id, readme: entry.readme, readmes: entry.readmes } : undefined;
-                })()}
+                marketReadmeTarget={marketReadmeTargetOf(open.skill)}
                 categories={categoriesOf(open.skill)}
                 pluginTile={pluginTileOf(open.skill)}
                 marketCategories={market?.categories}
