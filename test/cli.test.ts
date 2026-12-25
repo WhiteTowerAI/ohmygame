@@ -759,6 +759,17 @@ describe("with the engine", () => {
     expect(omg("templates").stdout).toMatch(/\nkit\/tiny +Tiny {2}One page$/);
     expect(omg("new", "tiny-game", "--template", "kit/tiny")).toMatchObject({ code: 0, stdout: expect.stringContaining("Made tiny-game from the Tiny template: .gitignore, index.html, ohmygame.json.") });
     expect(readFileSync(path.join(home, "tiny-game/index.html"), "utf8")).toBe("<title>tiny-game</title>");
+    // `--star` previews and stars a tool plugin in the active project's ohmygame.json, and market search flags round-trip through the Rust CLI.
+    const tool = path.join(home, "cli-tool");
+    mkdirSync(tool, { recursive: true });
+    writeFileSync(path.join(tool, "omg-plugin.json"), JSON.stringify({ name: "cli-tool", version: "1.0.0", description: "CLI tool", categories: ["design"] }));
+    const inTiny = (...args: string[]) => run({ home, cwd: path.join(home, "tiny-game") }, args);
+    expect(inTiny("plugin", "add", tool, "--star")).toMatchObject({ code: 7, stdout: expect.stringContaining("Will star cli-tool in tiny-game.") });
+    expect(inTiny("plugin", "add", tool, "--star", "--yes")).toMatchObject({ code: 0, stdout: expect.stringContaining("Starred cli-tool in tiny-game.") });
+    expect(JSON.parse(readFileSync(path.join(home, "tiny-game/ohmygame.json"), "utf8"))).toMatchObject({ plugins: ["kit", "cli-tool"] });
+    expect(omg("plugin", "market", "--query", "godot", "--category", "engine", "--uninstalled", "--limit", "5", "--json")).toMatchObject({ code: 0 });
+    expect(omg("skill", "market", "--query", "feel", "--category", "feel", "--uninstalled", "--limit", "5", "--json")).toMatchObject({ code: 0 });
+    expect(omg("plugin", "remove", "cli-tool", "--yes").code).toBe(0);
     expect(omg("plugin", "remove", "kit", "--yes").code).toBe(0);
   });
 

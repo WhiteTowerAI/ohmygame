@@ -10,6 +10,7 @@ import { Type } from "typebox";
 import type { PluginEventData } from "@omg/protocol";
 import { type CallContext, defineEntry, requireLocal, type Entry } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
+import { flattenWords, rankMarketMatches } from "../core/market-search.ts";
 import type { Check, EngineModule } from "../core/module.ts";
 import { changeSettings, chosenPlugin, claimStudioFolder, findProject, PROJECT_FILE, projectFileText, projectPlugins, projectPluginsFrom, projectRoot } from "../project/paths.ts";
 import { ProjectRegistry } from "../project/registry.ts";
@@ -1359,6 +1360,21 @@ export function pluginsModule(): EngineModule {
       return { input: given, confirm: { text, data: { plugin: name, why, command } }, ...(why === "ai" ? { confirmed: () => exclusive(() => letUseAi(name, true)) } : {}) };
     });
 
+    const starPluginInProject = async (root: string, name: string, starred: boolean): Promise<string[]> => {
+      let next: string[] = [];
+      await changeSettings(root, (settings) => {
+        if (settings.plugins !== undefined && !Array.isArray(settings.plugins)) {
+          throw new EngineError("conflict", `"plugins" in ${PROJECT_FILE} isn't one this version reads, so it was left as it is.`);
+        }
+        const existing = projectPluginsFrom(settings);
+        next = starred ? (existing.includes(name) ? existing : [...existing, name]) : existing.filter((each) => each !== name);
+        if (next.length) settings.plugins = next;
+        else delete settings.plugins;
+      });
+      publish("project.plugins", { project: root, plugins: next });
+      return next;
+    };
+
     const noPluginUpdates = async (lines: string[]) => {
       const none = Object.keys((await readState()).plugins).length
         ? "None of the installed plugins comes with OhMyGame; name one to update it from GitHub (omg plugin update <name>)."
@@ -1376,7 +1392,10 @@ export function pluginsModule(): EngineModule {
         risk: "write",
         scope: "global",
         positional: ["source"],
-        input: Type.Object({ source: Type.String({ minLength: 1, description: "A plugin's name (one that comes with OhMyGame), a folder, a plugin in the index (owner/name), or a GitHub owner/repo with an optional @tag" }) }),
+        input: Type.Object({
+          source: Type.String({ minLength: 1, description: "A plugin's name (one that comes with OhMyGame), a folder, a plugin in the index (owner/name), or a GitHub owner/repo with an optional @tag" }),
+          star: Type.Optional(Type.Boolean({ description: "Also star this tool, panel, or engine plugin in the current project's ohmygame.json so its bundled Skills and panel activate here" })),
+        }),
         preview: async (input, context) => {
           const staged = await stage(input.source, context.cwd);
           try {
@@ -1385,11 +1404,13 @@ export function pluginsModule(): EngineModule {
             const earlier = (await readState()).plugins[manifest.name];
             const templates = (await templatesOf(staged.root, manifest)).map(({ name, title }) => ({ name, title }));
             const skills = skillsOf(staged.root, manifest.skills);
+            const starRoot = input.star && context.cwd && isProjectTool(manifest) && !comesInstalled(manifest) ? await findProject(context.cwd) : undefined;
             return {
               text: [
                 describe(manifest, staged.source, earlier),
                 ...(templates.length ? [`Templates: ${templates.map((template) => template.name).join(", ")} (omg new <folder> --template <name>)`] : []),
                 ...(skills.length ? [`Skills for projects using it: ${skills.join(", ")}`] : []),
+                ...(starRoot ? [`Will star ${manifest.name} in ${path.basename(starRoot)}.`] : []),
               ].join("\n"),
               data: {
                 name: manifest.name,
@@ -1398,6 +1419,7 @@ export function pluginsModule(): EngineModule {
                 description: manifest.description,
                 source: staged.source,
                 ...(earlier ? { replaces: earlier.version } : {}),
+                ...(starRoot ? { star: true } : {}),
                 programs: Object.keys(manifest.programs),
                 ...previewAgents(manifest),
                 secrets: Object.keys(manifest.secrets),
@@ -1417,7 +1439,22 @@ export function pluginsModule(): EngineModule {
           const staged = await stage(input.source, context.cwd);
           try {
             await replaceable(staged.manifest.name, staged.source);
-            return await exclusive(() => install(staged));
+            const installed = await exclusive(() => install(staged));
+            if (input.star && context.cwd) {
+              const root = await findProject(context.cwd);
+              const provides = installed.data.entries.flatMap((entry) => {
+                const made = catalog.get(entry)?.descriptor.provides;
+                return made ? [made] : [];
+              });
+              if (root && isProjectTool(staged.manifest, provides) && !comesInstalled(staged.manifest)) {
+                await starPluginInProject(root, staged.manifest.name, true);
+                return {
+                  text: `${installed.text}\nStarred ${staged.manifest.name} in ${path.basename(root)}.`,
+                  data: { ...installed.data, starred: true },
+                };
+              }
+            }
+            return installed;
           } finally {
             await staged.cleanup();
           }
@@ -2202,12 +2239,18 @@ export function pluginsModule(): EngineModule {
       defineEntry({
         name: "plugin_market",
         command: ["plugin", "market"],
-        summary: "List the plugins in the plugin index (plugins.url): checked, signed releases from GitHub, newest version of each",
+        summary: "List or search the plugins in the plugin index (plugins.url): checked, signed releases from GitHub, newest version of each",
         description:
-          "Off until OhMyGame's plugin index runs (plugins.url). The last index read is cached for plugins.refresh minutes (default 5), and when it can't be reached, saying so; --refresh reads it again. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
+          "Off until OhMyGame's plugin index runs (plugins.url). The last index read is cached for plugins.refresh minutes (default 5), and when it can't be reached, saying so; --refresh reads it again. Pass --query, --category, --uninstalled, or --limit to search for plugins matching a project's stack. Install one with omg plugin add <owner/name>; it downloads from the index's mirror or GitHub (plugins.download) and installs only if it is the archive the index signed.",
         risk: "read",
         scope: "global",
-        input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the index again now" })) }),
+        input: Type.Object({
+          refresh: Type.Optional(Type.Boolean({ description: "Read the index again now" })),
+          query: Type.Optional(Type.String({ maxLength: 200, description: "Filter by keyword across id, name, localized titles/descriptions, categories, programs, Skills, and templates" })),
+          category: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "Filter by category tag (for example engine, art, 3d, audio, video, design, publishing, workflow)" })),
+          uninstalled: Type.Optional(Type.Boolean({ description: "Only show plugins that are not installed yet" })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Maximum number of matching plugins to return" })),
+        }),
         run: async (input) => {
           const state = await readState();
           const url = indexUrl(config.get("plugins.url").value);
@@ -2226,7 +2269,7 @@ export function pluginsModule(): EngineModule {
               return [];
             }),
           );
-          const plugins = index.plugins.map(({ release: _release, github: _github, iconFrom: _iconFrom, secrets, uses, ...plugin }) => {
+          const allPlugins = index.plugins.map(({ release: _release, github: _github, iconFrom: _iconFrom, secrets, uses, ...plugin }) => {
             const mine = installed.get(plugin.id.toLowerCase());
             return {
               ...plugin,
@@ -2237,11 +2280,42 @@ export function pluginsModule(): EngineModule {
               ...(mine ? { installed: mine.version } : {}),
             };
           });
+          const query = input.query?.trim();
+          const category = input.category?.trim().toLowerCase();
+          const filtered = Boolean(query || category || input.uninstalled || input.limit !== undefined);
+          let matched = allPlugins;
+          if (input.uninstalled) matched = matched.filter((plugin) => !plugin.installed && !state.plugins[plugin.name]);
+          if (category) matched = matched.filter((plugin) => plugin.categories?.some((each) => each.toLowerCase() === category));
+          if (query) {
+            const featuredSet = new Set(index.featured.map((id) => id.toLowerCase()));
+            matched = rankMarketMatches(matched, query, (plugin) => ({
+              id: plugin.id,
+              name: plugin.name,
+              primary: [
+                flattenWords(plugin.displayName),
+                ...(plugin.categories ?? []),
+                ...(plugin.programs ?? []),
+                ...(plugin.skills ?? []),
+                ...(plugin.templates ?? []).flatMap((template) => [template.name, flattenWords(template.title)]),
+              ],
+              secondary: [flattenWords(plugin.description), flattenWords(plugin.about), plugin.repository],
+              boost: featuredSet.has(plugin.id.toLowerCase()) || plugin.id.toLowerCase().startsWith("ohmygame/") ? 2 : 0,
+            }));
+          }
+          const total = matched.length;
+          const plugins = input.limit !== undefined ? matched.slice(0, input.limit) : matched;
           const lines = plugins.map((plugin) => `${plugin.id} ${plugin.version}${plugin.installed ? ` (installed ${plugin.installed})` : ""}  ${wordsIn(plugin.description)}`);
           const note = saved ? [`The plugin index can't be reached (${problem}); this is the one read before.`] : [];
+          const empty = filtered ? "No matching plugins found in the plugin index." : "The plugin index lists no plugins yet.";
+          const truncated = plugins.length < total ? [`Showing ${plugins.length} of ${total} matching plugins.`] : [];
           return {
-            text: [...note, ...(lines.length ? lines : ["The plugin index lists no plugins yet."]), ...(lines.length ? ["", "omg plugin add <owner/name> installs one."] : [])].join("\n"),
-            data: { plugins, featured: index.featured, ...(saved ? { saved: true } : {}) },
+            text: [...note, ...(lines.length ? [...lines, ...truncated] : [empty]), ...(lines.length ? ["", "omg plugin add <owner/name> installs one."] : [])].join("\n"),
+            data: {
+              plugins,
+              featured: index.featured,
+              ...(filtered ? { total } : {}),
+              ...(saved ? { saved: true } : {}),
+            },
           };
         },
       }),
@@ -2404,17 +2478,7 @@ export function pluginsModule(): EngineModule {
               );
             }
           }
-          let next: string[] = [];
-          await changeSettings(root, (settings) => {
-            if (settings.plugins !== undefined && !Array.isArray(settings.plugins)) {
-              throw new EngineError("conflict", `"plugins" in ${PROJECT_FILE} isn't one this version reads, so it was left as it is.`);
-            }
-            const existing = projectPluginsFrom(settings);
-            next = input.starred ? (existing.includes(input.name) ? existing : [...existing, input.name]) : existing.filter((name) => name !== input.name);
-            if (next.length) settings.plugins = next;
-            else delete settings.plugins;
-          });
-          publish("project.plugins", { project: root, plugins: next });
+          const next = await starPluginInProject(root, input.name, input.starred);
           return {
             text: input.starred ? `Starred ${input.name} in ${path.basename(root)}.` : `Unstarred ${input.name} in ${path.basename(root)}.`,
             data: { name: input.name, starred: input.starred, plugins: next, root },

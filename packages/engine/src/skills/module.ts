@@ -14,6 +14,7 @@ import { changeSettings, chosenSkill, claimStudioFolder, findProject, PROJECT_FI
 import { ProjectRegistry } from "../project/registry.ts";
 import { DEFAULT_GITIGNORE } from "../project/templates.ts";
 import { EngineError } from "../core/errors.ts";
+import { flattenWords, rankMarketMatches } from "../core/market-search.ts";
 import { imageMime, pictureType } from "../image/picture.ts";
 import { GitHubAccount } from "../github/account.ts";
 import { isValidRepositoryName } from "../github/commit.ts";
@@ -494,12 +495,18 @@ export function skillsModule(): EngineModule {
       defineEntry({
         name: "skill_market",
         command: ["skill", "market"],
-        summary: "List the Skills market's Skills and collections, which `omg skill add <publisher/name>` installs",
-        description: "OhMyGame's Skills market (skills.url; off turns it off): official Skills and the community's from GitHub, by category. The last one read serves for half an hour, and when the market can't be reached, saying so. Pictures are addresses on the market's own host.",
+        summary: "List or search the Skills market's Skills and collections, which `omg skill add <publisher/name>` installs",
+        description: "OhMyGame's Skills market (skills.url; off turns it off): official Skills and the community's from GitHub, by category. The last one read serves for half an hour, and when the market can't be reached, saying so. Pass --query, --category, --uninstalled, or --limit to search for Skills matching a project's stack. Pictures are addresses on the market's own host.",
         risk: "read",
         scope: "global",
-        input: Type.Object({ refresh: Type.Optional(Type.Boolean({ description: "Read the market again now" })) }),
-        run: async (input) => {
+        input: Type.Object({
+          refresh: Type.Optional(Type.Boolean({ description: "Read the market again now" })),
+          query: Type.Optional(Type.String({ maxLength: 200, description: "Filter by keyword across id, name, description, localized title/summary, categories, and publisher" })),
+          category: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "Filter by category id or localized category name" })),
+          uninstalled: Type.Optional(Type.Boolean({ description: "Only show Skills not installed globally or in the current project" })),
+          limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100, description: "Maximum number of matching Skills to return" })),
+        }),
+        run: async (input, context) => {
           const url = marketUrl(config.get("skills.url").value);
           if (!url) return { text: "The Skills market is turned off (skills.url is off).", data: { off: true } };
           const read = await readMarket(home, url, input.refresh ?? false);
@@ -521,12 +528,54 @@ export function skillsModule(): EngineModule {
             } as T;
           };
           const index: MarketIndex = { ...read.index, collections: read.index.collections.map(resolveAssets), skills: read.index.skills.map(resolveAssets) };
-          const installed = installedIds(home);
-          const lines = index.skills.map((skill) => `${skill.id}${installed.has(skill.id) ? " (installed)" : ""}  ${skill.description}`);
+          const query = input.query?.trim();
+          const category = input.category?.trim().toLowerCase();
+          const filtered = Boolean(query || category || input.uninstalled || input.limit !== undefined);
+          const activeRoot = input.uninstalled && context.cwd ? await findProject(context.cwd) : undefined;
+          const installed = installedIds(home, activeRoot);
+          const categoryById = new Map(index.categories.map((each) => [each.id.toLowerCase(), each]));
+          const categoryLabel = (id: string) => {
+            const found = categoryById.get(id.toLowerCase());
+            return found ? `${found.id} ${flattenWords(found.name)}` : id;
+          };
+          let matched = index.skills;
+          if (input.uninstalled) matched = matched.filter((skill) => !installed.has(skill.id));
+          if (category) {
+            matched = matched.filter((skill) =>
+              skill.categories.some((id) => {
+                if (id.toLowerCase() === category) return true;
+                const found = categoryById.get(id.toLowerCase());
+                return found ? Object.values(found.name).some((label) => label.toLowerCase() === category) : false;
+              }),
+            );
+          }
+          if (query) {
+            matched = rankMarketMatches(matched, query, (skill) => ({
+              id: skill.id,
+              name: skill.name,
+              primary: [flattenWords(skill.displayName), ...skill.categories.map(categoryLabel)],
+              secondary: [skill.description, flattenWords(skill.summary), skill.publisher, skill.repository],
+              boost: skill.publisher.toLowerCase() === "ohmygame" ? 2 : 0,
+            }));
+          }
+          const total = matched.length;
+          const skills = input.limit !== undefined ? matched.slice(0, input.limit) : matched;
+          const keptIds = new Set(skills.map((skill) => skill.id));
+          const collections = filtered ? index.collections.filter((collection) => collection.skills.some((id) => keptIds.has(id))) : index.collections;
+          const lines = skills.map((skill) => `${skill.id}${installed.has(skill.id) ? " (installed)" : ""}  ${skill.description}`);
           const note = read.saved ? [`The market can't be reached (${read.problem}); this is the one read last.`] : [];
+          const empty = filtered ? "No matching Skills found in the market." : "The market has no Skills.";
+          const truncated = skills.length < total ? [`Showing ${skills.length} of ${total} matching Skills.`] : [];
           return {
-            text: [...note, ...(lines.length ? lines : ["The market has no Skills."])].join("\n"),
-            data: { ...index, installed: [...installed].filter((id) => index.skills.some((skill) => skill.id === id)), ...(read.saved ? { saved: true, problem: read.problem } : {}) },
+            text: [...note, ...(lines.length ? [...lines, ...truncated] : [empty])].join("\n"),
+            data: {
+              ...index,
+              collections,
+              skills,
+              installed: [...installed].filter((id) => skills.some((skill) => skill.id === id)),
+              ...(filtered ? { total } : {}),
+              ...(read.saved ? { saved: true, problem: read.problem } : {}),
+            },
           };
         },
       }),
