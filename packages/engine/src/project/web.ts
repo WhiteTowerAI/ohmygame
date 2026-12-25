@@ -2,14 +2,15 @@
 // Godot plugin makes in .ohmygame/build/web. The preview, `omg play` and `omg share publish` use that folder, and build it
 // first when the project changed since the last build.
 import { existsSync } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type { EntryCatalog } from "../core/catalog.ts";
 import type { CallContext } from "../core/entry.ts";
 import { EngineError } from "../core/errors.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 import { parseJson } from "../core/stored.ts";
-import { entryPrefix, installedPlugins, readManifest, type WebMatch } from "../plugins/manifest.ts";
+import { entryPrefix, type WebMatch } from "../plugins/manifest.ts";
+import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
 import { builtFolder, buildGame, hasPendingInstall, needsBuildInstall } from "../share/pack.ts";
 import { isPreviewSourceFile, projectFiles } from "./contents.ts";
 import { chosenDesign, projectPlugins } from "./paths.ts";
@@ -69,18 +70,15 @@ async function evalWebMatch(root: string, rootReal: string, when: string, match:
 
 const formatExpected = (prefix: string | string[]) => (Array.isArray(prefix) ? prefix : [prefix]).map((item) => `${item}*`).join(" or ");
 
-/** The web build an installed plugin makes for the project at `root`, if one does. */
-export async function webBuildOf(home: string, catalog: EntryCatalog, root: string): Promise<WebBuild | undefined> {
-  const plugins = path.join(home, "plugins");
-  const active = new Set(installedPlugins(home));
+/** The web build an active, version-compatible plugin makes for the project at `root`, if one does. */
+export async function webBuildOf(home: string, catalog: EntryCatalog, root: string, snapshot?: PluginSnapshot): Promise<WebBuild | undefined> {
+  const active = (snapshot ?? readPluginSnapshot(home)).active;
   const starred = projectPlugins(root);
   const rootReal = await realpath(root).catch(() => path.resolve(root));
   const matched: { build: WebBuild; specific: boolean; starIndex: number; loaded: boolean }[] = [];
   const rejected: { plugin: string; match: WebMatch; check: WebMatchCheck }[] = [];
-  for (const name of (await readdir(plugins).catch(() => [] as string[])).sort()) {
-    if (!active.has(name)) continue;
-    const manifest = await readManifest(path.join(plugins, name)).catch(() => undefined);
-    if (!manifest?.web || !existsSync(path.join(root, manifest.web.when))) continue;
+  for (const { manifest } of active) {
+    if (!manifest.web || !existsSync(path.join(root, manifest.web.when))) continue;
     const entry = `${entryPrefix(manifest.name)}_${manifest.web.build}`;
     const loadedEntry = catalog.get(entry);
     const command = loadedEntry?.descriptor.command ?? [manifest.name, ...manifest.web.build.split("_")];
@@ -140,8 +138,8 @@ export async function webBuildFresh(root: string, build: Pick<WebBuild, "folder"
 }
 
 /** Builds the project's web build when it is stale; returns it, or undefined for a game that plays from its folder. */
-async function ensureWebBuild(home: string, catalog: EntryCatalog, root: string, context: CallContext): Promise<WebBuild | undefined> {
-  const build = await webBuildOf(home, catalog, root);
+async function ensureWebBuild(home: string, catalog: EntryCatalog, root: string, context: CallContext, snapshot?: PluginSnapshot): Promise<WebBuild | undefined> {
+  const build = await webBuildOf(home, catalog, root, snapshot);
   if (!build || (await webBuildFresh(root, build))) return build;
   const entry = catalog.get(build.entry);
   if (!entry) throw new EngineError("unavailable", `This game is built by the ${build.plugin} plugin, which didn't load. omg plugin list says why.`);
@@ -219,10 +217,10 @@ async function ensurePlayableOnce(
   catalog: EntryCatalog,
   root: string,
   context: CallContext,
-  options: { rebuild?: boolean; install?: boolean },
+  options: { rebuild?: boolean; install?: boolean; plugins?: PluginSnapshot },
   onBuild?: () => void,
 ): Promise<PlayableBuild> {
-  const plugin = await ensureWebBuild(home, catalog, root, context);
+  const plugin = await ensureWebBuild(home, catalog, root, context, options.plugins);
   if (plugin) return { folder: plugin.folder, plugin: true, web: plugin };
   const built = await builtFolder(root);
   if (!built || (!options.rebuild && !hasPendingInstall(root) && (await webBuildFresh(root, built)))) return built;
@@ -246,7 +244,7 @@ export async function ensurePlayable(
   catalog: EntryCatalog,
   root: string,
   context: CallContext,
-  options: { rebuild?: boolean; install?: boolean } = {},
+  options: { rebuild?: boolean; install?: boolean; plugins?: PluginSnapshot } = {},
 ): Promise<PlayableBuild> {
   if (context.signal.aborted) throw new EngineError("cancelled", "Build cancelled");
   const key = await realpath(root).catch(() => path.resolve(root));

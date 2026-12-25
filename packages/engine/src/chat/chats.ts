@@ -28,8 +28,8 @@ import { appendItem, appendMeta, appendTurn, chatExists, createChat, deleteChat,
 import { addProjectPermission, clearProjectPermissions, mcpToolName, permissionOf, readProjectPermissions } from "./permissions.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, speakers } from "./describe.ts";
 import { stripThinking, ThinkingStripper } from "./thinking.ts";
-import { parseJson } from "../core/stored.ts";
-import { installedPlugins, MANIFEST, words, wordsIn } from "../plugins/manifest.ts";
+import type { PluginSnapshot } from "../plugins/inventory.ts";
+import { wordsIn } from "../plugins/manifest.ts";
 
 /** Context notice delivered to the agent on the turn after an explicit user stop (never shown as visible user text). */
 export const INTERRUPTED_NOTICE = "[Note: The previous turn was stopped by the user before finishing.]";
@@ -54,13 +54,13 @@ function ensureSkillSandbox(project: string): string {
 }
 
 /** Skills handed to a chat: in a Skill Studio Sandbox Lab, stages ONLY `ohmygame` + the studio's candidate Skill(s) (or `ohmygame` alone for baseline). */
-function chatSkills(home: string, project: string, panel: string | undefined): string[] {
+function chatSkills(home: string, project: string, panel: string | undefined, snapshot?: PluginSnapshot): string[] {
   if (isSkillLabPanel(panel) && chosenSkillSync(project)) {
     const builtin = builtinSkill();
     const base = builtin ? [builtin] : [];
     return panel === SKILL_LAB_BASELINE_PANEL ? base : [...base, ...studioSkillFolders(project)];
   }
-  return sessionSkills(home, project);
+  return sessionSkills(home, project, snapshot);
 }
 
 /** Best-effort removal of a staged skills folder: Windows can hold files briefly while an agent exits. */
@@ -92,7 +92,7 @@ export interface ChatOptions {
   /** The agents chats can use, by name; the first is the default. */
   drivers: Record<string, AgentDriver>;
   /** More agents, as installed and bundled plugins declare them now (chat/agents.ts); the ones in `drivers` win. */
-  more?: (home: string) => Record<string, AgentDriver>;
+  more?: (home: string, snapshot?: PluginSnapshot) => Record<string, AgentDriver>;
   idleMs?: number;
   /** How long `stop()` waits before closing a hung agent process; 5 s. */
   stopForceMs?: number;
@@ -270,11 +270,11 @@ export class Chat {
   }
 }
 
-type ChatContext = Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog" | "chatJob"> & Partial<Pick<ModuleContext, "subscribe">>;
+type ChatContext = Pick<ModuleContext, "home" | "publish" | "activity" | "log" | "config" | "catalog" | "chatJob"> & Partial<Pick<ModuleContext, "subscribe" | "plugins">>;
 
 export class Chats {
   readonly #builtIn: Record<string, AgentDriver>;
-  readonly #more: ((home: string) => Record<string, AgentDriver>) | undefined;
+  readonly #more: ((home: string, snapshot?: PluginSnapshot) => Record<string, AgentDriver>) | undefined;
   readonly #idleMs: number;
   readonly #stopForceMs: number;
   readonly #context: ChatContext;
@@ -430,7 +430,7 @@ export class Chats {
   }
 
   get #drivers(): Record<string, AgentDriver> {
-    const more = Object.entries(this.#more?.(this.#context.home) ?? {}).filter(([id]) => !(id in this.#builtIn));
+    const more = Object.entries(this.#more?.(this.#context.home, this.#context.plugins?.snapshot()) ?? {}).filter(([id]) => !(id in this.#builtIn));
     return { ...this.#builtIn, ...Object.fromEntries(more) };
   }
 
@@ -696,7 +696,7 @@ export class Chats {
       agent: driver?.title ?? chat.meta.agent,
       ...(base ? { instructions: base } : {}),
       ...(own ? { own } : {}),
-      skills: chatSkills(this.#context.home, chat.project, chat.meta.panel).map((folder) => path.basename(folder)),
+      skills: chatSkills(this.#context.home, chat.project, chat.meta.panel, this.#context.plugins?.snapshot()).map((folder) => path.basename(folder)),
       mcp: mcpServers(this.#context.home)
         .forAgents()
         .map((server) => server.name),
@@ -713,7 +713,7 @@ export class Chats {
    * without bloating every turn.
    */
   #pluginInstructions(project?: string, usesMcp = false): string | undefined {
-    const installed = installedPlugins(this.#context.home);
+    const installed = [...(this.#context.plugins?.snapshot().installed.values() ?? [])].filter((record) => record.enabled && record.compatible);
     if (!installed.length) return undefined;
     const byPlugin = new Map<string, string[]>();
     for (const entry of this.#context.catalog.document().entries) {
@@ -725,22 +725,15 @@ export class Chats {
     const active = project ? activeProjectPlugins(this.#context.home, project) : undefined;
     const detailed: string[] = [];
     const library: string[] = [];
-    for (const name of installed) {
-      const commands = byPlugin.get(name);
+    for (const plugin of installed) {
+      const commands = byPlugin.get(plugin.name);
       if (!commands?.length) continue;
-      if (active && !active.has(name)) {
-        library.push(name);
+      if (active && !active.has(plugin.name)) {
+        library.push(plugin.name);
         continue;
       }
-      let about = "";
-      try {
-        const raw = parseJson(readFileSync(path.join(this.#context.home, "plugins", name, MANIFEST), "utf8")) as { description?: unknown };
-        const parsed = words(raw.description, 500);
-        if (parsed) about = wordsIn(parsed).replace(/\s+/g, " ").trim().slice(0, 120);
-      } catch {
-        about = "";
-      }
-      detailed.push(`${name} (${commands.join(", ")}${about ? ` — ${about}` : ""})`);
+      const about = plugin.manifest ? wordsIn(plugin.manifest.description).replace(/\s+/g, " ").trim().slice(0, 120) : "";
+      detailed.push(`${plugin.name} (${commands.join(", ")}${about ? ` — ${about}` : ""})`);
     }
     if (!detailed.length && !library.length) return undefined;
     const tail = usesMcp
@@ -926,7 +919,7 @@ export class Chats {
     }
     const staging = stagingFolder(this.#context.home, `list-${agent}-${randomBytes(4).toString("hex")}`);
     const commands = driver
-      .commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() }, skills: { folders: sessionSkills(this.#context.home, project), staging } })
+      .commands({ cwd: project, env: { OMG_HOME: this.#context.home, ...agentPath() }, skills: { folders: sessionSkills(this.#context.home, project, this.#context.plugins?.snapshot()), staging } })
       .finally(() => removeStaging(staging));
     this.#commands.set(at, { at: now, commands });
     commands.catch(() => {
@@ -2295,7 +2288,7 @@ export class Chats {
           ohmygameTools: () => this.#ohmygameTools(),
           env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
           ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
-          skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel), staging: stagingFolder(this.#context.home, chat.meta.id) },
+          skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel, this.#context.plugins?.snapshot()), staging: stagingFolder(this.#context.home, chat.meta.id) },
           mcp: mcpServers(this.#context.home).forAgents(),
           ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
           ...(plugins ? { plugins } : {}),

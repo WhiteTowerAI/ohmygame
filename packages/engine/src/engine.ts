@@ -30,6 +30,7 @@ import { createEngineServer, type RouteHandler } from "./core/server.ts";
 import { archiveCacheDir, clearStaleArchives } from "./project/archive.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./core/web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
+import { PluginInventory } from "./plugins/inventory.ts";
 import { Gateway, gatewayEntries, RelayCatalog, RelayCredentials } from "./gateway/module.ts";
 import { OHMYGAME_PROVIDER } from "./providers/custom.ts";
 import { providerKeys } from "./providers/module.ts";
@@ -362,6 +363,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
     const projectMoved = async (from: string, to: string) => {
       for (const holder of holders) await holder.moved?.(from, to);
     };
+    const pluginInventory = new PluginInventory(home, root ? version : undefined);
     for (const module of options.modules ?? []) {
       modules.push(
         module({
@@ -385,6 +387,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           ask: askInChat,
           lan: localLan,
           account,
+          plugins: pluginInventory,
           check: (source) => void checks.push(source),
           onRelease: (release, options) => void holders.push({ release, ...(options?.check ? { check: options.check } : {}), ...(options?.moved ? { moved: options.moved } : {}) }),
           releaseProject,

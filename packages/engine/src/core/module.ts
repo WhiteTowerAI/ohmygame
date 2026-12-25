@@ -4,6 +4,7 @@ import type { CallResult, ChatStatusEvent, EngineEvent, EntryDescriptor, EventTy
 import type { Config } from "./config.ts";
 import type { AccountAccess } from "../account/module.ts";
 import type { LanAccess } from "../lan/module.ts";
+import type { PluginInventory } from "../plugins/inventory.ts";
 import type { AskInChat, PageCalls } from "./consent.ts";
 import type { RouteHandler } from "./server.ts";
 
@@ -65,6 +66,8 @@ export interface ModuleContext {
   lan: LanAccess;
   /** The signed-in account, for calling the cloud. */
   account: AccountAccess;
+  /** Shared read-only inventory of installed plugins, offline seeds, compatibility, and declared ACP agents. */
+  plugins: PluginInventory;
   /** Adds checks to `omg doctor`, run each time it is asked. */
   check(source: () => Check[] | Promise<Check[]>): void;
   /**

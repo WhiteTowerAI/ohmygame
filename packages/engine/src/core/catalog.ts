@@ -136,37 +136,43 @@ export class EntryCatalog {
     this.engineVersion = engineVersion;
   }
 
-  #validateEntry(entry: Entry, takenEntries: ReadonlyMap<string, Entry>, takenCommands: ReadonlyMap<string, string>): void {
+  #entryProblem(
+    entry: Entry,
+    existingEntries: ReadonlyMap<string, Entry>,
+    existingCommands: ReadonlyMap<string, string>,
+  ): string | undefined {
     const { name, command, positional, input } = entry.descriptor;
-    if (!NAME.test(name)) throw new Error(`Entry name ${name} must be snake_case`);
-    if (takenEntries.has(name)) throw new Error(`Entry ${name} is registered twice`);
+    if (!NAME.test(name)) return `Entry name ${name} must be snake_case`;
+    if (existingEntries.has(name)) return `Entry ${name} is registered twice`;
     if (!command.length || !command.every((word) => WORD.test(word)))
-      throw new Error(`Entry ${name} needs a kebab-case command path`);
-    if (!entry.descriptor.provides && RESERVED.has(command[0]!)) throw new Error(`Entry ${name} uses the reserved command word ${command[0]}`);
+      return `Entry ${name} needs a kebab-case command path`;
+    if (!entry.descriptor.provides && RESERVED.has(command[0]!)) return `Entry ${name} uses the reserved command word ${command[0]}`;
     const commandPath = command.join(" ");
-    if (takenCommands.has(commandPath)) throw new Error(`Entries ${takenCommands.get(commandPath)} and ${name} share the command ${commandPath}`);
+    if (existingCommands.has(commandPath)) return `Entries ${existingCommands.get(commandPath)} and ${name} share the command ${commandPath}`;
     // A command that is also the start of a longer one would make arguments ambiguous.
-    for (const other of takenCommands.keys())
+    for (const other of existingCommands.keys())
       if (other.startsWith(`${commandPath} `) || commandPath.startsWith(`${other} `))
-        throw new Error(`Command ${commandPath} overlaps ${other}`);
+        return `Command ${commandPath} overlaps ${other}`;
     const properties = (input as { properties?: Record<string, unknown> }).properties ?? {};
     const flags = new Map<string, string>();
     for (const property of Object.keys(properties)) {
       const flag = flagName(property);
-      if (RESERVED_FLAGS.has(flag)) throw new Error(`Entry ${name} property ${property} clashes with the global flag --${flag}`);
-      if (flags.has(flag)) throw new Error(`Entry ${name} properties ${flags.get(flag)} and ${property} share the flag --${flag}`);
+      if (RESERVED_FLAGS.has(flag)) return `Entry ${name} property ${property} clashes with the global flag --${flag}`;
+      if (flags.has(flag)) return `Entry ${name} properties ${flags.get(flag)} and ${property} share the flag --${flag}`;
       flags.set(flag, property);
     }
     for (const property of positional ?? [])
-      if (!(property in properties)) throw new Error(`Entry ${name} lists unknown positional ${property}`);
+      if (!(property in properties)) return `Entry ${name} lists unknown positional ${property}`;
     const patternIssue = schemaPatternProblem(input);
-    if (patternIssue) throw new Error(`Entry ${name} schema ${patternIssue}`);
-    if (entry.descriptor.risk === "public" && !entry.preview) throw new Error(`Public entry ${name} needs a preview`);
+    if (patternIssue) return `Entry ${name} schema ${patternIssue}`;
+    if (entry.descriptor.risk === "public" && !entry.preview) return `Public entry ${name} needs a preview`;
+    return undefined;
   }
 
   register(...entries: Entry[]): this {
     for (const entry of entries) {
-      this.#validateEntry(entry, this.#entries, this.#commands);
+      const problem = this.#entryProblem(entry, this.#entries, this.#commands);
+      if (problem) throw new Error(problem);
       this.#entries.set(entry.descriptor.name, entry);
       this.#commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
     }
@@ -190,14 +196,14 @@ export class EntryCatalog {
     const valid: Entry[] = [];
     const problems: string[] = [];
     for (const entry of entries) {
-      try {
-        this.#validateEntry(entry, takenEntries, takenCommands);
-        takenEntries.set(entry.descriptor.name, entry);
-        takenCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
-        valid.push(entry);
-      } catch (cause) {
-        problems.push(cause instanceof Error ? cause.message : String(cause));
+      const problem = this.#entryProblem(entry, takenEntries, takenCommands);
+      if (problem) {
+        problems.push(problem);
+        continue;
       }
+      takenEntries.set(entry.descriptor.name, entry);
+      takenCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+      valid.push(entry);
     }
     const previousDescriptors = previousNames
       .map((name) => this.#entries.get(name)?.descriptor)
@@ -231,13 +237,90 @@ export class EntryCatalog {
   }
 
   /**
-   * Replaces the entries a source owns, such as a plugin's. Entries
-   * that can't be registered are left out and their problems returned.
+   * Replaces the entries a source owns, such as a plugin's. When `strict` is true, any validation/collision problem
+   * leaves the previous group untouched and returns all problems without partial registration.
    */
-  replaceGroup(group: string, entries: Entry[]): string[] {
+  replaceGroup(group: string, entries: Entry[], options?: { strict?: boolean }): string[] {
     const prepared = this.prepareGroupReplacement(group, entries);
+    if (options?.strict && prepared.problems.length) return prepared.problems;
     this.commitGroupReplacement(prepared);
     return prepared.problems;
+  }
+
+  /**
+   * Atomically replaces multiple entry groups against one shared validation snapshot (so cross-group entry transfers
+   * validate cleanly and strict groups roll back cleanly) and emits at most one `onChange` notification.
+   */
+  replaceGroups(updates: { group: string; entries: Entry[]; strict?: boolean }[]): Map<string, string[]> {
+    const problemsByGroup = new Map<string, string[]>();
+    if (!updates.length) return problemsByGroup;
+    const shadowEntries = new Map(this.#entries);
+    const shadowCommands = new Map(this.#commands);
+    const affectedGroups = new Set(updates.map((update) => update.group));
+    for (const group of affectedGroups) {
+      for (const name of this.#groups.get(group) ?? []) {
+        const entry = shadowEntries.get(name);
+        if (entry) shadowCommands.delete(entry.descriptor.command.join(" "));
+        shadowEntries.delete(name);
+      }
+    }
+    const staged = new Map<string, Entry[]>();
+    let anyChanged = false;
+    for (const update of updates) {
+      const accepted: Entry[] = [];
+      const problems: string[] = [];
+      const groupEntries = new Map(shadowEntries);
+      const groupCommands = new Map(shadowCommands);
+      for (const entry of update.entries) {
+        const problem = this.#entryProblem(entry, groupEntries, groupCommands);
+        if (problem) {
+          problems.push(problem);
+          continue;
+        }
+        groupEntries.set(entry.descriptor.name, entry);
+        groupCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+        accepted.push(entry);
+      }
+      problemsByGroup.set(update.group, problems);
+      if (update.strict && problems.length) {
+        // Restore this strict group's previous entries into the shared shadow so later groups see them.
+        const kept: Entry[] = [];
+        for (const name of this.#groups.get(update.group) ?? []) {
+          const prev = this.#entries.get(name);
+          if (!prev) continue;
+          shadowEntries.set(prev.descriptor.name, prev);
+          shadowCommands.set(prev.descriptor.command.join(" "), prev.descriptor.name);
+          kept.push(prev);
+        }
+        staged.set(update.group, kept);
+      } else {
+        for (const entry of accepted) {
+          shadowEntries.set(entry.descriptor.name, entry);
+          shadowCommands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+        }
+        staged.set(update.group, accepted);
+        if ((this.#groups.get(update.group)?.length ?? 0) > 0 || accepted.length > 0) anyChanged = true;
+      }
+    }
+    for (const group of affectedGroups) {
+      for (const name of this.#groups.get(group) ?? []) {
+        const entry = this.#entries.get(name);
+        if (entry) this.#commands.delete(entry.descriptor.command.join(" "));
+        this.#entries.delete(name);
+      }
+    }
+    for (const [group, entries] of staged) {
+      const names: string[] = [];
+      for (const entry of entries) {
+        this.#entries.set(entry.descriptor.name, entry);
+        this.#commands.set(entry.descriptor.command.join(" "), entry.descriptor.name);
+        names.push(entry.descriptor.name);
+      }
+      if (names.length) this.#groups.set(group, names);
+      else this.#groups.delete(group);
+    }
+    if (anyChanged) this.onChange?.();
+    return problemsByGroup;
   }
 
   get(name: string): Entry | undefined {

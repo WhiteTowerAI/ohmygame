@@ -31,7 +31,7 @@ import { formatBytes } from "../share/pack.ts";
 import { ProjectRegistry } from "../project/registry.ts";
 import { dayIn, describeUsageRows, totalTokens, usageRows } from "./usage.ts";
 import { CHATS_FOLDER } from "./store.ts";
-import { installedPlugins } from "../plugins/manifest.ts";
+import type { PluginSnapshot } from "../plugins/inventory.ts";
 import { listSkills, studioSkillFolders } from "../skills/library.ts";
 import { TITLE_LENGTH, foldedItems, oneLine, localTime, describeLater, speakers, describeItem, describeUsage, chatUsage, describeLimit, describeClear } from "./describe.ts";
 import { exportChat } from "./export.ts";
@@ -204,13 +204,13 @@ const commandsOf = (plugin: string, entries: EntryDescriptor[], usesMcp = false)
  * Skill to use), and, in a plugin page's own chat (`panel`), the page the person talks beside, where to read what it
  * shows, and its plugin's commands. A word that names neither is left as written, and so is one in a quote or in code.
  */
-function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string, usesMcp = false): string {
+function mentionContext(text: string, home: string, project: string, entries: EntryDescriptor[], panel?: string, usesMcp = false, snapshot?: PluginSnapshot): string {
   const isLab = isSkillLabPanel(panel);
   const beside = panel && !isLab && panel.includes("/") ? panel.split("/")[0] : undefined;
   const own = text.replace(/```[\s\S]*?(?:```|$)/g, "").replace(/`[^`\n]*`/g, "").replace(/^\s*>.*$/gm, "");
   const named = new Set([...own.matchAll(/(?:^|\s)@([a-z0-9][a-z0-9_-]*)/gi)].map((match) => match[1]!.toLowerCase()));
-  const plugins = named.size ? pluginFolders(home) : new Map<string, string>();
-  const allSkills = named.size ? listSkills(home, project) : [];
+  const plugins = named.size ? pluginFolders(home, snapshot) : new Map<string, string>();
+  const allSkills = named.size ? listSkills(home, project, snapshot) : [];
   const labSkillNames = panel === SKILL_LAB_PANEL ? new Set(studioSkillFolders(project).map((folder) => path.basename(folder))) : new Set<string>();
   const activeSkills = new Set([...allSkills.filter((skill) => skill.on).map((skill) => skill.name), ...labSkillNames]);
   const dormantPluginSkills = new Map(allSkills.filter((skill) => skill.off === "unstarred" && skill.plugin).map((skill) => [skill.name, skill.plugin!]));
@@ -619,7 +619,7 @@ export function chatModule(options: ChatOptions): EngineModule {
           await userPathRead();
           const hidden = chats.hidden;
           const programs = agentPrograms(context.home);
-          const installedPluginSet = new Set(installedPlugins(context.home));
+          const installedPluginSet = new Set(context.plugins.snapshot().active.map((plugin) => plugin.name));
           const found = await Promise.all(
             chats.agents.map(async (name) => {
               const driver = chats.drivers[name];
@@ -860,10 +860,10 @@ export function chatModule(options: ChatOptions): EngineModule {
               const design = control ? "" : await designContext(chat);
               const trailing = (sent?.context ?? "") + (canvas?.context ?? "") + (picked?.context ?? "") + (input.skill ? SAVE_SKILL + (input.style ? SAVE_STYLE : "") : "");
               // Format `@` mentions and panel hints when dispatching to the receiving agent (after any queued agent switches).
-              const context = control
+              const turnContext = control
                 ? design + trailing
-                : (usesMcp: boolean) => design + mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp) + trailing;
-              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(context ? { context } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
+                : (usesMcp: boolean) => design + mentionContext(input.text, call.home, root, catalog.document().entries, chat.meta.panel, usesMcp, context.plugins.snapshot()) + trailing;
+              const outgoing: Outgoing = { text: input.text, ...(switching ? { agent: switching } : {}), images, ...(files.length ? { files } : {}), ...(folders.length ? { folders } : {}), ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}), ...(input.speed ? { speed: input.speed } : {}), ...(turnContext ? { context: turnContext } : {}), ...(canvas ? { canvas: canvas.canvas, ...(canvas.canvasStamp ? { canvasStamp: canvas.canvasStamp } : {}) } : {}), ...(picked ? { elements: picked.elements } : {}), ...(input.skill ? { skill: true } : {}), ...(input.style ? { style: true } : {}), ...(sent ? { document: sent.title } : {}), ...(input.plan ? { plan: true } : {}), ...(input.now ? { now: true } : {}) };
               return outgoing;
             };
             sending = chats.prepareAndSend(chat, prepare, (message) => call.progress(message), call.signal);

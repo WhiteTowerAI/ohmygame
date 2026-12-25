@@ -238,6 +238,8 @@ export class PluginProcess {
   #child: ChildProcess | undefined;
   #ready: Promise<unknown[]> | undefined;
   #runs = new Map<number, Running>();
+  #admitting = 0;
+  #retired = false;
   #nextRun = 0;
   #idle: NodeJS.Timeout | undefined;
   #stderr = "";
@@ -256,13 +258,24 @@ export class PluginProcess {
     this.#onLog = onLog;
   }
 
-  /** Number of currently executing entry calls in this process. */
+  /** Number of currently executing or starting entry calls in this process. */
   activeRuns(): number {
-    return this.#runs.size;
+    return this.#runs.size + this.#admitting;
   }
 
-  /** What the module exports, unchecked. Starts the process if it isn't running. */
-  entries(): Promise<unknown[]> {
+  /** Marks this process retired so late invocations are rejected instead of entering a torn-down runtime. */
+  retire(): void {
+    this.#retired = true;
+  }
+
+  /** What the module exports, unchecked. Starts the process if it isn't running. When `oneShot` is true, stops immediately after reading entries. */
+  async entries(options?: { oneShot?: boolean }): Promise<unknown[]> {
+    const list = await this.#loadEntries();
+    if (options?.oneShot && !this.#runs.size && !this.#admitting) this.stop();
+    return list;
+  }
+
+  #loadEntries(): Promise<unknown[]> {
     if (this.#ready) return this.#ready;
     this.#stderr = "";
     const project = this.#project ? [`--allow-fs-read=${this.#project}`, `--allow-fs-write=${this.#project}`] : [];
@@ -335,21 +348,28 @@ export class PluginProcess {
   }
 
   async run(entry: string, input: unknown, hooks: RunHooks): Promise<unknown> {
+    if (this.#retired) throw new EngineError("conflict", `Plugin ${this.#name} is being updated or unloaded; try again.`);
     if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = () => reject(new EngineError("cancelled", "Cancelled"));
-      hooks.signal.addEventListener("abort", onAbort, { once: true });
-      this.entries().then(
-        () => {
-          hooks.signal.removeEventListener("abort", onAbort);
-          resolve();
-        },
-        (cause) => {
-          hooks.signal.removeEventListener("abort", onAbort);
-          reject(cause);
-        },
-      );
-    });
+    this.#admitting++;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(new EngineError("cancelled", "Cancelled"));
+        hooks.signal.addEventListener("abort", onAbort, { once: true });
+        this.#loadEntries().then(
+          () => {
+            hooks.signal.removeEventListener("abort", onAbort);
+            resolve();
+          },
+          (cause) => {
+            hooks.signal.removeEventListener("abort", onAbort);
+            reject(cause);
+          },
+        );
+      });
+    } finally {
+      this.#admitting--;
+    }
+    if (this.#retired) throw new EngineError("conflict", `Plugin ${this.#name} is being updated or unloaded; try again.`);
     if (hooks.signal.aborted) throw new EngineError("cancelled", "Cancelled");
     const child = this.#child;
     if (!child || !child.connected) throw this.#failure("stopped");
@@ -399,7 +419,7 @@ export class PluginProcess {
   #touch(): void {
     clearTimeout(this.#idle);
     this.#idle = setTimeout(() => {
-      if (!this.#runs.size) this.stop();
+      if (!this.activeRuns()) this.stop();
     }, IDLE_MS);
     this.#idle.unref();
   }
@@ -484,8 +504,11 @@ export class PluginProcesses {
     this.#make = (project) => new PluginProcess(name, folder, entriesFile, data, project, onLog);
   }
 
+  #retired = false;
+
   /** The process for runs in `project` (a real path), or outside any. */
   for(project?: string): PluginProcess {
+    if (this.#retired) throw new EngineError("conflict", "Plugin is being updated or unloaded; try again.");
     const key = project ?? "";
     let found = this.#all.get(key);
     if (!found) this.#all.set(key, (found = this.#make(project)));
@@ -500,8 +523,14 @@ export class PluginProcesses {
   }
 
   /** What the module exports, from the process outside projects. */
-  entries(): Promise<unknown[]> {
-    return this.for().entries();
+  entries(options?: { oneShot?: boolean }): Promise<unknown[]> {
+    return this.for().entries(options);
+  }
+
+  /** Marks this runtime retired so no new calls can start while it is replaced or unloaded. */
+  retire(): void {
+    this.#retired = true;
+    for (const each of this.#all.values()) each.retire();
   }
 
   /** Stops and forgets any plugin process and MCP server bound to `project`. */
@@ -515,6 +544,7 @@ export class PluginProcesses {
   }
 
   stop(): void {
+    this.retire();
     for (const each of this.#all.values()) each.stop();
     this.#all.clear();
     this.servers.stop();

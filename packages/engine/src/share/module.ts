@@ -127,7 +127,7 @@ function pageNameFromUrl(url: string): string | undefined {
 }
 
 export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModule {
-  return ({ home, catalog, config, account }) => {
+  return ({ home, catalog, config, account, plugins }) => {
     const cloud = new Cloud(config, account, options.fetch);
     const cloudFailure = (cause: unknown) => (cause instanceof CloudError ? cause.toEngineError() : cause);
     const save = (root: string, state: Shared) => writeStoredAsync(stateFile(root), state);
@@ -191,7 +191,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
     const preview = async (cwd: string | undefined, about: About = {}, gameId?: string, signal?: AbortSignal) => {
       const root = await projectRoot(cwd ?? process.cwd());
       const { url, user } = cloud.ready();
-      const contents = await gameContents(root, await webBuildOf(home, catalog, root));
+      const contents = await gameContents(root, await webBuildOf(home, catalog, root, plugins.snapshot()));
       let before = await earlier(root, user.id, url);
       const existing = gameId ? await existingGame(gameId, signal) : undefined;
       if (!existing && before && !before.name) {
@@ -227,7 +227,7 @@ export function shareModule(options: { fetch?: typeof fetch } = {}): EngineModul
       const { url: cloudUrl, user } = cloud.ready();
       const before = await earlier(root, user.id, cloudUrl);
       const target = gameId ? await existingGame(gameId, context.signal) : undefined;
-      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true, install: false });
+      const built = await ensurePlayable(home, catalog, root, context, { rebuild: true, install: false, plugins: plugins.snapshot() });
       const contents = await gameContents(root, built?.web);
       if (contents.source === "unbuilt") throw new EngineError("failed", `${contents.build} finished without an index.html in dist/, build/ or out/.`);
       const temporary = await createArchiveTempDir(home, "share-");

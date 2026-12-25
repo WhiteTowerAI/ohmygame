@@ -5,13 +5,14 @@
 // or GitHub, installs only when its size and digest are the ones signed. The last index is kept for when the network
 // is down. The old app's index (v2) shares the topic, mirror and key; each lists only the plugins its app reads.
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { EngineError } from "../core/errors.ts";
 import { fetchWithRetry, readResponseBytes } from "../core/network.ts";
 import { writeStoredAsync } from "../core/stored.ts";
 import { newer } from "../update/module.ts";
-import { AGENT_ID, APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX_ICON_BYTES, MAX_PAGES, MAX_TRIES, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
+import { AGENT_ID, APP_VERSION, httpsUrl, ICON_TYPES, MAX_ABOUT, MAX_AGENTS, MAX_ICON_BYTES, MAX_PAGES, MAX_TRIES, PACKAGED_BUNDLE, PAGE_PLACES, PLUGIN_NAME, type Secret, tooNew, type Words, words } from "./manifest.ts";
 
 export const TOPIC = "ohmygame-plugin";
 export const MAX_ARCHIVE_BYTES = 50 * 1024 * 1024;
@@ -35,7 +36,13 @@ export function refreshIntervalMs(setting: string | undefined): number {
  * (`{"<id>": "<base64 SPKI>"}`) replaces them, for tests.
  */
 const KEYS: Record<string, string> = { "ohmygame-market-1": "MCowBQYDK2VwAyEA8sWKJq/mIHK7kKptXzPMAvUfM8sbx3pqo7s7zrCXU7s=" };
-const keys = (): Record<string, string> => (process.env.OMG_PLUGINS_KEYS ? (JSON.parse(process.env.OMG_PLUGINS_KEYS) as Record<string, string>) : KEYS);
+/**
+ * Trusted market signing keys. Packaged bundles (`PACKAGED_BUNDLE === true`) ignore `OMG_PLUGINS_KEYS` so an
+ * environment variable cannot replace OhMyGame's trust root in production.
+ */
+export const trustedMarketKeys = (_appRelease?: string, allowOverride = !PACKAGED_BUNDLE): Record<string, string> =>
+  allowOverride && process.env.OMG_PLUGINS_KEYS ? (JSON.parse(process.env.OMG_PLUGINS_KEYS) as Record<string, string>) : KEYS;
+const keys = trustedMarketKeys;
 
 export interface SignedRelease {
   id: string;
@@ -89,11 +96,23 @@ export interface IndexedVersion {
 export interface MarketPlugin extends IndexedPlugin {
   /** Where its icon was read from. */
   iconFrom?: string;
+  /** Content-addressed icon file under `<home>/cache/plugin-icons/` (keeps `plugins-index.json` free of inline base64). */
+  iconCache?: string;
   version: string;
   repository: string;
   stars?: number;
   release: SignedRelease;
   github?: string;
+}
+
+export interface SignedPointerMeta {
+  latest: string;
+  sha256: string;
+  snapshotVersion?: number;
+  generatedAt?: string;
+  expiresAt?: string;
+  key?: string;
+  signature?: string;
 }
 
 export interface PluginIndex {
@@ -137,14 +156,33 @@ async function readPointer(url: string, etag: string | undefined): Promise<{ sta
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 /** A release whose signature checks with the market's key. */
-export function signed(release: SignedRelease): boolean {
-  const key = keys()[release.key];
+export function signed(release: SignedRelease, appRelease?: string): boolean {
+  const key = keys(appRelease)[release.key];
   if (!key) return false;
   try {
     return verify(null, Buffer.from(`ohmygame-plugin-release:1\n${release.id}\n${release.version}\n${release.sha256}`), createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" }), Buffer.from(release.signature, "base64"));
   } catch {
     return false;
   }
+}
+
+/** Verifies an additive signed v3 index pointer (`ohmygame-plugin-index:1\n...`). */
+export function verifyPointerSignature(pointer: SignedPointerMeta, appRelease?: string): boolean {
+  if (!pointer.key || !pointer.signature || typeof pointer.snapshotVersion !== "number" || !pointer.generatedAt || !pointer.expiresAt) return false;
+  const key = keys(appRelease)[pointer.key];
+  if (!key) return false;
+  try {
+    const payload = `ohmygame-plugin-index:1\n${pointer.latest}\n${pointer.sha256}\n${pointer.snapshotVersion}\n${pointer.generatedAt}\n${pointer.expiresAt}`;
+    return verify(null, Buffer.from(payload), createPublicKey({ key: Buffer.from(key, "base64"), format: "der", type: "spki" }), Buffer.from(pointer.signature, "base64"));
+  } catch {
+    return false;
+  }
+}
+
+function isSnapshotExpired(expiresAt: string | undefined, now = Date.now()): boolean {
+  if (!expiresAt) return false;
+  const parsed = Date.parse(expiresAt);
+  return !Number.isFinite(parsed) || parsed <= now;
 }
 
 /** An https address, or one on this computer (a test's index). */
@@ -175,7 +213,7 @@ function trusted(raw: unknown, appRelease: string | undefined): PluginIndex {
     if (plugin.name !== name || typeof version.repository !== "string" || version.repository.split("/")[0]?.toLowerCase() !== publisherOwner(owner)) continue;
     if (release.id !== plugin.id || release.version !== version.version || !words(plugin.description, 500) || (plugin.displayName !== undefined && !words(plugin.displayName, 60))) continue;
     if (!(release.size > 0 && release.size <= MAX_ARCHIVE_BYTES) || !/^[0-9a-f]{64}$/.test(release.sha256) || !https(release.url)) continue;
-    if (!signed(release)) continue;
+    if (!signed(release, appRelease)) continue;
     const repoKey = version.repository.toLowerCase();
     let owners = repoPlugins.get(repoKey);
     if (!owners) repoPlugins.set(repoKey, (owners = new Set()));
@@ -248,24 +286,83 @@ interface Kept {
   from: string;
   etag?: string;
   sha256?: string;
+  /** Highest accepted signed pointer `snapshotVersion` (monotonic anti-rollback watermark). */
+  snapshotVersion?: number;
+  /** Expiry timestamp of the accepted signed pointer snapshot. */
+  expiresAt?: string;
   index: PluginIndex;
 }
 
 const keptFile = (home: string) => path.join(home, "plugins-index.json");
+const iconCacheDir = (home: string) => path.join(home, "cache", "plugin-icons");
+const keptMemory = new Map<string, { stamp: string; kept: Kept }>();
+const ICON_CONCURRENCY = 8;
+/** Serializes cache-mutating index refreshes per `plugins-index.json` path so delayed 304/older responses never regress newer snapshots. */
+const refreshLocks = new Map<string, Promise<unknown>>();
+function withRefreshLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const prev = refreshLocks.get(key) ?? Promise.resolve();
+  const next = prev.then(work);
+  const tracked = next.then(
+    () => {},
+    () => {},
+  ).finally(() => {
+    if (refreshLocks.get(key) === tracked) refreshLocks.delete(key);
+  });
+  refreshLocks.set(key, tracked);
+  return next;
+}
 
-/** The index as last read, without the network; undefined when none was read from `url` for this OhMyGame. */
-export function keptIndex(home: string, url: string, release: string | undefined): { index: PluginIndex; from: string } | undefined {
+function readKeptRaw(home: string): Kept | undefined {
+  const file = keptFile(home);
+  let stamp = "";
   try {
-    const kept = JSON.parse(readFileSync(keptFile(home), "utf8")) as Kept;
-    return kept.url === url && kept.release === release ? { index: kept.index, from: kept.from } : undefined;
+    const info = statSync(file);
+    stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
   } catch {
+    keptMemory.delete(file);
+    return undefined;
+  }
+  const cached = keptMemory.get(file);
+  if (cached?.stamp === stamp) return cached.kept;
+  try {
+    const kept = JSON.parse(readFileSync(file, "utf8")) as Kept;
+    keptMemory.set(file, { stamp, kept });
+    return kept;
+  } catch {
+    keptMemory.delete(file);
     return undefined;
   }
 }
 
+/** The index as last read, without the network (mtime-cached in memory); undefined when none was read from `url` for this OhMyGame. */
+export function keptIndex(home: string, url: string, release: string | undefined): { index: PluginIndex; from: string; expired?: boolean } | undefined {
+  const kept = readKeptRaw(home);
+  if (!kept || kept.url !== url || kept.release !== release) return undefined;
+  return { index: kept.index, from: kept.from, ...(isSnapshotExpired(kept.expiresAt) ? { expired: true } : {}) };
+}
+
+/** Hydrates cached icon files from `<home>/cache/plugin-icons/` into `data:` URLs for `plugin_market` responses. */
+export async function hydrateIndexIcons(home: string, index: PluginIndex): Promise<PluginIndex> {
+  const dir = iconCacheDir(home);
+  const plugins = await Promise.all(
+    index.plugins.map(async (plugin) => {
+      if (plugin.icon) return plugin;
+      if (!plugin.iconCache || !/^[0-9a-f]{64}\.(?:svg|png|webp)$/i.test(plugin.iconCache)) return plugin;
+      const ext = path.extname(plugin.iconCache).toLowerCase();
+      const mime = ICON_TYPES[ext];
+      if (!mime) return plugin;
+      const bytes = await readFile(path.join(dir, plugin.iconCache)).catch(() => undefined);
+      if (!bytes || bytes.length > MAX_ICON_BYTES) return plugin;
+      return { ...plugin, icon: `data:${mime};base64,${bytes.toString("base64")}` };
+    }),
+  );
+  return { ...index, plugins };
+}
+
 /**
- * The index for this OhMyGame (`release`, as in tooNew): the kept one while it is fresh, else read again using ETag
- * and pointer digest short-circuits; when that fails, the kept one with `saved` set (`refresh` re-checks regardless).
+ * The index for this OhMyGame (`release`, as in tooNew): the kept one while it is fresh (and unexpired), else read
+ * again using ETag and pointer digest short-circuits; verifies additive signed pointer snapshots against rollback and
+ * expiration; when offline or expired, falls back to the kept copy with `saved` set (`refresh` re-checks regardless).
  */
 export async function readIndex(
   home: string,
@@ -274,67 +371,222 @@ export async function readIndex(
   refresh = false,
   freshMs = DEFAULT_REFRESH_MINUTES * 60_000,
 ): Promise<{ index: PluginIndex; from: string; saved?: boolean; problem?: string }> {
-  let kept: Kept | undefined;
-  try {
-    kept = JSON.parse(readFileSync(keptFile(home), "utf8")) as Kept;
-    // Another OhMyGame's index lists what that one runs: read again, and offline there is none to fall back on.
-    if (kept.url !== url || kept.release !== release) kept = undefined;
-  } catch {
-    kept = undefined;
+  const file = keptFile(home);
+  const currentKept = () => {
+    const raw = readKeptRaw(home);
+    return raw && raw.url === url && raw.release === release ? raw : undefined;
+  };
+  /** Monotonic snapshot watermark bound to `url` across app version changes so upgrades/downgrades never permit rollback. */
+  const currentWatermark = () => {
+    const raw = readKeptRaw(home);
+    return raw && raw.url === url ? raw.snapshotVersion : undefined;
+  };
+  const initial = currentKept();
+  if (initial && !refresh && !isSnapshotExpired(initial.expiresAt) && Date.now() - initial.at < freshMs) {
+    return { index: initial.index, from: initial.from };
   }
-  if (kept && !refresh && Date.now() - kept.at < freshMs) return { index: kept.index, from: kept.from };
-  try {
-    const pointerResult = await readPointer(url, kept?.etag);
-    if (pointerResult.status === 304 && kept) {
-      await writeStoredAsync(keptFile(home), { ...kept, at: Date.now() } satisfies Kept);
+  return withRefreshLock(file, async () => {
+    const kept = currentKept();
+    const expiredCache = isSnapshotExpired(kept?.expiresAt);
+    if (kept && !refresh && !expiredCache && Date.now() - kept.at < freshMs) {
       return { index: kept.index, from: kept.from };
     }
-    if (pointerResult.status === 304) throw new Error("the plugin index answered 304 without a cached copy");
-    const pointer = JSON.parse(pointerResult.bytes.toString("utf8")) as { latest?: unknown; sha256?: unknown };
-    if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))
-      throw new Error("the plugin index's address doesn't name an index");
-    const resolved = new URL(pointer.latest, url);
-    if (resolved.origin !== new URL(url).origin) throw new Error("the plugin index's address points to another host");
-    const from = resolved.href;
-    if (kept && kept.sha256 === pointer.sha256 && kept.from === from) {
-      await writeStoredAsync(keptFile(home), { ...kept, at: Date.now(), ...(pointerResult.etag ? { etag: pointerResult.etag } : {}) } satisfies Kept);
-      return { index: kept.index, from: kept.from };
+    try {
+      const pointerResult = await readPointer(url, kept?.etag);
+      const latestKept = currentKept() ?? kept;
+      const watermark = currentWatermark() ?? latestKept?.snapshotVersion;
+      if (pointerResult.status === 304 && latestKept) {
+        if (isSnapshotExpired(latestKept.expiresAt)) throw new Error("the plugin index snapshot has expired");
+        await retryMissingIcons(home, latestKept.index);
+        const updated: Kept = { ...latestKept, at: Date.now() };
+        await writeStoredAsync(file, updated);
+        keptMemory.delete(file);
+        return { index: latestKept.index, from: latestKept.from };
+      }
+      if (pointerResult.status === 304) throw new Error("the plugin index answered 304 without a cached copy");
+      const pointer = JSON.parse(pointerResult.bytes.toString("utf8")) as {
+        latest?: unknown;
+        sha256?: unknown;
+        snapshotVersion?: unknown;
+        generatedAt?: unknown;
+        expiresAt?: unknown;
+        key?: unknown;
+        signature?: unknown;
+      };
+      if (typeof pointer.latest !== "string" || !pointer.latest.trim() || typeof pointer.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(pointer.sha256))
+        throw new Error("the plugin index's address doesn't name an index");
+      const hasSignedSnapshot =
+        pointer.signature !== undefined ||
+        pointer.key !== undefined ||
+        pointer.snapshotVersion !== undefined ||
+        pointer.expiresAt !== undefined;
+      let snapshotVersion: number | undefined;
+      let expiresAt: string | undefined;
+      if (hasSignedSnapshot) {
+        if (
+          typeof pointer.snapshotVersion !== "number" ||
+          !Number.isInteger(pointer.snapshotVersion) ||
+          pointer.snapshotVersion < 1 ||
+          typeof pointer.generatedAt !== "string" ||
+          typeof pointer.expiresAt !== "string" ||
+          typeof pointer.key !== "string" ||
+          typeof pointer.signature !== "string"
+        ) {
+          throw new Error("the plugin index snapshot metadata is malformed");
+        }
+        const meta: SignedPointerMeta = {
+          latest: pointer.latest,
+          sha256: pointer.sha256,
+          snapshotVersion: pointer.snapshotVersion,
+          generatedAt: pointer.generatedAt,
+          expiresAt: pointer.expiresAt,
+          key: pointer.key,
+          signature: pointer.signature,
+        };
+        if (!verifyPointerSignature(meta, release)) throw new Error("the plugin index snapshot signature is invalid");
+        if (isSnapshotExpired(pointer.expiresAt)) throw new Error("the plugin index snapshot has expired");
+        if (watermark !== undefined && pointer.snapshotVersion < watermark) {
+          throw new Error(`the plugin index snapshot rolled back (${pointer.snapshotVersion} < ${watermark})`);
+        }
+        snapshotVersion = pointer.snapshotVersion;
+        expiresAt = pointer.expiresAt;
+      } else if (watermark !== undefined) {
+        throw new Error("the plugin index dropped its signed snapshot metadata");
+      }
+      const resolved = new URL(pointer.latest, url);
+      if (resolved.origin !== new URL(url).origin) throw new Error("the plugin index's address points to another host");
+      const from = resolved.href;
+      if (latestKept && latestKept.sha256 === pointer.sha256 && latestKept.from === from) {
+        await retryMissingIcons(home, latestKept.index);
+        const updated: Kept = {
+          ...latestKept,
+          at: Date.now(),
+          ...(pointerResult.etag ? { etag: pointerResult.etag } : {}),
+          ...(snapshotVersion !== undefined ? { snapshotVersion } : {}),
+          ...(expiresAt ? { expiresAt } : {}),
+        };
+        await writeStoredAsync(file, updated);
+        keptMemory.delete(file);
+        return { index: latestKept.index, from: latestKept.from };
+      }
+      const bytes = await read(from, MAX_INDEX_BYTES);
+      if (sha256(bytes) !== pointer.sha256) throw new Error("the plugin index isn't the one its address names");
+      const index = trusted(JSON.parse(bytes.toString("utf8")), release);
+      await withIcons(home, index, from, latestKept?.index);
+      const nextKept: Kept = {
+        url,
+        ...(release ? { release } : {}),
+        at: Date.now(),
+        from,
+        ...(pointerResult.etag ? { etag: pointerResult.etag } : {}),
+        sha256: pointer.sha256,
+        ...(snapshotVersion !== undefined ? { snapshotVersion } : {}),
+        ...(expiresAt ? { expiresAt } : {}),
+        index,
+      };
+      await writeStoredAsync(file, nextKept);
+      keptMemory.delete(file);
+      return { index, from };
+    } catch (cause) {
+      const problem = cause instanceof Error ? cause.message : String(cause);
+      const fallback = currentKept() ?? kept;
+      if (fallback) return { index: fallback.index, from: fallback.from, saved: true, problem };
+      throw new EngineError("unavailable", `The plugin index can't be reached: ${problem}`, { retryable: true });
     }
-    const bytes = await read(from, MAX_INDEX_BYTES);
-    if (sha256(bytes) !== pointer.sha256) throw new Error("the plugin index isn't the one its address names");
-    const index = trusted(JSON.parse(bytes.toString("utf8")), release);
-    await withIcons(index, from, kept?.index);
-    await writeStoredAsync(
-      keptFile(home),
-      { url, ...(release ? { release } : {}), at: Date.now(), from, ...(pointerResult.etag ? { etag: pointerResult.etag } : {}), sha256: pointer.sha256, index } satisfies Kept,
-    );
-    return { index, from };
-  } catch (cause) {
-    const problem = cause instanceof Error ? cause.message : String(cause);
-    if (kept) return { index: kept.index, from: kept.from, saved: true, problem };
-    throw new EngineError("unavailable", `The plugin index can't be reached: ${problem}`, { retryable: true });
-  }
+  });
+}
+
+/** Retries fetching icons whose previous download failed or whose cached file disappeared on disk. */
+async function retryMissingIcons(home: string, index: PluginIndex): Promise<boolean> {
+  const dir = iconCacheDir(home);
+  const missing = index.plugins.filter((plugin) => plugin.iconFrom && (!plugin.iconCache || !existsSync(path.join(dir, plugin.iconCache))));
+  if (!missing.length) return false;
+  let updated = false;
+  const queue = missing.slice();
+  const worker = async () => {
+    while (queue.length) {
+      const plugin = queue.shift();
+      if (!plugin?.iconFrom) return;
+      let address: URL;
+      try {
+        address = new URL(plugin.iconFrom);
+      } catch {
+        continue;
+      }
+      const ext = path.extname(address.pathname).toLowerCase();
+      if (!ICON_TYPES[ext]) continue;
+      const bytes = await read(address.href, MAX_ICON_BYTES).catch(() => undefined);
+      if (!bytes) continue;
+      const cacheName = `${sha256(bytes)}${ext}`;
+      try {
+        if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+        const target = path.join(dir, cacheName);
+        if (!existsSync(target)) {
+          await mkdir(dir, { recursive: true });
+          await writeFile(target, bytes);
+        }
+        plugin.iconCache = cacheName;
+        updated = true;
+      } catch {
+        // Ignore transient cache write failure.
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(ICON_CONCURRENCY, missing.length) }, () => worker()));
+  return updated;
 }
 
 /**
- * Icons go into the index as data: URLs, read now, so pages show them without asking another host and offline:
- * only those beside the index, on its host, of a picture type and no larger than a plugin's own. An icon's name is its
- * digest, so one the kept index has isn't read again; one that can't be read is left out.
+ * Fetches Discover icons from the index's own origin with bounded concurrency and stores them as content-addressed
+ * files under `<home>/cache/plugin-icons/<sha256>.<ext>`, keeping `plugins-index.json` small and fast to parse.
  */
-async function withIcons(index: PluginIndex, from: string, kept: PluginIndex | undefined): Promise<void> {
-  const known = new Map((kept?.plugins ?? []).flatMap((plugin) => (plugin.icon && plugin.iconFrom ? [[plugin.iconFrom, plugin.icon] as const] : [])));
-  await Promise.all(
-    index.plugins.map(async (plugin) => {
+async function withIcons(home: string, index: PluginIndex, from: string, kept: PluginIndex | undefined): Promise<void> {
+  const dir = iconCacheDir(home);
+  const knownCache = new Map(
+    (kept?.plugins ?? []).flatMap((plugin) => (plugin.iconCache && plugin.iconFrom ? [[plugin.iconFrom, plugin.iconCache] as const] : [])),
+  );
+  const queue = index.plugins.slice();
+  const worker = async () => {
+    while (queue.length) {
+      const plugin = queue.shift();
+      if (!plugin) return;
       const file = plugin.icon;
       delete plugin.icon;
-      if (!file) return;
-      const address = new URL(file, from);
-      const type = ICON_TYPES[path.extname(address.pathname).toLowerCase()];
-      if (address.origin !== new URL(from).origin || !type) return;
-      const icon = known.get(address.href) ?? (await read(address.href, MAX_ICON_BYTES).then((bytes) => `data:${type};base64,${bytes.toString("base64")}`, () => undefined));
-      if (icon) Object.assign(plugin, { icon, iconFrom: address.href });
-    }),
-  );
+      delete plugin.iconCache;
+      if (!file) continue;
+      let address: URL;
+      try {
+        address = new URL(file, from);
+      } catch {
+        continue;
+      }
+      const ext = path.extname(address.pathname).toLowerCase();
+      const type = ICON_TYPES[ext];
+      if (address.origin !== new URL(from).origin || !type) continue;
+      // Preserve iconFrom even if this fetch fails so subsequent refreshes can retry missing icons.
+      plugin.iconFrom = address.href;
+      const existingName = knownCache.get(address.href);
+      if (existingName && existsSync(path.join(dir, existingName))) {
+        plugin.iconCache = existingName;
+        continue;
+      }
+      const bytes = await read(address.href, MAX_ICON_BYTES).catch(() => undefined);
+      if (!bytes) continue;
+      const cacheName = `${sha256(bytes)}${ext}`;
+      try {
+        if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+        const target = path.join(dir, cacheName);
+        if (!existsSync(target)) {
+          await mkdir(dir, { recursive: true });
+          await writeFile(target, bytes);
+        }
+        plugin.iconCache = cacheName;
+      } catch {
+        // Skip icon caching failure rather than aborting index load.
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(ICON_CONCURRENCY, queue.length) }, () => worker()));
 }
 
 /** Time zones of mainland China, where the mirror comes first, as OhMyGame's `auto` does. */

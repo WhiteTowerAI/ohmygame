@@ -10,23 +10,9 @@ import { EngineError } from "../core/errors.ts";
 import { newer } from "../update/module.ts";
 
 export const MANIFEST = "omg-plugin.json";
+/** True when executing from the packaged `lib/omg/engine/main.mjs` bundle rather than TypeScript source or tests. */
+export const PACKAGED_BUNDLE = import.meta.url.endsWith("/main.mjs");
 
-/** The installed plugins' records in `home` (plugins.json), by name; none when it can't be read. */
-export function installedState(home: string): Record<string, { disabled?: boolean; studio?: string }> {
-  try {
-    return (parseJson(readFileSync(path.join(home, "plugins.json"), "utf8")) as { plugins?: Record<string, { disabled?: boolean; studio?: string }> }).plugins ?? {};
-  } catch {
-    return {};
-  }
-}
-
-/** The globally installed plugins that are on, sorted (excludes disabled and Studio-only dev plugins). */
-export function installedPlugins(home: string): string[] {
-  return Object.entries(installedState(home))
-    .filter(([, value]) => !value?.disabled && !value?.studio)
-    .map(([name]) => name)
-    .sort();
-}
 /** Becomes the first word of its commands (`omg pixel-sprites search`) and, with `_`, its entries' prefix. */
 export const PLUGIN_NAME = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const SECRET_NAME = /^[a-zA-Z][a-zA-Z0-9]*$/;
@@ -37,6 +23,7 @@ const WORD = /^(?![0-9]+$)[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** What a plugin entry may be: `public` puts something in front of people (a build, a release), and asks first. */
 const RISKS = ["read", "write", "paid", "public"] as const;
 export const MEDIA = ["image", "video", "audio", "3d"] as const;
+export type MediaKind = (typeof MEDIA)[number];
 
 export interface Manifest {
   name: string;
@@ -231,16 +218,8 @@ export interface EntrySpec {
 
 const bad = (message: string) => new EngineError("invalid_input", message);
 
-/** Reads and checks the manifest in `folder`. Unknown fields are ignored, so newer plugins still load. */
-export async function readManifest(folder: string): Promise<Manifest> {
-  const file = path.join(folder, MANIFEST);
-  if (!existsSync(file)) throw bad(`No ${MANIFEST} in ${folder}. A plugin is a folder with one at its top.`);
-  let raw: Record<string, unknown>;
-  try {
-    raw = parseJson(await readFile(file, "utf8")) as Record<string, unknown>;
-  } catch (cause) {
-    throw bad(`${file} is not valid JSON: ${(cause as Error).message}`);
-  }
+/** Parses and validates a raw manifest object for a plugin at `folder`. Unknown fields are ignored. */
+export function parseManifest(raw: Record<string, unknown>, folder: string): Manifest {
   const text = (key: string) => {
     const value = raw[key];
     if (typeof value !== "string" || !value.trim()) throw bad(`${MANIFEST} needs "${key}" as text`);
@@ -353,6 +332,32 @@ export async function readManifest(folder: string): Promise<Manifest> {
   if (tries.some((each) => !each)) throw bad(`${MANIFEST} "try" must list up to ${MAX_TRIES} requests to try it with, each up to 200 characters, or language → text with "en"`);
   const agents = readAgents(raw.agents);
   return { name, ...(displayName ? { displayName } : {}), version: text("version"), ...(typeof raw.minAppVersion === "string" ? { minAppVersion: raw.minAppVersion } : {}), programs: Object.fromEntries(Object.entries(programs).map(([key, value]) => [key, { about: words(value.about, 400)!, find: value.find! }])), ...(web ? { web } : {}), description, ...(about ? { about } : {}), ...(homepage ? { homepage } : {}), secrets, ...(entries ? { entries } : {}), ...(uses.length ? { uses: uses as string[] } : {}), ...(pages.length ? { pages: (pages as Page[]).map(({ id, place, file, title, area }) => ({ id, place, file, ...(title ? { title: words(title, 40)! } : {}), ...(area ? { area } : {}) })) } : {}), ...(templates ? { templates } : {}), ...(skills ? { skills } : {}), ...(known.length ? { categories: known } : {}), ...(icon ? { icon } : {}), ...(tries.length ? { try: tries as Words[] } : {}), ...(agents.length ? { agents } : {}) };
+}
+
+/** Synchronously reads and validates the manifest in `folder`. */
+export function readManifestSync(folder: string): Manifest {
+  const file = path.join(folder, MANIFEST);
+  if (!existsSync(file)) throw bad(`No ${MANIFEST} in ${folder}. A plugin is a folder with one at its top.`);
+  let raw: Record<string, unknown>;
+  try {
+    raw = parseJson(readFileSync(file, "utf8")) as Record<string, unknown>;
+  } catch (cause) {
+    throw bad(`${file} is not valid JSON: ${(cause as Error).message}`);
+  }
+  return parseManifest(raw, folder);
+}
+
+/** Reads and checks the manifest in `folder`. Unknown fields are ignored, so newer plugins still load. */
+export async function readManifest(folder: string): Promise<Manifest> {
+  const file = path.join(folder, MANIFEST);
+  if (!existsSync(file)) throw bad(`No ${MANIFEST} in ${folder}. A plugin is a folder with one at its top.`);
+  let raw: Record<string, unknown>;
+  try {
+    raw = parseJson(await readFile(file, "utf8")) as Record<string, unknown>;
+  } catch (cause) {
+    throw bad(`${file} is not valid JSON: ${(cause as Error).message}`);
+  }
+  return parseManifest(raw, folder);
 }
 
 export const AGENT_ID = /^[a-z][a-z0-9-]{0,29}$/;

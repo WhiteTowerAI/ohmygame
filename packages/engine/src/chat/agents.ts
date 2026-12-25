@@ -1,59 +1,34 @@
-// The agents plugins declare (manifest `agents`): the bundled plugins' always (their manifests come with Next and
-// run nothing until a chat uses the agent), and the installed ones', which win. An "acp" agent gets the ACP driver;
-// the engine's own drivers (Claude Code, Codex, Pi) are given by main.ts and win over any plugin's of the same id.
+// The agents plugins declare (manifest `agents`), projected from the shared PluginInventory (respecting disabled
+// state and `minAppVersion` compatibility). An "acp" agent gets the ACP driver; the engine's own drivers (Claude Code,
+// Codex, Pi) are given by main.ts and win over any plugin's of the same id.
 import { expandTilde } from "../core/relative.ts";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
-import { type AgentSpec, iconOf, installedPlugins, installedState, MANIFEST, readAgents } from "../plugins/manifest.ts";
-import { bundledFolder, excludedFromBundle } from "../plugins/bundled.ts";
+import { iconOf } from "../plugins/manifest.ts";
+import { type PluginSnapshot, readPluginSnapshot } from "../plugins/inventory.ts";
 import { EngineError } from "../core/errors.ts";
 import { programAt } from "../core/process.ts";
-import { parseJson, readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
+import { readStored, refuseUnreadable, stringsOf, writeStored } from "../core/stored.ts";
 import { acpDriver, agentSetting } from "./acp.ts";
 import type { AgentDriver } from "./driver.ts";
 
-/** After Pi, Claude Code and Codex (the engine's own). */
-const RECOMMENDED = ["antigravity", "opencode"];
-
-interface DeclaredAgent {
-  spec: AgentSpec;
-  plugin: string;
-  folder: string;
-  iconFile?: string;
-}
-
-/** The agents of the plugin in `folder`, as its manifest lists them; none when it can't be read. */
-function agentsIn(plugin: string, folder: string): DeclaredAgent[] {
-  try {
-    // Checked as the manifest is: a plugin with a bad list adds none.
-    const parsed = parseJson(readFileSync(path.join(folder, MANIFEST), "utf8")) as { agents?: unknown; icon?: unknown };
-    const iconFile = typeof parsed.icon === "string" && parsed.icon.trim() ? parsed.icon.trim() : undefined;
-    return readAgents(parsed.agents).map((spec) => ({ spec, plugin, folder, ...(iconFile ? { iconFile } : {}) }));
-  } catch {
-    return [];
-  }
-}
-
-/** Every installed (including disabled) and shipped/market plugin name known in `home`. */
-export function knownPluginNames(home: string): Set<string> {
-  const names = new Set(Object.keys(installedState(home)));
-  const bundled = bundledFolder();
-  if (bundled) for (const name of readdirSync(bundled)) if (existsSync(path.join(bundled, name, MANIFEST))) names.add(name);
-  return names;
+/** Every installed (including disabled/studio) and shipped seed plugin name known in `home`. */
+export function knownPluginNames(home: string, snapshot?: PluginSnapshot): Set<string> {
+  return new Set((snapshot ?? readPluginSnapshot(home)).knownNames);
 }
 
 /**
- * The plugin folders to read, by name: bundled (not the market ones a checkout keeps beside them, which come only
- * once installed), then installed over them (excluding disabled plugins).
+ * The active, version-compatible plugin folders by name: materialized enabled plugins plus non-shadowed agent seeds.
  */
-export function pluginFolders(home: string): Map<string, string> {
+export function pluginFolders(home: string, snapshot?: PluginSnapshot): Map<string, string> {
+  const current = snapshot ?? readPluginSnapshot(home);
   const folders = new Map<string, string>();
-  const bundled = bundledFolder();
-  const excluded = bundled ? excludedFromBundle(bundled) : new Set<string>();
-  if (bundled) for (const name of readdirSync(bundled).sort()) if (!excluded.has(name) && existsSync(path.join(bundled, name, MANIFEST))) folders.set(name, path.join(bundled, name));
-  const map = installedState(home);
-  for (const [name, value] of Object.entries(map)) if (value?.disabled) folders.delete(name);
-  for (const name of installedPlugins(home)) folders.set(name, path.join(home, "plugins", name));
+  for (const record of current.installed.values()) {
+    if (record.enabled && record.compatible) folders.set(record.name, record.folder);
+  }
+  for (const plugin of current.activeWithAgentSeeds) {
+    if (!folders.has(plugin.name)) folders.set(plugin.name, plugin.folder);
+  }
   return folders;
 }
 
@@ -66,25 +41,26 @@ export function invalidatePluginAgents(home?: string): void {
 }
 
 /**
- * The ACP agents plugins declare, by id (the first plugin to declare an id has it). The same drivers come back while
- * the installed plugins are the same, so what they listed stays cached.
+ * The ACP agents plugins declare, by id (the first plugin to declare an id has it). Drivers stay cached while the
+ * inventory revision (or plugins.json stamp) is unchanged so listed models remain cached across calls.
  */
-export function pluginAgents(home: string): Record<string, AgentDriver> {
-  const list = path.join(home, "plugins.json");
-  let stamp = "";
-  if (existsSync(list)) {
-    const info = statSync(list);
-    stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
+export function pluginAgents(home: string, snapshot?: PluginSnapshot): Record<string, AgentDriver> {
+  let stamp: string;
+  if (snapshot) {
+    stamp = `rev:${snapshot.revision}`;
+  } else {
+    const list = path.join(home, "plugins.json");
+    stamp = "";
+    if (existsSync(list)) {
+      const info = statSync(list);
+      stamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}:${info.ino}`;
+    }
   }
   const known = cache.get(home);
   if (known?.stamp === stamp) return known.drivers;
+  const current = snapshot ?? readPluginSnapshot(home);
   const drivers: Record<string, AgentDriver> = {};
-  const found = [...pluginFolders(home).entries()]
-    .flatMap(([plugin, folder]) => agentsIn(plugin, folder))
-    .filter(({ spec }) => spec.driver === "acp");
-  // The ones OhMyGame suggests first, in that order (docs/decisions.md), then the rest as their plugins come.
-  const rank = (id: string) => (RECOMMENDED.includes(id) ? RECOMMENDED.indexOf(id) : RECOMMENDED.length);
-  for (const { spec, plugin, folder, iconFile } of found.sort((a, b) => rank(a.spec.id) - rank(b.spec.id))) {
+  for (const { spec, plugin, folder, iconFile } of current.agents) {
     if (!drivers[spec.id]) {
       drivers[spec.id] = acpDriver(spec, {
         plugin,

@@ -356,7 +356,14 @@ export function createEngineServer(options: ServerOptions): Server {
           : undefined;
         if (approval?.unchanged) return approval.unchanged;
         signal.throwIfAborted();
-        const result = await entry.run(input, { ...base, signal, progress, jobId, ...(approval?.approved ? { approved: approval.approved } : {}) });
+        const result = await entry.run(input, {
+          ...base,
+          signal,
+          progress,
+          jobId,
+          ...(approval?.approved ? { approved: approval.approved } : {}),
+          ...(approval?.reviewId ? { approvedReviewId: approval.reviewId } : {}),
+        });
         // Linked steps receive the files with the final job state. Keep live delivery for agents that omit the id.
         if (chat && !generation?.linked && result.files?.length) options.onChatFiles?.(chat, cwd, result.files);
         return result;
