@@ -16,6 +16,13 @@ import { type AgentDriver, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, chat
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
+/** Built-in ACP status/compaction commands that perform no substantive project work and must stay free of injected blocks. */
+const ACP_PURE_CONTROL_COMMANDS = new Set(["compact", "context", "usage"]);
+function isPureControlCommand(text: string): boolean {
+  const match = /^\/(\S+)(?:\s|$)/.exec(text.trim());
+  return Boolean(match && ACP_PURE_CONTROL_COMMANDS.has(match[1]!.toLowerCase()));
+}
+
 /** The ACP version this driver speaks. */
 const PROTOCOL_VERSION = 1;
 /** How long an `omg` command the agent runs may wait for a person's answer or a job. */
@@ -285,7 +292,9 @@ class AcpSession {
     this.#syncThought();
     this.#setModes(opened.modes);
     this.#setModels(opened.models);
-    if (!listing) this.#sink.session(this.#session!);
+    // Defer reporting a brand-new session until its first substantive prompt so a pure control turn (`/usage`)
+    // followed by process close or restart never resumes an uninstructed session and drops OhMyGame instructions.
+    if (!listing && !this.#fresh) this.#sink.session(this.#session!);
   }
 
   /** OhMyGame's MCP server, then the person's, as ACP passes them: values as the server's own variables or headers. */
@@ -517,8 +526,10 @@ class AcpSession {
         this.#planned = "";
         this.#planFile = undefined;
         this.#costBefore = this.#cost?.amount ?? 0;
-        const control = isSlashControlCommand(message.text);
-        const prompt = await this.#prompt(message, this.#planning && !ownPlan, control);
+        const raw = message.rawText ?? message.text;
+        const control = isSlashControlCommand(raw, this.#spec.id);
+        const pureControl = isPureControlCommand(raw);
+        const prompt = await this.#prompt(message, this.#planning && !ownPlan, control, pureControl);
         // Stopped while the agent was starting or taking the settings: the message never goes.
         if (this.#stopped) {
           this.#busy = false;
@@ -545,10 +556,11 @@ class AcpSession {
           }
           answer = await this.#request("session/prompt", { sessionId: this.#session, prompt }, 0);
         }
-        if (!control) {
+        if (!pureControl) {
+          if (this.#fresh && this.#session) this.#sink.session(this.#session);
           this.#fresh = false;
-          this.#resumeLost = false;
         }
+        if (!control) this.#resumeLost = false;
         this.#modelConfirmed = true;
         this.#busy = false;
         const reason = answer.stopReason;
@@ -632,14 +644,14 @@ class AcpSession {
     };
   }
 
-  async #prompt(message: UserMessage, planOnly: boolean, control = false): Promise<Message[]> {
+  async #prompt(message: UserMessage, planOnly: boolean, control = false, pureControl = false): Promise<Message[]> {
     const blocks: Message[] = [];
     const handoff = !control && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
-    const body = control || !planOnly ? message.text : withPlanNote(message.text, PLAN_ONLY);
+    const body = pureControl || !planOnly ? message.text : withPlanNote(message.text, PLAN_ONLY);
     blocks.push({ type: "text", text: body + attachedNote(message, this.#start.cwd) + handoff });
     // Put first-turn instructions after the user prompt block so ACP servers that parse leading `/<command>`
-    // prefixes (e.g. `agy` `/goal`) recognize slash commands on turn 1; skip on pure control commands (`/usage`, `/compact`).
-    if (this.#fresh && !control) blocks.push({ type: "text", text: `\n\n${this.#instructions()}` });
+    // prefixes (e.g. `agy` `/goal`) recognize slash commands on turn 1; skip on pure control commands (`/usage`, `/compact`, `/context`).
+    if (this.#fresh && !pureControl) blocks.push({ type: "text", text: `\n\n${this.#instructions()}` });
     const images = this.#capabilities.promptCapabilities?.image === true;
     if (images) {
       for (const file of message.images) {
