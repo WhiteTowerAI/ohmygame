@@ -319,7 +319,7 @@ async function turn(threadId: string, turnId: string, text: string, pictures: st
     process.stderr.write("boom: the fake ran out of luck\n");
     process.exit(3);
   }
-  if (text.includes("as a Skill")) {
+  if (text.includes(".agents/skills/<name>/")) {
     const folder = path.join(cwd, ".agents", "skills", "level-tips");
     mkdirSync(folder, { recursive: true });
     writeFileSync(path.join(folder, "SKILL.md"), "---\nname: level-tips\ndescription: How this game's levels get harder\n---\nAdd one meteor a wave.\n");

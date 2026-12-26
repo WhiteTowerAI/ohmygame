@@ -13,12 +13,12 @@ import os from "node:os";
 import path from "node:path";
 import { readSkill, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatHelperMeta, type ChatHelperStep, type ChatModel, type ChatPermissionMode, type ChatStep, type ChatUsage } from "@omg/protocol";
-import { type AgentDriver, type AgentLimit, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, agentQuestions, chatApprovalInstructions, diagnosticTail, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, CHAT_INTRO, COMPACTION_STEP, COMPACTION_TITLE, agentQuestions, chatApprovalInstructions, diagnosticTail, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, imageType, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, versionedSubdirs, withInstructions } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
 /** Told to Claude Code on top of its own prompt. Agents read English. */
-const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the \`omg\` command for OhMyGame (generating images and sounds, playtesting with \`omg play\`; see \`omg help\`). ${chatApprovalInstructions("cli")} Each \`omg\` command run on its own (no \`cd\`, \`&&\`, \`;\`, pipes or loops around it) runs without the person approving it; every other shell command waits for their approval, so edit files with your edit tools rather than sed or scripts, and use \`omg\` for pictures: \`omg gen image\` (several at once: run each with \`--wait 0\`, then \`omg job wait <id> <id>…\`).`;
+const INSTRUCTIONS = `${CHAT_INTRO} Use the \`omg\` CLI for OhMyGame (media generation, playtesting with \`omg play\`; see \`omg help\`). ${chatApprovalInstructions("cli")} Run each \`omg\` command on its own (no \`cd\`, \`&&\`, \`;\`, pipes, or loops) so OhMyGame can approve it directly; prefer your file-editing tools over shell scripts.`;
 /** How long `omg` waits before it hands back a job id: under the two minutes Claude Code gives a command,
  * so a generation answers in one command rather than a round of `omg job wait`. */
 const COMMAND_WAIT_S = 110;
@@ -554,7 +554,7 @@ export function claudeDriver(options: ClaudeOptions = {}): AgentDriver {
 
 /** Claude Code's tool that proposes a plan and leaves plan mode: the chat shows the plan, the person carries it out. */
 const PLAN_TOOL = "ExitPlanMode";
-const PLAN_SHOWN = "The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.";
+const PLAN_SHOWN = "The plan is visible in chat. Stop here and wait for the person's response.";
 
 /** Claude Code's tool for questions with choices, answered from the chat's card. */
 const QUESTION_TOOL = "AskUserQuestion";

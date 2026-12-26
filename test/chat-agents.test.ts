@@ -48,7 +48,7 @@ const AGENTS = [
     allowedAgain: "agent:Allowed always.",
     denied: /Claude Code: Denied: The person said no\.$/,
     // Plan mode: its permission mode for the turn; ExitPlanMode's call is the plan, and refused.
-    planned: "Claude Code: Told: The person can see your plan in the chat. Stop here and wait: they will ask you to carry it out, or to change it, in their next message.",
+    planned: "Claude Code: Told: The plan is visible in chat. Stop here and wait for the person's response.",
     working: "auto",
     // Effort: every model's levels as Claude Code lists them; with none set it thinks at its own (no --effort).
     efforts: ["low", "medium", "high", "xhigh", "max"],
@@ -393,7 +393,7 @@ describe.each(AGENTS)("$title", (agent) => {
     if (agent.name !== "codex") return;
     // Codex's own: a review of what was asked, else the code (no Git here); a compaction in a turn of its own; /init a request.
     expect(texts((await send("/review the jump")).items).at(-1)).toBe('agent:Reviewed "the jump": no bugs found.');
-    expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the game's code/);
+    expect(texts((await send("/review")).items).at(-1)).toMatch(/^agent:Reviewed "Review the project's code/);
     const compacted = await send("/compact");
     expect(texts(compacted.items)).toEqual(["user:/compact", "tool:Summarized the conversation to free up context"]);
     expect(compacted.items.at(-1)).toMatchObject({ kind: "tool", step: { action: "other", name: "context_compaction" } });
@@ -402,7 +402,7 @@ describe.each(AGENTS)("$title", (agent) => {
     const init = await sendAndAsk("/init");
     await client.run("chat_answer", { question: init.question.id, answer: "no" });
     await init.finish();
-    expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Write AGENTS.md in the project folder');
+    expect(readFileSync(process.env.FAKE_CODEX_TRACE!, "utf8")).toContain('"text":"Create or update AGENTS.md in the project folder');
 
     // `/goal`: native `thread/goal/*` lifecycle (status, multi-turn completion, blocked, stop-to-pause, resume, clear).
     expect(texts((await send("/goal")).items)).toEqual(["user:/goal", "agent:No goal is set on this chat. Use `/goal <objective>` to start one."]);
@@ -1571,7 +1571,7 @@ describe("Pi", () => {
     rmSync(path.join(piFolder(path.join(temp, "home")), "sessions"), { recursive: true, force: true });
     await client.run("chat_send", { text: "recovered branch", chat: orphaned.chat.id });
     expect(users().at(-1)).toContain("recovered branch");
-    expect(users().at(-1)).toContain("earlier agent session could not be resumed");
+    expect(users().at(-1)).toContain("previous agent session could not be resumed");
     expect(users().at(-1)).toContain("changed");
   });
 
@@ -2349,7 +2349,7 @@ describe("ACP agent", () => {
     const items = ((await client.run("chat_show", {})).data as { items: ChatItem[] }).items;
     const edit = items.find((item) => item.kind === "user" && item.text === "edit the notes")!;
     expect(texts(((await client.run("chat_edit", { item: edit.id, text: "edit the notes again", conflicts: "overwrite" })).data as Turn).items).at(-1)).toBe("changes:");
-    expect(prompts().at(-1)).toContain("This chat went back to an earlier point");
+    expect(prompts().at(-1)).toContain("This chat resumed from an earlier point");
     expect(prompts().at(-1)).toContain("Person: told?\n\nYou: Told.");
     await client.run("chat_send", { chat: first.id, agent: "fake", text: "told?" });
     expect(prompts().at(-1)).toContain("Another agent had this chat until now");

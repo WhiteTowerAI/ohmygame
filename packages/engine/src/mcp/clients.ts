@@ -169,7 +169,7 @@ export function mcpClientEntries(clients: McpClients, home: string): Entry[] {
       agents: false,
       summary: "How outside agents connect to OhMyGame over MCP, and which have",
       description:
-        "OhMyGame's MCP server (`omg mcp`) lets agents outside OhMyGame, such as Claude Code and Codex in a terminal, use its tools. `omg setup claude` or `omg setup codex` connects one; any other MCP client runs the command and arguments given here, and can copy the Skill folder. Lists the clients that have called, newest first. `mcp.server` off refuses them.",
+        "OhMyGame's MCP server (`omg mcp`) lets external agents such as Codex or Claude Code use its tools. `omg setup codex` installs the Skill and registers MCP; `omg setup claude` installs the Skill for CLI use. Other MCP clients run the command and arguments given here and can copy the Skill folder. Lists clients that have called, newest first. `mcp.server` off refuses MCP connections.",
       risk: "read",
       scope: "global",
       input: Type.Object({}),

@@ -46,11 +46,11 @@ export const STARTS: Record<string, { summary: string; template?: string; notes?
   web: { summary: "a small playable web game to replace", template: DEFAULT_TEMPLATE },
   general: {
     summary: "a game whose engine isn't chosen yet",
-    notes: "This game's engine isn't chosen yet. Before building it, suggest an engine or framework that suits what the person wants, and say why; a web game plays in OhMyGame's preview and shares as a link, so it is the easiest. Start once they agree.",
+    notes: "This project starts without a chosen engine. Follow the person's engine or platform preference; if the choice is still open, suggest a fitting option and explain the trade-offs (web games run in OhMyGame's preview and share as a link). Start once the choice is clear or delegated.",
   },
   assets: {
     summary: "assets made on the canvas, without a game",
-    notes: "This project is for assets, not a game: images, sprites, video, audio and 3D models, made with `omg gen` and kept on the canvas (`omg canvas`). Don't make a game here unless the person asks for one.",
+    notes: "This project is an asset workspace (images, sprites, video, audio, and 3D models) using OhMyGame's generation and canvas tools. Don't build a game here unless asked.",
   },
   plugin: {
     summary: "an OhMyGame plugin to make, in plugin/",
@@ -494,7 +494,10 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
             if (made) await writeFile(path.join(root, PROJECT_FILE), PROJECT_FILE_TEXT);
             const playable = copied.includes("index.html") || copied.includes("package.json") || !made;
             await remember(await realpath(root), true);
-            const notes = [`Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`, ...(playable ? [] : ["It has no index.html at the top, so there is nothing to play yet."]), next];
+            const notes = [
+              `Made ${shown} from ${path.basename(source)}: ${copied.length} file${copied.length === 1 ? "" : "s"}${made ? `, and ${PROJECT_FILE}` : ""}.`,
+              ...(playable ? [next] : ["It has no index.html at the top, so there is nothing to play yet.", `Next: cd ${shellPath(shown)}`]),
+            ];
             return { text: notes.join("\n"), data: { root: await realpath(root), from: source, files: copied.length } };
           }
           if (example) {

@@ -27,7 +27,7 @@ import { Button, CategoryMark, Disclosure, FLOATING_OVERLAY_SELECTOR, IconButton
 import { boardName } from "./canvas-boards.tsx";
 import { type ChatState } from "./chat.tsx";
 import { type OpenFile } from "./project.tsx";
-import { focusLabel, CARRY_OUT_PLAN, renderMentions } from "./chat-composer.tsx";
+import { focusLabel, renderMentions } from "./chat-composer.tsx";
 
 /** The chat's turns; what a chat went back from is left out, shown folded where it went back (`rewound`). */
 export function chatTurns(items: ChatItem[], folded: Set<string>): ChatTurn[] {
@@ -293,7 +293,7 @@ export function Thread({
     branch: state.branch,
     carryOutPlan: () => {
       state.setPlanning(false);
-      void state.send(CARRY_OUT_PLAN).catch(() => {});
+      void state.send(t("chat.carryOutPlanPrompt")).catch(() => {});
     },
     scheduleLimit: () => void state.schedule("limit").catch(state.fail),
     compact: () => void state.send("/compact").catch(() => {}),

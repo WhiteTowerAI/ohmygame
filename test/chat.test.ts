@@ -158,7 +158,7 @@ describe("chats", () => {
     writeFileSync(path.join(project, ".ohmygame/canvas/boards/b1.json"), JSON.stringify({ version: 2, viewport: { width: 1280, height: 720 }, nodes: [{ id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} }, { id: "note", type: "text", position: { x: 0, y: 0 }, data: {} }], edges: [] }));
     const turn = await send("make it bigger", { board: "b1", nodes: ["hero", "gone"] });
     expect(turn.items[0]).toMatchObject({ kind: "user", text: "make it bigger", canvas: { name: "Levels", selected: 1 } });
-    expect(texts(turn.items)[1]).toBe('agent:You said: make it bigger\n\n(The person has canvas board "Levels" (b1) open, with this node selected: hero "Hero" (image). The selection shows what the message is about; it doesn\'t limit the work. canvas_read (`omg canvas read --board b1`) reads it; pass `--board b1` on canvas reads, edits, imports and generations targeting this board.)');
+    expect(texts(turn.items)[1]).toBe('agent:You said: make it bigger\n\n(The person has canvas board "Levels" (b1) open, with this node selected: hero "Hero" (image). Focus on the selected node and change related nodes only as needed. Run `omg canvas read --board b1` to inspect it, and pass `--board b1` on canvas reads, edits, imports, and generations targeting this board.)');
     // A board removed meanwhile: the message goes without it.
     const gone = await send("and now?", { board: "nope" });
     expect(gone.items[0]).not.toHaveProperty("canvas");
@@ -169,7 +169,7 @@ describe("chats", () => {
     writeFileSync(path.join(project, "docs/gdd.md"), "# Meteor Run\n\nDodge the rocks.");
     writeFileSync(path.join(project, "docs/notes.md"), "Faster rocks.");
     writeFileSync(path.join(project, "ohmygame.json"), JSON.stringify({ design: "docs/gdd.md" }));
-    const told = '\n\n(The game\'s main design document is "docs/gdd.md" (read it directly). Follow it where the work touches the game\'s design.)';
+    const told = '\n\n(The project\'s main design document is "docs/gdd.md" (read it directly when relevant). Use it as design context; the person\'s current request takes priority.)';
     expect(texts((await send("one")).items)[1]).toBe(`agent:You said: one${told}`);
     expect(texts((await send("two")).items)[1]).toBe("agent:You said: two");
     writeFileSync(path.join(project, "docs/gdd.md"), "# Meteor Run\n\nDodge the rocks. Grab the stars.");
@@ -177,7 +177,7 @@ describe("chats", () => {
     // A document sent with the message: a copy as it was, and the chat names it.
     const sent = await send("tighten these", { document: "docs/notes.md" });
     expect(sent.items[0]).toMatchObject({ document: "notes" });
-    expect(texts(sent.items)[1]).toContain('(The person sent the document "docs/notes.md" with this message; here it is as it was when sent.');
+    expect(texts(sent.items)[1]).toContain('(The person attached the document "docs/notes.md" as a reference snapshot.');
     expect(texts(sent.items)[1]).toMatch(/\n\nFaster rocks\.\)$/);
     await expect(send("and this", { document: "docs/nope.md" })).rejects.toThrow("There is no document docs/nope.md.");
     // Saving the selected pictures' style as a Skill.
@@ -205,7 +205,7 @@ describe("chats", () => {
     const t1 = await send("first", { board: "b1", nodes: ["hero"] });
     expect(t1.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
     expect(texts(t1.items)[1]).toContain('The person has canvas board "Levels" (b1) open');
-    expect(texts(t1.items)[1]).toContain("canvas_read");
+    expect(texts(t1.items)[1]).toContain("omg canvas read --board b1");
 
     // Turn 2: identical board + selection + revision -> omits redundant prompt injection while keeping UI badge.
     const t2 = await send("second", { board: "b1", nodes: ["hero"] });
@@ -217,16 +217,16 @@ describe("chats", () => {
     expect(t3.items[0]).toMatchObject({ kind: "user", canvas: { name: "Levels", selected: 1 } });
     expect(texts(t3.items)[1]).toContain('note "Note" (text)');
     expect(texts(t3.items)[1]).toContain("board itself is unchanged");
-    expect(texts(t3.items)[1]).not.toContain("canvas_read");
+    expect(texts(t3.items)[1]).not.toContain("omg canvas read");
 
-    // Turn 4: board content changes -> re-injects with changed notice and canvas_read.
+    // Turn 4: board content changes -> re-injects with changed notice and canvas read hint.
     writeB1([
       { id: "hero", type: "image", title: "Hero", position: { x: 0, y: 0 }, data: {} },
       { id: "note", type: "text", title: "Note", position: { x: 0, y: 0 }, data: { text: "v2" } },
     ]);
     const t4 = await send("fourth", { board: "b1", nodes: ["note"] });
     expect(texts(t4.items)[1]).toContain("The board changed since you were last told");
-    expect(texts(t4.items)[1]).toContain("canvas_read (`omg canvas read --board b1`)");
+    expect(texts(t4.items)[1]).toContain("`omg canvas read --board b1`");
 
     // Turn 5: same revised board again -> skipped again.
     const t5 = await send("fifth", { board: "b1", nodes: ["note"] });
@@ -259,7 +259,7 @@ describe("chats", () => {
     const turn = await send("make this bigger", { elements: [start, { tag: "canvas", selector: "canvas", box: { x: 0, y: 0, width: 800, height: 600 }, page: "/level.html" }] });
     expect(turn.items[0]).toMatchObject({ kind: "user", text: "make this bigger", elements: ['<button> "Start"', "<canvas>"] });
     expect(texts(turn.items)[1]).toBe(
-      'agent:You said: make this bigger\n\n(The person picked these elements in the game preview:\n- <button> "Start" on page /; CSS path: #menu > button.start; box in page pixels: x 10, y 20, 120×33\n- <canvas> on page /level.html; CSS path: canvas; box in page pixels: x 0, y 0, 800×600\nFind them in the project\'s source from the text, classes and structure; elements a script creates have no markup of their own.)',
+      'agent:You said: make this bigger\n\n(The person picked these elements in the game preview:\n- <button> "Start" on page /; CSS path: #menu > button.start; viewport box: x 10, y 20, 120×33\n- <canvas> on page /level.html; CSS path: canvas; viewport box: x 0, y 0, 800×600\nLocate them in the project\'s source from the text, classes, and structure; trace script-created elements to the component, template, or script that creates them.)',
     );
     expect((await client.run("chat_show")).text).toContain(']: make this bigger [picked in the game: <button> "Start", <canvas>]');
     // What a page can't have made: a tag that isn't one.
@@ -1040,7 +1040,7 @@ describe("chats", () => {
     // The next normal message still gets the design doc note because /compact and /review didn't consume designTold.
     const normal = await send("make the jump snappy", { board: "b1", nodes: ["n1"] });
     const reply = texts(normal.items).at(-1)!;
-    expect(reply).toContain('The game\'s main design document is "docs/design.md"');
+    expect(reply).toContain('The project\'s main design document is "docs/design.md"');
     expect(reply).toContain('The person has canvas board "Levels"');
   });
 
@@ -1376,7 +1376,7 @@ describe("chats", () => {
     const recovered = await send("retry after branch", { chat: branched.id });
     expect(forksSeen.at(-1)).toBeNull();
     expect(sent.at(-1)).toContain("retry after branch");
-    expect(sent.at(-1)).toContain("earlier agent session could not be resumed");
+    expect(sent.at(-1)).toContain("previous agent session could not be resumed");
     expect(texts(recovered.items).at(-1)).toContain("Reply(alpha): retry after branch");
 
     // Once a resumed/forked session has succeeded, a later unrelated error matching `invalid session` must NOT wipe chat.meta.session.

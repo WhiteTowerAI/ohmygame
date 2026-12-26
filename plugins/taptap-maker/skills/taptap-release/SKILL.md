@@ -1,12 +1,16 @@
 ---
 name: taptap-release
-description: Prepare and submit a connected TapTap Maker game's TapTap store page with taptap-cli: icon, banners, screenshots, listing text, agreements, Spark version, precheck, review and release time. Use when asked to release a Maker game on TapTap.
+description: Prepare a connected TapTap Maker game's TapTap store listing (icon, banners, screenshots, copy, qualifications, Spark version, precheck) and guide review submission with taptap-cli.
+metadata:
+  ohmygame-title: TapTap Store Release
+  ohmygame-title-zh-CN: TapTap 商店上架
+  ohmygame-description-zh-CN: 为已关联的 TapTap Maker 游戏准备商店素材与资料、核对 Spark 版本并配合 taptap-cli 完成提审前检查。
 ---
 
 # TapTap release
 
-Maker builds Spark packages; `taptap-cli` (`@taptap/cli`) manages the TapTap store page and the review.
+TapTap Maker builds Spark packages; `taptap-cli` (`@taptap/cli`) manages the TapTap store page and review workflow (note: `taptap-cli` runs outside OhMyGame's plugin catalog, so ask before installing or running networked commands).
 
-- **CLI and its Skills:** check `taptap-cli version` and `taptap-cli auth status` (ask before installing it; sign in with `taptap-cli auth login --no-wait --json` and give the person the address, never asking for credentials). Read `taptap-cli skills list`, then `taptap-cli skills read <name>`, `--help` and `taptap-cli schema` for the current field rules.
-- **Maker:** find the app that holds this project's Maker packages (duplicate empty drafts can only be deleted in the web console) and bind the Spark version. If there is none, make one with `omg taptap-maker publish generate_test_qrcode` only when the person agrees, check it in the CLI's package list, and `git pull` any commit Maker added before changing files. Use real captures of the game for screenshots and video; keep watermarks and forbidden text out of generated icons and banners; give uploads ASCII file names (others fail with HTTP 500 `ambiguous_outcome`; read the state back before retrying).
-- **Ask first:** show every change before making it. Sign agreements, fill in qualifications (including the AI disclosure), bind versions, pass `--yes` or submit for review only when the person says so, after the CLI's precheck and with any release time set.
+- **Environment & auth**: check `taptap-cli version` and `taptap-cli auth status`. If signed out, run device login (`taptap-cli auth login --no-wait --json` and complete with `--device-code`), share only the login URL/user code with the person, and never print or ask for credentials. Read only the relevant `taptap-cli skills read <name>`, `--help`, or `taptap-cli schema` for current field rules.
+- **Package & assets**: identify the TapTap app holding this project's Spark builds and verify the target Spark version before editing store fields. If Maker added a follow-up commit after a build, sync with `omg taptap-maker sync` (not raw `git pull`). Use real game captures for screenshots/video, keep watermarks and prohibited text out of store art, and read back remote state before retrying any ambiguous upload.
+- **Explicit approval**: present proposed store changes together before mutating. Treat legal agreements, qualifications (including AI disclosure), version binding, `--yes` writes, release scheduling, and review submission as separate explicitly authorized actions—only submit after precheck passes and the person explicitly approves.

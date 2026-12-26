@@ -22,7 +22,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 export const MAX_PICTURE_BYTES = 32 * 1024 * 1024;
 const PROFILE = "ohmygame-image";
 const INSTRUCTIONS =
-  "Generate exactly one image using your built-in image generation tool. Use the supplied reference images in their given order if present. Do not ask questions, run commands, edit files, use external tools or delegate. Do not substitute SVG, code, text or an API script for a generated image. If image generation is unavailable, report that failure.";
+  "Generate exactly one image with your built-in image generation tool, using supplied reference images in order if present. Do not ask questions, run commands, edit files, use external tools, or delegate. Return a generated image or report failure; never substitute SVG, code, text, or a script.";
 /** Codex features that give a thread tools or run the person's own code; Codex ignores names it doesn't know. */
 const TOOL_FEATURES = [
   "shell_tool", "unified_exec", "shell_snapshot", "multi_agent", "code_mode", "code_mode_host", "plugins", "apps", "remote_plugin", "browser_use",
@@ -269,7 +269,7 @@ export function codexImageEntry(options: CodexImageOptions = {}): Entry {
     name: "codex_image",
     command: ["codex", "image"],
     summary: "Make a picture with your Codex CLI, on the Codex plan you already have",
-    description: "Runs Codex's built-in image generation in a sealed thread: it can't run commands or read the project, only see the pictures given as --images. No cost beyond your Codex plan's usage. Saves a PNG in the project's .ohmygame/media/codex/.",
+    description: "Runs Codex's built-in image generation in a sealed thread: it can't run commands or read the project, only see the pictures given as --images. No cost beyond your Codex plan's usage. Saves the generated image in the project's .ohmygame/media/codex/.",
     risk: "paid",
     scope: "project",
     provides: "image",

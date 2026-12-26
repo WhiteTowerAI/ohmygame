@@ -18,7 +18,7 @@ import path from "node:path";
 import { PROJECT_SKILLS, sameSkillFolder, stageSkills } from "../skills/library.ts";
 import { DEFAULT_CHAT_PERMISSION, type ChatCommand, type ChatErrorDiagnostics, type ChatHelperMeta, type ChatHelperProgress, type ChatHelperStep, type ChatModel, type ChatModelSpeed, type ChatPermissionMode, type ChatQuestion, type ChatStep, type ChatUsage } from "@omg/protocol";
 import { formatTokens, oneLine } from "./describe.ts";
-import { type AgentDriver, type AgentLimit, AgentProcess, agentQuestions, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
+import { type AgentDriver, type AgentLimit, AgentProcess, CHAT_INTRO, agentQuestions, chatApprovalInstructions, COMPACTION_STEP, COMPACTION_TITLE, mcpStep, shellStep, type DriverSink, findProgram, homeDir, type StartOptions, type UserMessage, attachedNote, effortsOf, type AgentInstall, couldNotRun, isFound, programOutput, programVersion, runOnce, todoList, withInstructions } from "./driver.ts";
 import { commandPermissionKey, pathPermissionKey } from "./permissions.ts";
 import { relativePath, shownPath } from "../core/relative.ts";
 import { readCodexPicture, saveCodexPicture } from "../generate/codex-image.ts";
@@ -41,7 +41,7 @@ function codexPermission(mode: ChatPermissionMode): { approvalPolicy: "untrusted
 }
 
 /** Told to Codex on top of its own instructions. Agents read English. */
-const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`); the \`omg\` command can't reach OhMyGame from your sandbox. For external websites and visual references, use your native browsing capabilities when available or a configured browser MCP server; use native web search or \`web_search\` for public research. Make images with its \`gen_image\` (it can use Codex Image), not with your imagegen skill: there is no need to read that skill. ${chatApprovalInstructions("mcp")}`;
+const INSTRUCTIONS = `${CHAT_INTRO} Use the ohmygame MCP tools for OhMyGame (media generation, playtesting with \`play\`, public web research with \`search\`; use MCP rather than shell \`omg\`). Use \`gen_image\` for project images (it can use Codex Image) instead of your built-in imagegen skill. ${chatApprovalInstructions("mcp")}`;
 
 export interface CodexOptions {
   /** The program and its first arguments; by default `codex` found as `codexPath()` does. */
@@ -381,7 +381,7 @@ const CODEX_GOAL_COMMAND: ChatCommand = {
 };
 
 const INIT_PROMPT =
-  "Write AGENTS.md in the project folder: short notes for coding agents working on this game. Say what the game is, how its code is laid out, how to run and check it (`omg play` playtests it), and the conventions to keep. Keep it under 60 lines. If AGENTS.md is there already, improve it instead.";
+  "Create or update AGENTS.md in the project folder: short notes for coding agents working on this project (what it is, code layout, how to run and verify it, and key conventions). Preserve existing project-specific notes and keep it under 60 lines.";
 
 /** Codex's `/` commands: its own that work here, then its Skills (one named as a built-in is left out). */
 function listCommands(program: string, first: string[], start: Omit<StartOptions, "resume" | "model">): Promise<ChatCommand[]> {
@@ -1130,7 +1130,7 @@ class CodexSession {
     this.#base = this.#total;
     this.#turn = undefined;
     this.#turnWaitMode = name === "review" ? "named" : "unnamed";
-    const target = argument ? { type: "custom", instructions: argument } : existsSync(path.join(this.#cwd, ".git")) ? { type: "uncommittedChanges" } : { type: "custom", instructions: "Review the game's code for bugs and risky spots; say what to fix first." };
+    const target = argument ? { type: "custom", instructions: argument } : existsSync(path.join(this.#cwd, ".git")) ? { type: "uncommittedChanges" } : { type: "custom", instructions: "Review the project's code for bugs and regressions; list what to fix first." };
     const started = name === "review"
       ? await this.#request("review/start", { threadId, target, delivery: "inline" }, (reply) => this.#bindTurn(seq, reply.turn?.id))
       : await this.#request("thread/compact/start", { threadId });

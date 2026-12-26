@@ -146,10 +146,10 @@ export const fakeDriver: AgentDriver = {
         }
         return sink.ended(stopped ? { stopped: true } : {});
       }
-      if (text.includes("Save what this chat worked out as a Skill (in a new chat")) {
+      if (text.includes("Create or update a reusable project Skill under .agents/skills/<name>/")) {
         mkdirSync(path.join(options.cwd, ".agents/skills/level-tips"), { recursive: true });
         writeFileSync(path.join(options.cwd, ".agents/skills/level-tips/SKILL.md"), "---\nname: level-tips\ndescription: How this game's levels get harder\n---\n\nEach level adds one enemy.\n");
-        sink.text(id, text.includes("This Skill is the art style of the pictures selected") ? "Saved the style as level-tips." : "Saved it as level-tips.");
+        sink.text(id, text.includes("This Skill captures the art style of the pictures selected") ? "Saved the style as level-tips." : "Saved it as level-tips.");
         return sink.ended({});
       }
       const write = /\bwrite (\S+) (.+)$/.exec(text.split("\n")[0] ?? "");
@@ -171,7 +171,7 @@ export const fakeDriver: AgentDriver = {
       }
       if (text.includes("neterr")) return sink.ended({ error: "Connection reset by peer (502)." });
       if (text.includes("recall")) {
-        sink.text(id, `I remember: ${history.map((each) => each.text.split("\n")[0]).join(" | ")}${text.includes("This chat went back") ? " (told what was said)" : ""}`);
+        sink.text(id, `I remember: ${history.map((each) => each.text.split("\n")[0]).join(" | ")}${text.includes("This chat resumed from an earlier point") ? " (told what was said)" : ""}`);
         return sink.ended({});
       }
       if (text.includes("your instructions")) {

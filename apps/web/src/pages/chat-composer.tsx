@@ -321,7 +321,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   const submit = async (event?: FormEvent, options?: { now?: boolean }) => {
     event?.preventDefault();
     // Asking for a Skill needs no words of its own; what's written adds to it.
-    const message = text.trim() || (savingSkill === "style" ? SAVE_STYLE_TEXT : savingSkill && savingSkill !== "make" ? SAVE_SKILL_TEXT : "");
+    const message = text.trim() || (savingSkill === "style" ? t("chat.saveStylePrompt") : savingSkill && savingSkill !== "make" ? t("chat.saveSkillPrompt") : "");
     // While the agent works the message waits in the chat's queue, above the box (or goes now with ⌥/Alt+Enter).
     if (!message || sending || blocked) return;
     const isComposerFocus = (el: Element | null) =>
@@ -387,7 +387,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     if (savingSkill === "style" && !carried?.nodes.length) return setNotice(t("chat.stylePictures"));
     // `/save-skill [notes]`: works even if typed directly after dismissing the / menu.
     const saveSkillCommand = !savingSkill && !planCommand ? /^\/save-skill(?:\s+([\s\S]*))?$/i.exec(message) : null;
-    const outgoing = planCommand ? planCommand[1]!.trim() : saveSkillCommand ? saveSkillCommand[1]?.trim() || SAVE_SKILL_TEXT : message;
+    const outgoing = planCommand ? planCommand[1]!.trim() : saveSkillCommand ? saveSkillCommand[1]?.trim() || t("chat.saveSkillPrompt") : message;
     const sendPlan = state.planning || Boolean(planCommand);
     const submittedPictures = new Set(pictures.map((picture) => picture.id));
     const submittedAttached = new Set(attached.map((each) => each.id));
@@ -899,14 +899,7 @@ function ModeSelector({ state }: { state: ChatState }) {
  * The `/` menu, as OhMyGame's: while the message is `/` and one word, the agent's commands that hold the word, those
  * starting with it first. Picking one writes `/<name> ` to go on writing; the agent runs it when the message goes.
  */
-/** What the person's message says when they carry out a plan from its card; it goes to the agent, so in English. */
-export const CARRY_OUT_PLAN = "Go ahead with the plan.";
-
-/** What the person's message says when they ask for a Skill and write nothing more; it goes to the agent, so in English. */
-const SAVE_SKILL_TEXT = "Save this as a Skill.";
 const SKILL_LABELS = { skill: "chat.saveSkill", style: "chat.saveStyleSkill", make: "chat.makeSkill" } as const;
-
-const SAVE_STYLE_TEXT = "Save this style as a Skill.";
 
 /** OhMyGame's own entries in the / menu: Save as Skill, Send later, plan mode. */
 type MenuCommand = ChatCommand & { builtin?: "skill" | "later" | "plan" };

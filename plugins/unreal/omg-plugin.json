@@ -8,7 +8,7 @@
     "zh-CN": "自动匹配 .uproject 对应的虚幻引擎版本，支持无窗口构建蓝图与 C++ 并返回完整报错、启动 Unreal Editor，以及将编程智能体连接到编辑器的 MCP 服务器进行实时场景检查与编辑。"
   },
   "homepage": "https://www.unrealengine.com",
-  "try": [{"en": "Build this Unreal project without opening the Editor and tell me what fails.", "zh-CN": "不开编辑器构建这个虚幻项目，告诉我哪里出错。"}],
+  "try": [{"en": "Build this Unreal project's Editor C++ target and check its Blueprints without opening the Editor.", "zh-CN": "不开编辑器构建这个虚幻项目的 Editor C++ 目标，并检查蓝图报错。"}],
   "icon": "assets/icon.svg",
   "categories": ["engine"],
   "programs": {

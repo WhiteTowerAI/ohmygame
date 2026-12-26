@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { DEFAULT_CHAT_PERMISSION, type ChatAnswer, type ChatCommand, type ChatModel, type ChatPermissionMode, type ChatQuestion, type ChatQuestionAnswers, type ChatStep, type ChatUsage } from "@omg/protocol";
 import type { AgentSpec } from "../plugins/manifest.ts";
 import { readSkill, stageSkills } from "../skills/library.ts";
-import { type AgentDriver, AgentProcess, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions, withPlanNote } from "./driver.ts";
+import { type AgentDriver, AgentProcess, CHAT_INTRO, PLAN_ONLY_NOTE, COMPACTION_STEP, COMPACTION_TITLE, chatApprovalInstructions, couldNotRun, type DriverSink, mcpStep, shellStep, type StartOptions, type UserMessage, attachedNote, effortsOf, findProgram, imageType, isFound, isSlashControlCommand, programVersion, todoList, withInstructions, withPlanNote } from "./driver.ts";
 import { commandPermissionKey, isOhMyGameMcpTool, mcpPermissionKey, parseMcpTool, pathPermissionKey } from "./permissions.ts";
 import { isWithinPath, relativePath } from "../core/relative.ts";
 
@@ -52,12 +52,10 @@ function isRecoverableSessionError(cause: unknown): boolean {
   return !/(?:didn't answer |quit \(|stopped\.|closed output|input is closed)/i.test(message);
 }
 
-/** Said before a message in plan mode to an agent that has no plan mode of its own. */
-const PLAN_ONLY = "[Plan mode: read what you need, change nothing and run nothing that changes anything; reply with a plan for the person to approve.]\n\n";
 /** Tool kinds a plan-mode turn refuses. */
 const CHANGES = new Set(["edit", "delete", "move", "execute"]);
 
-const INSTRUCTIONS = `You are in a chat inside OhMyGame, working on the game in the current folder. The person reads your replies in a chat panel, maybe on a phone: keep them short. Use the ohmygame MCP tools for OhMyGame (generating images and sounds, playtesting with \`play\`, and \`web_search\` for public web research). For interactive websites, use your native browser capabilities or a configured browser MCP server when available. ${chatApprovalInstructions("mcp")}`;
+const INSTRUCTIONS = `${CHAT_INTRO} Use the ohmygame MCP tools for OhMyGame (media generation, playtesting with \`play\`, and public web research with \`search\`). ${chatApprovalInstructions("mcp")}`;
 
 /** The variable that says where an agent's program is, as OMG_CLAUDE does for Claude Code: OMG_OPENCODE for "opencode". */
 export const agentSetting = (id: string) => `OMG_${id.toUpperCase().replaceAll("-", "_")}`;
@@ -647,7 +645,7 @@ class AcpSession {
   async #prompt(message: UserMessage, planOnly: boolean, control = false, pureControl = false): Promise<Message[]> {
     const blocks: Message[] = [];
     const handoff = !control && this.#resumeLost ? (this.#start.fallbackHandoff?.() ?? "") : "";
-    const body = pureControl || !planOnly ? message.text : withPlanNote(message.text, PLAN_ONLY);
+    const body = pureControl || !planOnly ? message.text : withPlanNote(message.text, PLAN_ONLY_NOTE);
     blocks.push({ type: "text", text: body + attachedNote(message, this.#start.cwd) + handoff });
     // Put first-turn instructions after the user prompt block so ACP servers that parse leading `/<command>`
     // prefixes (e.g. `agy` `/goal`) recognize slash commands on turn 1; skip on pure control commands (`/usage`, `/compact`, `/context`).
