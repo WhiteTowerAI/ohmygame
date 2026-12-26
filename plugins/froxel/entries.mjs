@@ -58,7 +58,46 @@ function asset(name, summary, tool, ext) {
   };
 }
 
+// Generate drafts outside the game. Only an explicit save writes a project file.
+function studio(save) {
+  return {
+    name: save ? "save" : "draft", agents: false, scope: "project", risk: save ? "write" : "read",
+    summary: save ? "Add a configured model to the project." : "Preview a library model in the panel.",
+    input: schema({
+      model: { type: "string", minLength: 1 },
+      params: { type: "object", additionalProperties: { type: ["number", "boolean"] } },
+      format: { type: "string", enum: save ? ["vox", "png", "glb"] : ["thumb", "glb"] },
+    }),
+    async run({ model, params, format }, host) {
+      await mkdir(host.data, { recursive: true });
+      const dir = await mkdtemp(join(host.data, "job-"));
+      try {
+        const run = async (...args) => {
+          const result = await host.run("froxel", ["run", ...args], { progress: false });
+          if (result.exitCode !== 0) throw new Error(result.stderr || "Froxel failed");
+        };
+        const vox = join(dir, "model.vox");
+        await run("insert_library", "--json", JSON.stringify({ name: model, params: Object.keys(params).length ? params : undefined }), "--out", vox);
+        const ext = format === "thumb" ? "png" : format;
+        const output = join(dir, "model." + ext);
+        if (ext !== "vox") {
+          const options = format === "thumb" ? ["--json", '{"width":128,"height":128}'] : [];
+          await run(ext === "glb" ? "export_mesh" : "preview", "--input", vox, "--path", output, ...options);
+        }
+        const bytes = await readFile(output);
+        if (!save) return { text: model, data: { bytes: bytes.toString("base64") } };
+        const path = "assets/froxel/" + model.replace(/[^a-z0-9-]+/gi, "-") + "-" + randomUUID() + "." + ext;
+        await host.write(path, bytes);
+        return { text: path };
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
 export default [
+  studio(false), studio(true),
   library,
   asset("create", "Create an editable VOX from a Froxel library model.", "insert_library", "vox"),
   asset("preview", "Draw a PNG preview of a project VOX file.", "preview", "png"),

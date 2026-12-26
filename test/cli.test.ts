@@ -1063,7 +1063,12 @@ describe("with the engine", () => {
       expect(bytes(call("export", file)).toString("ascii", 0, 4)).toBe("glTF");
       expect(run({ home, cwd }, ["froxel", "preview", "../outside.vox"]).stderr).toContain("project-relative");
       expect(run({ home, cwd }, ["froxel", "create", "no such model"]).code).not.toBe(0);
+      const lily = ["--model", "Lily Pad", "--params", '{"radius":12}'];
+      const draft = JSON.parse(call("draft", ...lily, "--format", "glb", "--json"));
+      expect(Buffer.from(draft.result.data.bytes, "base64").toString("ascii", 0, 4)).toBe("glTF");
       expect(readdirSync(path.join(cwd, "assets/froxel"))).toHaveLength(3);
+      const saved = bytes(call("save", ...lily, "--format", "glb"));
+      expect(saved.toString("base64") === draft.result.data.bytes).toBe(true);
     } finally {
       omg("plugin", "remove", "froxel", "--yes");
     }
