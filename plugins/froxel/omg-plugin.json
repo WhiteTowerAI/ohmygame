@@ -1,0 +1,34 @@
+{
+  "name": "froxel",
+  "displayName": "Froxel",
+  "version": "0.1.0",
+  "description": {
+    "en": "Create editable voxel models from the Froxel library, preview them and export GLB assets.",
+    "zh-CN": "使用 Froxel 模型库创建可编辑的体素模型，预览并导出 GLB 文件。"
+  },
+  "homepage": "https://github.com/theromis/Froxel",
+  "categories": [
+    "3d",
+    "art"
+  ],
+  "programs": {
+    "froxel": {
+      "about": {
+        "en": "Install Froxel 0.8.1 or newer and put froxel on PATH.",
+        "zh-CN": "安装 Froxel 0.8.1 或更高版本，并将 froxel 加入 PATH。"
+      },
+      "find": [
+        "froxel",
+        "froxel.exe",
+        "/Applications/Froxel.app/Contents/MacOS/froxel"
+      ]
+    }
+  },
+  "entries": "./entries.mjs",
+  "try": [
+    {
+      "en": "Create a Frog voxel model, preview it and export a GLB for the game.",
+      "zh-CN": "创建青蛙体素模型，预览并导出游戏所用的 GLB 文件。"
+    }
+  ]
+}
