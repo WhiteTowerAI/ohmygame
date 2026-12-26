@@ -371,7 +371,7 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
         name: "project_new",
         command: ["new"],
         summary: "Make a new web game project to start from",
-        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. --from <zip or folder> starts from a game instead: an \`omg export\` ZIP, the old app's, any zipped game folder (one folder at the top is taken as the game) or a folder, copied without node_modules, .git, .env files or the running state of the computer it came from. --kind general or assets makes a project with no game yet, and notes for agents in AGENTS.md. The folder must not exist yet, or be empty.`,
+        description: `Makes the folder with a small playable web game from a template (index.html, game.js, ${PROJECT_FILE}): a player moved with the arrow keys, WASD or by holding a finger on the screen, a score, and the window.__OHMYGAME_PLAYTEST__ hook \`omg play\` reads. Replace it with the real game. Templates: canvas (Canvas 2D, no library; the default), phaser (Phaser 4) and three (three.js), with the library copied into vendor/ so no network or build step is needed; plugins add theirs as <plugin>/<template>. \`omg templates\` lists them all. --from <zip or folder> starts from a game instead: an \`omg export\` ZIP, the old app's, any zipped game folder (one folder at the top is taken as the game) or a folder, copied without node_modules, .git, .env files or the running state of the computer it came from (duplicating a project already registered on this computer also leaves out its share link and chat history, while importing an external folder or \`omg export --chats\` ZIP preserves chats). --kind general or assets makes a project with no game yet, and notes for agents in AGENTS.md. The folder must not exist yet, or be empty.`,
         risk: "write",
         scope: "global",
         positional: ["folder"],
@@ -448,12 +448,16 @@ export function projectModule(options: ProjectModuleOptions = {}): EngineModule 
           if (input.from) {
             const source = path.resolve(context.cwd ?? process.cwd(), expandTilde(input.from));
             const realSource = await realpath(source).catch(() => source);
-            // Keep `.ohmygame/share.json` when importing an external folder or archive so a previously published game
-            // stays linked for updates, while omitting it when duplicating a project already registered on this machine.
+            // Keep `.ohmygame/share.json` and `.ohmygame/chats/` when importing an external folder or archive so a
+            // previously published or migrated game stays intact, while omitting both when duplicating a project
+            // already registered on this machine (preventing shared publish links, cloned native agent sessions, and duplicate chat IDs).
             const duplicatingRegistered = await registry.has(realSource);
             let copied: string[];
             try {
-              copied = await startFrom(source, root, context.progress, home, context.signal, { includeShare: !duplicatingRegistered });
+              copied = await startFrom(source, root, context.progress, home, context.signal, {
+                includeShare: !duplicatingRegistered,
+                includeChats: !duplicatingRegistered,
+              });
             } catch (cause) {
               // Only what this made: the folder was empty or not there.
               for (const entry of await readdir(root).catch(() => [] as string[])) if (entry !== ".DS_Store") await rm(path.join(root, entry), { recursive: true, force: true });

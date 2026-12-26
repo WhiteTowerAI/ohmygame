@@ -2875,7 +2875,7 @@ export class Chats {
         clearTimeout(chat.idle);
         this.#status(chat, "off");
         chat.turn?.done(reportedError ?? "The agent stopped.");
-        if (!chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
+        if (!chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id, chat.project));
       },
     };
     try {
@@ -2890,7 +2890,7 @@ export class Chats {
           ohmygameTools: () => this.#ohmygameTools(),
           env: { OMG_HOME: this.#context.home, OMG_CHAT: chat.meta.id, ...agentPath() },
           ...(chat.meta.agent === "claude" ? { identifyAsOhMyGame: this.identifyClaudeAsOhMyGame } : {}),
-          skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel, this.#context.plugins?.snapshot()), staging: stagingFolder(this.#context.home, chat.meta.id) },
+          skills: { folders: chatSkills(this.#context.home, chat.project, chat.meta.panel, this.#context.plugins?.snapshot()), staging: stagingFolder(this.#context.home, chat.meta.id, chat.project) },
           mcp: mcpServers(this.#context.home).forAgents(),
           ...(this.#ownInstructions() ? { instructions: this.#ownInstructions() } : {}),
           ...(plugins ? { plugins } : {}),
@@ -2978,7 +2978,7 @@ export class Chats {
       .catch((cause: unknown) => this.#context.log(`chat ${chat.meta.id}: ${cause instanceof Error ? cause.message : String(cause)}`))
       .finally(() => {
         chat.endingAgents.delete(closing);
-        if (!chat.agent && chat.endingAgents.size === 0) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
+        if (!chat.agent && chat.endingAgents.size === 0) removeStaging(stagingFolder(this.#context.home, chat.meta.id, chat.project));
       });
     chat.endingAgents.add(closing);
   }
@@ -3011,13 +3011,13 @@ export class Chats {
     if (agent) turn?.done(userStopped ? undefined : "The agent was stopped.");
     // Its copies of the Skills go with it; the next start makes them again. Not when a message has started the next
     // process meanwhile (a restart for changed settings): the folder is that one's now.
-    if (agent && !chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id));
+    if (agent && !chat.agent) removeStaging(stagingFolder(this.#context.home, chat.meta.id, chat.project));
     // Keep the chat being closed pinned so callers like `edit()` can resume it on the same Chat instance.
     this.#evictIdleChats(key(chat.project, chat.meta.id));
   }
 
   #generationJob(chat: Chat, receipt: { jobId: string; entry: string }) {
-    const job = this.#context.chatJob(chat.meta.id, receipt.jobId);
+    const job = this.#context.chatJob({ chat: chat.meta.id, project: chat.project }, receipt.jobId);
     if (!job || job.state.entry !== receipt.entry || !job.state.cwd || path.isAbsolute(shownPath(chat.project, job.state.cwd))) return;
     job.generation.linked = true;
     return job;

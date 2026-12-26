@@ -10,7 +10,7 @@ import { engine, isHistoricalEvent, onEvents, onResync, pageSettled } from "./en
 import { t } from "./i18n.ts";
 import { pathName } from "./paths.ts";
 import { IS_MAC, runNotifications, runSound } from "./preferences.ts";
-import { createRunAlertTracker, type ReadBroadcast, sameAlertPath } from "./run-alert-state.ts";
+import { alertChatKey, createRunAlertTracker, type ReadBroadcast, sameAlertPath } from "./run-alert-state.ts";
 import { ensureProjects, projectLabelForRoot, projectPath } from "./shell.tsx";
 
 export interface ProjectAlerts {
@@ -163,6 +163,19 @@ function claim(id: number): boolean {
 
 const READ_KEY = "omg.runAlertRead";
 const READ_BROADCAST_MAX_AGE_MS = 5_000;
+const HYDRATE_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
+
+const utf8 = new TextEncoder();
+
+/** Deterministic printable ASCII tag scoped by `(project, chat)` without exposing filesystem paths to OS notification centers. */
+export function notificationTag(project: string, chat: string): string {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of utf8.encode(alertChatKey(project, chat))) {
+    hash ^= BigInt(byte);
+    hash = (hash * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return hash.toString(16).padStart(16, "0");
+}
 
 function isProjectRoute(route: string): boolean {
   return route.startsWith("/p/") && route.length > 3;
@@ -200,7 +213,16 @@ export function watchRuns(): () => void {
   let stopped = false;
   let ready = false;
   let readSeq = 0;
-  let statusBuffer: ChatStatusEvent[] | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let needsRecovery = false;
+  let statusBuffer: { event: ChatStatusEvent; id: number }[] | undefined;
+
+  const cancelRetry = () => {
+    if (retryTimer !== undefined) {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+    }
+  };
 
   const sync = () => {
     publishAlerts(tracker.working, tracker.waiting, tracker.unread, ready);
@@ -232,30 +254,61 @@ export function watchRuns(): () => void {
   };
 
   // Seeds working/waiting chats from the engine on cold load and SSE resync in case earlier `chat.status` events left the ring buffer.
-  const hydrateActiveChats = async (waitForSettle: boolean) => {
+  const hydrateActiveChats = async (waitForSettle: boolean, attempt = 0) => {
+    cancelRetry();
+    needsRecovery = false;
     const seq = ++readSeq;
     if (waitForSettle) {
       await pageSettled;
       if (stopped || seq !== readSeq) return;
     }
-    const buffer: ChatStatusEvent[] = [];
+    const buffer: { event: ChatStatusEvent; id: number }[] = [];
     statusBuffer = buffer;
-    const data = (await engine.run("status", {}).catch(() => undefined))?.data as { activeChats?: ChatStatusEvent[] } | undefined;
+    const data = (await engine.run("status", {}).catch(() => undefined))?.data as
+      | { activeChats?: ChatStatusEvent[]; events?: { boot?: string; latest?: number } }
+      | undefined;
     if (statusBuffer === buffer) statusBuffer = undefined;
     if (stopped || seq !== readSeq) return;
+    if (!data) {
+      const delay = HYDRATE_RETRY_DELAYS_MS[attempt];
+      if (delay !== undefined) {
+        retryTimer = setTimeout(() => {
+          retryTimer = undefined;
+          if (!stopped && seq === readSeq) void hydrateActiveChats(false, attempt + 1);
+        }, delay);
+      } else {
+        needsRecovery = true;
+      }
+      return;
+    }
+    const snapshotLatest = typeof data.events?.latest === "number" ? data.events.latest : undefined;
+    const newerBuffered = buffer
+      .filter((entry) => snapshotLatest === undefined || entry.id > snapshotLatest)
+      .map((entry) => entry.event);
     const here = lookingAt(false);
-    if (data) tracker.hydrate(data.activeChats ?? [], buffer, here);
+    tracker.hydrate(data.activeChats ?? [], newerBuffered, here, snapshotLatest);
     ready = true;
     sync();
-    if (data && here && isProjectRoute(here)) {
+    if (here && isProjectRoute(here)) {
       const watermark = tracker.lastEventId();
       broadcastRead({ where: here, ...(watermark !== undefined ? { id: watermark } : {}) });
     }
   };
 
-  const onWindowFocus = () => clearHere(true, true);
+  const recoverIfNeeded = () => {
+    if (!needsRecovery || ready || stopped || document.visibilityState !== "visible") return;
+    void hydrateActiveChats(false, 0);
+  };
+
+  const onWindowFocus = () => {
+    clearHere(true, true);
+    recoverIfNeeded();
+  };
   const onInteraction = () => clearHere(true, false);
-  const onPassiveCheck = () => clearHere(false, true);
+  const onPassiveCheck = () => {
+    clearHere(false, true);
+    recoverIfNeeded();
+  };
   const onStorage = (event: StorageEvent) => {
     if (event.key !== READ_KEY || !event.newValue) return;
     try {
@@ -278,11 +331,13 @@ export function watchRuns(): () => void {
   void hydrateActiveChats(true);
 
   const stopResync = onResync(() => {
+    cancelRetry();
+    needsRecovery = false;
     tracker.onResync();
     ready = false;
     statusBuffer = undefined;
     sync();
-    void hydrateActiveChats(false);
+    void hydrateActiveChats(false, 0);
   });
 
   const stop = onEvents((event) => {
@@ -302,7 +357,7 @@ export function watchRuns(): () => void {
     const statusEvent = event.data as ChatStatusEvent;
     const { chat, project } = statusEvent;
     if (!historical) {
-      statusBuffer?.push(statusEvent);
+      statusBuffer?.push({ event: statusEvent, id: event.id });
       // Catch recent same-project reads broadcast by a focused window before our `storage` listener fired.
       const latestRead = readLatestBroadcast();
       if (latestRead?.id !== undefined && latestRead.id >= event.id && sameAlertPath(latestRead.where, projectPath({ name: pathName(project) }))) {
@@ -314,6 +369,7 @@ export function watchRuns(): () => void {
     sync();
     const { kind, where } = outcome;
     if (!kind || !where) return;
+    const tag = notificationTag(project, chat);
     if (usesNativeNotifications()) {
       const wantNotify = runNotifications();
       if ((!wantNotify && !runSound()) || !claim(event.id)) return;
@@ -328,7 +384,7 @@ export function watchRuns(): () => void {
         await ensureProjects().catch(() => {});
         const title = projectLabelForRoot(project);
         const body = t(`runAlerts.${kind}`);
-        await shellInvoke("notify_run", { title, body, route: where, tag: chat }).catch(() => {});
+        await shellInvoke("notify_run", { title, body, route: where, tag }).catch(() => {});
       })();
       return;
     }
@@ -346,12 +402,12 @@ export function watchRuns(): () => void {
         const body = t(`runAlerts.${kind}`);
         if (inShell()) {
           // On desktop shells, send a native OS notification attributed to OhMyGame instead of localhost:<port>.
-          const handled = (await shellInvoke("notify_run", { title, body, route: where, tag: chat }).catch(() => false)) === true;
+          const handled = (await shellInvoke("notify_run", { title, body, route: where, tag }).catch(() => false)) === true;
           if (handled) return;
         }
         if (!canWebNotify) return;
         const showWeb = () => {
-          const note = new Notification(title, { body, tag: chat });
+          const note = new Notification(title, { body, tag });
           note.onclick = () => {
             if (inShell()) void shellInvoke("focus_window").catch(() => {});
             window.focus();
@@ -367,6 +423,8 @@ export function watchRuns(): () => void {
 
   return () => {
     stopped = true;
+    cancelRetry();
+    needsRecovery = false;
     stop();
     stopResync();
     removeEventListener("focus", onWindowFocus);

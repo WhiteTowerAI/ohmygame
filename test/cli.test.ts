@@ -794,6 +794,20 @@ describe("with the engine", () => {
     expect(readFileSync(path.join(home, "moved/.ohmygame/chats/c1.jsonl"), "utf8")).toBe("x");
     expect(omg("project", "list").stdout).toContain(path.join(home, "moved"));
 
+    // Duplicating a registered local project omits both `.ohmygame/share.json` and `.ohmygame/chats/` (including attachments),
+    // while importing an external unregistered folder preserves its chats.
+    put(".ohmygame/chats/c1/files/note.txt", "att");
+    expect(omg("new", "dup-registered", "--from", "packed").code).toBe(0);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/chats"))).toBe(false);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/share.json"))).toBe(false);
+    expect(existsSync(path.join(home, "dup-registered/.ohmygame/canvas/index.json"))).toBe(true);
+    const external = path.join(home, "external-with-chats");
+    mkdirSync(path.join(external, ".ohmygame/chats"), { recursive: true });
+    writeFileSync(path.join(external, "index.html"), "<title>Ext</title>");
+    writeFileSync(path.join(external, ".ohmygame/chats/c9.jsonl"), "ext-chat");
+    expect(omg("new", "imported-external", "--from", external).code).toBe(0);
+    expect(readFileSync(path.join(home, "imported-external/.ohmygame/chats/c9.jsonl"), "utf8")).toBe("ext-chat");
+
     // Someone's game: a zipped folder, without ohmygame.json, its node_modules left behind.
     const theirs = path.join(home, "theirs");
     mkdirSync(path.join(theirs, "space/node_modules/x"), { recursive: true });

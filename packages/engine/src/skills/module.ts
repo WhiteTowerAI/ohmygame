@@ -1,4 +1,5 @@
 // The Skills entries (`omg skill …`), the only way the web UI reaches Skills. See library.ts.
+import { createHash } from "node:crypto";
 import { expandTilde, isWithinPath, nameProblem, relativePath } from "../core/relative.ts";
 import { existsSync, type FSWatcher, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, watch } from "node:fs";
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -82,8 +83,11 @@ const readdirSafe = (folder: string) => {
   }
 };
 
-/** Where each chat's agent gets its Skills copied: one folder per chat, made again each time its agent starts. */
-export const stagingFolder = (home: string, chat: string) => path.join(home, "chat-skills", chat);
+/** Where each chat's agent gets its Skills copied: scoped by `(project, chat)` when `project` is given so duplicate chat IDs across projects never collide. */
+export const stagingFolder = (home: string, chat: string, project?: string) => {
+  const key = project ? `${chat}-${createHash("sha256").update(project).digest("hex").slice(0, 12)}` : chat;
+  return path.join(home, "chat-skills", key);
+};
 
 const SCOPE_WORDS: Record<Skill["scope"], string> = { builtin: "comes with OhMyGame", plugin: "comes with a plugin", global: "every project", project: "this project" };
 const LAB_FILE = "skill-lab.json";
