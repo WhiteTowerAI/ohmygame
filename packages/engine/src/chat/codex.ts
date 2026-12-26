@@ -2289,6 +2289,7 @@ class CodexSession {
         return reply({ decision: await ask(title, key, step) });
       }
       case "item/fileChange/requestApproval":
+        if (this.#mode === "plan") return reply({ decision: "decline" });
         // Without a folder it doesn't say which files: yes or no only.
         return reply({ decision: await ask(params.grantRoot ? `Change files in ${params.grantRoot}` : "Change files", params.grantRoot ? pathPermissionKey("codex", "files", String(params.grantRoot)) : undefined, params.grantRoot ? { action: "edit", target: String(params.grantRoot) } : { action: "edit" }) });
       case "item/permissions/requestApproval": {

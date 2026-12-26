@@ -247,6 +247,8 @@ interface Turn {
   mark?: string;
   /** The turn is running in read-only plan mode: never auto-approve spending or publishing. */
   plan?: boolean;
+  /** Set on an active plan turn when a sibling chat in the same project starts mutating work, so this turn skips checkpointing. */
+  siblingMutated?: boolean;
   /** True when dispatched by `chat_delegate` (suppresses automatic after-limit continuation). */
   delegated?: boolean;
   /** The agent reported an exhausted usage window during this turn. */
@@ -1684,10 +1686,16 @@ export class Chats {
     const agent = chat.agent!;
     const user = this.#add(chat, { kind: "user", text, ...(images.length ? { images: images.map((file) => relativeTo(chat.project, file)) } : {}), ...(files.length ? { files: files.map((file) => relativeTo(chat.project, file)) } : {}), ...(folders.length ? { folders: folders.map((folder) => shownPath(chat.project, folder)) } : {}), ...(message.canvas ? { canvas: message.canvas } : {}), ...(message.elements ? { elements: message.elements } : {}), ...(message.skill ? { skill: true as const } : {}), ...(message.skill && message.style ? { style: true as const } : {}), ...(message.document ? { document: message.document } : {}), ...(message.plan ? { plan: true as const } : {}) }, true);
     this.#status(chat, "working");
-    if (chat.turn) {
-      chat.turn.user = user.id;
-      chat.turn.plan = Boolean(message.plan);
-      chat.turn.delegated = Boolean(message.delegated);
+    const turn = chat.turn;
+    if (turn) {
+      turn.user = user.id;
+      turn.plan = Boolean(message.plan);
+      turn.delegated = Boolean(message.delegated);
+    }
+    if (!message.plan) {
+      for (const other of this.#chats.values()) {
+        if (other !== chat && other.project === chat.project && other.turn?.plan) other.turn.siblingMutated = true;
+      }
     }
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
     // A session started again without the conversation (chat_edit) is told it with the first message;
@@ -1701,11 +1709,16 @@ export class Chats {
     const stop = () => this.stop(chat);
     signal.addEventListener("abort", stop, { once: true });
     // What the project was before, so the turn's changes can be undone; a failure here doesn't hold up the chat.
-    const beforeResult = await this.#takeSnapshot(chat.project).catch((cause: unknown) => {
-      this.#dirtyObjects.add(chat.project);
-      this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`);
-      return undefined;
-    });
+    // Skip snapshots for plan turns that overlap a sibling chat working in the same project so the sibling's
+    // file edits are never attributed to this read-only plan turn's undo history.
+    const skipSnapshot = Boolean(message.plan && this.#otherWorking(chat));
+    const beforeResult = skipSnapshot
+      ? undefined
+      : await this.#takeSnapshot(chat.project).catch((cause: unknown) => {
+          this.#dirtyObjects.add(chat.project);
+          this.#context.log(`chat ${chat.meta.id}: files not noted: ${cause instanceof Error ? cause.message : String(cause)}`);
+          return undefined;
+        });
     let createdObjects = (beforeResult?.created ?? 0) > 0;
     let savedCheckpoint = false;
     let settling: Promise<{ item?: ChatItem; created: number; saved: boolean }> | undefined;
@@ -1730,7 +1743,7 @@ export class Chats {
         signal.removeEventListener("abort", stop);
       }
       if (skillsBefore) result = { ...result, items: [...result.items, ...this.#noteSkills(chat, skillsBefore)] };
-      if (!beforeResult) return result;
+      if (!beforeResult || turn?.siblingMutated) return result;
       settling = this.#noteChanges(chat, beforeResult.files);
       chat.settling = settling;
       const settled = await settling;
@@ -2051,6 +2064,14 @@ export class Chats {
     }
     const updated = this.#change(chat, id, (current) => ({ ...current, undone: direction === "undo", kept: kept.length }) as ChatItem);
     return { item: updated, changed, kept };
+  }
+
+  /** Whether another chat in the same project currently has an active or settling turn. */
+  #otherWorking(chat: Chat): boolean {
+    for (const other of this.#chats.values()) {
+      if (other !== chat && other.project === chat.project && (other.turn || other.settling)) return true;
+    }
+    return false;
   }
 
   /** Whether an agent is working in the project: its files may be changing, and a snapshot being taken. */

@@ -75,7 +75,8 @@ import { type GitState, type HiddenEntry, CodePanel, MEDIA, extensionOf, fileIco
 import { GAME_SIZES, type GameSize, GamePanel, PlaytestPanel, AssetsPanel, useAssetImport } from "./project-panels.tsx";
 import { classifyProjectChange, createDeferredReloader, type DeferredReloader } from "./project-refresh.ts";
 import { useCoalescedLoader } from "./use-coalesced-loader.ts";
-import { isProjectBusy, projectAlerts, subscribeProjectAlerts } from "../run-alerts.ts";
+import { isProjectBusy, projectAlerts, setActiveChatView, subscribeProjectAlerts, useProjectAlerts } from "../run-alerts.ts";
+import { selectProjectChatNotice } from "../run-alert-state.ts";
 import type { ProjectChangedEvent } from "@omg/protocol";
 import { keepChoice, useChoice } from "../choices.ts";
 
@@ -952,6 +953,11 @@ function Workspace({
   );
 
   const chatVisible = narrow ? phoneActive === "chat" : visiblePanels(layout, maximized).includes("chat");
+  const alerts = useProjectAlerts();
+  useEffect(() => {
+    setActiveChatView({ project: project.root, chat: chatVisible && chat.current ? chat.current : null });
+  }, [project.root, chatVisible, chat.current]);
+  useEffect(() => () => setActiveChatView(undefined), []);
   const prefillChat = (text: string) => {
     setStarter({ text, at: Date.now() });
     if (!chatVisible) show("chat");
@@ -959,8 +965,38 @@ function Workspace({
   // Fix it: prefill the error into the chat composer so the person can review or add context before sending.
   const askToFix = (what: "start" | "crash", error: string) =>
     prefillChat(`${what === "start" ? "The game didn't start in the preview:" : "The game threw this error while I played it:"}\n\n\`\`\`\n${error}\n\`\`\`\n\nFind the cause and fix it.`);
-  const chatAttention = chat.attention;
-  const chatRunning = chat.status === "working" || chat.status === "waiting";
+  const chatNotice = useMemo(
+    () =>
+      selectProjectChatNotice({
+        project: project.root,
+        chatVisible,
+        currentChatId: chat.current,
+        currentStatus: chat.status,
+        currentAttention: chat.attention,
+        chats: chat.chats,
+        unreadChats: alerts.unreadChats,
+      }),
+    [project.root, chatVisible, chat.current, chat.status, chat.attention, chat.chats, alerts.unreadChats],
+  );
+  const openChatNotice = () => {
+    if (chatNotice?.chatId && chatNotice.chatId !== chat.current) chat.open(chatNotice.chatId);
+    if (!chatVisible) show("chat");
+  };
+  const chatNoticeLabel = chatNotice
+    ? chatNotice.kind === "waiting"
+      ? chatNotice.count > 1
+        ? t("chat.backgroundWaitingMany", { count: chatNotice.count })
+        : t("chat.waitingOnYou")
+      : chatNotice.kind === "unread"
+        ? chatNotice.count > 1
+          ? t("chat.backgroundUnreadMany", { count: chatNotice.count })
+          : t("chat.backgroundUnread")
+        : chatNotice.background
+          ? chatNotice.count > 1
+            ? t("chat.backgroundWorkingMany", { count: chatNotice.count })
+            : t("chat.backgroundWorking")
+          : t("chat.workingNotice")
+    : undefined;
   const chatInputNode = (
     <ChatInput
       state={chat}
@@ -1458,10 +1494,19 @@ function Workspace({
                 {failed}
               </span>
             )}
-            {!chatVisible && (chatRunning || chatAttention) ? (
-              <Button size="sm" variant={chatAttention ? "primary" : "ghost"} className="project-chat-pill" onClick={() => show("chat")}>
-                <span className={`project-chat-dot${chatAttention ? " is-attention" : ""}`} aria-hidden="true" />
-                {chatAttention ? t("chat.waitingOnYou") : t("chat.workingNotice")}
+            {chatNotice && chatNoticeLabel ? (
+              <Button
+                size="sm"
+                variant={chatNotice.kind === "waiting" ? "primary" : "ghost"}
+                className="project-chat-pill"
+                title={chatNotice.title || undefined}
+                onClick={openChatNotice}
+              >
+                <span
+                  className={`project-chat-dot${chatNotice.kind === "waiting" ? " is-attention" : chatNotice.kind === "unread" ? " is-unread" : ""}`}
+                  aria-hidden="true"
+                />
+                {chatNoticeLabel}
               </Button>
             ) : null}
             {!pluginProject && (!noPage || hasActivePreview) && (

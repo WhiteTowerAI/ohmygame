@@ -7695,6 +7695,30 @@ button.game-subpage-path:hover {
 .conversation-status-dot.is-waiting {
   background: var(--color-warning);
 }
+.conversation-status-dot.is-unread {
+  animation: none;
+}
+.conversation-history-trigger {
+  position: relative;
+}
+.conversation-history-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  box-shadow: 0 0 0 1.5px var(--color-surface);
+  pointer-events: none;
+}
+.conversation-history-dot.is-working {
+  animation: work-live-pulse 1.8s ease-in-out infinite;
+}
+.conversation-history-dot.is-waiting {
+  background: var(--color-warning);
+  animation: work-live-pulse 1.8s ease-in-out infinite;
+}
 .questionnaire-card footer .ui-kbd {
   margin-left: 2px;
   color: var(--color-text-secondary);
@@ -7725,7 +7749,8 @@ button.game-subpage-path:hover {
   .composer-command-menu,
   .text-pick,
   .questionnaire-card,
-  .conversation-status-dot {
+  .conversation-status-dot,
+  .conversation-history-dot {
     animation: none;
   }
   .agent-pane > .chat-latest {
@@ -10311,6 +10336,10 @@ button.game-subpage-path:hover {
 
 .project-chat-dot.is-attention {
   background: currentColor;
+}
+
+.project-chat-dot.is-unread {
+  animation: none;
 }
 
 @keyframes project-chat-pulse {

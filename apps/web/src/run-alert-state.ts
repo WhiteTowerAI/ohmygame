@@ -1,10 +1,12 @@
 // Pure state machine for per-project working/waiting/unread alerts and desktop badge counts.
-import type { ChatItemEvent, ChatStatusEvent } from "@omg/protocol";
+import type { ChatItemEvent, ChatStatus, ChatStatusEvent, ChatSummary } from "@omg/protocol";
 
 export type AlertKind = "question" | "failed" | "plan" | "finished";
 
 export interface ReadBroadcast {
   where: string;
+  /** When set, acknowledges only this chat on `where`; omitted acknowledges all chats on `where`. */
+  chat?: string;
   id?: number;
 }
 
@@ -34,6 +36,82 @@ export function alertChatKey(project: string, chat: string): string {
   return `${project}\0${chat}`;
 }
 
+export interface ProjectChatNotice {
+  kind: "waiting" | "working" | "unread";
+  /** Target chat to open when the pill is clicked, when a specific chat is known. */
+  chatId?: string;
+  /** Title of the target chat for tooltip context. */
+  title?: string;
+  /** Number of chats matching this notice scope and priority. */
+  count: number;
+  /** True when the notice points to a sibling chat rather than the currently selected one. */
+  background: boolean;
+}
+
+/** Selects the highest-priority hidden or background chat notice for the project header pill. */
+export function selectProjectChatNotice(input: {
+  project: string;
+  chatVisible: boolean;
+  currentChatId?: string;
+  currentStatus?: ChatStatus;
+  currentAttention?: boolean;
+  chats?: readonly Pick<ChatSummary, "id" | "title" | "status">[];
+  unreadChats?: ReadonlySet<string>;
+}): ProjectChatNotice | undefined {
+  const { project, chatVisible, currentChatId, currentStatus, currentAttention, chats = [], unreadChats } = input;
+  const others = chats.filter((each) => each.id !== currentChatId);
+
+  if (chatVisible) {
+    const waitingOthers = others.filter((each) => each.status === "waiting");
+    if (waitingOthers.length) {
+      return { kind: "waiting", chatId: waitingOthers[0]!.id, title: waitingOthers[0]!.title, count: waitingOthers.length, background: true };
+    }
+    const workingOthers = others.filter((each) => each.status === "working");
+    if (workingOthers.length) {
+      return { kind: "working", chatId: workingOthers[0]!.id, title: workingOthers[0]!.title, count: workingOthers.length, background: true };
+    }
+    if (unreadChats?.size) {
+      const unreadOthers = others.filter((each) => unreadChats.has(alertChatKey(project, each.id)));
+      if (unreadOthers.length) {
+        return { kind: "unread", chatId: unreadOthers[0]!.id, title: unreadOthers[0]!.title, count: unreadOthers.length, background: true };
+      }
+    }
+    return undefined;
+  }
+
+  const currentEntry = currentChatId ? chats.find((each) => each.id === currentChatId) : undefined;
+  const currentIsWaiting = Boolean(currentAttention || currentStatus === "waiting");
+  const currentIsWorking = currentStatus === "working";
+  const waitingOthers = others.filter((each) => each.status === "waiting");
+  if (currentIsWaiting || waitingOthers.length) {
+    const target = currentIsWaiting ? { id: currentChatId, title: currentEntry?.title } : waitingOthers[0]!;
+    return {
+      kind: "waiting",
+      ...(target.id ? { chatId: target.id } : {}),
+      ...(target.title ? { title: target.title } : {}),
+      count: (currentIsWaiting ? 1 : 0) + waitingOthers.length,
+      background: !currentIsWaiting,
+    };
+  }
+  const workingOthers = others.filter((each) => each.status === "working");
+  if (currentIsWorking || workingOthers.length) {
+    const target = currentIsWorking ? { id: currentChatId, title: currentEntry?.title } : workingOthers[0]!;
+    return {
+      kind: "working",
+      ...(target.id ? { chatId: target.id } : {}),
+      ...(target.title ? { title: target.title } : {}),
+      count: (currentIsWorking ? 1 : 0) + workingOthers.length,
+      background: !currentIsWorking,
+    };
+  }
+  return undefined;
+}
+
+function chatIdOfKey(key: string): string {
+  const sep = key.lastIndexOf("\0");
+  return sep < 0 ? key : key.slice(sep + 1);
+}
+
 /** Tracks per-chat run alerts, viewed waiting prompts, cross-window read acknowledgements, and badge counts. */
 export function createRunAlertTracker(pathOfProject: (root: string) => string) {
   const last = new Map<string, string>();
@@ -44,8 +122,9 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
   const waitingEventId = new Map<string, number>();
   const seenWaiting = new Set<string>();
   const unread = new Map<string, { where: string; project: string; eventId?: number }>();
-  // Highest acknowledged event ID per normalized project route, preventing both delayed erasures and reverse-order re-alerts.
+  // Highest acknowledged event ID per normalized project route (and per route+chat), preventing delayed erasures and reverse-order re-alerts.
   const readWatermark = new Map<string, number>();
+  const chatReadWatermark = new Map<string, number>();
   let latestEventId: number | undefined;
   let snapshotWatermark: number | undefined;
 
@@ -53,11 +132,35 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     if (id !== undefined && (latestEventId === undefined || id > latestEventId)) latestEventId = id;
   };
 
-  const recordWatermark = (where: string, id: number | undefined) => {
+  const recordWatermark = (where: string, id: number | undefined, chat?: string) => {
     if (id === undefined) return;
-    const key = normalizeAlertPath(where);
-    const prev = readWatermark.get(key);
-    if (prev === undefined || id > prev) readWatermark.set(key, id);
+    const pathKey = normalizeAlertPath(where);
+    if (chat !== undefined) {
+      const key = `${pathKey}\0${chat}`;
+      const prev = chatReadWatermark.get(key);
+      if (prev === undefined || id > prev) chatReadWatermark.set(key, id);
+      return;
+    }
+    const prev = readWatermark.get(pathKey);
+    if (prev === undefined || id > prev) readWatermark.set(pathKey, id);
+  };
+
+  const watermarkFor = (where: string, chat: string): number | undefined => {
+    const pathKey = normalizeAlertPath(where);
+    const projectMark = readWatermark.get(pathKey);
+    const chatMark = chatReadWatermark.get(`${pathKey}\0${chat}`);
+    if (projectMark === undefined) return chatMark;
+    if (chatMark === undefined) return projectMark;
+    return Math.max(projectMark, chatMark);
+  };
+
+  const deleteWatermarksForPath = (where: string) => {
+    const pathKey = normalizeAlertPath(where);
+    readWatermark.delete(pathKey);
+    const prefix = `${pathKey}\0`;
+    for (const key of chatReadWatermark.keys()) {
+      if (key.startsWith(prefix)) chatReadWatermark.delete(key);
+    }
   };
 
   const applyStatus = ({ chat, project, status }: ChatStatusEvent, preserveMeta = false) => {
@@ -82,17 +185,21 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     }
   };
 
-  const clearPath = (target: string, eventId?: number): boolean => {
-    recordWatermark(target, eventId);
+  const clearPath = (target: string, eventId?: number, chat?: string | null): boolean => {
+    // On the project route with no existing chat visible (e.g. Chat panel hidden or composing a new chat): leave background chats untouched.
+    if (chat === null) return false;
+    recordWatermark(target, eventId, chat);
     let changed = false;
     for (const [id, entry] of unread) {
       if (!sameAlertPath(entry.where, target)) continue;
+      if (chat !== undefined && chatIdOfKey(id) !== chat) continue;
       if (eventId !== undefined && entry.eventId !== undefined && entry.eventId > eventId) continue;
       unread.delete(id);
       changed = true;
     }
     for (const [id, project] of waiting) {
       if (seenWaiting.has(id) || !sameAlertPath(pathOfProject(project), target)) continue;
+      if (chat !== undefined && chatIdOfKey(id) !== chat) continue;
       const chatEventId = waitingEventId.get(id);
       if (eventId !== undefined && chatEventId !== undefined && chatEventId > eventId) continue;
       seenWaiting.add(id);
@@ -109,7 +216,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
 
   const onStatus = (
     statusEvent: ChatStatusEvent,
-    options: { historical?: boolean; eventId?: number; lookingAt?: string } = {},
+    options: { historical?: boolean; eventId?: number; lookingAt?: string; viewingChat?: string | null } = {},
   ): StatusOutcome => {
     const { chat, project, status } = statusEvent;
     const id = alertChatKey(project, chat);
@@ -123,7 +230,8 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     applyStatus(statusEvent);
     if (status === "waiting" && options.eventId !== undefined) waitingEventId.set(id, options.eventId);
     const where = pathOfProject(project);
-    const lookingHere = options.lookingAt !== undefined && sameAlertPath(options.lookingAt, where);
+    const lookingAtRoute = options.lookingAt !== undefined && sameAlertPath(options.lookingAt, where);
+    const lookingHere = lookingAtRoute && (options.viewingChat === undefined || options.viewingChat === chat);
     if (options.historical) {
       if (status === "waiting" && lookingHere) seenWaiting.add(id);
       return {};
@@ -153,15 +261,24 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
       return {};
     }
 
-    const watermark = readWatermark.get(normalizeAlertPath(where));
+    const watermark = watermarkFor(where, chat);
     const alreadyRead = options.eventId !== undefined && watermark !== undefined && options.eventId <= watermark;
     if (lookingHere || alreadyRead) {
       unread.delete(id);
       if (kind === "question") seenWaiting.add(id);
-      if (lookingHere) recordWatermark(where, options.eventId);
+      const viewedChat = typeof options.viewingChat === "string" ? options.viewingChat : undefined;
+      if (lookingHere) recordWatermark(where, options.eventId, viewedChat);
       return {
         where,
-        ...(lookingHere ? { readBroadcast: { where, ...(options.eventId !== undefined ? { id: options.eventId } : {}) } } : {}),
+        ...(lookingHere
+          ? {
+              readBroadcast: {
+                where,
+                ...(viewedChat !== undefined ? { chat: viewedChat } : {}),
+                ...(options.eventId !== undefined ? { id: options.eventId } : {}),
+              },
+            }
+          : {}),
       };
     }
 
@@ -175,7 +292,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     return { kind, where };
   };
 
-  const onProjectRenamed = (from: string, to: string, lookingAt?: string): boolean => {
+  const onProjectRenamed = (from: string, to: string, lookingAt?: string, viewingChat?: string | null): boolean => {
     if (!from || !to || from === to) return false;
     const oldPrefix = `${from}\0`;
     const newPrefix = `${to}\0`;
@@ -215,10 +332,10 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     rekeyMap(waitingEventId, (value) => value);
     rekeySet(seenWaiting);
     const movedUnread = rekeyMap(unread, (entry) => ({ ...entry, where: newWhere, project: to }));
-    readWatermark.delete(normalizeAlertPath(oldWhere));
+    deleteWatermarksForPath(oldWhere);
 
     let changed = movedWorking || movedWaiting || movedUnread;
-    if (changed && lookingAt !== undefined && clearPath(lookingAt)) changed = true;
+    if (changed && lookingAt !== undefined && clearPath(lookingAt, undefined, viewingChat)) changed = true;
     return changed;
   };
 
@@ -230,11 +347,18 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     failed.clear();
     waitingEventId.clear();
     readWatermark.clear();
+    chatReadWatermark.clear();
     latestEventId = undefined;
     snapshotWatermark = undefined;
   };
 
-  const hydrate = (active: readonly ChatStatusEvent[], buffered: readonly ChatStatusEvent[], lookingAt?: string, snapshotEventId?: number): void => {
+  const hydrate = (
+    active: readonly ChatStatusEvent[],
+    buffered: readonly ChatStatusEvent[],
+    lookingAt?: string,
+    snapshotEventId?: number,
+    viewingChat?: string | null,
+  ): void => {
     snapshotWatermark = snapshotEventId;
     last.clear();
     working.clear();
@@ -254,9 +378,11 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     for (const id of waitingEventId.keys()) {
       if (!waiting.has(id)) waitingEventId.delete(id);
     }
-    if (lookingAt !== undefined) {
+    if (lookingAt !== undefined && viewingChat !== null) {
       for (const [id, project] of waiting) {
-        if (sameAlertPath(pathOfProject(project), lookingAt)) seenWaiting.add(id);
+        if (!sameAlertPath(pathOfProject(project), lookingAt)) continue;
+        if (viewingChat !== undefined && chatIdOfKey(id) !== viewingChat) continue;
+        seenWaiting.add(id);
       }
     }
   };
@@ -279,6 +405,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     seenWaiting.clear();
     unread.clear();
     readWatermark.clear();
+    chatReadWatermark.clear();
     latestEventId = undefined;
     snapshotWatermark = undefined;
   };

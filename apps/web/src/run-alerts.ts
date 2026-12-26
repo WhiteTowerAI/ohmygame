@@ -20,12 +20,29 @@ export interface ProjectAlerts {
   waiting: ReadonlySet<string>;
   /** Project roots whose chat finished while the user was looking elsewhere. */
   unread: ReadonlySet<string>;
+  /** Composite `alertChatKey(project, chat)` keys for chats with unread completions. */
+  unreadChats: ReadonlySet<string>;
   /** True once the initial or post-resync `status.activeChats` snapshot has settled. */
   ready: boolean;
 }
 
-let alertsSnapshot: ProjectAlerts = { working: new Set(), waiting: new Set(), unread: new Set(), ready: false };
+export interface ActiveChatView {
+  project: string;
+  /** The chat ID currently visible in the Chat panel, or `null` when the Chat panel is hidden or composing a new chat. */
+  chat: string | null;
+}
+
+let alertsSnapshot: ProjectAlerts = { working: new Set(), waiting: new Set(), unread: new Set(), unreadChats: new Set(), ready: false };
 const alertListeners = new Set<() => void>();
+let activeChatView: ActiveChatView | undefined;
+let onActiveChatViewChanged: (() => void) | undefined;
+
+/** Reports which chat (if any) is currently visible inside the open project page so background sibling chats keep their alerts. */
+export function setActiveChatView(view: ActiveChatView | undefined): void {
+  if (activeChatView?.project === view?.project && activeChatView?.chat === view?.chat) return;
+  activeChatView = view;
+  if (view?.chat) onActiveChatViewChanged?.();
+}
 
 function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
   if (a.size !== b.size) return false;
@@ -38,8 +55,17 @@ function publishAlerts(working: Map<string, string>, waiting: Map<string, string
   const nextWaiting = new Set(waiting.values());
   const nextUnread = new Set<string>();
   for (const entry of unread.values()) nextUnread.add(entry.project);
-  if (alertsSnapshot.ready === ready && sameSet(alertsSnapshot.working, nextWorking) && sameSet(alertsSnapshot.waiting, nextWaiting) && sameSet(alertsSnapshot.unread, nextUnread)) return;
-  alertsSnapshot = { working: nextWorking, waiting: nextWaiting, unread: nextUnread, ready };
+  const nextUnreadChats = new Set(unread.keys());
+  if (
+    alertsSnapshot.ready === ready &&
+    sameSet(alertsSnapshot.working, nextWorking) &&
+    sameSet(alertsSnapshot.waiting, nextWaiting) &&
+    sameSet(alertsSnapshot.unread, nextUnread) &&
+    sameSet(alertsSnapshot.unreadChats, nextUnreadChats)
+  ) {
+    return;
+  }
+  alertsSnapshot = { working: nextWorking, waiting: nextWaiting, unread: nextUnread, unreadChats: nextUnreadChats, ready };
   for (const listener of alertListeners) listener();
 }
 
@@ -57,7 +83,7 @@ export function subscribeProjectAlerts(listener: () => void): () => void {
 }
 
 /** True while `root` has an active/waiting chat or before the active-chat snapshot has hydrated. */
-export function isProjectBusy(alerts: ProjectAlerts, root: string): boolean {
+export function isProjectBusy(alerts: Pick<ProjectAlerts, "ready" | "working" | "waiting">, root: string): boolean {
   return !alerts.ready || alerts.working.has(root) || alerts.waiting.has(root);
 }
 
@@ -193,12 +219,13 @@ function readLatestBroadcast(): (ReadBroadcast & { at: number }) | undefined {
   try {
     const raw = localStorage.getItem(READ_KEY);
     if (!raw) return undefined;
-    const parsed = JSON.parse(raw) as { where?: unknown; id?: unknown; at?: unknown };
+    const parsed = JSON.parse(raw) as { where?: unknown; chat?: unknown; id?: unknown; at?: unknown };
     if (typeof parsed.where !== "string" || typeof parsed.at !== "number") return undefined;
     if (Date.now() - parsed.at > READ_BROADCAST_MAX_AGE_MS) return undefined;
     return {
       where: parsed.where,
       at: parsed.at,
+      ...(typeof parsed.chat === "string" ? { chat: parsed.chat } : {}),
       ...(typeof parsed.id === "number" ? { id: parsed.id } : {}),
     };
   } catch {
@@ -239,18 +266,25 @@ export function watchRuns(): () => void {
     return location.pathname;
   };
 
-  const clearPath = (target: string, notifyOthers: boolean, alwaysBroadcast = false, eventId?: number) => {
-    const changed = tracker.clearPath(target, eventId);
+  const viewedChatFor = (route: string): string | null | undefined => {
+    if (!isProjectRoute(route)) return undefined;
+    if (!activeChatView || !sameAlertPath(projectPath({ name: pathName(activeChatView.project) }), route)) return null;
+    return activeChatView.chat;
+  };
+
+  const clearPath = (target: string, notifyOthers: boolean, alwaysBroadcast = false, eventId?: number, chat?: string | null) => {
+    if (chat === null) return;
+    const changed = tracker.clearPath(target, eventId, chat);
     if (changed) sync();
     if (notifyOthers && (changed || (alwaysBroadcast && isProjectRoute(target)))) {
       const watermark = tracker.lastEventId();
-      broadcastRead({ where: target, ...(watermark !== undefined ? { id: watermark } : {}) });
+      broadcastRead({ where: target, ...(chat !== undefined ? { chat } : {}), ...(watermark !== undefined ? { id: watermark } : {}) });
     }
   };
 
   const clearHere = (assumeFocused = false, alwaysBroadcast = false) => {
     const here = lookingAt(assumeFocused);
-    if (here !== undefined) clearPath(here, true, alwaysBroadcast);
+    if (here !== undefined) clearPath(here, true, alwaysBroadcast, undefined, viewedChatFor(here));
   };
 
   // Seeds working/waiting chats from the engine on cold load and SSE resync in case earlier `chat.status` events left the ring buffer.
@@ -286,12 +320,13 @@ export function watchRuns(): () => void {
       .filter((entry) => snapshotLatest === undefined || entry.id > snapshotLatest)
       .map((entry) => entry.event);
     const here = lookingAt(false);
-    tracker.hydrate(data.activeChats ?? [], newerBuffered, here, snapshotLatest);
+    const viewed = here ? viewedChatFor(here) : undefined;
+    tracker.hydrate(data.activeChats ?? [], newerBuffered, here, snapshotLatest, viewed);
     ready = true;
     sync();
-    if (here && isProjectRoute(here)) {
+    if (here && isProjectRoute(here) && viewed !== null) {
       const watermark = tracker.lastEventId();
-      broadcastRead({ where: here, ...(watermark !== undefined ? { id: watermark } : {}) });
+      broadcastRead({ where: here, ...(viewed !== undefined ? { chat: viewed } : {}), ...(watermark !== undefined ? { id: watermark } : {}) });
     }
   };
 
@@ -312,13 +347,22 @@ export function watchRuns(): () => void {
   const onStorage = (event: StorageEvent) => {
     if (event.key !== READ_KEY || !event.newValue) return;
     try {
-      const parsed = JSON.parse(event.newValue) as { where?: unknown; id?: unknown };
-      if (typeof parsed.where === "string") clearPath(parsed.where, false, false, typeof parsed.id === "number" ? parsed.id : undefined);
+      const parsed = JSON.parse(event.newValue) as { where?: unknown; chat?: unknown; id?: unknown };
+      if (typeof parsed.where === "string") {
+        clearPath(
+          parsed.where,
+          false,
+          false,
+          typeof parsed.id === "number" ? parsed.id : undefined,
+          typeof parsed.chat === "string" ? parsed.chat : undefined,
+        );
+      }
     } catch {
       // Ignore malformed payloads.
     }
   };
 
+  onActiveChatViewChanged = () => clearHere(false, true);
   addEventListener("focus", onWindowFocus);
   addEventListener("omg-window-focus", onWindowFocus);
   addEventListener("pointerdown", onInteraction, true);
@@ -345,7 +389,8 @@ export function watchRuns(): () => void {
     if (event.type === "project.renamed") {
       if (historical) return;
       const { from, to } = event.data as ProjectRenamedEvent;
-      if (tracker.onProjectRenamed(from, to, lookingAt(false))) sync();
+      const here = lookingAt(false);
+      if (tracker.onProjectRenamed(from, to, here, here ? viewedChatFor(here) : undefined)) sync();
       return;
     }
     if (event.type === "chat.item") {
@@ -360,15 +405,22 @@ export function watchRuns(): () => void {
       statusBuffer?.push({ event: statusEvent, id: event.id });
       // Catch recent same-project reads broadcast by a focused window before our `storage` listener fired.
       const latestRead = readLatestBroadcast();
-      if (latestRead?.id !== undefined && latestRead.id >= event.id && sameAlertPath(latestRead.where, projectPath({ name: pathName(project) }))) {
-        tracker.clearPath(latestRead.where, latestRead.id);
+      if (
+        latestRead?.id !== undefined &&
+        latestRead.id >= event.id &&
+        sameAlertPath(latestRead.where, projectPath({ name: pathName(project) })) &&
+        (latestRead.chat === undefined || latestRead.chat === chat)
+      ) {
+        tracker.clearPath(latestRead.where, latestRead.id, latestRead.chat);
       }
     }
-    const outcome = tracker.onStatus(statusEvent, { historical, eventId: event.id, lookingAt: lookingAt(false) });
+    const here = lookingAt(false);
+    const outcome = tracker.onStatus(statusEvent, { historical, eventId: event.id, lookingAt: here, viewingChat: here ? viewedChatFor(here) : undefined });
     if (outcome.readBroadcast) broadcastRead(outcome.readBroadcast);
     sync();
     const { kind, where } = outcome;
     if (!kind || !where) return;
+    const targetRoute = `${where}?chat=${encodeURIComponent(chat)}`;
     const tag = notificationTag(project, chat);
     if (usesNativeNotifications()) {
       const wantNotify = runNotifications();
@@ -384,7 +436,7 @@ export function watchRuns(): () => void {
         await ensureProjects().catch(() => {});
         const title = projectLabelForRoot(project);
         const body = t(`runAlerts.${kind}`);
-        await shellInvoke("notify_run", { title, body, route: where, tag }).catch(() => {});
+        await shellInvoke("notify_run", { title, body, route: targetRoute, tag }).catch(() => {});
       })();
       return;
     }
@@ -402,7 +454,7 @@ export function watchRuns(): () => void {
         const body = t(`runAlerts.${kind}`);
         if (inShell()) {
           // On desktop shells, send a native OS notification attributed to OhMyGame instead of localhost:<port>.
-          const handled = (await shellInvoke("notify_run", { title, body, route: where, tag }).catch(() => false)) === true;
+          const handled = (await shellInvoke("notify_run", { title, body, route: targetRoute, tag }).catch(() => false)) === true;
           if (handled) return;
         }
         if (!canWebNotify) return;
@@ -411,7 +463,8 @@ export function watchRuns(): () => void {
           note.onclick = () => {
             if (inShell()) void shellInvoke("focus_window").catch(() => {});
             window.focus();
-            if (!sameAlertPath(location.pathname, where)) navigate(where);
+            const currentChat = new URLSearchParams(location.search).get("chat");
+            if (!sameAlertPath(location.pathname, where) || currentChat !== chat || activeChatView?.chat !== chat) navigate(targetRoute);
             note.close();
           };
         };
@@ -423,6 +476,7 @@ export function watchRuns(): () => void {
 
   return () => {
     stopped = true;
+    onActiveChatViewChanged = undefined;
     cancelRetry();
     needsRecovery = false;
     stop();
