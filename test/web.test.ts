@@ -29,7 +29,7 @@ import type { CanvasBoardData, CanvasNode, ChatItem } from "../packages/protocol
 import { defaultLayout, LAYOUT_VERSION, parseLayout, resolveLayout, visiblePanels } from "../apps/web/src/pages/panel-layout.ts";
 import { ALT_COPY_MIN_DISTANCE, cloneNodeForDuplicate, GROUP_EXPAND_PAD, GROUP_EXPAND_TOP_PAD, MAX_GROUP_SIZE, planDragEdits, remapNodeRefs, SNAP_THRESHOLD, snapNodeAlignment, type DragNode } from "../apps/web/src/pages/canvas-drag.ts";
 import { applyOptimisticEdits } from "../apps/web/src/pages/canvas-optimistic.ts";
-import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
+import { canvasDownloadName, filterParamsForSettings, fitMediaSize, FOLDER_DROP_CONFIRM_BYTES, FOLDER_DROP_CONFIRM_FILES, GenerationMemory, MAX_ZOOM, mediaNodeSize, MIN_ZOOM, type ModelSchemaLike, newDocumentPath, nextChoiceSettingValue, parseCanvasViews, pinchedViewport, putCanvasView, renamedDocumentName, shapeOf, shouldConfirmFolderDrop, shouldSubmitCanvasPrompt, summarizeFolderDrop } from "../apps/web/src/pages/canvas-view.ts";
 import { revealScrollTop, splitOrderedProjects, visibleUnpinnedProjects } from "../apps/web/src/project-order.ts";
 import { isKeyboardFocusModality, watchFocusModality, type FocusModalityDocument } from "../apps/web/src/ui/focus-modality.ts";
 import { matchField, mergeRanges, rankCommands, type SearchableCommand } from "../apps/web/src/ui/command-search.ts";
@@ -3017,6 +3017,18 @@ test("newDocumentPath names a canvas document as typed, and keeps the default na
   expect(newDocumentPath("../..", false)).toBe("docs/untitled.md");
   expect(newDocumentPath("  ", false)).toBe("docs/untitled.md");
   expect(newDocumentPath("", true)).toBe("docs/design.md");
+});
+
+test("renamedDocumentName gives a renamed document node's file the new title in its own folder and extension", () => {
+  expect(renamedDocumentName("六边形棋盘与螺旋落位", "docs/features/hex-board/design.md")).toBe("六边形棋盘与螺旋落位.md");
+  expect(renamedDocumentName("Combat Design.md", "docs/combat.md")).toBe("Combat Design.md");
+  expect(renamedDocumentName("Notes", "docs/old.txt")).toBe("Notes.txt");
+  expect(renamedDocumentName('Plan: "v2" / draft?', "docs/plan.md")).toBe("Plan v2  draft.md");
+  expect(renamedDocumentName("CON", "docs/plan.md")).toBe("_CON.md");
+  // The file already has that name, or the title leaves nothing to name it by: there is no file to rename.
+  expect(renamedDocumentName("design", "docs/design.md")).toBeUndefined();
+  expect(renamedDocumentName("  ", "docs/design.md")).toBeUndefined();
+  expect(renamedDocumentName("???", "docs/design.md")).toBeUndefined();
 });
 
 test("canvas remembered generation settings keep per-kind choices and filter incompatible models/params (#51)", () => {
