@@ -94,9 +94,13 @@ export interface OhMyGame {
 
 /** Reads the game's configuration once; every SDK feature starts from what it returns. */
 export async function init(options: InitOptions = {}): Promise<OhMyGame> {
-  const manifest = typeof options.manifest === "object" && !(options.manifest instanceof URL)
-    ? options.manifest
-    : await loadManifest(options.manifest);
+  const manifest = options.manifest === undefined || typeof options.manifest === "string" || options.manifest instanceof URL
+    ? await loadManifest(options.manifest)
+    : isRecord(options.manifest)
+      ? options.manifest
+      : (() => {
+          throw new OhMyGameError("not_configured", "manifest must be a JSON object or URL.");
+        })();
   const declared = manifest.multiplayer;
   if (declared !== undefined && !isMultiplayerManifestConfig(declared, { allowLocalhost: options.allowLocalhost }))
     throw new OhMyGameError(
@@ -107,10 +111,20 @@ export async function init(options: InitOptions = {}): Promise<OhMyGame> {
     );
   const account = manifest.account;
   if (account !== undefined && !isGameAccountConfig(account, { allowLocalhost: options.allowLocalhost }))
-    throw new OhMyGameError("not_configured", "The account settings in manifest.json are invalid.");
+    throw new OhMyGameError(
+      "not_configured",
+      options.allowLocalhost || !isGameAccountConfig(account, { allowLocalhost: true })
+        ? "The account settings in manifest.json are invalid."
+        : "These account settings run on this computer only. Pass allowLocalhost: true for local playtests.",
+    );
   const cloud = manifest.cloud;
   if (cloud !== undefined && !isCloudConfig(cloud, { allowLocalhost: options.allowLocalhost }))
-    throw new OhMyGameError("not_configured", "The cloud settings in manifest.json are invalid.");
+    throw new OhMyGameError(
+      "not_configured",
+      options.allowLocalhost || !isCloudConfig(cloud, { allowLocalhost: true })
+        ? "The cloud settings in manifest.json are invalid."
+        : "These cloud settings run on this computer only. Pass allowLocalhost: true for local playtests.",
+    );
   const auth = new OhMyGameAccount(account, options.accountEnvironment ?? browserAccountEnvironment());
   // In the sign-in popup, init hands the result back and the window closes; the game must not start there.
   if ((await auth.start()) === "popup") return new Promise<OhMyGame>(() => {});
@@ -134,16 +148,26 @@ export async function init(options: InitOptions = {}): Promise<OhMyGame> {
  * which passes the query on to the game; elsewhere it links to the game's own address.
  */
 export function shareUrl(query: Record<string, string> = {}): string {
-  const page = document.querySelector<HTMLMetaElement>('meta[name="ohmygame:page-url"]')?.content;
-  const url = new URL(page || location.href);
+  const page = typeof document !== "undefined"
+    ? document.querySelector<HTMLMetaElement>('meta[name="ohmygame:page-url"]')?.content
+    : undefined;
+  const fallback = typeof location !== "undefined" ? location.href : undefined;
+  if (!page && !fallback) throw new OhMyGameError("unsupported", "shareUrl requires a browser page URL.");
+  const url = new URL(page || fallback!, fallback);
+  if (url.protocol !== "https:" && url.protocol !== "http:")
+    throw new OhMyGameError("invalid_option", "The share page URL must use http or https.");
   for (const [name, value] of Object.entries(query)) url.searchParams.set(name, value);
   return url.href;
 }
 
 async function loadManifest(location?: string | URL): Promise<{ multiplayer?: unknown; account?: unknown; cloud?: unknown }> {
-  const url = location === undefined
-    ? new URL("./manifest.json", typeof document === "undefined" ? undefined : document.baseURI)
-    : new URL(location, typeof document === "undefined" ? undefined : document.baseURI);
+  const base = typeof document !== "undefined" ? document.baseURI : typeof globalThis.location !== "undefined" ? globalThis.location.href : undefined;
+  let url: URL;
+  try {
+    url = location === undefined ? new URL("./manifest.json", base) : new URL(location, base);
+  } catch (cause) {
+    throw new OhMyGameError("not_configured", "Could not resolve manifest.json URL.", { cause });
+  }
   let value: unknown;
   try {
     const response = await fetch(url, { cache: "no-store" });

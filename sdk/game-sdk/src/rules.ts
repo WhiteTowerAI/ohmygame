@@ -41,7 +41,7 @@ export function checkTickMs(tickMs: number): void {
     throw new Error(`tickMs must be a whole number from ${TICK_MS_RANGE.min} to ${TICK_MS_RANGE.max}.`);
 }
 
-export function nextTurn(state: MultiplayerGameState, now = Date.now()): void {
+export function nextTurn(state: MultiplayerGameState, now: number = Date.now()): void {
   const index = state.players.findIndex(
     (player) => player.playerId === state.currentPlayerId,
   );
@@ -107,7 +107,7 @@ export function createRoomAdapter(
       if (command.type === "close") next.phase = "closed";
       else if (command.type === "kick") {
         const id = command.payload!.playerId!;
-        if (next.currentPlayerId === id) nextTurn(next);
+        if (next.currentPlayerId === id) nextTurn(next, clock());
         next.players = next.players.filter((p) => p.playerId !== id);
         if (next.phase === "playing" && next.players.length < players.min) finishMatch(next, []);
       } else if (command.type === "start" || command.type === "restart") {
@@ -124,8 +124,10 @@ export function createRoomAdapter(
 
 const ROOM_COMMANDS = new Set<TurnCommand["type"]>(["start", "restart", "close", "kick"]);
 
+const RANDOM_BUF = new Uint32Array(1);
+
 function random(): number {
-  return globalThis.crypto.getRandomValues(new Uint32Array(1))[0]! / 2 ** 32;
+  return globalThis.crypto.getRandomValues(RANDOM_BUF)[0]! / 2 ** 32;
 }
 /**
  * The next of a lockstep round's random numbers (mulberry32): state.seed holds where the
@@ -324,7 +326,7 @@ function compileTurnGame<G extends object, Moves extends Record<string, MoveDefi
             if (state.game === undefined) return state;
             return {
               ...state,
-              game: plainGame(definition.playerView!(state.game as G, context(state, clock()), playerId), "playerView"),
+              game: plainGame(definition.playerView!(state.game as G, context({ ...state }, clock()), playerId), "playerView"),
             };
           },
         }
@@ -358,16 +360,20 @@ function compileRealtimeGame<G extends object, Input extends object, Action exte
   const readAction = definition.action;
   if (readAction !== undefined && typeof readAction !== "function") throw new Error("action must be a function that reads one action.");
   const room = createRoomAdapter("realtime", definition.players, clock);
-  /** Runs one of the rules' functions on a copy of the game and keeps the result if it is plain data. */
+  /** Runs one of the rules' functions on a single cloned copy of the game and keeps the result if it is plain data. */
   const update = (
     state: MultiplayerGameState,
     now: number,
     source: string,
     run: (G: G, ctx: RealtimeGameContext) => G | void,
   ): MultiplayerGameState => {
-    const next = structuredClone(state);
+    const next: MultiplayerGameState = {
+      ...state,
+      players: state.players.map((player) => ({ ...player })),
+      ...(state.winnerPlayerIds ? { winnerPlayerIds: [...state.winnerPlayerIds] } : {}),
+    };
     const ctx = realtimeContext(next, now);
-    const draft = structuredClone(next.game ?? {}) as G;
+    const draft = structuredClone(state.game ?? {}) as G;
     const returned = run(draft, ctx);
     next.game = plainGame(returned === undefined ? draft : returned, source);
     const result = definition.endIf?.(next.game as G, ctx);
@@ -439,7 +445,7 @@ function compileRealtimeGame<G extends object, Input extends object, Action exte
             if (state.game === undefined) return state;
             return {
               ...state,
-              game: plainGame(definition.playerView!(state.game as G, realtimeContext(state, clock()), playerId), "playerView"),
+              game: plainGame(definition.playerView!(state.game as G, realtimeContext({ ...state }, clock()), playerId), "playerView"),
             };
           },
         }

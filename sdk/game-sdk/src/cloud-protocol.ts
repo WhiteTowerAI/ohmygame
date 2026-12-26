@@ -12,8 +12,8 @@ export interface CloudConfig {
   gameId: string;
 }
 
-/** A save key or leaderboard name: letters, digits, dot, dash and underscore. */
-export const CLOUD_NAME_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/;
+/** A save key or leaderboard name: letters, digits, dot, dash and underscore (excluding "." and ".."). */
+export const CLOUD_NAME_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9_.-]{1,64}$/;
 /** The most save keys one player may keep in one game. */
 export const SAVE_MAX_KEYS = 32;
 /** The largest save, in bytes of its JSON. */
@@ -80,8 +80,8 @@ export type CloudErrorCode = "quota_exceeded" | "rate_limited" | "conflict" | "n
 
 export function isCloudConfig(value: unknown, options: { allowLocalhost?: boolean } = {}): value is CloudConfig {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const { serverUrl, gameId, ...rest } = value as Record<string, unknown>;
-  if (Object.keys(rest).length || typeof serverUrl !== "string" || typeof gameId !== "string") return false;
+  const { serverUrl, gameId } = value as Record<string, unknown>;
+  if (typeof serverUrl !== "string" || typeof gameId !== "string") return false;
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(gameId)) return false;
   try {
     const url = new URL(serverUrl);

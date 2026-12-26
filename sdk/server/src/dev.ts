@@ -376,18 +376,19 @@ export async function startDevServer(options: DevServerOptions) {
   const rulesFile = await findGameRules(options.workspace);
   const registered = options.adapters ?? {};
   const { adapterId } = config;
+  const builtinClientManaged = adapterId === "owner" || adapterId === "host" || adapterId === "lockstep";
   if (rulesFile) {
     if (Object.hasOwn(registered, adapterId))
       throw new Error(`${path.basename(rulesFile)} needs its own adapterId in multiplayer.json; "${adapterId}" is already registered.`);
-  } else if (!Object.hasOwn(registered, adapterId))
+  } else if (!Object.hasOwn(registered, adapterId) && !builtinClientManaged)
     throw new Error(`No rules for "${adapterId}". Write ${GAME_RULES_FILES[0]} with defineGame.`);
 
   const endpoint = new URL(config.serverUrl);
   const guestSecret = randomBytes(32).toString("hex");
   let service: ReturnType<typeof createMultiplayerServer> | undefined;
   let restarting = Promise.resolve();
-  const serve = (adapter?: GameAdapter) =>
-    (restarting = restarting.then(async () => {
+  const serve = (adapter?: GameAdapter) => {
+    const next = restarting.catch(() => {}).then(async () => {
       await service?.stop();
       service = createMultiplayerServer({
         deployments: [config],
@@ -400,7 +401,10 @@ export async function startDevServer(options: DevServerOptions) {
         logger: false,
       });
       await service.start();
-    }));
+    });
+    restarting = next.catch(() => {});
+    return next;
+  };
 
   let watcher: BuildContext | undefined;
   if (!rulesFile) await serve();
