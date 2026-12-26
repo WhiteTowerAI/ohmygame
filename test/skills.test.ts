@@ -949,6 +949,16 @@ describe("Skill Studio, dev links, on-demand mode, and clean-room Sandbox Lab", 
     const preview = (await client(studioRoot).run("preview", {})).data as { url: string; page?: boolean };
     expect(preview.page).toBe(true);
     expect(await (await fetch(preview.url)).text()).toContain("<title>Sandbox Game</title>");
+
+    // 5. Chat owner resolution maps `<studio>/sandbox` (and nested subdirs) back to `<studio>` while keeping unrelated nested projects isolated.
+    const { chatOwnerProjectSync } = await import("../packages/engine/src/project/paths.ts");
+    mkdirSync(path.join(studioRoot, "sandbox", "src"), { recursive: true });
+    expect(chatOwnerProjectSync(path.join(studioRoot, "sandbox"))).toBe(studioRoot);
+    expect(chatOwnerProjectSync(path.join(studioRoot, "sandbox", "src"))).toBe(studioRoot);
+    const independentNested = path.join(studioRoot, "nested-game");
+    mkdirSync(independentNested, { recursive: true });
+    writeFileSync(path.join(independentNested, "ohmygame.json"), "{}\n");
+    expect(chatOwnerProjectSync(independentNested)).toBe(independentNested);
   });
 
   test("readSkill rejects interior symlinked SKILL.md while allowing symlinked Skill folders and sameSkillFile compares bytes", () => {

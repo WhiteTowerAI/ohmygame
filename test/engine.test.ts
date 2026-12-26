@@ -205,10 +205,19 @@ describe("jobs", () => {
     const bounded = new Jobs(new EventLog(), () => now, 8 * 1024);
     const oldRead = bounded.start("chat_show", async () => ({ text: "a".repeat(3_000) }));
     now += 100;
-    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { generation: { chat: "c1", linked: false } });
+    const gen = bounded.start("gen_image", async () => ({ text: "g".repeat(2_000) }), {}, { generation: { linked: false }, owner: { chat: "c1", project: "/work/a" } });
     now += 100;
     const newerRead = bounded.start("canvas_board", async () => ({ text: "b".repeat(2_500) }));
     await Promise.all([bounded.wait(oldRead.id, 1_000), bounded.wait(gen.id, 1_000), bounded.wait(newerRead.id, 1_000)]);
+    // Same chat ID in another project (or missing project) cannot list, read, cancel, or link another project's job.
+    expect(bounded.forChat({ chat: "c1", project: "/work/a" }, gen.id)?.state.id).toBe(gen.id);
+    expect(bounded.forChat({ chat: "c1", project: "/work/b" }, gen.id)).toBeUndefined();
+    expect(bounded.forChat({ chat: "c1", project: "/work/a/nested" }, gen.id)).toBeUndefined();
+    expect(bounded.forChat({ chat: "c1" }, gen.id)).toBeUndefined();
+    expect(bounded.list({ chat: "c1", project: "/work/b" })).toEqual([]);
+    expect(bounded.list({ chat: "c1" })).toEqual([]);
+    expect(() => bounded.get(gen.id, { chat: "c1", project: "/work/b" })).toThrow(/another chat/);
+    expect(() => bounded.get(gen.id, { chat: "c1" })).toThrow(/another chat/);
     // Oldest non-generation result is evicted first when aggregate retained bytes exceed the cap.
     expect(() => bounded.get(oldRead.id)).toThrow(/No job/);
     expect(bounded.get(gen.id).status).toBe("succeeded");

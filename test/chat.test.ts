@@ -320,7 +320,10 @@ describe("chats", () => {
   test("stopping ends the turn, by entry or by cancelling the job; questions left open are answered no", async () => {
     const slow = await sendLater("slow please");
     await slowReplying();
-    expect((await client.run("status")).data).toMatchObject({ activeChats: [{ chat: expect.any(String), project, status: "working" }] });
+    expect((await client.run("status")).data).toMatchObject({
+      activeChats: [{ chat: expect.any(String), project, status: "working" }],
+      events: { boot: expect.any(String), latest: expect.any(Number) },
+    });
     expect((await client.run("chat_stop")).data).toMatchObject({ stopped: true });
     const stopped = await finished(slow);
     expect(stopped.status).toBe("succeeded");

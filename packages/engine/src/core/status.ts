@@ -1,7 +1,7 @@
 import type { ChatStatusEvent, TelemetryStatus, UpdateActivityStatus, UpdateCheckStatus, UpdateFailureStatus } from "@omg/protocol";
 import { Type } from "typebox";
 import { defineEntry, type Entry } from "./entry.ts";
-import { jobOwner, type Jobs } from "./jobs.ts";
+import { jobOwner, type Jobs, type ProjectResolver } from "./jobs.ts";
 
 export type StopReason = "stop" | "maintenance" | "idle";
 
@@ -33,6 +33,8 @@ export interface CoreOptions {
   telemetry?: () => TelemetryStatus;
   /** Chats currently working or waiting on the person, with canonical project roots. */
   activeChats?: () => ChatStatusEvent[];
+  /** Resolves a caller working directory to its canonical owning project root for job scoping. */
+  resolveProject?: ProjectResolver;
 }
 
 /** Running jobs other than the caller's own. */
@@ -112,7 +114,7 @@ export function coreEntries(options: CoreOptions): Entry[] {
       async run(input, context) {
         // Summaries only: a job's result can be large, and this job is in the list itself.
         const jobs = options.jobs
-          .list(jobOwner(context.chat, context.cwd))
+          .list(jobOwner(context.chat, context.cwd, options.resolveProject))
           .filter((job) => !input.running || job.status === "running")
           .slice(0, input.limit)
           .map(({ result: _result, error: _error, ...summary }) => summary);

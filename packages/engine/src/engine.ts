@@ -28,6 +28,7 @@ import { EngineError } from "./core/errors.ts";
 import type { AskInChat, PageCalls } from "./core/consent.ts";
 import { createEngineServer, type RouteHandler } from "./core/server.ts";
 import { archiveCacheDir, clearStaleArchives } from "./project/archive.ts";
+import { chatOwnerProjectSync } from "./project/paths.ts";
 import { openBrowser, WebAccess, webDirectory, webEntries } from "./core/web.ts";
 import { pluginShotEntry } from "./plugins/shot.ts";
 import { PluginInventory } from "./plugins/inventory.ts";
@@ -201,6 +202,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
         updateFailure: updates.failure,
         activeProcesses,
         activeChats,
+        resolveProject: chatOwnerProjectSync,
         telemetry: () => activeTelemetry.status(),
       }),
     );
@@ -264,7 +266,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
       jobTelemetry.delete(finished.id);
       activeTelemetry.recordEntryFinished(finished.entry, finished.status, meta);
     });
-    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls };
+    const shared = { catalog, jobs, events, home, onActivity: touch, settled, onCall, onJobStarted, onUnexpectedError, onMcpClient: (client: string) => mcpClients.called(client), webDirectory: webDirectory(), routes, files, askInChat, onChatFiles, pageCalls, resolveProject: chatOwnerProjectSync };
     const cloud = new CloudClient({ config, account, ...(options.fetch ? { fetch: options.fetch } : {}) });
     const credentials = new RelayCredentials({ home, cloud });
     const accountState = new AccountState({
@@ -381,7 +383,7 @@ export async function startEngine(options: EngineOptions): Promise<RunningEngine
           route: (name, handler) => void routes.set(name, handler),
           files: (name, handler) => void files.set(name, handler),
           askInChat: (handler) => void (asker = handler),
-          chatJob: (chat, id) => jobs.forChat(chat, id),
+          chatJob: (owner, id) => jobs.forChat(owner, id),
           onChatFiles: (handler) => void (chatFilesListener = handler),
           pageCalls: (rules) => void (pageRules = rules),
           ask: askInChat,

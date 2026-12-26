@@ -1530,9 +1530,10 @@ export function ChatInput({ state, autoFocus, focus, picks, asks }: { state: Cha
   // OhMyGame's models run without the agent's own sign-in.
   const agent = state.agents.find((candidate) => candidate.name === state.agent);
   const needs = agent?.needs === "key" || (agent?.needs === "signIn" && !state.model?.startsWith("ohmygame/")) ? agent.needs : undefined;
+  const questionDraftKey = asking ? `${state.root}\0${state.current ?? ""}:${asking.id}` : "";
   return (
     <>
-      {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={`${state.current ?? ""}:${asking.id}`} chatId={state.current ?? ""} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
+      {waiting ? <Question item={waiting} agentTitle={agentTitle} more={open.length - 1} onAnswer={state.answer} /> : asking ? <Questions key={questionDraftKey} draftKey={questionDraftKey} item={asking} onAnswer={state.answerQuestions} onHold={state.holdQuestions} /> : null}
       {agent && needs ? <AgentSetup agent={agent} needs={needs} onCheck={state.checkAgain} /> : null}
       <Composer state={state} busy={busy} waiting={isWaiting} blocked={Boolean(needs)} autoFocus={Boolean(autoFocus && !items.length)} focus={focus} picks={picks} asks={asks} />
     </>

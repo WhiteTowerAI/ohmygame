@@ -13,7 +13,7 @@ import { isUnchangedPreview, LOCAL_ONLY_MESSAGE } from "./entry.ts";
 import { EngineError, errorBody } from "./errors.ts";
 import type { EventLog } from "./events.ts";
 import type { UiChoices } from "./ui.ts";
-import { jobOwner, type JobOwner, type Jobs } from "./jobs.ts";
+import { jobOwner, type JobOwner, type Jobs, type ProjectResolver } from "./jobs.ts";
 import { CALLBACK_PATH, type Account } from "../account/module.ts";
 import type { Gateway } from "../gateway/module.ts";
 import type { Lan } from "../lan/module.ts";
@@ -81,6 +81,8 @@ export interface ServerOptions {
   account?: Account;
   /** OhMyGame's model relay for agents, at /gateway/v1/; this computer's listener only. */
   gateway?: Gateway;
+  /** Resolves a caller working directory to its canonical owning project root for job scoping. */
+  resolveProject?: ProjectResolver;
   /** Maximum upload size in bytes for `/v1/uploads` (defaults to 2 GB). */
   maxUploadBytes?: number;
   /** Inactivity timeout for un-finalized chunked uploads under `/v1/uploads` (defaults to 5 minutes). */
@@ -223,16 +225,16 @@ export function createEngineServer(options: ServerOptions): Server {
     }
     if (route === "POST call" && parts.length === 3) return call(request, response, decodeSegment(parts[2]!), url);
     if (route === "GET jobs" && parts.length === 2) {
-      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request));
+      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request), options.resolveProject);
       return send(response, 200, { ok: true, jobs: options.jobs.list(owner).map(({ result: _result, ...summary }) => summary) });
     }
     if (route === "GET jobs" && parts.length === 3) {
-      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request));
+      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request), options.resolveProject);
       await waitAndRespond(request, response, parts[2]!, waitParameter(url, 0), false, owner);
       return;
     }
     if (route === "POST jobs" && parts.length === 4 && parts[3] === "cancel") {
-      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request));
+      const owner = jobOwner(parseChatHeader(request), parseCwdHeader(request), options.resolveProject);
       return sendJob(response, options.jobs.cancel(parts[2]!, undefined, owner));
     }
     if (route === "GET events" && parts.length === 2) return stream(request, response, Number(url.searchParams.get("since") ?? 0) || 0);
@@ -343,7 +345,7 @@ export function createEngineServer(options: ServerOptions): Server {
     const value = first === undefined ? undefined : (input as Record<string, unknown>)[first];
     const subject = typeof value === "string" ? (value.length > 200 ? `${value.slice(0, 199)}…` : value) : undefined;
     const about = { ...(cwd && entry.descriptor.scope === "project" ? { cwd } : {}), ...(subject ? { subject } : {}) };
-    const generation = chat && (/^gen_(image|video|audio|3d)$/.test(name) || name === "canvas_gen") ? { chat, linked: false } : undefined;
+    const generation = chat && (/^gen_(image|video|audio|3d)$/.test(name) || name === "canvas_gen") ? { linked: false } : undefined;
     const surface: "cli" | "mcp" | "web" | "chat" = chat
       ? "chat"
       : typeof mcpHeader === "string" && mcpHeader
@@ -351,7 +353,7 @@ export function createEngineServer(options: ServerOptions): Server {
         : options.lan || Boolean(options.web?.allows(request))
           ? "web"
           : "cli";
-    const owner = jobOwner(chat, cwd);
+    const owner = jobOwner(chat, cwd, options.resolveProject);
     const state = options.jobs.start(
       name,
       async (signal, progress, jobId) => {

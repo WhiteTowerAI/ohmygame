@@ -14,7 +14,7 @@ import { refreshUserPath, userPathRead } from "../core/process.ts";
 import type { EngineModule } from "../core/module.ts";
 import { projectRoot } from "../project/module.ts";
 import { insideProjectFile } from "../project/edit.ts";
-import { chosenDesign, chosenTitle } from "../project/paths.ts";
+import { chatOwnerProjectSync, chosenDesign, chosenTitle } from "../project/paths.ts";
 import { hasOhMyGameChatModels, isOwnModel, relayCatalogFor } from "../gateway/module.ts";
 import { estimateTokenCost, lookupModelsDevCosts, type ModelCost, OHMYGAME_PROVIDER, readDisabledProviders } from "../providers/custom.ts";
 import { mediaUsageRows } from "../generate/usage.ts";
@@ -490,14 +490,15 @@ export function chatModule(options: ChatOptions): EngineModule {
     // Paid and public calls an agent makes from a chat wait for the person there. A paid one can be allowed for
     // the rest of the chat (H9: three images were three questions); publishing asks every time.
     context.askInChat(async (request) => {
-      const known = chats.find(await project(request.cwd), request.chat);
+      const ownerRoot = request.cwd ? chatOwnerProjectSync(request.cwd) : await project(undefined);
+      const known = chats.find(ownerRoot, request.chat);
       if (!known) return false;
       const paid = request.entry.risk === "paid";
       const answer = await chats.ask(known, { title: request.title, ...(request.detail ? { detail: request.detail } : {}), always: paid, ...(paid ? { key: `omg ${request.entry.name}` } : {}), publishes: request.entry.risk === "public" }, request.signal);
       return answer !== "no";
     });
     context.onChatFiles((chatId, cwd, files) => {
-      void project(cwd)
+      void (cwd ? Promise.resolve(chatOwnerProjectSync(cwd)) : project(undefined))
         .then((root) => {
           const known = chats.find(root, chatId);
           if (known) chats.noteGeneratedFiles(known, files);

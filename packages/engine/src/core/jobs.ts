@@ -4,40 +4,47 @@ import path from "node:path";
 import type { CallResult, JobFinishedEvent, JobProgress, JobState } from "@omg/protocol";
 import { EngineError, errorBody } from "./errors.ts";
 import { approxBytes, type EventLog } from "./events.ts";
-import { isWithinPath } from "./relative.ts";
+import { samePath } from "./relative.ts";
 
 export type ProgressDetail = number | { fraction?: number; prompt?: true };
 export type ProgressReporter = (message: string, detail?: ProgressDetail) => void;
 
-/** Chat that owns a job (`OMG_CHAT` + canonical project root, when known). */
+/** Chat that owns a job (`OMG_CHAT` + canonical owning project root, when known). */
 export interface JobOwner {
   chat: string;
   project?: string;
 }
 
+/** Maps a caller working directory to its canonical owning project root without coupling `core/` to `project/`. */
+export type ProjectResolver = (cwd: string) => string;
+
 /** Builds a canonical `JobOwner` from a validated chat id and optional caller cwd. */
-export function jobOwner(chat: string | undefined, cwd: string | undefined): JobOwner | undefined {
+export function jobOwner(chat: string | undefined, cwd: string | undefined, resolveProject?: ProjectResolver): JobOwner | undefined {
   if (!chat) return undefined;
   let project: string | undefined;
   if (cwd) {
-    try {
-      project = realpathSync(cwd);
-    } catch {
-      project = path.resolve(cwd);
+    if (resolveProject) {
+      project = resolveProject(cwd);
+    } else {
+      try {
+        project = realpathSync(cwd);
+      } catch {
+        project = path.resolve(cwd);
+      }
     }
   }
   return { chat, ...(project ? { project } : {}) };
 }
 
 export interface JobStartOptions {
-  generation?: { chat: string; linked: boolean };
+  generation?: { linked: boolean };
   owner?: JobOwner;
 }
 
 function ownerMatches(jobOwner: JobOwner | undefined, caller: JobOwner): boolean {
   if (!jobOwner || jobOwner.chat !== caller.chat) return false;
-  if (jobOwner.project && caller.project) {
-    return isWithinPath(jobOwner.project, caller.project);
+  if (jobOwner.project || caller.project) {
+    return Boolean(jobOwner.project && caller.project && samePath(jobOwner.project, caller.project));
   }
   return true;
 }
@@ -49,7 +56,7 @@ export const KEEP_FINISHED = 200;
 export const MAX_FINISHED_RESULT_BYTES = 32 * 1024 * 1024;
 
 interface Job {
-  generation?: { chat: string; linked: boolean };
+  generation?: { linked: boolean };
   owner?: JobOwner;
   state: JobState;
   resultBytes: number;
@@ -165,10 +172,10 @@ export class Jobs {
     job.resultBytes = 0;
   }
 
-  /** Only the originating chat can link an agent's job receipt to its result. */
-  forChat(chat: string, id: string) {
+  /** Only the originating chat (matching both chat ID and canonical owning project) can link an agent's job receipt to its result. */
+  forChat(owner: JobOwner, id: string) {
     const job = this.#jobs.get(id);
-    if (job?.generation?.chat !== chat) return;
+    if (!job?.generation || !ownerMatches(job.owner, owner)) return;
     return { state: job.state, settled: job.settled, generation: job.generation };
   }
 

@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi 
 import { type AgentDriver, chatModule, claudeDriver, codexDriver, piCommand, piDriver, piFolder, type PiRuntimeLike, projectModule, PROVIDERS, providersModule, skillsModule, startEngine, type RunningEngine } from "../packages/engine/src/index.ts";
 import { EngineCallError, EngineClient } from "../packages/client/src/index.ts";
 import { mcpServers } from "../packages/engine/src/mcp/module.ts";
+import { stagingFolder } from "../packages/engine/src/skills/module.ts";
 import { piHasKey, providerKeys } from "../packages/engine/src/providers/module.ts";
 import { lookupModelsDev, readPiModels } from "../packages/engine/src/providers/custom.ts";
 import { imageBudgetExtension, maybeRefreshPiCatalog } from "../packages/engine/src/chat/pi.ts";
@@ -564,11 +565,12 @@ describe.each(AGENTS)("$title", (agent) => {
     expect(commands.map((command) => command.name)).toEqual(expect.arrayContaining([agent.skill("ohmygame"), agent.skill("glow"), agent.skill("maps")]));
     expect(commands.map((command) => command.name)).not.toContain(agent.skill("muted"));
     expect(commands.map((command) => command.name)).not.toContain(agent.skill("unused"));
-    // A chat's agent gets its own copies, in a folder named by the chat, without unstarred plugin Skills or the one turned off.
+    // A chat's agent gets its own copies, scoped per `(project, chat)`, without unstarred plugin Skills or the one turned off.
     await send("hello");
     const chat = readdirSync(path.join(project, ".ohmygame/chats"))[0]!.replace(/\.jsonl$/, "");
-    const copies = path.join(temp, "home/chat-skills", chat, agent.name === "claude" ? "skills" : "");
+    const copies = path.join(stagingFolder(path.join(temp, "home"), chat, project), agent.name === "claude" ? "skills" : "");
     expect(readdirSync(copies).sort()).toEqual(["glow", "maps", "ohmygame"]);
+    expect(stagingFolder(path.join(temp, "home"), chat, project)).not.toBe(stagingFolder(path.join(temp, "home"), chat, `${project}-copy`));
   });
 
   test("asked to save the chat as a Skill, the agent is told how and the Skill it writes is noted; skill move makes it every project's", async () => {

@@ -2619,10 +2619,9 @@ export function splitRecommendedLabel(raw: string): { label: string; badge?: str
  * The agent's questions with choices, as OhMyGame's questionnaire card: one at a time with previous and next, options
  * to pick (several where it takes them), "Answer manually" where it takes the person's own words, Skip and Submit.
  */
-export function Questions({ chatId, item, onAnswer, onHold }: { chatId: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
+export function Questions({ draftKey, item, onAnswer, onHold }: { draftKey: string; item: ChatItem & { kind: "questions" }; onAnswer: (item: string, answers: ChatQuestionAnswers | undefined) => Promise<boolean>; onHold?: (item: string) => void }) {
   const cardRef = useRef<HTMLElement>(null);
   const manualInputRef = useRef<HTMLInputElement>(null);
-  const draftKey = `${chatId}:${item.id}`;
   const [draft, setDraft] = useState(() => drafts.get(draftKey) ?? { index: 0, picked: {}, own: {}, writing: {} });
   const [sending, setSending] = useState(false);
   const update = (next: typeof draft) => {

@@ -4952,7 +4952,7 @@ test("command-search ranks multi-token and fuzzy queries, merges highlight range
 });
 
 test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, survives idle off, and preserves seenWaiting on resync", async () => {
-  const { createRunAlertTracker, sameAlertPath } = await import("../apps/web/src/run-alert-state.ts");
+  const { alertChatKey, createRunAlertTracker, sameAlertPath } = await import("../apps/web/src/run-alert-state.ts");
   const routeOf = (root: string) => `/p/${encodeURIComponent(pathName(root))}`;
 
   expect(sameAlertPath("/p/My%20Game/", "/p/My Game")).toBe(true);
@@ -5001,7 +5001,7 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   expect(background.badgeCount()).toBe(1);
   background.onStatus({ chat: "c2", project, status: "off" }, { eventId: 50, lookingAt: "/" });
   expect(background.badgeCount()).toBe(1);
-  expect(background.unread.has("c2")).toBe(true);
+  expect(background.unread.has(alertChatKey(project, "c2"))).toBe(true);
 
   // Renaming the project updates unread's target route so visiting the new route clears the badge.
   const renamed = "/work/Space Quest";
@@ -5013,19 +5013,21 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   background.onStatus({ chat: "c3", project: renamed, status: "working" }, { eventId: 51 });
   expect(background.onStatus({ chat: "c3", project: renamed, status: "waiting" }, { eventId: 52, lookingAt: "/" }).kind).toBe("question");
   expect(background.badgeCount()).toBe(1);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
   expect(background.clearPath(routeOf(renamed))).toBe(true);
   expect(background.badgeCount()).toBe(0);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
 
   background.onResync();
+  // Resync retains working/waiting provisionally until hydrate reconciles them, avoiding false idle flickers.
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
   background.hydrate(
     [{ chat: "c3", project: renamed, status: "working" }],
     [{ chat: "c3", project: renamed, status: "waiting" }],
     "/",
   );
   expect(background.badgeCount()).toBe(0);
-  expect(background.waiting.has("c3")).toBe(true);
+  expect(background.waiting.has(alertChatKey(renamed, "c3"))).toBe(true);
 
   // A new question after resuming `working` raises the badge again, survives hydration with its eventId intact,
   // and cannot be cleared by a delayed older acknowledgement.
@@ -5046,6 +5048,51 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   focused.onStatus({ chat: "c4", project: renamed, status: "working" }, { historical: true, eventId: 55, lookingAt: routeOf(renamed) });
   focused.onStatus({ chat: "c4", project: renamed, status: "waiting" }, { historical: true, eventId: 56, lookingAt: routeOf(renamed) });
   expect(focused.badgeCount()).toBe(0);
+
+  // 4. Identical chat IDs in two distinct projects remain completely isolated across live events, items, hydration, and renames.
+  const dual = createRunAlertTracker(routeOf);
+  const projA = "/work/my-game-44";
+  const projB = "/work/breakwater-tactics";
+  dual.onStatus({ chat: "88f3ca84", project: projA, status: "working" }, { eventId: 60, lookingAt: "/" });
+  // Starting B's agent emits `idle` then `working` with the same chat ID: A must remain working throughout.
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "idle" }, { eventId: 61, lookingAt: "/" });
+  expect([...dual.working.values()]).toEqual([projA]);
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "working" }, { eventId: 62, lookingAt: "/" });
+  expect(new Set(dual.working.values())).toEqual(new Set([projA, projB]));
+  // B fails independently; A remains working and its later completion is classified as finished (not failed).
+  dual.onItem({ chat: "88f3ca84", project: projB, item: { id: "9", at: "2026-12-26T08:00:00Z", kind: "note", text: "boom", about: "error" } });
+  expect(dual.onStatus({ chat: "88f3ca84", project: projB, status: "idle" }, { eventId: 63, lookingAt: "/" }).kind).toBe("failed");
+  expect([...dual.working.values()]).toEqual([projA]);
+  expect(dual.onStatus({ chat: "88f3ca84", project: projA, status: "idle" }, { eventId: 64, lookingAt: "/" }).kind).toBe("finished");
+  expect(dual.working.size).toBe(0);
+  expect(dual.badgeCount()).toBe(2);
+
+  // Live waiting on a chat that already has an unread completion replaces unread so badgeCount never double-counts.
+  expect(dual.onStatus({ chat: "88f3ca84", project: projA, status: "waiting" }, { eventId: 65, lookingAt: "/" }).kind).toBe("question");
+  expect(dual.badgeCount()).toBe(2);
+
+  // Hydrating both projects with the same chat ID preserves both and clears stale unread entries.
+  dual.hydrate(
+    [
+      { chat: "88f3ca84", project: projA, status: "working" },
+      { chat: "88f3ca84", project: projB, status: "working" },
+    ],
+    [],
+    "/",
+    100,
+  );
+  expect(new Set(dual.working.values())).toEqual(new Set([projA, projB]));
+  expect(dual.unread.size).toBe(0);
+
+  // Renaming a working project moves its composite working key cleanly.
+  const projARenamed = "/work/blackreef-fps";
+  expect(dual.onProjectRenamed(projA, projARenamed)).toBe(true);
+  expect(new Set(dual.working.values())).toEqual(new Set([projARenamed, projB]));
+
+  // An empty authoritative snapshot rejects delayed older historical replays (no ghost working chat).
+  dual.hydrate([], [], "/", 120);
+  dual.onStatus({ chat: "88f3ca84", project: projB, status: "working" }, { historical: true, eventId: 80, lookingAt: "/" });
+  expect(dual.working.size).toBe(0);
 });
 
 test("projectClient caches per root, sameUser checks fields, and reconcileProjects preserves unchanged references", async () => {
@@ -5314,8 +5361,9 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
   vi.doMock("virtual:changelog", () => ({ version: "0.0.0-test", entries: [] }));
   try {
     const loadWeb = <T,>(rel: string): Promise<T> => import(path.join(import.meta.dirname, rel)) as Promise<T>;
-    const { isProjectBusy } = await loadWeb<{
+    const { isProjectBusy, notificationTag } = await loadWeb<{
       isProjectBusy: (alerts: { working: ReadonlySet<string>; waiting: ReadonlySet<string>; unread: ReadonlySet<string>; ready: boolean }, root: string) => boolean;
+      notificationTag: (project: string, chat: string) => string;
     }>("../apps/web/src/run-alerts.ts");
     const base = { working: new Set<string>(), waiting: new Set<string>(), unread: new Set<string>(), ready: false };
     expect(isProjectBusy(base, "/p/a")).toBe(true);
@@ -5323,6 +5371,13 @@ test("project refresh primitives gate reloads across turns, coalesce bursts, and
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/a"]) }, "/p/a")).toBe(true);
     expect(isProjectBusy({ ...base, ready: true, waiting: new Set(["/p/a"]) }, "/p/a")).toBe(true);
     expect(isProjectBusy({ ...base, ready: true, working: new Set(["/p/b"]) }, "/p/a")).toBe(false);
+    // Notification tags are deterministic 16-char ASCII hex scoped by `(project, chat)` without leaking paths.
+    const tagA = notificationTag("/work/my-game-44", "88f3ca84");
+    const tagB = notificationTag("/work/breakwater-tactics", "88f3ca84");
+    expect(tagA).toMatch(/^[0-9a-f]{16}$/);
+    expect(tagB).toMatch(/^[0-9a-f]{16}$/);
+    expect(tagA).not.toBe(tagB);
+    expect(notificationTag("/work/my-game-44", "88f3ca84")).toBe(tagA);
   } finally {
     vi.doUnmock("virtual:changelog");
     vi.unstubAllGlobals();
