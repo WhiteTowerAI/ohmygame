@@ -5190,6 +5190,46 @@ test("run-alert tracker clears viewed waiting badges, syncs cross-window reads, 
   expect(multi.unread.has(alertChatKey(mp, "a"))).toBe(false);
   expect(multi.badgeCount()).toBe(0);
 
+  // 5b. Hydration replaying `working -> idle` preserves unseen completions AND respects read watermarks.
+  const hydrating = createRunAlertTracker(routeOf);
+  hydrating.onStatus({ chat: "h1", project: mp, status: "working" }, { eventId: 300, lookingAt: "/" });
+  hydrating.onStatus({ chat: "h1", project: mp, status: "idle" }, { eventId: 301, lookingAt: "/" });
+  expect(hydrating.badgeCount()).toBe(1);
+  hydrating.hydrate(
+    [{ chat: "h1", project: mp, status: "working" }],
+    [{ event: { chat: "h1", project: mp, status: "idle" }, id: 301 }],
+    "/",
+    300,
+  );
+  expect(hydrating.unread.has(alertChatKey(mp, "h1"))).toBe(true);
+  expect(hydrating.badgeCount()).toBe(1);
+  // Once acknowledged at event 301, a subsequent hydration replaying that same buffered idle must not resurrect it.
+  expect(hydrating.clearPath(mpRoute, 301, "h1", mp)).toBe(true);
+  hydrating.hydrate(
+    [{ chat: "h1", project: mp, status: "working" }],
+    [{ event: { chat: "h1", project: mp, status: "idle" }, id: 301 }],
+    "/",
+    300,
+  );
+  expect(hydrating.unread.has(alertChatKey(mp, "h1"))).toBe(false);
+  expect(hydrating.badgeCount()).toBe(0);
+
+  // 5c. Distinct projects sharing a folder basename and chat ID do not clear each other's alerts when `projectRoot` is supplied.
+  const sameName = createRunAlertTracker(routeOf);
+  const p1 = "/work/alpha/shared-game";
+  const p2 = "/work/beta/shared-game";
+  const sharedRoute = routeOf(p1);
+  expect(sharedRoute).toBe(routeOf(p2));
+  sameName.onStatus({ chat: "c1", project: p1, status: "working" }, { eventId: 400, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p2, status: "working" }, { eventId: 401, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p1, status: "idle" }, { eventId: 402, lookingAt: "/" });
+  sameName.onStatus({ chat: "c1", project: p2, status: "idle" }, { eventId: 403, lookingAt: "/" });
+  expect(sameName.badgeCount()).toBe(2);
+  expect(sameName.clearPath(sharedRoute, 403, "c1", p1)).toBe(true);
+  expect(sameName.unread.has(alertChatKey(p1, "c1"))).toBe(false);
+  expect(sameName.unread.has(alertChatKey(p2, "c1"))).toBe(true);
+  expect(sameName.badgeCount()).toBe(1);
+
   // 6. Project header chat pill prioritizes waiting > working > unread for background chats, and hides when only the visible chat is active.
   const unreadSet = new Set([alertChatKey(mp, "c")]);
   expect(

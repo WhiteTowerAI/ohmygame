@@ -5,6 +5,8 @@ export type AlertKind = "question" | "failed" | "plan" | "finished";
 
 export interface ReadBroadcast {
   where: string;
+  /** Canonical project root when known, disambiguating projects that share a folder basename. */
+  project?: string;
   /** When set, acknowledges only this chat on `where`; omitted acknowledges all chats on `where`. */
   chat?: string;
   id?: number;
@@ -122,7 +124,8 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
   const waitingEventId = new Map<string, number>();
   const seenWaiting = new Set<string>();
   const unread = new Map<string, { where: string; project: string; eventId?: number }>();
-  // Highest acknowledged event ID per normalized project route (and per route+chat), preventing delayed erasures and reverse-order re-alerts.
+  // Highest acknowledged event ID per scope (`root:<project>` when exact project is known, else `path:<route>`),
+  // preventing delayed erasures, reverse-order re-alerts, and collisions between distinct projects sharing a basename.
   const readWatermark = new Map<string, number>();
   const chatReadWatermark = new Map<string, number>();
   let latestEventId: number | undefined;
@@ -132,32 +135,34 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     if (id !== undefined && (latestEventId === undefined || id > latestEventId)) latestEventId = id;
   };
 
-  const recordWatermark = (where: string, id: number | undefined, chat?: string) => {
+  const bumpWatermark = (map: Map<string, number>, key: string, id: number) => {
+    const prev = map.get(key);
+    if (prev === undefined || id > prev) map.set(key, id);
+  };
+
+  const scopeKey = (where: string, project?: string): string => (project !== undefined ? `root:${project}` : `path:${normalizeAlertPath(where)}`);
+
+  const recordWatermark = (where: string, id: number | undefined, chat?: string, project?: string) => {
     if (id === undefined) return;
-    const pathKey = normalizeAlertPath(where);
-    if (chat !== undefined) {
-      const key = `${pathKey}\0${chat}`;
-      const prev = chatReadWatermark.get(key);
-      if (prev === undefined || id > prev) chatReadWatermark.set(key, id);
-      return;
+    const scope = scopeKey(where, project);
+    if (chat !== undefined) bumpWatermark(chatReadWatermark, `${scope}\0${chat}`, id);
+    else bumpWatermark(readWatermark, scope, id);
+  };
+
+  const watermarkFor = (where: string, chat: string, project?: string): number | undefined => {
+    const scopes = project !== undefined ? [scopeKey(where), scopeKey(where, project)] : [scopeKey(where)];
+    let highest: number | undefined;
+    for (const scope of scopes) {
+      for (const mark of [readWatermark.get(scope), chatReadWatermark.get(`${scope}\0${chat}`)]) {
+        if (mark !== undefined && (highest === undefined || mark > highest)) highest = mark;
+      }
     }
-    const prev = readWatermark.get(pathKey);
-    if (prev === undefined || id > prev) readWatermark.set(pathKey, id);
+    return highest;
   };
 
-  const watermarkFor = (where: string, chat: string): number | undefined => {
-    const pathKey = normalizeAlertPath(where);
-    const projectMark = readWatermark.get(pathKey);
-    const chatMark = chatReadWatermark.get(`${pathKey}\0${chat}`);
-    if (projectMark === undefined) return chatMark;
-    if (chatMark === undefined) return projectMark;
-    return Math.max(projectMark, chatMark);
-  };
-
-  const deleteWatermarksForPath = (where: string) => {
-    const pathKey = normalizeAlertPath(where);
-    readWatermark.delete(pathKey);
-    const prefix = `${pathKey}\0`;
+  const deleteWatermarksForScope = (scope: string) => {
+    readWatermark.delete(scope);
+    const prefix = `${scope}\0`;
     for (const key of chatReadWatermark.keys()) {
       if (key.startsWith(prefix)) chatReadWatermark.delete(key);
     }
@@ -185,20 +190,21 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     }
   };
 
-  const clearPath = (target: string, eventId?: number, chat?: string | null): boolean => {
+  const clearPath = (target: string, eventId?: number, chat?: string | null, projectRoot?: string): boolean => {
     // On the project route with no existing chat visible (e.g. Chat panel hidden or composing a new chat): leave background chats untouched.
     if (chat === null) return false;
-    recordWatermark(target, eventId, chat);
+    recordWatermark(target, eventId, chat, projectRoot);
     let changed = false;
     for (const [id, entry] of unread) {
-      if (!sameAlertPath(entry.where, target)) continue;
+      if (projectRoot !== undefined ? entry.project !== projectRoot : !sameAlertPath(entry.where, target)) continue;
       if (chat !== undefined && chatIdOfKey(id) !== chat) continue;
       if (eventId !== undefined && entry.eventId !== undefined && entry.eventId > eventId) continue;
       unread.delete(id);
       changed = true;
     }
     for (const [id, project] of waiting) {
-      if (seenWaiting.has(id) || !sameAlertPath(pathOfProject(project), target)) continue;
+      if (seenWaiting.has(id)) continue;
+      if (projectRoot !== undefined ? project !== projectRoot : !sameAlertPath(pathOfProject(project), target)) continue;
       if (chat !== undefined && chatIdOfKey(id) !== chat) continue;
       const chatEventId = waitingEventId.get(id);
       if (eventId !== undefined && chatEventId !== undefined && chatEventId > eventId) continue;
@@ -216,7 +222,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
 
   const onStatus = (
     statusEvent: ChatStatusEvent,
-    options: { historical?: boolean; eventId?: number; lookingAt?: string; viewingChat?: string | null } = {},
+    options: { historical?: boolean; eventId?: number; lookingAt?: string; viewingChat?: string | null; viewingProject?: string } = {},
   ): StatusOutcome => {
     const { chat, project, status } = statusEvent;
     const id = alertChatKey(project, chat);
@@ -230,7 +236,9 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     applyStatus(statusEvent);
     if (status === "waiting" && options.eventId !== undefined) waitingEventId.set(id, options.eventId);
     const where = pathOfProject(project);
-    const lookingAtRoute = options.lookingAt !== undefined && sameAlertPath(options.lookingAt, where);
+    const lookingAtRoute =
+      options.lookingAt !== undefined &&
+      (options.viewingProject !== undefined ? options.viewingProject === project : sameAlertPath(options.lookingAt, where));
     const lookingHere = lookingAtRoute && (options.viewingChat === undefined || options.viewingChat === chat);
     if (options.historical) {
       if (status === "waiting" && lookingHere) seenWaiting.add(id);
@@ -261,19 +269,21 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
       return {};
     }
 
-    const watermark = watermarkFor(where, chat);
+    const watermark = watermarkFor(where, chat, project);
     const alreadyRead = options.eventId !== undefined && watermark !== undefined && options.eventId <= watermark;
     if (lookingHere || alreadyRead) {
       unread.delete(id);
       if (kind === "question") seenWaiting.add(id);
       const viewedChat = typeof options.viewingChat === "string" ? options.viewingChat : undefined;
-      if (lookingHere) recordWatermark(where, options.eventId, viewedChat);
+      const viewedProject = options.viewingProject !== undefined ? project : undefined;
+      if (lookingHere) recordWatermark(where, options.eventId, viewedChat, viewedProject);
       return {
         where,
         ...(lookingHere
           ? {
               readBroadcast: {
                 where,
+                ...(viewedProject !== undefined ? { project: viewedProject } : {}),
                 ...(viewedChat !== undefined ? { chat: viewedChat } : {}),
                 ...(options.eventId !== undefined ? { id: options.eventId } : {}),
               },
@@ -292,7 +302,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     return { kind, where };
   };
 
-  const onProjectRenamed = (from: string, to: string, lookingAt?: string, viewingChat?: string | null): boolean => {
+  const onProjectRenamed = (from: string, to: string, lookingAt?: string, viewingChat?: string | null, viewingProject?: string): boolean => {
     if (!from || !to || from === to) return false;
     const oldPrefix = `${from}\0`;
     const newPrefix = `${to}\0`;
@@ -332,10 +342,14 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     rekeyMap(waitingEventId, (value) => value);
     rekeySet(seenWaiting);
     const movedUnread = rekeyMap(unread, (entry) => ({ ...entry, where: newWhere, project: to }));
-    deleteWatermarksForPath(oldWhere);
+    deleteWatermarksForScope(scopeKey(oldWhere, from));
+    const otherSharesOldWhere =
+      [...working.values(), ...waiting.values()].some((project) => sameAlertPath(pathOfProject(project), oldWhere)) ||
+      [...unread.values()].some((entry) => sameAlertPath(entry.where, oldWhere));
+    if (!otherSharesOldWhere) deleteWatermarksForScope(scopeKey(oldWhere));
 
     let changed = movedWorking || movedWaiting || movedUnread;
-    if (changed && lookingAt !== undefined && clearPath(lookingAt, undefined, viewingChat)) changed = true;
+    if (changed && lookingAt !== undefined && clearPath(lookingAt, undefined, viewingChat, viewingProject === from ? to : viewingProject)) changed = true;
     return changed;
   };
 
@@ -354,24 +368,47 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
 
   const hydrate = (
     active: readonly ChatStatusEvent[],
-    buffered: readonly ChatStatusEvent[],
+    buffered: readonly (ChatStatusEvent | { event: ChatStatusEvent; id?: number })[],
     lookingAt?: string,
     snapshotEventId?: number,
     viewingChat?: string | null,
+    viewingProject?: string,
   ): void => {
     snapshotWatermark = snapshotEventId;
     last.clear();
     working.clear();
     waiting.clear();
-    // Rebuilding from a snapshot + live buffer must not clear `seenWaiting` or `waitingEventId` for chats already tracked in flight.
-    for (const list of [active, buffered]) {
-      for (const entry of list) {
-        const id = alertChatKey(entry.project, entry.chat);
-        applyStatus(entry, true);
-        last.set(id, entry.status);
-        if (entry.status === "working" || entry.status === "waiting") unread.delete(id);
+    const isViewing = (project: string, chat: string) =>
+      lookingAt !== undefined &&
+      viewingChat !== null &&
+      (viewingProject !== undefined ? viewingProject === project : sameAlertPath(pathOfProject(project), lookingAt)) &&
+      (viewingChat === undefined || viewingChat === chat);
+    // Rebuilding from a snapshot + live buffer must not clear `seenWaiting` or `waitingEventId` for chats already tracked in flight,
+    // nor erase an unseen completion when `active` held `"working"` and `buffered` transitioned it to `"idle"`.
+    for (const entry of active) {
+      const id = alertChatKey(entry.project, entry.chat);
+      applyStatus(entry, true);
+      last.set(id, entry.status);
+    }
+    for (const item of buffered) {
+      const entry = "event" in item ? item.event : item;
+      const eventId = "event" in item ? item.id : undefined;
+      const id = alertChatKey(entry.project, entry.chat);
+      const before = last.get(id);
+      applyStatus(entry, true);
+      last.set(id, entry.status);
+      if (entry.status === "idle" && before === "working" && !isViewing(entry.project, entry.chat) && !unread.has(id)) {
+        const where = pathOfProject(entry.project);
+        const watermark = watermarkFor(where, entry.chat, entry.project);
+        const alreadyRead = eventId !== undefined && watermark !== undefined && eventId <= watermark;
+        if (!alreadyRead) {
+          unread.set(id, { where, project: entry.project, ...(eventId !== undefined ? { eventId } : {}) });
+        }
       }
     }
+    // Only chats STILL actively working or waiting after replaying the full buffer supersede unread completions.
+    for (const id of working.keys()) unread.delete(id);
+    for (const id of waiting.keys()) unread.delete(id);
     for (const id of seenWaiting) {
       if (!waiting.has(id)) seenWaiting.delete(id);
     }
@@ -380,8 +417,7 @@ export function createRunAlertTracker(pathOfProject: (root: string) => string) {
     }
     if (lookingAt !== undefined && viewingChat !== null) {
       for (const [id, project] of waiting) {
-        if (!sameAlertPath(pathOfProject(project), lookingAt)) continue;
-        if (viewingChat !== undefined && chatIdOfKey(id) !== viewingChat) continue;
+        if (!isViewing(project, chatIdOfKey(id))) continue;
         seenWaiting.add(id);
       }
     }

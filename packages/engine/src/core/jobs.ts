@@ -124,7 +124,13 @@ export class Jobs {
         ...(prompt ? { prompt: true } : {}),
       };
       this.events.publish("job.progress", { id: state.id, entry, progress: state.progress });
-      for (const listener of progressListeners) listener(state.progress);
+      for (const listener of progressListeners) {
+        try {
+          listener(state.progress);
+        } catch {
+          progressListeners.delete(listener);
+        }
+      }
     };
     const waiters = new Set<() => void>();
     let resolveSettled!: () => void;
@@ -195,8 +201,16 @@ export class Jobs {
     const state = this.get(id, options?.owner);
     const job = this.#jobs.get(id);
     if (!job || state.status !== "running" || ms <= 0 || options?.signal?.aborted) return state;
-    const listener = options?.onProgress;
-    if (listener && state.progress) listener(state.progress);
+    let activeListener = options?.onProgress;
+    if (activeListener && state.progress) {
+      try {
+        activeListener(state.progress);
+      } catch {
+        // A failing caller listener must never abort waiting or stay subscribed.
+        activeListener = undefined;
+      }
+      if (state.status !== "running" || options?.signal?.aborted) return state;
+    }
     await new Promise<void>((resolve) => {
       let done = false;
       const finish = () => {
@@ -204,13 +218,13 @@ export class Jobs {
         done = true;
         clearTimeout(timer);
         job.waiters.delete(finish);
-        if (listener) job.progressListeners.delete(listener);
+        if (activeListener) job.progressListeners.delete(activeListener);
         options?.signal?.removeEventListener("abort", finish);
         resolve();
       };
       const timer = setTimeout(finish, ms);
       job.waiters.add(finish);
-      if (listener) job.progressListeners.add(listener);
+      if (activeListener) job.progressListeners.add(activeListener);
       options?.signal?.addEventListener("abort", finish, { once: true });
     });
     return job.state;

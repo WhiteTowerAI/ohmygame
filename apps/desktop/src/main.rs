@@ -1754,20 +1754,16 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
         if close {
             return window.close().map_err(|cause| cause.to_string());
         }
-        let changed = game_window_urls(|map| map.get(&label).map(String::as_str) != Some(url.as_str())) || window.url().ok().as_ref() != Some(&address);
-        if reload == Some(true) {
-            if changed {
-                window.navigate(address).map_err(|cause| cause.to_string())?;
-                game_window_urls(|map| map.insert(label.clone(), url));
-            } else {
-                window.eval("location.reload()").map_err(|cause| cause.to_string())?;
-            }
-            return Ok(());
-        }
+        let changed = game_window_urls(|map| map.get(&label).map(String::as_str) != Some(address.as_str()));
         if changed {
             let _ = window.set_title(&title);
-            window.navigate(address).map_err(|cause| cause.to_string())?;
-            game_window_urls(|map| map.insert(label.clone(), url));
+            window.navigate(address.clone()).map_err(|cause| cause.to_string())?;
+            game_window_urls(|map| map.insert(label.clone(), address.to_string()));
+        } else if reload == Some(true) {
+            window.eval("location.reload()").map_err(|cause| cause.to_string())?;
+        }
+        if reload == Some(true) {
+            return Ok(());
         }
         let _ = window.unminimize();
         return window.set_focus().map_err(|cause| cause.to_string());
@@ -1800,7 +1796,7 @@ async fn game_window(webview: tauri::Webview, url: String, title: String, close:
         let _ = window.set_icon(image);
     }
     game_view::configure_window(&window);
-    game_window_urls(|map| map.insert(label.clone(), url.clone()));
+    game_window_urls(|map| map.insert(label.clone(), address.to_string()));
     let page = webview.label().to_owned();
     let closed_label = label.clone();
     window.on_window_event(move |event| {

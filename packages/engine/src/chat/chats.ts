@@ -247,8 +247,6 @@ interface Turn {
   mark?: string;
   /** The turn is running in read-only plan mode: never auto-approve spending or publishing. */
   plan?: boolean;
-  /** Set on an active plan turn when a sibling chat in the same project starts mutating work, so this turn skips checkpointing. */
-  siblingMutated?: boolean;
   /** True when dispatched by `chat_delegate` (suppresses automatic after-limit continuation). */
   delegated?: boolean;
   /** The agent reported an exhausted usage window during this turn. */
@@ -284,6 +282,8 @@ export class Chat {
   /** Sessions still closing after a replacement or a change to the account. */
   readonly endingAgents = new Set<Promise<void>>();
   turn?: Turn;
+  /** Active read-only plan turn state (spanning both the turn and its post-turn snapshot settling) so sibling mutations cancel checkpointing. */
+  activePlan?: { mutated: boolean };
   /** Noting what the last turn changed; the next turn waits for it. */
   settling?: Promise<unknown>;
   readonly confirms = new Map<string, (answer: ChatAnswer) => void>();
@@ -362,9 +362,11 @@ export class Chats {
   /** Active delegated worker runs keyed by `key(childProject, childChatId)`. */
   readonly #childDelegations = new Map<string, ActiveDelegation>();
   /** Target project roots atomically reserved for in-flight or admitting delegations (canonical root → reservation token). */
-  readonly #reservedProjects = new Map<string, { token: string; chatId?: string }>();
+  readonly #reservedProjects = new Map<string, { token: string; chatId?: string; admitting?: boolean }>();
   /** Number of active + admitting delegations per parent chat (`key(parentProject, parentChatId)`). */
   readonly #parentReservations = new Map<string, number>();
+  /** Called after a delegation reservation releases so deferred scheduled messages can dispatch immediately. */
+  onReservationReleased?: () => void;
   readonly #models = new Map<string, { at: number; models: Promise<ChatModel[]>; resolved?: ChatModel[]; controller?: AbortController; waiters?: number }>();
   readonly #commands = new Map<string, { at: number; commands: Promise<ChatCommand[]> }>();
   /** Each agent's usage limits as it last reported them: they are the account's, shared by its chats. */
@@ -724,6 +726,7 @@ export class Chats {
       if (idKey === keep) continue;
       if (chat.agent || chat.turn || chat.settling || chat.handoff || chat.queue.length || chat.preparing || chat.endingAgents.size) continue;
       if ((this.#parentReservations.get(idKey) ?? 0) > 0 || chat.delegateHelpers.progress.size > 0) continue;
+      if (this.#isReservedTarget(chat.project, chat.meta.id)) continue;
       this.#chats.delete(idKey);
     }
   }
@@ -792,6 +795,9 @@ export class Chats {
     if (archived && (this.#parentReservations.get(key(chat.project, chat.meta.id)) ?? 0) > 0) {
       throw new EngineError("conflict", "This chat has active delegated workers; stop them before archiving the chat.");
     }
+    if (archived && this.#isReservedTarget(chat.project, chat.meta.id)) {
+      throw new EngineError("conflict", "This chat is currently reserved by an active or pending delegation; wait for it or stop it first.");
+    }
     if (archived) await this.#closeAgent(chat);
     chat.meta.archived = archived ? new Date().toISOString() : null;
     appendMeta(chat.project, chat.meta.id, { archived: chat.meta.archived });
@@ -801,6 +807,12 @@ export class Chats {
   /** Gone for good, record and all; only an archived chat, so nothing in use goes by mistake. */
   async delete(chat: Chat): Promise<void> {
     if (!chat.meta.archived) throw new EngineError("conflict", "Only an archived chat can be deleted; archive it first.", { next: `omg chat archive --chat ${chat.meta.id}` });
+    if ((this.#parentReservations.get(key(chat.project, chat.meta.id)) ?? 0) > 0) {
+      throw new EngineError("conflict", "This chat has active delegated workers; stop them before deleting the chat.");
+    }
+    if (this.#isReservedTarget(chat.project, chat.meta.id)) {
+      throw new EngineError("conflict", "This chat is currently reserved by an active or pending delegation; wait for it or stop it first.");
+    }
     await this.#closeAgent(chat);
     deleteChat(chat.project, chat.meta.id);
     this.#chats.delete(key(chat.project, chat.meta.id));
@@ -1109,14 +1121,44 @@ export class Chats {
     return true;
   }
 
-  /** True when `project` overlaps an in-flight delegation target owned by a different chat. */
+  /** True when `project` overlaps an in-flight delegation target owned by a different chat (or any admitting delegation). */
   #reservedForOtherChat(project: string, chatId?: string): boolean {
     for (const [reservedRoot, reservation] of this.#reservedProjects) {
       if (isWithinPath(reservedRoot, project) || isWithinPath(project, reservedRoot)) {
-        if (!chatId || !samePath(reservedRoot, project) || reservation.chatId !== chatId) return true;
+        if (reservation.admitting || !chatId || !samePath(reservedRoot, project) || reservation.chatId !== chatId) return true;
       }
     }
     return false;
+  }
+
+  /** True when `(project, chatId)` is itself the target of an admitting or active delegation reservation. */
+  #isReservedTarget(project: string, chatId: string): boolean {
+    for (const [reservedRoot, reservation] of this.#reservedProjects) {
+      if (samePath(reservedRoot, project) && reservation.chatId === chatId) return true;
+    }
+    return false;
+  }
+
+  /** Public read-only check: true when `(project, chatId)` cannot accept non-delegated chat work due to a delegation or project release. */
+  isReserved(project: string, chatId?: string): boolean {
+    return this.#releasing.has(project) || this.#reservedForOtherChat(project, chatId);
+  }
+
+  /** Throws a specific `conflict` error when `project` is being moved/removed or reserved by an active/pending delegation. */
+  assertWritable(project: string, chatId?: string): void {
+    if (this.#releasing.has(project)) {
+      throw new EngineError("conflict", `${path.basename(project)} is currently being moved or removed; try again once it finishes.`);
+    }
+    if (this.#reservedForOtherChat(project, chatId)) {
+      throw new EngineError("conflict", `${path.basename(project)} is currently reserved by an active delegated worker; wait for it or stop it first.`);
+    }
+  }
+
+  /** Marks any active or settling read-only plan turns in `project` as mutated by a sibling so they skip checkpointing. */
+  #markSiblingPlansMutated(project: string, ignore?: Chat): void {
+    for (const other of this.#chats.values()) {
+      if (other !== ignore && other.project === project && other.activePlan) other.activePlan.mutated = true;
+    }
   }
 
   /** True when any loaded chat in an overlapping project root is currently active. */
@@ -1208,15 +1250,21 @@ export class Chats {
 
     const token = randomBytes(8).toString("hex");
     this.#parentReservations.set(parentKey, currentCount + 1);
-    this.#reservedProjects.set(targetRoot, { token, ...(existingChild ? { chatId: existingChild.meta.id } : {}) });
+    // Mark `admitting: true` until the worker actually launches so even `existingChild` cannot be mutated, sent to,
+    // switched, archived, or deleted while the human approval card is open.
+    this.#reservedProjects.set(targetRoot, { token, admitting: true, ...(existingChild ? { chatId: existingChild.meta.id } : {}) });
 
+    let released = false;
     const releaseReservation = () => {
+      if (released) return;
+      released = true;
       const held = this.#reservedProjects.get(targetRoot);
       if (held?.token === token) this.#reservedProjects.delete(targetRoot);
       const count = (this.#parentReservations.get(parentKey) ?? 1) - 1;
       if (count <= 0) this.#parentReservations.delete(parentKey);
       else this.#parentReservations.set(parentKey, count);
       this.#evictIdleChats();
+      this.onReservationReleased?.();
     };
 
     try {
@@ -1230,12 +1278,12 @@ export class Chats {
 
       // Permission ceiling: never exceed parent, and cap bypass to auto unless explicitly changed by the human in the child chat.
       const parentMode = permissionOf(parent.meta);
-      const workerMode: ChatPermissionMode = parentMode === "bypass" ? "auto" : parentMode;
+      const approvedWorkerMode: ChatPermissionMode = parentMode === "bypass" ? "auto" : parentMode;
 
       const confirmLines = [
         `Target project: ${childProjectName} (${targetRoot})`,
         `Worker: ${driver.title}${input.model ? ` · ${input.model}` : ""}${input.effort ? ` · effort ${input.effort}` : ""}`,
-        `Permission ceiling: ${workerMode}`,
+        `Permission ceiling: ${approvedWorkerMode}`,
         existingChild ? `Continuing worker chat: ${existingChild.meta.id}` : "Starting a new worker chat",
         "",
         oneLine(input.text, 280),
@@ -1255,9 +1303,31 @@ export class Chats {
         throw new EngineError("cancelled", "Delegation declined.");
       }
 
-      // Revalidate parent turn after human approval.
+      // Revalidate parent turn, permission ceiling, and target/child state after human approval.
       if (parent.turn !== parentTurn || parentTurn.stopWanted || parent.closing || options.signal.aborted) {
         throw new EngineError("cancelled", "Parent turn ended before delegation could start.");
+      }
+      const liveParentMode = permissionOf(parent.meta);
+      const liveWorkerMode: ChatPermissionMode = liveParentMode === "bypass" ? "auto" : liveParentMode;
+      const workerMode = minPermission(approvedWorkerMode, liveWorkerMode);
+
+      if (existingChild) {
+        if (
+          this.#chats.get(key(targetRoot, existingChild.meta.id)) !== existingChild ||
+          existingChild.closing ||
+          !chatExists(targetRoot, existingChild.meta.id)
+        ) {
+          throw new EngineError("not_found", `Delegated child ${existingChild.meta.id} is no longer available.`);
+        }
+        if (existingChild.meta.agent !== workerAgent) {
+          throw new EngineError("conflict", `Delegated child ${existingChild.meta.id} now runs ${existingChild.meta.agent}, not ${workerAgent}.`);
+        }
+        if (existingChild.turn || existingChild.settling || existingChild.handoff || existingChild.queue.length || existingChild.preparing) {
+          throw new EngineError("conflict", `Delegated child ${existingChild.meta.id} became busy before delegation could start.`);
+        }
+      }
+      if (this.#projectHasBusyWork(targetRoot, existingChild ? key(targetRoot, existingChild.meta.id) : undefined)) {
+        throw new EngineError("conflict", `${path.basename(targetRoot)} became busy before delegation could start.`);
       }
 
       const child =
@@ -1278,56 +1348,62 @@ export class Chats {
       const helperItemId = parent.takeId();
       const childKey = key(targetRoot, child.meta.id);
       let active!: ActiveDelegation;
+      let finishWorker!: () => void;
+      const workerDone = new Promise<void>((resolve) => (finishWorker = resolve));
 
       const handle = this.#context.job(
         "chat_delegate",
         { cwd: targetRoot, subject: `${driver.title} · ${childProjectName}: ${taskTitle}`.slice(0, 200) },
         async (workerSignal, workerProgress) => {
-          const turn = await this.prepareAndSend(
-            child,
-            async () => ({
-              text: input.text,
-              ...(input.model ? { model: input.model } : {}),
-              ...(input.effort ? { effort: input.effort } : {}),
-              ...(input.speed ? { speed: input.speed } : {}),
-              delegated: true,
-            }),
-            (message) => workerProgress(message),
-            workerSignal,
-          );
-          const stopped = workerSignal.aborted || turn.items.some((item) => item.kind === "note" && item.about === "stopped");
-          if (stopped) {
-            throw new EngineError("cancelled", `Delegated worker ${child.meta.id} (${driver.title} in ${childProjectName}) was stopped.`);
+          try {
+            const turn = await this.prepareAndSend(
+              child,
+              async () => ({
+                text: input.text,
+                ...(input.model ? { model: input.model } : {}),
+                ...(input.effort ? { effort: input.effort } : {}),
+                ...(input.speed ? { speed: input.speed } : {}),
+                delegated: true,
+              }),
+              (message) => workerProgress(message),
+              workerSignal,
+            );
+            const stopped = workerSignal.aborted || turn.items.some((item) => item.kind === "note" && item.about === "stopped");
+            if (stopped) {
+              throw new EngineError("cancelled", `Delegated worker ${child.meta.id} (${driver.title} in ${childProjectName}) was stopped.`);
+            }
+            if (turn.error) {
+              throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${child.meta.id}` });
+            }
+            const reply = [...turn.items]
+              .reverse()
+              .find((item): item is Extract<ChatItem, { kind: "agent" }> => item.kind === "agent" && Boolean(item.text.trim()))
+              ?.text.trim();
+            const changesItem = [...turn.items].reverse().find((item): item is Extract<ChatItem, { kind: "changes" }> => item.kind === "changes");
+            const changedFiles = changesItem?.files.map((file) => file.path) ?? [];
+            const clippedReply = reply && reply.length > DELEGATE_REPLY_LIMIT ? `${reply.slice(0, DELEGATE_REPLY_LIMIT)}\n… (truncated; inspect chat ${child.meta.id} for full transcript)` : reply;
+            const summaryLines = [
+              `Worker ${driver.title} finished in ${childProjectName} (chat ${child.meta.id}).`,
+              ...(changedFiles.length ? [`Changed ${changesItem?.count ?? changedFiles.length} file${(changesItem?.count ?? changedFiles.length) === 1 ? "" : "s"}: ${changedFiles.slice(0, 12).join(", ")}${changedFiles.length > 12 ? ", …" : ""}`] : []),
+              ...(clippedReply ? ["", clippedReply] : []),
+            ];
+            return {
+              text: summaryLines.join("\n"),
+              data: {
+                chat: child.meta.id,
+                project: targetRoot,
+                projectName: childProjectName,
+                agent: child.meta.agent,
+                ...(child.meta.model ? { model: child.meta.model } : {}),
+                status: child.status,
+                outcome: "completed",
+                ...(clippedReply ? { reply: clippedReply } : {}),
+                changedFiles,
+              },
+            };
+          } finally {
+            finishWorker();
           }
-          if (turn.error) {
-            throw new EngineError("failed", turn.error, { next: `omg chat show --chat ${child.meta.id}` });
-          }
-          const reply = [...turn.items]
-            .reverse()
-            .find((item): item is Extract<ChatItem, { kind: "agent" }> => item.kind === "agent" && Boolean(item.text.trim()))
-            ?.text.trim();
-          const changesItem = [...turn.items].reverse().find((item): item is Extract<ChatItem, { kind: "changes" }> => item.kind === "changes");
-          const changedFiles = changesItem?.files.map((file) => file.path) ?? [];
-          const clippedReply = reply && reply.length > DELEGATE_REPLY_LIMIT ? `${reply.slice(0, DELEGATE_REPLY_LIMIT)}\n… (truncated; inspect chat ${child.meta.id} for full transcript)` : reply;
-          const summaryLines = [
-            `Worker ${driver.title} finished in ${childProjectName} (chat ${child.meta.id}).`,
-            ...(changedFiles.length ? [`Changed ${changesItem?.count ?? changedFiles.length} file${(changesItem?.count ?? changedFiles.length) === 1 ? "" : "s"}: ${changedFiles.slice(0, 12).join(", ")}${changedFiles.length > 12 ? ", …" : ""}`] : []),
-            ...(clippedReply ? ["", clippedReply] : []),
-          ];
-          return {
-            text: summaryLines.join("\n"),
-            data: {
-              chat: child.meta.id,
-              project: targetRoot,
-              projectName: childProjectName,
-              agent: child.meta.agent,
-              ...(child.meta.model ? { model: child.meta.model } : {}),
-              status: child.status,
-              outcome: "completed",
-              ...(clippedReply ? { reply: clippedReply } : {}),
-              changedFiles,
-            },
-          };
         },
         { owner: { chat: parent.meta.id, project: parentProject } },
       );
@@ -1387,6 +1463,10 @@ export class Chats {
         this.#delegations.delete(handle.state.id);
         if (this.#childDelegations.get(childKey) === active) this.#childDelegations.delete(childKey);
         this.#settleDelegation(active, handle.state);
+      });
+      // Keep the target project reservation until the child turn and checkpoint settling have truly stopped,
+      // even when `jobs.cancel()` settles `handle.settled` immediately.
+      void Promise.allSettled([handle.settled, workerDone]).finally(() => {
         releaseReservation();
       });
 
@@ -1552,11 +1632,12 @@ export class Chats {
   }
 
   async send(chat: Chat, message: Outgoing, progress: (message: string) => void, signal: AbortSignal, placed?: () => void): Promise<TurnResult> {
-    if (this.#releasing.has(chat.project)) {
-      throw new EngineError("conflict", `${path.basename(chat.project)} is currently being moved or removed; try again once it finishes.`);
-    }
-    if (!message.delegated && this.#reservedForOtherChat(chat.project, chat.meta.id)) {
-      throw new EngineError("conflict", `${path.basename(chat.project)} is currently reserved by an active delegated worker; wait for it or stop it first.`);
+    if (message.delegated) {
+      if (this.#releasing.has(chat.project)) {
+        throw new EngineError("conflict", `${path.basename(chat.project)} is currently being moved or removed; try again once it finishes.`);
+      }
+    } else {
+      this.assertWritable(chat.project, chat.meta.id);
     }
     // A message to an archived chat brings it back.
     if (chat.meta.archived) await this.archive(chat, false);
@@ -1692,11 +1773,9 @@ export class Chats {
       turn.plan = Boolean(message.plan);
       turn.delegated = Boolean(message.delegated);
     }
-    if (!message.plan) {
-      for (const other of this.#chats.values()) {
-        if (other !== chat && other.project === chat.project && other.turn?.plan) other.turn.siblingMutated = true;
-      }
-    }
+    const planState = message.plan ? { mutated: false } : undefined;
+    if (planState) chat.activePlan = planState;
+    else this.#markSiblingPlansMutated(chat.project, chat);
     this.#point(chat, { item: user.id, ...(chat.meta.session ? { session: chat.meta.session } : {}) });
     // A session started again without the conversation (chat_edit) is told it with the first message;
     // keep slash control commands (`/compact`, `/review`, …) clean without consuming handoff.
@@ -1743,8 +1822,12 @@ export class Chats {
         signal.removeEventListener("abort", stop);
       }
       if (skillsBefore) result = { ...result, items: [...result.items, ...this.#noteSkills(chat, skillsBefore)] };
-      if (!beforeResult || turn?.siblingMutated) return result;
-      settling = this.#noteChanges(chat, beforeResult.files);
+      if (!beforeResult || planState?.mutated) return result;
+      settling = this.#noteChanges(
+        chat,
+        beforeResult.files,
+        planState ? () => planState.mutated || this.#otherWorking(chat) : undefined,
+      );
       chat.settling = settling;
       const settled = await settling;
       if (settled.created > 0) createdObjects = true;
@@ -1752,6 +1835,7 @@ export class Chats {
       return settled.item ? { ...result, items: [...result.items, settled.item] } : result;
     } finally {
       signal.removeEventListener("abort", stop);
+      if (planState && chat.activePlan === planState) chat.activePlan = undefined;
       if (beforeResult) this.#unpinSnapshot(chat.project, beforeResult.files);
       if (!savedCheckpoint && (createdObjects || this.#dirtyObjects.has(chat.project))) {
         await this.#pruneOrphanObjects(chat.project);
@@ -2011,13 +2095,14 @@ export class Chats {
   }
 
   /** Adds what the turn changed in the project's files, if anything, as an item that can be undone. */
-  async #noteChanges(chat: Chat, before: Snapshot): Promise<{ item?: ChatItem; created: number; saved: boolean }> {
+  async #noteChanges(chat: Chat, before: Snapshot, shouldSkip?: () => boolean): Promise<{ item?: ChatItem; created: number; saved: boolean }> {
     let after: Snapshot | undefined;
     let created = 0;
     try {
       const taken = await this.#takeSnapshot(chat.project);
       after = taken.files;
       created = taken.created;
+      if (shouldSkip?.()) return { created, saved: false };
       const files = diff(before, after);
       if (!files.length) return { created, saved: false };
       if (files.some((file) => file.path === PROJECT_FILE)) {
@@ -2056,8 +2141,10 @@ export class Chats {
   async undo(chat: Chat, id: string, direction: "undo" | "redo", conflicts?: "keep" | "overwrite"): Promise<{ item: ChatItem; changed: string[]; kept: string[] }> {
     const item = chat.items.get(id);
     if (item?.kind !== "changes") throw new EngineError("not_found", `Chat ${chat.meta.id} has no file changes ${id}; \`omg chat show\` lists them.`);
+    this.assertWritable(chat.project, chat.meta.id);
     const working = this.working(chat.project);
     if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
+    this.#markSiblingPlansMutated(chat.project, chat);
     const { changed, kept } = await applyCheckpoint(chat.project, item.checkpoint, direction, conflicts);
     if (changed.includes(PROJECT_FILE)) {
       this.#context.publish("project.changed", { project: chat.project, files: [PROJECT_FILE] } satisfies ProjectChangedEvent);
@@ -2092,6 +2179,7 @@ export class Chats {
 
   /** Clears the project's file history from before `before` (a time); not while an agent works there. */
   async clearHistory(project: string, before: number): Promise<{ turns: number; bytes: number }> {
+    this.assertWritable(project);
     const working = this.working(project);
     if (working) throw new EngineError("conflict", "An agent is working in this project; wait for it, or stop it first.", { next: `omg chat stop --chat ${working.meta.id}` });
     while (this.#clearing.has(project)) await this.#clearing.get(project)?.catch(() => {});
@@ -2162,8 +2250,9 @@ export class Chats {
     const folded = foldedItems(chat.items.values());
     const item = chat.items.get(id);
     if (item?.kind !== "user" || folded.has(id)) throw new EngineError("not_found", `Chat ${chat.meta.id} has no message ${id} to go back to; \`omg chat show\` lists them.`);
-    if (this.#reservedForOtherChat(chat.project, chat.meta.id)) {
-      throw new EngineError("conflict", `${path.basename(chat.project)} is currently reserved by an active delegated worker; wait for it or stop it first.`);
+    this.assertWritable(chat.project, chat.meta.id);
+    if ((this.#parentReservations.get(key(chat.project, chat.meta.id)) ?? 0) > 0) {
+      throw new EngineError("conflict", "This chat has active delegated workers; wait for them or stop them before editing earlier messages.");
     }
     this.#mustBeFree(chat);
     const switching = Boolean(overrides.agent && overrides.agent !== chat.meta.agent);

@@ -1676,7 +1676,12 @@ export function HelperRow({
               >
                 {copied ? <Check size="xs" /> : <Copy size="xs" />}
               </button>
-              <Markdown text={helper.detail} root={root} onFile={onOpenFile} previewHtml={previewHtml} />
+              <Markdown
+                text={helper.detail}
+                root={delegate?.project ?? root}
+                onFile={delegate ? undefined : onOpenFile}
+                previewHtml={delegate ? undefined : previewHtml}
+              />
             </div>
           ) : null}
         </div>

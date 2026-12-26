@@ -414,17 +414,21 @@ export function createEngineServer(options: ServerOptions): Server {
         onProgress: (progress) => {
           if (!progress.prompt || !progress.message || progress.message === lastPrompt) return;
           if (disconnected.signal.aborted || response.destroyed || response.writableEnded) return;
-          if (!streamed) {
-            response.writeHead(200, {
-              "content-type": "text/event-stream; charset=utf-8",
-              "cache-control": "no-cache",
-              connection: "keep-alive",
-            });
-            response.flushHeaders?.();
-            streamed = true;
+          try {
+            if (!streamed) {
+              response.writeHead(200, {
+                "content-type": "text/event-stream; charset=utf-8",
+                "cache-control": "no-cache",
+                connection: "keep-alive",
+              });
+              response.flushHeaders?.();
+              streamed = true;
+            }
+            lastPrompt = progress.message;
+            response.write(`event: progress\ndata: ${JSON.stringify({ message: progress.message })}\n\n`);
+          } catch {
+            disconnected.abort();
           }
-          lastPrompt = progress.message;
-          response.write(`event: progress\ndata: ${JSON.stringify({ message: progress.message })}\n\n`);
         },
       });
     } finally {
@@ -440,8 +444,12 @@ export function createEngineServer(options: ServerOptions): Server {
         ? { ...waited, progress: undefined }
         : waited;
     const { status, body } = jobAnswer(finalState, includeJobId);
-    response.write(`event: done\ndata: ${JSON.stringify({ status, body })}\n\n`);
-    response.end();
+    try {
+      response.write(`event: done\ndata: ${JSON.stringify({ status, body })}\n\n`);
+      response.end();
+    } catch {
+      // Caller disconnected while the final SSE frame was being written.
+    }
     return waited;
   }
 
