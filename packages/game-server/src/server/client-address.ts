@@ -1,5 +1,6 @@
-// Copied from sdk/server/src/client-address.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/client-address.ts at 8dfa67abb by scripts/game-server.ts; don't edit, copy again.
 import type { IncomingHttpHeaders, IncomingMessage, Server } from "node:http";
+import { isIP } from "node:net";
 
 /**
  * Where requests really come from, for per-address limits. Behind a reverse proxy every
@@ -43,15 +44,37 @@ export function clientAddress(
     return (Array.isArray(value) ? value.join(",") : value)?.trim() || undefined;
   };
   if (options.clientIpHeader) {
-    const value = read(options.clientIpHeader)?.split(",")[0]?.trim();
-    if (value) return value.slice(0, 64);
+    const parts = read(options.clientIpHeader)?.split(",").map((part) => part.trim()).filter(Boolean) ?? [];
+    // Take the rightmost entry written by the trusted ingress, never an earlier client-forged value.
+    const value = parts.at(-1);
+    if (value && isIP(value) !== 0) return value.slice(0, 64);
   } else if (options.trustProxyHops) {
     const hops = read("x-forwarded-for")?.split(",").map((part) => part.trim()).filter(Boolean) ?? [];
     // Each trusted proxy appends the address it saw; untrusted entries come before them.
     const client = hops[hops.length - options.trustProxyHops];
-    if (client) return client.slice(0, 64);
+    if (client && isIP(client) !== 0) return client.slice(0, 64);
   }
   return socketAddress ?? "unknown";
+}
+
+/** Normalizes an address for IP-keyed rate limits (grouping IPv6 clients by /64 prefix). */
+export function rateLimitAddress(address: string): string {
+  const clean = address.startsWith("::ffff:") && isIP(address.slice(7)) === 4 ? address.slice(7) : address;
+  if (isIP(clean) !== 6) return clean;
+  const [head, tail] = clean.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const missing = Math.max(0, 8 - left.length - right.length);
+  const groups = [...left, ...Array.from({ length: missing }, () => "0"), ...right].slice(0, 4);
+  return `${groups.map((g) => g.padStart(4, "0").toLowerCase()).join(":")}::/64`;
+}
+
+/** Rewrites forwarding headers on a request to the single address the service trusts, and returns it. */
+export function normalizeForwardingHeaders(request: IncomingMessage, options: ClientAddressOptions): string {
+  const address = clientAddress(request.headers, request.socket.remoteAddress, options);
+  for (const name of FORWARDING_HEADERS) delete request.headers[name];
+  request.headers["x-real-ip"] = address;
+  return address;
 }
 
 /**
@@ -61,8 +84,6 @@ export function clientAddress(
  */
 export function trustForwardingHeaders(server: Server, options: ClientAddressOptions): void {
   server.prependListener("upgrade", (request: IncomingMessage) => {
-    const address = clientAddress(request.headers, request.socket.remoteAddress, options);
-    for (const name of FORWARDING_HEADERS) delete request.headers[name];
-    request.headers["x-real-ip"] = address;
+    normalizeForwardingHeaders(request, options);
   });
 }
