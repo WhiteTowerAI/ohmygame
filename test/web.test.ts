@@ -2150,6 +2150,74 @@ void initLanguage().then(() => {
     }
   });
 
+  test("AddPlugin and AddSkill handle GitHub rate limits inline with auto-retry", async () => {
+    const webRoot = path.join(import.meta.dirname, "../apps/web");
+    const entry = path.join(home, "gh-rl-entry.ts");
+    const bundleDir = path.join(home, "app/assets");
+    mkdirSync(bundleDir, { recursive: true });
+    writeFileSync(entry, [
+      `import { createElement as h, useState } from ${JSON.stringify(path.join(webRoot, "node_modules/react/index.js"))};`,
+      `import { createRoot } from ${JSON.stringify(path.join(webRoot, "node_modules/react-dom/client.js"))};`,
+      `import { AddPlugin } from ${JSON.stringify(path.join(webRoot, "src/pages/plugins.tsx"))};`,
+      `import { AddSkill } from ${JSON.stringify(path.join(webRoot, "src/pages/skill-discover.tsx"))};`,
+      `import { initLanguage } from ${JSON.stringify(path.join(webRoot, "src/i18n.ts"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/ohmygame.css"))};`,
+      `import ${JSON.stringify(path.join(webRoot, "src/app.css"))};`,
+      `function Harness() { const [tab, setTab] = useState("plugin"); return tab === "plugin" ? h(AddPlugin, { from: "github", onClose: () => setTab("skill"), onAdded: async () => {} }) : h(AddSkill, { from: "github", projects: [{ root: "/tmp/g1", name: "Game 1", kind: "game" }], onClose: () => {}, onInstalled: () => {} }); }`,
+      `initLanguage("en"); createRoot(document.getElementById("root")).render(h(Harness));`,
+    ].join("\n"));
+    execFileSync(process.env.OMG_BUN || "bun", ["build", entry, "--outdir", bundleDir, "--target=browser", "--format=esm", "--external", "virtual:changelog", "--external", "virtual:plugin-ui"], { cwd: webRoot, stdio: "pipe" });
+    writeFileSync(path.join(home, "app/index.html"), `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/assets/gh-rl-entry.css"><script type="importmap">{"imports":{"virtual:changelog":"data:text/javascript,export const version='0.0.0-test';export const entries=[];","virtual:plugin-ui":"data:text/javascript,export default {};"}}</script></head><body><div id="root"></div><script type="module" src="/assets/gh-rl-entry.js"></script></body></html>`);
+
+    let pluginCalls = 0;
+    let skillMode: "authed-rl" | "plain-403" = "authed-rl";
+    let status: { login?: string; signIn?: { code: string; url: string } } = {};
+    const browser = await launchBrowser();
+    try {
+      const page = await (await browser.newContext({ locale: "en-US" })).newPage();
+      await page.addInitScript("window.open = () => null;");
+      await page.route("**/v1/call/**", async (route) => {
+        const call = decodeURIComponent(new URL(route.request().url()).pathname.slice("/v1/call/".length));
+        const ok = (data: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ result: { text: "", data } }) });
+        const fail = (error: Record<string, unknown>) => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ error }) });
+        if (call === "github_status") return ok(status);
+        if (call === "github_login") { status = { signIn: { code: "RATE-2052", url: "https://github.com/login/device" } }; return ok(status); }
+        if (call === "plugin_add") {
+          pluginCalls += 1;
+          if (!status.login) return fail({ code: "unavailable", message: "GitHub API rate limit exceeded", reason: "github_rate_limit", next: "omg github login", retryable: true });
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ confirm: { text: "Install", data: { name: "demo", version: "1.0.0", description: "Demo", entries: 1, skills: 0, hosts: [], keys: [], code: false } } }) });
+        }
+        if (call === "skill_add") {
+          return skillMode === "authed-rl"
+            ? fail({ code: "unavailable", message: "GitHub API rate limit exceeded on your signed-in GitHub account; resets at 2026-12-24 12:15:00 UTC.", reason: "github_rate_limit", retryable: true })
+            : fail({ code: "unavailable", message: "GitHub answered 403 for acme/private", retryable: false });
+        }
+        return ok({});
+      });
+      await page.goto(`${engine.url}/`);
+      // 1. AddPlugin: unauthenticated rate limit -> inline Connect GitHub -> auto-retry once into preview.
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("maker/demo");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByRole("button", { name: enLocale.settings.account.githubSignIn }).click();
+      await page.getByText("RATE-2052").waitFor({ timeout: 5_000 });
+      status = { login: "Octo" };
+      await page.evaluate("window.dispatchEvent(new Event('focus'))");
+      await page.getByText("demo").first().waitFor({ timeout: 5_000 });
+      expect(pluginCalls).toBe(2);
+      // 2. AddSkill: authenticated rate limit omits Connect GitHub; plain 403 does not trigger rate-limit UI.
+      await page.getByRole("button", { name: "Close" }).click();
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("acme/skills");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByText(enLocale.githubRateLimit.authenticatedTitle).waitFor({ timeout: 5_000 });
+      expect(await page.getByRole("button", { name: enLocale.settings.account.githubSignIn }).count()).toBe(0);
+      skillMode = "plain-403";
+      await page.getByPlaceholder("https://github.com/owner/repo").fill("acme/private");
+      await page.getByRole("button", { name: "Continue" }).click();
+      await page.getByText("GitHub answered 403 for acme/private").waitFor({ timeout: 5_000 });
+      expect(await page.locator(".github-rate-limit").count()).toBe(0);
+    } finally { await browser.close(); }
+  });
+
   test("StrictMode dev replay keeps workspace Code/Assets/Git loaders, studio reloads, PhonePreviewQrDialog, and useAgentModels working", async () => {
     const webRoot = path.join(import.meta.dirname, "../apps/web");
     const entry = path.join(home, "strict-entry.ts");

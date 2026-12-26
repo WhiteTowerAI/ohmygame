@@ -50,6 +50,7 @@ import { PageHeader, ProjectCover, projectPath, refreshProjects, useProjects } f
 import type { Project } from "../engine.ts";
 import { startFromTemplate, startProject } from "./new-game.tsx";
 import { PluginLogsDialog, PluginSkillDialog, PluginSourcesDialog, runPluginUpdate, UninstallPluginDialog } from "./plugin-dialogs.tsx";
+import { GitHubRateLimitNotice, type GitHubRetryError, rateLimitKind } from "./github-rate-limit.tsx";
 import { ProviderCard } from "./providers.tsx";
 import { EditableRow, Group, Row } from "./settings-shared.tsx";
 import { createPortal } from "react-dom";
@@ -2971,22 +2972,22 @@ export function KeyField({ plugin, name, title, note, set, local, onChanged }: {
 }
 
 /** Add a plugin from GitHub or a local folder: what it would reach and keep, then install (or link in dev mode). */
-function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
+export function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onClose: () => void; onAdded: (name: string) => Promise<void> }) {
   const [source, setSource] = useState("");
   const [mode, setMode] = useState<"copy" | "dev">("copy");
   const [chosen, setChosen] = useState<{ source: string; dev: boolean }>({ source: "", dev: false });
   const [preview, setPreview] = useState<Preview>();
   const [busy, setBusy] = useState<string>();
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<GitHubRetryError>();
   const desktop = inShell();
   const isFolder = from === "folder";
 
   const pickFolder = async () => {
     try {
       const picked = (await shellInvoke("pick_folder", { initial: source.trim() || null })) as string | null;
-      if (picked) setSource(picked);
+      if (picked) { setSource(picked); setFailed(undefined); }
     } catch (cause) {
-      setFailed(failure(cause));
+      setFailed({ error: cause });
     }
   };
   const review = async (target: string, dev: boolean) => {
@@ -2998,7 +2999,7 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
       if (cause instanceof ConfirmRequired) {
         setChosen({ source: target, dev });
         setPreview(cause.confirm.data as Preview);
-      } else setFailed(failure(cause));
+      } else setFailed({ error: cause, retry: () => void review(target, dev) });
     }
     setBusy(undefined);
   };
@@ -3013,7 +3014,7 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
       ).data as { name: string };
       await onAdded(added.name);
     } catch (cause) {
-      setFailed(failure(cause));
+      setFailed({ error: cause, retry: () => void install() });
       setBusy(undefined);
     }
   };
@@ -3085,7 +3086,7 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
             ) : null}
           </dl>
           <p className="plugins-note">{chosen.dev ? t("plugins.devModeNotice") : preview.code ? t("plugins.codeWarning") : t("plugins.noCode")}</p>
-          {failed ? <Alert tone="danger" title={failed} /> : null}
+          {failed && rateLimitKind(failed.error) ? <GitHubRateLimitNotice failed={failed} disabled={busy !== undefined} /> : failed ? <Alert tone="danger" title={failure(failed.error)} /> : null}
         </div>
       ) : (
         <form
@@ -3096,10 +3097,10 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
             if (typed) void review(typed, isFolder && mode === "dev");
           }}
         >
-          <Field label={t(isFolder ? "plugins.folderPath" : "plugins.githubRepo")} hint={isFolder ? undefined : t("plugins.githubRepoHint")} error={failed}>
+          <Field label={t(isFolder ? "plugins.folderPath" : "plugins.githubRepo")} hint={isFolder ? undefined : t("plugins.githubRepoHint")} error={failed && !rateLimitKind(failed.error) ? failure(failed.error) : undefined}>
             {(field) => (
               <div className="plugin-add-source-row">
-                <Input {...field} value={source} onChange={(event) => setSource(event.target.value)} placeholder={isFolder ? t("plugins.folderPathPlaceholder") : "https://github.com/owner/repo"} spellCheck={false} disabled={busy !== undefined} />
+                <Input {...field} value={source} onChange={(event) => { setSource(event.target.value); setFailed(undefined); }} placeholder={isFolder ? t("plugins.folderPathPlaceholder") : "https://github.com/owner/repo"} spellCheck={false} disabled={busy !== undefined} />
                 {isFolder && desktop ? (
                   <Button variant="secondary" icon={<FolderOpen size="sm" />} disabled={busy !== undefined} onClick={() => void pickFolder()}>
                     {t("plugins.chooseFolder")}
@@ -3108,6 +3109,7 @@ function AddPlugin({ from, onClose, onAdded }: { from: "github" | "folder"; onCl
               </div>
             )}
           </Field>
+          {failed && rateLimitKind(failed.error) ? <GitHubRateLimitNotice failed={failed} disabled={busy !== undefined} /> : null}
           {isFolder ? (
             <Field label={t("plugins.installMode")} hint={t(mode === "dev" ? "plugins.installModeDevHint" : "plugins.installModeCopyHint")}>
               {() => (

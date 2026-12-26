@@ -1321,6 +1321,12 @@ const zhCN: typeof en = {
     published: "{{name}} {{version}} 已发布",
     publishedHint: "任何人都能用 omg plugin add {{id}} 安装。",
   },
+  githubRateLimit: {
+    title: "已达到 GitHub API 访问限额",
+    hint: "未授权的 GitHub 请求每小时仅限 60 次。连接 GitHub 可将限额提升至每小时 5,000 次。",
+    waiting: "正在等待 GitHub 授权… 连接成功后将自动重试。",
+    authenticatedTitle: "GitHub API 配额已耗尽",
+  },
   skillAdd: {
     github: "GitHub 地址",
     path: "文件夹或 ZIP",
