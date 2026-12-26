@@ -57,3 +57,8 @@ To run the integration test from the OhMyGame checkout:
 ```sh
 FROXEL_BIN=/absolute/path/to/froxel bun run test test/cli.test.ts -t Froxel
 ```
+
+## Examples in this checkout
+
+- [Two GLB props in the Three.js starter (dark)](../../docs/assets/froxel-three.png)
+- [A transparent sprite in the Canvas starter (light)](../../docs/assets/froxel-canvas.png)
