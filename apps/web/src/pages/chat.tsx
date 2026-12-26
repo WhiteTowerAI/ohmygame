@@ -1384,7 +1384,7 @@ export function ChatPane({ state, input, onOpenFile, fileVersions }: { state: Ch
     >
       <div
         ref={body}
-        className="agent-body scroll-on-hover"
+        className="agent-body"
         onWheel={(event) => {
           if (event.deltaY < 0) interruptJump();
         }}

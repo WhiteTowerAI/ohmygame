@@ -399,7 +399,7 @@ export function PlaytestPanel({
     );
   const { text, tone, problems } = outcome(playtest);
   return (
-    <div className="playtest scroll-on-hover">
+    <div className="playtest">
       <div className="playtest-head">
         {playtests.length > 1 ? (
           <Select
@@ -1003,7 +1003,7 @@ export function AssetsPanel({ root, cover, icon, assets, jobs, actions, onChange
       {!assets.length && !jobs.length ? (
         <Empty fill art={<GameIcon name="palette" tone="neutral" size={40} />} title={t("assets.none")} action={uploadButton} />
       ) : (
-        <div ref={listRef} className="assets scroll-on-hover">
+        <div ref={listRef} className="assets">
           {assets.length > 0 && (
             <div className="assets-toolbar">
               {kinds.length > 1 && (

@@ -474,7 +474,7 @@ export function CodePanel({
           />
         </div>
         {changing ? (
-          <div className="git-changes-list scroll-on-hover" aria-label={t("files.viewChanges")}>
+          <div className="git-changes-list" aria-label={t("files.viewChanges")}>
             {shownChanges.length ? (
               shownChanges.map((item) => (
                 <button key={item.path} type="button" className={`git-change-row${item.path === changePath ? " is-selected" : ""}`} aria-pressed={item.path === changePath} onClick={() => setChangePath(item.path)}>
@@ -493,7 +493,7 @@ export function CodePanel({
         <div
           ref={treeVirtual.ref}
           hidden={changing}
-          className="file-tree scroll-on-hover"
+          className="file-tree"
           role="tree"
           tabIndex={0}
           aria-label={t("panels.files")}
@@ -1009,7 +1009,7 @@ function GitDiff({
         {diff && !("failed" in diff) && diff.hunks ? <ChangeCounts added={diff.added} removed={diff.removed} /> : null}
         <span className="git-diff-base">{t(first ? "files.gitFirstCommit" : "files.gitBase")}</span>
       </div>
-      <div className="git-diff-content scroll-on-hover">{body}</div>
+      <div className="git-diff-content">{body}</div>
     </>
   );
 }

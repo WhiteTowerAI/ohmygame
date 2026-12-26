@@ -34,6 +34,7 @@ import {
   Running,
   SettingsMinimal,
   Share2,
+  Skill as SkillMark,
   Smartphone,
   Spinner,
   Terminal,
@@ -1490,7 +1491,7 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
   const isStudio = isPlugin || isSkill;
   const items = useMemo(() => projects.filter((project) => !project.missing && projectKind(project) === kind), [projects, kind]);
   const backHref = isPlugin ? "/plugins?tab=mine" : isSkill ? "/skills?tab=mine" : "/";
-  const backLabel = isPlugin ? t("plugins.mineTab") : isSkill ? t("skills.mineTab") : t("sidebar.brandHome");
+  const backLabel = isPlugin ? t("plugins.backToPlugins") : isSkill ? t("skills.backToSkills") : t("sidebar.brandHome");
   const newLabel = isPlugin ? t("plugins.createWithAi") : isSkill ? t("skills.createWithAi") : t("sidebar.newProject");
   const createStudio = async () => {
     if (creating) return;
@@ -1508,12 +1509,23 @@ function Rail({ current, projects, chatContext }: { current: ProjectInfo; projec
       <div className="sidebar-head" {...(windowsWindow() ? { "data-tauri-drag-region": "deep" } : {})}>
         <a
           href={backHref}
-          className="sidebar-brand"
+          className={`sidebar-brand${isStudio ? " sidebar-studio-back" : ""}`}
           aria-label={backLabel}
           title={backLabel}
           onClick={(event) => follow(event, backHref)}
         >
-          {isStudio ? <ArrowLeft size="md" /> : <BrandLogo seasonal size={windowsWindow() ? 24 : 32} />}
+          {isStudio ? (
+            <span className="sidebar-studio-back-tile" aria-hidden="true">
+              <span className="sidebar-studio-back-glyph is-context">
+                {isPlugin ? <Plug size="md" /> : <SkillMark size="md" />}
+              </span>
+              <span className="sidebar-studio-back-glyph is-arrow">
+                <ArrowLeft size="md" />
+              </span>
+            </span>
+          ) : (
+            <BrandLogo seasonal size={windowsWindow() ? 24 : 32} />
+          )}
         </a>
       </div>
       <div className="sidebar-group sidebar-recent">
