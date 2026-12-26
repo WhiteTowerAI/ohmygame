@@ -22,6 +22,7 @@
     "cloud-save"
   ],
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "ohmygame-source": "./src/index.ts",

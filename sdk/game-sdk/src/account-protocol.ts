@@ -40,7 +40,7 @@ export function isGameAccountConfig(
   value: unknown,
   options: { allowLocalhost?: boolean } = {},
 ): value is GameAccountConfig {
-  if (!isRecord(value) || Object.keys(value).some((key) => key !== "issuer" && key !== "hostOrigins")) return false;
+  if (!isRecord(value)) return false;
   const local = options.allowLocalhost === true;
   if (typeof value.issuer !== "string") return false;
   try {

@@ -445,6 +445,18 @@ describe("published game check", () => {
       expect((await fetch(`${origin}/v1/games/roomgame/rooms?deploymentId=v1`)).status).toBe(404);
       expect((await fetch(`${origin}/v1/rooms/resolve`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ gameId: "roomgame", deploymentId: "v1", roomCode: "ABCD" }) })).status).toBe(404);
       expect((await fetch(`${origin}/v1/games/roomgame/rooms`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: JSON.stringify({ gameId: "roomgame", deploymentId: "v1", protocolVersion: 1, creationKey: crypto.randomUUID() }) })).status).toBe(403);
+      // Malformed JSON returns structured JSON 400 rather than an Express HTML error page.
+      const malformed = await fetch(`${origin}/v1/games/roomgame/rooms`, { method: "POST", headers: { ...auth, "Content-Type": "application/json" }, body: "{not-json" });
+      expect(malformed.status).toBe(400);
+      expect(malformed.headers.get("content-type")).toMatch(/application\/json/);
+      expect(await malformed.json()).toMatchObject({ code: "invalid_request" });
+      // Exact score+timestamp ties agree between topScores() and playerScore().
+      await store.submitScore("tiegame", "points", { playerId: "account:b", name: "B", value: 100, public: true, now: 5000 });
+      await store.submitScore("tiegame", "points", { playerId: "account:a", name: "A", value: 100, public: true, now: 5000 });
+      const top = await store.topScores("tiegame", "points", 10, 0);
+      expect(top.map((e) => [e.playerId, e.rank])).toEqual([["a", 1], ["b", 2]]);
+      expect((await store.playerScore("tiegame", "points", "account:a"))?.rank).toBe(1);
+      expect((await store.playerScore("tiegame", "points", "account:b"))?.rank).toBe(2);
     } finally {
       await srv.stop();
       await rm(dir, { recursive: true, force: true });

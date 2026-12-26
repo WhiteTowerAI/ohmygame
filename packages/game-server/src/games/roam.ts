@@ -1,4 +1,4 @@
-// Copied from sdk/games/src/roam.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/games/src/roam.ts at 8dfa67abb by scripts/game-server.ts; don't edit, copy again.
 import { MULTIPLAYER_MAX_CLIENTS, type MultiplayerGameState, type RealtimeInput } from "@ohmygame/game-sdk/protocol";
 import { createRoomAdapter, type GameAdapter } from "../server/adapters.ts";
 import { GOLDEN_ANGLE } from "./arena.ts";
@@ -15,6 +15,15 @@ export function stepRoam(
   _now: number,
   dt: number,
 ): MultiplayerGameState {
+  if (!inputs.size) return state;
+  let moved = false;
+  for (const player of state.players) {
+    if (player.connected && inputs.has(player.playerId)) {
+      moved = true;
+      break;
+    }
+  }
+  if (!moved) return state;
   const next = structuredClone(state);
   for (const player of next.players) {
     const entry = inputs.get(player.playerId);

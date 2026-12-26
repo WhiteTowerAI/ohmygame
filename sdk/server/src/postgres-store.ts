@@ -26,6 +26,9 @@ const MIGRATIONS = [
      game_id text NOT NULL, player_id text NOT NULL, last_seen bigint NOT NULL,
      PRIMARY KEY (game_id, player_id));
    CREATE INDEX ohmygame_players_seen ON ohmygame_players (last_seen);`,
+  `CREATE INDEX IF NOT EXISTS ohmygame_scores_rank_desc ON ohmygame_scores (game_id, board, score DESC, at ASC, player_id COLLATE "C" ASC) WHERE public;
+   CREATE INDEX IF NOT EXISTS ohmygame_scores_rank_asc ON ohmygame_scores (game_id, board, score ASC, at ASC, player_id COLLATE "C" ASC) WHERE public;
+   CREATE INDEX IF NOT EXISTS ohmygame_players_player ON ohmygame_players (player_id);`,
 ];
 
 export interface PostgresGameDataStoreOptions {
@@ -41,7 +44,12 @@ export class PostgresGameDataStore implements ServerStore {
 
   constructor(options: PostgresGameDataStoreOptions) {
     this.ownsPool = typeof options.connection === "string";
-    this.pool = typeof options.connection === "string" ? new pg.Pool({ connectionString: options.connection, max: 10 }) : options.connection;
+    this.pool = typeof options.connection === "string"
+      ? new pg.Pool({ connectionString: options.connection, max: 10, connectionTimeoutMillis: 10_000 })
+      : options.connection;
+    if (this.ownsPool) {
+      this.pool.on("error", (cause) => console.error("Postgres pool idle client error", cause));
+    }
   }
 
   /** Creates or upgrades the tables. Every other call waits for it. */
@@ -74,7 +82,7 @@ export class PostgresGameDataStore implements ServerStore {
   }
   async listSaves(gameId: string, playerId: string) {
     const { rows } = await this.query<{ key: string; version: number; updated_at: string; bytes: number }>(
-      "SELECT key, version, updated_at, bytes FROM ohmygame_saves WHERE game_id = $1 AND player_id = $2 ORDER BY key",
+      `SELECT key, version, updated_at, bytes FROM ohmygame_saves WHERE game_id = $1 AND player_id = $2 ORDER BY key COLLATE "C"`,
       [gameId, playerId],
     );
     return rows.map((row) => ({ key: row.key, version: row.version, updatedAt: Number(row.updated_at), bytes: row.bytes }));
@@ -82,8 +90,8 @@ export class PostgresGameDataStore implements ServerStore {
   async putSave(gameId: string, playerId: string, key: string, value: string, options: { maxKeys: number; ifVersion?: number; now: number }) {
     await this.migrate();
     return this.transaction(async (client) => {
-      // Serializes writes by one player to one game, so the key count holds.
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1 || ' ' || $2))", [gameId, playerId]);
+      // Serializes writes by one player to one game, so the key count and guest merges hold.
+      await lockPlayerScope(client, gameId, [playerId]);
       const { rows } = await client.query<{ version: number }>(
         "SELECT version FROM ohmygame_saves WHERE game_id = $1 AND player_id = $2 AND key = $3",
         [gameId, playerId, key],
@@ -114,6 +122,7 @@ export class PostgresGameDataStore implements ServerStore {
   async submitScore(gameId: string, board: string, score: { playerId: string; name: string; value: number; public: boolean; order?: LeaderboardOrder; now: number }) {
     await this.migrate();
     return this.transaction(async (client) => {
+      await lockPlayerScope(client, gameId, [score.playerId]);
       await client.query("INSERT INTO ohmygame_boards VALUES ($1, $2, $3) ON CONFLICT DO NOTHING", [gameId, board, score.order ?? "desc"]);
       const { rows } = await client.query<{ rank_order: LeaderboardOrder }>(
         "SELECT rank_order FROM ohmygame_boards WHERE game_id = $1 AND board = $2",
@@ -121,23 +130,35 @@ export class PostgresGameDataStore implements ServerStore {
       );
       const order = rows[0]!.rank_order;
       if (score.order && order !== score.order) throw orderConflict(order);
-      const better = order === "desc" ? "EXCLUDED.score > s.score" : "EXCLUDED.score < s.score";
-      // The best score and its time stay unless this one beats it; the name and visibility follow the player.
-      const result = await client.query<{ improved: boolean }>(
-        `INSERT INTO ohmygame_scores AS s VALUES ($1, $2, $3, $4, $5, $6, $7)
-         ON CONFLICT (game_id, board, player_id) DO UPDATE SET
-           name = EXCLUDED.name, public = EXCLUDED.public,
-           score = CASE WHEN ${better} THEN EXCLUDED.score ELSE s.score END,
-           at = CASE WHEN ${better} THEN EXCLUDED.at ELSE s.at END
-         RETURNING (xmax = 0 OR at = $6) AS improved`,
-        [gameId, board, score.playerId, score.name, score.value, score.now, score.public],
+      const existing = await client.query<{ score: number }>(
+        "SELECT score FROM ohmygame_scores WHERE game_id = $1 AND board = $2 AND player_id = $3 FOR UPDATE",
+        [gameId, board, score.playerId],
       );
-      return { improved: result.rows[0]!.improved };
+      const previous = existing.rows[0]?.score;
+      const improved = previous === undefined || better(order, score.value, previous);
+      if (previous === undefined) {
+        await client.query(
+          "INSERT INTO ohmygame_scores VALUES ($1, $2, $3, $4, $5, $6, $7)",
+          [gameId, board, score.playerId, score.name, score.value, score.now, score.public],
+        );
+      } else if (improved) {
+        await client.query(
+          "UPDATE ohmygame_scores SET name = $4, public = $5, score = $6, at = $7 WHERE game_id = $1 AND board = $2 AND player_id = $3",
+          [gameId, board, score.playerId, score.name, score.public, score.value, score.now],
+        );
+      } else {
+        await client.query(
+          "UPDATE ohmygame_scores SET name = $4, public = $5 WHERE game_id = $1 AND board = $2 AND player_id = $3 AND (name IS DISTINCT FROM $4 OR public IS DISTINCT FROM $5)",
+          [gameId, board, score.playerId, score.name, score.public],
+        );
+      }
+      return { improved };
     });
   }
   async addScore(gameId: string, board: string, score: { playerId: string; name: string; delta: number; public: boolean; now: number }) {
     await this.migrate();
     await this.transaction(async (client) => {
+      await lockPlayerScope(client, gameId, [score.playerId]);
       await client.query("INSERT INTO ohmygame_boards VALUES ($1, $2, 'desc') ON CONFLICT DO NOTHING", [gameId, board]);
       const { rows } = await client.query<{ rank_order: LeaderboardOrder }>(
         "SELECT rank_order FROM ohmygame_boards WHERE game_id = $1 AND board = $2",
@@ -150,6 +171,12 @@ export class PostgresGameDataStore implements ServerStore {
            name = EXCLUDED.name, public = EXCLUDED.public, score = s.score + EXCLUDED.score, at = EXCLUDED.at`,
         [gameId, board, score.playerId, score.name, score.delta, score.now, score.public],
       );
+      await client.query(
+        `INSERT INTO ohmygame_players VALUES ($1, $2, $3)
+         ON CONFLICT (game_id, player_id) DO UPDATE SET last_seen = EXCLUDED.last_seen
+         WHERE ohmygame_players.last_seen < EXCLUDED.last_seen`,
+        [gameId, score.playerId, score.now],
+      );
     });
   }
   async topScores(gameId: string, board: string, limit: number, offset: number) {
@@ -158,7 +185,7 @@ export class PostgresGameDataStore implements ServerStore {
     const { rows } = await this.query<{ player_id: string; name: string; score: number; at: string }>(
       `SELECT player_id, name, score, at FROM ohmygame_scores
        WHERE game_id = $1 AND board = $2 AND public
-       ORDER BY score ${order === "desc" ? "DESC" : "ASC"}, at ASC LIMIT $3 OFFSET $4`,
+       ORDER BY score ${order === "desc" ? "DESC" : "ASC"}, at ASC, player_id COLLATE "C" ASC LIMIT $3 OFFSET $4`,
       [gameId, board, limit, offset],
     );
     return rows.map((row, index) => ({ rank: offset + index + 1, playerId: publicPlayerId(row.player_id), name: row.name, score: row.score, at: Number(row.at) }));
@@ -171,7 +198,7 @@ export class PostgresGameDataStore implements ServerStore {
       `SELECT s.score, s.at, s.public,
          (SELECT count(*) FROM ohmygame_scores o
           WHERE o.game_id = s.game_id AND o.board = s.board AND o.public AND o.player_id <> s.player_id
-            AND (${ahead} OR (o.score = s.score AND o.at < s.at))) AS ahead
+            AND (${ahead} OR (o.score = s.score AND (o.at < s.at OR (o.at = s.at AND o.player_id COLLATE "C" < s.player_id COLLATE "C"))))) AS ahead
        FROM ohmygame_scores s WHERE s.game_id = $1 AND s.board = $2 AND s.player_id = $3`,
       [gameId, board, playerId],
     );
@@ -189,10 +216,8 @@ export class PostgresGameDataStore implements ServerStore {
   async mergeGuest(gameId: string, guestId: string, account: { playerId: string; name: string }, options: { maxKeys: number; now: number }) {
     await this.migrate();
     return this.transaction(async (client) => {
-      // The same locks as the account's and the guest's own writes, so the account's key
-      // count holds and a guest save written meanwhile is neither lost nor moved half-way.
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1 || ' ' || $2))", [gameId, account.playerId]);
-      await client.query("SELECT pg_advisory_xact_lock(hashtext($1 || ' ' || $2))", [gameId, guestId]);
+      // Acquire 64-bit advisory locks in deterministic sorted order so concurrent merges/writes never deadlock.
+      await lockPlayerScope(client, gameId, [account.playerId, guestId]);
       const count = await client.query<{ count: string }>(
         "SELECT count(*) FROM ohmygame_saves WHERE game_id = $1 AND player_id = $2",
         [gameId, account.playerId],
@@ -255,7 +280,9 @@ export class PostgresGameDataStore implements ServerStore {
     await this.transaction(async (client) => {
       const { rows } = await client.query<{ game_id: string; player_id: string }>(
         `DELETE FROM ohmygame_players
-         WHERE last_seen < CASE WHEN player_id LIKE 'guest:%' THEN $1::bigint ELSE $2::bigint END
+         WHERE last_seen < GREATEST($1::bigint, $2::bigint)
+           AND ((player_id LIKE 'guest:%' AND last_seen < $1::bigint)
+             OR (player_id NOT LIKE 'guest:%' AND last_seen < $2::bigint))
          RETURNING game_id, player_id`,
         [before.guest, before.account],
       );
@@ -299,4 +326,19 @@ export class PostgresGameDataStore implements ServerStore {
       client.release();
     }
   }
+}
+
+/** Acquires 64-bit transaction-scoped advisory locks in sorted order to avoid collisions and ABBA deadlocks. */
+async function lockPlayerScope(client: pg.PoolClient, gameId: string, playerIds: string[]): Promise<void> {
+  const unique = [...new Set(playerIds)];
+  // Neither gameId ([A-Za-z0-9_-]) nor playerId ((account|guest):[A-Za-z0-9_-]) contains "/", and Postgres forbids chr(0).
+  await client.query(
+    `SELECT pg_advisory_xact_lock(lock_key)
+     FROM (
+       SELECT hashtextextended($1 || '/' || pid, 0) AS lock_key
+       FROM unnest($2::text[]) AS pid
+       ORDER BY lock_key ASC
+     ) AS ordered`,
+    [gameId, unique],
+  );
 }

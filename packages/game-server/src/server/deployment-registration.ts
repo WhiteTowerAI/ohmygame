@@ -1,4 +1,4 @@
-// Copied from sdk/server/src/deployment-registration.ts at d0503c0fc by scripts/game-server.ts; don't edit, copy again.
+// Copied from sdk/server/src/deployment-registration.ts at 8dfa67abb by scripts/game-server.ts; don't edit, copy again.
 import { createHash } from "node:crypto";
 import { isRecord, type MultiplayerManifestConfig } from "@ohmygame/game-sdk/protocol";
 
@@ -75,6 +75,7 @@ export function cloudGameOwnerCheck(cloudApiUrl: string, request: typeof fetch =
       headers: { Authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(5000),
     });
+    await response.body?.cancel().catch(() => {});
     if (response.status === 200) return true;
     if ([401, 403, 404].includes(response.status)) return false;
     throw new Error(`The cloud API answered ${response.status}.`);

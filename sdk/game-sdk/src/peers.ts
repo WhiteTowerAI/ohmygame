@@ -15,7 +15,7 @@
  * or at least one sits behind a NAT that keeps a port per socket; symmetric NATs on both
  * sides, common on mobile IPv4 and office networks, stay on the service.
  */
-import { isRecord } from "./multiplayer-protocol.js";
+import { isRecord, OWNER_STATE_MAX_LENGTH, P2P_SIGNAL_MAX_LENGTH } from "./multiplayer-protocol.js";
 
 export type PeerStatus = "connecting" | "open" | "failed";
 
@@ -29,8 +29,16 @@ export const P2P_CONNECT_TIMEOUT_MS = 15_000;
 export const P2P_RETRY_MS = 60_000;
 /** Candidates found within this long go out in one signal, to keep the messages to the service few. */
 const CANDIDATE_BATCH_MS = 200;
-/** A state channel this far behind skips states rather than queue them: a newer one follows. */
+/** A channel this far behind skips sends rather than queue unbounded traffic. */
 const STATE_BUFFER_LIMIT = 64 * 1024;
+/** Maximum incoming ICE candidates queued per peer before remote description arrives. */
+const MAX_INCOMING_CANDIDATES = 64;
+/** Maximum raw JSON payload accepted over a direct P2P data channel. */
+const MAX_P2P_PACKET_LENGTH = OWNER_STATE_MAX_LENGTH + 512;
+/** Target serialized size ceiling per batched candidate signal so it stays safely under P2P_SIGNAL_MAX_LENGTH. */
+const MAX_CANDIDATE_SIGNAL_LENGTH = P2P_SIGNAL_MAX_LENGTH - 512;
+/** Grace window before a WebRTC "disconnected" peer transitions to "failed". */
+const DISCONNECTED_GRACE_MS = 4_000;
 
 export interface PeerOptions {
   iceServers?: RTCIceServer[];
@@ -61,6 +69,7 @@ interface Peer {
   /** Candidates that arrived before the other side's description. */
   incoming: RTCIceCandidateInit[];
   timeout: ReturnType<typeof setTimeout>;
+  disconnectTimer?: ReturnType<typeof setTimeout>;
 }
 
 export class PeerMesh {
@@ -132,6 +141,7 @@ export class PeerMesh {
   async receive(from: string, data: unknown): Promise<void> {
     const me = this.hooks.playerId();
     if (!this.available || me === undefined || from === me || !isRecord(data)) return;
+    let activePeer: Peer | undefined;
     try {
       const description = isRecord(data.description) ? data.description : undefined;
       if (description?.type === "offer" && typeof description.sdp === "string") {
@@ -142,25 +152,34 @@ export class PeerMesh {
         clearTimeout(this.failed.get(from)?.retry);
         this.failed.delete(from);
         const peer = this.create(from);
+        activePeer = peer;
         await peer.pc.setRemoteDescription({ type: "offer", sdp: description.sdp });
+        if (this.peers.get(from) !== peer) return;
         await this.addIncoming(peer);
+        if (this.peers.get(from) !== peer) return;
         await peer.pc.setLocalDescription(await peer.pc.createAnswer());
         if (this.peers.get(from) !== peer) return;
         this.hooks.signal(from, { description: { type: "answer", sdp: peer.pc.localDescription!.sdp } });
       } else if (description?.type === "answer" && typeof description.sdp === "string") {
         const peer = this.peers.get(from);
         if (!peer || peer.pc.remoteDescription) return;
+        activePeer = peer;
         await peer.pc.setRemoteDescription({ type: "answer", sdp: description.sdp });
+        if (this.peers.get(from) !== peer) return;
         await this.addIncoming(peer);
       }
       if (Array.isArray(data.candidates)) {
         const peer = this.peers.get(from);
         if (!peer) return;
-        for (const candidate of data.candidates.slice(0, 32)) if (isRecord(candidate)) peer.incoming.push(candidate as RTCIceCandidateInit);
+        activePeer ??= peer;
+        for (const candidate of data.candidates.slice(0, 32)) {
+          if (peer.incoming.length >= MAX_INCOMING_CANDIDATES) break;
+          if (isRecord(candidate)) peer.incoming.push(candidate as RTCIceCandidateInit);
+        }
         if (peer.pc.remoteDescription) await this.addIncoming(peer);
       }
     } catch {
-      this.fail(from);
+      if (!activePeer || this.peers.get(from) === activePeer) this.fail(from);
     }
   }
 
@@ -186,7 +205,7 @@ export class PeerMesh {
     for (const peer of this.peers.values()) {
       const target = peer[channel];
       if (peer.status !== "open" || target.readyState !== "open") continue;
-      if (channel === "states" && target.bufferedAmount > STATE_BUFFER_LIMIT) continue;
+      if (target.bufferedAmount > STATE_BUFFER_LIMIT) continue;
       try {
         target.send((text ??= JSON.stringify(packet)));
       } catch {
@@ -202,7 +221,7 @@ export class PeerMesh {
       if (this.peers.get(id) !== peer) return;
       this.hooks.signal(id, { description: { type: "offer", sdp: peer.pc.localDescription!.sdp } });
     } catch {
-      this.fail(id);
+      if (this.peers.get(id) === peer) this.fail(id);
     }
   }
 
@@ -227,7 +246,7 @@ export class PeerMesh {
       peer.batch ??= setTimeout(() => {
         peer.batch = undefined;
         if (this.peers.get(id) !== peer || !peer.outgoing.length) return;
-        this.hooks.signal(id, { candidates: peer.outgoing.splice(0) });
+        for (const chunk of chunkCandidates(peer.outgoing.splice(0))) this.hooks.signal(id, { candidates: chunk });
       }, CANDIDATE_BATCH_MS);
     };
     const opened = () => {
@@ -235,6 +254,8 @@ export class PeerMesh {
       const wasAllOpen = this.allOpen;
       peer.status = "open";
       clearTimeout(peer.timeout);
+      clearTimeout(peer.disconnectTimer);
+      peer.disconnectTimer = undefined;
       this.notifyAllOpen(wasAllOpen);
     };
     states.onopen = opened;
@@ -243,7 +264,23 @@ export class PeerMesh {
     states.onclose = closed;
     messages.onclose = closed;
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") closed();
+      if (this.peers.get(id) !== peer) return;
+      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+        closed();
+      } else if (pc.connectionState === "disconnected") {
+        // Immediately resume full server tick rate instead of stalling at keepalive frequency for 15-30s.
+        const wasAllOpen = this.allOpen;
+        if (peer.status === "open") peer.status = "connecting";
+        this.notifyAllOpen(wasAllOpen);
+        peer.disconnectTimer ??= setTimeout(() => {
+          peer.disconnectTimer = undefined;
+          if (this.peers.get(id) === peer && pc.connectionState !== "connected") this.fail(id);
+        }, DISCONNECTED_GRACE_MS);
+      } else if (pc.connectionState === "connected") {
+        clearTimeout(peer.disconnectTimer);
+        peer.disconnectTimer = undefined;
+        opened();
+      }
     };
     states.onmessage = (event) => this.deliver(id, peer, event, this.hooks.state);
     messages.onmessage = (event) => this.deliver(id, peer, event, this.hooks.message);
@@ -251,7 +288,7 @@ export class PeerMesh {
   }
 
   private deliver(id: string, peer: Peer, event: MessageEvent, to: (from: string, packet: unknown) => void): void {
-    if (this.peers.get(id) !== peer || typeof event.data !== "string") return;
+    if (this.peers.get(id) !== peer || typeof event.data !== "string" || event.data.length > MAX_P2P_PACKET_LENGTH) return;
     let packet: unknown;
     try {
       packet = JSON.parse(event.data);
@@ -303,10 +340,30 @@ export class PeerMesh {
     this.peers.delete(id);
     clearTimeout(peer.timeout);
     clearTimeout(peer.batch);
+    clearTimeout(peer.disconnectTimer);
     for (const channel of [peer.states, peer.messages]) {
       channel.onopen = channel.onclose = channel.onmessage = null;
     }
     peer.pc.onicecandidate = peer.pc.onconnectionstatechange = null;
     peer.pc.close();
   }
+}
+
+/** Splits ICE candidate batches so each signal stays below P2P_SIGNAL_MAX_LENGTH. */
+function chunkCandidates(candidates: RTCIceCandidateInit[]): RTCIceCandidateInit[][] {
+  const chunks: RTCIceCandidateInit[][] = [];
+  let current: RTCIceCandidateInit[] = [];
+  let size = 20;
+  for (const candidate of candidates) {
+    const itemSize = JSON.stringify(candidate).length + 1;
+    if (current.length > 0 && size + itemSize > MAX_CANDIDATE_SIGNAL_LENGTH) {
+      chunks.push(current);
+      current = [];
+      size = 20;
+    }
+    current.push(candidate);
+    size += itemSize;
+  }
+  if (current.length) chunks.push(current);
+  return chunks;
 }

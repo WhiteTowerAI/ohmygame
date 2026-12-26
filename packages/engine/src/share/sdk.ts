@@ -136,7 +136,18 @@ export async function registerDeployment(
     throw new EngineError("failed", `OhMyGame's game service refused the game's rooms: ${why}`);
   }
   const same = (url: string) => url.replace(/\/+$/, "");
-  if (!isMultiplayerManifestConfig(value) || value.gameId !== gameId || same(value.serverUrl) !== same(gamesUrl) || value.adapterId !== adapterId || value.mode !== mode || value.maxClients !== maxClients || value.roomPolicy !== roomPolicy || value.tickMs !== tickMs)
+  const canonicalPolicy = (policy: MultiplayerManifestConfig["roomPolicy"]) => (policy === "public" ? "invite-or-public" : policy);
+  if (
+    !isMultiplayerManifestConfig(value) ||
+    value.gameId !== gameId ||
+    same(value.serverUrl) !== same(gamesUrl) ||
+    value.adapterId !== adapterId ||
+    value.mode !== mode ||
+    value.maxClients !== maxClients ||
+    canonicalPolicy(value.roomPolicy) !== canonicalPolicy(roomPolicy) ||
+    value.reconnectSeconds !== reconnectSeconds ||
+    value.tickMs !== tickMs
+  )
     throw new EngineError("failed", "OhMyGame's game service answered with different rooms than the game's.");
   return value;
 }
