@@ -423,7 +423,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     if (pendingStart.current?.timer !== undefined) clearTimeout(pendingStart.current.timer);
   }, []);
   /** Plan mode, as OhMyGame's composer: on until turned off, persisted per chat (#119). */
-  const [planning, setPlanningState] = useState(() => readChatDraft(chatDraftKey(root, shownBefore?.chat)).planning);
+  const [planning, setPlanningState] = useState(() => readChatDraft(chatDraftKey(root, shownBefore?.chat, panel)).planning);
   const [defaultPermission, setDefaultPermission] = useState<ChatPermissionMode>(DEFAULT_CHAT_PERMISSION);
   const rememberedPermission = useChoiceValue(readPermissionChoice);
   const fail = useCallback((cause: unknown) => setFailed(cause instanceof Error ? cause.message : String(cause)), []);
@@ -437,16 +437,16 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     (next: boolean | ((prev: boolean) => boolean)) => {
       const value = typeof next === "function" ? next(planningRef.current) : next;
       planningRef.current = value;
-      writeChatDraft(chatDraftKey(root, currentRef.current), { planning: value });
+      writeChatDraft(chatDraftKey(root, currentRef.current, panel), { planning: value });
       setPlanningState(value);
     },
-    [root],
+    [root, panel],
   );
   useEffect(() => {
-    const next = readChatDraft(chatDraftKey(root, current)).planning;
+    const next = readChatDraft(chatDraftKey(root, current, panel)).planning;
     planningRef.current = next;
     setPlanningState(next);
-  }, [root, current]);
+  }, [root, current, panel]);
 
   const listSeq = useRef(0);
   const inFlightListOps = useRef<Array<(list: ChatSummary[]) => ChatSummary[]> | undefined>(undefined);
@@ -696,7 +696,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
         } else {
           const applyRemove = (list: ChatSummary[]) => list.filter((chat) => chat.id !== data.chat);
           inFlightListOps.current?.push(applyRemove);
-          deleteChatDraft(chatDraftKey(root, data.chat));
+          deleteChatDraft(chatDraftKey(root, data.chat, panel));
           setChats((list) => (list ? applyRemove(list) : list));
           if (data.chat === currentRef.current) setCurrent(undefined);
         }
@@ -909,33 +909,54 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
    * `images`: data: URLs; the engine keeps them in the chat's folder. `focus`: the canvas board it is about;
    * `elements`: what was picked in the game. `skill`: save what the chat worked out as a Skill.
    */
-  /** The chat shown, or a new one made for the first message. */
-  const ensureChat = async (): Promise<string> => {
-    if (currentRef.current) return currentRef.current;
-    const newKey = chatDraftKey(root, undefined);
+  const isTargetActive = (target: string | null | undefined, resolvedId?: string): boolean => {
+    if (resolvedId !== undefined) return currentRef.current === resolvedId;
+    if (target === undefined) return true;
+    return target === null ? currentRef.current === undefined : currentRef.current === target;
+  };
+  /** The chat shown, or a new one made for the first message. `target`: explicit chat ID, `null` for a new chat, or `undefined` to follow the active view. */
+  const ensureChat = async (target?: string | null, onStarted?: (id: string) => void): Promise<string> => {
+    if (typeof target === "string") return target;
+    if (target === undefined && currentRef.current) return currentRef.current;
+    const newKey = chatDraftKey(root, undefined, panel);
     const carriedPlan = readChatDraft(newKey).planning;
     const started = (await client.run("chat_start", { ...(agent ? { agent } : {}), ...(model ? { model } : {}), ...(panel ? { panel } : {}), ...(rememberedPermission ? { mode: rememberedPermission } : {}) })).data as ChatSummary;
-    if (pendingStart.current) pendingStart.current.chat = started.id;
-    currentRef.current = started.id;
     if (carriedPlan) {
-      writeChatDraft(chatDraftKey(root, started.id), { planning: true });
+      writeChatDraft(chatDraftKey(root, started.id, panel), { planning: true });
       writeChatDraft(newKey, { planning: false });
     }
     const applyStarted = (list: ChatSummary[]) => (list.some((chat) => chat.id === started.id) ? list : [started, ...list]);
     inFlightListOps.current?.push(applyStarted);
     setChats((list) => applyStarted(list ?? []));
-    setCurrent(started.id);
+    // Only navigate to the newly started chat if the user is still on the new-chat view.
+    if (currentRef.current === undefined) {
+      if (pendingStart.current) pendingStart.current.chat = started.id;
+      onStarted?.(started.id);
+      currentRef.current = started.id;
+      setCurrent(started.id);
+    }
     return started.id;
   };
   const [sentCount, setSentCount] = useState(0);
   /** `files`: other files the page uploaded, where the engine keeps them and their own names. */
-  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole; `now` sends immediately while busy. */
-  const send = async (text: string, images: string[] = [], focus?: CanvasFocus, elements: PickedElement[] = [], skill = false, plan = false, files: { path: string; name: string }[] = [], extra: { style?: boolean; document?: string; now?: boolean } = {}) => {
-    setFailed(undefined);
-    const wasIdle = statusRef.current !== "working" && statusRef.current !== "waiting";
+  /** `extra`: the Skill is the selected pictures' style; a canvas document the message carries whole; `now` sends immediately while busy; `chat` locks the destination across async uploads. */
+  const send = async (
+    text: string,
+    images: string[] = [],
+    focus?: CanvasFocus,
+    elements: PickedElement[] = [],
+    skill = false,
+    plan = false,
+    files: { path: string; name: string }[] = [],
+    extra: { style?: boolean; document?: string; now?: boolean; chat?: string | null; onStarted?: (id: string) => void } = {},
+  ): Promise<string> => {
+    const targetChat = extra.chat;
+    if (isTargetActive(targetChat)) setFailed(undefined);
+    const wasIdle = isTargetActive(targetChat) && statusRef.current !== "working" && statusRef.current !== "waiting";
     if (wasIdle) markStarting();
+    let id: string | undefined;
     try {
-      const id = await ensureChat();
+      id = await ensureChat(targetChat, extra.onStarted);
       // A model changed in the menu goes with the message, with its agent when that is another; the chat keeps them.
       const change = model && (moving || model !== chats?.find((candidate) => candidate.id === id)?.model) ? model : undefined;
       const level = mine?.effort;
@@ -949,25 +970,28 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
       if ("job" in response && response.job?.id) {
         const jobId = response.job.id;
         if (response.job.status === "failed" || failedJobs.current.delete(jobId)) {
-          clearStarting();
+          if (isTargetActive(targetChat, id)) clearStarting();
           reportJobFailure(jobId);
         } else {
           pendingJobs.current.add(jobId);
         }
       }
-      if (pendingStart.current?.stop) {
+      if (pendingStart.current?.stop && pendingStart.current.chat === id) {
         pendingStart.current.stop = false;
         void client.run("chat_stop", { chat: id }).catch(() => {});
       }
       if (change || level || tier || moving) setChats((list) => list?.map((candidate) => (candidate.id === id ? { ...candidate, ...(moving ? { agent: moving } : {}), ...(change ? { model: change } : moving ? { model: undefined } : {}), ...(effort ? { effort } : { effort: undefined }), ...(shownSpeed ? { speed: shownSpeed } : { speed: undefined }) } : candidate)));
-      setPicked(undefined);
-      setSentCount((count) => count + 1);
+      if (isTargetActive(targetChat, id)) {
+        setPicked(undefined);
+        setSentCount((count) => count + 1);
+      }
+      return id;
     } catch (cause) {
-      if (wasIdle) {
+      if (wasIdle && isTargetActive(targetChat, id)) {
         clearStarting();
         setStopping(false);
       }
-      fail(cause);
+      if (isTargetActive(targetChat, id)) fail(cause);
       throw cause;
     }
   };
@@ -1049,6 +1073,7 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     },
     focusRequest,
     root,
+    panel,
     agent,
     agentTitle,
     chooseAgent: (name: string) => {
@@ -1111,10 +1136,12 @@ export function useChat(client: EngineClient, root: string, { fresh = false, ini
     queued,
     later,
     /** Sets a message to go later (`omg chat later`): `when` is 30m, 2h, 1d, 02:30 or limit. Rejects when it can't. */
-    schedule: async (when: string, text?: string) => {
-      setFailed(undefined);
-      const id = await ensureChat();
+    schedule: async (when: string, text?: string, options?: { chat?: string | null; onStarted?: (id: string) => void }): Promise<string> => {
+      const targetChat = options?.chat;
+      if (isTargetActive(targetChat)) setFailed(undefined);
+      const id = await ensureChat(targetChat, options?.onStarted);
       await client.run("chat_later", { when, chat: id, ...(text ? { text } : {}) });
+      return id;
     },
     unschedule: (id: string) =>
       client.run("chat_unschedule", { id, chat: current }).then(

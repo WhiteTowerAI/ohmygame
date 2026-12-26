@@ -104,7 +104,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   // says a new one for each board, selection or click on a node, so choosing the same nodes again brings it back.
   const [dismissed, setDismissed] = useState<CanvasFocus>();
   const carried = focus && focus !== dismissed ? focus : undefined;
-  const draftKey = chatDraftKey(state.root, state.current);
+  const draftKey = chatDraftKey(state.root, state.current, state.panel);
   const [text, setText] = useState(() => readChatDraft(draftKey).text);
   const textRef = useRef(text);
   textRef.current = text;
@@ -120,6 +120,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
   const draftKeyRef = useRef(draftKey);
   draftKeyRef.current = draftKey;
   const sendingKeyRef = useRef<string | undefined>(undefined);
+  const promotedKeyRef = useRef<string | undefined>(undefined);
   const historyRef = useRef<{ index: number; draft: string } | null>(null);
   const [recallingHistory, setRecallingHistory] = useState(false);
   const updateText = useCallback((next: string | ((prev: string) => string)) => {
@@ -132,14 +133,16 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     () => items.filter((item): item is ChatItem & { kind: "user" } => item.kind === "user" && Boolean(item.text.trim())).map((item) => item.text),
     [items],
   );
-  const prevDraft = useRef({ root: state.root, chat: state.current, key: draftKey });
+  const prevDraftKey = useRef(draftKey);
   useEffect(() => {
-    const prev = prevDraft.current;
-    if (prev.key !== draftKey) {
-      prevDraft.current = { root: state.root, chat: state.current, key: draftKey };
-      if (sendingKeyRef.current === prev.key && prev.root === state.root && prev.chat === undefined && state.current !== undefined) {
+    const prevKey = prevDraftKey.current;
+    if (prevKey !== draftKey) {
+      prevDraftKey.current = draftKey;
+      // Only promote the in-flight draft when our own `chat_start` created this exact chat ID (never on manual chat switches).
+      if (sendingKeyRef.current === prevKey && promotedKeyRef.current === draftKey) {
+        promotedKeyRef.current = undefined;
         sendingKeyRef.current = draftKey;
-        writeChatDraft(prev.key, { text: "" });
+        writeChatDraft(prevKey, { text: "" });
         if (text) writeChatDraft(draftKey, { text });
         return;
       }
@@ -154,7 +157,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       return;
     }
     writeChatDraft(draftKey, { text });
-  }, [draftKey, state.root, state.current, text, updateText]);
+  }, [draftKey, text, updateText]);
   const field = useRef<HTMLTextAreaElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -327,21 +330,35 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     const refocusIfKept = () => {
       if (hadFocus && !document.querySelector(FLOATING_OVERLAY_SELECTOR) && isComposerFocus(document.activeElement)) focusField();
     };
+    const submittedRoot = state.root;
+    const submittedPanel = state.panel;
+    const submittedChat = state.current ?? null;
     const submittedKey = draftKey;
     const submittedText = text;
+    const onStarted = (id: string) => {
+      promotedKeyRef.current = chatDraftKey(submittedRoot, id, submittedPanel);
+    };
+    const settleSubmittedDraft = (sentChatId: string): boolean => {
+      const resolvedKey = chatDraftKey(submittedRoot, sentChatId, submittedPanel);
+      clearChatDraftText(submittedKey, submittedText);
+      if (resolvedKey !== submittedKey) clearChatDraftText(resolvedKey, submittedText);
+      if (draftKeyRef.current === submittedKey && resolvedKey !== submittedKey && textRef.current !== submittedText) {
+        writeChatDraft(submittedKey, { text: "" });
+        writeChatDraft(resolvedKey, { text: textRef.current });
+      }
+      return draftKeyRef.current === submittedKey || draftKeyRef.current === resolvedKey;
+    };
     // `/later <when> [message]`: set to go later, as OhMyGame's; text only.
     const later = /^\/later(?:\s+(\S+)(?:\s+([\s\S]*))?)?$/i.exec(message);
     if (later) {
       if (!later[1]) return setNotice(t("chat.laterInvalid"));
       if (pictures.length || attached.length || carried || picks?.list.length || savingSkill || asks?.document) return setNotice(t("chat.laterTextOnly"));
+      promotedKeyRef.current = undefined;
       sendingKeyRef.current = submittedKey;
       setSending(true);
       try {
-        await state.schedule(later[1], later[2]?.trim() || undefined);
-        const targetKey = sendingKeyRef.current;
-        clearChatDraftText(submittedKey, submittedText);
-        if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
-        if (draftKeyRef.current === targetKey) {
+        const sentChatId = await state.schedule(later[1], later[2]?.trim() || undefined, { chat: submittedChat, onStarted });
+        if (settleSubmittedDraft(sentChatId)) {
           if (textRef.current === submittedText) updateText("");
           setNotice(undefined);
           refocusIfKept();
@@ -351,6 +368,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
           setNotice(cause instanceof EngineCallError && cause.body.code === "invalid_input" ? t(later[1].toLowerCase() === "limit" ? "chat.laterNoLimit" : "chat.laterInvalid") : cause instanceof Error ? cause.message : String(cause));
         }
       } finally {
+        promotedKeyRef.current = undefined;
         sendingKeyRef.current = undefined;
         setSending(false);
       }
@@ -373,6 +391,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
     const sendPlan = state.planning || Boolean(planCommand);
     const submittedPictures = new Set(pictures.map((picture) => picture.id));
     const submittedAttached = new Set(attached.map((each) => each.id));
+    promotedKeyRef.current = undefined;
     sendingKeyRef.current = submittedKey;
     setSending(true);
     try {
@@ -385,13 +404,11 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
             : { path: "localFile" in each ? each.localFile.path : each.folder, name: "" },
         ),
       );
-      await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}), ...(options?.now ? { now: true } : {}) });
-      const targetKey = sendingKeyRef.current;
-      clearChatDraftText(submittedKey, submittedText);
-      if (targetKey && targetKey !== submittedKey) clearChatDraftText(targetKey, submittedText);
+      const sentChatId = await state.send(outgoing, await Promise.all(pictures.map((picture) => ("file" in picture ? dataUrl(picture.file) : picture.path))), carried, elements, Boolean(savingSkill || saveSkillCommand), sendPlan, files, { ...(savingSkill === "style" ? { style: true } : {}), ...(asks?.document ? { document: asks.document.path } : {}), ...(options?.now ? { now: true } : {}), chat: submittedChat, onStarted });
+      const stillViewingTarget = settleSubmittedDraft(sentChatId);
       picks?.sent(elements);
       if (asks?.document) asks.dropDocument();
-      if (draftKeyRef.current === targetKey) {
+      if (stillViewingTarget) {
         setSavingSkill(false);
         // Only clear the draft if the user hasn't started typing a follow-up while uploads/send ran (#119).
         if (textRef.current === submittedText) updateText("");
@@ -411,6 +428,7 @@ export function Composer({ state, busy, waiting = false, blocked, autoFocus = fa
       // A message that went wrong is said in the timeline; an upload that did, here. The text and files stay to try again.
       if (!(cause instanceof EngineCallError) && draftKeyRef.current === sendingKeyRef.current) setNotice(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      promotedKeyRef.current = undefined;
       sendingKeyRef.current = undefined;
       setSending(false);
     }

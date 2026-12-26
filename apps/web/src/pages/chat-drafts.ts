@@ -75,8 +75,8 @@ function persist(): void {
   }
 }
 
-export function chatDraftKey(root: string, chatId: string | undefined): string {
-  return `${root}:${chatId ?? "new"}`;
+export function chatDraftKey(root: string, chatId: string | undefined, panel?: string): string {
+  return panel ? `${root}\0${panel}:${chatId ?? "new"}` : `${root}:${chatId ?? "new"}`;
 }
 
 export function readChatDraft(key: string): ChatDraft {

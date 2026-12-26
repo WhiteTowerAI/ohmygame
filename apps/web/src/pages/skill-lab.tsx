@@ -109,13 +109,15 @@ export function SkillLab({
     [activeChat.itemsStore, activeStructure, activeChat.status, skillNames],
   );
 
-  const saveCases = async (next: SkillLabCase[]) => {
+  const saveCases = async (next: SkillLabCase[]): Promise<boolean> => {
     setSavingCase(true);
     try {
       await client.run("skill_lab", { action: "save", cases: next });
       onStudioChanged?.();
+      return true;
     } catch (cause) {
       toast({ title: failure(cause), tone: "danger" });
+      return false;
     } finally {
       setSavingCase(false);
     }
@@ -159,8 +161,7 @@ export function SkillLab({
       mode: mode === "direct" ? "direct" : "natural",
       ...(mode === "direct" && directSkill ? { skill: directSkill } : {}),
     };
-    await saveCases([...cases, nextCase]);
-    toast({ title: t("skillLab.caseSaved") });
+    if (await saveCases([...cases, nextCase])) toast({ title: t("skillLab.caseSaved") });
   };
 
   const deleteCase = (id: string) => void saveCases(cases.filter((each) => each.id !== id));
@@ -384,11 +385,13 @@ export function SkillLab({
       {addingCase ? (
         <AddLabCaseDialog
           defaultMode={mode === "direct" ? "direct" : "natural"}
-          onAdd={(entry) => {
-            setAddingCase(false);
-            void saveCases([...cases, entry]);
+          saving={savingCase}
+          onAdd={async (entry) => {
+            if (await saveCases([...cases, entry])) setAddingCase(false);
           }}
-          onClose={() => setAddingCase(false)}
+          onClose={() => {
+            if (!savingCase) setAddingCase(false);
+          }}
         />
       ) : null}
     </div>
@@ -397,11 +400,13 @@ export function SkillLab({
 
 function AddLabCaseDialog({
   defaultMode,
+  saving,
   onAdd,
   onClose,
 }: {
   defaultMode: "natural" | "direct";
-  onAdd: (entry: SkillLabCase) => void;
+  saving: boolean;
+  onAdd: (entry: SkillLabCase) => Promise<void>;
   onClose: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
@@ -410,12 +415,14 @@ function AddLabCaseDialog({
   const [error, setError] = useState<string>();
 
   const submit = () => {
+    if (saving) return;
     const trimmed = prompt.trim();
     if (!trimmed) {
       setError(t("skillLab.casePromptRequired"));
       return;
     }
-    onAdd({
+    setError(undefined);
+    void onAdd({
       id: `c${Date.now().toString(36)}`,
       prompt: trimmed,
       mode: caseMode,
@@ -432,10 +439,10 @@ function AddLabCaseDialog({
       onClose={onClose}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button variant="ghost" disabled={saving} onClick={onClose}>
             {t("common.cancel")}
           </Button>
-          <Button variant="primary" disabled={!prompt.trim()} onClick={submit}>
+          <Button variant="primary" disabled={saving || !prompt.trim()} icon={saving ? <Spinner size="xs" /> : undefined} onClick={submit}>
             {t("skillLab.saveCase")}
           </Button>
         </>
@@ -456,17 +463,17 @@ function AddLabCaseDialog({
               value={caseMode}
               onChange={setCaseMode}
               options={[
-                { value: "natural", label: t("skillLab.modeNatural") },
-                { value: "direct", label: t("skillLab.modeDirect") },
+                { value: "natural", label: t("skillLab.modeNatural"), disabled: saving },
+                { value: "direct", label: t("skillLab.modeDirect"), disabled: saving },
               ]}
             />
           )}
         </Field>
         <Field label={t("skillLab.casePromptLabel")}>
-          {(props) => <Textarea {...props} rows={3} autoFocus value={prompt} placeholder={t("skillLab.casePromptPlaceholder")} onChange={(event) => setPrompt(event.target.value)} />}
+          {(props) => <Textarea {...props} rows={3} autoFocus disabled={saving} value={prompt} placeholder={t("skillLab.casePromptPlaceholder")} onChange={(event) => setPrompt(event.target.value)} />}
         </Field>
         <Field label={t("skillLab.caseNoteLabel")}>
-          {(props) => <Input {...props} value={note} placeholder={t("skillLab.caseNotePlaceholder")} onChange={(event) => setNote(event.target.value)} />}
+          {(props) => <Input {...props} disabled={saving} value={note} placeholder={t("skillLab.caseNotePlaceholder")} onChange={(event) => setNote(event.target.value)} />}
         </Field>
         {error ? <Alert tone="danger" title={error} /> : null}
       </form>

@@ -3471,6 +3471,21 @@ test("chat drafts persist text + planning per chat across reloads and guard asyn
     deleteChatDraft(keyA);
     expect(readChatDraft(keyA)).toEqual({ text: "", planning: false });
 
+    // Panel-scoped chats (such as Skill Lab candidate/baseline) stay isolated from main project chats.
+    const mainNew = chatDraftKey("/proj", undefined);
+    const labNew = chatDraftKey("/proj", undefined, "ohmygame/skill-lab");
+    const baselineNew = chatDraftKey("/proj", undefined, "ohmygame/skill-lab-baseline");
+    expect(mainNew).toBe("/proj:new");
+    expect(labNew).not.toBe(mainNew);
+    expect(baselineNew).not.toBe(labNew);
+    writeChatDraft(mainNew, { text: "Main prompt", planning: true });
+    writeChatDraft(labNew, { text: "Candidate prompt" });
+    writeChatDraft(baselineNew, { text: "Baseline prompt" });
+    resetChatDraftsForTest();
+    expect(readChatDraft(mainNew)).toEqual({ text: "Main prompt", planning: true });
+    expect(readChatDraft(labNew)).toEqual({ text: "Candidate prompt", planning: false });
+    expect(readChatDraft(baselineNew)).toEqual({ text: "Baseline prompt", planning: false });
+
     // Bounded LRU keeps at most 50 drafts.
     for (let i = 0; i < 60; i++) writeChatDraft(chatDraftKey("/proj", `c${i}`), { text: `msg ${i}` });
     resetChatDraftsForTest();
